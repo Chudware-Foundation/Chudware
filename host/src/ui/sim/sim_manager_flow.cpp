@@ -681,7 +681,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   const bool ofAvail = fc.known && fc.openfoam;
 
   bool changed = false;
-  int fidelityEdit = -1;
+  FlowResolution resolution = flowResolution(s);
+  bool resolutionEdit = false;
   const std::string docId = st.docMirror.hasDoc() ? st.docMirror.docId() : "";
   ImGui::PushID(docId.c_str());
   ImGui::PushID(s.id.c_str());
@@ -1215,34 +1216,36 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     // Fidelity writes the actual native parameters, not a GUI-only preset.
     takeFocus("resolution");
     if (kit::cardBegin("resolution", "Resolution", "mesh")) {
-      kit::FieldGroup g("fields", "Grid resolution");
+      kit::FieldGroup g("fields", "Solver iterations");
       static const char *const labels[] = {
           "Quick preview", "Standard", "Accurate"};
       static const char *const tips[] = {
           "Coarse preview for live design comparisons. Small details may be unresolved.",
           "Engine defaults: 96 cells along the longest domain axis, 2000 iterations.",
           "Finer grid and more iterations. Uses more time and memory; check convergence."};
-      FlowResolution r = flowResolution(s);
+      FlowResolution &r = resolution;
       int fidelity = -1;
       for (int i = 0; i < 3; ++i)
         if (r.cells == kFlowFidelity[i].cells && r.steps == kFlowFidelity[i].steps)
           fidelity = i;
       if (kit::fieldEnum("fidelity", "Fidelity", &fidelity, labels, 3,
-                         FieldOpts().withHint("Custom parameters")
+                         FieldOpts().withHint("Custom")
                              .withEnumStyle(kit::EnumStyle::Combo)
                              .withItemTips(tips).withTip(
                                  "The same grid and iteration parameters used by agent tools. "
                                  "Choosing a fidelity replaces any custom resolution."))) {
-        fidelityEdit = fidelity;
         r = kFlowFidelity[fidelity];
-        changed = true;
+        resolutionEdit = changed = true;
       }
-      kit::fieldReadout("cells", "Grid resolution",
-                        (std::to_string(r.cells) + " cells").c_str(),
-                        FieldOpts().withTip("Cells along the longest wind-tunnel axis."));
-      kit::fieldReadout("steps", "Iteration budget",
-                        (std::to_string(r.steps) + " iterations").c_str(),
-                        FieldOpts().withTip("Maximum solver iterations for this run."));
+      if (kit::fieldInt("cells", "Grid cells", &r.cells,
+                        FieldOpts().withMin(1).withTip(
+                            "Cells along the longest wind-tunnel axis. More cells show smaller "
+                            "details and take longer.")))
+        resolutionEdit = changed = true;
+      if (kit::fieldInt("steps", "Solver iterations", &r.steps,
+                        FieldOpts().withMin(1).withTip(
+                            "The run stops after this many iterations.")))
+        resolutionEdit = changed = true;
       kit::dimText("Run shows live progress and an estimated remaining time. "
                    "Refine the grid for thin walls or small details.");
     }
@@ -1307,10 +1310,10 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   }
   ImGui::PopID();
   ImGui::PopID();
-  if (fidelityEdit >= 0) {
+  if (resolutionEdit) {
     auto definition = studyToJson(s);
-    definition["flow"]["cells"] = kFlowFidelity[fidelityEdit].cells;
-    definition["flow"]["n_steps"] = kFlowFidelity[fidelityEdit].steps;
+    definition["flow"]["cells"] = resolution.cells;
+    definition["flow"]["n_steps"] = resolution.steps;
     definition.erase("cells");
     definition.erase("n_steps");
     for (const char *key : {"results", "result", "result_summary", "summary",

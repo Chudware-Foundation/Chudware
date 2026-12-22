@@ -35,6 +35,7 @@ using namespace simmgr;
 
 namespace simmgr {
 
+constexpr double kLbIn3PerGcm3 = 0.0361273;
 
 // ---- liquid-glass v2: shared FeatureManager-column surface (host contract
 // §H4) ---------------- The Simulation tree body is drawn EMBEDDED inside

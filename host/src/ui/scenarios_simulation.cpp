@@ -1481,13 +1481,12 @@ static bool siGestureTick(AppState& st) {
     return true;
 }
 
-static bool siWriteText(const std::string& text, const char* field = "##sim_parameter_json", const char* window = nullptr) {
+// Types into an input that is already under the pointer at `p`; `enter` commits it.
+static bool siType(const std::string& text, ImVec2 p, bool enter, const char* action) {
     auto& I = g_si;
     ImGuiIO& io = ImGui::GetIO();
     if (I.textPhase == 0) {
-        ImVec2 p;
-        if (!siSeek(field, p, window)) return false;
-        siGesture(p, p, false, "Focus complete native parameter JSON");
+        siGesture(p, p, false, action);
         I.text = text;
         I.textPhase = 1;
         return false;
@@ -1502,7 +1501,13 @@ static bool siWriteText(const std::string& text, const char* field = "##sim_para
         I.textPhase = 3;
     } else if (I.textPhase == 3) {
         io.AddInputCharactersUTF8(I.text.c_str());
-        I.textPhase = 4;
+        I.textPhase = enter ? 4 : 6;
+    } else if (I.textPhase == 4) {
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        I.textPhase = 5;
+    } else if (I.textPhase == 5) {
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        I.textPhase = 6;
     } else {
         I.textPhase = 0;
         return true;
@@ -1510,18 +1515,52 @@ static bool siWriteText(const std::string& text, const char* field = "##sim_para
     return false;
 }
 
+static bool siWriteText(const std::string& text, const char* field, const char* window = nullptr) {
+    ImVec2 p;
+    if (g_si.textPhase == 0 && !siSeek(field, p, window)) return false;
+    return siType(text, p, false, "Focus the parameter text");
+}
+
+// Enters one setting of the settings form; its input is named after the setting's path.
+static bool siSetting(const char* path, const char* value) {
+    ImVec2 p;
+    if (g_si.textPhase == 0 && !siSeek(path, p)) return false;
+    return siType(value, p, true, path);
+}
+
+// The n-th input with this label in the study pane (n < 0 counts from the last one).
+static bool siNth(const char* label, int n, ImVec2& p) {
+    std::vector<const nlohmann::json*> found;
+    for (const auto& item : ui::audit::observedItems())
+        if (item.value("enabled", true) && shotLabel(item, label) &&
+            item["window"].get_ref<const std::string&>().find("SimulationManager") != std::string::npos)
+            found.push_back(&item);
+    const int at = n < 0 ? static_cast<int>(found.size()) + n : n;
+    if (at < 0 || at >= static_cast<int>(found.size())) { shotScrollTo(label); return false; }
+    if (!found[at]->value("visible", false)) { shotScrollTo(label, nullptr, false, found[at]); return false; }
+    p = shotPoint(*found[at]);
+    return true;
+}
+
 // Read the live ImGui edit buffer only after a real focus gesture. This is observation, not
 // mutation of the draft or a substitute for typing/Apply.
-static bool siReadDraft(nlohmann::json& draft, const char* field = "##sim_parameter_json", const char* window = nullptr) {
+static bool siReadText(std::string& text, const char* field, const char* window = nullptr) {
     const auto* item = shotItem(field, true, window);
     if (!item) { shotScrollTo(field, window); return false; }
     const auto* state = ImGui::GetInputTextState(item->value("id", ImGuiID(0)));
     if (!state || state->TextA.empty()) return false;
-    draft = nlohmann::json::parse(state->TextA.Data, nullptr, false);
+    text = state->TextA.Data;
+    return true;
+}
+
+static bool siReadDraft(nlohmann::json& draft, const char* field, const char* window = nullptr) {
+    std::string text;
+    if (!siReadText(text, field, window)) return false;
+    draft = nlohmann::json::parse(text, nullptr, false);
     return !draft.is_discarded();
 }
 
-static bool siFocusDraft(const char* field = "##sim_parameter_json", const char* window = nullptr) {
+static bool siFocusDraft(const char* field, const char* window = nullptr) {
     ImVec2 point;
     if (!siSeek(field, point, window)) return false;
     siGesture(point, point, false, "Inspect real rendered native parameter draft");
@@ -1919,6 +1958,11 @@ void simInteractiveTick(AppState& st) {
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         if (!check("duplicate_safe_copy", persisted.value("fixtures", nlohmann::json::array()) ==
                    I.before["fixtures"], persisted["fixtures"])) return;
+        // An agent leaves a note in the study before the person goes on.
+        auto noted = st.simManager->activeStudyDefinition();
+        noted["metadata"]["siminteractive"] = {{"owner", "agent"}, {"note", "from-agent"}};
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, noted, error)) { siFail("agent_note", error); return; }
         st.simManager->handleCommand(st, "sim_parameters");
         siNext(); break;
     }
@@ -1941,37 +1985,68 @@ void simInteractiveTick(AppState& st) {
         siGo(60); break;
     }
     case 7:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "-1")) siNext();
         break;
-    case 8:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply invalid native mesh order");
-        siNext(); break;
-    case 9:
-        if (!siSeek("/mesh_order must be 1 or 2.", p)) return;
+    case 8: {
+        // The native check behind the form refuses what no control can enter.
+        auto wrong = I.before;
+        wrong["mesh_order"] = 0;
+        std::string error;
+        const bool refused = !st.simManager->configureActiveStudy(st, wrong, error);
         if (!check("invalid_edit_reports_native_schema_error",
-                   shotItem("/mesh_order must be 1 or 2.") != nullptr, ui::audit::observedItems())) return;
+                   refused && error == "/mesh_order must be 1 or 2.", error)) return;
+        siNext(); break;
+    }
+    case 9: {
+        const char* reason = "Must be at least 0 mm.";
+        if (!siSeek(reason, p)) return;
+        if (!check("invalid_edit_reports_reason_at_field", shotItem(reason) != nullptr,
+                   ui::audit::observedItems())) return;
         if (!check("invalid_edit_is_atomic", st.simManager->activeStudyDefinition() == I.before,
                    st.simManager->activeStudyDefinition())) return;
+        I.capture = I.dir + "/02_refused_setting.png";
         I.edited = I.before;
         I.edited["mesh_order"] = 1;
         I.edited["mesh_fineness"] = 0.25;
+        I.edited["bond_gap_mm"] = 0.25;
         I.edited["loads"][0]["vec"] = {0.0, 0.0, -321.0};
-        I.edited["metadata"]["siminteractive"] = {{"owner", "agent"}, {"note", "retained-not-executed"}};
+        I.edited["metadata"]["siminteractive"]["note"] = "retained-not-executed";
         siNext(); break;
+    }
     case 10:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "0.25")) siNext();
         break;
     case 11:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply exact native parameters with retained agent metadata");
+        if (siSetting("/metadata/siminteractive/note", "retained-not-executed")) siGo(110);
+        break;
+    case 110:
+        st.simManager->handleCommand(st, "sim_mesh");
         siNext(); break;
+    case 111:
+        if (!siSeek("Linear", p)) return;
+        siGesture(p, p, false, "Choose linear elements on the Mesh page");
+        siNext(); break;
+    case 112:
+        st.selection.clear();
+        st.simManager->handleCommand(st, "sim_fixture");
+        siNext(); break;
+    case 113:
+        if (I.textPhase == 0 && !siNth("##c", 2, p)) return;
+        if (siType("-321", p, true, "Type the Z force on the load card")) siNext();
+        break;
+    case 114:
+        st.simManager->handleCommand(st, "sim_parameters");
+        siGo(12); break;
     case 12: {
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
+        // Page fields save in the background.
+        if (persisted["loads"][0]["vec"] != I.edited["loads"][0]["vec"] &&
+            pipingNow() - I.stepStarted < 20.0) return;
         if (!check("valid_edit_native_store", persisted.value("mesh_order", 0) == 1 &&
                    std::abs(persisted.value("mesh_fineness", 0.0) - 0.25) < 1e-6 &&
                    persisted["loads"][0]["vec"] == I.edited["loads"][0]["vec"] &&
+                   persisted.value("bond_gap_mm", 0.0) == 0.25 &&
                    persisted.value("metadata", nlohmann::json()) == I.edited["metadata"] &&
                    persisted["fixtures"] == I.before["fixtures"] &&
                    persisted["id"] == I.before["id"] && persisted["type"] == I.before["type"], persisted)) return;
@@ -1991,25 +2066,21 @@ void simInteractiveTick(AppState& st) {
                    roundtrip["loads"] == persisted["loads"] && roundtrip["metadata"] == persisted["metadata"] &&
                    roundtrip["mesh_order"] == persisted["mesh_order"], roundtrip)) return;
         I.fidelityBase = persisted;
-        I.edited = persisted;
-        I.edited["metadata"]["siminteractive"]["note"] = "dirty-draft-must-survive";
         siGo(100); break;
     }
     case 60:
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/metadata/siminteractive/note")) siNext();
         break;
     case 61: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
+        std::string shown;
+        if (!siReadText(shown, "/metadata/siminteractive/note")) return;
         if (!check("pristine_draft_reload_after_gesture",
-                   draft == ui::SimManager::parameterEditorView(I.before),
-                   {{"rendered_draft", draft}, {"native_setup", I.before}})) return;
-        I.edited = I.before;
-        I.edited["mesh_order"] = 0;
+                   shown == I.before["metadata"]["siminteractive"]["note"].get<std::string>(),
+                   {{"rendered_field", shown}, {"native_setup", I.before}})) return;
         siGo(7); break;
     }
     case 100:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "-5")) siNext();
         break;
     case 101:
         if (!siSeek("Pressure", p)) return;
@@ -2021,48 +2092,52 @@ void simInteractiveTick(AppState& st) {
         if (!check("dirty_conflict_has_actual_native_edit",
                    persisted["loads"].size() == I.fidelityBase["loads"].size() + 1, persisted)) return;
         I.before = st.simManager->activeStudyDefinition();
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     }
     case 103: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_preserved_after_gesture",
-                   draft == ui::SimManager::parameterEditorView(I.edited),
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_preserved_after_gesture", draft == "-5",
                    {{"rendered_draft", draft}, {"native_setup", I.before}})) return;
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Refuse Apply of stale dirty draft without overwriting real gesture");
-        siNext(); break;
+        // An agent changes the very setting the refused entry is about.
+        auto changed = I.before;
+        changed["bond_gap_mm"] = 0.4;
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, changed, error)) return; // engine still busy
+        I.before = st.simManager->activeStudyDefinition();
+        siGo(130); break;
     }
+    case 130:
+        if (siSetting("/bond_gap_mm", "0.6")) siGo(104);
+        break;
     case 104: {
-        const char* conflict = "Setup changed while this draft was open. Revert to reload current parameters.";
+        const char* conflict = "This changed to 0.4 while you were editing it. Undo your edit to see it.";
         if (!siSeek(conflict, p)) return;
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         if (!check("dirty_draft_stale_apply_refused", shotItem(conflict) != nullptr &&
                    st.simManager->activeStudyDefinition() == I.before &&
-                   persisted["loads"] == I.before["loads"],
+                   persisted["loads"] == I.before["loads"] && persisted["bond_gap_mm"] == 0.4,
                    {{"native_setup", persisted}, {"rendered_items", ui::audit::observedItems()}})) return;
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     }
     case 105: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_preserved_after_refusal",
-                   draft == ui::SimManager::parameterEditorView(I.edited), draft)) return;
-        if (!siSeek("Revert", p)) return;
-        siGesture(p, p, false, "Explicitly reload current native setup after stale draft refusal");
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_preserved_after_refusal", draft == "0.6", draft)) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Explicitly go back to the stored value after the refusal");
         siNext(); break;
     }
     case 106:
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     case 107: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_revert_reloads_current",
-                   draft == ui::SimManager::parameterEditorView(I.before), draft)) return;
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_revert_reloads_current", draft == "0.4", draft)) return;
         I.fidelityCase = 0;
         siGo(120); break;
     }
@@ -2083,17 +2158,36 @@ void simInteractiveTick(AppState& st) {
             if (I.fidelityCase >= 3)
                 I.edited["fatigue"]["load_ratio"] = I.fidelityCase == 3 ? 0.2 : -0.4;
         }
+        if (I.fidelityCase == 0) {
+            st.simManager->handleCommand(st, "sim_material");
+            siGo(121); break;
+        }
+        // The agent's spectrum token goes through the native check; the person then edits
+        // another setting, which must leave the token as it was written.
+        I.edited["max_size_mm"] = 9.0;
+        std::string error;
+        auto authored = I.edited;
+        authored.erase("max_size_mm");
+        if (!st.simManager->configureActiveStudy(st, authored, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("fatigue_token", error);
+            return;
+        }
         st.simManager->handleCommand(st, "sim_parameters");
-        siGo(121); break;
+        siGo(122); break;
     }
-    case 121:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
-        break;
+    case 121: {
+        const char* name = "Aluminum 6061-T6";
+        if (siItem(name, p)) {
+            siGesture(p, p, false, "Pick a library material");
+            siGo(123); break;
+        }
+        if (!siNth("##combo", 0, p)) return;
+        siGesture(p, p, false, "Open the material list");
+        return;
+    }
     case 122:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, I.fidelityCase == 0 ? "Apply library material string through native editor" :
-                                                     "Apply native fatigue spectrum token without overriding cycle factors");
-        siNext(); break;
+        if (siSetting("/max_size_mm", "9")) siNext();
+        break;
     case 123: {
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
@@ -2106,6 +2200,7 @@ void simInteractiveTick(AppState& st) {
                         {"native_setup", persisted}})) return;
         } else {
             const auto spectrum = persisted.value("fatigue", nlohmann::json::object());
+            if (persisted.value("max_size_mm", 0.0) != 9.0) { siFail("fatigue_edit", persisted.dump()); return; }
             if (!check("fatigue_native_token_accepted_without_cycle_override", spectrum == I.edited["fatigue"] &&
                        !spectrum.contains("lmin") && !spectrum.contains("lmax"), persisted)) return;
             std::string err;
@@ -2140,31 +2235,17 @@ void simInteractiveTick(AppState& st) {
         I.edited = I.before;
         I.edited["mesh_order"] = 2;
         I.edited["order"] = 1;
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(125); break;
-    }
-    case 125:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
-        break;
-    case 126:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Refuse independently conflicting native mesh aliases");
-        siNext(); break;
-    case 127: {
-        const char* prefix = "/mesh_order and /order conflict; give both the same element order.";
-        const auto* status = siStatusPrefix(prefix, false);
-        if (!status) return;
-        const auto label = status->value("label", std::string());
-        if (!siSeek(label.c_str(), p)) return;
-        if (!check("mesh_alias_conflict_reports_actual_error", siStatusPrefix(prefix) != nullptr &&
-                   st.simManager->activeStudyDefinition() == I.before, ui::audit::observedItems())) return;
+        const bool refused = !st.simManager->configureActiveStudy(st, I.edited, error);
+        if (!check("mesh_alias_conflict_reports_actual_error", refused &&
+                   error.rfind("/mesh_order and /order conflict; give both the same element order.", 0) == 0 &&
+                   st.simManager->activeStudyDefinition() == I.before, error)) return;
         I.fidelityCase = 0;
         siGo(140); break;
     }
     case 140: {
         // Eight additional real FEA solves: sampled modal reference, prose/object/SID modal
         // reruns, prose/object/terminal-compound static reruns and nondefault-ambient thermal.
-        // Query fixture authoring is canonical; every changed definition still uses UI Apply/Run.
+        // Query fixture authoring is canonical; the mesh and ambient edits still use the real fields and Run.
         const bool modal = I.fidelityCase <= 2 || I.fidelityCase == 5, thermal = I.fidelityCase == 7;
         if (I.fidelityCase == 0) {
             nlohmann::json queried, sampled;
@@ -2254,23 +2335,32 @@ void simInteractiveTick(AppState& st) {
         I.edited = st.simManager->activeStudyDefinition();
         // Deliberately change just one of an already-retained pair. Apply must synchronize
         // the other name, and the real solver's mesh_quality.order must agree, not just JSON.
-        if (!thermal) I.edited[I.fidelityCase == 1 || I.fidelityCase == 3 ? "order" : "mesh_order"] = modal ? 1 : 2;
-        else I.edited["loads"][0]["ambient_c"] = 75.0;
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(141); break;
+        if (!thermal) {
+            if (I.fidelityCase == 1 || I.fidelityCase == 3) {
+                I.edited["order"] = modal ? 1 : 2; // an agent that only knows the other name
+                if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+                    siFail("native_order_alias", error); return;
+                }
+            }
+            I.edited["mesh_order"] = I.edited["order"] = modal ? 1 : 2;
+        } else {
+            I.edited["loads"][0]["ambient_c"] = 75.0;
+        }
+        st.selection.clear();
+        st.simManager->handleCommand(st, thermal ? "sim_fixture" : "sim_mesh");
+        siGo(I.fidelityCase == 1 || I.fidelityCase == 3 ? 143 : 141); break;
     }
-    case 141:
-        if (siWriteText(I.edited.dump(2))) siNext();
-        break;
-    case 142: {
-        if (!siSeek("Apply parameters", p)) return;
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("query_rerun_rendered_draft_matches_authored", draft == I.edited,
-                   {{"case", I.fidelityCase}, {"rendered_draft", draft}, {"authored", I.edited}})) return;
-        siGesture(p, p, false, "Apply canonical query boundaries and native mesh/ambient aliases");
+    case 141: {
+        const bool modal = I.fidelityCase <= 2 || I.fidelityCase == 5;
+        if (I.fidelityCase == 7) {
+            if (I.textPhase == 0 && !siNth("##v", -1, p)) return;
+            if (siType("75", p, true, "Type the ambient temperature on the load card")) siGo(143);
+            break;
+        }
+        if (!siSeek(modal ? "Linear" : "Quadratic", p)) return;
         I.metadataDuringApply = I.fidelityCase == 0;
-        siNext(); break;
+        siGesture(p, p, false, "Choose the element order on the Mesh page");
+        siGo(143); break;
     }
     case 143: {
         const auto definition = st.simManager->activeStudyDefinition();
@@ -2282,6 +2372,12 @@ void simInteractiveTick(AppState& st) {
         if (I.fidelityCase == 0 &&
             !check("global_metadata_poll_does_not_cancel_native_apply",
                    I.metadataQueued && applied, definition)) return;
+        auto expected = I.edited, kept = definition;
+        for (auto* record : {&expected, &kept})
+            for (const char* key : {"result_summary", "loads"}) record->erase(key);
+        // Everything the edit did not touch is exactly as the agent wrote it.
+        if (!check("query_rerun_rendered_draft_matches_authored", kept == expected,
+                   {{"case", I.fidelityCase}, {"definition", definition}, {"authored", I.edited}})) return;
         if (!check("query_rerun_native_editor_applied", applied,
                    {{"case", I.fidelityCase}, {"definition", definition}, {"authored", I.edited},
                     {"observed_items", ui::audit::observedItems()}})) return;
@@ -2403,15 +2499,16 @@ void simInteractiveTick(AppState& st) {
                 nlohmann::json::array({{{"facesets", nlohmann::json::array({I.terminalFixture})}}})}}});
         else
             I.edited["loads"][0]["faces"] = nlohmann::json::array({{{"facesets", {I.terminalLoad}}, {"tol_mm", 1.0}}});
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(151); break;
-    case 151:
-        if (siWriteText(I.edited.dump(2))) siNext();
-        break;
-    case 152:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply malformed compound fixture/load to inspect real disabled Run readiness");
+        siGo(152); break;
+    case 152: {
+        // Only an agent can write such a boundary; the pane must still refuse to run it.
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("malformed_compound", error);
+            return;
+        }
         siNext(); break;
+    }
     case 153: {
         const auto definition = st.simManager->activeStudyDefinition();
         if (!check("malformed_compound_native_editor_definition_applied",
@@ -3295,15 +3392,35 @@ void simInteractiveTick(AppState& st) {
             {"type", "flux"}, {"magnitude", 10000.0}, {"schedule", {{"duty", 0.25}, {"period_s", 0.1}}}}});
         I.edited["fineness"] = 0.2;
         I.edited["mesh_order"] = 1;
+        {
+            auto authored = I.edited; // the pulse and the frame times are entered in the form
+            authored["loads"][0].erase("schedule");
+            authored["transient"].erase("frame_times_s");
+            std::string error;
+            if (!st.simManager->configureActiveStudy(st, authored, error)) {
+                if (pipingNow() - I.stepStarted > 20.0) siFail("thermal_setup", error);
+                return;
+            }
+        }
         st.simManager->handleCommand(st, "sim_parameters");
         siGo(31); break;
     case 31:
-        if (siWriteText(I.edited.dump(2))) siNext();
+        if (siSetting("/transient/frame_times_s", "0, 0.1, 0.2")) siNext();
         break;
     case 32:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply pulsed thermal schedule and exact native frame times");
-        siNext(); break;
+        if (siItem("On and off", p)) {
+            siGesture(p, p, false, "Make the heat flux switch on and off");
+            siGo(320); break;
+        }
+        if (!siSeek("/loads/0/schedule", p)) return;
+        siGesture(p, p, false, "Open the heat flux patterns");
+        return;
+    case 320:
+        if (siSetting("/loads/0/schedule/duty", "0.25")) siNext();
+        break;
+    case 321:
+        if (siSetting("/loads/0/schedule/period_s", "0.1")) siGo(33);
+        break;
     case 33: {
         const auto definition = st.simManager->activeStudyDefinition();
         if (!check("thermal_native_editor_applied", definition.value("transient", nlohmann::json()) ==
@@ -3338,12 +3455,8 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 37:
-        if (siWriteText(I.edited.dump(2))) siNext();
+        if (siSetting("/loads/0/schedule/duty", "1")) siGo(39);
         break;
-    case 38:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Change native thermal duty to continuous heating");
-        siNext(); break;
     case 39:
         if (!check("thermal_edit_invalidates_result", st.simManager->activeStudyResult().empty(),
                    st.simManager->activeStudyResult())) return;

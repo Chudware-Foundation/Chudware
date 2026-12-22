@@ -1,0 +1,293 @@
+#include "settings_form.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include "widgets/kit.h"
+
+namespace ui {
+namespace form {
+namespace {
+
+struct Edit {
+    const Setting* setting = nullptr;
+    json value;
+    bool undo = false;
+};
+
+std::string hintFor(const Setting& s, const std::string& unit, double scale) {
+    if (!s.hint.empty()) return s.hint;
+    if (s.fallback.is_number())
+        return kit::fmtValue(s.fallback.get<double>() * scale) +
+               (unit.empty() ? "" : " " + unit) + " (default)";
+    return s.fallback.is_null() ? std::string() : valueText(s.fallback) + " (default)";
+}
+
+// Names the input of field "v" after its setting for the shot/audit item snapshot (a no-op
+// outside test-engine builds).
+void nameInput([[maybe_unused]] const char* cell, [[maybe_unused]] const std::string& path) {
+    [[maybe_unused]] ImGuiContext& g = *GImGui;
+    ImGui::PushID("v");
+    IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetID(cell), path.c_str(), 0);
+    ImGui::PopID();
+}
+
+int selectedChoice(const Setting& s, const json& value) {
+    const auto matches = [&](const json& v) {
+        for (std::size_t i = 0; i < s.choices.size(); ++i) {
+            const Choice& c = s.choices[i];
+            if (c.key ? v.is_object() && v.contains(c.key) : c.value == v)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    const int stored = matches(value);
+    return stored < 0 && value.is_null() ? matches(s.fallback) : stored;
+}
+
+// The rows of a table: one line of number cells per row, each with its own remove button.
+bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, json& out) {
+    // The cell being typed in: ImGui writes the number back every keystroke, the edit commits
+    // once the cell is left.
+    static ImGuiID activeCell = 0;
+    static double activeValue = 0.0;
+    json rows = value.is_array() ? value : json::array();
+    bool changed = false;
+    std::string columns;
+    for (const std::string& c : s.columns) columns += (columns.empty() ? "" : " | ") + c;
+    kit::FieldOpts head = base;
+    head.unit = nullptr;
+    kit::fieldReadout("head", s.label.c_str(), rows.empty() ? "None" : columns.c_str(), head);
+    const float button = ImGui::GetFrameHeight();
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    for (std::size_t r = 0; r < rows.size() && !changed; ++r) {
+        ImGui::PushID(static_cast<int>(r));
+        const std::string rowLabel = std::to_string(r + 1);
+        const float width = kit::fieldBegin("row", rowLabel.c_str());
+        const std::size_t n = rows[r].is_array() ? rows[r].size() : 0;
+        const float cell = n ? (width - button - gap * static_cast<float>(n)) / static_cast<float>(n)
+                             : width;
+        for (std::size_t c = 0; c < n; ++c) {
+            ImGui::PushID(static_cast<int>(c));
+            const ImGuiID gid = ImGui::GetID("##cell");
+            double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
+            ImGui::SetNextItemWidth(cell);
+            if (ImGui::InputDouble("##cell", &v, 0.0, 0.0, "%.6g")) {
+                activeCell = gid;
+                activeValue = v;
+            }
+            if (c < s.columns.size()) kit::itemTooltip(s.columns[c].c_str());
+            if (ImGui::IsItemDeactivatedAfterEdit() && activeCell == gid) {
+                rows[r][c] = activeValue;
+                activeCell = 0;
+                changed = true;
+            }
+            ImGui::PopID();
+            ImGui::SameLine(0.0f, gap);
+        }
+        if (kit::iconButton("remove", "delete", "Remove this row", true, kit::Tone::Neutral, button)) {
+            rows.erase(r);
+            changed = true;
+        }
+        kit::fieldEnd();
+        ImGui::PopID();
+    }
+    if (kit::secondaryButton("Add row###add")) {
+        json row = json::array();
+        for (std::size_t c = 0; c < s.columns.size(); ++c) {
+            const json last = rows.empty() || !rows.back().is_array() || rows.back().size() <= c
+                                  ? json(1.0) : rows.back()[c];
+            // Most tables run upwards in their first column, so the next row starts past the last.
+            row.push_back(c == 0 && !rows.empty() && !s.wholeNumbers
+                              ? json(last.get<double>() + std::max(1.0, last.get<double>()))
+                              : last);
+        }
+        rows.push_back(std::move(row));
+        changed = true;
+    }
+    if (changed) out = std::move(rows);
+    return changed;
+}
+
+// Draws one setting; true when the person entered a new value (null = unset it).
+bool drawSetting(const Setting& s, const json& value, const std::string& problem, json& out,
+                 const FormOptions& options) {
+    std::string unit = s.unit;
+    double scale = 1.0;
+    if (options.units && !unit.empty()) options.units(unit, scale);
+    unit = kit::unitText(unit.c_str());
+    const std::string hint = hintFor(s, unit, scale);
+    std::string help = s.help;
+    if (s.optional && s.kind != Kind::Toggle && s.kind != Kind::Choice && s.kind != Kind::Table)
+        help += std::string(help.empty() ? "" : " ") + "Clear it to go back to the default.";
+
+    bool present = !value.is_null();
+    kit::FieldOpts o;
+    o.withTip(help.c_str())
+        .withUnit(unit.c_str())
+        .withScale(scale)
+        .withSigFigs(6)
+        .withHint(hint.c_str())
+        .withIssue(problem.empty() ? nullptr : problem.c_str());
+    if (s.optional) o.withPresent(&present);
+    const char* label = s.label.c_str();
+
+    switch (s.kind) {
+    case Kind::Number: {
+        double v = value.is_number() ? value.get<double>() : 0.0;
+        const bool entered = kit::fieldNumber("v", label, &v, o);
+        nameInput("##v", s.path);
+        if (!entered) return false;
+        out = present || !s.optional ? json(v) : json();
+        return true;
+    }
+    case Kind::Integer: {
+        // Whole numbers go through the number field too, so 2.5 gets this form's message.
+        double v = value.is_number() ? value.get<double>() : 0.0;
+        const bool entered = kit::fieldNumber("v", label, &v, o.withSigFigs(12));
+        nameInput("##v", s.path);
+        if (!entered) return false;
+        out = present || !s.optional ? json(v) : json();
+        return true;
+    }
+    case Kind::Toggle: {
+        bool on = value.is_boolean() ? value.get<bool>() : s.fallback == json(true);
+        if (!kit::fieldCheckbox("v", label, &on, o)) return false;
+        out = on;
+        return true;
+    }
+    case Kind::Choice: {
+        std::vector<const char*> labels, tips;
+        for (const Choice& c : s.choices) {
+            labels.push_back(c.label);
+            tips.push_back(c.help);
+        }
+        int sel = selectedChoice(s, value);
+        const std::string current = sel < 0 && !value.is_null() ? valueText(value) : std::string();
+        if (!current.empty()) o.withPreview(current.c_str());
+        o.withItemTips(tips.data());
+        const bool picked =
+            kit::fieldEnum("v", label, &sel, labels.data(), static_cast<int>(labels.size()), o);
+        nameInput("##combo", s.path);
+        if (!picked) return false;
+        out = s.choices[static_cast<std::size_t>(sel)].value;
+        return true;
+    }
+    case Kind::Text: {
+        std::string t = value.is_string() ? value.get<std::string>() : std::string();
+        const bool entered = kit::fieldText("v", label, &t, o);
+        nameInput("##t", s.path);
+        if (!entered) return false;
+        out = t.empty() && s.optional ? json() : json(t);
+        return true;
+    }
+    case Kind::Vector: {
+        double v[3] = {0.0, 0.0, 0.0};
+        if (value.is_array() && value.size() == 3)
+            for (int i = 0; i < 3; ++i)
+                if (value[i].is_number()) v[i] = value[i].get<double>();
+        if (!kit::fieldVec3("v", label, v, o.withGroupCommit())) return false;
+        out = present || !s.optional ? json{v[0], v[1], v[2]} : json();
+        return true;
+    }
+    case Kind::NumberList: {
+        // A refused entry comes back as the text that was typed.
+        std::string t = value.is_string() ? value.get<std::string>()
+                        : value.is_null() ? std::string() : valueText(value);
+        const bool entered = kit::fieldText("v", label, &t, o);
+        nameInput("##t", s.path);
+        if (!entered) return false;
+        out = t;
+        return true;
+    }
+    case Kind::Table: {
+        const bool edited = drawTable(s, value, o, out);
+        if (!problem.empty()) kit::inlineStatus(problem.c_str(), kit::Tone::Err);
+        return edited;
+    }
+    case Kind::Readout:
+        kit::fieldReadout("v", label, valueText(value).c_str(), o);
+        return false;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool draw(const char* id, const json& record, const std::vector<Setting>& settings, Drafts& drafts,
+          const Save& save, const FormOptions& options) {
+    // Edits are applied after the last field: saving may replace what the caller draws from.
+    Edit edit;
+    const std::string* resetGroup = nullptr;
+    std::vector<const std::string*> groups;
+    for (const Setting& s : settings)
+        if (std::none_of(groups.begin(), groups.end(),
+                         [&](const std::string* g) { return *g == s.group; }))
+            groups.push_back(&s.group);
+
+    ImGui::PushID(id);
+    ImGui::BeginDisabled(!options.enabled);
+    for (const std::string* group : groups) {
+        if (!group->empty()) kit::sectionHeader(group->c_str(), nullptr, nullptr, -1, group == groups.front());
+        kit::FieldGroup g(group->empty() ? "fields" : group->c_str());
+        bool changed = false;
+        for (const Setting& s : settings) {
+            if (s.group != *group) continue;
+            const json stored = valueAt(record, s.path);
+            const auto draft = drafts.byPath.find(s.path);
+            const bool drafted = draft != drafts.byPath.end();
+            changed |= s.optional && !stored.is_null() && stored != s.fallback;
+            ImGui::PushID(s.path.c_str());
+            json value;
+            if (drawSetting(s, drafted ? draft->second.value : stored,
+                            issue(drafts, record, s), value, options)) {
+                edit.setting = &s;
+                edit.value = std::move(value);
+            }
+            if (drafted && kit::secondaryButton("Undo edit###undo")) {
+                edit.setting = &s;
+                edit.undo = true;
+            }
+            ImGui::PopID();
+        }
+        if (changed) {
+            if (kit::secondaryButton("Reset to defaults###reset")) resetGroup = group;
+            kit::itemTooltip("Unset every value in this section, so its defaults apply.");
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    if (!options.enabled && options.disabledReason) kit::dimText(options.disabledReason);
+
+    if (edit.undo) {
+        drafts.byPath.erase(edit.setting->path);
+        return false;
+    }
+    if (edit.setting)
+        return commit(drafts, record, *edit.setting, std::move(edit.value), settings, save);
+    if (resetGroup) {
+        json candidate = record;
+        const Setting* first = nullptr;
+        for (const Setting& s : settings) {
+            if (s.group != *resetGroup || !s.optional) continue;
+            if (!first) first = &s;
+            candidate = withValue(candidate, s, json());
+        }
+        std::string error;
+        const bool saved = save(candidate, error);
+        for (const Setting& s : settings)
+            if (s.group == *resetGroup) drafts.byPath.erase(s.path);
+        if (!saved) {
+            const json stored = valueAt(record, first->path);
+            drafts.byPath[first->path] = {stored, stored, plainMessage(error, settings)};
+        }
+        return saved;
+    }
+    return false;
+}
+
+}  // namespace form
+}  // namespace ui

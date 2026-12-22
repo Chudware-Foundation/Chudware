@@ -285,6 +285,9 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/sim_manager_motion.cpp
   src/ui/sim/sim_manager_em.cpp
   src/ui/sim/sim_manager_topology.cpp
+  src/ui/sim/sim_manager_settings.cpp
+  src/ui/settings_model.cpp        # stored record -> labelled fields, one-value edits (no ImGui)
+  src/ui/settings_form.cpp         # draws settings_model fields with the kit
   src/ui/sim/sim_manager_electronics.cpp
   src/ui/piping_panel.cpp
   src/ui/hydraulic_panel.cpp
@@ -1578,6 +1581,17 @@ add_test(NAME test_label_layout COMMAND test_label_layout)
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
+
+# Every settings form: no stored value may be lost or hidden, and an edit changes one value.
+add_executable(test_settings_model
+  src/ui/settings_model.cpp
+  tests/test_settings_model.cpp)
+target_include_directories(test_settings_model PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_settings_model PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_settings_model PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_settings_model COMMAND test_settings_model
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 add_executable(test_sim_topology
   src/ui/sim_topology.cpp

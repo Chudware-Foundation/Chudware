@@ -479,7 +479,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       slice_part; only its passing G-code check makes a part print-ready.
 
 SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plus
-  exact numeric fields and an expandable native-parameter editor. Gestures are
+  exact numeric fields, and Advanced parameters lists the remaining settings as
+  labelled fields with units, including keys an agent added. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
       thermal FEA: click a setup tool, then each model face it applies to (click a
@@ -487,7 +488,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
-      and manufacturing controls; the complete native definition stays editable.
+      and manufacturing controls; keys an agent added are kept and stay editable.
     External flow / thermal CFD: fluid and surface palettes, direction/axis
       controls and drag-adjustable operating values retain exact custom inputs.
     Motion: click or drag a mate into a driver, reorder drivers, and edit exact

@@ -27,6 +27,7 @@
 #include "../render/aicm_loader.h"   // render::DocMesh for motion study body-transform cache
 #include "../render/face_samples.h"  // points and normals the setup glyphs stand on
 #include "hydraulic_panel.h"         // hydraulic circuit design / sizing / simulation panel (Hydraulics tab)
+#include "settings_model.h"          // form::Setting, form::Drafts
 #include "piping_panel.h"            // piping / internal-flow / industrial sizing panel (Piping tab)
 #include "sim_topology.h"            // topology capabilities / settings + results views
 #include "sim_topology_bc.h"         // topology boundary-condition editor view
@@ -419,10 +420,6 @@ public:
     bool routeSetupDrop(AppState& st, const std::string& tool,
                         const nlohmann::json& selector, uint32_t body, uint32_t topo);
     nlohmann::json activeStudyDefinition() const;
-    // Exactly the JSON the Advanced parameters editor renders for a study definition: only
-    // the keys that study's kind uses (from its "type"), floats in shortest round-trip form.
-    // Apply merges the hidden keys and exact stored floats back from the definition.
-    static nlohmann::json parameterEditorView(const nlohmann::json& definition);
     nlohmann::json activeStudyResult() const {
         return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
                studies_[sel_].advResult : nlohmann::json();
@@ -614,15 +611,16 @@ private:
     void drawStudyRow(AppState& st, int i);
     void drawForm(AppState& st, Study& s);
     void drawParameterEditor(AppState& st, Study& s);
-    std::string parameterDocId_, parameterStudyId_, parameterDraft_, parameterBaseText_, parameterError_;
-    nlohmann::json parameterBase_;
-    uint64_t parameterSourceGeneration_ = 0, parameterSeenGeneration_ = 0;
-    long parameterSeenRevision_ = -1;
-    std::string parameterSeenMaterial_, parameterSeenSummary_;
-    bool parameterStale_ = false, parameterWasVisible_ = false;
-    // Clean drafts follow native setup; edited drafts retain their exact transactional baseline.
-    bool parameterDraftDirty_ = false;
-    int parameterInputGeneration_ = 0;
+    // Settings without a field on the setup pages (sim_manager_settings.cpp).
+    static std::vector<std::string> studyCovered(const Study& s);
+    bool drawStudySettings(AppState& st, Study& s, const char* id,
+                           const std::vector<form::Setting>& settings);
+    void drawStudyMaterial(AppState& st, Study& s);
+    void customizeStudyMaterial(AppState& st, Study& s);
+    form::Drafts settingDrafts_;      // refused edits of the study named by settingDraftsFor_
+    std::string settingDraftsFor_;
+    uint64_t parameterSourceGeneration_ = 0;
+    bool matchingOpen_ = false;
     bool parameterEditorOpen_ = false;
     // Study pane scaffold (sim_manager_forms.cpp): stepper Setup sub-chips from the readiness logic.
     struct SetupStep {
