@@ -327,3 +327,13 @@ class TestRelativeSpeeds:
             result = feeds_speeds(mat_id, "endmill_flat", 10.0, "roughing")
             assert result.get("schema") == "aicad.calc/1", f"{mat_id}: {result}"
             assert result["answer"]["rpm"]["mid"] > 0, f"{mat_id}: rpm_mid=0"
+
+
+def test_inch_tap_drills_against_a_published_chart():
+    # Drills for 75 % thread, University of Florida tap and drill chart.
+    chart = {"#4-40": .089, "#4-48": .0935, "#6-32": .1065, "#6-40": .113, "#8-32": .136, "#8-36": .136, "#10-24": .1495,
+             "#10-32": .159, "1/4-20": .201, "1/4-28": .213, "5/16-18": .257, "5/16-24": .272, "3/8-16": 5/16,
+             "3/8-24": .332, "7/16-14": .368, "7/16-20": 25/64, "1/2-13": 27/64, "1/2-20": 29/64, "5/8-11": 17/32,
+             "3/4-10": 21/32, "3/4-16": 11/16, "1-8": 7/8}
+    for thread, inch in chart.items():
+        assert tap_drill(thread)["answer"]["tap_drill_mm"] == pytest.approx(inch * 25.4, abs=0.012), thread
