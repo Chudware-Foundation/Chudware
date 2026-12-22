@@ -591,17 +591,7 @@ inline bool drawFwScenarioValue(const char* id, const char* label, nlohmann::jso
     if (std::strcmp(id, "registers") == 0 && value.is_object()) {
         changed = drawFwRegisters(value);
     } else if (numbers) {
-        std::string text = form::valueText(value);
-        const bool entered = kit::fieldText("value", label, &text, kit::FieldOpts().withTip("Numbers separated by commas."));
-        if (entered) {
-            nlohmann::json typed = text;
-            std::string refused;
-            if (form::checkValue(form::numberList("", label), value, typed, refused) && typed.is_array() && !typed.empty()) {
-                value = std::move(typed);
-                changed = true;
-            }
-        }
-        fwScenarioRefusal(entered, changed, "Enter numbers separated by commas.");
+        changed = form::drawNumbers(label, value);
     } else if (value.is_object() || value.is_array()) {
         if (depth < 24 && ImGui::TreeNodeEx("fields", ImGuiTreeNodeFlags_DefaultOpen, "%s (%zu)", label, value.size())) {
             if (value.is_object()) {

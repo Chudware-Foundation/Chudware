@@ -3055,7 +3055,7 @@ void simInteractiveTick(AppState& st) {
         if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
         break;
     case 222:
-        if (!siExpand("Hose and oil details", "Open the advanced handoff settings")) return;
+        if (!siExpand("Hose and oil details", "Open the hose and oil details")) return;
         if (siSetting("/default_length_mm", "1200")) siNext();
         break;
     case 223:
@@ -3459,8 +3459,22 @@ void simInteractiveTick(AppState& st) {
         }
         st.simManager->handleCommand(st, "sim_parameters");
         siGo(31); break;
+    // One field per time: add it, then type its value.
     case 31:
-        if (siSetting("/transient/frame_times_s", "0, 0.1, 0.2")) siNext();
+    case 312:
+    case 314:
+        if (!siSeek("/transient/frame_times_s/add", p)) return;
+        siGesture(p, p, false, "Add a time to save");
+        siGo(I.step == 31 ? 311 : I.step + 1);
+        break;
+    case 311:
+        if (siSetting("/transient/frame_times_s/0", "0")) siNext();
+        break;
+    case 313:
+        if (siSetting("/transient/frame_times_s/1", "0.1")) siNext();
+        break;
+    case 315:
+        if (siSetting("/transient/frame_times_s/2", "0.2")) siGo(32);
         break;
     case 32:
         if (siItem("On and off", p)) {

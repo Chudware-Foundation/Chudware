@@ -182,14 +182,19 @@ void validation() {
     CHECK(checkValue(number("/wallTempC", "Wall"), record, v, error) && v == 45.5);
 
     const Setting times = numberList("/sample_times_s", "Times", "s").atLeast(0.0);
-    v = " 0, 0.5;1 ";
+    v = json::array({0.0, 0.5, 1.0});
     CHECK(checkValue(times, record, v, error) && v == json({0.0, 0.5, 1.0}));
-    v = "0, soon";
-    CHECK(!checkValue(times, record, v, error) && v == "0, soon");
-    v = "0, -1";
+    v = json::array({0.0, nullptr});
     CHECK(!checkValue(times, record, v, error));
-    v = "";
+    v = json::array({0.0, -1.0});
+    CHECK(!checkValue(times, record, v, error));
+    v = json::array();
     CHECK(checkValue(times, record, v, error) && v.is_null());
+    v = json::array();
+    CHECK(!checkValue(Setting(times).required(), record, v, error));
+    v = json::array({1.0, 2.5, 4.0});  // whole numbers stay whole where one was stored
+    CHECK(checkValue(numberList("", "List"), json::array({1, 2}), v, error) && v[0].is_number_integer() &&
+          v[1] == 2.5 && v[2].is_number_integer());
 
     const Setting pairs = [] {
         Setting s = table("/interfaces/bonded", "Joined bodies", {"Body", "Body"}).atLeast(1);

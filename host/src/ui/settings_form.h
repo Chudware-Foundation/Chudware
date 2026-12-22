@@ -36,11 +36,15 @@ bool drawCard(const char* id, const char* title, const char* icon, const json& r
               const FormOptions& options = FormOptions());
 
 // Values the person names themselves (tool arguments, circuit parameters): one field per value,
-// buttons that add a number, a text or, with `toggles`, a yes/no, and one that removes each.
+// buttons that add a number, a text or, with `toggles`, a yes/no or a list, and one that removes each.
 // `newName` keeps the name being typed. Returns true when `values` changed.
 bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& newName,
                      const char* nameLabel, const char* nameHint, bool toggles,
                      const FormOptions& options = FormOptions());
+
+// A list of numbers outside a form: one field for each, with add and remove. It keeps at least
+// one number. Returns true when `list` changed.
+bool drawNumbers(const char* label, json& list);
 
 }  // namespace form
 }  // namespace ui

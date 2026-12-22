@@ -156,7 +156,7 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
   const json times = {{"t_end_s", s.thermTEndS}, {"dt_s", s.thermDtS}, {"t_init_c", s.thermTInitC}};
   out.push_back(form::numberList("/transient/frame_times_s", "Save results at", "s")
                     .in("Heating over time").atLeast(0.0).startingFrom(times).empty("Auto")
-                    .tip("Times to keep a temperature field for, separated by commas."));
+                    .tip("Times to keep a temperature field for."));
   out.push_back(form::choice("/transient/capacitance", "Heat storage model",
                              {{"lumped", "Lumped", "Stable, no overshoot. The usual choice."},
                               {"consistent", "Consistent", "Smoother in space, can overshoot."}})
@@ -179,7 +179,7 @@ void addVibration(std::vector<Setting> &out) {
                     .tip("Any direction instead of the axis picked above, as X, Y and Z."));
   out.push_back(form::numberList("/sweep_hz", "Frequencies", "Hz")
                     .in("Vibration input").above(0.0).empty("10 to 2,000 Hz")
-                    .tip("Frequencies to calculate the response at, separated by commas."));
+                    .tip("Frequencies to calculate the response at."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
                             {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)

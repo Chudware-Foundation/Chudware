@@ -211,21 +211,6 @@ bool inRange(const Setting& s, double v, std::string& error) {
     return true;
 }
 
-bool parseList(const std::string& typed, json& out) {
-    out = json::array();
-    const char* p = typed.c_str();
-    for (;;) {
-        while (*p == ' ' || *p == '\t' || *p == ',' || *p == ';') ++p;
-        if (!*p) return true;
-        char* end = nullptr;
-        const double v = std::strtod(p, &end);
-        if (end == p || !std::isfinite(v)) return false;
-        if (*end && *end != ' ' && *end != '\t' && *end != ',' && *end != ';') return false;
-        out.push_back(v);
-        p = end;
-    }
-}
-
 // A whole number stays a whole number in the record, as solvers check the type.
 json likeStored(const json& stored, double v) {
     if (stored.is_number_integer() && v == std::floor(v) && std::fabs(v) < 9.0e15)
@@ -513,31 +498,22 @@ bool checkValue(const Setting& s, const json& record, json& value, std::string& 
             return false;
         }
         return true;
-    case Kind::NumberList: {
-        if (value.is_string()) {
-            json list;
-            if (!parseList(value.get_ref<const std::string&>(), list)) {
-                error = "Enter numbers separated by commas, for example 0, 0.1, 0.2.";
-                return false;
-            }
-            if (list.empty()) {
-                if (!s.optional) { error = "Enter at least one number."; return false; }
-                value = json();
-                return true;
-            }
-            for (std::size_t i = 0; i < list.size(); ++i)
-                list[i] = likeStored(stored.is_array() && !stored.empty()
-                                         ? stored[std::min(i, stored.size() - 1)] : json(),
-                                     list[i].get<double>());
-            value = std::move(list);
+    case Kind::NumberList:
+        if (!value.is_array()) { error = "This list could not be read."; return false; }
+        if (value.empty()) {
+            if (!s.optional) { error = "Keep at least one number."; return false; }
+            value = json();
+            return true;
         }
-        if (!value.is_array()) { error = "Enter numbers separated by commas."; return false; }
-        for (const json& v : value) {
-            if (!finite(v)) { error = "Enter numbers separated by commas."; return false; }
-            if (!inRange(s, v.get<double>(), error)) return false;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+            if (!finite(value[i])) { error = "Enter a number in every row."; return false; }
+            const double v = value[i].get<double>();
+            if (!inRange(s, v, error)) return false;
+            if (!value[i].is_number_integer())
+                value[i] = likeStored(stored.is_array() && !stored.empty()
+                                          ? stored[std::min(i, stored.size() - 1)] : json(), v);
         }
         return true;
-    }
     case Kind::Table:
         if (!value.is_array()) { error = "Enter one row per point."; return false; }
         if (value.empty()) {
