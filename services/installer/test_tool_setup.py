@@ -337,13 +337,17 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     assert tool_setup.status()["state"] == "ready"
 
 
-@pytest.mark.parametrize("preload", [True, False], ids=["windows", "elsewhere"])
-def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch, preload):
+@pytest.mark.parametrize("windows, missing, preload", [
+    (True, "tool", True), (True, "copilot", True), (True, "", False), (False, "tool", False),
+], ids=["windows", "windows-copilot", "windows-installed", "elsewhere"])
+def test_setup_loads_the_tool_registry_before_its_thread_starts(
+        world, prepared, monkeypatch, windows, missing, preload):
     """The Store version hung at its first start when the setup thread and the prompt warm-up
     loaded the registry's DLLs at once. On Windows the caller loads them before the thread
-    exists; elsewhere it leaves them to the warm-up, off the worker's first reply. Either way
-    the status file says setup started before anything else happens."""
-    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", preload)
+    exists; elsewhere, and once everything is installed, it leaves them to the warm-up, off the
+    worker's first reply. Either way the status file says setup started before anything else
+    happens."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", windows)
     import importlib.abc
     import importlib.util
     import types
@@ -370,10 +374,14 @@ def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared,
 
     seen: list[str] = []
     monkeypatch.setattr(omp_runtime, "prepare", lambda: seen.append(tool_setup.status()["state"]) or {"state": "ready"})
+    monkeypatch.setattr(omp_runtime, "locate", lambda: None if missing == "copilot" else object())
     world.add("alpha")
+    if missing != "tool":
+        tool_setup.run()
     _background()
     assert loaded_on == ([threading.current_thread()] if preload else [])
-    assert seen == ["starting"] and tool_setup.status()["state"] == "ready"
+    assert seen == ["starting"]
+    assert tool_setup.status()["state"] == ("ready" if missing == "tool" else "idle")
 
 
 @pytest.mark.parametrize("second", ["ready", "failed"])

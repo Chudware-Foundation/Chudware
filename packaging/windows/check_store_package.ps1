@@ -69,10 +69,27 @@ function Start-Package([string] $trace) {
   }
   return $null
 }
+# Seconds from the window until a worker of this start answers requests, or $null. hostd starts
+# a new worker-stderr.log at every start.
+function Wait-Worker([datetime] $since) {
+  $log = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache\Roaming\Chudware\logs\worker-stderr.log"
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.Elapsed.TotalSeconds -lt 180) {
+    $file = Get-Item -LiteralPath $log -ErrorAction SilentlyContinue
+    if ($file -and $file.LastWriteTime -gt $since -and
+        (Select-String -LiteralPath $log -Pattern 'worker ready' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)) {
+      return [math]::Round($clock.Elapsed.TotalSeconds, 2)
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  return $null
+}
 $receivedBefore = Get-ReceivedBytes
+$startedAt = Get-Date
 $setupClock = [Diagnostics.Stopwatch]::StartNew()
 $measure.first_start_window_s = Start-Package (Join-Path $Out 'startup-trace-first.txt')
 if ($null -eq $measure.first_start_window_s) { $failures += 'The first start showed no window within three minutes' }
+$measure.first_start_worker_ready_s = Wait-Worker $startedAt
 $wanted = 'chudware', 'chudware-hostd', 'chudware-worker'
 $seen = @{}
 for ($i = 0; $i -lt 90 -and $seen.Count -lt $wanted.Count; $i++) {
@@ -170,6 +187,7 @@ Save-Logs 'logs-first-start'
 # A later start: everything from the package stopped, then started again with setup done.
 Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
+$startedAt = Get-Date
 $measure.later_start_window_s = Start-Package (Join-Path $Out 'startup-trace-later.txt')
 if ($null -eq $measure.later_start_window_s) { $failures += 'A later start showed no window within three minutes' }
 # The daemon on a later start: seconds from the window until a packaged hostd runs (null if none
@@ -184,6 +202,8 @@ while ($hostdClock.Elapsed.TotalSeconds -lt 120) {
   Start-Sleep -Milliseconds 250
 }
 if ($null -eq $measure.later_start_hostd_s) { $failures += 'A later start ran no daemon within two minutes' }
+$measure.later_start_worker_ready_s = Wait-Worker $startedAt
+if ($null -eq $measure.later_start_worker_ready_s) { $failures += 'No worker was ready within three minutes of a later start' }
 # Long enough for the worker and the starter part (both came at +134 s and +202 s on store.2).
 Start-Sleep -Seconds 180
 Save-Logs 'logs-later-start'
