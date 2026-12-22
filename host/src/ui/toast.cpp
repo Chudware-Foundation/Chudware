@@ -293,15 +293,25 @@ void drawToasts(AppState& st) {
             // Dismiss hit-area covers the card EXCEPT the action row (so the action button
             // below can claim its own clicks).
             bool hit = ImGui::InvisibleButton("hit", ImVec2(toastW, cardH - actionRowH));
-            bool firstFrameFallback = clicked && hovered && !ImGui::IsItemHovered();
+            // A press on the action row belongs to the button, which acts on release.
+            bool firstFrameFallback = clicked && hovered && mouse.y < p1.y - actionRowH &&
+                                      !ImGui::IsItemHovered();
             bool actionClicked = false;
             if (hasAction) {
-                ImGui::SetCursorPos(ImVec2(innerPad, cardH - actionRowH + 3.0f * scale));
-                ImGui::PushStyleColor(ImGuiCol_Button, withA(accent, 0.22f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, withA(accent, 0.40f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ui::Palette::toU32(pal.text));
-                actionClicked = ImGui::Button(t.actionLabel.c_str());
-                ImGui::PopStyleColor(3);
+                // Drawn on the card's own draw list: that one is above every window, so a normal
+                // button would be hidden behind the card.
+                const ImVec2 label = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.0f,
+                                                         t.actionLabel.c_str());
+                const ImVec2 inset(10.0f * scale, 4.0f * scale);
+                ImGui::SetCursorPos(ImVec2(innerPad, cardH - actionRowH + 1.0f * scale));
+                actionClicked = ImGui::InvisibleButton(
+                    "action", ImVec2(label.x + 2.0f * inset.x, label.y + 2.0f * inset.y));
+                const ImVec2 b0 = ImGui::GetItemRectMin(), b1 = ImGui::GetItemRectMax();
+                const bool over = ImGui::IsItemHovered();
+                dl->AddRectFilled(b0, b1, withA(accent, over ? 0.40f : 0.22f), 4.0f * scale);
+                dl->AddRect(b0, b1, withA(accent, 0.9f), 4.0f * scale, 0, 1.0f * scale);
+                dl->AddText(font, font->FontSize, ImVec2(b0.x + inset.x, b0.y + inset.y),
+                            withA(pal.text, 1.0f), t.actionLabel.c_str());
             }
             ImGui::End();
             ImGui::PopStyleColor();
