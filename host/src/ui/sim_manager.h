@@ -925,6 +925,8 @@ private:
     void openElectronicsPanel(AppState& st);
     void drawElectronicsPanel(AppState& st);
     void runElectronics(AppState& st);
+    bool solverOptionsBad() const;
+    bool dcSourceInCircuit() const;
     const char* electronicsRunBlocker(bool dispatchText) const;
     void selectElTrace(int idx);          // rebuild xs/ys from raw for probes[idx]
 

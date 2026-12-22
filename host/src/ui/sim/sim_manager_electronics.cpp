@@ -3,10 +3,12 @@
 
 #include <cfloat>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 
 #include "sim_common.h" // sim::warningsList — engine warnings as inline statuses
 #include "sim_fw_scenario.h"
+#include "../ecad/ecad_panel.h" // ecadSchematicSelection
 
 
 namespace ui {
@@ -27,6 +29,8 @@ bool gFwUartOpen = true;
 // thermal handoff is a send, not an analysis run: Setup -> Results (0 / 1).
 enum RunPage { kPageSetup = 0, kPageRun, kPageResults };
 int gElPage = kPageSetup;
+// One-shot: scroll the setup page to the card holding the run blocker.
+bool gElShowBlocker = false;
 int gFwPage = kPageSetup;
 int gHoPage = 0;
 
@@ -217,19 +221,39 @@ void SimManager::selectElTrace(int idx) {
   }
 }
 
+bool SimManager::solverOptionsBad() const {
+  return !el_.simParamsError.empty() ||
+         !std::isfinite(el_.reltol) || el_.reltol <= 0 ||
+         !std::isfinite(el_.vntol) || el_.vntol <= 0 ||
+         !std::isfinite(el_.gmin) || el_.gmin < 0 ||
+         el_.maxiter < 1 || el_.maxiter > 100000 ||
+         !std::isfinite(el_.tempC) || el_.tempC <= -273.15;
+}
+
+// True while the schematic's circuit is unknown: only a circuit that was read
+// can rule a source out.
+bool SimManager::dcSourceInCircuit() const {
+  const auto &devices = sim::jarr(el_.circuit, "devices");
+  if (devices.empty())
+    return true;
+  for (const auto &device : devices)
+    if (sim::jstr(device, "name") == el_.dcSource &&
+        (sim::jstr(device, "kind") == "V" || sim::jstr(device, "kind") == "I"))
+      return true;
+  return false;
+}
+
 const char *SimManager::electronicsRunBlocker(bool /*dispatchText*/) const {
   if (!el_.simParamsError.empty())
     return "Fix the expression parameters in Advanced (native parameters).";
-  if (!std::isfinite(el_.reltol) || el_.reltol <= 0 ||
-      !std::isfinite(el_.vntol) || el_.vntol <= 0 ||
-      !std::isfinite(el_.gmin) || el_.gmin < 0 ||
-      el_.maxiter < 1 || el_.maxiter > 100000 ||
-      !std::isfinite(el_.tempC) || el_.tempC <= -273.15)
+  if (solverOptionsBad())
     return "Set valid tolerances, conductance, iteration limit and temperature.";
   if (el_.analysis == 1) {
     const double span = (double)el_.dcStop - el_.dcStart;
     if (!el_.dcSource[0])
-      return "Name a voltage or current source for the DC sweep.";
+      return "Choose a voltage or current source for the DC sweep.";
+    if (!dcSourceInCircuit())
+      return "Choose a source of this schematic for the DC sweep.";
     if (!std::isfinite(el_.dcStart) || !std::isfinite(el_.dcStop) ||
         !std::isfinite(el_.dcStep) || el_.dcStep == 0.0f || span == 0.0 ||
         span * el_.dcStep < 0.0)
@@ -469,6 +493,13 @@ void SimManager::drawElectronicsPanel(AppState &st) {
   } else if (page == kPageSetup) {
     ImGui::BeginDisabled(elRunning_);
     bool changed = false;
+    // The footer's "Show me" scrolls to the first card that holds the problem.
+    const auto reveal = [&](bool bad) {
+      if (gElShowBlocker && bad) {
+        ImGui::SetScrollHereY(0.0f);
+        gElShowBlocker = false;
+      }
+    };
     if (kit::cardBegin("circuit", "Circuit", "sch_new")) {
       kit::FieldGroup g("ckt", "Schematic");
       std::vector<std::string> titles;
@@ -504,17 +535,33 @@ void SimManager::drawElectronicsPanel(AppState &st) {
       el_.xs.clear();
       el_.ys.clear();
     };
+    const auto probed = [&](const std::string &probe) {
+      return std::find(el_.setupProbes.begin(), el_.setupProbes.end(), probe) !=
+             el_.setupProbes.end();
+    };
+    const auto addProbe = [&](const std::string &probe) {
+      if (probed(probe))
+        return;
+      el_.setupProbes.push_back(probe);
+      invalidate();
+    };
+    const auto removeProbe = [&](const std::string &probe) {
+      el_.setupProbes.erase(
+          std::remove(el_.setupProbes.begin(), el_.setupProbes.end(), probe),
+          el_.setupProbes.end());
+      invalidate();
+    };
+    // Ground is the 0 V reference: probing it says nothing.
+    const auto deviceProbes = [](const nlohmann::json &device) {
+      std::vector<std::string> out;
+      for (const auto &node : sim::jarr(device, "nodes"))
+        if (node.is_string() && node != "0" && node != "gnd" && node != "GND")
+          out.push_back("V(" + node.get<std::string>() + ")");
+      return out;
+    };
     const auto addComponentProbes = [&](const nlohmann::json &device) {
-      for (const auto &node : sim::jarr(device, "nodes")) {
-        if (!node.is_string() || node == "0" || node == "gnd" || node == "GND")
-          continue;
-        const std::string probe = "V(" + node.get<std::string>() + ")";
-        if (std::find(el_.setupProbes.begin(), el_.setupProbes.end(), probe) ==
-            el_.setupProbes.end()) {
-          el_.setupProbes.push_back(probe);
-          invalidate();
-        }
-      }
+      for (const auto &probe : deviceProbes(device))
+        addProbe(probe);
     };
     auto refreshPalette = [&] {
       if (el_.palettePending)
@@ -558,7 +605,8 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     if (!elRunning_ && el_.paletteDocId != el_.docId && !el_.palettePending)
       refreshPalette();
     if (kit::cardBegin("circuit_palette", "Schematic palette", "sch_new")) {
-      kit::dimText("Click a source to sweep it. Components add their node probes. Copy-drop probes below.");
+      kit::dimText("Click a source to sweep it, a part to probe its nodes, or a probe "
+                   "to record it. Click again to take probes off.");
       if (kit::secondaryButton("Refresh schematic###refresh_palette"))
         refreshPalette();
       if (el_.palettePending)
@@ -575,11 +623,19 @@ void SimManager::drawElectronicsPanel(AppState &st) {
           continue;
         ImGui::PushID(name.c_str());
         const bool source = kind == "V" || kind == "I";
-        if (kit::secondaryButton((name + " · " + kind + "###component").c_str())) {
+        const std::string text = name + " · " + kind + "###component";
+        // Pressed: the source being swept, or a part whose nodes are all probed.
+        const auto nodes = deviceProbes(device);
+        const bool on = source ? el_.analysis == 1 && name == el_.dcSource
+                               : !nodes.empty() && std::all_of(nodes.begin(), nodes.end(), probed);
+        if (on ? kit::primaryButton(text.c_str()) : kit::secondaryButton(text.c_str())) {
           if (source) {
             std::snprintf(el_.dcSource, sizeof(el_.dcSource), "%s", name.c_str());
             el_.analysis = 1;
             invalidate();
+          } else if (on) {
+            for (const auto &probe : nodes)
+              removeProbe(probe);
           } else
             addComponentProbes(device);
         }
@@ -596,11 +652,13 @@ void SimManager::drawElectronicsPanel(AppState &st) {
           available.push_back("I(" + sim::jstr(device, "name") + ")");
       for (const auto &probe : available) {
         ImGui::PushID(probe.c_str());
-        if (kit::secondaryButton((probe + "###probe").c_str()) &&
-            std::find(el_.setupProbes.begin(), el_.setupProbes.end(), probe) ==
-                el_.setupProbes.end()) {
-          el_.setupProbes.push_back(probe);
-          invalidate();
+        const std::string text = probe + "###probe";
+        const bool on = probed(probe);
+        if (on ? kit::primaryButton(text.c_str()) : kit::secondaryButton(text.c_str())) {
+          if (on)
+            removeProbe(probe);
+          else
+            addProbe(probe);
         }
         electronicsDragSource(kCircuitPayload, el_.docId, "probe", probe);
         ImGui::PopID();
@@ -612,7 +670,29 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     }
     kit::cardEnd();
     if (kit::cardBegin("probe_setup", "Probes", "spec_check")) {
-      kit::secondaryButton("Copy-drop a native probe here###probe_drop");
+      // Also the drop target for the palette's probes and parts.
+      if (kit::secondaryButton("Probe schematic selection###probe_drop")) {
+        std::vector<std::string> nets, refs;
+        ui::ecadSchematicSelection(el_.docId, nets, refs);
+        std::vector<std::string> found;
+        for (const auto &node : sim::jarr(el_.circuit, "nodes"))
+          if (node.is_string() && node != "0" && node != "gnd" && node != "GND" &&
+              std::find(nets.begin(), nets.end(), node.get<std::string>()) != nets.end())
+            found.push_back("V(" + node.get<std::string>() + ")");
+        for (const auto &device : sim::jarr(el_.circuit, "devices"))
+          if (std::find(refs.begin(), refs.end(), sim::jstr(device, "name")) != refs.end())
+            for (const auto &probe : deviceProbes(device))
+              found.push_back(probe);
+        for (const auto &probe : found)
+          addProbe(probe);
+        if (found.empty())
+          st.toast(ui::ToastLevel::Info,
+                   nets.empty() && refs.empty()
+                       ? "Select wires, pins or parts on the schematic first."
+                       : "Nothing selected on the schematic has a node to probe.");
+      }
+      kit::itemTooltip("Probes the wires, pins and parts selected on the schematic. "
+                       "Palette items can be dropped here too.");
       std::string component;
       if (!elRunning_ && electronicsDrop(kCircuitComponentPayload, el_.docId,
                                          "component", component))
@@ -630,11 +710,8 @@ void SimManager::drawElectronicsPanel(AppState &st) {
           if (sim::jstr(device, "kind") == "V" &&
               dropped == "I(" + sim::jstr(device, "name") + ")")
             exists = true;
-        if (exists && std::find(el_.setupProbes.begin(), el_.setupProbes.end(),
-                                dropped) == el_.setupProbes.end()) {
-          el_.setupProbes.push_back(dropped);
-          invalidate();
-        }
+        if (exists)
+          addProbe(dropped);
       }
       for (size_t i = 0; i < el_.setupProbes.size();) {
         bool removed = false;
@@ -651,12 +728,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
       kit::fieldText("expression", "Expression", el_.manualProbe,
                      sizeof(el_.manualProbe));
       if (kit::secondaryButton("Add expression###add_probe") && el_.manualProbe[0]) {
-        const std::string probe = el_.manualProbe;
-        if (std::find(el_.setupProbes.begin(), el_.setupProbes.end(), probe) ==
-            el_.setupProbes.end()) {
-          el_.setupProbes.push_back(probe);
-          invalidate();
-        }
+        addProbe(el_.manualProbe);
         el_.manualProbe[0] = '\0';
       }
       if (el_.setupProbes.empty())
@@ -664,6 +736,10 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     }
     kit::cardEnd();
 
+    // Every analysis card holds the first of electronicsRunBlocker()'s reasons
+    // unless it is a solver option, whose card follows.
+    const bool solverBad = solverOptionsBad();
+    reveal(electronicsRunBlocker(false) && !solverBad);
     if (el_.analysis == 1) {
       if (kit::cardBegin("dc", kAn[1], "freq_range")) {
         kit::FieldGroup g("dc", "Source");
@@ -678,15 +754,34 @@ void SimManager::drawElectronicsPanel(AppState &st) {
             : std::fabs(span / el_.dcStep) > 1000000.0
                 ? "Over the one-million-point solver limit."
                 : nullptr;
-        changed |= kit::fieldText("src", "Source", el_.dcSource, sizeof(el_.dcSource),
-                       kit::FieldOpts()
-                           .withHint("V1")
-                           .withRequired()
-                           .withTip("Independent voltage (V\xe2\x80\xa6) or "
-                                    "current (I\xe2\x80\xa6) source to sweep.")
-                           .withIssue(el_.dcSource[0] ? nullptr
-                                                      : "Name the source to "
-                                                        "sweep."));
+        const char *sourceIssue =
+            !el_.dcSource[0]        ? "Choose the source to sweep."
+            : !dcSourceInCircuit() ? "This schematic has no such source."
+                                    : nullptr;
+        const auto sourceOpts = kit::FieldOpts()
+                                    .withRequired()
+                                    .withTip("Independent voltage or current source "
+                                             "to sweep. Clicking one in the palette "
+                                             "picks it here.")
+                                    .withIssue(sourceIssue);
+        std::vector<std::string> sources;
+        for (const auto &device : sim::jarr(el_.circuit, "devices"))
+          if (sim::jstr(device, "kind") == "V" || sim::jstr(device, "kind") == "I")
+            sources.push_back(sim::jstr(device, "name"));
+        // Typed only while the schematic's sources are not known.
+        if (sources.empty())
+          changed |= kit::fieldText("src", "Source", el_.dcSource, sizeof(el_.dcSource),
+                                    kit::FieldOpts(sourceOpts).withHint("V1"));
+        else {
+          const auto at = std::find(sources.begin(), sources.end(), el_.dcSource);
+          int pick = at == sources.end() ? -1 : (int)(at - sources.begin());
+          if (kit::fieldCombo("src", "Source", &pick, sources,
+                              kit::FieldOpts(sourceOpts).withHint("Choose a source")) &&
+              pick >= 0) {
+            std::snprintf(el_.dcSource, sizeof(el_.dcSource), "%s", sources[pick].c_str());
+            changed = true;
+          }
+        }
         std::string source;
         if (!elRunning_ && electronicsDrop(kCircuitPayload, el_.docId, "source", source)) {
           for (const auto &device : sim::jarr(el_.circuit, "devices"))
@@ -711,7 +806,10 @@ void SimManager::drawElectronicsPanel(AppState &st) {
         hz.withUnit(kit::Unit::Hz).withMin(1.0e-6);
         static const char *const scales[] = {"Decade", "Octave", "Linear"};
         changed |= kit::fieldEnum("spacing", "Spacing", &el_.acScale, scales, 3);
-        changed |= kit::fieldNumber("f0", "Start frequency", &el_.acStartHz, hz);
+        changed |= kit::fieldNumber("f0", "Start frequency", &el_.acStartHz,
+                         kit::FieldOpts(hz).withIssue(
+                             std::isfinite(el_.acStartHz) && el_.acStartHz > 0
+                                 ? nullptr : "Must be above zero."));
         changed |= kit::fieldNumber("f1", "Stop frequency", &el_.acStopHz,
                          kit::FieldOpts(hz).withIssue(
                              el_.acStopHz <= el_.acStartHz
@@ -719,39 +817,56 @@ void SimManager::drawElectronicsPanel(AppState &st) {
                                  : nullptr));
         changed |= kit::fieldInt("n", "Points", &el_.acPoints,
                       kit::FieldOpts().withMin(2).withTip(
-                          "Samples per decade/octave, or total samples for linear spacing."));
+                          "Samples per decade/octave, or total samples for linear spacing.")
+                          .withIssue(el_.acPoints < 2 ? "At least 2 points." : nullptr));
       }
       kit::cardEnd();
     } else if (el_.analysis == 3) {
       if (kit::cardBegin("tran", kAn[3], "freq_range")) {
         kit::FieldGroup g("tran", "Stop time");
         changed |= kit::fieldNumber("stop", "Stop time", &el_.tranStopMs,
-                         kit::FieldOpts().withUnit(kit::Unit::ms).withMin(1e-6));
+                         kit::FieldOpts().withUnit(kit::Unit::ms).withMin(1e-6).withIssue(
+                             std::isfinite(el_.tranStopMs) && el_.tranStopMs > 0
+                                 ? nullptr : "Must be above zero."));
         changed |= kit::fieldNumber(
             "step", "Time step", &el_.tranStepUs,
             kit::FieldOpts()
                 .withUnit(kit::Unit::us)
                 .withMin(1e-6)
                 .withTip("Maximum solver step.")
-                .withIssue(el_.tranStepUs * 1e-3f >= el_.tranStopMs
+                .withIssue(!(el_.tranStepUs > 0) ? "Must be above zero."
+                           : el_.tranStepUs * 1e-3f >= el_.tranStopMs
                                ? "Must be shorter than the stop time."
                                : nullptr));
         changed |= kit::fieldNumber("record_start", "Record from", &el_.tranStartMs,
-                         kit::FieldOpts().withUnit(kit::Unit::ms).withMin(0));
+                         kit::FieldOpts().withUnit(kit::Unit::ms).withMin(0)
+                             .withTip("Results before this time are not kept.")
+                             .withIssue(el_.tranStartMs >= el_.tranStopMs
+                                            ? "Must be before the stop time." : nullptr));
         changed |= kit::fieldCheckbox("uic", "Use initial conditions", &el_.tranUic);
       }
       kit::cardEnd();
     }
+    reveal(solverBad);
     if (kit::cardBegin("solver_options", "Native solver options", "spec_check")) {
       kit::FieldGroup g("options", "Relative tolerance");
-      changed |= kit::fieldNumber("reltol", "Relative tolerance", &el_.reltol);
+      const auto above = [](double v) -> const char * {
+        return std::isfinite(v) && v > 0 ? nullptr : "Must be above zero.";
+      };
+      changed |= kit::fieldNumber("reltol", "Relative tolerance", &el_.reltol,
+                       kit::FieldOpts().withIssue(above(el_.reltol)));
       changed |= kit::fieldNumber("vntol", "Voltage tolerance", &el_.vntol,
-                       kit::FieldOpts().withUnit(kit::Unit::V));
-      changed |= kit::fieldNumber("gmin", "Minimum conductance", &el_.gmin);
+                       kit::FieldOpts().withUnit(kit::Unit::V).withIssue(above(el_.vntol)));
+      changed |= kit::fieldNumber("gmin", "Minimum conductance", &el_.gmin,
+                       kit::FieldOpts().withIssue(
+                           std::isfinite(el_.gmin) && el_.gmin >= 0
+                               ? nullptr : "Must not be negative."));
       changed |= kit::fieldInt("maxiter", "Newton iterations", &el_.maxiter,
                     kit::FieldOpts().withRange(1, 100000));
       changed |= kit::fieldNumber("temp", "Temperature", &el_.tempC,
-                       kit::FieldOpts().withUnit(kit::Unit::DegC));
+                       kit::FieldOpts().withUnit(kit::Unit::DegC).withIssue(
+                           std::isfinite(el_.tempC) && el_.tempC > -273.15
+                               ? nullptr : "Must be above absolute zero."));
       // CollapsingHeader does not push a scope: the established ##sim_params
       // input ID and its audit label remain exactly the same.
       const bool advanced = ImGui::CollapsingHeader(
@@ -954,8 +1069,8 @@ void SimManager::drawElectronicsPanel(AppState &st) {
   a.primaryAsSecondary = rerun;
   a.blocker = elBlocker;
   a.primaryEnabled = !elBlocker && !elRunning_;
-  if (haveSch && elBlocker && page != kPageSetup && !elRunning_)
-    a.secondaryLabel = "Go to Setup";
+  if (haveSch && elBlocker && !elRunning_)
+    a.secondaryLabel = page != kPageSetup ? "Go to Setup" : "Show me";
   a.running = elRunning_;
   a.stage = "Solving the netlist";
   a.elapsed = ImGui::GetTime() - gElRunStart;
@@ -967,6 +1082,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     break;
   case kit::FooterAction::Secondary:
     gElPage = kPageSetup;
+    gElShowBlocker = true;
     break;
   default:
     break;
@@ -1202,8 +1318,32 @@ void SimManager::drawEmulationPanel(AppState &st) {
                      sizeof(fwsim_.asserts),
                      kit::FieldOpts()
                          .withHint("uart:hello; gpio:PA5=1")
-                         .withTip("';'-separated checks against the emulated "
-                                  "run (UART text, GPIO levels)."));
+                         .withTip("';'-separated checks against the emulated run. "
+                                  "Click a check below to add it, then set its pin, "
+                                  "text and times."));
+      // One valid example per check the emulator evaluates.
+      static const struct { const char *label, *text, *tip; } kChecks[] = {
+          {"UART text", "uart:hello", "The text appears on the UART."},
+          {"UART text by time", "uart_within:hello@100ms", "The text appears on the UART within the time."},
+          {"Pin level", "gpio:PA5=1", "The pin ends the run at this level."},
+          {"Pin level at time", "gpio:PA5=1@>10ms", "The pin reaches this level after (>) or before (<) the time."},
+          {"Pin toggles", "toggles:PA5>=2", "How often the pin changes level."},
+          {"Pin period", "period:PA5=100ms+-5ms", "The pin's period, within a tolerance."}};
+      kit::chipFlowBegin("add_checks");
+      for (const auto &check : kChecks) {
+        kit::chipFlowItem(ImGui::CalcTextSize(check.label).x +
+                          2.0f * ImGui::GetStyle().FramePadding.x);
+        const std::string label = std::string("+ ") + check.label + "###add_" + check.label;
+        const std::size_t used = std::strlen(fwsim_.asserts);
+        const bool room = used + 2 + std::strlen(check.text) < sizeof(fwsim_.asserts);
+        if (kit::secondaryButton(label.c_str(), room, "The assertion list is full.")) {
+          std::snprintf(fwsim_.asserts + used, sizeof(fwsim_.asserts) - used, "%s%s",
+                        used ? "; " : "", check.text);
+          changed = true;
+        }
+        kit::itemTooltip(check.tip);
+      }
+      kit::chipFlowEnd();
       changed |= kit::fieldNumber("dur", "Run time", &fwsim_.durationMs,
                        kit::FieldOpts()
                            .withUnit(kit::Unit::ms)
