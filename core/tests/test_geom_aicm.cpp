@@ -20,6 +20,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -27,6 +28,7 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
@@ -52,6 +54,7 @@
 
 #include "geom/aicm.h"
 #include "geom/features.h"
+#include "geom/curves.h"
 #include "geom/tessellate.h"
 #include "util/thread_pool.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
@@ -520,4 +523,29 @@ TEST_CASE("a swept tube keeps its volume with few triangles") {
     const double off = meshed.Mass() / exact.Mass() - 1.0;
     CHECK(std::abs(off) < 1.5e-3);
     MESSAGE("tube: " << got.tris << " triangles, volume off by " << off);
+}
+
+// A coil bends the wire a little and the wire's own round a lot. Following the edges inside such
+// a face saves few triangles one way and costs many the other: the spring of a shock came to twice as many.
+TEST_CASE("a coil spring gets no more triangles than from BRepMesh") {
+    const TopoDS_Wire spine = geom::make_helix(12.0, 60.0, 20.0, 0.0, 0.0, false);
+    gp_Pnt start;
+    gp_Vec along;
+    BRepAdaptor_CompCurve(spine).D1(0.0, start, along);
+    const TopoDS_Wire ring = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(start, gp_Dir(along)), 3.0)).Edge()).Wire();
+    const TopoDS_Shape coil = BRepOffsetAPI_MakePipe(spine, BRepBuilderAPI_MakeFace(ring).Face()).Shape();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, coil);
+    IMeshTools_Parameters params;
+    params.Deflection = d.lin;
+    params.Angle = d.ang;
+    BRepMesh_IncrementalMesh plain(coil, params);
+    const MeshCounts before = mesh_counts(coil);
+    BRepTools::Clean(coil);
+    geom::mesh_body(coil, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(coil);
+    CHECK(got.unmeshed == 0);
+    CHECK(got.tris <= before.tris);
+    MESSAGE("coil: " << got.tris << " triangles, BRepMesh " << before.tris);
 }

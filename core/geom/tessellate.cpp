@@ -615,8 +615,10 @@ public:
         this->getRangeSplitter().by = by;
         // OCCT lets the inside of a face turn twice as far per triangle as its edges. The excess
         // triangles used to hide that; without them a swept tube would be measurably thinner
-        // than a cylinder, so follow the edges.
-        if (by.first > 1.0 || by.second > 1.0) own.AngleInterior = params.Angle;
+        // than a cylinder, so follow the edges. The count grows with the square of the angle, so
+        // tighten it no further than the triangles saved: a coil spring saves only a few.
+        own.AngleInterior = std::max(params.Angle,
+                                     params.AngleInterior / std::sqrt(by.first * by.second));
         Base::Perform(face, own, range);
     }
 };
