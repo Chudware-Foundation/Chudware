@@ -2115,26 +2115,6 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
     failNow("Vibration: modal basis dimensions or values are invalid");
     return;
   }
-  // Part mass from the solid volume at the material density (eval_mass, same
-  // source the MCP tool uses). Sync call but sub-second (pure B-rep volume
-  // integral).
-  double massKg = 0.0;
-  double dens = 0.0;
-  finiteNumber(prep->resolvedMaterial, "density_g_cm3", dens);
-  if (!record.contains("total_mass_kg") && dens > 0 && !docId.empty()) {
-    nlohmann::json r,
-        p = {{"doc_id", docId}, {"density_g_cm3", dens}};
-    std::string e;
-    double massG = 0.0;
-    if (st.worker.call("eval_mass", p, r, e, 15000) && r.is_object() &&
-        !r.contains("code") && r.value("ok", true) &&
-        finiteNumber(r, "mass_g", massG))
-      massKg = massG / 1000.0;
-  }
-  if (!record.contains("total_mass_kg") && massKg <= 0.0) {
-    failNow("Vibration: part mass unknown (set a material with density)");
-    return;
-  }
   double dir[3] = {0, 0, 0};
   int direction = s.frDir;
   double zeta = s.frZeta, baseG = s.frBaseG;
@@ -2149,14 +2129,14 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   nlohmann::json params = {
       {"freqs_hz", modalRes["freqs_hz"]},
       {"mode_shapes", modalRes["mode_shapes"]},
+      {"participation", modalRes.value("participation", nlohmann::json::array())},
       {"n_nodes", modalRes.value("n_nodes", 0)},
-      {"total_mass_kg", massKg},
       {"excitation_dir", {dir[0], dir[1], dir[2]}},
       {"zeta", zeta},
       {"base_accel_g", baseG},
   };
   copyNativeKeys(params, record,
-                 {"total_mass_kg", "excitation_dir", "zeta", "base_accel_g",
+                 {"excitation_dir", "zeta", "base_accel_g",
                   "sweep_hz", "psd_breakpoints", "vibration_spec"});
   advRunning_ = true;
   advRunningStudyId_ = s.id;

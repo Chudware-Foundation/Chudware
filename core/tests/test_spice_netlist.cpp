@@ -3,10 +3,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "sim/netlist.h"
 #include "sim/spice.h"
@@ -566,4 +569,118 @@ TEST_CASE("spice_simulate: transient tstart controls the published trace window"
           doctest::Approx(1e-6).epsilon(1e-12));
     CHECK(result["tran"]["traces"]["V(out)"].size() ==
           result["tran"]["x_t"].size());
+}
+
+// ---- device models against an independent simulator -----------------------------------------
+// Reference values: ngspice 47, reltol 1e-6, same decks.
+namespace {
+const std::string k2N3904 =
+    ".model QM NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m "
+    "XTB=1.5 BR=.7371 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 CJE=4.493p MJE=.2593 VJE=.75 "
+    "TR=239.5n TF=301.2p)\n";
+}
+
+TEST_CASE("spice devices: operating points match ngspice") {
+    struct Case {
+        std::string deck;
+        std::vector<std::pair<std::string, double>> expected;
+        int temp = 27;
+    };
+    const std::string stage =
+        "V1 vcc 0 12\nRB vcc b 47k\nRC vcc c 100\nQ1 c b e QM\nRE e 0 10\n" + k2N3904;
+    const std::vector<Case> cases = {
+        {"V1 a 0 12\nR1 a b 1k\nD1 0 b DM\n.model DM D(IS=1e-14 N=1 BV=5.1 IBV=1e-3)\n",
+         {{"b", 5.149771}}},
+        {"V1 a 0 12\nR1 a b 100\nD1 0 b DM\n.model DM D(IS=1e-14 BV=5.1 IBV=5e-3 RS=8)\n",
+         {{"b", 5.671897}}},
+        {"V1 vcc 0 12\nRB vcc b 1meg\nRC vcc c 2k\nQ1 c b 0 QM\n"
+         ".model QM NPN(IS=1e-15 BF=150 VAF=50)\n", {{"b", 0.7282578}, {"c", 8.118659}}},
+        {"V1 vcc 0 10\nRB b 0 1meg\nRC c 0 2k\nQ1 c b vcc QM\n"
+         ".model QM PNP(IS=1e-15 BF=120 VAF=60)\n", {{"b", 9.282536}, {"c", 2.480378}}},
+        {"V1 vcc 0 5\nRB vcc b 10k\nRC vcc c 1k\nQ1 c b 0 QM\n"
+         ".model QM NPN(IS=1e-15 BF=100 BR=2)\n", {{"b", 0.7611718}, {"c", 0.05474245}}},
+        {stage, {{"b", 1.13288}, {"c", 8.357907}, {"e", 0.3665215}}},
+        {stage, {{"b", 1.142247}, {"c", 7.526984}, {"e", 0.4496118}}, 85},
+        {"V1 d1 0 10\nVG g 0 2.5\nRD d1 d 5k\nM1 d g 0 0 MM W=20u L=1u\n"
+         ".model MM NMOS(LEVEL=1 VTO=0.8 KP=50u LAMBDA=0.02)\n", {{"d", 2.42464}}},
+        // Drain below source: the channel conducts backwards, then the body diode does.
+        {"V1 s1 0 -0.4\nVG g 0 3\nR1 s1 s 1k\nM1 s g 0 0 MM W=20u L=1u\n"
+         ".model MM NMOS(LEVEL=1 VTO=0.8 KP=50u)\n", {{"s", -0.1226495}}},
+        {"V1 s1 0 -5\nVG g 0 0\nR1 s1 s 1k\nM1 s g 0 0 MM W=20u L=1u\n"
+         ".model MM NMOS(LEVEL=1 VTO=0.8 KP=50u)\n", {{"s", -0.6928876}}},
+        {"V1 vdd 0 5\nVG g 0 2.5\nRD d 0 10k\nM1 d g vdd vdd MM W=20u L=1u\n"
+         ".model MM PMOS(LEVEL=1 VTO=-0.8 KP=20u LAMBDA=0.03)\n", {{"d", 4.212376}}},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.deck);
+        json circuit = parse_netlist(c.deck);
+        circuit["params"]["TEMP"] = c.temp;
+        json probes = json::array();
+        for (const auto& [node, value] : c.expected) probes.push_back("V(" + node + ")");
+        const json r = spice_simulate(
+            circuit, {{"analyses", json::array({json{{"type", "op"}}})}, {"probes", probes}});
+        REQUIRE(r["convergence"]["op"].get<bool>());
+        CHECK_FALSE(r.contains("ignored_params"));
+        for (const auto& [node, value] : c.expected)
+            CHECK(r["op"]["V(" + node + ")"].get<double>() == doctest::Approx(value).epsilon(2e-4));
+    }
+}
+
+TEST_CASE("spice devices: 2N3904 amplifier gain matches ngspice to 100 MHz") {
+    const json circuit = parse_netlist(
+        "V1 vcc 0 12\nVI in 0 AC 1\nRS in n 50\nC1 n b 10u\nRB vcc b 330k\nRC vcc c 1k\n"
+        "Q1 c b 0 QM\n" + k2N3904);
+    const json r = spice_simulate(
+        circuit, {{"analyses", json::array({json{{"type", "ac"}, {"sweep", "dec"}, {"points", 1},
+                                                 {"fstart", 1e3}, {"fstop", 1e8}}})},
+                  {"probes", json::array({"V(c)"})}});
+    const json& gain = r["ac"]["mag"]["V(c)"];
+    REQUIRE(gain.size() == 6);
+    CHECK(gain[0].get<double>() == doctest::Approx(182.58293).epsilon(1e-3));
+    CHECK(gain[3].get<double>() == doctest::Approx(180.90657).epsilon(1e-3));
+    CHECK(gain[4].get<double>() == doctest::Approx(107.35115).epsilon(1e-3));
+    CHECK(gain[5].get<double>() == doctest::Approx(13.061917).epsilon(1e-3));
+}
+
+// Stored charge keeps a switch conducting after its drive is gone. Without it the diode stops
+// at once and the transistor turns off early; both waveforms used to be wrong by the full swing.
+TEST_CASE("spice devices: switching delays match ngspice") {
+    struct Case {
+        std::string deck, node;
+        double tstep, tstop;
+        std::vector<std::pair<double, double>> expected;
+    };
+    const std::vector<Case> cases = {
+        {"V1 vcc 0 5\nVI in 0 PULSE(0 5 1u 10n 10n 2u 10u)\nR1 in b 10k\nR2 vcc c 1k\nQ1 c b 0 QM\n"
+         ".model QM NPN(IS=1e-15 BF=100 TF=0.5n TR=50n CJE=5p CJC=3p)\n", "c", 2e-9, 4.5e-6,
+         {{1.2e-6, 0.0721}, {1.5e-6, 0.0708}, {3.05e-6, 0.0947}, {3.3e-6, 4.9936}, {4e-6, 5.0}}},
+        {"V1 a 0 PULSE(5 -5 1u 10n 10n 5u 20u)\nR1 a b 1k\nD1 b 0 DM\n"
+         ".model DM D(IS=1e-14 TT=100n CJO=20p)\n", "b", 1e-9, 1.5e-6,
+         {{1.03e-6, 0.6745}, {1.06e-6, 0.6012}, {1.1e-6, -4.8633}, {1.2e-6, -5.0}}},
+    };
+    for (const Case& c : cases) {
+        const std::string probe = "V(" + c.node + ")";
+        const json r = spice_simulate(
+            parse_netlist(c.deck),
+            {{"analyses", json::array({json{{"type", "tran"}, {"tstep", c.tstep}, {"tstop", c.tstop}}})},
+             {"probes", json::array({probe})}});
+        REQUIRE(r["convergence"]["tran"].get<bool>());
+        const auto t = r["tran"]["x_t"].get<std::vector<double>>();
+        const auto v = r["tran"]["traces"][probe].get<std::vector<double>>();
+        for (const auto& [time, value] : c.expected) {
+            const std::size_t k = std::lower_bound(t.begin(), t.end(), time - 1e-15) - t.begin();
+            REQUIRE(k > 0);
+            const double w = (time - t[k - 1]) / (t[k] - t[k - 1]);
+            CAPTURE(time);
+            CHECK(std::abs(v[k - 1] + w * (v[k] - v[k - 1]) - value) < 0.02);
+        }
+    }
+}
+
+TEST_CASE("spice devices: unused model parameters are reported, not dropped") {
+    const json r = spice_simulate(
+        parse_netlist("V1 a 0 5\nR1 a b 1k\nQ1 b b 0 QM\n.model QM NPN(IS=1e-15 BF=100 RB=10)\n"),
+        {{"analyses", json::array({json{{"type", "op"}}})}, {"probes", json::array({"V(b)"})}});
+    REQUIRE(r.contains("ignored_params"));
+    CHECK(r["ignored_params"] == json::array({"Q1.RB"}));
 }

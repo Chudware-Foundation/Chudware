@@ -85,7 +85,6 @@ MODAL_TOL = 0.05          # 5 % — justified in the module docstring
 RIGID_HZ = 0.5            # rigid-body modes read ~1e-3 Hz; 1st elastic is >100 Hz
 
 # Exact box mass: V = L*B*H mm^3; 1 mm^3 = 1e-3 cm^3; m = V_cm3 * rho_g_cm3 / 1000 kg.
-MASS_KG = (L_MM * B_MM * H_MM * 1e-3) * STEEL["density_g_cm3"] / 1000.0   # 9.42 kg
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +289,7 @@ def _freq_response(res: dict, **over):
         "freqs_hz": res["freqs_hz"],
         "mode_shapes": res["mode_shapes"][:n_modes * int(res["n_nodes"]) * 3],
         "n_nodes": int(res["n_nodes"]),
-        "total_mass_kg": MASS_KG,
+        "participation": res["participation"],
         "excitation_dir": [0.0, 0.0, 1.0],   # thin direction = 1st bending plane
         "zeta": 0.02,
     }
@@ -316,9 +315,9 @@ def test_frequency_response_peaks_at_first_mode():
     # mode shapes, Gamma/m for the uniform clamped-free fundamental is the classic
     # participation ratio  integral(phi) / integral(phi^2) = 0.3915/0.25 = 1.566
     # (Craig & Kurdila 2e, Sec. 12.3 / Table 8.1 mode shape), so the expected peak
-    # is ~1.566 * 25.02 = 39.2 g per 1 g base input. Allow +/-15 % for the 3D
-    # (non-slender-theory) mode shape and the sweep-grid offset from exact r = 1.
-    assert _rel_err(harm["peak_accel_g"], 1.566 * 25.02) < 0.15, harm["peak_accel_g"]
+    # is ~1.566 * 25.02 = 39.2 g per 1 g base input. 2 % covers the shear
+    # deformation theory leaves out and the sweep-grid offset from exact r = 1.
+    assert _rel_err(harm["peak_accel_g"], 1.566 * 25.02) < 0.02, harm["peak_accel_g"]
     # per-mode bookkeeping: mode 1 must be present at f1.
     assert any(abs(pm["freq_hz"] - f1) < 1e-6 for pm in harm["per_mode"])
 

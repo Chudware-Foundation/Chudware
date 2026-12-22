@@ -243,7 +243,9 @@ def _sim_freq_response(params: dict) -> dict:
         if not any(f >= 0.5 for f in freqs):
             raise ValueError("modal result has no elastic mode at or above 0.5 Hz")
         n_nodes = _positive_int_param(params, "n_nodes", 0)
-        mass = _finite_param(params, "total_mass_kg", 0.0, positive=True)
+        participation = params.get("participation")
+        if not isinstance(participation, (list, tuple)) or not participation:
+            raise ValueError("need participation from a modal solve; re-run the modal study")
         direction_raw = params.get("excitation_dir")
         direction_raw = [0.0, 0.0, 1.0] if direction_raw is None else direction_raw
         if not isinstance(direction_raw, (list, tuple)) or len(direction_raw) != 3:
@@ -268,13 +270,13 @@ def _sim_freq_response(params: dict) -> dict:
 
         harmonic = harmonic_response(
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-            total_mass_kg=mass, excitation_dir=excitation_dir, sweep_hz=sweep,
+            participation=participation, excitation_dir=excitation_dir, sweep_hz=sweep,
             zeta=zeta, base_accel_g=base_accel)
         psd_input = params.get("psd_breakpoints")
         if psd_input:
             random: dict = miles_response(
                 freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-                total_mass_kg=mass, excitation_dir=excitation_dir,
+                participation=participation, excitation_dir=excitation_dir,
                 psd_breakpoints=psd_input, zeta=zeta)
             random["ok"] = True
         else:
