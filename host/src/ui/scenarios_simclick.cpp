@@ -1,6 +1,7 @@
 #include "scenarios_internal.h"
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
+#include "../app_commands.h"
 #include "../renderer.h"
 #include "ecad/ecad_mirror.h"
 #include "ecad/ecad_panel.h"
@@ -69,6 +70,7 @@ static bool simClickPress(const char* label) {
     if (C.input.phase > 0) return C.input.click(C.input.point);
     const auto* item = shotItem(label);
     if (!item) { shotScrollTo(label); return false; }
+    if (!item->value("enabled", true)) return false;
     C.window = item->value("window", std::string());
     const ImVec2 at = shotPoint(*item);
     if (at.x != C.seenAt.x || at.y != C.seenAt.y) { C.seenAt = at; return false; }
@@ -502,14 +504,20 @@ static void simClickBuild(SimClickShot& C) {
         return true;
     });
     step("motion_study", [](AppState& st) {
-        if (!st.simManager || !st.hasDocMesh) return false;
+        // Studies are refused until the new assembly's own list is read.
+        const auto context = ui::commandContext(st);
+        if (!st.simManager || !st.hasDocMesh || context.studyListPending || !context.studyFactsCurrent) return false;
         st.activeWorkspace = AppState::Workspace::Simulate;
         st.leftPaneTab = AppState::LP_Simulation;
         st.simManager->handleCommand(st, "sim_new_motion");
         return true;
     });
     const auto motion = [](AppState& st) { return st.simManager->activeStudyDefinition().value("motion", json::object()); };
-    step("motion_setup", [](AppState& st) { st.simManager->handleCommand(st, "sim_motion_setup"); return true; });
+    step("motion_setup", [](AppState& st) {
+        if (ui::commandContext(st).simCreationPending || st.simManager->activeStudyDefinition().empty()) return false;
+        st.simManager->handleCommand(st, "sim_motion_setup");
+        return true;
+    });
     press("joint_tool", "Pick in 3D view");
     world("joint_on_arm", {0, 0, 60});
     step("joint_driven", [=](AppState& st) {
