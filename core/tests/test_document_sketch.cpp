@@ -1659,6 +1659,33 @@ TEST_CASE("the ops reply carries B-rep-exact volume and bounds that resolve a sm
     CHECK_FALSE(lean.contains("exact"));
 }
 
+TEST_CASE("exact bounds follow bodies that are added, moved and deleted beside unchanged ones") {
+    using namespace chudware::doc;
+    OpvPart p("OpvBounds");  // a 40 x 30 x 20 box from the origin
+    const auto spans = [](const json& reply, double x0, double x1, double z1) {
+        const json& box = reply.at("exact").at("bbox");
+        CHECK(box.at("min")[0].get<double>() == doctest::Approx(x0));
+        CHECK(box.at("max")[0].get<double>() == doctest::Approx(x1));
+        CHECK(box.at("max")[2].get<double>() == doctest::Approx(z1));
+    };
+    const auto added = [&](double x, double height) {
+        return p.apply(json::array({{{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 10.0}, {"width", 10.0}, {"height", height}, {"mode", "new"},
+                        {"centered", false}, {"at", {x, 0.0, 0.0}}}}}}}}));
+    };
+    const json low = added(-50, 50);
+    spans(low, -50, 40, 50);
+    const json high = added(100, 5);
+    spans(high, -50, 110, 50);
+    const std::string last = high.at("id_map").begin().value();
+    spans(p.apply(json::array({{{"op", "edit_feature"}, {"id", last},
+                                {"params", {{"at", {200.0, 0.0, 0.0}}}}}})), -50, 210, 50);
+    // The last body now takes the place of the deleted one.
+    const std::string middle = low.at("id_map").begin().value();
+    spans(p.apply(json::array({{{"op", "delete_feature"}, {"id", middle}}})), 0, 210, 20);
+    spans(doc_undo(p.id), -50, 210, 50);
+}
+
 TEST_CASE("the ops reply flags a BRepCheck-invalid body in exact.invalid_bodies") {
     using namespace chudware::doc;
     namespace fs = std::filesystem;
