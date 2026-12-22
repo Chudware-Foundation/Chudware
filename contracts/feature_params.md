@@ -1295,3 +1295,12 @@ embedded roster.
 parallel to the normal). The optional `x_dir: [x,y,z]` sets the u axis instead, projected
 onto the plane; v is `normal × u`. An `x_dir` that is zero or parallel to the normal is
 refused (`plane point_normal: x_dir is zero or parallel to the normal`).
+
+## `extrude` — flat faces as the profile (append-only, 2026-12-21)
+
+`refs.profile` accepts flat faces of the model, as `{"kind":"face"}` selectors or geometry queries
+(`{"of":"face","side":"top"}`). The face, with its holes, is the profile and its outward normal the
+direction, exactly as for a sketch drawn on it: a boss grows away from the body and a blind cut goes
+into it. A cut without `body` cuts the body that owns the face. Several faces must belong to one body,
+lie in one plane and face the same way. Refused by name: a curved face, and a list that mixes faces
+with sketch regions.

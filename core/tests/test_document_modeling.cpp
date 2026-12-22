@@ -2267,3 +2267,175 @@ TEST_CASE("eval_mass on a reopened doc with a failed-rebuild feature names the c
     std::error_code ec;
     fs::remove(path, ec);  // best-effort cleanup
 }
+
+// ===========================================================================
+// 14. Extrude with a planar model face as its `profile` (contracts/feature_params.md).
+// ===========================================================================
+
+namespace {
+
+// Compiles the features after f1, a 40 x 30 x 20 box centred on the origin.
+CompileResult compile_faces(std::vector<json> features) {
+    features.insert(features.begin(),
+                    json{{"id", "f1"}, {"type", "box"}, {"length", 40.0}, {"width", 30.0},
+                         {"height", 20.0}, {"centered", true}});
+    return compile_document(json{{"units", "mm"}, {"features", features}}, json::object());
+}
+
+json face_extrude(const char* id, json profile, json params) {
+    return json{{"id", id}, {"type", "extrude"}, {"params", std::move(params)},
+                {"refs", {{"profile", std::move(profile)}}}};
+}
+
+json picked_face(const char* owner, std::vector<double> centroid, std::vector<double> axis,
+                 const char* surf = "plane") {
+    return json{{"kind", "face"}, {"owner_feature", owner}, {"surf", surf},
+                {"centroid", std::move(centroid)}, {"axis", std::move(axis)}};
+}
+
+double sound_volume(const CompileResult& r, const char* id) {
+    const auto* st = status_of(r, id);
+    REQUIRE(st != nullptr);
+    INFO(st->error);
+    REQUIRE(st->ok);
+    const TopoDS_Shape& shape = r.shapes.back();
+    CHECK(BRepCheck_Analyzer(shape).IsValid());
+    return exact_shape_volume(shape);
+}
+
+}  // namespace
+
+TEST_CASE("extrude face: a boss grows away from any side of the body") {
+    struct Side { std::vector<double> centroid, axis; double area; };
+    // Both orientations of every box axis: the kernel stores half of these faces reversed.
+    for (const Side& side : {Side{{0, 0, 10}, {0, 0, 1}, 1200}, Side{{0, 0, -10}, {0, 0, -1}, 1200},
+                             Side{{20, 0, 0}, {1, 0, 0}, 600}, Side{{-20, 0, 0}, {-1, 0, 0}, 600},
+                             Side{{0, 15, 0}, {0, 1, 0}, 800}, Side{{0, -15, 0}, {0, -1, 0}, 800}}) {
+        CAPTURE(side.axis);
+        const auto r = compile_faces({face_extrude(
+            "f2", json::array({picked_face("f1", side.centroid, side.axis)}),
+            {{"mode", "boss"}, {"depth", 5.0}})});
+        CHECK(sound_volume(r, "f2") == doctest::Approx(24000.0 + 5.0 * side.area));
+        CHECK(r.shapes.size() == 1);
+        double lo[3], hi[3];
+        shape_bbox(r.shapes.back(), lo, hi);
+        const double half[3] = {20, 15, 10};
+        for (int k = 0; k < 3; ++k) {
+            CHECK(near_abs(hi[k], half[k] + (side.axis[k] > 0 ? 5.0 : 0.0)));
+            CHECK(near_abs(lo[k], -half[k] - (side.axis[k] < 0 ? 5.0 : 0.0)));
+        }
+    }
+}
+
+TEST_CASE("extrude face: a cut goes into the body, and a query names the face") {
+    for (const json& profile : {json::array({picked_face("f1", {20, 0, 0}, {1, 0, 0})}),
+                                json{{"of", "face"}, {"side", "right"}}}) {
+        CAPTURE(profile.dump());
+        const auto r = compile_faces({face_extrude(
+            "f2", profile, {{"mode", "cut"}, {"depth", 5.0}})});
+        CHECK(sound_volume(r, "f2") == doctest::Approx(24000.0 - 5.0 * 600.0));
+        double lo[3], hi[3];
+        shape_bbox(r.shapes.back(), lo, hi);
+        CHECK(near_abs(hi[0], 15.0));
+        CHECK(near_abs(lo[0], -20.0));
+    }
+}
+
+TEST_CASE("extrude face: holes, draft, thin walls and separate bodies follow the face") {
+    const json bore = {{"id", "f2"}, {"type", "cylinder"}, {"mode", "cut"}, {"radius", 5.0},
+                       {"height", 40.0}, {"centered", true}};
+    const json top = json::array({picked_face("f2", {0, 0, 10}, {0, 0, 1})});
+    const double ring = 1200.0 - PI * 25.0;
+
+    const auto boss = compile_faces({bore, face_extrude(
+        "f3", top, {{"mode", "boss"}, {"depth", 5.0}})});
+    CHECK(sound_volume(boss, "f3") == doctest::Approx(ring * 25.0));
+
+    const auto separate = compile_faces({bore, face_extrude(
+        "f3", top, {{"mode", "boss"}, {"depth", 5.0}, {"merge", false}})});
+    CHECK(sound_volume(separate, "f3") == doctest::Approx(ring * 5.0));
+    CHECK(separate.shapes.size() == 2);
+
+    // Both ends of every axis again: a wall offset must not depend on the stored orientation.
+    for (double z : {10.0, -10.0}) {
+        CAPTURE(z);
+        const json face = json::array({picked_face("f1", {0, 0, z}, {0, 0, z / 10.0})});
+        const auto thin = compile_faces({face_extrude(
+            "f2", face, {{"mode", "boss"}, {"depth", 5.0}, {"thin", true},
+                         {"thin_thickness", 2.0}})});
+        CHECK(sound_volume(thin, "f2") == doctest::Approx(24000.0 + 5.0 * (1200.0 - 36.0 * 26.0)));
+
+        const auto draft = compile_faces({face_extrude(
+            "f2", face, {{"mode", "boss"}, {"depth", 5.0}, {"draft", 45.0}})});
+        // Frustum: 40 x 30 at the face, 30 x 20 at 5 mm.
+        CHECK(sound_volume(draft, "f2") ==
+              doctest::Approx(24000.0 + 5.0 / 6.0 * (1200.0 + 4.0 * 35.0 * 25.0 + 600.0)));
+    }
+}
+
+TEST_CASE("extrude face: the picked body is the one that is cut, also after it was merged") {
+    const json far_box = {{"id", "f2"}, {"type", "box"}, {"length", 10.0}, {"width", 10.0},
+                          {"height", 10.0}, {"mode", "new"}, {"at", {100.0, 0.0, 0.0}}};
+    const auto cut = compile_faces({far_box, face_extrude(
+        "f3", json::array({picked_face("f1", {0, 0, 10}, {0, 0, 1})}),
+        {{"mode", "cut"}, {"depth", 5.0}})});
+    CHECK(sound_volume(cut, "f3") == doctest::Approx(1200.0 * 15.0));
+    CHECK(cut.shapes.size() == 2);
+
+    // f1 is consumed by the first boss; its left face now belongs to the merged body.
+    const auto merged = compile_faces({
+        face_extrude("f2", json::array({picked_face("f1", {0, 0, 10}, {0, 0, 1})}),
+                     {{"mode", "boss"}, {"depth", 5.0}}),
+        face_extrude("f3", json::array({picked_face("f1", {-20, 0, 2.5}, {-1, 0, 0})}),
+                     {{"mode", "boss"}, {"depth", 2.0}})});
+    CHECK(sound_volume(merged, "f3") == doctest::Approx(42.0 * 30.0 * 25.0));
+}
+
+TEST_CASE("extrude face: curved, mixed and non-coplanar profiles say what to pick") {
+    const json rod = {{"id", "f2"}, {"type", "cylinder"}, {"mode", "boss"}, {"radius", 5.0},
+                      {"height", 60.0}, {"centered", true}};
+    const auto error_of = [](const CompileResult& r, const char* id) {
+        const auto* st = status_of(r, id);
+        REQUIRE(st != nullptr);
+        CHECK_FALSE(st->ok);
+        return st->error;
+    };
+    const json params = {{"mode", "boss"}, {"depth", 5.0}};
+    const json top = picked_face("f1", {0, 0, 10}, {0, 0, 1});
+
+    const std::string curved = error_of(compile_faces({rod, face_extrude(
+        "f3", json{{"of", "face"}, {"surf", "cylinder"}}, params)}), "f3");
+    CAPTURE(curved);
+    CHECK(curved.find("flat face") != std::string::npos);
+
+    const std::string mixed = error_of(compile_faces({
+        sketch_feature("f2", "top", rect_entities(0, 0, 5, 5)),
+        face_extrude("f3", json::array({json{{"kind", "region"}, {"sketch", "f2"}}, top}),
+                     params)}), "f3");
+    CAPTURE(mixed);
+    CHECK(mixed.find("not both") != std::string::npos);
+
+    const std::string bent = error_of(compile_faces({face_extrude(
+        "f2", json::array({top, picked_face("f1", {20, 0, 0}, {1, 0, 0})}), params)}), "f2");
+    CAPTURE(bent);
+    CHECK(bent.find("same plane") != std::string::npos);
+}
+
+TEST_CASE("extrude face: editing the body an extruded face sits on rebuilds the extrude") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "FaceExtrude").at("doc_id").get<std::string>();
+    json built = doc_apply_ops(id, 0, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 40.0}, {"width", 30.0}, {"height", 20.0}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"},
+            {"params", {{"mode", "boss"}, {"depth", 5.0}, {"merge", false}}},
+            {"refs", {{"profile", json::array({json{{"of", "face"}, {"side", "top"}}})}}}}}}}),
+        false);
+    REQUIRE_MESSAGE(built.at("rebuild").at("ok").get<bool>(), built.at("rebuild").dump());
+    CHECK(doc_eval_mass(id, 0).at("volume_mm3").get<double>() == doctest::Approx(1200.0 * 25.0));
+    const std::string box = built.at("tree").at("features").at(0).at("id").get<std::string>();
+    built = doc_apply_ops(id, built.at("revision").get<long>(), json::array({
+        {{"op", "edit_feature"}, {"id", box}, {"params", {{"length", 50.0}}}}}), false);
+    REQUIRE_MESSAGE(built.at("rebuild").at("ok").get<bool>(), built.at("rebuild").dump());
+    CHECK(doc_eval_mass(id, 0).at("volume_mm3").get<double>() == doctest::Approx(1500.0 * 25.0));
+}
