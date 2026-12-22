@@ -69,6 +69,7 @@
 
 #include "sim/engine_build_id.h"
 #include "sim/fea_bolts.h"
+#include "sim/fea_welds.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
@@ -3187,7 +3188,8 @@ json cad_contact_preflight(const json& study) {
     const bool enabled = study.contains("contact") && study["contact"].is_object() &&
                          study["contact"].value("enabled", true);
     if (!enabled && !study.contains("interfaces")) return nullptr;
-    if (study.contains("bolts")) return nullptr;  // bolts hold what contact alone cannot
+    // Bolts and welds hold what contact alone cannot.
+    if (study.contains("bolts") || study.contains("welds")) return nullptr;
     ContactCandidateOptions options;
     std::string error;
     if (!contact_interface_policy(study, enabled, options, error))
@@ -3779,6 +3781,15 @@ static nlohmann::json fea_run_static_impl(
                             {"error", "fea_static: bolt_friction must be above 0 and at most 1"}};
         }
     }
+    std::vector<WeldSpec> weld_specs;
+    if (study.contains("welds")) {
+        std::string error;
+        if (!parse_welds(study["welds"], weld_specs, error))
+            return json{{"ok", false}, {"error", "fea_static: " + error}};
+        if (material_input.contains("plasticity") && !material_input["plasticity"].is_null())
+            return json{{"ok", false},
+                        {"error", "fea_static: welds cannot be combined with material.plasticity"}};
+    }
     if (json failure = validate_mechanical_boundary_conditions(study); !failure.is_null())
         return failure;
     if (json failure = cad_contact_preflight(study); !failure.is_null())
@@ -4122,6 +4133,10 @@ static nlohmann::json fea_run_static_impl(
     std::vector<int> held_by_contact_only;
     std::vector<BondSpring> bond_springs;
     std::size_t bond_ties = 0;  // each is one or more bond_springs
+    FeaWelds welds(weld_specs, points, tets, nodes_per_elem);
+    if (!welds.error().empty())
+        return json{{"ok", false}, {"error", "fea_static: " + welds.error()}, {"notes", notes}};
+    if (!weld_specs.empty()) contact_opts.welded = [&](const double* p) { return welds.ties(p); };
     {
         const int n_nodes_i = static_cast<int>(points.size() / 3);
         std::vector<int> comp(static_cast<size_t>(n_nodes_i));
@@ -4176,6 +4191,17 @@ static nlohmann::json fea_run_static_impl(
                 " node(s) reference no element (left behind by mesh repair, which "
                 "preserves node numbering); they are not counted as mesh components "
                 "and the solver eliminates their zero rows");
+        const bool separate_parts = roots.size() > 1;
+        if (!weld_specs.empty() && !separate_parts && contact_enabled) {
+            contact_enabled = false;
+            notes.push_back("the welded parts are one solid, so nothing can open or slide between "
+                            "them; the welds mark where the metal is softened");
+        }
+        if (!weld_specs.empty() && separate_parts && !contact_enabled && !interfaces_enabled)
+            return json{{"ok", false},
+                        {"error", "fea_static: the welds join separate parts, so the study needs "
+                                  "contact between them ({\"contact\":{\"max_gap_mm\":0.5}})"},
+                        {"notes", notes}};
         if (contact_enabled || interfaces_enabled) {
             // Real contact on the meshed bodies: surface nodes of DIFFERENT components
             // that face each other across at most max_gap_mm, normals taken from the
@@ -4274,7 +4300,9 @@ static nlohmann::json fea_run_static_impl(
             describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
             bond_ties = contact_set.bonded.size();
             bond_springs = contact_set.bond_springs;
-            if (contact_set.springs.empty() && !interfaces_enabled)
+            if (const std::string bad = welds.joined(contact_set, separate_parts); !bad.empty())
+                return json{{"ok", false}, {"error", "fea_static: " + bad}, {"notes", notes}};
+            if (contact_set.springs.empty() && !interfaces_enabled && weld_specs.empty())
                 return json{
                     {"ok", false},
                     {"error", "fea_static: no contact pair was found within max_gap_mm = " +
@@ -4399,6 +4427,9 @@ static nlohmann::json fea_run_static_impl(
                           "discretization's own surface error, not a press fit");
                 notes.push_back(pen);
             }
+            // Welds carry the load, so what is left of the faces between them may be coarse.
+            if (!contact_resolution.resolved && !weld_specs.empty())
+                contact_resolution.resolved = true;
             if (!contact_resolution.resolved)
                 return json{
                     {"ok", false},
@@ -4736,6 +4767,24 @@ static nlohmann::json fea_run_static_impl(
         if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
     }
+    if (!weld_specs.empty())
+        welds.soften(
+            [&](int node) {
+                json m = scalar_material;
+                if (const size_t body = node_body_index(node);
+                    per_body_material && body < mesh_quality.bodies.size()) {
+                    const std::string key = std::to_string(mesh_quality.bodies[body].source_ordinals.front());
+                    const json& entries = material_input["per_body"];
+                    m = entries.contains(key) ? entries[key] : material_input["default"];
+                }
+                mechanical::CalcMaterial out;
+                if (m.contains("name") && m["name"].is_string()) out.name = m["name"].get<std::string>();
+                out.E = m["E_mpa"].get<double>();
+                out.nu = m["nu"].get<double>();
+                out.yield = out.ultimate = m.value("yield_mpa", 250.0);
+                return out;
+            },
+            FeaMaterial{E_mpa, nu, yield_mpa, fea_density(scalar_material)}, element_materials);
     if (contact_enabled && bolts.empty() && !held_by_contact_only.empty()) {
         std::vector<std::array<double, 3>> component_loads(contact_set.n_components);
         std::vector<bool> bonded_component(contact_set.n_components, false);
@@ -5052,7 +5101,7 @@ static nlohmann::json fea_run_static_impl(
         dump["E_mpa"] = E_mpa;
         dump["nu"] = nu;
         dump["material"] = material_packet;
-        if (per_body_material) dump["material_id"] = element_materials.elem_material;
+        if (!element_materials.materials.empty()) dump["material_id"] = element_materials.elem_material;
         json pts = json::array();
         json forces = json::array();
         for (int i = 0; i < n_nodes_out; ++i) {
@@ -5279,10 +5328,11 @@ static nlohmann::json fea_run_static_impl(
         const double applied_n = std::sqrt(applied[0] * applied[0] +
                                            applied[1] * applied[1] +
                                            applied[2] * applied[2]);
-        if (bolts.empty()) {
+        if (!weld_specs.empty()) contact_resolution.resolved = true;
+        if (bolts.empty() && weld_specs.empty()) {
             fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
                                              !held_by_contact_only.empty());
-        } else {  // the bolts share the load, so there is no fraction to judge
+        } else {  // bolts or welds share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;
             contact_resolution.contact_carries_load = total_force > 0.0;
@@ -5505,10 +5555,15 @@ static nlohmann::json fea_run_static_impl(
     };
     double min_fos_tresca = clamp_fos(yield_mpa, max_tresca);
     double min_fos_rankine = clamp_fos(yield_mpa, max_abs_principal);
-    if (per_body_material) {
+    if (!element_materials.materials.empty()) {
+        std::vector<double> node_yield(r.principal1.size(), std::numeric_limits<double>::infinity());
+        for (size_t c = 0; c < tets.size(); ++c) {
+            double& y = node_yield[static_cast<size_t>(tets[c])];
+            y = std::min(y, element_materials.materials[element_materials.elem_material[c / nodes_per_elem]].yield_mpa);
+        }
         min_fos_tresca = min_fos_rankine = 15.0;
         for (size_t i = 0; i < r.principal1.size(); ++i) {
-            const double own_yield = element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa;
+            const double own_yield = node_yield[i];
             min_fos_tresca = std::min(min_fos_tresca, clamp_fos(own_yield, r.principal1[i] - r.principal3[i]));
             min_fos_rankine = std::min(min_fos_rankine,
                 clamp_fos(own_yield, std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]))));
@@ -5666,6 +5721,8 @@ static nlohmann::json fea_run_static_impl(
     // block: the equilibrium check and the contact resultants have to be read together.
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
+    if (!weld_specs.empty())
+        out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa);
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] =
             "Clearance was not resolved; the bearing pressure distribution is "

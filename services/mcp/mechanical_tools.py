@@ -72,7 +72,8 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         machine_calc("shaft", {"torque_nm": 40, "bending_nm": 25}) runs it.
 
         Bolts: bolt_select, bolted_joint, bolt_torque, tapped_hole.
-        Joints: pin_joint, fillet_weld, press_fit. Structure: beam, column.
+        Welds: fillet_weld, butt_weld, weld_haz (strength lost beside a weld), weld_fatigue.
+        Joints: pin_joint, press_fit. Structure: beam, column.
         Rotating parts: shaft, shaft_key, bearing_select, gear_pair, power_screw.
         Springs: compression_spring. Strength: fatigue, combined_stress, safety_factor.
 

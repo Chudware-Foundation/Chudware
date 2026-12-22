@@ -389,6 +389,7 @@ CalcField safety_field(double fallback) {
 const std::vector<CalcDef>& calc_catalogue() {
     static const std::vector<CalcDef> all = [] {
         std::vector<CalcDef> v = fastener_calcs();
+        for (CalcDef& d : weld_calcs()) v.push_back(std::move(d));
         for (CalcDef& d : machine_element_calcs()) v.push_back(std::move(d));
         return v;
     }();

@@ -48,7 +48,8 @@ struct CommandContext;
 
 // One Simulate workspace hosts EVERY study kind. Flow/Thermal are the OpenFOAM/LBM
 // CFD family; ThermalFea is the core conduction solver (sim_run_thermal, steady +
-// transient); Buckling is engine linear buckling; Contact is a CalculiX box proxy;
+// transient); Buckling is engine linear buckling; Contact is a static run
+// whose parts press on each other, held by bolts and welds;
 // FreqResponse is modal superposition (core modal + worker vibration post-processing).
 enum class StudyType { Static, Modal, Flow, Fatigue, Thermal, Motion,
                        ThermalFea, Buckling, Contact, FreqResponse, Topology };
@@ -170,8 +171,12 @@ struct Study {
     FailureCriterion criterion = FailureCriterion::VonMises;
 
     // ---- Multiphysics study kinds -------------------------------------------------------
-    // Contact (CalculiX two-block proxy): pressure on the upper block.
-    float contactPressureMpa = 1.0f;
+    // Contact: a static run whose parts press on each other. Bolts and welds are the engine's own
+    // study.bolts / study.welds entries (contracts/design_calc.md).
+    double contactGapMm = 0.5;      // faces up to this far apart can touch
+    double boltFriction = 0.15;     // between the bolted faces
+    nlohmann::json bolts = nlohmann::json::array();
+    nlohmann::json welds = nlohmann::json::array();
     // Frequency response (modal superposition over the core modal solve).
     int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z
     float frZeta = 0.02f;           // modal damping ratio (assumption, echoed back)
@@ -417,6 +422,10 @@ public:
     bool wantsViewportFacePick(AppState& st) const;
     // Route a resolved FACE pick into the armed well. Returns true if consumed.
     bool routeFacePick(AppState& st, const nlohmann::json& selector, uint32_t body, uint32_t topo);
+    // The Bolt or Weld tool is active: it takes the hole or the seam under the pointer, so edges
+    // count as well as faces.
+    bool wantsJointPick(AppState& st) const;
+    void pickJoint(AppState& st, const char* topo, uint32_t body, uint32_t topoId, bool toggle);
     bool routeSetupDrop(AppState& st, const std::string& tool,
                         const nlohmann::json& selector, uint32_t body, uint32_t topo);
     nlohmann::json activeStudyDefinition() const;
@@ -457,6 +466,9 @@ public:
                                   std::vector<float>& fixtureSegs,
                                   std::vector<float>* loadTris = nullptr,
                                   std::vector<float>* fixtureTris = nullptr) const;
+
+    // Bolts and welds of the selected Contact study, as GL_LINES segments.
+    void collectJointSegments(std::vector<float>& segs) const;
 
     // Mesh-preview wireframe (surface element edges from the last "Preview mesh") for the selected
     // study, or an empty batch. Only valid while the Sim tab is active and the preview matches sel_.
@@ -888,8 +900,7 @@ private:
     void drawEmParameterEditor();
 
     // ---- Multiphysics capability doctor + panels ------------------------------
-    // sim_caps probe (worker multiphysics seam): CalculiX presence (contact), the
-    // vibration post leg, and which cross-sim handoff endpoints are servable. Probed once
+    // sim_caps probe (worker multiphysics seam): the vibration post leg and which cross-sim handoff endpoints are servable. Probed once
     // asynchronously when the Simulate workspace activates; drives honest gating (fw_status
     // pattern: absent legs show doctor guidance, never dead buttons).
     int  capsStatus_ = 0;             // 0 = not probed, 1 = loaded, -1 = probe failed
@@ -1015,13 +1026,10 @@ private:
 
     // Multiphysics runs.
     void runThermalFea(AppState& st, Study& s);       // SimClient sim_run_thermal
-    void runContact(AppState& st, Study& s);          // worker sim_run_contact (async rpc)
     void runFreqResponse(AppState& st, Study& s);     // modal solve, post in tick completion
     void postFreqResponse(AppState& st, Study& s, const nlohmann::json& modalRes,
                           const std::string& docId);
     bool advRunning_ = false;                          // an async worker study run in flight
-    // Model bbox from the face-centroid cache (proxy dimensions for contact).
-    bool modelBbox(AppState& st, float lo[3], float hi[3]) const;
     // Draw the results block for the multiphysics kinds (tables + line plots, no overlay).
     void drawAdvancedResults(AppState& st, Study& s);
     // One "Provenance: <coupling> — <domain>/<tool>" line when a result carries a
@@ -1033,6 +1041,15 @@ private:
     static constexpr int kArmFlowDirection = (1 << 20) + 1;
     static constexpr int kArmTool = (1 << 20) + 2;     // toolLoad_ waits for its first face
     static constexpr int kArmRoller = (1 << 20) + 3;   // fixtures, held along the face normal only
+    static constexpr int kArmBolt = (1 << 20) + 4;     // Contact joints (sim_manager_joints.cpp)
+    static constexpr int kArmWeld = (1 << 20) + 5;
+
+    // ---- joints of a Contact study ----
+    void addJoints(AppState& st, Study& s, bool bolt, const nlohmann::json& found, bool toggle);
+    void drawJointsForm(AppState& st, Study& s);
+    void drawJointResults(AppState& st, const Study& s);
+    // Verdict of the last run's "bolts" or "welds" report: pass, marginal, fail, or empty.
+    static std::string jointVerdict(const Study& s, const char* kind);
 
     // ---- setup tools: click a tool, then faces (or select faces, then the tool) ----
     // The active tool IS the armed well, so whatever disarms the well also releases the tool.

@@ -139,7 +139,7 @@ import '../../styles/product.css';
           <h2>Know what each solver does not represent.</h2>
         </header>
         <p class="product-body">The default static path is small-displacement, isotropic linear elasticity. Optional small-strain J2 plasticity can redistribute load when explicitly enabled, but it is not a large-deformation or general nonlinear material solver.</p>
-        <p class="product-body">Contact is frictionless and pairs surfaces on the undeformed mesh. It models opening and compressive transfer, not large sliding, friction, or bolt preload. Linear buckling predicts eigenvalue load factors, not post-buckling collapse.</p>
+        <p class="product-body">Contact is frictionless and pairs surfaces on the undeformed mesh. It models opening, compressive transfer, preloaded bolts and welds, not large sliding. For bolted joints the friction a joint needs is compared with the friction its clamp provides. The strength of metal beside a weld is a published value for common aluminum alloys and otherwise a labeled estimate. Linear buckling predicts eigenvalue load factors, not post-buckling collapse.</p>
         <p class="product-body">The built-in voxel-flow result is for directional comparison. Use the separately installed OpenFOAM path for higher-fidelity external-aerodynamics work, and still perform mesh and convergence review.</p>
       </div>
       <div class="product-note product-note-warning">

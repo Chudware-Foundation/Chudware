@@ -1387,8 +1387,7 @@ def audit_advanced_fea() -> None:
     elastic_modulus, poisson = 200000.0, 0.3
 
     # The ccx two-block proxy is no longer what run_fea_contact does; it is what the
-    # frozen `sim_run_contact` worker RPC (GUI sim manager) still ships, so it is
-    # audited under that name.
+    # frozen `sim_run_contact` worker RPC still ships, so it is audited under that name.
     contact_length, contact_width, pressure = 40.0, 30.0, 1.25
     try:
         contact = fa.build_contact_block_inp(

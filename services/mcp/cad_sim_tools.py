@@ -33,6 +33,7 @@ from .cad_common import (
     _resolve_face_points,
     _resolve_material_name,
     _resolve_material,
+    _as_face_query,
     _sid_match,
     _start_job,
     collect_durable,
@@ -1057,6 +1058,46 @@ def _sim_face_points(doc_id: str, query) -> list:
     return _resolve_face_points(doc_id, query)
 
 
+def _joints_from_faces(doc_id: str, kind: str, rows: list, max_gap_mm: float) -> list:
+    """Replace each {"face": query, ...} bolt or weld with the ones the engine finds there."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or "face" not in row:
+            out.append(row)
+            continue
+        placed = {"head", "nut", "path"} & row.keys()
+        if placed:
+            raise ValueError(f"{kind}: give either face or {'/'.join(sorted(placed))}, not both.")
+        query, given = row["face"], {k: v for k, v in row.items() if k != "face"}
+        sid = query.strip() if isinstance(query, str) else ""
+        match = _sid_match(doc_id, sid) if _SID_RE.fullmatch(sid) else None
+        faces = [match] if match is not None else [
+            m for m in cb.call("doc_query", {"doc_id": doc_id, "query": _as_face_query(query)}).get("matches", [])
+            if m.get("kind") == "face"]
+        if not faces:
+            raise ValueError(f"{kind}: no face matched {query!r} (try query_geometry to explore).")
+        for face in faces:
+            found = cb.call("doc_joint_at", {"doc_id": doc_id, "kind": kind, "selector": face,
+                                             "max_gap_mm": max_gap_mm})
+            if not found.get("ok"):
+                raise ValueError(f"{kind} at {query!r}: {found.get('error', 'nothing to join there')}")
+            for joint in found[f"{kind}s"]:
+                joint = {**joint, **given}
+                if "leg_mm" in given:
+                    joint.pop("depth_mm", None)
+                    joint["type"] = "fillet"
+                elif "depth_mm" in given:
+                    joint.pop("leg_mm", None)
+                    joint["type"] = "butt"
+                if kind == "bolt" and "size" not in joint:
+                    raise ValueError(
+                        f"No standard bolt fits the {found['hole_diameter_mm']} mm hole at {query!r}; "
+                        'give "size".')
+                if joint not in out:
+                    out.append(joint)
+    return out
+
+
 def _selector_text(query) -> str:
     """A short, quotable label for the face query one BC faceset came from.
 
@@ -1734,6 +1775,8 @@ def _build_static_study(
     interfaces: Optional[dict] = None,
     bond_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
+    welds: Optional[list] = None,
+    joint_gap_mm: float = 0.5,
 ) -> dict:
     """SETUP stage for run_fea_static / sim_run(analysis="fea_static")."""
     if interfaces is not None:
@@ -1847,7 +1890,10 @@ def _build_static_study(
         # only when this is stated (core/sim/mesher.cpp band.min_len).
         study["min_size_mm"] = min_size_mm
     if bolts:
-        study["bolts"] = bolts
+        study["bolts"] = _joints_from_faces(d, "bolt", bolts, joint_gap_mm)
+    if welds is not None:
+        study["welds"] = _joints_from_faces(d, "weld", require_list(
+            welds, "welds", 'e.g. [{"path":[[0,0,10],[80,0,10]],"leg_mm":5}]'), joint_gap_mm)
     if vtu_path:
         study["vtu_path"] = vtu_path
     if export_system_path:
@@ -1934,6 +1980,7 @@ def _build_contact_study(
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
+    welds: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_contact.
 
@@ -2005,6 +2052,8 @@ def _build_contact_study(
         interfaces=interfaces,
         bond_gap_mm=bond_gap_mm,
         bolts=bolts,
+        welds=welds,
+        joint_gap_mm=max_gap_mm,
     )
     if bolt_friction is not None:
         ctx["study"]["bolt_friction"] = _finite_float(bolt_friction, "bolt_friction")
@@ -2277,6 +2326,7 @@ _EVIDENCE_KEYS = (
     "vtu_path",
     "contact",
     "bolts",
+    "welds",
     "plasticity",
     "material",
 )
@@ -2407,6 +2457,12 @@ def _collect_static(
         **advisor_record,
         **evidence,
     }
+    # Bolts and welds are setup under these keys, so a reopened study runs with them again.
+    joints = {k: v for k, v in (ctx.get("study") or {}).items()
+              if k in ("bolts", "bolt_friction", "welds")}
+    if joints:
+        study_record["joint_results"] = {k: evidence[k] for k in ("bolts", "welds") if k in evidence}
+        study_record.update(joints)
     if study_extra:
         study_record.update(study_extra)
     sid = _persist_study(d, study_record)
@@ -2482,19 +2538,20 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
         # reached, so the plasticity block rides on the refusal too.
         if isinstance(res.get("plasticity"), dict):
             out["plasticity"] = res["plasticity"]
-        if isinstance(res.get("bolts"), dict):
-            out["bolts"] = res["bolts"]
+        for key in ("bolts", "welds"):
+            if isinstance(res.get(key), dict):
+                out[key] = res[key]
         return out
     contact = out.get("contact") or {}
     active = contact.get("active_pairs")
-    if active == 0:
+    if active == 0 and not out.get("welds"):
         out["contact_note"] = (
             "NO contact pair carried load: every candidate separated under this load, so "
             "these numbers are the two bodies solved independently, not a contact result. "
             "Check the load direction (a unilateral contact carries compression only) and "
             "that max_gap_mm covers the real clearance."
         )
-    elif not out.get("bolts") and contact.get("tangential_force_fraction", 0.0) > 0.05:
+    elif not (out.get("bolts") or out.get("welds")) and contact.get("tangential_force_fraction", 0.0) > 0.05:
         out["contact_note"] = (
             "the frictionless tangential stabilizer is carrying "
             f"{contact['tangential_force_fraction'] * 100:.1f}% of the contact resultant, "
@@ -4660,6 +4717,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         background: bool = False,
         interfaces: Optional[dict] = None,
         bond_gap_mm: Optional[float] = None,
+        welds: Optional[list] = None,
     ) -> str:
         """Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.
 
@@ -4689,6 +4747,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict} for
                    heterogeneous bodies; ordinals are one-based STEP solid ordinals.
                    default is optional when every body has an explicit assignment.
+        welds    : where a one-piece weldment was welded, as in run_fea_contact. The metal
+                   beside each line gets the lower strength of welded metal, so min_fos
+                   includes the heat-affected zone. Separate parts: use run_fea_contact.
         interfaces : optional body-pair policy object with exactly these optional keys:
                    {"bonded":[[a,b],...], "contact":[[a,b],...],
                     "default":"contact"|"bonded"|"free"}.
@@ -4866,6 +4927,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 plasticity=plasticity,
                 interfaces=interfaces,
                 bond_gap_mm=bond_gap_mm,
+                welds=welds,
             )
             _autosave_all_open()
             return _dumps(
@@ -6964,8 +7026,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         closed_fit_gap_mm: Optional[float] = None,
         bolts: Optional[list] = None,
         bolt_friction: Optional[float] = None,
+        welds: Optional[list] = None,
     ) -> str:
-        """Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.
+        """Unilateral CONTACT FEA on the real meshed bodies, with preloaded bolts and welds.
 
         What it solves: a small-deflection static problem whose contact-classified
         interfaces carry compression only; bonded interfaces also carry tension.
@@ -6992,8 +7055,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         BOLTED JOINTS: model the parts with their holes but no bolt bodies, and pass
           bolts=[{"head":[x,y,z], "nut":[x,y,z], "size":"M8", "grade":"8.8"}, ...]
-        head and nut are points in mm on the bolt axis: the centre of the hole on the
-        outside face under the head, and on the face under the nut. For a tapped hole set
+        Easiest: {"face": <the hole's wall, as a face query or SID>, "grade":"8.8"} finds the
+        points, the size and whether it is tapped, and bolts the matching holes too.
+        Otherwise head and nut are points in mm on the bolt axis: the centre of the hole on
+        the outside face under the head, and on the face under the nut. For a tapped hole set
         "tapped":true, make nut the point where the thread starts, and model the hole at
         its tap-drill size ("engagement_mm" is the thread depth used). Preload is 75 % of
         proof load unless you give "preload_n", or "torque_nm" with an optional
@@ -7005,6 +7070,18 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
         bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
         tightening alone. bolts cannot be combined with plasticity.
+
+        WELDS: model the parts touching, without weld beads, and pass
+          welds=[{"path":[[x,y,z],[x,y,z],...], "leg_mm":5}, ...]
+        path runs along the line where the parts meet, one entry per weld (a rib welded on
+        both sides is two). A plate welded edge to edge is "type":"butt" with "depth_mm".
+        Or {"face": <a side face that ends where the parts meet>} finds the line and a size.
+        Optional: thickness_mm of the metal, process ("mig", "tig", "stick"), filler_mpa,
+        haz_yield_mpa. The parts are tied along the welds only. The metal beside them gets the
+        lower strength welding leaves: a published value for common aluminum, otherwise an
+        estimate (haz_is_estimate; say so). Read welds.verdict, welds.headline and
+        welds.welds[] (weld_stress_mpa, used, leg_needed_mm, beside_safety_factor). Size
+        welds first with machine_calc('fillet_weld').
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
@@ -7234,6 +7311,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 closed_fit_gap_mm=closed_fit_gap_mm,
                 bolts=bolts,
                 bolt_friction=bolt_friction,
+                welds=welds,
             )
             _autosave_all_open()
             return _dumps(

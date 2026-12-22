@@ -3613,7 +3613,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             std::vector<uint64_t> fix, load;
             std::vector<uint64_t> topoPreserve, topoExclude, topoPorts;
             std::vector<float> topoPreserveBox, topoExcludeBox;
-            std::vector<float> loadSegs, fixSegs, loadTris, fixTris;
+            std::vector<float> loadSegs, fixSegs, jointSegs, loadTris, fixTris;
             std::vector<float> arrowSegs, inletSegs, arrowTris;
             std::vector<ui::SimManager::FlowLineBatch> flowBatches;
             bool meshPreview = false;
@@ -3624,6 +3624,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                                       topoPreserveBox, topoExcludeBox);
                 st.simManager->collectIndicatorSegments(st, loadSegs, fixSegs,
                                                         &loadTris, &fixTris);
+                st.simManager->collectJointSegments(jointSegs);
                 meshPreview = st.simManager->hasMeshPreview(st);
             }
             if (flowSetup)
@@ -3647,6 +3648,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             constexpr uint64_t kSimLoadTriangles = 3;
             constexpr uint64_t kSimFixtureTriangles = 4;
             constexpr uint64_t kSimMeshSegments = 5;
+            constexpr uint64_t kSimJointSegments = 6;
             constexpr uint64_t kSimFlowInletSegments = 7;
             constexpr uint64_t kSimFlowArrowSegments = 8;
             constexpr uint64_t kSimFlowArrowTriangles = 9;
@@ -3690,6 +3692,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (!fixSegs.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(), kSimFixtureSegments,
                                                         fixSegs, vpal.simGlyph, 2.5f);
+                if (!jointSegs.empty())
+                    st.overlays->drawSimulationSegments(renderer.camera(), kSimJointSegments,
+                                                        jointSegs, vpal.accent, 2.0f);
                 if (!loadTris.empty())
                     st.overlays->drawSimulationTriangles(renderer.camera(), kSimLoadTriangles,
                                                          loadTris, vpal.simArrow);
@@ -5145,8 +5150,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             int pickRadius = 0;          // this frame's hover pick, for a click held in s_queuedPick
             bool pickVertices = true;
             // Simulation setup tools take faces only, so an edge or corner under the pointer
-            // never steals the click from its face.
-            const bool facesOnly = !inAnySketch && st.simManager &&
+            // never steals the click from its face. The Bolt and Weld tools take edges too.
+            const bool jointPick = !inAnySketch && st.simManager && st.simManager->wantsJointPick(st);
+            const bool facesOnly = !inAnySketch && !jointPick && st.simManager &&
                                    !(st.propertyManager && st.propertyManager->active()) &&
                                    st.simManager->wantsViewportFacePick(st);
             if (imgHovered && (!navigating() || pickingPress) &&
@@ -5166,7 +5172,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     st.propertyManager->activeWellPrefersEdge();
                 const bool preferEdge = inAnySketch || wellPrefersEdge;
                 // An edge-only well rejects vertices: a corner must not steal a click on its edge.
-                const bool vertices = !wellPrefersEdge || st.propertyManager->activeWellWantsVertex();
+                const bool vertices = !jointPick &&
+                    (!wellPrefersEdge || st.propertyManager->activeWellWantsVertex());
                 // General viewport hover ALSO snaps to nearby edges/vertices (SolidWorks/Fusion pick
                 // feel): points and edges are tiny targets, so an exact single-pixel pick almost
                 // always lands on a face interior and thin geometry becomes unclickable. Use a modest

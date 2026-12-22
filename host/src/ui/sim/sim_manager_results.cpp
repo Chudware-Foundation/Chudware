@@ -68,7 +68,7 @@ void SimManager::applyResultField(AppState &st, Study &s) {
       return st.activeScalarField == field.chunk;
     });
   };
-  if (s.type == StudyType::Static && !supports(kStaticFields))
+  if (isStaticFamily(s.type) && !supports(kStaticFields))
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
     st.activeScalarField = "fatigue_fos";
@@ -722,8 +722,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     return;
   }
   // Multiphysics kinds render numeric/plot results (no viewport overlay).
-  if (s.type == StudyType::Buckling || s.type == StudyType::Contact ||
-      s.type == StudyType::FreqResponse || s.type == StudyType::ThermalFea) {
+  if (s.type == StudyType::Buckling || s.type == StudyType::FreqResponse ||
+      s.type == StudyType::ThermalFea) {
     drawAdvancedResults(st, s);
     return;
   }
@@ -756,7 +756,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
 
   // ---- static: headline factor of safety per the selected failure criterion
   // (fall back to von Mises if the engine build lacks the criterion keys).
-  const bool isStatic = s.type == StudyType::Static;
+  const bool isStatic = isStaticFamily(s.type);
   const char *fosKey =
       (s.criterion == FailureCriterion::Tresca)      ? "min_fos_tresca"
       : (s.criterion == FailureCriterion::MaxNormal) ? "min_fos_rankine"
@@ -831,6 +831,25 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
                          "The error indicator measures the mesh as a whole."});
+      for (const bool bolts : {true, false}) {
+        const std::string joint = jointVerdict(s, bolts ? "bolts" : "welds");
+        if (joint.empty())
+          continue;
+        const bool fails = joint == "fail", marginal = joint == "marginal";
+        chips.push_back({bolts ? "Bolts" : "Welds",
+                         fails ? "Fail" : marginal ? "Little margin" : "Hold",
+                         fails ? kit::Tone::Err : marginal ? kit::Tone::Warn : kit::Tone::Ok,
+                         bolts ? "The bolts, the clamp they keep on the parts, and slipping."
+                               : "The welds and the heat-weakened metal beside them."});
+        if (fails) {
+          if (status != kit::Status::Failed)
+            verdict = bolts ? "The parts hold, but the bolted joint does not."
+                            : "The parts hold, but the welded joint does not.";
+          status = kit::Status::Failed;
+        } else if (marginal && status == kit::Status::Done) {
+          status = kit::Status::Retry;
+        }
+      }
     } else if (s.type == StudyType::Modal) {
       if (s.freqs.empty()) {
         status = kit::Status::Retry;
@@ -977,6 +996,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
           kit::fmtQuantity(num("max_disp_mm", 0.0) * u.lenFromMm, lenU).c_str());
     }
     kit::cardEnd();
+    if (s.type == StudyType::Contact)
+      drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;
     for (size_t i = 0; i < s.freqs.size(); ++i)
@@ -1007,15 +1028,15 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   {
     const bool hasFlowPlot = flow && !s.overlayPath.empty();
     const bool hasFields =
-        s.type == StudyType::Static || s.type == StudyType::Fatigue || hasFlowPlot;
+        isStatic || s.type == StudyType::Fatigue || hasFlowPlot;
     const bool hasDeform = !flow && st.docMeshHasDisp && st.renderer;
     if (disclosureCardBegin("view", "Viewport", "display_shaded", true)) {
       kit::FieldGroup group("view_fields", "Viewport field");
       if (hasFields) {
-        const ResultField *arr = (s.type == StudyType::Static)    ? kStaticFields
+        const ResultField *arr = isStatic                         ? kStaticFields
                                  : (s.type == StudyType::Fatigue) ? kFatigueFields
                                                                   : kFlowFields;
-        const int n = (s.type == StudyType::Static)    ? kNStaticFields
+        const int n = isStatic                         ? kNStaticFields
                       : (s.type == StudyType::Fatigue) ? kNFatigueFields
                                                        : kNFlowFields;
         // Flow/thermal results only offer the fields they carry (aero ->
@@ -1251,23 +1272,6 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         verdict = buckles ? "Buckles before the applied load is reached."
                           : "Stable at the applied load.";
       }
-    } else if (s.type == StudyType::Contact && haveRes) {
-      double applied = 0.0, reaction = 0.0;
-      const bool haveApplied = finiteNumber(res, "applied_load_n", applied);
-      const bool haveReaction = finiteNumber(res, "base_reaction_n", reaction);
-      if (haveApplied)
-        chips.push_back({"Applied", kit::fmtQuantity(applied * u.forceFromN, forceU)});
-      if (haveReaction)
-        chips.push_back({"Reaction", kit::fmtQuantity(reaction * u.forceFromN, forceU)});
-      if (haveApplied && haveReaction && std::fabs(applied) > 0.0) {
-        const double off = (std::fabs(reaction) / std::fabs(applied) - 1.0) * 100.0;
-        verdict = std::fabs(off) <= 2.0
-                      ? std::string("The base reaction balances the applied load.")
-                      : "The base reaction differs from the applied load by " +
-                            kit::fmtValue(std::fabs(off), 3) + " %.";
-        if (std::fabs(off) > 2.0)
-          status = kit::Status::Retry;
-      }
     } else if (s.type == StudyType::FreqResponse && !s.frAccel.empty()) {
       const auto peakIt = std::max_element(s.frAccel.begin(), s.frAccel.end());
       chips.push_back({"Peak response",
@@ -1325,15 +1329,6 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       }
       kit::cardEnd();
     }
-  } else if (s.type == StudyType::Contact && haveRes) {
-    // Applied load and base reaction are the headline chips; the verdict
-    // states the balance.
-    double v = 0.0;
-    if (!finiteNumber(res, "applied_load_n", v) ||
-        !finiteNumber(res, "base_reaction_n", v))
-      kit::inlineStatus("Reaction audit unavailable in this saved result.",
-                        kit::Tone::Info);
-    kit::dimText(res.value("note", std::string()).c_str());
   } else if (s.type == StudyType::FreqResponse && haveRes) {
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;

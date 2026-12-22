@@ -927,7 +927,7 @@ static const RibbonCmd kCmds[] = {
     // =========================================================================
     // --- Static tab: Buckling and Contact studies are created from it and set up here ---
     { "sim_buckling_options",    "Modes",       "study_buckling",    "Static",   "Setup",      true,  nullptr, false },
-    { "sim_contact_options",     "Contact",     "study_contact",     "Static",   "Setup",      true,  nullptr, false },
+    { "sim_contact_options",     "Joints",      "study_contact",     "Static",   "Setup",      true,  nullptr, false },
     { "sim_material",            "Material",    "material",          "Static",   "Setup",      true,  nullptr, false },
     // --- Modal tab: Modal (natural frequencies) and Vibration studies ---
     { "sim_modal_options",       "Modes",       "freq_range",        "Modal",    "Setup",      true,  nullptr, false },
@@ -1138,10 +1138,6 @@ RibbonStudyGate ribbonStudyGate(const char* cmdId, const char* studyTypeKey, con
     const bool loads = cmdIs(cmdId, {"sim_load_force", "sim_load_pressure"});
     if (key.empty()) {
         why = "Create or select a study first: New Study.";
-    } else if (key == "contact") {
-        if (loads || cmdIs(cmdId, {"sim_fixture", "sim_mesh"}))
-            why = "Contact runs on a two-block proxy sized to the part: it takes no fixtures, "
-                  "loads or mesh settings.";
     } else if (key == "modal") {
         if (loads) why = "Modal studies take no loads: they solve the part's natural frequencies.";
     } else if (key == "freq_response") {
@@ -1323,11 +1319,6 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
         if (!c.studyFactsCurrent)
             return disabled("Study list is not current. Open Simulation to refresh or retry.");
     }
-    if (id == "sim_new_contact" && c.contactCapabilityKnown && !c.contactCapabilityAvailable)
-        {
-            static const std::string why = chudware::platform::toolNotReady("CalculiX", "Install CalculiX to create a contact study.");
-            return disabled(why.c_str());
-        }
     if (id == "sim_new_freqresp" && c.vibrationCapabilityKnown && !c.vibrationCapabilityAvailable)
         return disabled("Install the vibration post-processing solver.");
     if (id == "sim_new_thermal" && c.thermalCfdCapabilityKnown && !c.thermalCfdCapabilityAvailable)

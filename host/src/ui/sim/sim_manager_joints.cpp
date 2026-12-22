@@ -1,0 +1,645 @@
+// SimManager joints: the bolts and welds of a Contact study. A click on a hole or a seam asks the
+// engine (doc_joint_at) for the joint that belongs there; the study keeps it as the engine's own
+// study.bolts / study.welds entry (contracts/design_calc.md), so assistants and people edit the
+// same records. Alike joints are shown and edited as one group.
+#include "sim_manager_internal.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace ui {
+
+namespace {
+
+using json = nlohmann::json;
+using Point = std::array<double, 3>;
+
+constexpr std::size_t kMaxJoints = 200; // the engine's limit per study
+
+bool readPoint(const json &row, const char *key, Point &out) {
+  const auto it = row.is_object() ? row.find(key) : row.end();
+  if (!row.is_object() || it == row.end() || !it->is_array() || it->size() != 3)
+    return false;
+  for (std::size_t k = 0; k < 3; ++k) {
+    if (!(*it)[k].is_number())
+      return false;
+    out[k] = (*it)[k].get<double>();
+  }
+  return true;
+}
+
+double distance(const Point &a, const Point &b) {
+  return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+std::vector<Point> weldPath(const json &weld) {
+  std::vector<Point> out;
+  if (weld.is_object() && weld.contains("path") && weld["path"].is_array())
+    for (const auto &p : weld["path"]) {
+      Point q{};
+      const json row = {{"p", p}};
+      if (readPoint(row, "p", q))
+        out.push_back(q);
+    }
+  return out;
+}
+
+double weldLength(const json &weld) {
+  const auto path = weldPath(weld);
+  double length = 0.0;
+  for (std::size_t i = 1; i < path.size(); ++i)
+    length += distance(path[i - 1], path[i]);
+  return length;
+}
+
+// The same place, whichever way round it was written.
+bool sameJoint(const json &a, const json &b, bool bolt) {
+  std::vector<Point> p, q;
+  if (bolt) {
+    p.resize(2);
+    q.resize(2);
+    if (!readPoint(a, "head", p[0]) || !readPoint(a, "nut", p[1]) || !readPoint(b, "head", q[0]) ||
+        !readPoint(b, "nut", q[1]))
+      return false;
+  } else {
+    p = weldPath(a);
+    q = weldPath(b);
+    if (p.size() != q.size() || p.empty())
+      return false;
+  }
+  constexpr double kNear = 0.5; // mm
+  const auto matches = [&](bool reversed) {
+    for (std::size_t i = 0; i < p.size(); ++i)
+      if (distance(p[i], q[reversed ? q.size() - 1 - i : i]) > kNear)
+        return false;
+    return true;
+  };
+  return matches(false) || matches(true);
+}
+
+// Entries that differ only in where they are.
+std::vector<std::vector<std::size_t>> jointGroups(const json &list) {
+  std::vector<std::vector<std::size_t>> out;
+  std::vector<json> settings;
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    json s = list[i];
+    if (s.is_object())
+      for (const char *key : {"head", "nut", "path", "name"})
+        s.erase(key);
+    const auto found = std::find(settings.begin(), settings.end(), s);
+    if (found == settings.end()) {
+      settings.push_back(std::move(s));
+      out.push_back({i});
+    } else {
+      out[static_cast<std::size_t>(found - settings.begin())].push_back(i);
+    }
+  }
+  return out;
+}
+
+double numberOf(const json &row, const char *key, double fallback) {
+  double value = fallback;
+  return finiteNumber(row, key, value) ? value : fallback;
+}
+
+std::string textOf(const json &row, const char *key, const char *fallback) {
+  const auto it = row.is_object() ? row.find(key) : row.end();
+  return row.is_object() && it != row.end() && it->is_string() ? it->get<std::string>() : fallback;
+}
+
+std::string counted(std::size_t n, const std::string &one) {
+  return std::to_string(n) + " " + one + (n == 1 ? "" : "s");
+}
+
+kit::Tone verdictTone(const std::string &verdict) {
+  return verdict == "fail"       ? kit::Tone::Err
+         : verdict == "marginal" ? kit::Tone::Warn
+                                 : kit::Tone::Ok;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- picking
+
+bool SimManager::wantsJointPick(AppState &st) const {
+  return (armedWell_ == kArmBolt || armedWell_ == kArmWeld) && wantsViewportFacePick(st);
+}
+
+void SimManager::pickJoint(AppState &st, const char *topo, uint32_t body, uint32_t topoId,
+                           bool toggle) {
+  if (!wantsJointPick(st))
+    return;
+  const Study &s = studies_[sel_];
+  const bool bolt = armedWell_ == kArmBolt;
+  json params = {{"doc_id", st.docMirror.docId()}, {"kind", bolt ? "bolt" : "weld"},
+                 {"max_gap_mm", s.contactGapMm},   {"body_id", body},
+                 {"topo", topo},                   {"topo_id", topoId}};
+  st.rpc.call("doc_joint_at", std::move(params),
+              [this, &st, studyId = s.id, bolt, toggle,
+               lifetime = std::weak_ptr<int>(rpcLifetime_)](const core::RpcResult &r) {
+                if (lifetime.expired())
+                  return;
+                const auto study = std::find_if(studies_.begin(), studies_.end(),
+                                                [&](const Study &x) { return x.id == studyId; });
+                if (study == studies_.end())
+                  return;
+                const char *list = bolt ? "bolts" : "welds";
+                if (!r.result.is_object() || !r.result.contains(list) ||
+                    !r.result[list].is_array() || r.result[list].empty()) {
+                  std::string why = simJsonText(r.result, "error", "message", r.err.c_str());
+                  st.toast(ui::ToastLevel::Warn,
+                           why.empty() ? "The engine could not check this spot. Try again." : why);
+                  return;
+                }
+                addJoints(st, *study, bolt, r.result, toggle);
+              },
+              30000);
+}
+
+void SimManager::addJoints(AppState &st, Study &s, bool bolt, const json &found, bool toggle) {
+  json &list = bolt ? s.bolts : s.welds;
+  const json &rows = found[bolt ? "bolts" : "welds"];
+  const auto placed = [&](const json &row) {
+    return std::find_if(list.begin(), list.end(),
+                        [&](const json &have) { return sameJoint(have, row, bolt); });
+  };
+  // The first bolt is the clicked hole and the others match it; every weld is on the clicked spot.
+  const bool taken = bolt ? placed(rows.front()) != list.end()
+                          : std::all_of(rows.begin(), rows.end(), [&](const json &row) {
+                              return placed(row) != list.end();
+                            });
+  if (taken) {
+    if (!toggle)
+      return;
+    std::size_t removed = 0;
+    for (const json &row : rows) {
+      list.erase(placed(row));
+      ++removed;
+      if (bolt)
+        break;
+    }
+    persist(st, s);
+    st.toast(ui::ToastLevel::Info,
+             "Removed " + counted(removed, bolt ? "bolt" : "weld") + ".");
+    return;
+  }
+  if (bolt && !rows.front().contains("size")) {
+    st.toast(ui::ToastLevel::Warn,
+             "No standard bolt fits this " +
+                 kit::fmtQuantity(numberOf(found, "hole_diameter_mm", 0.0), "mm") + " hole.");
+    return;
+  }
+  std::size_t added = 0;
+  for (json row : rows) {
+    if (placed(row) != list.end())
+      continue;
+    if (list.size() >= kMaxJoints) {
+      st.toast(ui::ToastLevel::Warn,
+               "A study takes up to " + std::to_string(kMaxJoints) + (bolt ? " bolts." : " welds."));
+      break;
+    }
+    // A second hole of the same size gets the same bolt, tightened the same way.
+    if (bolt)
+      for (auto it = list.rbegin(); it != list.rend(); ++it)
+        if (textOf(*it, "size", "") == row["size"]) {
+          copyNativeKeys(row, *it, {"grade", "torque_nm", "nut_factor", "preload_n", "washers"});
+          break;
+        }
+    list.push_back(std::move(row));
+    ++added;
+  }
+  if (added == 0)
+    return;
+  persist(st, s);
+  const std::string what =
+      bolt ? counted(added, rows.front()["size"].get<std::string>() + " bolt") : counted(added, "weld");
+  st.toast(ui::ToastLevel::Info, "Added " + what + ". Click " +
+                                     (bolt ? "a hole again to remove its bolt."
+                                           : "the same place again to remove it."));
+}
+
+// ---------------------------------------------------------------- setup page
+
+void SimManager::drawJointsForm(AppState &st, Study &s) {
+  const UnitSys u = unitSys(st);
+  const char *lenU = kit::unitText(u.len);
+  bool changed = false;
+  (void)takeFocus("contact");
+  if (s.bolts.empty() && s.welds.empty())
+    kit::emptyState("study_contact", "No bolts or welds yet",
+                    "Without them the parts only press on each other and can slide or lift off. "
+                    "Click Bolt or Weld above, then a hole or the line where two parts meet.");
+
+  // One card per group of alike joints. `set` writes a value to the whole group.
+  const auto groupCards = [&](json &list, const char *id, const auto &title, const auto &body) {
+    std::vector<std::size_t> remove;
+    const auto groups = jointGroups(list);
+    for (const auto &group : groups) {
+      ImGui::PushID(static_cast<int>(group.front()));
+      bool removed = false;
+      if (kit::removableCard(id, title(list[group.front()], group.size()).c_str(), "study_contact",
+                             nullptr, group.size() == 1 ? "Remove" : "Remove all of these",
+                             &removed)) {
+        kit::FieldGroup g(id, "Tightening torque");
+        body(json(list[group.front()]), group, [&](const char *key, const json &value) {
+          for (std::size_t i : group)
+            if (value.is_null())
+              list[i].erase(key);
+            else
+              list[i][key] = value;
+          changed = true;
+        });
+      }
+      kit::cardEnd();
+      ImGui::PopID();
+      if (removed)
+        remove = group;
+    }
+    for (auto it = remove.rbegin(); it != remove.rend(); ++it)
+      list.erase(*it);
+    changed = changed || !remove.empty();
+  };
+
+  groupCards(
+      s.bolts, "bolt",
+      [](const json &b, std::size_t n) { return counted(n, textOf(b, "size", "?") + " bolt"); },
+      [&](const json &b, const std::vector<std::size_t> &, const auto &set) {
+        std::vector<std::string> sizes = {"M3",  "M4",  "M5",  "M6",  "M8",  "M10",
+                                          "M12", "M16", "M20", "M24", "M30", "M36"};
+        const std::string size = textOf(b, "size", "");
+        const bool inch = !size.empty() && size[0] != 'M';
+        auto at = std::find(sizes.begin(), sizes.end(), size);
+        if (at == sizes.end())
+          at = sizes.insert(sizes.end(), size);
+        int pick = static_cast<int>(at - sizes.begin());
+        if (kit::fieldCombo("size", "Size", &pick, sizes,
+                            kit::FieldOpts().withTip("Thread size. The hole you clicked suggests "
+                                                     "the first one.")))
+          set("size", sizes[static_cast<std::size_t>(pick)]);
+
+        std::vector<std::string> ids, labels;
+        for (const auto &[grade, label] :
+             inch ? std::vector<std::pair<const char *, const char *>>{
+                        {"SAE2", "Grade 2 (low strength)"}, {"SAE5", "Grade 5 (standard)"},
+                        {"SAE8", "Grade 8 (very strong)"}}
+                  : std::vector<std::pair<const char *, const char *>>{
+                        {"4.6", "4.6 (low strength)"}, {"5.8", "5.8"},
+                        {"8.8", "8.8 (standard)"}, {"10.9", "10.9 (very strong)"},
+                        {"12.9", "12.9 (strongest)"}, {"A2-70", "A2-70 stainless"},
+                        {"A4-80", "A4-80 stainless (marine)"}}) {
+          ids.push_back(grade);
+          labels.push_back(label);
+        }
+        const std::string grade = textOf(b, "grade", inch ? "SAE5" : "8.8");
+        auto g = std::find(ids.begin(), ids.end(), grade);
+        if (g == ids.end()) {
+          g = ids.insert(ids.end(), grade);
+          labels.push_back(grade);
+        }
+        int strength = static_cast<int>(g - ids.begin());
+        if (kit::fieldCombo("grade", "Strength", &strength, labels,
+                            kit::FieldOpts().withTip("The number stamped on the bolt head.")))
+          set("grade", ids[static_cast<std::size_t>(strength)]);
+
+        if (b.contains("preload_n")) {
+          bool has = true;
+          double preload = numberOf(b, "preload_n", 0.0);
+          if (kit::fieldNumber("preload", "Preload", &preload,
+                               kit::FieldOpts()
+                                   .withUnit(kit::unitText(u.force))
+                                   .withScale(u.forceFromN)
+                                   .withMin(1.0)
+                                   .withPresent(&has)
+                                   .withTip("Pull in each tightened bolt. Clear it to set a torque "
+                                            "instead.")))
+            set("preload_n", has ? json(preload) : json());
+        } else {
+          bool has = b.contains("torque_nm");
+          double torque = numberOf(b, "torque_nm", 0.0);
+          if (kit::fieldNumber("torque", "Tightening torque", &torque,
+                               kit::FieldOpts()
+                                   .withUnit("N\xc2\xb7m")
+                                   .withMin(0.001)
+                                   .withPresent(&has)
+                                   .withHint("Recommended")
+                                   .withTip("Leave empty to tighten to 75 % of what the bolt can "
+                                            "take, the usual choice.")))
+            set("torque_nm", has ? json(torque) : json());
+        }
+        const auto tapped = b.find("tapped");
+        if (tapped != b.end() && tapped->is_boolean() && tapped->get<bool>()) {
+          double depth = numberOf(b, "engagement_mm", 0.0);
+          bool has = b.contains("engagement_mm");
+          if (kit::fieldNumber("thread", "Thread depth", &depth,
+                               kit::FieldOpts()
+                                   .withUnit(lenU)
+                                   .withScale(u.lenFromMm)
+                                   .withMin(0.1)
+                                   .withPresent(&has)
+                                   .withHint("1.5 diameters")
+                                   .withTip("How far the bolt screws into the last part.")))
+            set("engagement_mm", has ? json(depth) : json());
+        } else {
+          kit::fieldReadout("nut", "Held by", "Nut");
+        }
+      });
+
+  groupCards(
+      s.welds, "weld",
+      [](const json &w, std::size_t n) { return counted(n, textOf(w, "type", "fillet") + " weld"); },
+      [&](const json &w, const std::vector<std::size_t> &group, const auto &set) {
+        const bool butt = textOf(w, "type", "fillet") == "butt";
+        const char *key = butt ? "depth_mm" : "leg_mm";
+        double size = numberOf(w, key, 0.0);
+        const auto length = [&](const char *tip) {
+          return kit::FieldOpts().withUnit(lenU).withScale(u.lenFromMm).withMin(0.1).withTip(tip);
+        };
+        if (kit::fieldNumber("size", butt ? "Weld depth" : "Leg size", &size,
+                             length(butt ? "How deep the weld goes. The part thickness for a full "
+                                           "weld."
+                                         : "Side of the weld's triangle along each part. About "
+                                           "0.7 of the thinner part is usual.")))
+          set(key, size);
+        bool has = w.contains("thickness_mm");
+        double thickness = numberOf(w, "thickness_mm", size);
+        if (kit::fieldNumber("thickness", "Part thickness", &thickness,
+                             length("Thickness of the thinner part. It sets how far the heat "
+                                    "weakens the metal.")
+                                 .withPresent(&has)
+                                 .withHint("Same as the weld")))
+          set("thickness_mm", has ? json(thickness) : json());
+        static const char *const kProcess[3] = {"mig", "tig", "stick"};
+        static const char *const kLabels[3] = {"MIG", "TIG", "Stick"};
+        const std::string process = textOf(w, "process", "mig");
+        int which = 0;
+        for (int i = 0; i < 3; ++i)
+          if (process == kProcess[i])
+            which = i;
+        if (kit::fieldEnum("process", "Process", &which, kLabels, 3,
+                           kit::FieldOpts().withTip("TIG heats more metal beside the weld.")))
+          set("process", kProcess[which]);
+        double total = 0.0;
+        for (std::size_t i : group)
+          total += weldLength(s.welds[i]);
+        kit::fieldReadout("length", "Total length",
+                          kit::fmtQuantity(total * u.lenFromMm, lenU).c_str());
+      });
+
+  if (kit::cardBegin("contact", "Between the parts", studyTypeIcon(s.type))) {
+    kit::FieldGroup g("ct", "Friction");
+    changed |= kit::fieldNumber(
+        "gap", "Largest gap", &s.contactGapMm,
+        kit::FieldOpts().withUnit(lenU).withScale(u.lenFromMm).withRange(0.001, 100.0).withTip(
+            "Faces up to this far apart can touch under load. It must be a little more than the "
+            "real clearance."));
+    if (!s.bolts.empty())
+      changed |= kit::fieldNumber(
+          "friction", "Friction", &s.boltFriction,
+          kit::FieldOpts().withRange(0.01, 1.0).withTip(
+              "Grip between the bolted faces: 0.15 for clean machined metal, 0.1 if oily. It "
+              "decides whether the joint slips."));
+  }
+  kit::cardEnd();
+  if (changed)
+    persist(st, s);
+}
+
+// ---------------------------------------------------------------- results
+
+std::string SimManager::jointVerdict(const Study &s, const char *kind) {
+  return s.advResult.is_object() && s.advResult.contains(kind)
+             ? textOf(s.advResult[kind], "verdict", "")
+             : std::string();
+}
+
+void SimManager::drawJointResults(AppState &st, const Study &s) {
+  const UnitSys u = unitSys(st);
+  const char *forceU = kit::unitText(u.force);
+  const auto percent = [](double v) { return kit::fmtValue(100.0 * v, 3) + " %"; };
+  const auto force = [&](double n) { return kit::fmtQuantity(n * u.forceFromN, forceU); };
+  const auto rowsOf = [](const json &report, const char *key) {
+    return report.contains(key) && report[key].is_array() ? report[key] : json::array();
+  };
+  // The hardest-worked joints first; a long pattern shows only those.
+  constexpr std::size_t kShown = 12;
+  const auto table = [&](const char *id, json rows, const char *order,
+                         const std::vector<const char *> &heads, const char *first,
+                         const auto &cells) {
+    std::stable_sort(rows.begin(), rows.end(), [&](const json &a, const json &b) {
+      return numberOf(a, order, 0.0) > numberOf(b, order, 0.0);
+    });
+    std::vector<kit::MetricRow> out;
+    std::vector<std::string> tips(std::min(rows.size(), kShown));
+    for (std::size_t i = 0; i < tips.size(); ++i) {
+      kit::MetricRow row;
+      cells(rows[i], row, tips[i]);
+      row.tooltip = tips[i].empty() ? nullptr : tips[i].c_str();
+      out.push_back(std::move(row));
+    }
+    if (out.empty())
+      return;
+    kit::metricTable(id, heads, out, first);
+    if (rows.size() > kShown)
+      kit::dimText(("The " + std::to_string(kShown) + " hardest-worked of " +
+                    std::to_string(rows.size()) + ".").c_str());
+  };
+  const auto notes = [&](const json &report) {
+    for (const auto &w : rowsOf(report, "warnings"))
+      if (w.is_string())
+        kit::inlineStatus(w.get_ref<const std::string &>().c_str(), kit::Tone::Warn);
+    for (const auto &a : rowsOf(report, "assumptions"))
+      if (a.is_string())
+        kit::dimText(a.get_ref<const std::string &>().c_str());
+  };
+
+  if (!jointVerdict(s, "bolts").empty()) {
+    const json &report = s.advResult["bolts"];
+    if (kit::cardBegin("bolt_results", "Bolts", "study_contact")) {
+      kit::inlineStatus(textOf(report, "headline", "").c_str(),
+                        verdictTone(textOf(report, "verdict", "")));
+      table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
+            [&](const json &b, kit::MetricRow &row, std::string &tip) {
+              const double used = numberOf(b, "proof_used", 0.0);
+              row.metric = textOf(b, "name", "Bolt");
+              row.values = {{force(numberOf(b, "bolt_force_n", 0.0))},
+                            {percent(used), used > 1.0    ? kit::Tone::Err
+                                            : used > 0.95 ? kit::Tone::Warn
+                                                          : kit::Tone::Neutral}};
+              tip = textOf(b, "size", "") + " " + textOf(b, "grade", "") + ", tightened to " +
+                    force(numberOf(b, "preload_n", 0.0)) + ". The load adds " +
+                    force(numberOf(b, "added_by_load_n", 0.0)) + " along the bolt and " +
+                    force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
+            });
+      table("clamp", rowsOf(report, "clamped_faces"), "friction_needed_n",
+            {"Clamp left", "Slip safety"}, "Clamped faces",
+            [&](const json &f, kit::MetricRow &row, std::string &tip) {
+              row.metric = "Pair " + kit::fmtValue(numberOf(f, "group", 0.0) + 1.0, 3);
+              double kept = 0.0, slip = 0.0;
+              const bool haveKept = finiteNumber(f, "clamp_kept", kept);
+              const bool haveSlip = finiteNumber(f, "slip_safety_factor", slip);
+              row.values = {{haveKept ? percent(kept) : "\xe2\x80\x94",
+                             haveKept && kept < 0.05   ? kit::Tone::Err
+                             : haveKept && kept < 0.25 ? kit::Tone::Warn
+                                                       : kit::Tone::Neutral},
+                            {haveSlip ? kit::fmtValue(slip, 3) : "No side load",
+                             haveSlip && slip < 1.0   ? kit::Tone::Err
+                             : haveSlip && slip < 1.5 ? kit::Tone::Warn
+                                                      : kit::Tone::Neutral}};
+              tip = "Pressed together with " + force(numberOf(f, "clamp_in_service_n", 0.0)) +
+                    " under load. Friction can hold " +
+                    force(numberOf(f, "friction_available_n", 0.0)) + " and needs to hold " +
+                    force(numberOf(f, "friction_needed_n", 0.0)) + ".";
+            });
+      notes(report);
+    }
+    kit::cardEnd();
+  }
+
+  if (!jointVerdict(s, "welds").empty()) {
+    const json &report = s.advResult["welds"];
+    const char *stressU = kit::unitText(u.stress);
+    if (kit::cardBegin("weld_results", "Welds", "study_contact")) {
+      kit::inlineStatus(textOf(report, "headline", "").c_str(),
+                        verdictTone(textOf(report, "verdict", "")));
+      table("welds", rowsOf(report, "welds"), "used", {"Weld used", "Metal beside it"}, "Weld",
+            [&](const json &w, kit::MetricRow &row, std::string &tip) {
+              row.metric = textOf(w, "name", "Weld");
+              double used = 0.0, beside = 0.0;
+              const bool haveUsed = finiteNumber(w, "used", used);
+              const bool haveBeside = finiteNumber(w, "beside_safety_factor", beside);
+              row.values = {{haveUsed ? percent(used) : "\xe2\x80\x94",
+                             used > 1.0   ? kit::Tone::Err
+                             : used > 0.9 ? kit::Tone::Warn
+                                          : kit::Tone::Neutral},
+                            {haveBeside ? "FoS " + kit::fmtValue(beside, 3) : "\xe2\x80\x94",
+                             haveBeside && beside < 1.0 ? kit::Tone::Err : kit::Tone::Neutral}};
+              tip = "Heat lowers the yield strength from " +
+                    kit::fmtQuantity(numberOf(w, "base_yield_mpa", 0.0) * u.stressFromMpa, stressU) +
+                    " to " +
+                    kit::fmtQuantity(numberOf(w, "haz_yield_mpa", 0.0) * u.stressFromMpa, stressU) +
+                    " within " +
+                    kit::fmtQuantity(numberOf(w, "haz_reach_mm", 0.0) * u.lenFromMm,
+                                     kit::unitText(u.len)) +
+                    " of the weld" +
+                    (simJsonBool(w, "haz_is_estimate", false) ? " (an estimate for this metal). "
+                                                              : ". ") +
+                    textOf(w, "haz_basis", "");
+            });
+      notes(report);
+    }
+    kit::cardEnd();
+  }
+
+  if (s.advResult.is_object() && s.advResult.contains("contact") &&
+      s.advResult["contact"].is_object()) {
+    const json pairs = rowsOf(s.advResult["contact"], "pairs");
+    if (!pairs.empty() && kit::cardBegin("contact_results", "Between the parts", "study_contact"))
+      table("pairs", pairs, "contact_force_n", {"Pressed with", "Touching area"}, "Parts",
+            [&](const json &p, kit::MetricRow &row, std::string &tip) {
+              const json bodies = rowsOf(p, "bodies");
+              row.metric = bodies.size() == 2 && bodies[0].is_number_integer() &&
+                                   bodies[1].is_number_integer()
+                               ? std::to_string(bodies[0].get<int>() + 1) + " and " +
+                                     std::to_string(bodies[1].get<int>() + 1)
+                               : "Pair";
+              row.values = {{force(numberOf(p, "contact_force_n", 0.0))},
+                            {kit::fmtQuantity(numberOf(p, "contact_area_mm2", 0.0) * u.lenFromMm *
+                                                  u.lenFromMm,
+                                              u.us ? "in\xc2\xb2" : "mm\xc2\xb2")}};
+              tip = "Average pressure " +
+                    kit::fmtQuantity(numberOf(p, "mean_contact_pressure_mpa", 0.0) *
+                                         u.pressFromMpa,
+                                     kit::unitText(u.press)) +
+                    ".";
+            });
+    if (!pairs.empty())
+      kit::cardEnd();
+  }
+}
+
+// ---------------------------------------------------------------- viewport markers
+
+void SimManager::collectJointSegments(std::vector<float> &segs) const {
+  if (sel_ < 0 || sel_ >= static_cast<int>(studies_.size()))
+    return;
+  const Study &s = studies_[sel_];
+  const auto line = [&](const Point &a, const Point &b) {
+    for (const Point &p : {a, b})
+      for (double v : p)
+        segs.push_back(static_cast<float>(v));
+  };
+  const auto step = [](const Point &p, const Point &d, double t) {
+    return Point{p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t};
+  };
+  // Two directions square to `d`.
+  const auto across = [](const Point &d, Point &a, Point &b) {
+    const Point up = std::fabs(d[2]) < 0.9 ? Point{0, 0, 1} : Point{1, 0, 0};
+    a = {d[1] * up[2] - d[2] * up[1], d[2] * up[0] - d[0] * up[2], d[0] * up[1] - d[1] * up[0]};
+    const double n = std::hypot(a[0], a[1], a[2]);
+    for (double &v : a)
+      v /= n;
+    b = {d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]};
+  };
+  const auto direction = [&](const Point &a, const Point &b, Point &d) {
+    const double n = distance(a, b);
+    if (!(n > 1e-6))
+      return false;
+    for (std::size_t k = 0; k < 3; ++k)
+      d[k] = (b[k] - a[k]) / n;
+    return true;
+  };
+  for (const json &bolt : s.bolts) {
+    Point head{}, nut{}, d{}, a{}, b{};
+    if (!readPoint(bolt, "head", head) || !readPoint(bolt, "nut", nut) || !direction(head, nut, d))
+      continue;
+    across(d, a, b);
+    const std::string size = textOf(bolt, "size", "");
+    const double diameter = !size.empty() && size[0] == 'M' ? std::strtod(size.c_str() + 1, nullptr)
+                                                            : 0.2 * distance(head, nut);
+    const bool tapped = simJsonBool(bolt, "tapped", false);
+    // A hexagonal head and nut on their faces; a thread runs on into the part instead.
+    const auto hexagon = [&](const Point &base, double height) {
+      const Point top = step(base, d, height);
+      const auto corner = [&](const Point &c, int k) {
+        const double angle = k * 3.14159265358979323846 / 3.0;
+        return step(step(c, a, 0.9 * diameter * std::cos(angle)), b,
+                    0.9 * diameter * std::sin(angle));
+      };
+      for (int k = 0; k < 6; ++k) {
+        line(corner(base, k), corner(base, k + 1));
+        line(corner(top, k), corner(top, k + 1));
+        line(corner(base, k), corner(top, k));
+      }
+    };
+    hexagon(head, -0.6 * diameter);
+    if (!tapped)
+      hexagon(nut, 0.8 * diameter);
+    line(head, tapped ? step(nut, d, numberOf(bolt, "engagement_mm", 1.5 * diameter)) : nut);
+  }
+  for (const json &weld : s.welds) {
+    const auto path = weldPath(weld);
+    const double size = numberOf(weld, "leg_mm", numberOf(weld, "depth_mm", 3.0));
+    for (std::size_t i = 1; i < path.size(); ++i) {
+      Point d{}, a{}, b{};
+      if (!direction(path[i - 1], path[i], d))
+        continue;
+      across(d, a, b);
+      line(path[i - 1], path[i]);
+      // Short strokes across the line, as weld beads are drawn.
+      const double length = distance(path[i - 1], path[i]);
+      const int marks = std::clamp(static_cast<int>(length / std::max(size, 0.5)), 1, 200);
+      for (int k = 0; k < marks; ++k) {
+        const Point at = step(path[i - 1], d, length * (k + 0.5) / marks);
+        for (const Point &side : {a, b})
+          line(step(step(at, side, -0.7 * size), d, -0.3 * size),
+               step(step(at, side, 0.7 * size), d, 0.3 * size));
+      }
+    }
+  }
+}
+
+} // namespace ui

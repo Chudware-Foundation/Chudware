@@ -1239,7 +1239,7 @@
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
   "run_fea_composite": "Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.",
-  "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.",
+  "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies, with preloaded bolts and welds.",
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
   "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation.",
@@ -1362,7 +1362,7 @@
    "prompt_note": "Add one base/projected view to a make_drawing doc; x/y are sheet mm. Set show_hidden deliberately and use orientation controls only when the canonical directions do not expose the specified feature."
   },
   "add_features": {
-   "prompt_note": "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. Requery topology after changes. Pass expect_revision from the prior read, especially for retries. On revision_mismatch reread the part. For costly edits use background=True and call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent body). Booleans take a target a and one or more tools b. Transform copies need no merge. Blind cuts follow the sketch normal unless flipped. Author relations and critical dimensions before auto_define fills residual freedom. Check profiles with check_sketch before extruding."
+   "prompt_note": "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. Requery topology after changes. Pass expect_revision from the prior read, especially for retries. On revision_mismatch reread the part. For costly edits use background=True and call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the part. Inspect its result before retrying. Check assumptions, warnings, cut_warnings, effective fillet radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent body). Booleans take a target a and one or more tools b. Transform copies need no merge. Blind cuts follow the sketch normal unless flipped. Author relations and critical dimensions before auto_define fills residual freedom. Check profiles with check_sketch before extruding."
   },
   "add_gdt": {
    "prompt_note": "Declare add_datum/add_datum_target references first; row2 creates a composite frame and datum/material modifiers must match the ledger. Re-check placement with review_drawing and coverage with audit_drawing."
@@ -3072,7 +3072,7 @@
    "timeout_s": 420
   },
   "run_fea_modal": {
-   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another.",
+   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another. A whole mixed-material head solves in one study: material={\"per_body\":{\"1\":\"petg\",\"2\":\"6061-T6\"},\"default\":\"steel\"} by one-based STEP solid ordinal, bodies that touch are bonded, and masses= adds what it carries. Check interfaces.bonded.",
    "timeout_s": 420
   },
   "run_fea_static": {

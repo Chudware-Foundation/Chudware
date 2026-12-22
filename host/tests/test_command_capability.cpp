@@ -235,9 +235,7 @@ int main() {
     add("EM setup remains editable", "sim_em_ports", sim, true, true);
     sim.emCapabilityAvailable = true;
     add("EM run after capability succeeds", "sim_em_run", sim, true, true);
-    sim.contactCapabilityKnown = true;
-    sim.contactCapabilityAvailable = false;
-    add("known missing contact solver", "sim_new_contact", sim, true, false);
+    add("contact runs on the built-in solver", "sim_new_contact", sim, true, true);
     sim.vibrationCapabilityKnown = true;
     sim.vibrationCapabilityAvailable = false;
     add("known missing vibration solver", "sim_new_freqresp", sim, true, false);

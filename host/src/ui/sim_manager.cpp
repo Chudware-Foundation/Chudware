@@ -84,14 +84,12 @@ static StudyType studyTypeFromKey(const std::string &k) {
 }
 
 void SimManager::populateCommandContext(CommandContext &context) const {
-  context.contactCapabilityKnown = capsStatus_ == 1;
   context.vibrationCapabilityKnown = capsStatus_ == 1;
   const auto hasCapability = [&](const char *leg, const char *flag) {
     const auto it = caps_.find(leg);
     return it != caps_.end() && it->is_object() && it->value(flag, false);
   };
   if (capsStatus_ == 1) {
-    context.contactCapabilityAvailable = hasCapability("ccx", "found");
     context.vibrationCapabilityAvailable = hasCapability("freq_response", "available");
   }
   context.emAnalysisOpen = emPanelOpen_;
@@ -435,8 +433,8 @@ nlohmann::json SimManager::studyToJson(const Study& s) {
   if (s.typedBaseline.contains("adv")) {
     const auto& old = s.typedBaseline["adv"];
     const auto& now = typed["adv"];
-    for (const auto& mapping : {std::pair<const char*, const char*>{"contact_pressure_mpa", "pressure_mpa"},
-                               {"fr_zeta", "zeta"}, {"fr_base_g", "base_accel_g"}})
+    for (const auto& mapping : {std::pair<const char*, const char*>{"fr_zeta", "zeta"},
+                               {"fr_base_g", "base_accel_g"}})
       if (native.contains(mapping.second) && old[mapping.first] != now[mapping.first])
         native[mapping.second] = now[mapping.first];
     if (native.contains("excitation_dir") && old["fr_dir"] != now["fr_dir"]) {
@@ -679,7 +677,7 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
   }
   float cycleMin = 0.0f, cycleMax = 0.0f;
   fatigueLoadFactors(s, cycleMin, cycleMax);
-  return nlohmann::json{
+  nlohmann::json out = {
       {"id", s.id},
       {"type", studyTypeKey(s.type)},
       {"name", s.name},
@@ -738,10 +736,9 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
         {"temp_c", s.fatigueTempC},
         {"reliability", s.fatigueReliability}}},
       {"motion", motionSettingsJson(s)},
-      // Advanced study settings (contact proxy, vibration, thermal FEA).
+      // Advanced study settings (vibration, thermal FEA).
       {"adv",
-       {{"contact_pressure_mpa", s.contactPressureMpa},
-        {"fr_dir", s.frDir},
+       {{"fr_dir", s.frDir},
         {"fr_zeta", s.frZeta},
         {"fr_base_g", s.frBaseG},
         {"therm_k", s.thermK},
@@ -753,6 +750,16 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
         {"therm_t_init_c", s.thermTInitC}}},
       {"result_summary", s.type == StudyType::Motion ? std::string() : s.summary},
   };
+  if (s.type == StudyType::Contact) {
+    out["contact"] = {{"max_gap_mm", s.contactGapMm}};
+    if (!s.bolts.empty()) {
+      out["bolts"] = s.bolts;
+      out["bolt_friction"] = s.boltFriction;
+    }
+    if (!s.welds.empty())
+      out["welds"] = s.welds;
+  }
+  return out;
 }
 
 // Read one face selector back into a SimSel, recovering the viewport identity
@@ -889,7 +896,6 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   }
   if (j.contains("adv") && j["adv"].is_object()) {
     const auto &av = j["adv"];
-    s.contactPressureMpa = av.value("contact_pressure_mpa", 1.0f);
     s.frDir = av.value("fr_dir", 2);
     s.frZeta = av.value("fr_zeta", 0.02f);
     s.frBaseG = av.value("fr_base_g", 1.0f);
@@ -901,7 +907,12 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
     s.thermDtS = av.value("therm_dt_s", 0.0f);
     s.thermTInitC = av.value("therm_t_init_c", 20.0f);
   }
-  if (j.contains("pressure_mpa")) s.contactPressureMpa = j["pressure_mpa"].get<float>();
+  if (j.contains("contact") && j["contact"].is_object())
+    finiteNumber(j["contact"], "max_gap_mm", s.contactGapMm);
+  finiteNumber(j, "bolt_friction", s.boltFriction);
+  for (const auto& [key, list] : {std::pair<const char*, nlohmann::json*>{"bolts", &s.bolts},
+                                  {"welds", &s.welds}})
+    if (j.contains(key) && j[key].is_array()) *list = j[key];
   if (j.contains("zeta")) s.frZeta = j["zeta"].get<float>();
   if (j.contains("base_accel_g")) s.frBaseG = j["base_accel_g"].get<float>();
   if (j.contains("excitation_dir") && j["excitation_dir"].is_array() &&
@@ -1091,7 +1102,8 @@ bool parameterKeyShown(StudyType type, const std::string& key) {
   if (key == "flow") return isFlowFamily(type);
   if (key == "fatigue") return type == T::Fatigue;
   if (key == "motion") return type == T::Motion;
-  if (key == "criterion" || key.rfind("adapt_", 0) == 0) return type == T::Static;
+  if (key == "criterion") return isStaticFamily(type);
+  if (key.rfind("adapt_", 0) == 0) return type == T::Static;
   if (key == "n_modes")
     return type == T::Modal || type == T::Buckling || type == T::FreqResponse;
   if (key.rfind("mesh_", 0) == 0 || key == "learned_advisor" || key == "advisor_max_dof")
@@ -1103,7 +1115,6 @@ bool parameterKeyShown(StudyType type, const std::string& key) {
 const char* advPrefixFor(StudyType type) {
   using T = StudyType;
   switch (type) {
-  case T::Contact: return "contact_";
   case T::FreqResponse: return "fr_";
   case T::ThermalFea: return "therm_";
   default: return "";
@@ -2394,9 +2405,6 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
     } else if (s.type == StudyType::Motion) {
       why = "Motion studies drive assembly mates; set the drivers instead.";
       focus = "drivers";
-    } else if (s.type == StudyType::Contact) {
-      why = "The contact study runs on a two-block proxy; set its contact pressure.";
-      focus = "contact";
     } else if (loadCmd && (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)) {
       // Eigen solves ignore loads (runStaticOrModal never sends modal loads).
       why = "Modal studies don't use loads; add fixtures to constrain rigid-body modes.";
@@ -2558,7 +2566,7 @@ std::string SimManager::activeStudyId() const {
 // One Simulate workspace for every study kind. The pieces below add: the
 // sim_caps / fw_status capability probes (honest gating), the four new
 // study-kind runs (thermal FEA and linear buckling on the core mesh solvers;
-// CalculiX contact proxy + modal-superposition frequency response via the
+// modal-superposition frequency response via the
 // worker's multiphysics seam), the stateless electronics-SPICE and firmware-
 // emulation panels, and the cross-sim handoff panel (aicad.simhandoff/1: ECAD
 // board -> thermal FEA + the heatsink-pick forward seam). All async
@@ -2681,20 +2689,6 @@ void SimManager::probeFwStatus(AppState &st) {
         },
         8000);
   }
-}
-
-bool SimManager::modelBbox(AppState &st, float lo[3], float hi[3]) const {
-  lo[0] = lo[1] = lo[2] = 1e30f;
-  hi[0] = hi[1] = hi[2] = -1e30f;
-  bool any = false;
-  for (const auto &kv : st.faceNormalCache) {
-    for (int k = 0; k < 3; ++k) {
-      lo[k] = std::min(lo[k], kv.second[3 + k]);
-      hi[k] = std::max(hi[k], kv.second[3 + k]);
-    }
-    any = true;
-  }
-  return any;
 }
 
 } // namespace ui

@@ -7,6 +7,7 @@
 
 #include "mechanical/design_calc.h"
 #include "mechanical/fasteners.h"
+#include "mechanical/welds.h"
 
 using namespace chudware::mechanical;
 using doctest::Approx;
@@ -170,6 +171,41 @@ TEST_CASE("beam and column: closed forms") {
     CHECK(load(limit * 1.0001) == Approx(125 * kPi * 100).epsilon(1e-3));
 }
 
+TEST_CASE("welds: strength beside the weld, its width, and fatigue") {
+    // EN 1999-1-1 Table 3.2: 6061-T6 falls to 115 / 175 MPa, 0.8 of that with TIG.
+    const json haz = run("weld_haz", {{"material", "aluminum_6061_t6"}, {"thickness_mm", 8}});
+    CHECK(result(haz, "haz_yield_mpa") == Approx(115));
+    CHECK(result(haz, "haz_width_mm") == Approx(30));
+    CHECK(result(run("weld_haz", {{"material", "aluminum_6061_t6"}, {"process", "tig"}}), "haz_yield_mpa") == Approx(92));
+    // Structural steel loses nothing; cold-drawn and quenched steel do, and say it is an estimate.
+    CHECK(result(run("weld_haz", {{"material", "steel_a36"}}), "strength_kept") == Approx(100));
+    CHECK(result(run("weld_haz", {{"material", "steel_1018"}}), "haz_yield_mpa") == Approx(220));
+    CHECK(run("weld_haz", {{"material", "steel_4140_qt_le100"}})["headline"].get<std::string>().find("estimate") != std::string::npos);
+    // Published example: 720 J/mm net on 5 mm steel from 25 C gives 1184 C at 1.5 mm and 976 C at 3 mm.
+    HazStrength steel;
+    steel.melting_c = 1510;
+    CHECK(peak_temperature(steel, 0.72, 5, 25, 1.5) == Approx(1184).epsilon(1e-3));
+    CHECK(peak_temperature(steel, 0.72, 5, 25, 3.0) == Approx(976).epsilon(1e-3));
+    CHECK(peak_temperature(steel, 0.72, 5, 25, haz_width(steel, 0.72, 5, 25)) == Approx(steel.critical_c));
+    CHECK(peak_temperature(steel, 0.72, 80, 25, haz_width(steel, 0.72, 80, 25)) == Approx(steel.critical_c));
+
+    // The same aluminum joint is judged on what welding leaves of it.
+    const json butt = run("butt_weld", {{"material", "aluminum_6061_t6"}, {"width_mm", 100}, {"thickness_mm", 6}, {"tension_n", 60000}});
+    CHECK(result(butt, "weld_stress_mpa") == Approx(100));
+    CHECK(result(butt, "pull_at_yield_n") == Approx(115.0 * 600));
+    CHECK(butt["verdict"] == "marginal");
+    CHECK(run("butt_weld", {{"material", "steel_a36"}, {"width_mm", 100}, {"thickness_mm", 6}, {"tension_n", 60000}})["verdict"] == "pass");
+
+    // FAT is the range for 2 million cycles, and life goes with the cube of the range.
+    const auto life = [&](const char* metal, double range) {
+        return result(run("weld_fatigue", {{"detail", "attachment"}, {"metal", metal}, {"stress_range_mpa", range}}), "life_cycles");
+    };
+    CHECK(life("steel", 80) == Approx(2e6));
+    CHECK(life("steel", 160) == Approx(2.5e5));
+    CHECK(life("aluminum", 28) == Approx(2e6));
+    CHECK_THROWS(run("weld_haz", {{"volts", 24}}));
+}
+
 TEST_CASE("weld, press fit, key, spring, bearing, screw") {
     // Two 100 mm welds, 6 mm leg, 60 kN: 60000 / (0.707 * 6 * 200).
     const json weld = run("fillet_weld", {{"pattern", "two_sides"}, {"depth_mm", 100}, {"leg_mm", 6}, {"shear_n", 60000}});
@@ -251,7 +287,7 @@ TEST_CASE("catalogue: complete, self-describing and safe to fill in") {
         in["no_such_input"] = 1;
         CHECK_THROWS_WITH_AS(run(id, in), doctest::Contains("this calculator takes"), MechError);
     }
-    CHECK(ids.size() == 18);
+    CHECK(ids.size() == 21);
     CHECK_THROWS_AS(run("beam", {{"force_n", "5 parsecs"}, {"length_mm", 100}}), MechError);
     json reply;
     std::string err;
@@ -259,6 +295,18 @@ TEST_CASE("catalogue: complete, self-describing and safe to fill in") {
     CHECK(reply["ok"] == true);
     CHECK(call("design_calc", {{"calc", 5}}, reply, err));
     CHECK(reply["ok"] == false);
+}
+
+TEST_CASE("the bolt that belongs in a hole") {
+    // Close, medium and coarse clearance holes of ISO 273.
+    for (double hole : {8.4, 9.0, 10.0}) CHECK(bolt_for_hole(hole, 0.0) == "M8");
+    CHECK(bolt_for_hole(6.6, 0.0) == "M6");
+    CHECK(bolt_for_hole(17.5, 0.0) == "M16");
+    // Over a tapped hole, the thread decides: 6.8 is the M8 drill.
+    CHECK(bolt_for_hole(9.0, 6.8) == "M8");
+    CHECK(bolt_for_hole(9.0, 5.0) == "M6");
+    CHECK(bolt_for_hole(2.0, 0.0).empty());
+    CHECK(bolt_for_hole(90.0, 0.0).empty());
 }
 
 TEST_CASE("units typed by people") {

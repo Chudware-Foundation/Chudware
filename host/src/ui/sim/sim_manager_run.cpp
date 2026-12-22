@@ -299,11 +299,10 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
   if (s.type == StudyType::Topology && !topologyReady(st, s, why))
     return why;
 #ifdef __EMSCRIPTEN__
-  if (isFlowFamily(s.type) || s.type == StudyType::Contact ||
-      s.type == StudyType::FreqResponse)
+  if (isFlowFamily(s.type) || s.type == StudyType::FreqResponse)
     return "Not available in the web version yet.";
 #endif
-  if (s.type != StudyType::Motion && s.type != StudyType::Contact && !st.simClient)
+  if (s.type != StudyType::Motion && !st.simClient)
     return "Start the simulation backend.";
   if ((isFlowFamily(s.type) && s.flowSolver == 1) || s.type == StudyType::Thermal) {
     if (!thermalCfdCapabilityKnown_)
@@ -313,18 +312,14 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
                  ? "Use Thermal FEA: Thermal CFD is unavailable with this backend."
                  : "Choose Fast (LBM): OpenFOAM is unavailable with this backend.";
   }
-  if (s.type == StudyType::Contact || s.type == StudyType::FreqResponse) {
+  if (s.type == StudyType::FreqResponse) {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
       return "Solver check failed; restart the worker.";
-    const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
-    const char *flag = s.type == StudyType::Contact ? "found" : "available";
-    const std::string fallback = s.type == StudyType::Contact
-                                     ? "CalculiX is unavailable."
-                                     : "Vibration post-processing is unavailable.";
-    const auto it = caps_.find(leg);
-    if (it == caps_.end() || !it->is_object() || !it->value(flag, false))
+    const std::string fallback = "Vibration post-processing is unavailable.";
+    const auto it = caps_.find("freq_response");
+    if (it == caps_.end() || !it->is_object() || !it->value("available", false))
       return it != caps_.end() && it->is_object() ? it->value("hint", fallback) : fallback;
   }
   // Solver availability last: setup problems are the user's to fix first.
@@ -469,7 +464,7 @@ void SimManager::run(AppState &st, Study &s) {
     st.addLog("[sim] run blocked: " + why);
     st.toast(ui::ToastLevel::Warn, why);
   };
-  if ((s.type == StudyType::Contact || s.type == StudyType::FreqResponse) && capsStatus_ == 0)
+  if (s.type == StudyType::FreqResponse && capsStatus_ == 0)
     probeCaps(st);
   const std::string why = runBlockerFor(st, s);
   if (!why.empty()) {
@@ -488,8 +483,6 @@ void SimManager::run(AppState &st, Study &s) {
     runFatigue(st, s);
   else if (s.type == StudyType::ThermalFea)
     runThermalFea(st, s);
-  else if (s.type == StudyType::Contact)
-    runContact(st, s);
   else if (s.type == StudyType::FreqResponse)
     runFreqResponse(st, s);
   else if (s.type == StudyType::Topology)
@@ -1015,7 +1008,7 @@ void SimManager::finishStaticModalPrep(
       st.toast(ui::ToastLevel::Info, "Topology optimization started");
     return;
   }
-  if ((prep->type == StudyType::Static || prep->type == StudyType::Buckling) &&
+  if ((isStaticFamily(prep->type) || prep->type == StudyType::Buckling) &&
       prep->fixtures.empty()) {
     failStaticModalPrep(st, prep, "Add a fixture before running");
     return;
@@ -1044,7 +1037,7 @@ void SimManager::finishStaticModalPrep(
   }
   if (!isFlowFamily(prep->type))
     addMeshParams(study, prep->meshOptions,
-                  (prep->type == StudyType::Static ||
+                  (isStaticFamily(prep->type) ||
                    prep->type == StudyType::Buckling ||
                    prep->type == StudyType::Fatigue)
                       ? prep->meshOptions.meshOrder : 1,
@@ -1055,7 +1048,7 @@ void SimManager::finishStaticModalPrep(
     // GUI aliases supply defaults; explicitly authored native fields are authoritative.
     if (record.contains("material") && record["material"].is_object()) {
       if (record["material"].contains("per_body") &&
-          prep->type != StudyType::Static && prep->type != StudyType::Fatigue) {
+          !isStaticFamily(prep->type) && prep->type != StudyType::Fatigue) {
         failStaticModalPrep(st, prep,
                             "Per-body material assignments are supported by static/fatigue only.");
         return;
@@ -1085,6 +1078,17 @@ void SimManager::finishStaticModalPrep(
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
+    if (isStaticFamily(prep->type)) {
+      copyNativeKeys(study, record, {"bolt_friction"});
+      for (const char *key : {"bolts", "welds"})
+        if (record.contains(key) && record[key].is_array() && !record[key].empty())
+          study[key] = record[key];
+    }
+    if (prep->type == StudyType::Contact) {
+      study.erase("adapt");
+      if (!study.contains("contact")) // a study saved before it ran on the real parts
+        study["contact"] = {{"max_gap_mm", 0.5}};
+    }
     // Canonical mesh aliases are used only when the native key was not explicitly authored.
     for (const auto &alias : {std::pair<const char *, const char *>{"mesh_fineness", "fineness"},
                               {"mesh_target_mm", "target_size_mm"},
@@ -1099,7 +1103,7 @@ void SimManager::finishStaticModalPrep(
   std::string note;
   bool launched = false;
   const std::uint64_t token = prep->reservationToken;
-  if (prep->type == StudyType::Static || prep->type == StudyType::Buckling ||
+  if (isStaticFamily(prep->type) || prep->type == StudyType::Buckling ||
       prep->type == StudyType::Fatigue || prep->type == StudyType::ThermalFea) {
     nlohmann::json loads = nlohmann::json::array();
     for (const auto &load : prep->loads) {
@@ -1755,7 +1759,8 @@ void SimManager::drainSimClientJob(AppState &st) {
       // Retain the bounded scalar evidence for printable reports without keeping nodal arrays.
       s.advResult = nlohmann::json::object();
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
-                                       "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm"});
+                                       "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
+                                       "bolts", "welds", "contact"});
       s.overlayPath =
           res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
               ? res["overlay_aicm"].get<std::string>()
@@ -1904,6 +1909,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                         "); error target not met";
         }
         break;
+      case StudyType::Contact:
+        st.status = "Contact analysis complete";
+        break;
       case StudyType::Modal:
         st.status = "Modal analysis complete";
         break;
@@ -1919,7 +1927,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       default:
         break;
       }
-      if (s.type == StudyType::Static || s.type == StudyType::Modal ||
+      if (isStaticFamily(s.type) || s.type == StudyType::Modal ||
           s.type == StudyType::Fatigue || s.type == StudyType::ThermalFea ||
           s.type == StudyType::Buckling)
         st.statusKind = adaptUnproven ? 1 : 0;
@@ -1956,101 +1964,6 @@ void SimManager::runThermalFea(AppState &st, Study &s) {
       prep->thermalTransient["dt_s"] = s.thermDtS;
   }
   beginExportPrep(st, s, prep);
-}
-
-// ---------------------------------------------------------------- ccx proxy
-// runs (worker seam)
-
-
-void SimManager::runContact(AppState &st, Study &s) {
-  float lo[3], hi[3];
-  if (!modelBbox(st, lo, hi)) {
-    st.toast(ui::ToastLevel::Warn,
-             "No model geometry to size the contact proxy from");
-    return;
-  }
-  const auto canonical = studyToJson(s);
-  const int mi = materialIndexByKey(s.materialKey);
-  nlohmann::json params = {{"L_mm", std::max(1.0f, hi[0] - lo[0])},
-                           {"b_mm", std::max(1.0f, hi[1] - lo[1])},
-                           {"h_mm", std::max(1.0f, hi[2] - lo[2])},
-                           {"pressure_mpa", s.contactPressureMpa}};
-  if (mi >= 0) {
-    params["E_mpa"] = materials()[mi].E_mpa;
-    params["nu"] = materials()[mi].nu;
-  }
-  if (canonical.contains("material") && canonical["material"].is_object())
-    copyNativeKeys(params, canonical["material"], {"E_mpa", "nu"});
-  copyNativeKeys(params, canonical, {"L_mm", "b_mm", "h_mm", "E_mpa", "nu", "pressure_mpa"});
-  const std::string sourceGeometryKey = topologyGeometryKey(st);
-  const auto sourceMutationGen = st.docMirror.mutationGen();
-  clearTransientResult(s);
-  persist(st, s);
-  resultShown_ = false;
-  shownStudyId_.clear();
-  advRunning_ = true;
-  advRunningStudyId_ = s.id;
-  advStage_ = "Solving contact (CalculiX)";
-  s.summary = "Solving (CalculiX)\xe2\x80\xa6";
-  const std::string sid = s.id;
-  const std::string docId = st.docMirror.docId();
-  st.rpc.call(
-      "sim_run_contact", params,
-      [this, &st, sid, docId, canonical, sourceGeometryKey, sourceMutationGen](const core::RpcResult &r) {
-        advRunning_ = false;
-        for (auto &stu : studies_) {
-          if (stu.id != sid)
-            continue;
-          auto fail = [&](std::string message) {
-            stu.hasResult = false;
-            stu.summary = std::move(message);
-            persist(st, docId, stu);
-            st.addLog("[sim] " + stu.summary);
-            if (simOriginActive(st, this, docId)) {
-              st.status = stu.summary;
-              st.statusKind = 2;
-              st.toast(ui::ToastLevel::Error, stu.summary);
-            }
-          };
-          if (!nativeSourceCurrent(st, docId, sourceGeometryKey, sourceMutationGen) ||
-              nativeSetup(studyToJson(stu)) != nativeSetup(canonical)) {
-            fail("Contact result discarded: the part or study setup changed. Run again.");
-            return;
-          }
-          if (!r.ok || !r.result.is_object()) {
-            fail("Contact run failed: " +
-                 (r.err.empty() ? std::string("worker error") : r.err));
-            return;
-          }
-          if (!simJsonBool(r.result, "ok", false)) {
-            fail("Contact: " +
-                 simJsonText(r.result, "error", "reason", "solve failed"));
-            return;
-          }
-          double applied = 0.0, reaction = 0.0;
-          if (!finiteNumber(r.result, "applied_load_n", applied) ||
-              applied <= 0.0 ||
-              !finiteNumber(r.result, "base_reaction_n", reaction)) {
-            fail(
-                "Contact run failed: solver returned no finite reaction audit");
-            return;
-          }
-          stu.advResult = r.result;
-          stu.advisor = parseAdvisor(r.result);
-          stu.hasResult = true;
-          stu.summary = "Applied " + kit::fmtQuantityScaled(applied, "N", 4) +
-                        " \xc2\xb7 base reaction " + kit::fmtQuantityScaled(reaction, "N", 4);
-          persist(st, docId, stu);
-          node_ = SimNode::Results;
-          st.addLog("[sim] contact done: " + stu.summary);
-          if (simOriginActive(st, this, docId)) {
-            st.status = "Contact complete";
-            st.statusKind = 0;
-          }
-          return;
-        }
-      },
-      120000);
 }
 
 // ---------------------------------------------------------------- frequency

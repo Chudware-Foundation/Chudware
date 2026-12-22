@@ -19,6 +19,25 @@ def test_contact_proxy_and_geometry_based_contact_report_their_own_setup():
     assert "two-block proxy" not in actual and "Face123" in actual and "Alloy ABC" in actual
 
 
+def test_bolted_and_welded_contact_reports_each_joint():
+    study = {"bolts": [{"head": [0, 0, 20], "nut": [0, 0, 0], "size": "M8", "grade": "8.8"}],
+             "welds": [{"path": [[0, 0, 5], [40, 0, 5]], "type": "fillet", "leg_mm": 4}], "criterion": 0}
+    result = {
+        "summary": {"max_von_mises_mpa": 90},
+        "bolts": {"headline": "The joint <holds>.", "warnings": ["Check the torque."],
+                  "bolts": [{"name": "Bolt 1", "size": "M8", "bolt_force_n": 16543, "proof_used": 0.78}],
+                  "clamped_faces": [{"group": 1, "clamp_kept": 0.91, "slip_safety_factor": 2.4}]},
+        "welds": {"headline": "The weld holds.", "assumptions": ["Beads are not modelled."],
+                  "welds": [{"name": "Weld 1", "leg_mm": 4, "used": 0.37, "haz_yield_mpa": 115,
+                             "haz_basis": "published value"}]}}
+    out = report("fea_contact", result, study=study)
+    assert out["ok"]
+    for expected in ("The joint &lt;holds&gt;.", "Check the torque.", "16543", "0.78", "0.91", "2.4",
+                     "The weld holds.", "Beads are not modelled.", "0.37", "115", "published value",
+                     "M8", "8.8", "40, 0, 5", "von Mises"):
+        assert expected in out["html"], expected
+
+
 def test_static_report_records_scope_units_probes_and_setup():
     summary = {"max_von_mises_mpa": 32, "max_von_mises_raw_mpa": 71, "min_fos": 15,
                "summary_nodes_excluded": 3, "max_disp_mm": 0.000428}

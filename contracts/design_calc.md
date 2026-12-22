@@ -49,8 +49,8 @@ Bolt calculators put in `data`: `options` (ranked alternatives), `shopping_list`
 two seat points `head` and `nut`.
 
 Calculators: `bolt_select`, `bolted_joint`, `bolt_torque`, `tapped_hole`, `pin_joint`,
-`fillet_weld`, `press_fit`, `beam`, `column`, `shaft`, `shaft_key`, `bearing_select`,
-`gear_pair`, `power_screw`, `compression_spring`, `fatigue`, `combined_stress`,
+`fillet_weld`, `butt_weld`, `weld_haz`, `weld_fatigue`, `press_fit`, `beam`, `column`,
+`shaft`, `shaft_key`, `bearing_select`, `gear_pair`, `power_screw`, `compression_spring`, `fatigue`, `combined_stress`,
 `safety_factor`. Results are preliminary estimates, not certified analysis.
 
 ## Preloaded bolts in contact FEA: `study.bolts`
@@ -79,3 +79,27 @@ The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumpt
 proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
+
+## Welds in FEA: `study.welds`
+
+`sim_run_static` accepts 1 to 200 welds:
+
+```json
+{"welds": [{"path": [[-3,0,10], [-3,40,10]], "leg_mm": 3, "thickness_mm": 6}]}
+```
+
+- `path` is two or more points in mm along the line where the welded faces meet; repeat the first
+  point to close it. One entry is one weld bead.
+- `type` is `fillet` (default, needs `leg_mm`) or `butt` (needs `depth_mm`).
+- Optional: `thickness_mm` of the metal (default the weld size), `process` (`mig`, `tig`, `stick`),
+  `filler_mpa`, `haz_yield_mpa` and `name`.
+
+Separate parts need `contact`: they are tied along the welds and only touch elsewhere. On one
+solid the welds tie nothing and mark the heat-affected zone. Elements in that zone keep their
+stiffness and get the yield strength of welded metal, which the safety factors then use. Welds
+cannot be combined with `material.plasticity`.
+
+The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions` and `welds[]`
+(`haz_yield_mpa, base_yield_mpa, haz_reach_mm, haz_is_estimate, haz_basis, beside_stress_mpa,
+beside_safety_factor`, and for welds that join parts `force_n, force_per_length_n_mm,
+weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, used, leg_needed_mm`).

@@ -89,6 +89,9 @@ struct ContactCandidateOptions {
     // require the measured bonded gap to be at most this explicit tolerance.
     double bond_gap_mm = -1.0;
     std::function<int(int)> node_body_ordinal;
+    // Whether a surface point belongs to a weld (fea_welds.h): its pair is bonded whatever
+    // the interface around it is.
+    std::function<bool(const double*)> welded;
     // Named conformal-fit idealization, only for gaps measured on CAD surfaces.
     // Negative threshold selects one quarter of the measured interface size.
     bool closed_fit = true;
@@ -104,6 +107,12 @@ struct ContactCandidateSet {
     std::vector<ContactSpring> bonded;
     // The springs that carry `bonded` in the solve: see BondTies.
     std::vector<BondSpring> bond_springs;
+    // One per entry of `bonded`: the node tied, and where its springs start in `bond_springs`.
+    struct BondTie {
+        int node;
+        std::size_t first;
+    };
+    std::vector<BondTie> bond_ties;
     // Dense component ordinal per node (0..n_components-1); -1 for a node no element
     // references. Stable: ordinals follow ascending lowest-node-id per component.
     std::vector<int> component;

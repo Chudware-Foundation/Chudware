@@ -189,6 +189,25 @@ BoltGrade find_grade(const std::string& id, double d) {
     return g;
 }
 
+std::string bolt_for_hole(double clearance, double tapped) {
+    static const std::vector<double> common = {3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 36};
+    std::string best;
+    double off = 0.06;  // of the diameter: how far a tapped hole may be from its drill size
+    for (const ThreadSize& t : thread_sizes()) {
+        if (t.inch || std::find(common.begin(), common.end(), t.d) == common.end() || t.d > 1.005 * clearance) continue;
+        if (!(tapped > 0.0)) {
+            if (clearance < 1.35 * t.d) best = t.name;  // sizes ascend: the largest that fits
+            continue;
+        }
+        const double miss = std::min(std::abs(tapped - (t.d - t.pitch)), std::abs(tapped - t.d)) / t.d;
+        if (miss < off) {
+            off = miss;
+            best = t.name;
+        }
+    }
+    return best;
+}
+
 double standard_bolt_length(double need, bool in_inches) {
     if (in_inches) {
         const double n = need / kIn;

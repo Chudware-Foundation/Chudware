@@ -28,6 +28,7 @@
 #include "sim/fea_contact.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_run.h"
+#include "sim/fea_welds.h"
 #endif
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
@@ -2095,5 +2096,88 @@ TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
     BoltedRings loose;
     loose.study.erase("contact");
     CHECK(loose.run(0, 1000)["error"].get<std::string>().find("contact") != std::string::npos);
+}
+
+// A 6 mm rib standing on a 10 mm plate, held by a fillet weld along each side of it. What the
+// welds carry has to add up to the load, and the stress in them is the hand calculation's.
+namespace {
+
+nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json material) {
+    Mesh m;
+    add_box(m, 10 * across, 10, 2 * across, -30, 0, 0, 60, 40, 10);
+    add_box(m, across, 10, 4 * across, -3, 0, 10, 6, 40, 30);
+    const auto at = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z)) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto weld = [](double x) {
+        return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
+    };
+    return chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", std::move(material)},
+         {"fixtures", nlohmann::json::array({at(0)})},
+         {"loads", nlohmann::json::array({{{"faces", at(40)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
+         {"contact", {{"max_gap_mm", 0.05}}},
+         {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
+}
+
+const nlohmann::json kMildSteel = {{"name", "steel_a36"}, {"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 250.0}};
+
+}  // namespace
+
+TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
+    for (int across : {2, 3}) {
+        const auto out = welded_rib(across, 0, 8000, kMildSteel);
+        INFO(across, " elements across the rib: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+        for (const auto& w : out["welds"]["welds"]) {
+            CHECK(w["force_n"].get<double>() == doctest::Approx(4000).epsilon(0.03));
+            // 4000 N on 40 mm: 100 N/mm over a 0.707 x 3 mm throat.
+            CHECK(w["weld_stress_mpa"].get<double>() == doctest::Approx(100 / (0.707 * 3)).epsilon(0.1));
+            CHECK(w["haz_yield_mpa"].get<double>() == doctest::Approx(250));
+        }
+        CHECK(out["welds"]["verdict"] == "pass");
+        CHECK(out["material_id"].empty() == false);
+    }
+}
+
+TEST_CASE("welds: an undersized weld fails and says what size it needs") {
+    const auto out = welded_rib(2, 0, 30000, kMildSteel);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] == "fail");
+    // 375 N/mm: over 0.3 x 482 on the throat needs 3.7 mm, over 0.4 x 250 beside it 3.75 mm.
+    CHECK(out["welds"]["welds"][0]["leg_needed_mm"].get<double>() == doctest::Approx(3.75).epsilon(0.1));
+}
+
+TEST_CASE("welds: heat-treated aluminum is weaker beside the weld, and only there") {
+    const nlohmann::json aluminum = {{"name", "aluminum_6061_t6"}, {"E_mpa", 69000.0}, {"nu", 0.33}, {"yield_mpa", 276.0}};
+    const auto out = welded_rib(2, 0, 8000, aluminum);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& w = out["welds"]["welds"][0];
+    CHECK(w["haz_yield_mpa"].get<double>() == doctest::Approx(115));
+    CHECK(w["haz_reach_mm"].get<double>() == doctest::Approx(20));
+    CHECK(w["haz_is_estimate"] == false);
+    // Safety factor times stress gives back the strength each element was judged with.
+    std::set<int> strengths;
+    for (std::size_t e = 0; e < out["element_von_mises"].size(); ++e) {
+        const double fos = out["element_factor_of_safety"][e], vm = out["element_von_mises"][e];
+        if (fos < 14.9) strengths.insert(static_cast<int>(std::lround(fos * vm)));
+    }
+    CHECK(strengths == std::set<int>{115, 276});
+}
+
+TEST_CASE("welds: a weld that joins nothing is refused in words") {
+    auto study = nlohmann::json{{"path", {{0, 0, 0}}}, {"leg_mm", 3}};
+    std::vector<chudware::sim::WeldSpec> specs;
+    std::string error;
+    CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
+    CHECK(error.find("two or more points") != std::string::npos);
+    study = {{"path", {{0, 0, 0}, {10, 0, 0}}}, {"type", "butt"}};
+    CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
+    CHECK(error.find("depth_mm") != std::string::npos);
 }
 #endif

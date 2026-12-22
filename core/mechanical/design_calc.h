@@ -95,6 +95,7 @@ struct CalcDef {
 const std::vector<CalcDef>& calc_catalogue();
 std::vector<CalcDef> fastener_calcs();
 std::vector<CalcDef> machine_element_calcs();
+std::vector<CalcDef> weld_calcs();
 
 // Number with 4 significant digits, no exponent for ordinary magnitudes.
 std::string fmt(double v, int significant = 4);

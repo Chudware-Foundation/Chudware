@@ -174,6 +174,8 @@ std::string SimManager::armedTool(const Study &s) const {
                                          : std::string();
   if (armedWell_ == 0) return s.type == StudyType::ThermalFea ? "temperature" : "fixture";
   if (armedWell_ == kArmRoller) return "roller";
+  if (armedWell_ == kArmBolt) return "bolt";
+  if (armedWell_ == kArmWeld) return "weld";
   if (armedWell_ == kArmTool) return loadToken(s, toolLoad_);
   if (armedWell_ > 0 && armedWell_ <= (int)s.loads.size())
     return loadToken(s, s.loads[armedWell_ - 1]);
@@ -189,6 +191,10 @@ std::string SimManager::pickHint(AppState &st) const {
   if (piping_.isOpen() || !wantsViewportFacePick(st)) return {};
   if (armedWell_ == kArmFlowDirection)
     return "Click the face the flow runs into. Esc to cancel.";
+  if (armedWell_ == kArmBolt)
+    return "Bolt: click holes to add or remove bolts. Esc to finish.";
+  if (armedWell_ == kArmWeld)
+    return "Weld: click the lines where two parts meet to add or remove welds. Esc to finish.";
   const Study &s = studies_[sel_];
   const std::string token = armedTool(s);
   for (const SetupTool &tool : setupTools(s, node_))
@@ -361,6 +367,14 @@ void SimManager::takeSelection(AppState &st) {
   std::vector<nlohmann::json> topologyFaces;
   bool other = false;
   const auto selected = st.selection.items();
+  if (wantsJointPick(st)) {
+    for (const auto &item : selected)
+      if (item.hit.kind == render::PickKind::Face || item.hit.kind == render::PickKind::Edge)
+        pickJoint(st, item.hit.kind == render::PickKind::Edge ? "edge" : "face", item.hit.body_id,
+                  item.hit.topo_id, false);
+    st.selection.clear();
+    return;
+  }
   for (const auto &item : selected) {
     if (item.hit.kind != render::PickKind::Face) {
       other = true;
@@ -453,6 +467,10 @@ void SimManager::activateTool(AppState &st, const std::string &token) {
     node_ = SimNode::Fixtures;
     loadIdx_ = -1;
     armedWell_ = token == "roller" ? kArmRoller : 0;
+  } else if (token == "bolt" || token == "weld") {
+    node_ = SimNode::Study;
+    loadIdx_ = -1;
+    armedWell_ = token == "bolt" ? kArmBolt : kArmWeld;
   } else {
     node_ = SimNode::Load;
     loadIdx_ = -1;
@@ -473,7 +491,7 @@ bool SimManager::routeSetupDrop(AppState& st, const std::string& tool,
     return false;
   Study& s = studies_[sel_];
   const auto tools = setupTools(s, node_);
-  if (s.type == StudyType::Topology ||
+  if (s.type == StudyType::Topology || tool == "bolt" || tool == "weld" ||
       std::none_of(tools.begin(), tools.end(), [&](const SetupTool &t) { return tool == t.token; }))
     return false;
   if (st.faceNormalCache.find((static_cast<uint64_t>(body) << 32) | topo) ==

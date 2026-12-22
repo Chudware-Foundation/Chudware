@@ -507,10 +507,6 @@ def test_real_stack_open_saddle_refuses_missing_normal_reaction(tools, tmp_path)
         "mesh_quality": out["mesh_quality"], "provenance": out["provenance"]}))
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))
-
-
 def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
     """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
     from services.mcp.mechanical_tools import register_mechanical_tools
@@ -556,3 +552,82 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     share = next(r["value"] for r in picked["results"] if r["key"] == "load_share")
     assert 0.0 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
+
+
+def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
+    """{"face": ...} finds the points and sizes; the saved study keeps them as setup."""
+    doc = json.loads(tools["new_part"](name="joints_by_face_live"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Lower", "at": [0, 0, 6], "centered": True,
+            "params": {"length": 100, "width": 60, "height": 12}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Upper", "at": [0, 0, 17], "centered": True, "merge": False,
+            "params": {"length": 100, "width": 60, "height": 10}}},
+        *({"op": "add_feature", "feature": {
+            "type": "cylinder", "name": f"Hole {x}", "at": [x, 0, 0], "mode": "cut", "centered": True,
+            "params": {"radius": 4.5, "height": 80}}} for x in (-25, 25)),
+    ]))
+    assert built.get("ok"), built
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "type": "cylinder"}})["matches"]
+    wall = next(f for f in faces if f["kind"] == "face")
+    found = cb.call("doc_joint_at", {"doc_id": doc, "kind": "bolt", "selector": wall})
+    assert found["ok"] and found["hole_diameter_mm"] == pytest.approx(9), found
+    assert [b["size"] for b in found["bolts"]] == ["M8", "M8"], found
+    assert sorted({round(p) for b in found["bolts"] for p in (b["head"][2], b["nut"][2])}) == [0, 22], found
+    flat = cb.call("doc_query", {"doc_id": doc, "query": "top"})["matches"][0]
+    refused = cb.call("doc_joint_at", {"doc_id": doc, "kind": "bolt", "selector": flat})
+    assert refused["ok"] is False and refused["error"], refused
+
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                  {"of": "face", "side": "right", "pick": "largest"}],
+        load={"face": "top", "force": [0.0, 0.0, 3000.0]}, material="steel", mesh_size_mm=6.0, doc_id=doc,
+        vtu_path=str(tmp_path / "by_face.vtu"),
+        bolts=[{"face": {"of": "face", "type": "cylinder"}, "grade": "10.9"}])))
+    assert out.get("ok"), out.get("error")
+    assert len(out["bolts"]["bolts"]) == 2 and {b["grade"] for b in out["bolts"]["bolts"]} == {"10.9"}, out["bolts"]
+    studies = cb.call("sim_study_list", {"doc_id": doc})["studies"]
+    saved = next(s for s in studies if s["id"] == out["study_id"])
+    assert len(saved["bolts"]) == 2 and saved["bolts"][0]["grade"] == "10.9", saved["bolts"]
+    assert saved["joint_results"]["bolts"]["verdict"] == out["bolts"]["verdict"]
+
+
+def test_a_welded_rib_is_checked_with_its_softened_metal(tools, tmp_path):
+    """Two fillets from one face, on 6061: published heat-affected strength, and statics at the seam."""
+    doc = json.loads(tools["new_part"](name="welded_rib_live"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Plate", "at": [0, 0, 4], "centered": True,
+            "params": {"length": 80, "width": 60, "height": 8}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Rib", "at": [0, 0, 23], "centered": True, "merge": False,
+            "params": {"length": 50, "width": 8, "height": 30}}},
+    ]))
+    assert built.get("ok"), built
+    sides = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "type": "plane"}})["matches"]
+             if abs(abs(f["centroid"][1]) - 4) < 1e-6]
+    assert len(sides) == 2, sides
+    welds = []
+    for side in sides:
+        found = cb.call("doc_joint_at", {"doc_id": doc, "kind": "weld", "selector": side})
+        assert found["ok"] and len(found["welds"]) == 1 and found["welds"][0]["type"] == "fillet", found
+        assert all(p[2] == pytest.approx(8) for p in found["welds"][0]["path"]), found
+        welds += found["welds"]
+    pull = 4000.0
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"], load={"face": "top", "force": [0.0, 0.0, pull]}, material="6061-T6",
+        mesh_size_mm=4.0, doc_id=doc, vtu_path=str(tmp_path / "welded.vtu"), welds=welds)))
+    assert out.get("ok"), out.get("error")
+    rows = out["welds"]["welds"]
+    assert len(rows) == 2, out["welds"]
+    # Symmetry and statics: each weld carries half of the pull.
+    for row in rows:
+        assert row["force_n"] == pytest.approx(pull / 2, rel=0.1), row
+        assert row["length_mm"] == pytest.approx(50), row
+        assert row["haz_yield_mpa"] < 0.7 * row["base_yield_mpa"] and not row["haz_is_estimate"], row
+    assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

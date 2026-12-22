@@ -4153,6 +4153,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         if (item.deferred_revision < 0) item.deferred_revision = st.docMirror.revision();
         continue;
       }
+      // The Bolt and Weld tools take the hole or seam itself: the engine finds the joint from it.
+      if (st.simManager && st.simManager->wantsJointPick(st)) {
+        item.pending_resolve = false;
+        if (item.hit.kind == render::PickKind::Vertex)
+          st.toast(ui::ToastLevel::Info, "That is a corner. Click beside it.");
+        else
+          st.simManager->pickJoint(st, kindStr, item.hit.body_id, item.hit.topo_id, true);
+        simPickConsumed = true;
+        continue;
+      }
       core::framestats::Scope timing("pick_resolve"); // GL thread blocked on the engine
       std::string err;
       // C20b: while the Mate form is open, assembly picks resolve via the asm
@@ -7867,6 +7877,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "left_column") == 0 ||
          std::strcmp(shotMode, "design_calc") == 0 ||
+         std::strcmp(shotMode, "contact_joints") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||

@@ -71,8 +71,6 @@ struct CommandContext {
     bool hasFlowStudy = false;
     bool hasThermalStudy = false;
     bool hasTopologyStudy = false;
-    bool contactCapabilityKnown = false;
-    bool contactCapabilityAvailable = false;
     bool vibrationCapabilityKnown = false;
     bool vibrationCapabilityAvailable = false;
     bool emAnalysisOpen = false;
