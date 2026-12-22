@@ -6,6 +6,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRep_Builder.hxx>
@@ -123,7 +124,17 @@ TEST_CASE("optimal box equals OCCT's for curved, nested, turned and loose geomet
     builder.Add(loose, all);
     builder.Add(loose, BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 70), gp_Dir(1, 0, 1)), 5)).Shape());
     builder.Add(loose, BRepBuilderAPI_MakeVertex(gp_Pnt(-90, 1, 2)).Shape());
-    for (const TopoDS_Shape& shape : {part, TopoDS_Shape(all), TopoDS_Shape(loose)})
+    // A curved face whose loose edges reach past a slightly larger one.
+    TopoDS_Compound sloppy;
+    builder.MakeCompound(sloppy);
+    const TopoDS_Shape rod = BRepPrimAPI_MakeCylinder(5, 20).Face();
+    for (TopExp_Explorer it(rod, TopAbs_EDGE); it.More(); it.Next())
+        builder.UpdateEdge(TopoDS::Edge(it.Current()), 0.01);
+    builder.Add(sloppy, rod);
+    builder.Add(sloppy, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -0.005), gp_Dir(0, 0, 1)),
+                                                 5.005, 20.01).Face());
+    for (const TopoDS_Shape& shape : {part, TopoDS_Shape(all), TopoDS_Shape(loose),
+                                      TopoDS_Shape(sloppy)})
         for (int turn = 0; turn < 6; ++turn)
             for (const bool tolerance : {false, true}) {
                 CAPTURE(turn);
