@@ -1154,7 +1154,10 @@ target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
   mechanical/mechanical.cpp
-  mechanical/composite.cpp)
+  mechanical/composite.cpp
+  mechanical/design_calc.cpp
+  mechanical/fasteners.cpp
+  mechanical/machine_elements.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
@@ -1176,7 +1179,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp tests/test_design_calc.cpp)
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -1441,13 +1444,16 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
     geom/tessellate.cpp
+    geom/optimal_box.cpp
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
+    geom/minimum_distance.cpp
     geom/edge_analysis.cpp
     geom/features.cpp
     geom/profile.cpp
     geom/profile3d.cpp
     geom/booleans.cpp
+    geom/exact_volume.cpp
     geom/op_history.cpp
     util/process_isolation.cpp
     geom/blend_sweep.cpp
@@ -2644,6 +2650,20 @@ set_target_properties(test_hostd_turn_streams PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 
+# What a crashed worker leaves behind; the driver includes worker_bridge.cpp and is its own worker.
+if(UNIX)
+  add_executable(test_hostd_worker_bridge_posix
+    tests/test_hostd_worker_bridge_posix.cpp util/platform_paths.cpp util/resource_governor.cpp
+    util/parent_death.cpp)
+  target_include_directories(test_hostd_worker_bridge_posix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(test_hostd_worker_bridge_posix PRIVATE CHUDWARE_DEVELOPER_BUILD=1)
+  target_link_libraries(test_hostd_worker_bridge_posix PRIVATE
+    Threads::Threads nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+  set_target_properties(test_hostd_worker_bridge_posix PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_worker_bridge_posix COMMAND test_hostd_worker_bridge_posix)
+endif()
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
@@ -2864,6 +2884,10 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
+# thread and grade tables so the two cannot disagree about a bolt.
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp)
+target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with
 # its fea_run call site in chudware_mesh) so the contact gates can exercise the

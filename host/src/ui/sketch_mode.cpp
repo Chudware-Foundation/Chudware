@@ -1038,8 +1038,8 @@ bool SketchMode::relationPointUV(const std::string& h, float& u, float& v) const
     } else if (e->type == "arc" &&
                (sub == "start" || sub == "end" || sub == "mid")) {
         float sweep = e->end - e->start;
-        if (e->ccw) { while (sweep < 0) sweep += 360; }
-        else { while (sweep > 0) sweep -= 360; }
+        if (e->ccw && sweep < 0) sweep += 360.0f * std::ceil(-sweep / 360.0f);
+        else if (!e->ccw && sweep > 0) sweep -= 360.0f * std::ceil(sweep / 360.0f);
         const float a = (sub == "start" ? e->start : sub == "end" ? e->end :
                          e->start + sweep * 0.5f) * 3.14159265f / 180.0f;
         u = e->center[0] + e->radius * std::cos(a);
@@ -2070,8 +2070,8 @@ void SketchMode::drawRelationsBody(AppState& st) {
         const auto* e = entById(targets[0].ref);
         if (e) {
             float sweep = e->end - e->start;
-            if (e->ccw) { while (sweep < 0) sweep += 360.0f; }
-            else { while (sweep > 0) sweep -= 360.0f; }
+            if (e->ccw && sweep < 0) sweep += 360.0f * std::ceil(-sweep / 360.0f);
+            else if (!e->ccw && sweep > 0) sweep -= 360.0f * std::ceil(sweep / 360.0f);
             dimType_ = "arc_length"; dimMeasured_ = e->radius * std::abs(sweep) * 3.141592653589793 / 180.0;
             dimPending_ = {{"type", dimType_}, {"refs", {e->id}}};
             SketchConstraint con; con.type = dimType_; con.refs = {e->id};

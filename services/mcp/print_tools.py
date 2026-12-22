@@ -57,6 +57,9 @@ from services.mcp.tool_registry import context_doc_unless
 _MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj", ".ply"})
 _GOALS = ("balanced", "strength", "speed", "material", "detail")
 # Layer height a goal asks for when the caller names none (mm, 0.4 mm nozzle basis).
+# The fill patterns PrusaSlicer can print solid; it refuses any other at 100% density.
+_SOLID_PATTERNS = {"rectilinear", "monotonic", "monotoniclines", "alignedrectilinear", "concentric",
+                   "hilbertcurve", "archimedeanchords", "octagramspiral"}
 _GOAL_LAYER = {"balanced": 0.20, "strength": 0.20, "speed": 0.28, "material": 0.20,
                "detail": 0.12}
 # Orientation objective per slicing goal (dfam.optimize_orientation goals).
@@ -1007,6 +1010,12 @@ def register_print_tools(mcp: FastMCP) -> None:
                                      "complete_individual_objects=True, not overrides: the "
                                      "plate layout and clearance checks depend on it")
                 settings.update(requested)
+            # As the slicer's own window does: solid infill switches a sparse-only pattern.
+            wanted = {**resolved.config, **settings}
+            if ((_num(wanted.get("fill_density")) or 0) >= 100
+                    and wanted.get("fill_pattern") not in _SOLID_PATTERNS
+                    and "fill_pattern" not in (overrides or {})):
+                settings["fill_pattern"] = "rectilinear"
 
             first = prepared[0]
             if parts is not None:

@@ -20,5 +20,6 @@ Nested files and machine-readable contracts are excluded.
 - [Guide: Industrial](guide-industrial.md)
 - [Guide: Civil](guide-civil.md)
 - [Guide: Drawings](guide-drawings.md)
+- [Guide: Mechanical](guide-mechanical.md)
 - [Contracts Summary](contracts.md)
 

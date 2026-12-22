@@ -3,6 +3,7 @@
 #include "ecad/catalog_search.h"
 #include "ecad/kicad.h"
 #include "util/platform_paths.h"
+#include "util/portable_ref.h"
 #include "util/subprocess.h"
 #include "util/thread_pool.h"
 
@@ -386,9 +387,21 @@ std::string property(const json& node, const std::string& name) {
         if (tagged(item, "property") && atom(item, 1) == name) return atom(item, 2);
     return {};
 }
-std::string expanded(const std::string& uri, const Install& install) {
+// The variables a project's own library table may use: KiCad's library folders. A project comes
+// from anyone, so nothing else of this process's environment goes into its paths.
+bool kicad_path_variable(const std::string& name) {
+    const auto ends_with = [&](const std::string& tail) {
+        return name.size() > tail.size() &&
+               name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+    };
+    return (name.rfind("KICAD", 0) == 0 && (ends_with("_DIR") || ends_with("_3RD_PARTY"))) ||
+           name == "KISYSMOD" || name == "KISYS3DMOD" || name == "KICAD_PTEMPLATES";
+}
+// `user_table`: the table is the user's own (KiCad's configuration folder), not a project's.
+std::string expanded(const std::string& uri, const Install& install, bool user_table) {
     auto variable = [&](const std::string& name) {
         if (name == "KIPRJMOD") return project_dir;
+        if (!user_table && !kicad_path_variable(name)) return std::string();
         std::string value = env(name.c_str());
         if (!value.empty()) return value;
         if (name == "KICAD10_SYMBOL_DIR") return install.symbol_dir;
@@ -557,7 +570,8 @@ std::vector<Lib> collect_libraries(bool symbols) {
     auto add_table = [&](const fs::path& path, const std::string& source) {
         const auto entries = table_entries(path);
         for (const auto& [nickname, raw_uri] : *entries) {
-            std::string uri = expanded(raw_uri, install);
+            std::string uri = expanded(raw_uri, install, source != "project");
+            if (source == "project" && util::networkRefRefused(uri, path.parent_path())) continue;
             fs::path p = fs::u8path(uri);
             if (p.is_relative() && uri.find("${") == std::string::npos &&
                 uri.find("$(") == std::string::npos) p = path.parent_path() / p;

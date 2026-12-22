@@ -245,3 +245,22 @@ Hand checks: centrifugal 50 m³/h, 30 m, η 0.7 → P_hyd 4.078 kW, shaft
 5.826 kW, ×1.15 = 6.699 kW → IEC 7.5 kW, 4-pole, 132M, IE3 90.4 %, FLC 14.26 A
 @ 400 V. Hydraulic HPU 40 L/min, 180 bar, η 0.85 → 12.0 kW, shaft 14.12 kW,
 ×1.15 = 16.24 kW → IEC 18.5 kW (180M); NEMA → 21.77 hp → 25 hp, 284T @ 460 V 60 Hz.
+
+## Amendment 2026-12-22: supply frequency, VFD duty and NEMA frames (append-only)
+
+- Below its rated frequency (IEC 50 Hz, NEMA 60 Hz) a motor supplies `f / f_rated` of nameplate
+  power; the rating is now chosen for that instead of only warning.
+- `motor_rated_torque_nm` belongs to the synchronous speed, not to a slower duty speed. When the
+  duty is more than 8 % below it, a warning gives the rating a direct VFD drive needs.
+- NEMA 4-pole TEFC frames: 100 hp 405T, 125 hp 444T, 150 hp 445T, 200 hp 447T, 250 and 300 hp
+  449T, as Nidec U.S. Motors (841 Plus), WEG (W22) and Baldor list them. The values above for 100
+  to 200 hp are open drip-proof ones. At 450 and 500 hp makers differ (449T, 5010S, 586/7T).
+- Full-load power factor, 4-pole TEFC IE3, ABB M2BAX catalogue 07-2019 (0.12 and 0.18 kW ABB M2AA
+  12-2008): 0.12 kW 0.59 · 0.18 0.64 · 0.37 0.65 · 0.55-1.1 0.70 · 1.5 0.75 · 2.2 0.74 · 3.7 0.76 ·
+  5.5 0.79 · 7.5 0.75 · 11 0.78 · 15-18.5 0.80 · 22 0.79 · 30 0.83 · 37 0.80 · 45 0.81 · 55 0.82 ·
+  75-90 0.83 · 110 0.82 · 132 0.85 · 160-200 0.84 · 250-315 0.83 · 355 0.84 · 400 0.86. The former
+  values were 0.02 to 0.09 higher, which put the full-load current up to 11 % too low.
+- IEC frames compared with ABB M2AA, M2BAX and M3BP catalogues, efficiencies with Regulation (EU)
+  2019/1781 Annex I Tables 1-3: no change. The text of EN 50347 itself was not available.
+- The `pump_drive_size` MCP tool no longer sends 50 Hz / 400 V for NEMA motors; the standard's
+  own defaults apply.

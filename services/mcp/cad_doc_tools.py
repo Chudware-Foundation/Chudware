@@ -92,6 +92,7 @@ from .cad_common import (
     user_doc_open_at,
 )
 
+from .model_card import read_member
 from .cad_guide import (
     cad_guide_text,
 )
@@ -7798,7 +7799,7 @@ def _native_read_file(path: str, sections: Optional[list[str]],
         path = _native_file_path(path, "path", native=True)
         with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as archive:
             try:
-                document = json.loads(archive.read("document.json"))
+                document = json.loads(read_member(archive, "document.json"))
             except KeyError:
                 return _dumps({"ok": False, "code": "missing_document",
                                "error": "Native file is missing document.json"})
@@ -8661,7 +8662,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         "structural" (struct_analyze/check/estimate — PyNite member forces + code check),
         "composite_fea" (run_fea_composite — 3D solids and damage),
         "composites" (composite_layup — ply stresses, tooling and material takeoff),
-        "mechanical" (gear_check/bearing_life — AGMA gear tooth stress + ISO 281 bearing life),
+        "mechanical" (bolt_select/machine_calc/gear_check/bearing_life — bolts, torque, welds, shafts, gears, springs),
         "regen" (regen_diagnose — diagnose + propose fix-ops on rebuild failure),
         "code_compliance" (code_check — building-code compliance with RAG citations),
         "design_review" (design_review — one-call geometry battery narrated verdict),
@@ -9317,6 +9318,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
+        `warnings` lists what this batch newly caused, such as a fillet radius reduced to fit.
         A round cut that breaks out through the side of the body is reported there too,
         unless its opening lies inside another box/cylinder cut (a slot's round ends).
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
@@ -9807,6 +9809,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                 for key in ("summary", "hint"):
                                     open_bores[key] = earlier[key] + " | " + open_bores[key]
                             out["cut_warnings"] = open_bores
+                    # Scripts check a reply's top level; a radius the engine had to reduce was
+                    # only in changes.new_warnings and went unseen until the mass was off.
+                    noticed = [f'{f["id"]}: {text}' for f in warning_changes.get("new_warnings", [])
+                               if (text := _without_name_notes(f["warning"]))]
+                    if noticed:
+                        out["warnings"] = noticed
                     try:
                         out["changes"] = _write_diff(
                             before_hist if baseline_current else {}, after_hist,

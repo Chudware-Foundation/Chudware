@@ -5,6 +5,8 @@ import Showcase from '../components/Showcase.astro';
 import DemoBand from '../components/DemoBand.astro';
 import { HERO_STAGES } from '../scripts/hero-timeline';
 import { MACHINING_OPS } from '../scripts/machining-timeline';
+
+const STORE = 'https://apps.microsoft.com/detail/9P8G3S42SP5W';
 ---
 <BaseLayout
   title="AI-first CAD for engineers"
@@ -20,7 +22,7 @@ import { MACHINING_OPS } from '../scripts/machining-timeline';
           <a class="button button-demo" href="https://app.chudware.com/"><span class="live-dot" aria-hidden="true"></span>Launch the live demo <span aria-hidden="true">→</span></a>
           <a class="button button-secondary" href="/download/">Download</a>
         </div>
-        <p class="supporting-copy">The browser demo needs no install or account. The desktop copilot uses your own provider account or API key.</p>
+        <p class="supporting-copy">The browser demo needs no install or account. The desktop copilot uses your own provider account or API key. On Windows, you can also <a href={STORE}>get Chudware from the Microsoft Store</a>.</p>
         <ul class="home-hero-facts" aria-label="Fundamentals">
           <li>Exact B-rep solids</li>
           <li>Dimension-driven models</li>
@@ -132,7 +134,7 @@ import { MACHINING_OPS } from '../scripts/machining-timeline';
       <p class="eyebrow">Download</p>
       <h2>Free for Windows and Linux.</h2>
       <p class="lede">Install Chudware in a minute, with no account, software fee or license key. It is MIT licensed, so you can also build it from the public source.</p>
-      <div class="actions"><a class="button" href="/download/">Download Chudware</a><a class="button button-secondary" href="https://github.com/Chudware-Foundation/Chudware#building-from-source">Building from source</a></div>
+      <div class="actions"><a class="button" href="/download/">Download Chudware</a><a class="button button-secondary" href={STORE}>Microsoft Store</a><a class="button button-secondary" href="https://github.com/Chudware-Foundation/Chudware#building-from-source">Building from source</a></div>
     </div>
   </section>
 </BaseLayout>

@@ -25,6 +25,17 @@ inline constexpr Range kBody[] = {
     {0x2070, 0x209F},
 };
 
+// Equations are set in JetBrains Mono, which has these and Rubik does not: the Greek letters and
+// the root sign U+221A. Only the mono face loads them, so inAtlas() leaves them out and text for
+// the body face still folds them to names.
+inline constexpr Range kMono[] = {
+    {0x0020, 0x00FF},
+    {0x0391, 0x03C9},
+    {0x2010, 0x2027},
+    {0x2070, 0x209F},
+    {0x221A, 0x221A},
+};
+
 // CAD-specific symbols sourced from CADSymbols.ttf (merged over each body face).
 // Codepoints: ∅ U+2205, ∥ U+2225, ≡ U+2261, ⊕ U+2295, ⊙ U+2299, ⊥ U+22A5,
 // ⌀ U+2300, ◆ U+25C6, ◇ U+25C7. Keep this in sync with the font's cmap.

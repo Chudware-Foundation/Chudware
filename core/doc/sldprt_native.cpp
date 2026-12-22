@@ -183,6 +183,9 @@ json sldprt_native_export_step(const std::string& src_path) {
     util::ProcessOptions opts;
     opts.timeout = converter_timeout(is_nx_part_file(src_path));
     if (rt->bun_be_bun) opts.env["BUN_BE_BUN"] = "1";
+    // The runtime reads its settings from the folder it starts in; that must not be the one
+    // the opened file came in.
+    opts.cwd = driver.parent_path().u8string();
     std::vector<std::string> argv = {rt->exe.u8string(), driver.u8string(), src_path,
                                      out.u8string()};
     // A part also gets its feature provenance (face -> SolidWorks feature ids, KeyWords), which

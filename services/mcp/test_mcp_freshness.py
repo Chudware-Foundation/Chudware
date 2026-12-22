@@ -40,6 +40,37 @@ def test_composite_guide_and_rpc(monkeypatch):
     assert json.loads(tools["composite_layup"](**args))["max_utilization"] == 0.25
 
 
+def test_machine_design_guide_and_rpc(monkeypatch):
+    import json
+    from services.mcp import mechanical_tools
+
+    guide = cad_guide_text("mechanical")
+    for alias in ("bolt_select", "machine_calc", "torque", "bolts"):
+        assert cad_guide_text(alias) == guide
+    tools, sent = {}, []
+
+    class Registry:
+        def tool(self):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    def dispatch(method, params):
+        sent.append((method, params))
+        return {"ok": True, "calcs": [{"id": "shaft", "group": "Rotating parts", "title": "Shaft diameter",
+                                       "summary": "s", "fields": [{"key": "torque_nm"}]}]}
+
+    mechanical_tools.register_mechanical_tools(Registry())
+    monkeypatch.setattr(mechanical_tools.cb, "call", dispatch)
+    tools["bolt_select"](10, 12, tension_n=5000, more={"count": 4})
+    assert sent[-1][0] == "design_calc" and sent[-1][1]["calc"] == "bolt_select"
+    assert sent[-1][1]["inputs"]["count"] == 4 and sent[-1][1]["inputs"]["tension_n"] == 5000
+    listing = json.loads(tools["machine_calc"]())["calculators"]
+    assert listing == [{"id": "shaft", "group": "Rotating parts", "title": "Shaft diameter", "summary": "s"}]
+    tools["machine_calc"]("shaft")
+    assert sent[-1] == ("design_calc_list", {"calc": "shaft"})
+    tools["machine_calc"]("shaft", {"torque_nm": 40})
+    assert sent[-1] == ("design_calc", {"calc": "shaft", "inputs": {"torque_nm": 40}})
+
+
 def test_stress_guide_alias():
     assert cad_guide_text("stress-concentration") == cad_guide_text("stress_risers")
 

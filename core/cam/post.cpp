@@ -525,6 +525,12 @@ struct NcGen {
     void comment(const std::string& s) {
         if (!c.comments_allowed || !opt.comments) return;
         std::string text = s;
+        // a program, setup or tool name cannot end the comment it is written into
+        for (char& ch : text) {
+            if ((unsigned char)ch < 0x20 || ch == 0x7f) ch = ' ';
+            else if (c.comment_close == ")" && ch == '(') ch = '[';
+            else if (c.comment_close == ")" && ch == ')') ch = ']';
+        }
         // a comment is shortened to fit the controller's line buffer, never wrapped
         if (c.max_line > 0) {
             const size_t frame = c.comment_open.size() + c.comment_close.size() +

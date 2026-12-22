@@ -109,6 +109,58 @@ def _critical(p, q):
     return depth, energy, area
 
 
+def _section_area(p, depth):
+    if depth >= p["height"]:
+        return p["area"]
+    if p["shape"] == "rectangular":
+        return p["width"] * depth
+    return _circle_area(2 * math.acos(1 - 2 * depth / p["height"]), p["height"])
+
+
+def _normal_depth(p, q):
+    """Uniform-flow depth (Manning), or None when the barrel cannot carry q partly full."""
+    from scipy.optimize import brentq
+    if p["slope"] <= 0 or q == 0:
+        return None
+    height = p["height"]
+
+    def capacity(depth):
+        area = _section_area(p, depth)
+        if p["shape"] == "rectangular":
+            perimeter = p["width"] + 2 * depth
+        else:
+            perimeter = height * math.acos(1 - 2 * depth / height)
+        return area * (area / perimeter) ** (2 / 3) * math.sqrt(p["slope"]) / p["n"]
+
+    # A circular barrel carries most at 0.938 D; above that the rating falls again.
+    deepest = 0.938 * height if p["shape"] == "circular" else height
+    if capacity(deepest) < q:
+        return None
+    return brentq(lambda depth: capacity(depth) - q, 1e-9 * height, deepest, xtol=1e-12)
+
+
+def _outlet_flow(p, q, tailwater, controlling, critical, normal):
+    """Depth and velocity where the flow leaves the barrel, and the rule that gave them.
+
+    HDS-5: inlet control uses normal depth; outlet control uses critical depth, tailwater or
+    the barrel height, whichever the tailwater selects.
+    """
+    height = p["height"]
+    critical = min(critical, height)
+    if controlling == "inlet":
+        if normal is not None and normal < critical:
+            depth, basis = normal, "normal_depth"
+        else:
+            depth, basis = critical, "critical_depth"
+    elif tailwater >= height:
+        depth, basis = height, "full_barrel"
+    elif tailwater > critical:
+        depth, basis = tailwater, "tailwater_depth"
+    else:
+        depth, basis = critical, "critical_depth"
+    return depth, q / _section_area(p, depth), basis
+
+
 def _unsubmerged(p, x):
     coefficients, height = p["coefficients"], p["height"]
     q = x * p["area"] * math.sqrt(height) / _KU
@@ -239,11 +291,36 @@ def analyze(culvert, q_m3s, tailwater_m):
     same datum. Without road_crest_m, overtopping is null and a warning is
     returned. The prescribed Q goes through the culvert; roadway overflow is
     flagged, not silently diverted or claimed to be routed over the road.
+
+    outlet_velocity_ms is the velocity at the depth the flow leaves with (outlet_depth_m,
+    outlet_velocity_basis), which is what erosion protection needs; it exceeds the full-barrel
+    average whenever the outlet runs partly full.
     """
     inlet = inlet_control(culvert, q_m3s)
-    outlet = outlet_control(culvert, q_m3s, tailwater_m)
-    hw = max(inlet["headwater_m"], outlet["headwater_m"])
-    controlling = "inlet" if inlet["headwater_m"] >= outlet["headwater_m"] else "outlet"
+    p = _parameters(culvert)
+    q = float(q_m3s) / p["barrels"]
+    critical = _critical(p, q)[0]
+    normal = _normal_depth(p, q)
+    try:
+        outlet = outlet_control(culvert, q_m3s, tailwater_m)
+    except CivilError as error:
+        # A steep barrel (normal depth below critical) whose tailwater, extended level to the
+        # inlet, stays below critical depth cannot be controlled from downstream.
+        tailwater = _number(tailwater_m, "tailwater_m", nonnegative=True)
+        steep = normal is not None and normal < critical <= p["height"]
+        if (error.reason != "partly_full_backwater_required" or not steep
+                or tailwater - p["length"] * p["slope"] > critical):
+            raise
+        outlet = {"headwater_m": None, "outlet_regime": "supercritical_barrel", "headloss_m": None,
+                  "critical_depth_m": critical, "warnings": [],
+                  "assumptions": ["Normal depth is below critical depth and the tailwater does not reach the inlet: supercritical barrel, inlet control; no outlet-control headwater applies."]}
+    outlet_hw = outlet["headwater_m"]
+    controlling = "inlet" if outlet_hw is None or inlet["headwater_m"] >= outlet_hw else "outlet"
+    hw = inlet["headwater_m"] if controlling == "inlet" else outlet_hw
+    if q == 0:
+        outlet_depth, outlet_velocity, basis = 0.0, 0.0, "no_flow"
+    else:
+        outlet_depth, outlet_velocity, basis = _outlet_flow(p, q, float(tailwater_m), controlling, critical, normal)
     warnings = inlet["warnings"] + outlet["warnings"]
     assumptions = inlet["assumptions"] + outlet["assumptions"]
     elevation, overtopping = None, None
@@ -264,7 +341,8 @@ def analyze(culvert, q_m3s, tailwater_m):
                    inlet_control_hw_m=inlet["headwater_m"], outlet_control_hw_m=outlet["headwater_m"],
                    headwater_m=hw, headwater_elevation_m=elevation, controlling=controlling,
                    inlet_regime=inlet["inlet_regime"], outlet_regime=outlet["outlet_regime"],
-                   critical_depth_m=outlet["critical_depth_m"], outlet_velocity_ms=outlet["velocity_ms"],
+                   critical_depth_m=outlet["critical_depth_m"], normal_depth_m=normal,
+                   outlet_velocity_ms=outlet_velocity, outlet_depth_m=outlet_depth, outlet_velocity_basis=basis,
                    headloss_m=outlet["headloss_m"], overtopping=overtopping,
                    warnings=list(dict.fromkeys(warnings)), assumptions=list(dict.fromkeys(assumptions)))
 

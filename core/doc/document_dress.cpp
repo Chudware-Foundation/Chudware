@@ -9,6 +9,7 @@
 #include "geom/dress.h"
 #include "geom/face_normal.h"
 #include "geom/hole.h"
+#include "geom/minimum_distance.h"
 #include "geom/op_history.h"
 #include "geom/profile3d.h"
 #include "geom/self_check.h"
@@ -25,7 +26,6 @@
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
 #include <BRepClass_FaceClassifier.hxx>
-#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
@@ -1397,7 +1397,7 @@ void DocumentCompiler::build_transform(const json& feat, const std::string& id, 
     const TopoDS_Shape& body = require_solid(results, eff_id, "body");
 
     Eigen::Vector3d translate(0, 0, 0);
-    if (auto t = opt_vec3(feat, "translate")) translate = *t;
+    if (auto t = opt_vec3(feat, "translate", env)) translate = *t;
 
     const json rotation = feat.value("rotate", json());
     const bool rotation_object = rotation.is_object();
@@ -1406,11 +1406,11 @@ void DocumentCompiler::build_transform(const json& feat, const std::string& id, 
         : feat.contains("angle") ? num_or_expr(feat.at("angle"), env) : 0.0;
     Eigen::Vector3d axis_dir(0, 0, 1);
     if (rotation_object) {
-        if (auto a = opt_vec3(rotation, "axis")) axis_dir = *a;
-    } else if (auto a = opt_vec3(feat, "rotate")) axis_dir = *a;
-    else if (auto a2 = opt_vec3(feat, "axis")) axis_dir = *a2;
+        if (auto a = opt_vec3(rotation, "axis", env)) axis_dir = *a;
+    } else if (auto a = opt_vec3(feat, "rotate", env)) axis_dir = *a;
+    else if (auto a2 = opt_vec3(feat, "axis", env)) axis_dir = *a2;
     Eigen::Vector3d pivot(0, 0, 0);
-    if (auto pv = opt_vec3(feat, "pivot")) pivot = *pv;
+    if (auto pv = opt_vec3(feat, "pivot", env)) pivot = *pv;
 
     // Bug A2 — a zero-motion transform (translate:[0,0,0], no rotation) is a
     // harmless NO-OP that SUCCEEDS: it records the body at its current pose
@@ -1474,17 +1474,20 @@ void DocumentCompiler::build_transform(const json& feat, const std::string& id, 
                 stay_bodies.push_back(sr->shape);
                 for (const std::string& f : lineage_of(sid)) stays.insert(f);
             }
-            auto touches = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+            // Prepared for measuring at most once: most tools are of the body's own lineage.
+            std::map<const TopoDS_Shape*, ::geom::DistanceOperand> prepared;
+            auto touches = [&prepared](const TopoDS_Shape& tool, const TopoDS_Shape& other) {
                 try {
                     Bnd_Box ba, bb;
-                    if (::geom::enclosing_box(a, ba) && ::geom::enclosing_box(b, bb)) {
+                    if (::geom::enclosing_box(tool, ba) && ::geom::enclosing_box(other, bb)) {
                         ba.Enlarge(1e-6);
                         if (ba.IsOut(bb)) return false;
                     }
-                    BRepExtrema_DistShapeShape dss(a, b);
-                    return dss.IsDone() && dss.NbSolution() > 0 &&
-                           dss.Value() <= 1e-6;
+                    const auto& target = prepared.try_emplace(&other, other).first->second;
+                    return ::geom::minimum_distance(::geom::DistanceOperand(tool), target) <= 1e-6;
                 } catch (const Standard_Failure&) {
+                    return false;
+                } catch (const std::runtime_error&) {  // no distance found
                     return false;
                 }
             };

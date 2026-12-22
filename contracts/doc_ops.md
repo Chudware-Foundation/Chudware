@@ -1368,6 +1368,16 @@ Runs recorded before `project_path` existed use that search alone. An import fea
 `params.source_path` is still stored as given; the geometry is embedded, so the file is used
 only by "Open Part" and "Open Part Location", which read it the same way.
 
+**Network paths (2026-12-22).** Opening a network path signs in to the server it names, so a
+reference to a share (`\\server\share\…`, `//server/share/…`, any mix of separators) is looked at
+only when the referring document is on that same share, or when the user opened a file from that
+share, or named one in an edit, since the program started. A device path (`\\?\…`, `\\.\…`) is
+never looked at, except `\\?\UNC\server\share\…`, which is that share. A refused reference is
+kept as stored and still goes through steps 3 and 4 above. An assembly refuses its component with
+`component_source_refused`; a legacy import without embedded geometry fails with the same
+explanation; `cam_open` returns `found: false`; a KiCad sub-sheet is reported as
+missing with the warning `kicad_network_sheet_refused`.
+
 ## 46. Contact evidence in `interface_check` (append-only, 2026-12-21)
 
 Each pair's `checks.contact_plane` adds `face_distance_mm`, the unsigned minimum distance

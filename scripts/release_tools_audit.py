@@ -10,6 +10,9 @@ Every program the shipped code looks up by name must be one of:
     misses it (part of the OS, part of the payload, or a fallback for something that ships);
   * listed there under ``gaps``: a known breach of the rule, with what closes it.
 
+Each supported platform is held to this by itself. A reason in either list is one text for
+every platform, or an object with a text for each platform it is about.
+
 A new outside program therefore fails here until setup installs it. Both lists are exact: an
 entry whose program is no longer looked up, or that setup now installs, fails as stale, so the
 gap list can only shrink truthfully. The lock file's entries are checked too.
@@ -28,6 +31,7 @@ LOCK = REPO / "services/installer/tools.lock.json"
 LISTS = REPO / "scripts/release_tools.json"
 ROOTS = (("services", "*.py"), ("core", "*.cpp"), ("host/src", "*.cpp"))
 LOOKUP = re.compile(r"""(?<![A-Za-z0-9_])which\(\s*(["'])([^"'{}]+)\1""")
+PLATFORMS = ("windows-x86_64", "linux-x86_64")
 REQUIRED = ("name", "title", "platform", "version", "license", "source", "url", "sha256", "size",
             "unpacked", "archive", "bin", "check", "check_ok", "commands", "feature")
 
@@ -71,22 +75,35 @@ def lock_errors(tools: list[dict]) -> list[str]:
     return errors
 
 
+def reasons(entry: str | dict) -> dict[str, str]:
+    """Platform -> why, for one entry of ``not_needed`` or ``gaps``."""
+    return entry if isinstance(entry, dict) else dict.fromkeys(PLATFORMS, entry)
+
+
 def audit(found: dict[str, str], tools: list[dict], lists: dict) -> list[str]:
     errors = lock_errors(tools)
-    shipped = {command for tool in tools for command in tool.get("commands", ())}
     # Looked up through a variable, so the scan cannot see them; kept by hand.
     used = set(found) | set(lists["computed"])
-    explained = {**lists["not_needed"], **lists["gaps"]}
-    for name in sorted(used - shipped - set(explained)):
-        errors.append(f"{found.get(name, 'scripts/release_tools.json computed')}: the app uses {name!r}, but no "
-                      "release installs it. Add it to services/installer/tools.lock.json (AGENTS.md, \"Releases\").")
-    for name, reason in sorted(explained.items()):
-        if not str(reason).strip():
+    explained = {name: {**reasons(lists["not_needed"].get(name, {})), **reasons(lists["gaps"].get(name, {}))}
+                 for name in {**lists["not_needed"], **lists["gaps"]}}
+    for platform in PLATFORMS:
+        shipped = {command for tool in tools if tool.get("platform") == platform
+                   for command in tool.get("commands", ())}
+        for name in sorted(used - shipped):
+            if platform not in explained.get(name, {}):
+                errors.append(f"{found.get(name, 'scripts/release_tools.json computed')}: the app uses {name!r}, but "
+                              f"no {platform} release installs it. Add it to services/installer/tools.lock.json "
+                              "(AGENTS.md, \"Releases\").")
+        for name in sorted(shipped):
+            if platform in explained.get(name, {}):
+                errors.append(f"scripts/release_tools.json: {name} is stale; {platform} setup installs it now")
+    for name, why in sorted(explained.items()):
+        if not why or not all(str(reason).strip() for reason in why.values()):
             errors.append(f"scripts/release_tools.json: {name} needs a reason")
+        if unknown := set(why) - set(PLATFORMS):
+            errors.append(f"scripts/release_tools.json: {name} names an unknown platform {sorted(unknown)[0]!r}")
         if name not in used:
             errors.append(f"scripts/release_tools.json: {name} is stale; the app no longer looks it up")
-        if name in shipped:
-            errors.append(f"scripts/release_tools.json: {name} is stale; setup installs it now")
     return errors
 
 
@@ -97,8 +114,11 @@ def main() -> int:
     errors = audit(found, tools, lists)
     for error in errors:
         print(error)
-    print(f"release_tools_audit: {len(tools)} programs installed by setup, {len(lists['gaps'])} known gaps, "
-          f"{len(errors)} violations")
+    for platform in PLATFORMS:
+        installed = sum(tool.get("platform") == platform for tool in tools)
+        gaps = sum(platform in reasons(entry) for entry in lists["gaps"].values())
+        print(f"release_tools_audit: {platform}: {installed} programs installed by setup, {gaps} known gaps")
+    print(f"release_tools_audit: {len(errors)} violations")
     return 1 if errors else 0
 
 

@@ -326,8 +326,8 @@ void append_entity_edges(const nlohmann::json& ent, const SketchPlane& plane,
             const double a0 = ent["a0"].get<double>();
             double a1 = ent["a1"].get<double>();
             const double r = std::abs(ent["width"].get<double>()) / 2.0;
-            while (a1 <= a0) a1 += 360.0;
-            if (r <= kEps || R - r <= kEps) {
+            if (a1 <= a0) a1 += 360.0 * (std::floor((a0 - a1) / 360.0) + 1.0);
+            if (!std::isfinite(a0) || !std::isfinite(a1) || r <= kEps || R - r <= kEps) {
                 if (ignored) ignored->insert(t);
                 return;
             }

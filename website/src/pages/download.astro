@@ -5,9 +5,10 @@ import '../styles/download.css';
 
 const REPO = 'https://github.com/Chudware-Foundation/Chudware';
 const DEMO = 'https://app.chudware.com/';
+const STORE = 'https://apps.microsoft.com/detail/9P8G3S42SP5W';
 // /dl/<file> always redirects to that file of the latest release (functions/dl/[asset].js).
 ---
-<BaseLayout title="Download Chudware" description="Download Chudware for Windows or Linux. Free and MIT licensed, no account or license key.">
+<BaseLayout title="Download Chudware" description="Download Chudware for Windows or Linux, or get it from the Microsoft Store. Free and MIT licensed, no account or license key.">
   <header class="page-hero dl-hero">
     <div class="wrap">
       <p class="eyebrow">Free and open source</p>
@@ -16,9 +17,13 @@ const DEMO = 'https://app.chudware.com/';
       <!-- One block per platform. Windows shows by default (and without JavaScript); the
            script below shows the block for the visitor's operating system instead. -->
       <div class="dl-pick" data-os="windows">
-        <a class="button button-demo dl-button" href="/dl/windows"><Icon name="windows" />Download for Windows</a>
+        <div class="actions">
+          <a class="button button-demo dl-button" href="/dl/windows"><Icon name="windows" />Download for Windows</a>
+          <a class="button button-secondary dl-button dl-store" href={STORE}>Get it from the Microsoft Store</a>
+        </div>
         <p class="dl-meta">Windows 10 and 11, 64-bit<span data-dl-size="windows"></span><span data-dl-version></span></p>
-        <p class="dl-help">When Windows says <q>Windows protected your PC</q>, click <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code-signed yet. <a class="text-link" href="/docs/install-windows/">Installing on Windows</a></p>
+        <p class="dl-help">The Microsoft Store version is free too. It installs without a security warning, and the Store keeps it up to date.</p>
+        <p class="dl-help">If you use the installer and Windows says <q>Windows protected your PC</q>, click <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code-signed yet. <a class="text-link" href="/docs/install-windows/">Installing on Windows</a></p>
         <p class="dl-others">Also: <a class="text-link" href="/dl/windows-msi">.msi for IT deployment</a></p>
       </div>
 
@@ -56,6 +61,7 @@ const DEMO = 'https://app.chudware.com/';
           </header>
           <p>Windows 10 and 11, 64-bit.</p>
           <ul class="dl-files">
+            <li><a class="text-link" href={STORE}>Microsoft Store</a></li>
             <li><a class="text-link" href="/dl/windows">Installer (.exe)</a><span data-dl-size="windows"></span></li>
             <li><a class="text-link" href="/dl/windows-msi">MSI, for IT deployment</a><span data-dl-size="windows-msi"></span></li>
           </ul>
@@ -99,7 +105,7 @@ const DEMO = 'https://app.chudware.com/';
       </header>
       <div class="note-panel">
         <p class="eyebrow">In-app updates</p>
-        <p>The desktop app checks for new versions and installs them from official releases, after verifying each download. Prereleases are never offered as updates.</p>
+        <p>The desktop app checks for new versions and installs them from official releases, after verifying each download. Prereleases are never offered as updates. The Microsoft Store version gets its updates from the Store instead.</p>
         <p class="eyebrow">Code signing policy</p>
         <p>Windows releases are to be signed through the SignPath Foundation program for open-source projects: free code signing provided by SignPath.io, certificate by SignPath Foundation.</p>
         <a class="text-link" href="/legal/code-signing/">Code signing policy <Icon name="arrow-right" /></a>

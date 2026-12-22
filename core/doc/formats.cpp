@@ -72,6 +72,7 @@
 #include "doc/dxf.h"
 #include "doc/sldprt_native.h"
 #include "doc/solidworks_tessellation.h"
+#include "doc/stepplus.h"  // check_zip_archive_limits
 
 #include <algorithm>
 #include <array>
@@ -597,6 +598,7 @@ Lib3MF::PWrapper load_lib3mf() {
 // the model's mesh objects in file order, skip empty ones, convert model units
 // to mm, pull triangles, name = GetName() or "<stem>_<idx>".
 std::vector<NamedMesh> read_3mf_objects(const std::string& path) {
+    check_zip_archive_limits(path, "3MF");
     Lib3MF::PWrapper wrapper = load_lib3mf();
     Lib3MF::PModel model = wrapper->CreateModel();
     Lib3MF::PReader reader = model->QueryReader("3mf");
@@ -1515,8 +1517,11 @@ void collect_entities(const std::vector<dxf::Entity>& entities, const dxf::Block
                 if (e.type == "CIRCLE") {
                     out.edges.push_back(BRepBuilderAPI_MakeEdge(circ));
                 } else {
-                    const double a1 = dxf::get_d(e, 50) * kPi / 180.0;
-                    double a2 = dxf::get_d(e, 51) * kPi / 180.0;
+                    // Within one turn, so the loop below ends for any angle a file holds.
+                    const double a1 = std::fmod(dxf::get_d(e, 50), 360.0) * kPi / 180.0;
+                    double a2 = std::fmod(dxf::get_d(e, 51), 360.0) * kPi / 180.0;
+                    if (!std::isfinite(a1) || !std::isfinite(a2))
+                        throw std::runtime_error("ARC angle is not finite");
                     while (a2 <= a1) a2 += 2.0 * kPi;
                     out.edges.push_back(BRepBuilderAPI_MakeEdge(circ, a1, a2));
                 }
@@ -2651,9 +2656,14 @@ void validate_stl_solid(const TopoDS_Shape& solid, const TopTools_IndexedMapOfSh
                                      {"incidence_count", edge.second.count},
                                      {"orientation_balance", edge.second.balance},
                                      {"facets", std::move(facet_context)}};
+            // Balanced extra facets are not a hole: the body meets itself along this line.
+            const std::string cause = edge.second.count > 2 && edge.second.balance == 0
+                ? "the body touches itself along one edge with no material joining it there. "
+                  "Overlap the two parts, or leave a gap between them, at edge_start to edge_end. "
+                : "";
             throw OpError("export_failed",
                           "STL tessellation is not a closed consistently oriented source solid: " +
-                          detail.dump(), detail);
+                          cause + detail.dump(), detail);
         }
     }
 }

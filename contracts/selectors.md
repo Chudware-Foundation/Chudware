@@ -122,6 +122,10 @@ own centroid re-resolution all call `resolve_geom_query`) ranks the candidates l
   sharing a centroid stay ambiguous — narrow them with `pick:"inner"|"outer"` or `surf`.
 - `count` (default 1) keeps that many, repeating the rule over the remaining candidates;
   `index` then indexes this order.
+- A coordinate may be an expression over the document's variables, as a string or as
+  `{"expr":"Width/2"}`: `"near":["Width/2","Depth/2",0]` (appended, 2026-12-22). It is stored as
+  written and evaluated at each rebuild, so the pick follows the variables. `doc_query` accepts
+  the same form. An unknown name fails the feature that uses it. Older engines refuse it.
 
 Changing this rule changes which entity a saved query resolves to, so it is a geometry-cache
 epoch (`contracts/stepplus.md` §12).

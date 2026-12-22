@@ -833,19 +833,35 @@ FlatPattern sm_flat_pattern(const TopoDS_Shape& body, const TopoDS_Shape& base,
         fp.error = message;
         return fp;
     };
-    if (bends.empty()) return fail("no bends to develop");
-    if (bends[0].e_dir.norm() < 1e-9 || bends[0].length_dir.norm() < 1e-9)
-        return fail("base bend frame is degenerate");
-    const Eigen::Vector3d e0 = bends[0].e_dir.normalized();
-    const Eigen::Vector3d l0 = bends[0].length_dir.normalized();
-    Eigen::Vector3d n_base = e0.cross(l0);
-    if (n_base.norm() < 1e-9) return fail("base bend frame is degenerate");
+    Eigen::Vector3d n_base = Eigen::Vector3d::Zero(), anchor = Eigen::Vector3d::Zero();
+    if (bends.empty()) {
+        // An unbent sheet is its own blank: develop it from its largest face.
+        double best_area = 0.0;
+        for (TopExp_Explorer fx(base, TopAbs_FACE); fx.More(); fx.Next()) {
+            const TopoDS_Face face = TopoDS::Face(fx.Current());
+            Eigen::Vector3d n, point;
+            if (!face_plane_normal(face, n, point)) continue;
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(face, props);
+            if (props.Mass() <= best_area) continue;
+            best_area = props.Mass();
+            n_base = n;
+            anchor = point;
+        }
+        if (n_base.norm() < 1e-9) return fail("the sheet has no flat face");
+    } else {
+        if (bends[0].e_dir.norm() < 1e-9 || bends[0].length_dir.norm() < 1e-9)
+            return fail("base bend frame is degenerate");
+        n_base = bends[0].e_dir.normalized().cross(bends[0].length_dir.normalized());
+        if (n_base.norm() < 1e-9) return fail("base bend frame is degenerate");
+        anchor = bends[0].p_start;
+    }
     n_base.normalize();
     fp.n_base = n_base;
     Eigen::Vector3d into_dir, face_pt;
     TopoDS_Shape flat;
     try {
-        flat = flat_base_block(body, base, n_base, bends[0].p_start,
+        flat = flat_base_block(body, base, n_base, anchor,
                                thickness, into_dir, face_pt);
     } catch (const Standard_Failure& exc) {
         const char* message = exc.GetMessageString();

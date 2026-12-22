@@ -27,6 +27,7 @@ struct FeaMaterial {
     double E_mpa;
     double nu;
     double yield_mpa;
+    double density_g_cm3 = 0.0;  // read by the modal solve only
 };
 
 struct FeaMaterials {
@@ -170,13 +171,18 @@ struct FeaStaticResult {
     // reaction_force_n is the resultant the supports carry, applied_force_n the
     // resultant the loads impose, the moments are taken about the global origin
     // (N·mm, coordinates being mm), and equilibrium_error_pct is the residual
-    // |R+F| / max(|F|, 1e-9) * 100 — zero for an exactly solved linear system,
+    // |R+F| / max(sum of nodal |f|, 1e-9) * 100 — the sum, not the net force, because
+    // a pressurised bore pushes hard with no net force. Zero for an exactly solved system,
     // so a non-trivial value is a solver/conditioning warning, not physics.
     std::array<double, 3> applied_force_n{0.0, 0.0, 0.0};
     std::array<double, 3> reaction_force_n{0.0, 0.0, 0.0};
     std::array<double, 3> applied_moment_nmm{0.0, 0.0, 0.0};
     std::array<double, 3> reaction_moment_nmm{0.0, 0.0, 0.0};
     double equilibrium_error_pct = 0.0;
+    // The same balance for moments: |M_R + M_F| over the applied moment about the
+    // supports' centre (or over 1% of force x model size when the load passes through
+    // it). Joints between bodies can lose moment while the forces balance exactly.
+    double moment_error_pct = 0.0;
     bool ok = false;
     std::string error;  // non-empty when ok==false
 
@@ -259,10 +265,37 @@ void fea_factor_cache_clear();
 // to a FIXED node ground the free side (correct penalty behaviour). Used by fea_run to
 // bond disconnected mesh components (an imported assembly whose parts have design
 // clearances) so the load path crosses the joints instead of the system going singular.
+// A tie to a point INSIDE an element is a set of these springs, some with k < 0
+// (BondTies in fea_contact.h); the set as a whole is positive semi-definite.
 struct BondSpring {
     int a = 0;
     int b = 0;
     double k = 0.0;
+};
+
+// A bolt (or stud) as the solver sees it: a force between two seats, each the mean motion of
+// its patch of nodes (RemotePoint). With e = sum(row_i . u_i) for each of its three rows:
+//
+//   tension = force_n + k_axial * e_axial,   side force = k_side * e_side
+//
+// Tightening is force_n = preload with k_axial = 0 (the wrench holds the force while the
+// parts squash); in service k_axial is the real stiffness and force_n the offset that
+// reproduces the tightened state. The rows are built self-equilibrating (fea_bolts.cpp), so a
+// bolt adds no net force or moment to the model.
+struct FeaBolt {
+    std::vector<int> nodes;
+    std::array<std::vector<std::array<double, 3>>, 3> rows;  // axial, side, side; per node
+    double force_n = 0.0;
+    double k_axial = 0.0, k_side = 0.0;  // N/mm
+
+    double stretch(const std::vector<double>& u, int row) const {
+        double e = 0.0;
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+            for (std::size_t c = 0; c < 3; ++c)
+                e += rows[static_cast<std::size_t>(row)][i][c] *
+                     u[static_cast<std::size_t>(nodes[i]) * 3 + c];
+        return e;
+    }
 };
 
 // ── Unilateral (compression-only) frictionless contact ───────────────────────────
@@ -460,6 +493,7 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points,
 //
 // `report` is always written, including on failure, so a refusal still shows how many
 // candidates there were and how many iterations ran.
+// `bolts` clamp the bodies together (FeaBolt); they are linear, so only contact iterates.
 FeaStaticResult fea_static_solve_contact(
     const std::vector<double>& points, const std::vector<int>& tets, double E_mpa,
     double nu, double yield_mpa, const std::vector<int>& fixed_nodes,
@@ -467,7 +501,7 @@ FeaStaticResult fea_static_solve_contact(
     const std::vector<BondSpring>& bond_springs,
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     FeaContactReport& report, const SimCancelToken& cancel_token = {},
-    const FeaMaterials& materials = {});
+    const FeaMaterials& materials = {}, const std::vector<FeaBolt>& bolts = {});
 
 // Same kernel with the J2 material law switched on: radial return at every Gauss
 // point, a consistent tangent, and an incremental Newton-Raphson load-stepping loop

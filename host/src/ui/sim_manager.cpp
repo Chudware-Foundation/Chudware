@@ -10,6 +10,7 @@
 
 #include "../app_commands.h"
 #include "../bootstrap.h"
+#include "../core/runtime_data.h"
 #include "../core/sim_client.h"
 #include "sim/sim_manager_internal.h"
 #include "sim/sim_common.h"
@@ -203,10 +204,9 @@ const std::vector<SimManager::Material> &SimManager::materials() {
     mats.clear();
     // materials.json moved engine/sim/ -> services/sim/ in the zero-Python
     // cutover; staged payloads may still carry the legacy path, so probe both.
-    const std::string base = appDir();
-    loadMaterialsFile(base + "/services/sim/materials.json", mats, false);
+    loadMaterialsFile(runtimeDataFile("services/sim/materials.json"), mats, false);
     if (mats.empty())
-      loadMaterialsFile(base + "/engine/sim/materials.json", mats, false);
+      loadMaterialsFile(appDir() + "/engine/sim/materials.json", mats, false);
     loadMaterialsFile(customMaterialsPath(), mats, true);
   }
   return mats;
@@ -435,11 +435,6 @@ nlohmann::json SimManager::studyToJson(const Study& s) {
   if (s.typedBaseline.contains("adv")) {
     const auto& old = s.typedBaseline["adv"];
     const auto& now = typed["adv"];
-    if (old["therm_fix_temp_c"] != now["therm_fix_temp_c"] &&
-        native.contains("fixtures") && native["fixtures"].is_array())
-      for (auto& fixture : native["fixtures"])
-        if (fixture.is_object() && fixture.contains("temp_c"))
-          fixture["temp_c"] = now["therm_fix_temp_c"];
     for (const auto& mapping : {std::pair<const char*, const char*>{"contact_pressure_mpa", "pressure_mpa"},
                                {"fr_zeta", "zeta"}, {"fr_base_g", "base_accel_g"}})
       if (native.contains(mapping.second) && old[mapping.first] != now[mapping.first])
@@ -963,7 +958,9 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   if (j.contains("fixtures") && j["fixtures"].is_array())
     for (const auto &sel : j["fixtures"])
       s.fixtures.picks.push_back(selFromJson(sel));
-  if (s.type == StudyType::ThermalFea && j.contains("fixtures") && j["fixtures"].is_array())
+  // Agent-authored records carry the temperature on the faces only.
+  if (s.type == StudyType::ThermalFea && j.contains("fixtures") && j["fixtures"].is_array() &&
+      !(j.contains("adv") && j["adv"].is_object() && j["adv"].contains("therm_fix_temp_c")))
     for (const auto& fixture : j["fixtures"])
       if (fixture.is_object() && fixture.contains("temp_c") && fixture["temp_c"].is_number()) {
         s.thermFixTempC = fixture["temp_c"].get<float>();
@@ -1308,6 +1305,10 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                        "Could not save the study definition." : rpcError);
     return false;
   }
+  if (sim::adoptStudyRevision(st, st.docMirror.docId(), result) && lastRevision_ == st.docMirror.revision() - 1)
+    lastRevision_ = st.docMirror.revision(); // the list already holds this edit
+  // The save advanced the document; the material edit needs its new revision.
+  if (updatePartMaterial) st.docMirror.resync(st.worker);
   if (updatePartMaterial &&
       !applyPartMaterialNow(st, replacement, replacement.materialKey, error)) {
     // Validation is complete, but the shared part-material write was refused. Do not leave
@@ -1322,9 +1323,11 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
       st.addLog("[sim] " + error);
       markStudiesStale();
     }
-    st.markHumanEdit(st.docMirror.docId(),
-                     restored.is_object() ? restored.value("revision", result.value("revision", 0))
-                                          : result.value("revision", 0));
+    (void)sim::adoptStudyRevision(st, st.docMirror.docId(), restored);
+    const int revision = restored.is_object()
+        ? restored.value("revision", result.value("revision", 0)) : result.value("revision", 0);
+    st.markHumanEdit(st.docMirror.docId(), revision);
+    sim::catchUpStudyRevision(st, st.docMirror.docId(), revision);
     return false;
   }
   if (!changed) {
@@ -1349,6 +1352,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   }
   ++parameterSourceGeneration_;
   st.markHumanEdit(st.docMirror.docId(), result.value("revision", 0));
+  sim::catchUpStudyRevision(st, st.docMirror.docId(), result.value("revision", 0));
   return true;
 }
 
@@ -1749,11 +1753,13 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
       return;
     }
     st.markHumanEdit(docId, r.result.value("revision", 0));
+    if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+      lastRevision_ = st.docMirror.revision(); // the list already holds this edit
     const auto edit = unsavedStudyEdits_.find({docId, studyId});
     if (edit != unsavedStudyEdits_.end() && edit->second == generation)
       unsavedStudyEdits_.erase(edit);
     if (pendingStudyEdits_.empty())
-      catchUpStudyRevision(st, docId, r.result.value("revision", 0));
+      sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
   }, docId + "|" + studyId,
      type == StudyType::Motion || type == StudyType::Topology ? 120000 : 15000, 150);
 }
@@ -1876,7 +1882,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       return;
     }
     st.markHumanEdit(docId, res.value("revision", 0));
-    catchUpStudyRevision(st, docId, res.value("revision", 0));
+    sim::catchUpStudyRevision(st, docId, res.value("revision", 0));
     const auto id = res.find("study_id");
     const auto records = res.find("studies");
     if (id == res.end() || !id->is_string() || id->get_ref<const std::string &>().empty() ||
@@ -1900,6 +1906,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       deferredCreationRevision_ = revision;
       deferredCreationGeneration_ = generation;
       deferredCreationList_ = res;
+      (void)sim::adoptStudyRevision(st, docId, res);
       return;
     }
     const bool present = studyPresentationGeneration_ == presentation &&
@@ -1912,6 +1919,8 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       st.toast(ui::ToastLevel::Warn, "The study was created, but its list could not be loaded.");
       return;
     }
+    if (sim::adoptStudyRevision(st, docId, res) && lastRevision_ == st.docMirror.revision() - 1)
+      lastRevision_ = st.docMirror.revision(); // the list already holds this edit
     if (present && selectStudyById(st, newId)) {
       st.activeWorkspace = AppState::Workspace::Simulate;
       st.revealSimManager = true;
@@ -1963,6 +1972,9 @@ void SimManager::deleteStudy(AppState &st, int i) {
         sel_ = static_cast<int>(std::distance(studies_.begin(), selected));
       }
       st.markHumanEdit(docId, r.result.value("revision", 0));
+      if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+        lastRevision_ = st.docMirror.revision(); // the list already holds this edit
+      sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
     });
     return;
   }
@@ -1986,6 +1998,8 @@ void SimManager::deleteStudy(AppState &st, int i) {
   }
   unsavedStudyEdits_.erase({st.docMirror.docId(), id});
   st.markHumanEdit(st.docMirror.docId(), res.value("revision", 0));
+  (void)sim::adoptStudyRevision(st, st.docMirror.docId(), res);
+  sim::catchUpStudyRevision(st, st.docMirror.docId(), res.value("revision", 0));
   if (resultShown_) restoreModelMesh(st);
   else clearResultOverlay(st);
   armedWell_ = -1;
@@ -2291,41 +2305,16 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
         st.toast(ui::ToastLevel::Info, "Wait for the topology run before editing regions.");
         return true;
       }
-      const bool preserve = cmdId == "sim_topology_preserve";
-      const std::string ptr = topology::addEntry(
-          ts.topo, preserve ? topology::EntryKind::PreserveFaces
-                            : topology::EntryKind::ExcludeFaces);
-      std::vector<nlohmann::json> picked;
-      SimWell scratch;
-      captureSelectionInto(st, scratch);
-      for (const auto &p : scratch.picks)
-        picked.push_back(p.selector);
-      topology::appendFaces(ts.topo, ptr, picked);
-      persist(st, ts);
-      st.selection.clear();
-      node_ = SimNode::Regions;
-      topoBcView_.armedPointer = ptr;
-      topoBcView_.focusPointer = ptr;
-      armedWell_ = kArmTopology;
+      activateTool(st, cmdId == "sim_topology_preserve" ? "preserve" : "exclude");
       return true;
     }
     return false;
   }
-  // Thermal tab "Heat Load": a heat-flux load on the selected Thermal FEA study, seeded from any
-  // pre-selected faces (same capture/arm flow as sim_load_force).
+  // Thermal tab "Heat Load": the heat-flux tool of the selected Thermal FEA study.
   if (cmdId == "sim_load_heat") {
     if (!selectStudyOfType(StudyType::ThermalFea))
       return needStudy(StudyType::ThermalFea);
-    Study &hs = studies_[sel_];
-    SimLoad hl;
-    hl.thermalKind = 0; // heat flux (default fluxWm2)
-    hs.loads.push_back(hl);
-    captureSelectionInto(st, hs.loads.back().faces);
-    persist(st, hs);
-    st.selection.clear();
-    loadIdx_ = (int)hs.loads.size() - 1;
-    openSetup(SimNode::Load, "load");
-    armedWell_ = (int)hs.loads.size();
+    activateTool(st, "flux");
     return true;
   }
   const bool haveStudy = sel_ >= 0 && sel_ < (int)studies_.size();
@@ -2371,47 +2360,25 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
       return true;
     }
     const std::string physics = topology::studyPhysics(s.topo);
-    std::string ptr;
     if (cmdId == "sim_fixture") {
-      ptr = topology::addEntry(s.topo, topology::fixtureKindFor(physics));
-    } else {
-      if (!topology::usesStructuralLoads(physics)) {
-        st.toast(ui::ToastLevel::Warn,
-                 physics.empty()
-                     ? "Choose the topology physics first (Topology Settings)."
-                     : topology::physicsLabel(physics) +
-                           " takes no force/pressure loads; set its heat or flow "
-                           "boundaries under Boundaries.");
-        node_ = physics.empty() ? SimNode::Study : SimNode::Boundaries;
-        panelOpen_ = true;
-        return true;
-      }
-      // With load cases, a new load lands in the case selected in the editor (else case 1).
-      int loadCase = -1;
-      const nlohmann::json &cases = s.topo.contains("load_cases") ? s.topo["load_cases"]
-                                                                  : nlohmann::json();
-      if (cases.is_array() && !cases.empty())
-        loadCase = topoBcView_.loadCase >= 0 && topoBcView_.loadCase < (int)cases.size()
-                       ? topoBcView_.loadCase
-                       : 0;
-      ptr = topology::addEntry(s.topo,
-                               cmdId == "sim_load_force" ? topology::EntryKind::ForceLoad
-                                                         : topology::EntryKind::PressureLoad,
-                               loadCase);
+      const auto kind = topology::fixtureKindFor(physics);
+      activateTool(st, kind == topology::EntryKind::ThermalFixture ? "temperature"
+                       : kind == topology::EntryKind::FlowWall     ? "wall"
+                                                                   : "fixture");
+      return true;
     }
-    SimWell scratch;
-    captureSelectionInto(st, scratch);
-    std::vector<nlohmann::json> picked;
-    for (const auto &p : scratch.picks)
-      picked.push_back(p.selector);
-    topology::appendFaces(s.topo, ptr, picked);
-    persist(st, s);
-    st.selection.clear();
-    node_ = SimNode::Boundaries;
-    topoBcView_.armedPointer = ptr;
-    topoBcView_.focusPointer = ptr;
-    armedWell_ = ptr.empty() ? -1 : kArmTopology;
-    panelOpen_ = true;
+    if (!topology::usesStructuralLoads(physics)) {
+      st.toast(ui::ToastLevel::Warn,
+               physics.empty()
+                   ? "Choose the topology physics first (Topology Settings)."
+                   : topology::physicsLabel(physics) +
+                         " takes no force/pressure loads; set its heat or flow "
+                         "boundaries under Boundaries.");
+      node_ = physics.empty() ? SimNode::Study : SimNode::Boundaries;
+      panelOpen_ = true;
+      return true;
+    }
+    activateTool(st, cmdId == "sim_load_force" ? "force" : "pressure");
     return true;
   }
   // Kinds without face fixtures / structural loads: never append setup the run would ignore;
@@ -2448,52 +2415,13 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
       return true;
     }
   }
-  // captureSelectionInto adopts any GENUINE pre-selection (faces the user
-  // picked before clicking the command) into the new well, then we clear
-  // st.selection. The carryover bug came from sim face picks LINGERING in
-  // st.selection (the pick observer never removes them) so the next capture
-  // scooped the previous well's faces — app.cpp now clears st.selection right
-  // after each routed sim pick (see the routeFacePick consumer), so by the time
-  // a new command captures, only true pre-selection remains. Arming a well also
-  // clears (drawWellRow / tree / +buttons).
-  if (cmdId == "sim_fixture") {
-    captureSelectionInto(st, s.fixtures);
-    persist(st, s);
-    st.selection.clear();
-    openSetup(SimNode::Fixtures, "fixtures");
-    armedWell_ = 0;
-    return true;
-  }
-  if (cmdId == "sim_load_force") {
-    // Unit-native default magnitude: US customary -> 50 lbf (=222.411 N);
-    // metric -> 100 N. Effective US = forced US (simUnits==2) or doc-follow
-    // (simUnits==0) while the doc is IPS.
-    const bool usDisp = st.simUnits == 2 || (st.simUnits == 0 && st.ips());
-    SimLoad lf;
-    if (usDisp)
-      lf.vec[2] = -222.411f;
-    s.loads.push_back(lf);
-    captureSelectionInto(st, s.loads.back().faces);
-    persist(st, s);
-    st.selection.clear();
-    loadIdx_ = (int)s.loads.size() - 1;
-    openSetup(SimNode::Load, "load");
-    armedWell_ = (int)s.loads.size();
-    return true;
-  }
-  if (cmdId == "sim_load_pressure") {
-    const bool usDisp = st.simUnits == 2 || (st.simUnits == 0 && st.ips());
-    SimLoad l;
-    l.pressure = true;
-    if (usDisp)
-      l.pressureMpa = 0.689476f; // 100 psi; metric default stays 0.1 MPa
-    s.loads.push_back(l);
-    captureSelectionInto(st, s.loads.back().faces);
-    persist(st, s);
-    st.selection.clear();
-    loadIdx_ = (int)s.loads.size() - 1;
-    openSetup(SimNode::Load, "load");
-    armedWell_ = (int)s.loads.size();
+  // The ribbon buttons are the same tools as the panel's: faces selected before the click are
+  // applied at once, faces clicked afterwards follow (routeFacePick).
+  if (boundaryCmd) {
+    activateTool(st, cmdId == "sim_load_force"      ? "force"
+                     : cmdId == "sim_load_pressure" ? "pressure"
+                     : s.type == StudyType::ThermalFea ? "temperature"
+                                                       : "fixture");
     return true;
   }
   if (cmdId == "sim_run") {

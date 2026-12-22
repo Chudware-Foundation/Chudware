@@ -62,6 +62,7 @@ from .cad_common import (
     _err,
 )
 from .daemon_bridge import resolve_hostd_bin
+from .model_card import read_member
 from services import child_memory
 
 
@@ -1457,8 +1458,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                     if "geometry.step" not in package.namelist():
                         raise ValueError(f"{step.name} holds no saved geometry; rebuild and save "
                                          "it, or export a .step file.")
+                    geometry = read_member(package, "geometry.step", 256 << 20)
                     step = Path(f"{prefix}_input.step")
-                    step.write_bytes(package.read("geometry.step"))
+                    step.write_bytes(geometry)
             argv = [cli, action, str(step)]
             if units == "mm":
                 # The STEP is millimetre-based; scale it to metres before any work so
