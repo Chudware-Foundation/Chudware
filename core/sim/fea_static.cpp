@@ -1398,7 +1398,22 @@ struct ContactPair {
     double h = 0.0;  // coarser side's element size, mm
     int group = 0;
     double n[3] = {0.0, 0.0, 1.0};
+    std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
 };
+
+// How far the pair's two sides moved apart, all three components.
+template <class Motion>
+std::array<double, 3> pair_opening(const ContactPair& cp, const Motion& u) {
+    std::array<double, 3> du{0.0, 0.0, 0.0};
+    for (const auto& [node, weight] : cp.opening)
+        for (std::size_t d = 0; d < 3; ++d)
+            du[d] += weight * u[static_cast<std::size_t>(node) * 3 + d];
+    return du;
+}
+
+double along_normal(const ContactPair& cp, const std::array<double, 3>& du) {
+    return cp.n[0] * du[0] + cp.n[1] * du[1] + cp.n[2] * du[2];
+}
 
 
 // ── Process-wide heavy-solve gate ────────────────────────────────────────────────
@@ -1743,14 +1758,20 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // int64 offset arrays, maps/flags and contact working copies. No matrix
         // or incomplete factor is allocated to discover whether it fits.
         const long double nodes = points.size() / 3;
-        const long double extras = static_cast<long double>(bond_springs.size()) +
-                                   contact_springs.size();
+        long double extras = static_cast<long double>(bond_springs.size());
+        long double openings = 0;
+        for (const ContactSpring& s : contact_springs) {
+            const long double n = std::max<std::size_t>(s.opening.size(), 2);
+            extras += n * (n - 1) / 2;
+            openings += n;
+        }
         const long double slots = static_cast<long double>(tets.size()) *
                                   nodes_per_elem + 4 * extras;
         const long double workspace = 2 * slots * sizeof(int) +
             nodes * (2 * sizeof(int64_t) + 12 * sizeof(int)) +
-            extras * (2 * sizeof(ContactPair) + 4 * sizeof(int)) +
-            (32ull << 20);
+            extras * 4 * sizeof(int) +
+            contact_springs.size() * 2.0L * sizeof(ContactPair) +
+            openings * sizeof(std::pair<int, double>) + (32ull << 20);
         if (!admit_iccg(workspace, "ICCG pattern workspace (storage bound)", res))
             return res;
     }
@@ -1885,7 +1906,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.n[0] = nx / len;
             p.n[1] = ny / len;
             p.n[2] = nz / len;
-            pairs.push_back(p);
+            p.opening = s.opening;
+            if (p.opening.empty()) p.opening = {{s.a, -1.0}, {s.b, 1.0}};
+            for (const auto& [node, weight] : p.opening)
+                if (node < 0 || node >= n_nodes || !std::isfinite(weight)) {
+                    res.error = "fea_static: invalid contact spring";
+                    return res;
+                }
+            pairs.push_back(std::move(p));
         }
         if (contact_report) {
             contact_report->candidate_pairs = static_cast<int>(pairs.size());
@@ -2159,7 +2187,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
             extra_pairs.push_back({s.a, s.b});
         }
-        for (const ContactPair& cp : pairs) extra_pairs.push_back({cp.a, cp.b});
+        for (const ContactSpring& s : contact_springs) append_couplings(s, extra_pairs);
 
         BlockPattern bp;
         try {
@@ -2721,13 +2749,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int p = 0; p < n_pairs; ++p) {
                     if (!contact_active[static_cast<std::size_t>(p)]) continue;
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
-                    double du[3];
-                    double rel = 0.0;
-                    for (int d = 0; d < 3; ++d) {
-                        du[d] = u[static_cast<std::size_t>(cp.b) * 3 + d] -
-                                u[static_cast<std::size_t>(cp.a) * 3 + d];
-                        rel += cp.n[d] * du[d];
-                    }
+                    const auto du = pair_opening(cp, u);
+                    const double rel = along_normal(cp, du);
                     const double gap = cp.gap0 + rel;
                     for (int i = 0; i < 3; ++i) {
                         if (want_tangent)
@@ -2735,15 +2758,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                 const double kij = (cp.k - cp.kt) * cp.n[i] * cp.n[j] +
                                                    (i == j ? cp.kt : 0.0);
                                 if (kij == 0.0) continue;
-                                add_entry(bp, kval, cp.a, cp.a, i, j, kij);
-                                add_entry(bp, kval, cp.b, cp.b, i, j, kij);
-                                add_entry(bp, kval, cp.a, cp.b, i, j, -kij);
-                                add_entry(bp, kval, cp.b, cp.a, i, j, -kij);
+                                for (const auto& [row, wr] : cp.opening)
+                                    for (const auto& [col, wc] : cp.opening)
+                                        add_entry(bp, kval, row, col, i, j, wr * wc * kij);
                             }
-                        const double force_b =
+                        const double force =
                             cp.k * gap * cp.n[i] + cp.kt * (du[i] - rel * cp.n[i]);
-                        f_int[static_cast<std::size_t>(cp.b) * 3 + i] += force_b;
-                        f_int[static_cast<std::size_t>(cp.a) * 3 + i] -= force_b;
+                        for (const auto& [node, weight] : cp.opening)
+                            f_int[static_cast<std::size_t>(node) * 3 + i] += weight * force;
                     }
                 }
                 return true;
@@ -2835,10 +2857,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (!contact_mode) return 0.0;
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
-                    double rel = 0.0;
-                    for (int i = 0; i < 3; ++i)
-                        rel += cp.n[i] * (u[static_cast<std::size_t>(cp.b) * 3 + i] -
-                                          u[static_cast<std::size_t>(cp.a) * 3 + i]);
+                    const double rel = along_normal(cp, pair_opening(cp, u));
                     pair_gap[static_cast<std::size_t>(p)] = cp.gap0 + rel;
                     contact_active[static_cast<std::size_t>(p)] =
                         pair_gap[static_cast<std::size_t>(p)] < 0.0 ? 1 : 0;
@@ -3343,16 +3362,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             const double kij = (cp.k - cp.kt) * cp.n[i] * cp.n[j] +
                                                (i == j ? cp.kt : 0.0);
                             if (kij == 0.0) continue;
-                            add_entry(bp, kval, cp.a, cp.a, i, j, kij);
-                            add_entry(bp, kval, cp.b, cp.b, i, j, kij);
-                            add_entry(bp, kval, cp.a, cp.b, i, j, -kij);
-                            add_entry(bp, kval, cp.b, cp.a, i, j, -kij);
+                            for (const auto& [row, wr] : cp.opening)
+                                for (const auto& [col, wc] : cp.opening)
+                                    add_entry(bp, kval, row, col, i, j, wr * wc * kij);
                         }
                         const double gap_force = cp.k * cp.gap0 * cp.n[i];
-                        const int rai = reduced[cp.a * 3 + i];
-                        const int rbi = reduced[cp.b * 3 + i];
-                        if (rai >= 0) ffc(rai) += gap_force;
-                        if (rbi >= 0) ffc(rbi) -= gap_force;
+                        for (const auto& [node, weight] : cp.opening) {
+                            const int row = reduced[node * 3 + i];
+                            if (row >= 0) ffc(row) -= weight * gap_force;
+                        }
                     }
                 }
                 if (!solve_iteration(ffc, uf)) {
@@ -3376,10 +3394,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 bool complementary = true;
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
-                    double rel = 0.0;
-                    for (int i = 0; i < 3; ++i)
-                        rel += cp.n[i] * (u_iter[static_cast<std::size_t>(cp.b) * 3 + i] -
-                                          u_iter[static_cast<std::size_t>(cp.a) * 3 + i]);
+                    const double rel = along_normal(cp, pair_opening(cp, u_iter));
                     const auto at = static_cast<std::size_t>(p);
                     const double gap = cp.gap0 + rel;
                     const double normal_force = -cp.k * gap;
@@ -3676,28 +3691,23 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         // Active contact pairs are load-carrying members: their internal force at a
         // fixed DOF belongs to that support's reaction exactly as a bond tie's does.
-        // f_int_a = -k·g·n̂ - kt·(I-n̂n̂ᵀ)(u_b-u_a),  f_int_b = -f_int_a, with
-        // g = gap0 + n̂·(u_b - u_a) — the constant gap0 term included, which is why the
+        // f_int(node) = weight·(k·g·n̂ + kt·(I-n̂n̂ᵀ)·du), with du the pair's opening and
+        // g = gap0 + n̂·du — the constant gap0 term included, which is why the
         // support carries the load rather than the penalty offset.
         for (int p = 0; p < static_cast<int>(pairs.size()); ++p) {
             if (contact_active.empty() || !contact_active[static_cast<std::size_t>(p)])
                 continue;
             const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
-            double du[3];
-            double rel_n = 0.0;
-            for (int d = 0; d < 3; ++d) {
-                du[d] = u_full[static_cast<std::size_t>(cp.b) * 3 + d] -
-                        u_full[static_cast<std::size_t>(cp.a) * 3 + d];
-                rel_n += cp.n[d] * du[d];
-            }
+            const auto du = pair_opening(cp, u_full);
+            const double rel_n = along_normal(cp, du);
             const double gap = cp.gap0 + rel_n;
             for (int d = 0; d < 3; ++d) {
                 const double tangential = cp.kt * (du[d] - rel_n * cp.n[d]);
-                const double force_b = cp.k * gap * cp.n[d] + tangential;
-                const std::size_t da = static_cast<std::size_t>(cp.a) * 3 + d;
-                const std::size_t db = static_cast<std::size_t>(cp.b) * 3 + d;
-                if (fixed_dof[da]) f_int[da] -= force_b;
-                if (fixed_dof[db]) f_int[db] += force_b;
+                const double force = cp.k * gap * cp.n[d] + tangential;
+                for (const auto& [node, weight] : cp.opening) {
+                    const std::size_t dof = static_cast<std::size_t>(node) * 3 + d;
+                    if (fixed_dof[dof]) f_int[dof] += weight * force;
+                }
             }
         }
         double reaction[3] = {0.0, 0.0, 0.0}, applied[3] = {0.0, 0.0, 0.0};
@@ -3788,13 +3798,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             sides[1]->area = cp.area_b;
             for (NodeLoad* side : sides) side->h = std::max(side->h, cp.h);
             if (contact_active.empty() || !contact_active[p]) continue;
-            double du[3];
-            double rel_n = 0.0;
-            for (int d = 0; d < 3; ++d) {
-                du[d] = u_full[static_cast<std::size_t>(cp.b) * 3 + d] -
-                        u_full[static_cast<std::size_t>(cp.a) * 3 + d];
-                rel_n += cp.n[d] * du[d];
-            }
+            const auto du = pair_opening(cp, u_full);
+            const double rel_n = along_normal(cp, du);
             const double gap = cp.gap0 + rel_n;
             const double compression = -cp.k * gap;  // > 0 while pressed together
             ++g.active_pairs;
@@ -4210,6 +4215,13 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points, const std::v
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, {}, FeaContactOptions{}, nullptr,
                       nullptr, nullptr, cancel_token, materials, roller_dofs);
+}
+
+void append_couplings(const ContactSpring& spring, std::vector<std::array<int, 2>>& out) {
+    if (spring.opening.empty()) out.push_back({spring.a, spring.b});
+    for (std::size_t i = 0; i < spring.opening.size(); ++i)
+        for (std::size_t j = i + 1; j < spring.opening.size(); ++j)
+            out.push_back({spring.opening[i].first, spring.opening[j].first});
 }
 
 FeaStaticResult fea_static_solve_contact(

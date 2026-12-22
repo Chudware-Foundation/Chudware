@@ -4854,7 +4854,7 @@ static nlohmann::json fea_run_static_impl(
             coupled.reserve(bond_springs.size() + contact_set.springs.size());
             for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
             if (contact_enabled)
-                for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
+                for (const auto& s : contact_set.springs) append_couplings(s, coupled);
             const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
                                                               points.size() / 3, coupled);
             if (storage > 0) {
@@ -5039,7 +5039,8 @@ static nlohmann::json fea_run_static_impl(
                                     {"gap0_mm", s.gap0_mm},
                                     {"normal", s.normal},
                                     {"area_mm2", s.area_mm2},
-                                    {"group", s.group}});
+                                    {"group", s.group},
+                                    {"opening", s.opening}});
         dump["contact_springs"] = std::move(contacts);
         std::error_code ec;
         const auto fs_path = std::filesystem::u8path(path);
