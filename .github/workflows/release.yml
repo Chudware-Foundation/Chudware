@@ -152,7 +152,7 @@ jobs:
             else
               changed="$(git diff --name-only "refs/tags/${last}" HEAD -- \
                 packaging/windows services/installer packaging/python-runtime.lock.json \
-                packaging/requirements-sidecar.txt .github/workflows/installer-check.yml)"
+                packaging/requirements-runtime.lock .github/workflows/installer-check.yml)"
               if [[ -n "${changed}" ]]; then
                 run=true reason="the installers changed since ${last}: $(echo "${changed}" | head -5 | paste -sd, -)"
               else
@@ -241,8 +241,7 @@ jobs:
           # --clear: a self-hosted runner can leave an emptied venv skeleton behind, which
           # makes ensurepip believe pip is already installed.
           python3.14 -m venv --clear "${venv}"
-          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-compile \
-            -r requirements.txt -r packaging/requirements-release.txt
+          "${venv}/bin/python" packaging/python_lock.py install --tools
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
       # The runner mounts its tool directory into each container. RUNNER_TEMP is
@@ -309,13 +308,13 @@ jobs:
           cp "${RUNNER_TEMP}/test-results/"* "${out}/"
           mkdir -p "${out}/packaging"
           cp CMakePresets.json "${out}/CMakePresets.json"
-          cp packaging/requirements-release.txt packaging/requirements-sidecar.txt \
+          cp packaging/requirements-runtime.lock packaging/requirements-tools.lock \
             packaging/python-runtime.lock.json "${out}/packaging/"
           python3 - "${out}" <<'PY'
           import hashlib, json, os, pathlib, sys
           root = pathlib.Path(sys.argv[1])
-          names = ('CMakePresets.json', 'packaging/requirements-release.txt',
-                   'packaging/requirements-sidecar.txt', 'packaging/python-runtime.lock.json',
+          names = ('CMakePresets.json', 'packaging/requirements-runtime.lock',
+                   'packaging/requirements-tools.lock', 'packaging/python-runtime.lock.json',
                    'test-results.json', 'core-junit.xml', 'host-junit.xml', 'core-ctest.log', 'host-ctest.log')
           handoff = {
               'schema': 'chudware-offline-handoff-v1',
@@ -585,7 +584,7 @@ jobs:
           python -m venv --clear $venv
           $python = Join-Path $venv 'Scripts\python.exe'
           # This environment only runs the build; compiling all of it took two minutes.
-          & $python -m pip install --disable-pip-version-check --no-compile -r requirements.txt -r packaging/requirements-release.txt
+          & $python packaging\python_lock.py install --tools
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Seed the pinned ONNX Runtime archive
@@ -1136,7 +1135,7 @@ jobs:
         run: python packaging/release_gates.py --sha "${COMMIT}"
 
       - name: Install the manifest signer's dependency
-        run: python -m pip install --disable-pip-version-check "$(grep -iE '^cryptography==' packaging/requirements-release.txt)"
+        run: python -m pip install --disable-pip-version-check --only-binary :all: --require-hashes -r packaging/requirements-tools.lock
 
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

@@ -35,6 +35,8 @@ Gates:
   - release_tools_audit   : every outside program the app looks up is installed by setup
                             (services/installer/tools.lock.json) or a listed gap (AGENTS.md "Releases").
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
+  - python_lock           : packaging/requirements-*.lock, the hashes releases install Python packages
+                            by, were written from the current requirements files.
   - pytest_suite_audit    : every Python test file belongs to a named suite.
   - build_audit           : nothing makes every build miss the compiler cache (date macros,
                             per-build values in compile flags), and releases still build
@@ -88,6 +90,7 @@ GATES = [
     ("release_tools_audit (releases install every program the app uses)", ["scripts/release_tools_audit.py"]),
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
+    ("python_lock (release package hashes match the requirements)", ["packaging/python_lock.py", "check"]),
     ("pytest_suite_audit (Python test ownership)", audit_test_suites),
     ("build_audit (cache-safe builds, optimized releases)", ["scripts/build_audit.py"]),
 ]

@@ -113,7 +113,9 @@ scripts/testbox.py --gate                                        # full Linux ga
   ([docs/design/webview2.md](docs/design/webview2.md)).
 - GUI verification: the headless screenshot harness, `CHUDWARE_SHOT=<scenario>` under
   `xvfb-run` (set `CHUDWARE_SHOT_HEADED=1` to see a real window).
-- `requirements.txt` pins the Python runtime.
+- `requirements.txt` pins the Python runtime. After changing it or a `packaging/requirements-*.txt`,
+  run `python packaging/python_lock.py update` (needs `uv`): releases install only files whose
+  hashes are in `packaging/requirements-*.lock`.
 
 ## Releases: one-click install, everything included
 
