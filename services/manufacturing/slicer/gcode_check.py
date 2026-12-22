@@ -711,10 +711,44 @@ def _sequential_clearance(model, detail=False):
                 limits, regions[:50 if detail else 5], fix)
 
 
+def _plate_coverage(model, objects):
+    """Check deposition in disjoint planned slots, independent of firmware object labels.
+
+    A lone centered copy can overlap *every* slot on a 2x2 plate. Reject extrusions
+    joining slots too. Ignore paths outside the boxes (e.g. outline compensation).
+    """
+    material = np.array([not role.startswith((*_EXCLUDED, 'Support', 'Unknown'))
+                         for role in model.types], dtype=bool)
+    seen = set()
+    crossing = 0
+    for layer in model.layers:
+        segments = layer.segments
+        paths = segments[material[segments[:, 7].astype(int)], :4]
+        if not len(paths):
+            continue
+        x, y = paths.reshape(-1, 2).T
+        slots = np.zeros(len(x), dtype=int)
+        for index, obj in enumerate(objects, 1):
+            left, bottom, right, top = obj['bbox_mm']
+            slots[(x >= left) & (x <= right) & (y >= bottom) & (y <= top)] = index
+        start, end = slots[::2], slots[1::2]
+        seen.update(np.unique(start[start == end]))
+        crossing += int(np.count_nonzero((start != end) & (start != 0) & (end != 0)))
+    missing = [obj['object'] for i, obj in enumerate(objects, 1) if i not in seen]
+    failed = missing or crossing
+    note = (f'{len(objects) - len(missing)}/{len(objects)} planned positions have model '
+            f'extrusion, {crossing} extrusions cross between positions.')
+    if missing:
+        note += ' Missing: ' + ', '.join(missing)
+    return _row('plate_coverage', 'fail' if failed else 'pass', note,
+                {'missing': missing, 'crossing_segments': crossing},
+                fix=['Inspect the sliced preview and split the plate before retrying.'] if failed else [])
+
+
 def verify_gcode(path, *, bed_polygon=None, max_height_mm=None, material=None, nozzle_mm=None,
                  expect_nozzle_c=None, expect_bed_c=None, detail=False, max_unanchored_mm: float=10.0,
                  max_hard_run_mm: float=2.0, max_hard_area_mm2: float=2.0, anchored_warn_fraction: float=0.5,
-                 anchored_bridge_warn_mm: float=25.0) -> dict:
+                 anchored_bridge_warn_mm: float=25.0, planned_objects=None) -> dict:
     """Check commanded safety and role-aware support; do not certify a printer.
 
     Hard floats fail by area/run; overhangs and missing-end bridges fail by
@@ -737,6 +771,8 @@ def verify_gcode(path, *, bed_polygon=None, max_height_mm=None, material=None, n
     except _AnalysisRefused as exc:
         return _refusal(exc)
     checks = []
+    if planned_objects:
+        checks.append(_plate_coverage(model, planned_objects))
     all_segments = [layer.segments for layer in model.layers]
     height = max((layer.z for layer in model.layers), default=0.0)
     if bed_polygon is None:

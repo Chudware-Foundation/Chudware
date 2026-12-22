@@ -404,6 +404,47 @@ def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
         run(doc_id=doc, view="grid", depth="color")
 
 
+def test_clean_views_do_not_query_unlabelled_faces_or_bake_a_title(block, monkeypatch):
+    from PIL import Image
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    methods = []
+    original = cc.cb.call
+
+    def record(method, *args, **kwargs):
+        methods.append(method)
+        return original(method, *args, **kwargs)
+
+    monkeypatch.setattr(cc.cb, "call", record)
+    plain, caption = run(doc_id=doc)
+    assert "iso" in caption.lower() and "mm" in caption
+    assert "occlusion not modeled" not in caption and "doc_query" not in methods
+    assert methods.count("doc_bbox") == 1
+    with Image.open(plain.path) as image:
+        corner = image.convert("RGB").crop((0, 0, 70, 24))
+        assert len(corner.getcolors() or []) == 1
+    _, depth = run(doc_id=doc, view="top", depth="gray", annotate=False)
+    assert "visible mesh depth" in depth and "doc_query" not in methods
+    assert "fully occluded" not in depth and "Annotated" not in depth
+    _, annotated = run(doc_id=doc, view="top", annotate=True)
+    assert "doc_query" in methods and "Annotated" in annotated
+
+
+def test_clean_component_study_keeps_legend_without_face_roster(assembly_pair, monkeypatch):
+    doc, ids, tools = assembly_pair
+
+    def fail(*args):
+        pytest.fail("A clean component legend does not need face or edge queries")
+
+    monkeypatch.setattr(cc, "_doc_topo_maps", fail)
+    _, caption = tools["render_part"](doc_id=doc, component_colors=True, annotate=False)
+    assert all(" = " + cid in caption for cid in ids)
+    assert "occluded" not in caption and "Annotated" not in caption
+
+
 def test_fractional_dimensions_match_across_plain_annotated_and_section_views(block, monkeypatch):
     tools = _Tools()
     render.register_cad_render_tools(tools)
@@ -417,8 +458,8 @@ def test_fractional_dimensions_match_across_plain_annotated_and_section_views(bl
         plates = []
         layout = cc._scale_bar_layout
 
-        def record(draw, font, frame, size, w, h):
-            result = layout(draw, font, frame, size, w, h)
+        def record(draw, font, frame, size, w, h, **kwargs):
+            result = layout(draw, font, frame, size, w, h, **kwargs)
             plates.append(result["dims"][2])
             return result
 
@@ -553,8 +594,20 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
     cb.call("doc_export_step", {"doc_id": block[0], "path": path})
     tools = mcp._tool_manager._tools
     run = tools["render_part"].fn
-    _, original = run(doc_id=block[0], component_colors=True, view="top")
+    _, original = run(doc_id=block[0], view="top")
     assert "Labelled features in frame:" in original and "f2 Copy" in original
+    annotations = []
+    annotate = render._annotate_render
+
+    def record(*args, **kwargs):
+        path, info = annotate(*args, **kwargs)
+        annotations.append(info)
+        return path, info
+
+    monkeypatch.setattr(render, "_annotate_render", record)
+    _, colored = run(doc_id=block[0], component_colors=True, view="top")
+    assert "Labelled features in frame:" not in colored and "f2 Copy" not in colored
+    assert {tag["id"] for tag in annotations[-1]["component_tags"]} == {"body_id=1", "body_id=2"}
     part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
     try:
         before = Path(run(doc_id=part)[0].path).read_bytes()
@@ -593,6 +646,80 @@ def assembly_pair(block, tmp_path):
         yield doc, [ids["$0"], ids["$1"]], tools.tools
     finally:
         cc.cb.call("doc_close", {"doc_id": doc})
+
+
+@pytest.mark.parametrize("view,hide_first", [(None, False), ("front", True)])
+def test_component_detail_reads_only_requested_faces(assembly_pair, monkeypatch, view, hide_first):
+    doc, ids, tools = assembly_pair
+    if hide_first:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    queries = []
+    call = cc.cb.call
+
+    def spy(method, params):
+        if method == "doc_query" and params["doc_id"] == doc:
+            queries.append(params["query"])
+        return call(method, params)
+
+    monkeypatch.setattr(cc.cb, "call", spy)
+    image, caption = tools["render_part"](doc_id=doc, target=ids[1], view=view)
+    assert image.path and "6 subshapes" in caption and "80 x 40 x 20 mm" in caption
+    assert "target subshapes visible" in caption
+    assert queries == [{"of": "face", "body_id": 2}]
+    assert cc._FOCUSED_TOPO.get() is None
+    topo = cc._doc_topo_maps(doc)
+    assert len(topo["face"]) == 12 and len(topo["edge"]) == 24
+    assert queries[1:] == [{"of": "face"}, {"of": "edge"}]
+
+
+def test_component_detail_requires_complete_mesh_and_no_other_roles(monkeypatch):
+    mesh = {"body_components": {3: "k1", 101: "k1#1"},
+            "faces": [{"body": 3, "face_id": 1}, {"body": 101, "face_id": 1}]}
+    face = {"kind": "face", "component": "k1#1", "body": 2, "topo": 1, "sid": "F001122"}
+    topo = cc._component_face_map(mesh, "k1#1", [face])
+    assert topo["face_sid"] == {"F001122": 2}
+    assert cc._component_face_map(mesh, "k1", [face]) is None
+    assert cc._component_face_map(mesh, "k1#1", [dict(face, topo=2)]) is None
+    assert cc._component_face_map(mesh, "k1#1", [face, face]) is None
+    resolved = {"kind": "component", "label": "k1#1", "matches": [face]}
+    for tree in ({"mates": [{}]}, {"studies": [{}]}):
+        monkeypatch.setattr(cc.cb, "call", lambda *_: {"tree": tree})
+        with render._closeup_topology("d", resolved, None):
+            assert cc._FOCUSED_TOPO.get() is None
+
+
+def test_touching_components_keep_their_own_faces_even_with_shared_sid(assembly_pair):
+    import numpy as np
+
+    doc, ids, _ = assembly_pair
+    # The two horizontal faces at the contact have the same centroid and short SID.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[1],
+         "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 20, 0, 0, 0, 1]}]})
+    topo = cc._doc_topo_maps(doc)
+    mesh = cc._doc_mesh(doc)
+    contacts = [m for m in topo["face"] if abs(m["normal"][2]) == 1
+                and (m["normal"][2] > 0) == (m["component"] == ids[0])]
+    assert len(contacts) == 2 and contacts[0]["sid"] == contacts[1]["sid"]
+    for m in contacts:
+        rows = cc.cb.call("doc_query", {"doc_id": doc, "query": {
+            "of": "face", "body_id": m["body"]}})["matches"]
+        sel = next(row for row in rows if row["topo"] == m["topo"])
+        index = topo["face"].index(m)
+        assert render._planning_roles(doc, [sel])["target"] == [index]
+        expected = cc._mesh_topo_index(mesh)[0][index + 1]
+        tris = cc._target_mesh_tris(mesh, doc, [sel])
+        assert tris.any() and np.all(mesh["tri_face"][tris] == expected)
+        resolved = {"kind": "component", "label": m["component"], "matches": rows}
+        with render._closeup_topology(doc, resolved, "f1"):
+            assert cc._FOCUSED_TOPO.get() is None
+        with pytest.raises(RuntimeError, match="interrupt"):
+            with render._closeup_topology(doc, resolved, None):
+                assert cc._FOCUSED_TOPO.get() is not None
+                assert np.array_equal(cc._target_mesh_tris(mesh, doc, [sel]), tris)
+                raise RuntimeError("interrupt")
+        assert cc._doc_topo_maps(doc) is topo
 
 
 def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
@@ -682,3 +809,186 @@ def test_display_body_filter_fails_closed_and_can_select_hidden_geometry(assembl
     reply = preview([1])
     assert reply["ok"] and reply["body_ids"] == [1]
     assert reply["frame"]["center"][0] == pytest.approx(0, abs=1e-5)
+
+
+def test_component_tags_land_on_visible_faces_and_skip_face_queries(assembly_pair, monkeypatch):
+    import numpy as np
+
+    doc, ids, tools = assembly_pair
+    original = cc._color_components
+    masks = {}
+    annotations = []
+    annotate = render._annotate_render
+
+    def color(arr, faces, mesh, label_masks=None, *, visible_ids=None):
+        result = original(arr, faces, mesh, label_masks, visible_ids=visible_ids)
+        masks.update(label_masks or [])
+        return result
+
+    def record(*args, **kwargs):
+        path, info = annotate(*args, **kwargs)
+        annotations.append(info)
+        return path, info
+
+    def fail(*args):
+        pytest.fail("Visible component IDs and assembly depth need no face catalogue")
+
+    monkeypatch.setattr(cc, "_doc_topo_maps", fail)
+    monkeypatch.setattr(cc, "_feature_roster", fail)
+    monkeypatch.setattr(cc, "_color_components", color)
+    monkeypatch.setattr(render, "_annotate_render", record)
+    draw = tools["render_part"]
+    _, text = draw(doc_id=doc, component_colors=True)
+    assert "assembly" in text and "fully occluded" not in text
+    tags = annotations[-1]["component_tags"]
+    assert {t["id"] for t in tags} == set(ids)
+    for tag in tags:
+        x, y = tag["anchor"]
+        assert np.all(masks[tag["id"]][y - 3:y + 4, x - 3:x + 4])
+    draw(doc_id=doc, component_colors=True, annotate=False)
+    assert not annotations[-1].get("component_tags")
+    draw(doc_id=doc, section="front", depth="color")
+
+
+def test_wide_section_depth_stacks_aligned_panels_and_preserves_explicit_view(block, monkeypatch):
+    from PIL import Image
+    import numpy as np
+
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    frames = []
+    original = cc._mesh_depth_buffer
+
+    def record(mesh, frame):
+        frames.append(frame)
+        return original(mesh, frame)
+
+    monkeypatch.setattr(cc, "_mesh_depth_buffer", record)
+    image, text = run(doc_id=doc, section="front", depth="color", annotate=False)
+    frame = frames[-1]
+    np.testing.assert_allclose(frame["d"], frame["section"]["normal"])
+    assert "Bottom shows perpendicular depth" in text
+    with Image.open(image.path) as pair:
+        w, h = frame["W"], frame["H"]
+        assert pair.size == (w, 2 * h + 36)
+        assert w > 512 and pair.width * pair.height <= 1024 * 436
+        pixels = np.array(pair)
+        # The shaded section adds a one-pixel contour outside the filled cap.
+        cap = (pixels[h:2 * h] != 0).any(axis=2)
+        shaded = (pixels[:h] != 245).any(axis=2)
+        assert cap.any() and shaded[cap].all()
+        for axis in (0, 1):
+            silhouette = np.flatnonzero(shaded.any(axis=axis))
+            filled = np.flatnonzero(cap.any(axis=axis))
+            assert np.max(np.abs(silhouette[[0, -1]] - filled[[0, -1]])) <= 1
+    _, text = run(doc_id=doc, section="front", view="iso", depth="gray", annotate=False)
+    assert not np.allclose(frames[-1]["d"], frame["section"]["normal"])
+    assert "white to dark gray" in text
+
+
+def test_plain_preview_alone_requests_supersampling(block, monkeypatch):
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    views = []
+    original = cc._render_rpc
+
+    def record(method, params):
+        if method == "doc_render_view":
+            views.append(params["view"])
+        return original(method, params)
+
+    monkeypatch.setattr(cc, "_render_rpc", record)
+    draw = tools.tools["render_part"]
+    for options in ({}, {"annotate": True}, {"depth": "color", "annotate": False},
+                    {"section": "front", "annotate": False}):
+        draw(doc_id=doc, **options)
+    assert [v.get("supersample", False) for v in views] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("mode, roster", [("color", True), ("gray", True), ("color", False)])
+def test_adjacent_cut_bodies_keep_an_interface_in_both_panels(assembly_pair, mode, roster,
+                                                             monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    doc, ids, tools = assembly_pair
+    # Adjacent 80 mm wide blocks have one shared boundary at the middle column.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[1],
+         "transform": [1, 0, 0, 80, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}]})
+    if not roster:
+        # Mixed solid/surface parts keep face ownership without a color roster.
+        doc_mesh = cc._doc_mesh
+        monkeypatch.setattr(cc, "_doc_mesh", lambda d: dict(
+            doc_mesh(d), body_components={}, solid_body_ids=set()))
+    image, caption = tools["render_part"](doc_id=doc, view="top", section="top",
+                                          depth=mode, annotate=False)
+    assert "from 0 to 0 mm" in caption and "Pale outlines" in caption
+    with Image.open(image.path) as pair:
+        w, h = pair.width, (pair.height - 36) // 2
+        rgb = np.asarray(pair)
+        assert w >= 640
+        row = rgb[h // 2, w // 2 - 6:w // 2 + 6]
+        depth = rgb[h + h // 2, w // 2 - 6:w // 2 + 6]
+        upper = np.flatnonzero((row == [27, 31, 39]).all(axis=1))
+        lower = np.flatnonzero((depth == [40, 40, 40]).all(axis=1))
+        assert len(upper) == 1 and abs(upper[0] - 6) <= 1
+        np.testing.assert_array_equal(upper, lower)
+        assert set(depth[:, 0]) == {40, 102, 204}
+        assert "changes of hatching" in caption
+        # Each depth hatch spans two pixels. Find the start of a stripe.
+        def slope(x):
+            tile = rgb[h + h // 2 - 12:h + h // 2 + 12, x - 1:x + 2, 0]
+            start = np.flatnonzero((tile[:-1, 1] == 204) & (tile[1:, 1] == 102))[0] + 1
+            return tile[start - 1, 2] == 102
+        assert slope(w // 2 - 30) != slope(w // 2 + 30)
+
+
+def test_three_way_section_changes_pitch_and_keeps_one_pattern_per_body(block, tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    doc, _ = block
+    # Two half-width boxes sit on the block, touching each other and the base.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cc.cb.feat("box", name, {"length": cc.cb.dim(40), "width": cc.cb.dim(40),
+                                 "height": cc.cb.dim(20), "mode": "new"}, at=[x, 0, 20])
+        for name, x in (("Left", -20), ("Right", 20))]})
+    png, frame, _ = cc._render_view_png(doc, (0, -1, 0), str(tmp_path / "junction.png"),
+                                       section={"point": [0, 0, 0], "normal": [0, -1, 0]},
+                                       annotate=False)
+    patterns = dict(frame["section_hatches"])
+    assert sorted(patterns.values()) == [0, 1, 2]
+    owners = np.zeros((frame["H"], frame["W"]), dtype=np.uint32)
+    z, faces, _ = cc._mesh_depth_buffer(cc._doc_mesh(doc), frame, cap_owner=owners)
+    with Image.open(png) as image:
+        pair, _ = cc._depth_pair(image, z, faces, frame, "gray", cap_owner=owners)
+    panel = np.asarray(pair)[:frame["H"], frame["W"]:, 0]
+    for body, style in patterns.items():
+        hatch = panel[owners == body]
+        assert (hatch == 102).mean() == pytest.approx(1 / 3 if style == 2 else 1 / 4, abs=0.01)
+
+
+def test_relief_edges_only_on_clean_axis_aligned_overviews(block, monkeypatch):
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    views = []
+    original = cc._render_rpc
+
+    def record(method, params):
+        if method == "doc_render_view":
+            views.append(params["view"])
+        return original(method, params)
+
+    monkeypatch.setattr(cc, "_render_rpc", record)
+    for view, options in [(None, {}), ("iso", {}), ("top", {}),
+                          ("front", {"annotate": False}), ("right", {"annotate": False}),
+                          ("top", {"annotate": False, "depth": "color"}),
+                          ("front", {"annotate": False, "section": "front"})]:
+        tools.tools["render_part"](doc_id=doc, view=view, **options)
+    assert [bool(v.get("relief_edges")) for v in views] == [
+        False, False, False, True, True, False, False]

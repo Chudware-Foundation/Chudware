@@ -421,3 +421,44 @@ def test_failed_installer_builder_emits_no_artifact_request(
         "--release-public-key", "disposable",
     ]) == 1
     assert not list(tmp_path.rglob("*.artifact-signing-request.bin"))
+
+
+def test_msi_compiles_beside_the_installer_from_the_finalized_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from services.installer import build_msi
+
+    payload = tmp_path / "Chudware"
+    payload.mkdir()
+    monkeypatch.setattr(
+        build_release, "finalize_prepared_payload",
+        lambda *_args, **_kwargs: {"dist": str(payload), "version": "1.2.3", "key_id": "release-v1"},
+    )
+    def compiled(out, staged_payload, version, _public_key):
+        artifact = out / f"Chudware-Setup-{version}-x86_64.exe"
+        artifact.write_bytes(b"disposable installer fixture")
+        return artifact
+    calls = []
+    def msi(staged_payload, out, *, version, release_public_key, wix):
+        calls.append((staged_payload, out, version, release_public_key, wix))
+        return out / f"Chudware-{version}-x86_64.msi"
+    monkeypatch.setattr(build_release, "compile_installer", compiled)
+    monkeypatch.setattr(build_msi, "build_msi", msi)
+    dist = tmp_path / "dist"
+    assert build_release.main([
+        "--out", str(tmp_path), "--finalize-signing", str(tmp_path / "disposable.sig"),
+        "--release-public-key", "disposable", "--version", "1.2.3",
+        "--msi-out", str(dist), "--wix", "wix.exe",
+    ]) == 0
+    # The MSI still checks the signed manifest against the release's own version.
+    assert calls == [(payload, dist, "1.2.3", "disposable", Path("wix.exe"))]
+    result = json.loads(capsys.readouterr().out)
+    assert result["msi"] == str(dist / "Chudware-1.2.3-x86_64.msi")
+    assert Path(result["installer"]).is_file()
+
+
+def test_msi_build_needs_the_installer_build(tmp_path: Path, capsys) -> None:
+    assert build_release.main([
+        "--out", str(tmp_path), "--payload-only", "--msi-out", str(tmp_path / "dist"),
+    ]) == 1
+    assert "--msi-out" in capsys.readouterr().err

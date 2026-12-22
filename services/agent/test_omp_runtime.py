@@ -86,7 +86,7 @@ def test_finding_omp_reads_only_the_start_of_the_executable(runtime, monkeypatch
 
 
 def test_version_parsing():
-    assert omp_runtime.parse_version("omp 19.4.9\n") == (19, 4, 9)
+    assert omp_runtime.parse_version("omp 19.8.8\n") == (19, 8, 8)
     assert omp_runtime.parse_version("v20.0.1-beta") == (20, 0, 1)
     assert omp_runtime.parse_version("") is None
 
@@ -167,8 +167,8 @@ def test_an_old_official_install_is_updated_with_omps_own_updater(runtime, monke
 
     def update(target):
         calls.append(target)
-        runtime["versions"][str(Path(target).resolve())] = (19, 5, 0)
-        return True, "Updated to 19.5.0"
+        runtime["versions"][str(Path(target).resolve())] = (19, 9, 0)
+        return True, "Updated to 19.9.0"
 
     monkeypatch.setattr(omp_runtime, "update", update)
     assert omp_runtime.ensure() == str(path.resolve())
@@ -219,11 +219,11 @@ class _Download(io.BytesIO):
 def test_install_verifies_the_published_sha256_before_replacing_anything(runtime, monkeypatch, tampered):
     payload = b"MZ the official omp build"
     monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
-        "version": "19.4.9", "name": "omp-windows-x64.exe", "size": len(payload),
+        "version": "19.8.8", "name": "omp-windows-x64.exe", "size": len(payload),
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
                         lambda request, timeout: _Download(payload + (b"!" if tampered else b"")))
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.4.9")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.8.8")
     progress = []
     destination = runtime["dir"] / omp_runtime.executable_name()
     if tampered:
@@ -241,7 +241,7 @@ def test_install_verifies_the_published_sha256_before_replacing_anything(runtime
 def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
     payload = b"MZ wrong architecture"
     monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
-        "version": "19.4.9", "name": "omp", "size": 0, "download": "https://example.invalid/omp",
+        "version": "19.8.8", "name": "omp", "size": 0, "download": "https://example.invalid/omp",
         "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
     monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "")
@@ -253,11 +253,11 @@ def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
 def test_an_install_cut_off_earlier_leaves_no_download_behind(runtime, monkeypatch):
     payload = b"MZ the official omp build"
     monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
-        "version": "19.4.9", "name": "omp", "size": len(payload), "download": "https://example.invalid/omp",
+        "version": "19.8.8", "name": "omp", "size": len(payload), "download": "https://example.invalid/omp",
         "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
     seen = []
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: seen.append(timeout) or "omp 19.4.9")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: seen.append(timeout) or "omp 19.8.8")
     runtime["dir"].mkdir(parents=True, exist_ok=True)
     (runtime["dir"] / ".omp.download.cutoff.exe").write_bytes(b"x" * 64)
     destination = Path(omp_runtime.install())
@@ -364,7 +364,7 @@ def test_setup_calls_wait_for_a_first_install_and_stream_its_progress(runtime, m
 def test_build_service_requests_name_a_user_agent(monkeypatch):
     # The build service answers urllib's default User-Agent with HTTP 403.
     seen = []
-    payload = json.dumps({"build": {"version": "19.4.9"}, "download": "https://example.invalid/omp",
+    payload = json.dumps({"build": {"version": "19.8.8"}, "download": "https://example.invalid/omp",
                           "file": {"name": "omp", "sha256": "0" * 64, "size": 1}}).encode()
 
     def urlopen(request, timeout):
@@ -372,7 +372,7 @@ def test_build_service_requests_name_a_user_agent(monkeypatch):
         return _Download(payload)
 
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", urlopen)
-    assert omp_runtime.latest_build("linux-x86_64")["version"] == "19.4.9"
+    assert omp_runtime.latest_build("linux-x86_64")["version"] == "19.8.8"
     assert seen[0].get_header("User-agent") == "Chudware"
     assert seen[0].full_url.endswith("/omp/latest/linux-x86_64?channel=stable")
 
@@ -409,10 +409,10 @@ def test_setup_reports_progress_from_the_moment_it_starts_and_always_settles(run
 def test_a_fresh_install_counts_as_the_update_check(runtime, monkeypatch):
     payload = b"MZ the official omp build"
     monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
-        "version": "19.4.9", "name": "omp", "size": len(payload),
+        "version": "19.8.8", "name": "omp", "size": len(payload),
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.4.9")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.8.8")
     assert omp_runtime._update_due()
     omp_runtime.install()
     # No `omp update` re-downloads the build that was just installed.
@@ -469,7 +469,7 @@ def test_prepare_reports_an_offline_install_instead_of_raising(runtime, monkeypa
 
 @pytest.mark.parametrize("download", ["http://example.invalid/omp", "file:///etc/passwd", "omp"])
 def test_a_download_that_is_not_https_is_refused(monkeypatch, download):
-    payload = json.dumps({"build": {"version": "19.4.9"}, "download": download,
+    payload = json.dumps({"build": {"version": "19.8.8"}, "download": download,
                           "file": {"name": "omp", "sha256": "0" * 64, "size": 1}}).encode()
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
                         lambda request, timeout: _Download(payload))

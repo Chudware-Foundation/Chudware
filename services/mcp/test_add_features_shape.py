@@ -1163,6 +1163,115 @@ def _live_part(name, ops):
 
 
 @enginetest
+@pytest.mark.parametrize("how", ["list", "pair", "refs", "canonical"])
+def test_boolean_keeps_transform_copies_without_injecting_merge(how):
+    """Fuse a boss and three spokes. The transformations are already independent bodies."""
+    ops = [{"type": "box", "params": {"length": 10, "width": 10, "height": 4}},
+           {"type": "box", "params": {"length": 8, "width": 2, "height": 4,
+                                      "at": [8, 0, 0], "mode": "new"}}]
+    for angle in (90, 180):
+        ops.append({"type": "transform", "body": "$1",
+                    "params": {"rotate": [0, 0, 1], "angle": angle, "copy": True}})
+    if how == "list":
+        ops.append({"type": "boolean", "params": {"op": "union", "a": "$0",
+                                                  "b": ["$1", "$2", "$3"]}})
+    elif how == "canonical":
+        ops.append({"type": "boolean", "params": {"op": "fuse"},
+                    "refs": {"targets": _bodies("$0"), "tools": _bodies("$1", "$2", "$3")}})
+    else:
+        for a, b in [("$0", "$1"), ("$4", "$2"), ("$5", "$3")]:
+            feature = {"type": "boolean", "params": {"op": "fuse"}}
+            feature.setdefault("params" if how == "pair" else "refs", {}).update(a=a, b=b)
+            ops.append(feature)
+    result = _live_part("spokes_" + how, ops)
+    assert result["ok"], result
+    assert result["body_count"] == 1
+    assert result["volume_mm3"] == pytest.approx(400 + 3 * 7 * 2 * 4)
+
+
+@enginetest
+@pytest.mark.parametrize("chain", [False, True])
+def test_moved_spokes_fuse_into_one_hub_with_a_center_bore(chain):
+    import math
+    ops = [{"type": "box", "params": {"length": 10, "width": 10, "height": 4}},
+           {"type": "box", "params": {"length": 8, "width": 2, "height": 4,
+                                      "at": [8, 0, 0], "mode": "new"}}]
+    for angle, copy in [(90, False), (90, True), (180, True)]:
+        ops.append({"type": "transform", "body": "$1",
+                    "params": {"rotate": [0, 0, 1], "angle": angle, "copy": copy}})
+    if chain:
+        for source in ("$1", "$3", "$4"):
+            ops.append({"type": "boolean", "params": {"op": "fuse", "a": "$0", "b": source}})
+    else:
+        ops.append({"type": "boolean", "params": {"op": "fuse", "a": "$0",
+                                                  "b": ["$1", "$3", "$4"]}})
+    cut = {"mode": "cut", "radius": 1, "height": 6}
+    if chain:
+        cut["body"] = "$0"
+    result = _live_part("moved_spokes", ops + [{"type": "cylinder", "params": cut}])
+    assert result["ok"], result
+    assert result["body_count"] == 1
+    assert result["volume_mm3"] == pytest.approx(400 + 3 * 7 * 2 * 4 - 4 * math.pi)
+    assert result["assumptions"]
+
+
+def test_boolean_owner_rewrite_keeps_copies_and_consumed_tools_distinct():
+    def op(kind, **params):
+        return {"op": "add_feature", "feature": {"type": kind, "params": params}}
+    for transform in [op("transform", body="$0", copy=True),
+                      op("transform", body="$0", suppressed=True),
+                      op("transform", body="f2")]:
+        ops = [op("box"), transform, op("boolean", op="fuse", a="$0", b="$1")]
+        assert M._current_boolean_operands(ops, []) == ops
+    for kind in ("cut", "common", "fuse"):
+        original = [op("box"), op("box"), op("boolean", op=kind, a="$0", b="$1")]
+        for follow in [op("boolean", op="cut", a="$0", b="$2"),
+                       op("cylinder", mode="cut", body="$1"),
+                       op("cylinder", mode="cut", body="f1")]:
+            assert M._current_boolean_operands(original + [follow], []) == original + [follow]
+
+
+@enginetest
+def test_boolean_tool_list_keeps_unmerged_same_batch_cutters():
+    def box(x, size):
+        return {"type": "box", "params": {"at": [x, 0, 0], "length": size,
+                                            "width": size, "height": size}}
+    result = _live_part("multi_tool_bores", [
+        box(0, 40), box(-20, 10), box(20, 10),
+        {"type": "boolean", "params": {"op": "cut", "a": "$0", "b": ["$1", "$2"]}}])
+    assert result["ok"], result
+    assert result["body_count"] == 1
+    assert result["volume_mm3"] == pytest.approx(63000)
+
+
+@enginetest
+@pytest.mark.parametrize("target", [None, "$0"])
+def test_prior_cut_stays_a_cut_when_a_multi_tool_boolean_uses_it(target):
+    def box(x, size, **kw):
+        return {"type": "box", "params": {"at": [x, 0, 0], "length": size,
+                                          "width": size, "height": size, **kw}}
+    body = {"body": target} if target else {}
+    result = _live_part("prior_cut", [
+        box(0, 40), box(0, 10, mode="cut", **body),
+        box(-4, 4, mode="new"), box(4, 4, mode="new"),
+        {"type": "boolean", "params": {"op": "cut"},
+         "refs": {"targets": _bodies("$1"), "tools": _bodies("$2", "$3")}}])
+    assert result["ok"], result
+    assert result["body_count"] == 1
+    assert result["volume_mm3"] == pytest.approx(40**3 - 10**3 - 2 * 4**2)
+
+
+def test_unmerge_preserves_explicit_joins_and_ignores_suppressed_consumers():
+    def op(kind, **params):
+        return {"op": "add_feature", "feature": {"type": kind, "params": params}}
+    for explicit in ({"mode": "boss"}, {"merge": True}, {"mode": "cut"}):
+        ops = [op("box", **explicit), op("boolean", op="cut", a="f1", b="$0")]
+        assert M._unmerge_boolean_operands(ops, []) == ops
+    ops = [op("box"), op("boolean", op="cut", a="f1", b="$0", suppressed=True)]
+    assert M._unmerge_boolean_operands(ops, []) == ops
+
+
+@enginetest
 def test_live_mirror_takes_several_bodies():
     def box(x, size):
         return {"type": "box", "params": {"length": size, "width": size, "height": size},
@@ -1626,6 +1735,20 @@ def test_a_boolean_with_one_target_and_several_tools_reaches_the_engine(level):
     out = M._normalize_boolean_feature(feat, [])
     assert out["params"] == {"op": "cut", "keep_tools": True}
     assert out["refs"] == {"targets": _bodies("f1"), "tools": _bodies("f2", "f3")}
+
+
+@pytest.mark.parametrize("params, refs", [
+    ({"a": "f1", "b": []}, {}),
+    ({"a": "f1", "b": "f2"}, {"targets": _bodies("f1"), "tools": _bodies("f3", "f4")}),
+    ({"a": "f1", "b": [{"kind": "face", "owner_feature": "f2", "index": 1}, "f3"]}, {}),
+    ({"a": "f1", "b": ["f2", None]}, {}),
+    ({"a": "f1", "b": ["f2", "f3"]}, {"a": "f4"}),
+    ({"a": "f1", "b": ["f2", "f3"]}, {"tools": ["f4"]}),
+])
+def test_boolean_refuses_empty_or_conflicting_body_lists(params, refs):
+    with pytest.raises(ValueError, match="boolean"):
+        M._normalize_boolean_feature({"type": "boolean", "params": {"op": "cut", **params},
+                                      "refs": refs}, [])
 
 
 def test_an_unknown_boolean_kind_is_still_a_teaching_error():

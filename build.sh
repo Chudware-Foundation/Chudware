@@ -584,6 +584,14 @@ stage_libchudware_next_to_host() {
             mv -f "$tmp" "$dst_dir/libchudware_3dm.$SHLIB_EXT"
             echo "[stage] libchudware_3dm.$SHLIB_EXT -> $dst_dir/"
         fi
+        # OpenCAMLib, which the engine links (CAM 3D finishing).
+        local ocl="$(dirname "$src")/libocl.$SHLIB_EXT"
+        if [ -f "$ocl" ]; then
+            tmp="$dst_dir/.libocl.$SHLIB_EXT.staging.$$"
+            cp "$ocl" "$tmp"
+            mv -f "$tmp" "$dst_dir/libocl.$SHLIB_EXT"
+            echo "[stage] libocl.$SHLIB_EXT -> $dst_dir/"
+        fi
         # The GUI loads this copy in-process, so its advisor package has to be here too —
         # the engine resolves the package next to ITSELF, not next to the build tree it
         # came from.
@@ -651,7 +659,7 @@ stage_dist() {
     # polymesh rides along when present: the MCP polymesh_cli lane resolves it beside
     # whichever chudware-hostd is served, and dist/ is first in that search order.
     for f in "$SHAPE_BUILD_WORKER" "$LIBCHUDWARE" "lib3mf.$SHLIB_EXT" \
-             "libchudware_3dm.$SHLIB_EXT" chudware-hostd polymesh; do
+             "libchudware_3dm.$SHLIB_EXT" "libocl.$SHLIB_EXT" chudware-hostd polymesh; do
         [ -e "$src/$f" ] || continue
         tmp="$dst/.$f.staging.$$"
         cp "$src/$f" "$tmp"

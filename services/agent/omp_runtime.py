@@ -36,7 +36,7 @@ _LOG = logging.getLogger(__name__)
 
 #: The oldest omp release whose extension API, prompt templates and RPC protocol this
 #: Chudware supports. An older install is updated with omp's own updater before use.
-MIN_VERSION = (19, 4, 9)
+MIN_VERSION = (19, 8, 8)
 BUILD_SERVICE = "https://build.stencil.so"
 #: omp's own retry interval for its startup auto-update (``RETRY_AFTER_MS``).
 UPDATE_INTERVAL_SECONDS = 6 * 60 * 60

@@ -1,7 +1,7 @@
 {
  "schema": "aicad.cam_library/1",
  "name": "Chudware starter library",
- "description": "Generic standard tools, holders and operation templates. Dimensions follow common DIN/ISO sizes; no vendor catalogue data. Holder envelopes and 2D-head consumable values are typical: measure and adjust for your own equipment.",
+ "description": "Generic standard tools, holders, operation templates and machine profiles. Dimensions follow common DIN/ISO sizes; no vendor catalogue data. Holder envelopes and 2D-head consumable values are typical: measure and adjust for your own equipment.",
  "tools": [
   {
    "id": "endmill_flat_1",
@@ -2338,5 +2338,1482 @@
    "cutting_data": {}
   }
  ],
- "machines": []
+ "machines": [
+  {
+   "id": "shapeoko3_belt",
+   "name": "Shapeoko 3, belt Z",
+   "label": "Shapeoko 3, belt Z",
+   "kind": "router",
+   "travel_mm": [
+    420,
+    430,
+    100
+   ],
+   "rapid_xy_mm_min": 5000,
+   "rapid_z_mm_min": 1000,
+   "max_feed_mm_min": 5000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "carbide_motion",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Axis travel; the usable cut depth under the gantry is about 76 mm with the stock router. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ],
+   "heads": [
+    {
+     "id": "makita_rt0701",
+     "label": "Makita RT0701 trim router",
+     "type": "router",
+     "min_rpm": 10000,
+     "max_rpm": 30000,
+     "speed_dial": [
+      [
+       1,
+       10000
+      ],
+      [
+       2,
+       12000
+      ],
+      [
+       3,
+       17000
+      ],
+      [
+       4,
+       22000
+      ],
+      [
+       5,
+       27000
+      ],
+      [
+       6,
+       30000
+      ]
+     ],
+     "notes": "Speed is set by hand on the dial; the program pauses to ask for the setting. The Carbide Compact Router is a close relative, but its published dial tables disagree: measure it and edit this head's speed_dial."
+    },
+    {
+     "id": "dewalt_611",
+     "label": "DeWalt DWP611 trim router",
+     "type": "router",
+     "min_rpm": 16000,
+     "max_rpm": 27000,
+     "speed_dial": [
+      [
+       1,
+       16000
+      ],
+      [
+       2,
+       18200
+      ],
+      [
+       3,
+       20400
+      ],
+      [
+       4,
+       22600
+      ],
+      [
+       5,
+       24800
+      ],
+      [
+       6,
+       27000
+      ]
+     ]
+    },
+    {
+     "id": "vfd_65mm",
+     "label": "65 mm VFD spindle (1.2 kW, ER16)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "vfd_80mm",
+     "label": "80 mm VFD spindle (2.2 kW, ER20)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router",
+    "hobby",
+    "shapeoko"
+   ],
+   "default_head": "makita_rt0701"
+  },
+  {
+   "id": "shapeoko3_zplus",
+   "name": "Shapeoko 3, Z-Plus",
+   "label": "Shapeoko 3, Z-Plus",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    420,
+    430,
+    95
+   ],
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_hdz",
+   "name": "Shapeoko 3, HDZ",
+   "label": "Shapeoko 3, HDZ",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    420,
+    430,
+    140
+   ],
+   "rapid_z_mm_min": 2500,
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xl_belt",
+   "name": "Shapeoko 3 XL, belt Z",
+   "label": "Shapeoko 3 XL, belt Z",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    430,
+    100
+   ],
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xl_zplus",
+   "name": "Shapeoko 3 XL, Z-Plus",
+   "label": "Shapeoko 3 XL, Z-Plus",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    430,
+    95
+   ],
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xl_hdz",
+   "name": "Shapeoko 3 XL, HDZ",
+   "label": "Shapeoko 3 XL, HDZ",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    430,
+    140
+   ],
+   "rapid_z_mm_min": 2500,
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xxl_belt",
+   "name": "Shapeoko 3 XXL, belt Z",
+   "label": "Shapeoko 3 XXL, belt Z",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    850,
+    100
+   ],
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xxl_zplus",
+   "name": "Shapeoko 3 XXL, Z-Plus",
+   "label": "Shapeoko 3 XXL, Z-Plus",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    850,
+    95
+   ],
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko3_xxl_hdz",
+   "name": "Shapeoko 3 XXL, HDZ",
+   "label": "Shapeoko 3 XXL, HDZ",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    830,
+    850,
+    140
+   ],
+   "rapid_z_mm_min": 2500,
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko_pro_xl",
+   "name": "Shapeoko Pro XL",
+   "label": "Shapeoko Pro XL",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    870,
+    440,
+    95
+   ],
+   "rapid_z_mm_min": 1500,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko_pro_xxl",
+   "name": "Shapeoko Pro XXL",
+   "label": "Shapeoko Pro XXL",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    870,
+    850,
+    95
+   ],
+   "rapid_z_mm_min": 1500,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://community.carbide3d.com/t/setting-grbl-configuration-in-cm-517-and-later/27681/11"
+   ]
+  },
+  {
+   "id": "shapeoko4",
+   "name": "Shapeoko 4",
+   "label": "Shapeoko 4",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    445,
+    445,
+    102
+   ],
+   "rapid_z_mm_min": 1500,
+   "notes": "Travel set to the published cutting area; the axes reach a little further. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://all3dp.com/1/carbide3d-shapeoko-4-review-cnc-router-specs/"
+   ]
+  },
+  {
+   "id": "shapeoko4_xl",
+   "name": "Shapeoko 4 XL",
+   "label": "Shapeoko 4 XL",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    838,
+    445,
+    102
+   ],
+   "rapid_z_mm_min": 1500,
+   "notes": "Travel set to the published cutting area; the axes reach a little further. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://all3dp.com/1/carbide3d-shapeoko-4-review-cnc-router-specs/"
+   ]
+  },
+  {
+   "id": "shapeoko4_xxl",
+   "name": "Shapeoko 4 XXL",
+   "label": "Shapeoko 4 XXL",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    838,
+    838,
+    102
+   ],
+   "rapid_z_mm_min": 1500,
+   "notes": "Travel set to the published cutting area; the axes reach a little further. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://all3dp.com/1/carbide3d-shapeoko-4-review-cnc-router-specs/"
+   ]
+  },
+  {
+   "id": "shapeoko5_pro_4x2",
+   "name": "Shapeoko 5 Pro 4x2",
+   "label": "Shapeoko 5 Pro 4x2",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    1237,
+    623,
+    155
+   ],
+   "rapid_xy_mm_min": 10000,
+   "rapid_z_mm_min": 5000,
+   "max_feed_mm_min": 10000,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.sparkfun.com/shapeoko-5-pro-4x2.html"
+   ],
+   "tags": [
+    "router",
+    "shapeoko"
+   ],
+   "default_head": "vfd_65mm"
+  },
+  {
+   "id": "shapeoko5_pro_4x4",
+   "name": "Shapeoko 5 Pro 4x4",
+   "label": "Shapeoko 5 Pro 4x4",
+   "based_on": "shapeoko3_belt",
+   "travel_mm": [
+    1237,
+    1237,
+    155
+   ],
+   "rapid_xy_mm_min": 10000,
+   "rapid_z_mm_min": 5000,
+   "max_feed_mm_min": 10000,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.sparkfun.com/shapeoko-5-pro-4x4.html"
+   ],
+   "tags": [
+    "router",
+    "shapeoko"
+   ],
+   "default_head": "vfd_65mm"
+  },
+  {
+   "id": "nomad3",
+   "name": "Carbide 3D Nomad 3",
+   "label": "Carbide 3D Nomad 3",
+   "kind": "mill3",
+   "travel_mm": [
+    203,
+    203,
+    76
+   ],
+   "rapid_xy_mm_min": 2000,
+   "rapid_z_mm_min": 1000,
+   "max_feed_mm_min": 2000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "carbide_motion",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://shop.carbide3d.com/products/nomad-3"
+   ],
+   "heads": [
+    {
+     "id": "builtin_spindle",
+     "label": "130 W spindle (ER11)",
+     "type": "spindle",
+     "min_rpm": 9000,
+     "max_rpm": 24000
+    }
+   ],
+   "tags": [
+    "mill",
+    "desktop"
+   ],
+   "default_head": "builtin_spindle"
+  },
+  {
+   "id": "xcarve_1000",
+   "name": "Inventables X-Carve 1000 mm",
+   "label": "Inventables X-Carve 1000 mm",
+   "kind": "router",
+   "travel_mm": [
+    750,
+    750,
+    65
+   ],
+   "rapid_xy_mm_min": 5000,
+   "rapid_z_mm_min": 1000,
+   "max_feed_mm_min": 5000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "grbl",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://inventables.com/pages/x-carve-vs-x-carve-pro"
+   ],
+   "heads": [
+    {
+     "id": "makita_rt0701",
+     "label": "Makita RT0701 trim router",
+     "type": "router",
+     "min_rpm": 10000,
+     "max_rpm": 30000,
+     "speed_dial": [
+      [
+       1,
+       10000
+      ],
+      [
+       2,
+       12000
+      ],
+      [
+       3,
+       17000
+      ],
+      [
+       4,
+       22000
+      ],
+      [
+       5,
+       27000
+      ],
+      [
+       6,
+       30000
+      ]
+     ],
+     "notes": "Speed is set by hand on the dial; the program pauses to ask for the setting. The Carbide Compact Router is a close relative, but its published dial tables disagree: measure it and edit this head's speed_dial."
+    },
+    {
+     "id": "dewalt_611",
+     "label": "DeWalt DWP611 trim router",
+     "type": "router",
+     "min_rpm": 16000,
+     "max_rpm": 27000,
+     "speed_dial": [
+      [
+       1,
+       16000
+      ],
+      [
+       2,
+       18200
+      ],
+      [
+       3,
+       20400
+      ],
+      [
+       4,
+       22600
+      ],
+      [
+       5,
+       24800
+      ],
+      [
+       6,
+       27000
+      ]
+     ]
+    },
+    {
+     "id": "vfd_65mm",
+     "label": "65 mm VFD spindle (1.2 kW, ER16)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "vfd_80mm",
+     "label": "80 mm VFD spindle (2.2 kW, ER20)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router",
+    "hobby"
+   ],
+   "default_head": "dewalt_611"
+  },
+  {
+   "id": "xcarve_pro_4x2",
+   "name": "Inventables X-Carve Pro 4x2",
+   "label": "Inventables X-Carve Pro 4x2",
+   "kind": "router",
+   "travel_mm": [
+    1219,
+    610,
+    102
+   ],
+   "rapid_xy_mm_min": 10000,
+   "rapid_z_mm_min": 3000,
+   "max_feed_mm_min": 10000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "grbl",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.matterhackers.com/store/l/inventables-x-carve-pro-cnc-router"
+   ],
+   "heads": [
+    {
+     "id": "vfd_1_5kw",
+     "label": "1.5 kW VFD spindle",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router"
+   ],
+   "default_head": "vfd_1_5kw"
+  },
+  {
+   "id": "xcarve_pro_4x4",
+   "name": "Inventables X-Carve Pro 4x4",
+   "label": "Inventables X-Carve Pro 4x4",
+   "based_on": "xcarve_pro_4x2",
+   "travel_mm": [
+    1219,
+    1219,
+    102
+   ],
+   "sources": [
+    "https://www.matterhackers.com/store/l/inventables-x-carve-pro-cnc-router"
+   ]
+  },
+  {
+   "id": "onefinity_woodworker",
+   "name": "Onefinity Woodworker",
+   "label": "Onefinity Woodworker",
+   "kind": "router",
+   "travel_mm": [
+    816,
+    816,
+    133
+   ],
+   "rapid_xy_mm_min": 10000,
+   "rapid_z_mm_min": 3000,
+   "max_feed_mm_min": 10000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "grbl",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "The Onefinity (Buildbotics) controller takes Grbl-style programs. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.easel.com/partners/machines/onefinity-original-x35"
+   ],
+   "heads": [
+    {
+     "id": "makita_rt0701",
+     "label": "Makita RT0701 trim router",
+     "type": "router",
+     "min_rpm": 10000,
+     "max_rpm": 30000,
+     "speed_dial": [
+      [
+       1,
+       10000
+      ],
+      [
+       2,
+       12000
+      ],
+      [
+       3,
+       17000
+      ],
+      [
+       4,
+       22000
+      ],
+      [
+       5,
+       27000
+      ],
+      [
+       6,
+       30000
+      ]
+     ],
+     "notes": "Speed is set by hand on the dial; the program pauses to ask for the setting. The Carbide Compact Router is a close relative, but its published dial tables disagree: measure it and edit this head's speed_dial."
+    },
+    {
+     "id": "dewalt_611",
+     "label": "DeWalt DWP611 trim router",
+     "type": "router",
+     "min_rpm": 16000,
+     "max_rpm": 27000,
+     "speed_dial": [
+      [
+       1,
+       16000
+      ],
+      [
+       2,
+       18200
+      ],
+      [
+       3,
+       20400
+      ],
+      [
+       4,
+       22600
+      ],
+      [
+       5,
+       24800
+      ],
+      [
+       6,
+       27000
+      ]
+     ]
+    },
+    {
+     "id": "vfd_65mm",
+     "label": "65 mm VFD spindle (1.2 kW, ER16)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "vfd_80mm",
+     "label": "80 mm VFD spindle (2.2 kW, ER20)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router",
+    "hobby",
+    "onefinity"
+   ],
+   "default_head": "makita_rt0701"
+  },
+  {
+   "id": "onefinity_journeyman",
+   "name": "Onefinity Journeyman",
+   "label": "Onefinity Journeyman",
+   "based_on": "onefinity_woodworker",
+   "travel_mm": [
+    1222,
+    816,
+    133
+   ],
+   "sources": [
+    "https://www.easel.com/partners/machines/onefinity-original-x35"
+   ]
+  },
+  {
+   "id": "onefinity_elite_foreman",
+   "name": "Onefinity Elite Foreman",
+   "label": "Onefinity Elite Foreman",
+   "based_on": "onefinity_woodworker",
+   "travel_mm": [
+    1222,
+    1232,
+    159
+   ],
+   "rapid_xy_mm_min": 15000,
+   "rapid_z_mm_min": 5000,
+   "max_feed_mm_min": 15000,
+   "post_dialect": "masso",
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.onefinitycnc.com/product-page/foremanelite"
+   ],
+   "tags": [
+    "router",
+    "onefinity"
+   ],
+   "default_head": "vfd_80mm"
+  },
+  {
+   "id": "longmill_mk2_12x30",
+   "name": "Sienci LongMill MK2 12x30",
+   "label": "Sienci LongMill MK2 12x30",
+   "kind": "router",
+   "travel_mm": [
+    820,
+    358,
+    114
+   ],
+   "rapid_xy_mm_min": 4000,
+   "rapid_z_mm_min": 1500,
+   "max_feed_mm_min": 4000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "grbl",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "LongBoard runs grbl 1.1h; the SuperLongBoard runs grblHAL (switch the post to grblhal). Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://resources.sienci.com/view/lmk2-mk2-specs/"
+   ],
+   "heads": [
+    {
+     "id": "makita_rt0701",
+     "label": "Makita RT0701 trim router",
+     "type": "router",
+     "min_rpm": 10000,
+     "max_rpm": 30000,
+     "speed_dial": [
+      [
+       1,
+       10000
+      ],
+      [
+       2,
+       12000
+      ],
+      [
+       3,
+       17000
+      ],
+      [
+       4,
+       22000
+      ],
+      [
+       5,
+       27000
+      ],
+      [
+       6,
+       30000
+      ]
+     ],
+     "notes": "Speed is set by hand on the dial; the program pauses to ask for the setting. The Carbide Compact Router is a close relative, but its published dial tables disagree: measure it and edit this head's speed_dial."
+    },
+    {
+     "id": "dewalt_611",
+     "label": "DeWalt DWP611 trim router",
+     "type": "router",
+     "min_rpm": 16000,
+     "max_rpm": 27000,
+     "speed_dial": [
+      [
+       1,
+       16000
+      ],
+      [
+       2,
+       18200
+      ],
+      [
+       3,
+       20400
+      ],
+      [
+       4,
+       22600
+      ],
+      [
+       5,
+       24800
+      ],
+      [
+       6,
+       27000
+      ]
+     ]
+    },
+    {
+     "id": "vfd_65mm",
+     "label": "65 mm VFD spindle (1.2 kW, ER16)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "vfd_80mm",
+     "label": "80 mm VFD spindle (2.2 kW, ER20)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router",
+    "hobby",
+    "longmill"
+   ],
+   "default_head": "makita_rt0701"
+  },
+  {
+   "id": "longmill_mk2_30x30",
+   "name": "Sienci LongMill MK2 30x30",
+   "label": "Sienci LongMill MK2 30x30",
+   "based_on": "longmill_mk2_12x30",
+   "travel_mm": [
+    820,
+    872,
+    114
+   ],
+   "sources": [
+    "https://resources.sienci.com/view/lmk2-mk2-specs/"
+   ]
+  },
+  {
+   "id": "longmill_mk2_48x30",
+   "name": "Sienci LongMill MK2 48x30",
+   "label": "Sienci LongMill MK2 48x30",
+   "based_on": "longmill_mk2_12x30",
+   "travel_mm": [
+    1280,
+    872,
+    114
+   ],
+   "sources": [
+    "https://resources.sienci.com/view/lmk2-mk2-specs/"
+   ]
+  },
+  {
+   "id": "avid_pro4848",
+   "name": "Avid CNC PRO4848",
+   "label": "Avid CNC PRO4848",
+   "kind": "router",
+   "travel_mm": [
+    1260,
+    1260,
+    203
+   ],
+   "rapid_xy_mm_min": 12700,
+   "rapid_z_mm_min": 7600,
+   "max_feed_mm_min": 6350,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 30,
+   "accel_mm_s2": 0,
+   "post_dialect": "centroid",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Rates for the NEMA 23 kit (Centroid Acorn); the NEMA 34 and servo kits are faster. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.avidcnc.com/pro4848-4-x-4-cnc-router-machine-p-1335.html"
+   ],
+   "heads": [
+    {
+     "id": "makita_rt0701",
+     "label": "Makita RT0701 trim router",
+     "type": "router",
+     "min_rpm": 10000,
+     "max_rpm": 30000,
+     "speed_dial": [
+      [
+       1,
+       10000
+      ],
+      [
+       2,
+       12000
+      ],
+      [
+       3,
+       17000
+      ],
+      [
+       4,
+       22000
+      ],
+      [
+       5,
+       27000
+      ],
+      [
+       6,
+       30000
+      ]
+     ],
+     "notes": "Speed is set by hand on the dial; the program pauses to ask for the setting. The Carbide Compact Router is a close relative, but its published dial tables disagree: measure it and edit this head's speed_dial."
+    },
+    {
+     "id": "dewalt_611",
+     "label": "DeWalt DWP611 trim router",
+     "type": "router",
+     "min_rpm": 16000,
+     "max_rpm": 27000,
+     "speed_dial": [
+      [
+       1,
+       16000
+      ],
+      [
+       2,
+       18200
+      ],
+      [
+       3,
+       20400
+      ],
+      [
+       4,
+       22600
+      ],
+      [
+       5,
+       24800
+      ],
+      [
+       6,
+       27000
+      ]
+     ]
+    },
+    {
+     "id": "vfd_65mm",
+     "label": "65 mm VFD spindle (1.2 kW, ER16)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "vfd_80mm",
+     "label": "80 mm VFD spindle (2.2 kW, ER20)",
+     "type": "spindle",
+     "min_rpm": 8000,
+     "max_rpm": 24000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    },
+    {
+     "id": "plasma_torch",
+     "label": "Plasma torch on a relay (no THC)",
+     "type": "plasma",
+     "post_dialect": "grbl_plasma",
+     "kerf": 1.5,
+     "max_feed_mm_min": 3000,
+     "notes": "Keep the torch ground and HF start away from the controller and USB cable. With a floating head on the probe input, add an ihs post override to find the plate before each pierce."
+    }
+   ],
+   "tags": [
+    "router",
+    "avid"
+   ],
+   "default_head": "vfd_80mm"
+  },
+  {
+   "id": "genmitsu_3018_pro",
+   "name": "SainSmart Genmitsu 3018-PRO",
+   "label": "SainSmart Genmitsu 3018-PRO",
+   "kind": "router",
+   "travel_mm": [
+    300,
+    180,
+    45
+   ],
+   "rapid_xy_mm_min": 2000,
+   "rapid_z_mm_min": 600,
+   "max_feed_mm_min": 2000,
+   "min_rpm": 0,
+   "max_rpm": 30000,
+   "tool_change_s": 60,
+   "accel_mm_s2": 0,
+   "post_dialect": "grbl",
+   "has_coolant": false,
+   "verified": false,
+   "notes": "Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://easel.com/partners/machines/sainsmart-3018-pro-diy"
+   ],
+   "heads": [
+    {
+     "id": "spindle_775",
+     "label": "775 DC spindle",
+     "type": "spindle",
+     "min_rpm": 0,
+     "max_rpm": 10000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    }
+   ],
+   "tags": [
+    "router",
+    "hobby",
+    "desktop"
+   ],
+   "default_head": "spindle_775"
+  },
+  {
+   "id": "genmitsu_4040_pro",
+   "name": "SainSmart Genmitsu 4040-PRO",
+   "label": "SainSmart Genmitsu 4040-PRO",
+   "based_on": "genmitsu_3018_pro",
+   "travel_mm": [
+    400,
+    400,
+    78
+   ],
+   "sources": [
+    "https://easel.com/partners/machines/sainsmart-4040-pro"
+   ],
+   "heads": [
+    {
+     "id": "spindle_775",
+     "label": "775 DC spindle",
+     "type": "spindle",
+     "min_rpm": 0,
+     "max_rpm": 9000
+    },
+    {
+     "id": "diode_laser",
+     "label": "Diode laser module (PWM on the spindle output)",
+     "type": "laser",
+     "post_dialect": "grbl_laser",
+     "kerf": 0.15,
+     "notes": "Grbl needs $32=1 (laser mode) for the laser and $32=0 again for the router."
+    }
+   ]
+  },
+  {
+   "id": "langmuir_crossfire_pro",
+   "name": "Langmuir CrossFire PRO",
+   "label": "Langmuir CrossFire PRO",
+   "kind": "plasma",
+   "travel_mm": [
+    1226,
+    846,
+    70
+   ],
+   "rapid_xy_mm_min": 7600,
+   "rapid_z_mm_min": 1500,
+   "max_feed_mm_min": 7600,
+   "min_rpm": 0,
+   "max_rpm": 0,
+   "tool_change_s": 0,
+   "accel_mm_s2": 0,
+   "post_dialect": "firecontrol",
+   "has_coolant": false,
+   "kerf": 1.5,
+   "verified": false,
+   "notes": "FireControl finds the plate with the floating head before every pierce. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.findlight.net/uploads/products/datasheet/crossfire-pro-cnc-plasma-table_1668149503.pdf",
+    "https://assets.langmuirsystems.com/doc/Post+Processing+for+FireControl.pdf"
+   ],
+   "tags": [
+    "plasma",
+    "hobby"
+   ]
+  },
+  {
+   "id": "tormach_pcnc440",
+   "name": "Tormach PCNC 440",
+   "label": "Tormach PCNC 440",
+   "kind": "mill3",
+   "travel_mm": [
+    254,
+    159,
+    254
+   ],
+   "rapid_xy_mm_min": 3429,
+   "rapid_z_mm_min": 2794,
+   "max_feed_mm_min": 3429,
+   "min_rpm": 100,
+   "max_rpm": 10000,
+   "tool_change_s": 20,
+   "accel_mm_s2": 0,
+   "post_dialect": "centroid",
+   "has_coolant": true,
+   "has_flood": true,
+   "has_mist": true,
+   "verified": false,
+   "notes": "PathPilot (LinuxCNC). Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://tormach.com/support/mill/pcnc-1100-technical-specifications",
+    "https://tormach.com/support/mill/pcnc-770-technical-specifications"
+   ],
+   "tags": [
+    "mill",
+    "tormach"
+   ]
+  },
+  {
+   "id": "tormach_pcnc770",
+   "name": "Tormach PCNC 770 Series 3",
+   "label": "Tormach PCNC 770 Series 3",
+   "based_on": "tormach_pcnc440",
+   "travel_mm": [
+    356,
+    191,
+    337
+   ],
+   "min_rpm": 175,
+   "sources": [
+    "https://tormach.com/support/mill/pcnc-1100-technical-specifications",
+    "https://tormach.com/support/mill/pcnc-770-technical-specifications"
+   ]
+  },
+  {
+   "id": "tormach_pcnc1100",
+   "name": "Tormach PCNC 1100 Series 3",
+   "label": "Tormach PCNC 1100 Series 3",
+   "based_on": "tormach_pcnc440",
+   "travel_mm": [
+    457,
+    241,
+    413
+   ],
+   "rapid_xy_mm_min": 2794,
+   "rapid_z_mm_min": 2286,
+   "max_feed_mm_min": 2794,
+   "max_rpm": 5140,
+   "sources": [
+    "https://tormach.com/support/mill/pcnc-1100-technical-specifications",
+    "https://tormach.com/support/mill/pcnc-770-technical-specifications"
+   ]
+  },
+  {
+   "id": "haas_umc500",
+   "name": "Haas UMC-500",
+   "label": "Haas UMC-500",
+   "kind": "mill5",
+   "travel_mm": [
+    610,
+    406,
+    406
+   ],
+   "rapid_xy_mm_min": 25400,
+   "rapid_z_mm_min": 25400,
+   "max_feed_mm_min": 16500,
+   "min_rpm": 100,
+   "max_rpm": 8100,
+   "tool_change_s": 4,
+   "accel_mm_s2": 0,
+   "post_dialect": "haas",
+   "has_coolant": true,
+   "has_flood": true,
+   "has_mist": false,
+   "kinematics": {
+    "type": "table_table",
+    "primary": {
+     "letter": "B",
+     "direction": [
+      0,
+      1,
+      0
+     ],
+     "point": [
+      0,
+      0,
+      0
+     ],
+     "min_deg": -35,
+     "max_deg": 110,
+     "continuous": false
+    },
+    "secondary": {
+     "letter": "C",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "point": [
+      0,
+      0,
+      0
+     ],
+     "min_deg": -360,
+     "max_deg": 360,
+     "continuous": true
+    },
+    "tcp": true
+   },
+   "verified": false,
+   "notes": "Trunnion B (tilt about Y) carrying the C platter; G234 tool-centre-point control. Set the rotary pivots to your machine's MRZP (settings 255-257) relative to program zero before posting without TCP. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.haascnc.com/service/online-operator-s-manuals/umc-series-operator-s-manual-supplement/umc---g-codes.html",
+    "https://www.haas.co.uk/wp-content/uploads/2019/10/UMC-750_UMC-750SS_Dimensions.pdf"
+   ],
+   "tags": [
+    "mill",
+    "5-axis",
+    "haas"
+   ]
+  },
+  {
+   "id": "haas_umc750",
+   "name": "Haas UMC-750",
+   "label": "Haas UMC-750",
+   "based_on": "haas_umc500",
+   "travel_mm": [
+    762,
+    508,
+    508
+   ],
+   "sources": [
+    "https://www.haascnc.com/service/online-operator-s-manuals/umc-series-operator-s-manual-supplement/umc---g-codes.html",
+    "https://www.haas.co.uk/wp-content/uploads/2019/10/UMC-750_UMC-750SS_Dimensions.pdf"
+   ]
+  },
+  {
+   "id": "haas_umc1000",
+   "name": "Haas UMC-1000",
+   "label": "Haas UMC-1000",
+   "based_on": "haas_umc500",
+   "travel_mm": [
+    1016,
+    635,
+    635
+   ],
+   "sources": [
+    "https://www.haascnc.com/service/online-operator-s-manuals/umc-series-operator-s-manual-supplement/umc---g-codes.html",
+    "https://www.haas.co.uk/wp-content/uploads/2019/10/UMC-750_UMC-750SS_Dimensions.pdf"
+   ]
+  },
+  {
+   "id": "haas_vf2_hrt210",
+   "name": "Haas VF-2 with HRT210 4th axis",
+   "label": "Haas VF-2 with HRT210 4th axis",
+   "kind": "mill4",
+   "travel_mm": [
+    762,
+    406,
+    508
+   ],
+   "rapid_xy_mm_min": 25400,
+   "rapid_z_mm_min": 25400,
+   "max_feed_mm_min": 16500,
+   "min_rpm": 100,
+   "max_rpm": 8100,
+   "tool_change_s": 4,
+   "accel_mm_s2": 0,
+   "post_dialect": "haas",
+   "has_coolant": true,
+   "has_flood": true,
+   "has_mist": false,
+   "kinematics": {
+    "type": "table_table",
+    "primary": {
+     "letter": "A",
+     "direction": [
+      1,
+      0,
+      0
+     ],
+     "point": [
+      0,
+      0,
+      0
+     ],
+     "min_deg": -360,
+     "max_deg": 360,
+     "continuous": true
+    },
+    "secondary": {
+     "letter": "",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "point": [
+      0,
+      0,
+      0
+     ],
+     "min_deg": -360,
+     "max_deg": 360,
+     "continuous": false
+    },
+    "tcp": false
+   },
+   "verified": false,
+   "notes": "A rotary about X through program zero (set point to the rotary centre). Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [
+    "https://www.haascnc.com/machines/vertical-mills/vf-series/models/medium/vf-2.html"
+   ],
+   "tags": [
+    "mill",
+    "4-axis",
+    "haas"
+   ]
+  },
+  {
+   "id": "generic_head_head_gantry",
+   "name": "5-axis gantry router (head-head C/A)",
+   "label": "5-axis gantry router (head-head C/A)",
+   "kind": "mill5",
+   "travel_mm": [
+    2500,
+    1250,
+    600
+   ],
+   "rapid_xy_mm_min": 30000,
+   "rapid_z_mm_min": 15000,
+   "max_feed_mm_min": 20000,
+   "min_rpm": 6000,
+   "max_rpm": 24000,
+   "tool_change_s": 15,
+   "accel_mm_s2": 0,
+   "post_dialect": "linuxcnc",
+   "has_coolant": false,
+   "kinematics": {
+    "type": "head_head",
+    "primary": {
+     "letter": "C",
+     "direction": [
+      0,
+      0,
+      1
+     ],
+     "point": [
+      0,
+      0,
+      0
+     ],
+     "min_deg": -360,
+     "max_deg": 360,
+     "continuous": false
+    },
+    "secondary": {
+     "letter": "A",
+     "direction": [
+      1,
+      0,
+      0
+     ],
+     "point": [
+      0,
+      0,
+      150
+     ],
+     "min_deg": -120,
+     "max_deg": 120,
+     "continuous": false
+    },
+    "tcp": false
+   },
+   "verified": false,
+   "notes": "Template for fork-head gantry machines: set the head's pivot distance (secondary.point Z, from the spindle gauge line to the A pivot), the tilt range and the controller. Starting values from public specs: measure your machine's travel, speeds and clearance before trusting a program, then save your copy with verified: true.",
+   "sources": [],
+   "tags": [
+    "router",
+    "5-axis",
+    "template"
+   ]
+  }
+ ]
 }

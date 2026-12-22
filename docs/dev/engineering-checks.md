@@ -70,8 +70,10 @@ nearest display triangles approximately and implements `fea_probe` for actual VT
 field sampling at points or regions. Attribution distance and unavailable geometry
 matter; a peak may be singular. `run_fea_convergence` compares mesh legs using a
 specified summary or local von Mises monitor, including point, face or hot-spot
-location. Failed or incomparable legs are not convergence evidence; a growing local
-peak can indicate a possible singularity, not prove one. Monitor a physically meaningful
+location. `converged` needs the last change and the estimated mesh error band
+(`discretization_uncertainty.gci_pct`, [derivation](../simulation/SOLVER_VERIFICATION.md))
+both inside the tolerance. Failed or incomparable legs are not convergence evidence; a
+growing local peak can indicate a possible singularity, not prove one. Monitor a physically meaningful
 non-singular location, and inspect fixtures and mesh sensitivity.
 
 `services/research/calcs/stress_concentration.py`, reached via `research_eng_calc`,

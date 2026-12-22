@@ -500,6 +500,154 @@ static bool assembly_display_matches(const Session& s) {
     return true;
 }
 
+// A mesh of `shape` at identity: the shared single-flight memory entry for its TShape,
+// else the persistent store under `mesh_key` (a content identity; "" skips it), else
+// `build()`, which fills both. Safe to call from several threads at once.
+static std::shared_ptr<const aicm::AicmBody> mesh_cached(
+    const TopoDS_Shape& shape, ::geom::DisplayQuality quality, const std::string& mesh_key,
+    const std::function<aicm::AicmBody()>& build) {
+    const int qkey = static_cast<int>(quality);
+    const AsmTessKey key{shape.TShape().get(), qkey};
+    std::shared_future<std::shared_ptr<const aicm::AicmBody>> fut;
+    std::shared_ptr<std::promise<std::shared_ptr<const aicm::AicmBody>>> mine;
+    {
+        std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
+        auto it = s_asm_tess_cache.find(key);
+        if (it != s_asm_tess_cache.end()) {
+            fut = it->second.body;
+            it->second.last_used = ++s_asm_tess_clock;
+        } else {
+            mine = std::make_shared<std::promise<std::shared_ptr<const aicm::AicmBody>>>();
+            fut = mine->get_future().share();
+            s_asm_tess_cache.emplace(key, AsmTessEntry{
+                shape, fut, ++s_asm_tess_clock, true});
+            trim_asm_tess_cache();
+        }
+    }
+    if (mine) {
+        try {
+            const std::string disk_key = mesh_key.empty() ? std::string()
+                : mesh_key + "|quality=" + std::to_string(qkey) + "|orientation=" +
+                      std::to_string(static_cast<int>(shape.Orientation()));
+            std::shared_ptr<const aicm::AicmBody> mesh;
+            {
+                std::string stored;
+                aicm::AicmBody decoded;
+                if (!disk_key.empty() && asm_disk_cache::get("mesh", disk_key, stored) &&
+                    asm_disk_cache::decode_body(stored, decoded))
+                    mesh = std::make_shared<const aicm::AicmBody>(std::move(decoded));
+            }
+            if (!mesh) {
+                mesh = std::make_shared<const aicm::AicmBody>(build());
+                if (!disk_key.empty())
+                    asm_disk_cache::put("mesh", disk_key, asm_disk_cache::encode_body(*mesh));
+            }
+            mine->set_value(std::move(mesh));
+            {
+                std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
+                auto it = s_asm_tess_cache.find(key);
+                if (it != s_asm_tess_cache.end()) it->second.in_flight = false;
+                trim_asm_tess_cache();
+            }
+        } catch (...) {
+            mine->set_exception(std::current_exception());
+            // A failed tessellation is not cached; the next caller retries.
+            std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
+            s_asm_tess_cache.erase(key);
+            trim_asm_tess_cache();
+        }
+    }
+    return fut.get();  // rethrows for every waiter
+}
+
+// Tessellate at identity so every placement can reuse the mesh. Component bodies come
+// from the process-wide load cache, shared with every open assembly (each meshing at
+// its own display quality on its own threads) and with anything that reads them; mesh
+// a copy (mesh kept, so faces already meshed as requested are not redone) instead of
+// rewriting their triangulation and edge polygons in place.
+static aicm::AicmBody tessellate_local(const TopoDS_Shape& shape, const float color[3],
+                                        ::geom::DisplayQuality quality) {
+    const TopoDS_Shape local_shape = BRepBuilderAPI_Copy(
+        shape.Located(TopLoc_Location()), Standard_False, Standard_True).Shape();
+    const ::geom::DisplayDeflections d =
+        ::geom::display_deflections(quality, local_shape);
+    return ::geom::tessellate_body(local_shape, 0, std::string(), color, d.lin, d.ang);
+}
+
+static std::shared_ptr<const aicm::AicmBody> mesh_leaf(
+    const TopoDS_Shape& shape, const std::string& key, const float color[3],
+    ::geom::DisplayQuality quality) {
+    return mesh_cached(shape, quality, key, [&] { return tessellate_local(shape, color, quality); });
+}
+
+// A nested sub-assembly's compound children, when each has its own content identity
+// and a rigid placement: those are meshed (and cached) one body at a time, so editing
+// one part re-meshes that part, not the whole sub-assembly.
+static std::vector<TopoDS_Shape> mesh_children(const AsmBodyOut& body) {
+    std::vector<TopoDS_Shape> children;
+    if (body.body_mesh_keys.size() < 2 || body.shape_local.ShapeType() != TopAbs_COMPOUND)
+        return children;
+    for (TopoDS_Iterator it(body.shape_local); it.More(); it.Next()) {
+        const gp_Trsf t = it.Value().Location().Transformation();
+        if (std::abs(t.ScaleFactor() - 1.0) >= 1e-12 || t.IsNegative()) return decltype(children){};
+        children.push_back(it.Value());
+    }
+    if (children.size() != body.body_mesh_keys.size()) children.clear();
+    return children;
+}
+
+// One component's mesh at identity.
+std::shared_ptr<const aicm::AicmBody> assembly_local_mesh(
+    const AsmBodyOut& body, ::geom::DisplayQuality quality) {
+    const float color[3] = {body.color[0], body.color[1], body.color[2]};
+    const std::vector<TopoDS_Shape> children = mesh_children(body);
+    if (children.empty())
+        return mesh_leaf(body.shape_local, body.mesh_key, color, quality);
+    // Concatenating per-body meshes reproduces tessellate_body's face/edge/vertex
+    // numbering exactly when no placed sub-shape is shared between bodies (the
+    // compound's index maps are then the bodies' maps in order). Shared topology
+    // shows as fewer compound faces/edges/vertices: mesh the compound whole then.
+    return mesh_cached(body.shape_local, quality, std::string(), [&]() -> aicm::AicmBody {
+        aicm::AicmBody out;
+        std::copy(color, color + 3, out.color);
+        for (std::size_t i = 0; i < children.size(); ++i) {
+            const TopoDS_Shape& child = children[i];
+            aicm::AicmBody part = *mesh_leaf(child, body.body_mesh_keys[i], color, quality);
+            const gp_Trsf t = child.Location().Transformation();
+            if (t.Form() != gp_Identity) ::geom::transform_body_rigid(part, t);
+            const auto face_base = static_cast<uint32_t>(out.faces.size());
+            const auto edge_base = static_cast<uint32_t>(out.edges.size());
+            const auto vert_base = static_cast<uint32_t>(out.verts.size());
+            const uint32_t tri_base = out.n_tris(), node_base = out.n_verts();
+            const uint32_t pt_base = out.total_edge_pts();
+            out.pos.insert_end(part.pos.cbegin(), part.pos.cend());
+            out.nrm.insert_end(part.nrm.cbegin(), part.nrm.cend());
+            out.edge_pts.insert_end(part.edge_pts.cbegin(), part.edge_pts.cend());
+            std::vector<uint32_t> idx(part.idx.cbegin(), part.idx.cend());
+            for (uint32_t& v : idx) v += node_base;
+            out.idx.insert_end(idx.begin(), idx.end());
+            std::vector<aicm::FaceRec> faces(part.faces.cbegin(), part.faces.cend());
+            for (aicm::FaceRec& f : faces) { f.face_id += face_base; f.first_tri += tri_base; }
+            out.faces.insert_end(faces.begin(), faces.end());
+            std::vector<aicm::EdgeRec> edges(part.edges.cbegin(), part.edges.cend());
+            for (aicm::EdgeRec& e : edges) { e.edge_id += edge_base; e.first_pt += pt_base; }
+            out.edges.insert_end(edges.begin(), edges.end());
+            std::vector<aicm::VertRec> verts(part.verts.cbegin(), part.verts.cend());
+            for (aicm::VertRec& v : verts) v.vertex_id += vert_base;
+            out.verts.insert_end(verts.begin(), verts.end());
+        }
+        TopTools_IndexedMapOfShape faces, edges, verts;
+        TopExp::MapShapes(body.shape_local, TopAbs_FACE, faces);
+        TopExp::MapShapes(body.shape_local, TopAbs_EDGE, edges);
+        TopExp::MapShapes(body.shape_local, TopAbs_VERTEX, verts);
+        if (static_cast<std::size_t>(faces.Extent()) != out.faces.size() ||
+            static_cast<std::size_t>(edges.Extent()) != out.edges.size() ||
+            static_cast<std::size_t>(verts.Extent()) != out.verts.size())
+            return tessellate_local(body.shape_local, color, quality);
+        return out;
+    });
+}
+
 // Write the assembly's AICM: each distinct component mesh once, in its own frame, as a
 // prototype, and one instance record per rigidly placed component (world placement +
 // optional explode offset; contracts/mesh_format.md §6). A scaled or mirrored component is
@@ -548,151 +696,6 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
     const std::map<std::string, Eigen::Vector3d> offsets = session_explode_offsets(s);
     const AssemblyResult* ares = s.asm_result.get();
     if (ares) {
-        // Local-frame tessellation cache: each component's mesh is computed ONCE per TShape
-        // (across opens, re-solves, drags and explodes — the load cache keeps shapes alive and
-        // stable) and per-instance world meshes are produced by a cheap rigid vertex transform.
-        // Even a "skip" BRepMesh pass costs a full model build per face (pcurve sampling,
-        // FaceChecker) — measured >50% of warm assembly opens before this cache.
-        // The cache itself is s_asm_tess_cache, above.
-        const int qkey = static_cast<int>(s.display_quality);
-        // A mesh of `shape` at identity: the shared single-flight memory entry for its TShape,
-        // else the persistent store under `mesh_key` (a content identity; "" skips it), else
-        // `build()`, which fills both. Safe to call from several threads at once.
-        auto mesh_cached = [&](const TopoDS_Shape& shape, const std::string& mesh_key,
-                               const std::function<aicm::AicmBody()>& build)
-            -> std::shared_ptr<const aicm::AicmBody> {
-            const AsmTessKey key{shape.TShape().get(), qkey};
-            std::shared_future<std::shared_ptr<const aicm::AicmBody>> fut;
-            std::shared_ptr<std::promise<std::shared_ptr<const aicm::AicmBody>>> mine;
-            {
-                std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
-                auto it = s_asm_tess_cache.find(key);
-                if (it != s_asm_tess_cache.end()) {
-                    fut = it->second.body;
-                    it->second.last_used = ++s_asm_tess_clock;
-                } else {
-                    mine = std::make_shared<std::promise<std::shared_ptr<const aicm::AicmBody>>>();
-                    fut = mine->get_future().share();
-                    s_asm_tess_cache.emplace(key, AsmTessEntry{
-                        shape, fut, ++s_asm_tess_clock, true});
-                    trim_asm_tess_cache();
-                }
-            }
-            if (mine) {
-                try {
-                    const std::string disk_key = mesh_key.empty() ? std::string()
-                        : mesh_key + "|quality=" + std::to_string(qkey) + "|orientation=" +
-                              std::to_string(static_cast<int>(shape.Orientation()));
-                    std::shared_ptr<const aicm::AicmBody> mesh;
-                    {
-                        std::string stored;
-                        aicm::AicmBody decoded;
-                        if (!disk_key.empty() && asm_disk_cache::get("mesh", disk_key, stored) &&
-                            asm_disk_cache::decode_body(stored, decoded))
-                            mesh = std::make_shared<const aicm::AicmBody>(std::move(decoded));
-                    }
-                    if (!mesh) {
-                        mesh = std::make_shared<const aicm::AicmBody>(build());
-                        if (!disk_key.empty())
-                            asm_disk_cache::put("mesh", disk_key, asm_disk_cache::encode_body(*mesh));
-                    }
-                    mine->set_value(std::move(mesh));
-                    {
-                        std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
-                        auto it = s_asm_tess_cache.find(key);
-                        if (it != s_asm_tess_cache.end()) it->second.in_flight = false;
-                        trim_asm_tess_cache();
-                    }
-                } catch (...) {
-                    mine->set_exception(std::current_exception());
-                    // A failed tessellation is not cached; the next caller retries.
-                    std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
-                    s_asm_tess_cache.erase(key);
-                    trim_asm_tess_cache();
-                }
-            }
-            return fut.get();  // rethrows for every waiter
-        };
-        // Tessellate at identity so every placement can reuse the mesh. Component bodies come
-        // from the process-wide load cache, shared with every open assembly (each meshing at
-        // its own display quality on its own threads) and with anything that reads them; mesh
-        // a copy (mesh kept, so faces already meshed as requested are not redone) instead of
-        // rewriting their triangulation and edge polygons in place.
-        auto tessellate_local = [&](const TopoDS_Shape& shape, const float color[3]) {
-            const TopoDS_Shape local_shape = BRepBuilderAPI_Copy(
-                shape.Located(TopLoc_Location()), Standard_False, Standard_True).Shape();
-            const ::geom::DisplayDeflections d =
-                ::geom::display_deflections(s.display_quality, local_shape);
-            return ::geom::tessellate_body(local_shape, 0, std::string(), color, d.lin, d.ang);
-        };
-        // A nested sub-assembly's compound children, when each has its own content identity
-        // and a rigid placement: those are meshed (and cached) one body at a time, so editing
-        // one part re-meshes that part, not the whole sub-assembly.
-        auto mesh_children = [&](const AsmBodyOut& body) {
-            std::vector<TopoDS_Shape> children;
-            if (body.body_mesh_keys.size() < 2 || body.shape_local.ShapeType() != TopAbs_COMPOUND)
-                return children;
-            for (TopoDS_Iterator it(body.shape_local); it.More(); it.Next()) {
-                const gp_Trsf t = it.Value().Location().Transformation();
-                if (std::abs(t.ScaleFactor() - 1.0) >= 1e-12 || t.IsNegative()) return decltype(children){};
-                children.push_back(it.Value());
-            }
-            if (children.size() != body.body_mesh_keys.size()) children.clear();
-            return children;
-        };
-        // One component's mesh at identity.
-        auto local_mesh_of = [&](const AsmBodyOut& body) -> std::shared_ptr<const aicm::AicmBody> {
-            const float color[3] = {body.color[0], body.color[1], body.color[2]};
-            const std::vector<TopoDS_Shape> children = mesh_children(body);
-            if (children.empty())
-                return mesh_cached(body.shape_local, body.mesh_key,
-                                   [&] { return tessellate_local(body.shape_local, color); });
-            // Concatenating per-body meshes reproduces tessellate_body's face/edge/vertex
-            // numbering exactly when no placed sub-shape is shared between bodies (the
-            // compound's index maps are then the bodies' maps in order). Shared topology
-            // shows as fewer compound faces/edges/vertices: mesh the compound whole then.
-            return mesh_cached(body.shape_local, std::string(), [&]() -> aicm::AicmBody {
-                aicm::AicmBody out;
-                std::copy(color, color + 3, out.color);
-                for (std::size_t i = 0; i < children.size(); ++i) {
-                    const TopoDS_Shape& child = children[i];
-                    aicm::AicmBody part = *mesh_cached(
-                        child, body.body_mesh_keys[i],
-                        [&] { return tessellate_local(child, color); });
-                    const gp_Trsf t = child.Location().Transformation();
-                    if (t.Form() != gp_Identity) ::geom::transform_body_rigid(part, t);
-                    const auto face_base = static_cast<uint32_t>(out.faces.size());
-                    const auto edge_base = static_cast<uint32_t>(out.edges.size());
-                    const auto vert_base = static_cast<uint32_t>(out.verts.size());
-                    const uint32_t tri_base = out.n_tris(), node_base = out.n_verts();
-                    const uint32_t pt_base = out.total_edge_pts();
-                    out.pos.insert_end(part.pos.cbegin(), part.pos.cend());
-                    out.nrm.insert_end(part.nrm.cbegin(), part.nrm.cend());
-                    out.edge_pts.insert_end(part.edge_pts.cbegin(), part.edge_pts.cend());
-                    std::vector<uint32_t> idx(part.idx.cbegin(), part.idx.cend());
-                    for (uint32_t& v : idx) v += node_base;
-                    out.idx.insert_end(idx.begin(), idx.end());
-                    std::vector<aicm::FaceRec> faces(part.faces.cbegin(), part.faces.cend());
-                    for (aicm::FaceRec& f : faces) { f.face_id += face_base; f.first_tri += tri_base; }
-                    out.faces.insert_end(faces.begin(), faces.end());
-                    std::vector<aicm::EdgeRec> edges(part.edges.cbegin(), part.edges.cend());
-                    for (aicm::EdgeRec& e : edges) { e.edge_id += edge_base; e.first_pt += pt_base; }
-                    out.edges.insert_end(edges.begin(), edges.end());
-                    std::vector<aicm::VertRec> verts(part.verts.cbegin(), part.verts.cend());
-                    for (aicm::VertRec& v : verts) v.vertex_id += vert_base;
-                    out.verts.insert_end(verts.begin(), verts.end());
-                }
-                TopTools_IndexedMapOfShape faces, edges, verts;
-                TopExp::MapShapes(body.shape_local, TopAbs_FACE, faces);
-                TopExp::MapShapes(body.shape_local, TopAbs_EDGE, edges);
-                TopExp::MapShapes(body.shape_local, TopAbs_VERTEX, verts);
-                if (static_cast<std::size_t>(faces.Extent()) != out.faces.size() ||
-                    static_cast<std::size_t>(edges.Extent()) != out.edges.size() ||
-                    static_cast<std::size_t>(verts.Extent()) != out.verts.size())
-                    return tessellate_local(body.shape_local, color);
-                return out;
-            });
-        };
         // Mesh the components this pass cannot replay side by side. BRepMesh already spreads
         // one body's faces over threads, but a cold assembly is dominated by a few heavy
         // parts meshed one after another (HERC rover front half: two wheel corners were 60%
@@ -765,9 +768,8 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                         try {
                             const Unit& unit = units[u];
                             meshes[u] = unit.mesh_key
-                                ? mesh_cached(unit.shape, *unit.mesh_key,
-                                              [&] { return tessellate_local(unit.shape, neutral); })
-                                : local_mesh_of(*unit.body);
+                                ? mesh_leaf(unit.shape, *unit.mesh_key, neutral, s.display_quality)
+                                : assembly_local_mesh(*unit.body, s.display_quality);
                         } catch (...) {
                             // The serial pass retries this body and reports the failure.
                         }
@@ -780,7 +782,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             // Concatenate each nested sub-assembly from its now-cached bodies, on this thread.
             for (const AsmBodyOut* body : assembled) {
                 try {
-                    prefetched.emplace(body, local_mesh_of(*body));
+                    prefetched.emplace(body, assembly_local_mesh(*body, s.display_quality));
                 } catch (...) {
                     // The serial pass retries this body and reports the failure.
                 }
@@ -817,7 +819,8 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                     local_mesh = cached->second.local_mesh;
                 if (!local_mesh) {
                     const auto pre = prefetched.find(&body);
-                    local_mesh = pre != prefetched.end() ? pre->second : local_mesh_of(body);
+                    local_mesh = pre != prefetched.end() ? pre->second
+                                                         : assembly_local_mesh(body, s.display_quality);
                 }
                 const auto proto = prototypes.emplace(
                     local_mesh.get(), static_cast<std::uint32_t>(prototypes.size() + 1));

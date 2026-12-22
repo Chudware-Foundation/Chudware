@@ -207,7 +207,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the "
             "part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet "
             "radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent "
-            "body). Blind cuts follow the sketch normal unless flipped. Author relations and critical "
+            "body). Booleans take a target a and one or more tools b. Transform copies need no merge. "
+            "Blind cuts follow the sketch normal unless flipped. Author relations and critical "
             "dimensions before auto_define fills residual freedom. Check profiles with check_sketch "
             "before extruding."
         ),
@@ -839,12 +840,16 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry. "
-            "For assembly or solid body IDs set component_colors=true alone on one exterior "
-            "view. Turn it off for sections, depth, target, highlight, grid or exploded views. "
+            "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry "
+            "or to distinguish touching components that share a face ID. "
+            "Use view='grid' for face IDs or four angles of an explicit section. "
+            "On assemblies its caption pairs each face ID with a component (F… on k2). "
+            "For visible ID tags set component_colors=true alone on one exterior view. "
+            "Colors can repeat. Check the caption for missing tags. Turn colors off for sections, "
+            "depth, target, highlight, grid or exploded views. "
             "Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points "
             "toward the camera. Use depth='color' for recesses. Combine it with "
-            "section={plane:'top',offset:12} for depth behind a cut in mm. "
+            "section={plane:'top',offset:12} for face-on depth in mm, below wide cuts. "
             "target frames a feature ID, face SID, component or point. highlight keeps the "
             "frame. annotate=false hides labels. Verify dimensions with measure_between. "
             "PCB views include 'copper'. See cad_guide('review')."

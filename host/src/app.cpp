@@ -4721,7 +4721,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       static std::mutex dedupeMtx;
       static std::map<std::string, std::chrono::steady_clock::time_point>
           lastToast;
-      const std::string key = method + "\x1f" + err;
+      // Without the Python services every background feature (PLM, skills,
+      // subscription, prompts) fails with the same cause: one toast, not one
+      // per method.
+      const bool noWorker = err.find("worker not started") != std::string::npos;
+      const std::string key = noWorker ? err : method + "\x1f" + err;
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lk(dedupeMtx);
       auto it = lastToast.find(key);
@@ -4735,6 +4739,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                   ? std::next(old)
                   : lastToast.erase(old);
       lastToast[key] = now;
+    }
+    if (err.find("worker not started") != std::string::npos) {
+      st.toast(ui::ToastLevel::Error,
+               "Python services are not running, so " + method +
+                   " and other background features are unavailable. Use "
+                   "Chudware \xe2\x96\xb8 Repair runtime to reinstall them.");
+      return;
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });

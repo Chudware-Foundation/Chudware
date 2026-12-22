@@ -1,5 +1,6 @@
 #include "document_test_helpers.h"
 #include <doctest/doctest.h>
+#include <array>
 #include "doc/assembly.h"
 #include "doc/document.h"
 #include "doc/picks.h"
@@ -1656,6 +1657,51 @@ TEST_CASE("a sweep from the end cap of a helix coil fuses on, all of it") {
     REQUIRE(r.shapes.size() == 1);
     // The coil (166.567 mm^3) and the tail (3.539 mm^3) touch only on the cap.
     CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(170.106).epsilon(1e-4));
+}
+
+TEST_CASE("a point_normal plane with x_dir orients the sketch u axis") {
+    // A 10 x 2 rectangle drawn along u, extruded 1 mm: x_dir = +Y lays its long side on Y.
+    auto doc_for = [](const json& extra) {
+        json plane = {{"method", "point_normal"}, {"origin", {5, 5, 0}}, {"normal", {0, 0, 1}}};
+        plane.update(extra);
+        json rect = json::array({line("e1", -5, -1, 5, -1), line("e2", 5, -1, 5, 1),
+                                 line("e3", 5, 1, -5, 1), line("e4", -5, 1, -5, -1)});
+        json doc;
+        doc["features"] = json::array({
+            json{{"id", "f1"}, {"type", "plane"}, {"name", "Datum"}, {"params", plane}},
+            json{{"id", "f2"}, {"type", "sketch"}, {"name", "Rect"},
+                 {"params", {{"entities", rect}, {"constraints", json::array()}}},
+                 {"refs", {{"plane", "f1"}}}},
+            json{{"id", "f3"}, {"type", "extrude"}, {"name", "Block"}, {"params", {{"depth", 1}}},
+                 {"refs", {{"profile", json::array({json{{"kind", "region"}, {"sketch", "f2"},
+                                                         {"centroid", {0, 0}}}})}}}},
+        });
+        return doc;
+    };
+    auto extent = [&](const json& extra) {
+        CompileResult r = compile_document(doc_for(extra), json::object());
+        for (const auto& s : r.statuses)
+            if (!s.ok) MESSAGE("feature " << s.id << " error: " << s.error);
+        REQUIRE(r.ok);
+        render::DocMesh dm = parse(r);
+        REQUIRE(dm.bodies.size() == 1);
+        double lo[3], hi[3];
+        bbox(dm.bodies[0], lo, hi);
+        return std::array<double, 4>{hi[0] - lo[0], hi[1] - lo[1], 0.5 * (hi[0] + lo[0]),
+                                     0.5 * (hi[1] + lo[1])};
+    };
+    const auto fallback = extent(json::object());
+    CHECK(fallback[0] == doctest::Approx(10.0).epsilon(1e-3));
+    CHECK(fallback[1] == doctest::Approx(2.0).epsilon(1e-3));
+    // x_dir need not be unit or in the plane: it is projected.
+    const auto along_y = extent({{"x_dir", {0, 3, 2}}});
+    CHECK(along_y[0] == doctest::Approx(2.0).epsilon(1e-3));
+    CHECK(along_y[1] == doctest::Approx(10.0).epsilon(1e-3));
+    CHECK(along_y[2] == doctest::Approx(5.0).epsilon(1e-3));
+    CHECK(along_y[3] == doctest::Approx(5.0).epsilon(1e-3));
+
+    CompileResult bad = compile_document(doc_for({{"x_dir", {0, 0, 4}}}), json::object());
+    CHECK_FALSE(bad.ok);
 }
 
 // 9. THE USER'S REAL CASE (Documents/sweep-test.step+): an OPEN 3-segment polyline on

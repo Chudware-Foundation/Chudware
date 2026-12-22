@@ -103,6 +103,8 @@ void demoReviewTick(AppState& st);
 bool demoReviewEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void dwgOpenTick(AppState& st);
 bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
+void docShotTick(AppState& st);
+bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void explodeTick(AppState& st);
 bool explodeEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void featureStateTick(AppState& st);

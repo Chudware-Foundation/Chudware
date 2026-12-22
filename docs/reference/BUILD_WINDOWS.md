@@ -123,10 +123,16 @@ stage; the script restores its caller's location and compiler environment on suc
 failure. Visual Studio environment capture preserves Unicode without a shared temporary
 batch file. CI uses the same build trees with `host\build-windows`.
 
-MSVC/Ninja LTO builds use one concurrent link job by default, while compilation
-remains parallel. Concurrent engine-sized LTCG links exhausted the 8 GiB native
-verification guest (`C1002`/`LNK1257`); the shared link pool bounds that concurrency
-without disabling release optimization. An explicitly supplied
+MSVC/Ninja LTO builds run engine-sized links (`libchudware.dll`, `chudware.exe`)
+one at a time, while compilation remains parallel. Concurrent engine-sized LTCG links
+exhausted the 8 GiB native verification guest (`C1002`/`LNK1257`); an engine link
+peaks near 13 GiB. Every test executable is also an LTCG link, of 0.2 to 6 GiB, so
+the other links share a second pool sized at configure from physical memory: 16 GiB
+kept for an engine link, then one link per 6 GiB, at most one per two logical cores.
+Below 28 GiB every link runs alone, as before. Every LTO link runs code generation on
+8 threads (`/CGTHREADS:8`, the linker's maximum, against its default of 4), since
+the engine link cannot be split; the generated instructions are the same, only their
+layout in the file differs. An explicitly supplied
 `CMAKE_JOB_POOL_LINK` remains the caller's policy, and existing pool definitions
 are preserved. The generated miniz export and embedded firmware-source headers
 are content-stable across unchanged configuration, so reconfiguring does not

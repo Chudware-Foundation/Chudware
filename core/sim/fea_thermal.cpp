@@ -10,6 +10,7 @@
 // so the gradients are re-derived here from the same closed forms rather than shared.
 
 #include "sim/fea_thermal.h"
+#include "sim/tet10_jacobian.h"
 
 #include "sim/solver_threads.h"
 
@@ -363,24 +364,16 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     }
     // Validate the complete domain even when every temperature DOF is prescribed; a
     // fully-prescribed field must not turn a degenerate mesh into an apparent success.
-    const TetGauss4 preflight_gauss;
     for (int e = 0; e < n_elems; ++e) {
         if (tet10) {
             std::array<Vec3, 10> ep;
             for (int j = 0; j < 10; ++j) ep[j] = node_pt(tets[e * 10 + j]);
-            double sign = 0.0;
-            for (int g = 0; g < 4; ++g) {
-                Eigen::Matrix<double, 10, 3> grad;
-                double detJ = 0.0;
-                if (!tet10_grad_at(ep, preflight_gauss.pt[g][0],
-                                   preflight_gauss.pt[g][1],
-                                   preflight_gauss.pt[g][2], grad, detJ) ||
-                    !std::isfinite(detJ) || (sign != 0.0 && sign * detJ <= 0.0)) {
-                    res.error = "fea_thermal: degenerate or inverted element " +
-                                std::to_string(e);
-                    return res;
-                }
-                sign = detJ;
+            const double* nodes[10];
+            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
+            if (!tet10_jacobian_certified(nodes, 0.0)) {
+                res.error = "fea_thermal: degenerate or inverted element " +
+                            std::to_string(e);
+                return res;
             }
         } else {
             std::array<Vec3, 4> ep;
@@ -1137,21 +1130,21 @@ ThermalTransientResult fea_thermal_transient(
                 tn[j] = tets[e * 10 + j];
                 ep[j] = node_pt(tn[j]);
             }
+            const double* nodes[10];
+            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
             Eigen::Matrix<double, 10, 10> Ke =
                 Eigen::Matrix<double, 10, 10>::Zero();
-            double sign = 0.0;
+            const bool certified = tet10_jacobian_certified(nodes, 0.0);
             for (int g = 0; g < 4; ++g) {
                 Eigen::Matrix<double, 10, 3> dNxyz;
                 double detJ = 0.0;
-                if (!tet10_grad_at(ep, gauss.pt[g][0], gauss.pt[g][1],
-                                   gauss.pt[g][2], dNxyz, detJ) ||
-                    !std::isfinite(detJ) || (sign != 0.0 && sign * detJ <= 0.0)) {
+                if (!certified || !tet10_grad_at(ep, gauss.pt[g][0], gauss.pt[g][1],
+                                                 gauss.pt[g][2], dNxyz, detJ)) {
                     res.error =
                         "fea_thermal_transient: degenerate or inverted element " +
                         std::to_string(e);
                     return res;
                 }
-                sign = detJ;
                 Ke += (dNxyz * dNxyz.transpose()) *
                       (k_cond * std::abs(detJ) * gauss.w[g]);
             }

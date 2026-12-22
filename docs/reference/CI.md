@@ -22,7 +22,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
 | `runner-check.yml` | Manual, before tagging a release | A few minutes: runs one short job on each self-hosted machine a release or gate would use (`chudware-linux` in the release's `fedora:44` container, `WINDOWS_RUNNER_LABEL`, `WINDOWS_GATE_RUNNER_LABEL`), and reports its CPUs, memory, free disk and compiler cache. A stale job-started hook, an offline runner, a full disk or a lost cache fails or warns here, not hours into a release. |
 | `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts it, checks that the first start downloads and sets up the copilot runtime and every helper program by itself (about 3 GB, 11.4 GB on disk; a user can pause it from the status bar), uninstalls it, and runs the Windows App Certification Kit. |
-| `installer-check.yml` | Manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
+| `installer-check.yml` | Called by `release.yml` when the installers changed since the last published release (`RELEASE_INSTALLER_CHECKS`: `auto`, `always` or `never`); manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
 | `self-host.yml` | Push to `master` that changes the deployment (`web/`), the daemon or worker the image starts, or what it installs; push of a `v*` tag excluding `v*-store.*`; manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 The Windows jobs build the core independently. The Python job builds the runtime
@@ -55,10 +55,10 @@ gh workflow run self-host.yml --ref master
 then the checkpoint is run again. Between checkpoints, test a change locally with the
 suite for its area (`scripts/testbox.py --suite <name>`).
 
-On Windows a release tag builds and packages even when tests fail: `release.yml` lists
-the failing tests in the run summary and keeps them in the `windows-test-results`
-artifact. The Linux leg still requires passing tests, because its signed release
-evidence records them.
+On Windows a release tag builds only the programs it ships and runs no test suites: with
+LTO each test program is a slow link of its own, and the Windows gate runs the suites on
+the tagged commit before publish. The Linux leg still requires passing tests, because its
+signed release evidence records them.
 
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
 The Linux workflow sets `CHUDWARE_RUN_MODELING=full` to run the modeling
@@ -130,6 +130,17 @@ gates and releases use the same pinned ccache tool and persistent 12 GB cache
 in the runner account's local profile. Different compiler flags, including
 LTO, still produce separate objects.
 
+Releases get their hits only on the owner's machines. GitHub scopes an Actions
+cache to the ref that saved it, and a tag sees only its own entries and
+`master`'s, so a hosted release job always compiles from scratch: it has no
+cache of its own and cannot use a gate's, because the gates compile with
+`CHUDWARE_DEVELOPER_BUILD=ON`, a definition every object hashes. On `hunter-pc`
+the Linux job keeps its cache in the runner's tool directory, which survives
+between jobs (its temp directory does not); `thinkpad-t14` and `yakub-pc` keep
+theirs in the runner account's profile. The release version reaches only the generated `chudware_version.h`
+and the Windows version resources, so a second release on the same machine
+recompiles just the few files that include that header.
+
 ### ONNX Runtime archive
 
 The core configure downloads a prebuilt ONNX Runtime archive from GitHub
@@ -143,8 +154,10 @@ CMake still checks the file against the pinned `URL_HASH` and downloads it
 itself when the file is absent or does not match, so the action cannot change
 what is built. Its version and hashes must follow the Polyhedral-FEA pin; a
 stale value only loses the cache. The cache entry is dropped after seven days
-without a run. The self-host image build downloads the archive inside
-`docker build` and is not covered.
+without a run. A self-hosted runner keeps the archive beside its checkout and
+uses that copy, after checking its SHA-256, without asking the Actions cache.
+The self-host image build downloads the archive inside `docker build` and is not
+covered.
 
 ## Secrets and variables
 
@@ -236,8 +249,8 @@ The gates build Windows without LTO; only `release.yml` links the Windows engine
 with LTO, on the owner's build machine. The Windows and Linux jobs stage the Python
 sidecars themselves, in a minute or two: the pinned CPython runtime with the packages
 installed and Chudware's modules as bytecode (`packaging/stage_python_runtime.py`).
-Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
-`windows-2025` without LTO, and `store-check.yml` then tests the package.
+Microsoft Store tags (`v*-store.N`) build the same way on the same machine, so they share
+its compiler cache, and `store-check.yml` then tests the package on a clean `windows-2025`.
 
 ## Release build machines
 

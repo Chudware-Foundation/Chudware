@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,20 @@ ISS_SCRIPT = REPO / "packaging" / "windows" / "chudware.iss"
 VERSION_RE = re.compile(r'^#define CHUDWARE_VERSION\s+"([^"]+)"$', re.MULTILINE)
 
 
+# Staging copies tens of thousands of small files (most of them the sidecars' Python
+# libraries). One at a time, the copy waits on every file open and antivirus scan in turn.
+_COPY_WORKERS = max(1, min(16, os.cpu_count() or 1))
+
+
+def _copy_files(pairs: list[tuple[Path, Path]]) -> None:
+    """``shutil.copy2`` every (source, destination) pair, creating parents first."""
+    for parent in sorted({destination.parent for _, destination in pairs}):
+        parent.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=_COPY_WORKERS) as pool:
+        for _ in pool.map(lambda pair: shutil.copy2(*pair), pairs):
+            pass
+
+
 def _copy_required(source: Path | None, destination: Path, label: str) -> None:
     if source is None or not source.is_file() or source.is_symlink():
         raise RuntimeError(f"required compiled {label} not found or unsafe: {source}")
@@ -147,10 +162,19 @@ def _copy_sidecars(worker_bin: Path | None, mcp_bin: Path | None, destination: P
                 or program.name != name or program.parent != (worker_bin or program).parent):
             raise RuntimeError(f"required compiled {label} not found or unsafe: {program}")
     folder = worker_bin.parent
+    if destination.exists():
+        raise FileExistsError(f"sidecar destination already exists: {destination}")
+    destination.mkdir(parents=True)
+    pairs: list[tuple[Path, Path]] = []
     for source in folder.rglob("*"):
         if source.is_symlink():
             raise RuntimeError(f"unsafe sidecar symlink: {source}")
-    shutil.copytree(folder, destination)
+        target = destination / source.relative_to(folder)
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            pairs.append((source, target))
+    _copy_files(pairs)
 
 
 def _runtime_file_allowed(relative: Path) -> bool:
@@ -220,6 +244,7 @@ def stage_compiled_payload(
             raise RuntimeError(
                 f"bundled browser files beside {host_bin}: {', '.join(found)}"
             )
+    pairs: list[tuple[Path, Path]] = []
     for source in sorted(runtime_root.rglob("*")):
         relative = source.relative_to(runtime_root)
         if source.is_symlink():
@@ -228,9 +253,8 @@ def stage_compiled_payload(
             continue
         if not _runtime_file_allowed(relative):
             continue
-        target = dst / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        pairs.append((source, dst / relative))
+    _copy_files(pairs)
     _copy_required(hostd_bin, dst / "chudware-hostd.exe", "host daemon")
     _copy_sidecars(worker_bin, mcp_bin, dst / "sidecars")
     _copy_required(REPO / "services" / "agent" / "omp_extension.ts",
@@ -614,7 +638,17 @@ def main(argv: list[str]) -> int:
         "--created-at",
         help="canonical UTC timestamp; defaults reproducibly from inputs",
     )
-    ap.add_argument("--version", help="override version-header discovery")
+    ap.add_argument(
+        "--version",
+        help="override version-header discovery; with --finalize-signing, the version "
+        "the MSI of --msi-out requires the signed manifest to carry",
+    )
+    ap.add_argument(
+        "--msi-out",
+        type=Path,
+        help="also build the MSI into this directory, alongside Inno Setup",
+    )
+    ap.add_argument("--wix", type=Path, help="wix.exe for --msi-out (default: WIX or PATH)")
     ap.add_argument("--host-bin", type=Path, default=HOST_EXE)
     ap.add_argument("--uninstall-helper-bin", type=Path, default=UNINSTALL_HELPER_EXE)
     ap.add_argument(
@@ -638,6 +672,8 @@ def main(argv: list[str]) -> int:
     )
     args = ap.parse_args(argv)
     try:
+        if args.msi_out is not None and args.payload_only:
+            raise RuntimeError("--msi-out cannot be combined with --payload-only")
         if args.finalize_signing is not None:
             if args.payload_signature is not None:
                 raise RuntimeError(
@@ -678,15 +714,32 @@ def main(argv: list[str]) -> int:
             )
             res["version"] = version
         if not args.payload_only:
-            installer = compile_installer(
-                args.out, Path(res["dist"]), version, args.release_public_key
-            )
-            res["installer"] = str(installer)
-            res["artifact_signing_request"] = str(
-                write_artifact_signing_request(
-                    installer, str(res["key_id"]), version, "windows", "x86_64"
+            # Inno Setup and WiX only read the finalized payload, and each re-verifies it
+            # before and after compiling, so they compile at the same time.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                msi_job = None
+                if args.msi_out is not None:
+                    from services.installer.build_msi import build_msi
+
+                    msi_job = pool.submit(
+                        build_msi,
+                        Path(res["dist"]),
+                        args.msi_out,
+                        version=args.version or version,
+                        release_public_key=args.release_public_key,
+                        wix=args.wix,
+                    )
+                installer = compile_installer(
+                    args.out, Path(res["dist"]), version, args.release_public_key
                 )
-            )
+                res["installer"] = str(installer)
+                res["artifact_signing_request"] = str(
+                    write_artifact_signing_request(
+                        installer, str(res["key_id"]), version, "windows", "x86_64"
+                    )
+                )
+                if msi_job is not None:
+                    res["msi"] = str(msi_job.result())
     except (
         OSError,
         RuntimeError,

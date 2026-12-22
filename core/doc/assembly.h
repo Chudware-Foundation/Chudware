@@ -281,4 +281,10 @@ gp_Trsf placed_world_trsf(const AsmBodyOut& body,
 std::string component_pick_owner(const nlohmann::json& asm_doc, const std::string& base_dir,
                                  const AsmBodyOut& body, const std::string& kind, int topo_id);
 
+// Resolve a query's picks together, reusing local and compiled topology maps. Results
+// correspond to topo_ids in order, including missing owners and repeated selections.
+std::vector<std::string> component_pick_owners(const nlohmann::json& asm_doc,
+    const std::string& base_dir, const AsmBodyOut& body, const std::string& kind,
+    std::vector<int> topo_ids);
+
 }  // namespace chudware::doc

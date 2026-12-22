@@ -287,6 +287,8 @@ inline const std::vector<ModelInfo>& builtinModels() {
         {PROV_GEMINI, "gemini-3.5-flash", "Gemini 3.5 Flash", true, true},
         // Offline fallback metadata; OMP catalog is authoritative online. Claude < 5.1 and
         // GPT < 6 are policy-hidden (isLegacyGenerationModel) and so never listed here.
+        {PROV_ANTHROPIC, "claude-opus-5-6", "Claude Opus 5.6", true, true},
+        {PROV_ANTHROPIC, "claude-sonnet-5-6", "Claude Sonnet 5.6", true, true},
         {PROV_ANTHROPIC, "claude-opus-5-5", "Claude Opus 5.5", true, true},
         {PROV_ANTHROPIC, "claude-sonnet-5-5", "Claude Sonnet 5.5", true, true},
         {PROV_ANTHROPIC, "claude-haiku-5-5", "Claude Haiku 5.5", true, true},

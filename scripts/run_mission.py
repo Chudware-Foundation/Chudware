@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORKER_PY = REPO_ROOT / ".venv-mcp" / "bin" / "python"
+WORKER_PY = REPO_ROOT / ".venv-mcp" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 PREVIEW = 110
 
 
