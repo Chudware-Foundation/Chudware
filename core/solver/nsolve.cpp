@@ -114,7 +114,7 @@ int numeric_rank(const Eigen::MatrixXd& J, double tol) {
 }
 
 // Row indices of J that are dependent on earlier-registered rows (chronological
-// attribution). Exact / oracle path. Interactive mode uses dependent_rows_colpiv below.
+// attribution).
 // What is left of a row after projecting out the basis decides it; numeric_rank only
 // settles rows near its threshold. A QR per row took most of a minute on a 280-line outline.
 std::vector<int> dependent_rows(const Eigen::MatrixXd& J, int rank, double tol) {
@@ -161,40 +161,6 @@ std::vector<int> dependent_rows(const Eigen::MatrixXd& J, int rank, double tol) 
         basis_rows.push_back(ri);
         col_sq = candidate_sq;
     }
-    return dep;
-}
-
-// Interactive redundant-row attribution: one ColPivQR on J^T so the
-// first `rank` pivot columns of J^T are the independent rows of J (in pivot order,
-// which is NOT chronological). To keep chronological blame ("later constraint is
-// redundant"), walk rows in registration order and mark a row dependent when it is
-// NOT among the independent set, once the independent set is saturated — same
-// end semantics as dependent_rows for the common case where rank is exact.
-//
-// Concrete algorithm: QR with column pivoting on J^T (n × m); the first `rank`
-// permutation entries are independent row indices of J. Any row not in that set
-// is dependent. Slightly coarser than the growing-QR chronological walk when
-// several rows enter together, but matches for well-separated constraints and is
-// O(one QR) instead of O(m) QRs — what the interactive drag budget needs.
-std::vector<int> dependent_rows_colpiv(const Eigen::MatrixXd& J, int rank, double tol) {
-    (void)tol;
-    const int m = static_cast<int>(J.rows());
-    std::vector<int> dep;
-    if (rank >= m || m == 0) return dep;
-    if (rank <= 0) {
-        for (int i = 0; i < m; ++i) dep.push_back(i);
-        return dep;
-    }
-    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(J.transpose());
-    const Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic> P = qr.colsPermutation();
-    std::vector<char> indep(static_cast<size_t>(m), 0);
-    const int take = std::min(rank, m);
-    for (int i = 0; i < take; ++i) {
-        const int ri = static_cast<int>(P.indices()(i));
-        if (ri >= 0 && ri < m) indep[static_cast<size_t>(ri)] = 1;
-    }
-    for (int ri = 0; ri < m; ++ri)
-        if (!indep[static_cast<size_t>(ri)]) dep.push_back(ri);
     return dep;
 }
 
@@ -800,11 +766,7 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
     if (n >= RowSpace::kLarge) rows = RowSpace::of(J, tol);
     const int rank = rows ? rows->rank() : numeric_rank(J, tol);
     const int dof = n - rank;
-    // Interactive analyze uses a single ColPivQR attribution; the
-    // exact path keeps the chronological growing-QR walk for oracle parity.
-    std::vector<int> redundant = rows         ? rows->dependent()
-                                 : interactive_ ? dependent_rows_colpiv(J, rank, tol)
-                                                : dependent_rows(J, rank, tol);
+    std::vector<int> redundant = rows ? rows->dependent() : dependent_rows(J, rank, tol);
 
     // Which constraints does each dependent row duplicate or contradict? Express the row in
     // the basis of independent rows (unique, since that basis has full row rank); the basis
