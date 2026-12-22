@@ -222,6 +222,12 @@
     "ipc_transport_windows": [
       "test_ipc_transport_win"
     ],
+    "mesher_contact": [
+      "test_mesher_advanced"
+    ],
+    "mesher_thin_parts": [
+      "test_mesher_advanced"
+    ],
     "probe": [
       "chudware_probe"
     ],

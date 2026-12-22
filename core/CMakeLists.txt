@@ -1575,7 +1575,7 @@ if(CHUDWARE_WITH_OCCT)
     # The longest test of the suite, so its cases run as three tests side by side.
     # mesher_advanced takes every case the other two do not name: a new case always runs.
     set(_mesher_contact "contact:*")
-    set(_mesher_thin "thin ring*,camera cradle*,prop guard*,a gap narrower*")
+    set(_mesher_thin "thin ring*,camera cradle*,prop guard*")
     add_test(NAME mesher_advanced COMMAND test_mesher_advanced "-tce=${_mesher_contact},${_mesher_thin}")
     add_test(NAME mesher_contact COMMAND test_mesher_advanced "-tc=${_mesher_contact}")
     add_test(NAME mesher_thin_parts COMMAND test_mesher_advanced "-tc=${_mesher_thin}")
