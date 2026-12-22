@@ -23,6 +23,16 @@ namespace {
 const char* const kEmDash = "\xe2\x80\x94";
 }  // namespace
 
+void catchUpStudyRevision(AppState& st, const std::string& docId, int revision) {
+    if (st.docMirror.docId() != docId || revision <= st.docMirror.revision()) return;
+    st.rpc.call("doc_tree", {{"doc_id", docId}}, [&st, docId](const core::RpcResult& r) {
+        if (st.docMirror.docId() != docId || !r.ok || !r.result.is_object() ||
+            r.result.value("revision", -1) <= st.docMirror.revision())
+            return;
+        st.docMirror.ingestTreeResponse(r.result);
+    });
+}
+
 void exportReport(AppState& st, const json& study, const json& result,
                   const json& probes, const json& plots) {
     std::string name = jstr(study, "name", "Simulation");
@@ -307,6 +317,7 @@ void StudyRecordStore::saveRecord(AppState& st, Slot& slot, json record) {
                         }
                         st.markHumanEdit(docId, r.result.value("revision", 0));
                         adoptStudyRevision(st, docId, r.result);
+                        catchUpStudyRevision(st, docId, r.result.value("revision", 0));
                     },
                     15000);
         return;
@@ -331,6 +342,7 @@ void StudyRecordStore::saveRecord(AppState& st, Slot& slot, json record) {
                     upsertLocal(saved);
                     st.markHumanEdit(docId, r.result.value("revision", 0));
                     adoptStudyRevision(st, docId, r.result);
+                    catchUpStudyRevision(st, docId, r.result.value("revision", 0));
                     if (sp->resave) {
                         sp->resave = false;
                         json next = std::move(sp->pending);
@@ -363,6 +375,7 @@ void StudyRecordStore::deleteRecord(AppState& st, Slot& slot) {
                     }
                     st.markHumanEdit(docId, r.result.value("revision", 0));
                     adoptStudyRevision(st, docId, r.result);
+                    catchUpStudyRevision(st, docId, r.result.value("revision", 0));
                 },
                 15000);
 }

@@ -664,19 +664,6 @@ inline bool simOriginActive(const AppState &st, const SimManager *manager,
          st.docMirror.docId() == docId;
 }
 
-// A study write advances the document revision without a new model. The engine tells only the
-// other clients, so pull the tree here; otherwise the next model edit is refused as stale.
-inline void catchUpStudyRevision(AppState &st, const std::string &docId, int revision) {
-  if (st.docMirror.docId() != docId || revision <= st.docMirror.revision())
-    return;
-  st.rpc.call("doc_tree", {{"doc_id", docId}}, [&st, docId](const core::RpcResult &r) {
-    if (st.docMirror.docId() != docId || !r.ok || !r.result.is_object() ||
-        r.result.value("revision", -1) <= st.docMirror.revision())
-      return;
-    st.docMirror.ingestTreeResponse(r.result);
-  });
-}
-
 inline bool simDocOpen(const AppState &st, const std::string &docId) {
   return std::any_of(st.docTabs.begin(), st.docTabs.end(),
                      [&](const AppState::DocTab &tab) {
