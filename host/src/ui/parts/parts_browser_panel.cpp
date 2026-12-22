@@ -447,11 +447,10 @@ void startLoginWizard(AppState& st, const std::string& site) {
                 if (reason == "wizard_active")
                     st.rpc.call("login_wizard_stop", {}, [](const core::RpcResult&) {});
                 w.setupError = embedSetup
-                                   ? "Embedded browser unavailable — Playwright/Chromium not installed"
+                                   ? "The sign-in browser is not ready"
                                    : "Sign-in wizard is busy — close it and try again";
                 w.setupHint  = hint.empty()
-                                   ? "Run Settings > Repair runtime, or: pip install playwright && "
-                                     "playwright install chromium"
+                                   ? "Choose Settings > Repair runtime. Chudware sets the browser up again."
                                    : hint;
                 st.toast(ui::ToastLevel::Error, w.setupError);
                 return;

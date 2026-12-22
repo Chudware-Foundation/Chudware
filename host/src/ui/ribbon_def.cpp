@@ -1257,9 +1257,9 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
             return disabled(why.c_str());
         }
     if (id == "sim_new_freqresp" && c.vibrationCapabilityKnown && !c.vibrationCapabilityAvailable)
-        return disabled("Install the vibration post-processing solver.");
+        return disabled("The frequency response solver did not load. Restart Chudware, then try again.");
     if (id == "sim_new_thermal" && c.thermalCfdCapabilityKnown && !c.thermalCfdCapabilityAvailable)
-        return disabled("Thermal CFD is not supported by the current flow backend; use Thermal FEA.");
+        return disabled("The flow solver on this computer cannot include heat. Use Thermal FEA.");
     if (id == "sim_em_run") {
         if (!c.emAnalysisOpen) return disabled("Open an EM analysis first.");
         if (!c.emCapabilityKnown)
@@ -1267,7 +1267,7 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
                                 ? "Could not determine EM solver capability; check the connection."
                                 : "Waiting for the EM solver capability check.");
         if (!c.emCapabilityAvailable)
-            return disabled("Install an electromagnetics solver that supports this analysis.");
+            return disabled("The electromagnetics solver did not load. Restart Chudware, then try again.");
     }
 
     if (id == "sim_modal_options" && !c.hasModalStudy)

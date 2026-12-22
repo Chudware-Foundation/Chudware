@@ -42,6 +42,7 @@
 #include "ui/parts/parts_widgets.h"  // b64decode for QR data URLs
 #include "ui/web_capabilities.h"     // openExternalHttpUrl — "View page" on a model candidate
 #include "ui/widgets/kit.h"          // ui::kit::elide
+#include "util/managed_tools.h"
 
 namespace ui {
 namespace reveng {
@@ -1151,9 +1152,9 @@ void drawBuildFromDocsCard(AppState& st) {
     kit::SectionHeader("Datasheet or drawing");
     const char* doclingHint = nullptr;
     if (!capPresent("docling", &doclingHint)) {
-        kit::InlineStatus(doclingHint ? doclingHint
-                                      : "The datasheet reader is not installed (pip install "
-                                        "docling, or pdfplumber for text-only tables).",
+        static const std::string notReady = chudware::platform::toolNotReady(
+            "The datasheet reader", "The datasheet reader (docling) was not found.");
+        kit::InlineStatus(doclingHint ? doclingHint : notReady.c_str(),
                           kit::Level::Warn);
     } else {
         const std::string dropped = dropZone(

@@ -127,8 +127,8 @@ bool SimManager::handleEmCommand(AppState &st, const std::string &cmdId) {
   if (emStatus_ == 0)
     probeEmStatus(st);
   if (emStatus_ < 0 && cmdId == "sim_em_run") {
-    st.toast(ui::ToastLevel::Warn, "Install an electromagnetics solver before "
-                                  "running. Setup remains editable.");
+    st.toast(ui::ToastLevel::Warn, "The electromagnetics solver did not load. Restart Chudware, "
+                                  "then try again. You can still edit the setup.");
     return true;
   }
   // Setup remains editable offline; native capability checks still gate Run.
@@ -539,10 +539,10 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
   }
   if (params.contains("solver")) {
     if (!params["solver"].is_string())
-      return fail("Choose a listed analysis backend.");
+      return fail("Choose a listed analysis solver.");
     const std::string requested = params["solver"].get<std::string>();
     if (requested == "auto" || requested.empty())
-      return fail("Choose one analysis backend.");
+      return fail("Choose one analysis solver.");
     bool supported = false;
     for (const auto &solver : sim::jarr(emStatusResult_, "solvers"))
       if (sim::jstr(solver, "name") == requested &&
@@ -551,7 +551,7 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
         supported = std::find(caps.begin(), caps.end(), emAnalysis(fi)) != caps.end();
       }
     if (!supported)
-      return fail("This backend is unavailable or does not offer the active analysis.");
+      return fail("This solver is unavailable or does not offer the active analysis.");
   }
   const auto defaults = emStatusResult_.find("defaults");
   std::string effectiveSolver;
@@ -565,13 +565,13 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
        params.contains("end_criteria") ||
        (!eigen && !driven && (params.contains("f_start_ghz") ||
                              params.contains("f_stop_ghz") || params.contains("n_freq")))))
-    return fail("Full-wave settings need the openEMS backend.");
+    return fail("Full-wave settings need the openEMS solver.");
   if (params.contains("t_max_ns") && effectiveSolver != "analytic-uniform")
-    return fail("An end time needs the analytic backend.");
+    return fail("An end time needs the analytic solver.");
   if (params.contains("geometry") && effectiveSolver != "openems")
-    return fail("STL geometry needs the openEMS backend.");
+    return fail("STL geometry needs the openEMS solver.");
   if (params.value("fields", false) && effectiveSolver != "builtin-fdfd")
-    return fail("Field maps need the built-in FDFD backend.");
+    return fail("Field maps need the built-in FDFD solver.");
   // Validation is atomic: only native controls accepted above reach the state/request.
   em_.nativeParameters[fi] = params;
   em_.nativeParameters[fi].erase("standard");
@@ -697,9 +697,9 @@ const char *SimManager::emRunBlocker() const {
     return at(kEmFocusStl, "Pick an existing .stl file or clear it.");
   if (emStatus_ < 0)
     return gEmProbeUnanswered ? "The electromagnetics solver did not answer. Check again above."
-                              : "Install an EM backend before running; setup remains editable.";
+                              : "The electromagnetics solver did not load. Restart Chudware, then try again.";
   if (emStatus_ == 0)
-    return "Wait for the electromagnetics backend capability check.";
+    return "Wait while Chudware checks the electromagnetics solver.";
   const int fi = static_cast<int>(emForm_);
   const auto &native = em_.nativeParameters[fi];
   const auto defaults = emStatusResult_.find("defaults");
@@ -711,7 +711,7 @@ const char *SimManager::emRunBlocker() const {
     requested = &(*defaults)[emAnalysis(fi)];
   if (!requested || !requested->is_string() ||
       requested->get_ref<const std::string &>().empty() || *requested == "auto")
-    return at(kEmFocusBackend, "Select an installed analysis backend.");
+    return at(kEmFocusBackend, "Choose a solver.");
   bool available = false;
   const auto solvers = emStatusResult_.find("solvers");
   if (solvers != emStatusResult_.end() && solvers->is_array())
@@ -725,9 +725,9 @@ const char *SimManager::emRunBlocker() const {
                   std::find(caps->begin(), caps->end(), emAnalysis(fi)) != caps->end();
     }
   if (!available)
-    return at(kEmFocusBackend, "Select an installed backend that supports this analysis.");
+    return at(kEmFocusBackend, "Choose a solver that can run this analysis.");
   if (em_.stlPath[0] && emForm_ != EmForm::Eigenmode && *requested != "openems")
-    return at(kEmFocusBackend, "Select a full-wave backend to use STL geometry.");
+    return at(kEmFocusBackend, "Choose the full-wave solver (openEMS) to use an STL shape.");
   if (*requested == "openems" && em_.stdIdx < 0 && em_.shape == 1)
     return at(kEmFocusWaveguide, "Choose a rectangular waveguide for openEMS modal ports.");
   return nullptr;
@@ -951,9 +951,9 @@ void SimManager::drawEmForm(AppState &st) {
   kit::cardEnd();
 
   land(kEmFocusBackend, ImGui::GetCursorScreenPos().y);
-  if (kit::cardBegin("backend", "Analysis backend", "study_em", nullptr,
+  if (kit::cardBegin("backend", "Solver", "study_em", nullptr,
                      tint(kEmFocusBackend, kEmFocusBackend))) {
-    kit::FieldGroup group("backend_fields", "Backend");
+    kit::FieldGroup group("backend_fields", "Solver");
     const int fi = static_cast<int>(emForm_);
     const auto defaults = emStatusResult_.find("defaults");
     const auto &native = em_.nativeParameters[fi];
@@ -977,8 +977,8 @@ void SimManager::drawEmForm(AppState &st) {
       gEmBackendLabelOwner = this;
       gEmBackendLabelForm = fi;
     }
-    if (kit::fieldCombo("solver", "Backend", &selected, gEmBackendLabels[fi],
-                        kit::FieldOpts().withHint("No installed analysis backend")
+    if (kit::fieldCombo("solver", "Solver", &selected, gEmBackendLabels[fi],
+                        kit::FieldOpts().withHint("No solver is ready")
                             .withTip(current.c_str())
                             .withIssue(gEmBlockerFocus == kEmFocusBackend
                                            ? emRunBlocker() : nullptr))) {
@@ -1047,12 +1047,12 @@ void SimManager::drawEmForm(AppState &st) {
         }
       }
     }
-    kit::dimText("Installed solvers are checked automatically. Runs use the "
-                 "selected backend explicitly; failures do not switch solvers.");
+    kit::dimText("Runs use the solver you choose. If it fails, Chudware does not "
+                 "switch to another one.");
     if (current == "analytic-uniform")
       kit::dimText("Uniform section only: ideal matched ports and conducting "
                    "walls. Eigenmode grid resolution and field output apply "
-                   "to the FDFD backend, not this closed-form model.");
+                   "to the FDFD solver, not this closed-form model.");
   }
   kit::cardEnd();
 
@@ -1376,9 +1376,9 @@ void SimManager::drawEmPanel(AppState &st) {
   kit::panelBodyBegin(kPages[fi][page]);
   if (emStatus_ < 0 &&
       kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
-                                           : "Electromagnetics solver not installed",
+                                           : "Electromagnetics solver not ready",
                         gEmProbeUnanswered ? "The simulation services may still be starting."
-                                           : "No electromagnetics solver is available on this machine.",
+                                           : "The electromagnetics solver did not load. Restart Chudware, then check again.",
                         nullptr, "Check again"))
     emStatus_ = 0;   // the manager's update asks again
   if (emStatus_ == 0)
@@ -1615,11 +1615,11 @@ void SimManager::drawEmPanel(AppState &st) {
                                        ? solver->get_ref<const std::string &>() : empty;
       const char *label = emBackendLabel(backend);
       const std::string human = label ? label : simStageLabel(backend);
-      kit::fieldReadout("solver_result", "Backend",
+      kit::fieldReadout("solver_result", "Solver",
                         backend.empty() ? "Not reported" : human.c_str(),
                         kit::FieldOpts().withTip(backend.c_str()));
       if (raw.contains("solver_fallback"))
-        kit::inlineStatus("Another backend finished this run. Copy all values for details.",
+        kit::inlineStatus("Another solver finished this run. Copy all values for details.",
                            kit::Tone::Warn);
       if (kit::secondaryButton("Copy all values###copy_native_result"))
         ImGui::SetClipboardText(form::readableText(raw).c_str());
