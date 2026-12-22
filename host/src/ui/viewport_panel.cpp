@@ -1043,6 +1043,37 @@ static bool extrudeSketchPlane(AppState& st, const std::string& fid, Vec3& origi
     return false;
 }
 
+// The handle of an extrude whose profile is a flat model face. The picked selector already holds
+// that face's centre and outward normal, and the walls it grows usually join the body's own, which
+// leaves no cap pair to measure. A cut goes into the body whichever way flip points.
+static bool extrudeFaceHandle(AppState& st, const std::string& fid, bool flip, double depth,
+                              Vec3& axisOut, float anchorOut[3]) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("refs") || !(*feat)["refs"].is_object()) return false;
+    const nlohmann::json profile = (*feat)["refs"].value("profile", nlohmann::json());
+    const nlohmann::json face = profile.is_array() && !profile.empty() ? profile.front() : profile;
+    if (!face.is_object() || face.value("kind", std::string()) != "face") return false;
+    const auto vec = [&](const char* key, Vec3& out) {
+        const auto v = face.find(key);
+        if (v == face.end() || !v->is_array() || v->size() != 3) return false;
+        for (const auto& e : *v)
+            if (!e.is_number()) return false;
+        out = Vec3((*v)[0].get<float>(), (*v)[1].get<float>(), (*v)[2].get<float>());
+        return true;
+    };
+    Vec3 centre, normal;
+    if (!vec("centroid", centre) || !vec("axis", normal)) return false;
+    const nlohmann::json params = feat->value("params", nlohmann::json::object());
+    if (params.value("start", std::string("sketch_plane")) != "sketch_plane") return false;
+    if (params.value("end", std::string("blind")) == "mid_plane") depth *= 0.5;
+    const float side = flip || params.value("mode", std::string("boss")) == "cut" ? -1.0f : 1.0f;
+    axisOut = Vec3(normal.x * side, normal.y * side, normal.z * side);
+    anchorOut[0] = centre.x + axisOut.x * (float)depth;
+    anchorOut[1] = centre.y + axisOut.y * (float)depth;
+    anchorOut[2] = centre.z + axisOut.z * (float)depth;
+    return true;
+}
+
 static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, double depth,
                               Vec3& axisOut, float anchorOut[3]) {
     const auto& om = st.docMirror.ownerMap();
@@ -1222,7 +1253,8 @@ static std::vector<DimCandidate> dimCandidates(AppState& st, const std::string& 
                 if (st.propertyManager->dragGetCheck("flip", pmFlip)) flip = pmFlip;
             }
             Vec3 axis; float capAnchor[3];
-            if (extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
+            if (extrudeFaceHandle(st, fid, flip, val, axis, capAnchor) ||
+                extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
                 c.dirW = axis;
                 c.anchor[0] = capAnchor[0];
                 c.anchor[1] = capAnchor[1];
@@ -5170,9 +5202,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const core::SelItem& picked = st.selection.items().back();
                 const bool resolved = !picked.pending_resolve;
                 if (vpHasFace) {
-                    // A sketch needs a flat face; the resolved selector names the surface.
-                    if (!resolved || selectorIsPlane(picked.selector))
+                    // These need a flat face; the resolved selector names the surface.
+                    if (!resolved || selectorIsPlane(picked.selector)) {
                         pickCommand("sketch_new", "Sketch", resolved);
+                        pickCommand("extrude_boss", "Extrude", resolved);
+                    }
                     if (ImGui::MenuItem("Normal To", "Ctrl+8"))
                         normalToSelectionOrNearestAxis(st, inSketch);
                 } else if (vpHasEdge) {
