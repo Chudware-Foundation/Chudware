@@ -4342,16 +4342,3 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
   depended on mesh grading. A request without `participation` is refused.
 - `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
   a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
-
-## PCB Manager RF actions
-
-`em_pcb_rf` runs on the general services worker. Its request carries `action`,
-`options`, `doc_id` and `base_revision`. Design and analysis use the parameters
-of `ecad_antenna_design` and `ecad_antenna_analyze`. The `design` action previews
-geometry, `place` applies a confirmed design and `analyze` checks the antenna.
-The `line` and `pair` actions use single-ended and differential impedance options.
-The `polish` action accepts `organic` and an optional `net` and `target` in ohms.
-All board actions require a live PCB at the stated revision. Only `place` and
-`polish` can write and persist a board. The result has `ok` and the matching
-analysis payload or an `error`. A successful solve alone does not establish
-that the target impedance was met. Inspect `complete` and `pass`.
