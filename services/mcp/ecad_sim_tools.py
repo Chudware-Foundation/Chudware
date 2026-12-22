@@ -395,8 +395,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         """DC power-delivery (IR-drop) analysis of the active board's power-net copper.
 
         Meshes the net's pours/tracks/pads into a 2.5D resistor grid (sheet resistance
-        from the stackup copper thickness) with via barrels as annular resistors, then
-        does a sparse DC solve. Sources = regulator/connector output pads (auto-detected
+        from the stackup copper thickness, copper at 20 C: add 0.39 % per degree above that)
+        with via barrels as annular resistors, then does a sparse DC solve. Sources = regulator/connector output pads (auto-detected
         from ``power_out`` symbol pins, or pass ``source_refs='U3,J1'``) held at ``vsrc``
         (default: the rail's ``voltage_v_nom`` metadata, else parsed from names like
         '+3V3'). Sinks = per-component supply currents from the aicad.boardphys/1 rail
