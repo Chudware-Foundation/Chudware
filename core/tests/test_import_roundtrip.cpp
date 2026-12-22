@@ -472,6 +472,7 @@ TEST_CASE("DWG drawing text keeps a usable width and polylines stay closed") {
     CHECK((std::stoi(seen["LWPOLYLINE"][70]) & 1) == 1);  // closed
     CHECK(std::stod(seen["LWPOLYLINE"][43]) == doctest::Approx(0.5));
     CHECK(seen["LWPOLYLINE"][8] == "VISIBLE");
+    in.close();  // Windows deletes no open file
     fs::remove(dwg);
     fs::remove(back);
 }

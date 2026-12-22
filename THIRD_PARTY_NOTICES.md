@@ -235,7 +235,7 @@ below are as published upstream.
 | CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows, else user install, `PATH` or `CHUDWARE_CCX` |
 | OpenFOAM | GPL-3.0-or-later | setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
-| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
+| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.15 release on the user's machine |
 | ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
 | pandoc | GPL-2.0-or-later | user install |
 | LibreOffice (headless) | MPL-2.0 | setup on Windows, else user install |

@@ -184,14 +184,14 @@
       "name": "libredwg",
       "title": "LibreDWG",
       "platform": "windows-x86_64",
-      "version": "0.14",
+      "version": "0.15",
       "license": "GPL-3.0-or-later",
       "homepage": "https://www.gnu.org/software/libredwg/",
-      "source": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz",
-      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14-win64.zip",
-      "sha256": "1ad7e15344d20b3426c3435b078d82fb84b35062815946b2cca9c5fc9810fea8",
-      "size": 12084779,
-      "unpacked": 53278469,
+      "source": "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15.tar.xz",
+      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15-win64.zip",
+      "sha256": "d1470a554df855d6adc6423e6e6dc564ff1ac64506d552c34816ce6b454e23da",
+      "size": 13193849,
+      "unpacked": 57406918,
       "archive": "zip",
       "bin": [
         "."
@@ -200,7 +200,7 @@
         "dwg2dxf.exe",
         "--version"
       ],
-      "check_ok": "0.14",
+      "check_ok": "0.15",
       "commands": [
         "dwg2dxf"
       ],
