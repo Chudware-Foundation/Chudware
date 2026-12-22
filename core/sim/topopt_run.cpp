@@ -2404,6 +2404,11 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
         reconstruction["reanalysis"] = std::move(ra);
         summary["reconstructed_solid_fraction"] =
             rec->evidence["reconstructed_solid_fraction"];
+        // The part that exists: mass_final_g also counts partly dense elements.
+        if (summary.contains("mass_final_g"))
+          summary["mass_reconstructed_g"] =
+              rec->evidence["reconstructed_solid_fraction"].get<double>() *
+              mesh.total_volume_m3 * *problem.material.density_kg_m3 * 1e3;
         summary["geometry_valid"] = rec->geometry_valid;
       }
     } else {

@@ -629,7 +629,8 @@ def register_topology_tools(mcp: FastMCP) -> None:
             (pressure_from), by name; it then needs only thermal.reference_temperature_c.
           The finished job's `simulations` object gives, per simulation name, its objective
             at the start and end and every limit, for the optimized design and re-solved on
-            the reconstructed part.
+            the reconstructed part. Quote summary.mass_reconstructed_g as the part's mass;
+            mass_final_g counts partly dense elements.
           Engine coolant and combustion gas are far above the flow/cht range (Re <= 1):
             model them as thermal convection loads with film coefficients from a heat-
             transfer correlation, and gas pressure as pressure loads.

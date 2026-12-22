@@ -4380,5 +4380,7 @@ boundary sections and response limits there are refused.
 - In every topology run, a `pressure` load whose face meets a support gives the shared nodes' force to
   that support instead of refusing `load_on_fixed_dof`. `boundary_resolution` rows report it as
   `carried_by_supports_n`. A force aimed at a support still refuses.
+- `summary.mass_reconstructed_g` is the mass of the thresholded, reconstructed part (present with
+  `mass_final_g` when a design was reconstructed). `mass_final_g` counts partly dense elements.
 - The finished job reply of `run_topology_optimization` adds `simulations`, an object keyed by
   simulation name.

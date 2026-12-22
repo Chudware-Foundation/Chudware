@@ -441,6 +441,9 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     fields are re-evaluated at the FINAL design (summary.fields_at); summary carries baseline
     vs final objective, volume fraction and mass, max_constraint_violation,
     convergence_criterion and iterations. Report units: mm, N, MPa, C, W, Pa, Hz, g.
+    summary.mass_final_g and volume_fraction_final count partly dense elements; quote
+    summary.mass_reconstructed_g, the thresholded part. When the two differ much the design
+    is grey: raise projection_beta (8 to 16), refine the mesh or shorten the filter radius.
     Thresholded actual-domain reanalysis: a completed design is cut at density_threshold
     into a closed surface plus conforming clipped tets, the study's ORIGINAL selectors are
     resolved again on that new mesh, and the physics is solved once on it (solid physics:

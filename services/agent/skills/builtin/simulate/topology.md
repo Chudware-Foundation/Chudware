@@ -53,7 +53,9 @@ writes to the document, so Ask/Plan cannot run it.
    `summary` baseline vs final objective/volume/mass and `convergence_criterion`. Then
    read the thresholded actual-domain reanalysis: `reconstruction`,
    `summary.reanalysis_objective`/`reanalysis_feasible`/`geometry_valid`, and the
-   `reconstruction_response` check. Treat `result.manufacturing.checks` rows by status:
+   `reconstruction_response` check. Quote `summary.mass_reconstructed_g` as the mass saved:
+   `mass_final_g` counts partly dense elements. If they differ much, raise
+   `projection_beta` (8 to 16) or refine the mesh and run again. Treat `result.manufacturing.checks` rows by status:
    `min_member` is intent only (`not_measured`), and overhang is a heuristic, never
    support-free. Use `density.vtu`, `reanalysis.vtu` and `surface.stl` (only when the
    geometry is valid) from `artifact_dir`. `reanalysis.vtu` has a point field

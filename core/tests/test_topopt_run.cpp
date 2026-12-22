@@ -863,6 +863,12 @@ TEST_CASE("mass minimization meets the limits of every simulation, which a "
   REQUIRE(r["ok"].get<bool>());
   CHECK(r["feasible"].get<bool>());
   CHECK(r["summary"]["objective_units"] == "g");
+  // The mass of the thresholded part, beside the relaxed design's own mass.
+  CHECK(r["summary"]["mass_reconstructed_g"].get<double>() ==
+        doctest::Approx(
+            r["summary"]["mass_baseline_g"].get<double>() /
+            r["summary"]["volume_fraction_baseline"].get<double>() *
+            r["summary"]["reconstructed_solid_fraction"].get<double>()));
   CHECK(r["summary"]["mass_final_g"].get<double>() <
         0.9 * r["summary"]["design_domain_volume_mm3"].get<double>() * 7.85e-3);
   REQUIRE(r["simulations"].size() == 2);

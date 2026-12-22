@@ -408,6 +408,11 @@ const CapabilityEntry *Capabilities::method(const std::string &id) const {
   return nullptr;
 }
 
+// Its boundaries live in study.simulations, which this editor does not show.
+static const char *const kSeveralSimulations =
+    "This study combines several simulations. Ask the copilot to edit or run "
+    "it; its results open here.";
+
 const CapabilityEntry *Capabilities::physicsEntry(const std::string &id) const {
   for (const CapabilityEntry &e : physics)
     if (e.id == id)
@@ -435,6 +440,11 @@ bool Capabilities::supports(const std::string &m, const std::string &p,
   if (!method(m)) {
     if (reason)
       *reason = "The solver does not offer the method '" + m + "'.";
+    return false;
+  }
+  if (p == "multiphysics") {
+    if (reason)
+      *reason = kSeveralSimulations;
     return false;
   }
   if (!physicsEntry(p)) {
@@ -557,6 +567,8 @@ std::string physicsLabel(const std::string &id, const Capabilities *caps) {
     return "Thermomechanical";
   if (id == "cht")
     return "Conjugate heat transfer";
+  if (id == "multiphysics")
+    return "Several simulations";
   if (caps)
     if (const CapabilityEntry *e = caps->physicsEntry(id))
       if (!e->label.empty())
@@ -582,6 +594,10 @@ std::string objectiveLabel(const std::string &objective,
     return "Minimize flow energy dissipation";
   if (objective == "mean_temperature")
     return "Minimize mean temperature";
+  if (objective == "weighted_sum")
+    return "Minimize the weighted sum of all simulations";
+  if (objective == "worst_case")
+    return "Improve the worst simulation";
   return humanize(objective);
 }
 
@@ -619,6 +635,10 @@ std::vector<Issue> validateTopology(const json &topology,
   const std::string physics = str(topology, "physics");
   const std::string method = str(topology, "method");
   const std::string objective = str(topology, "objective");
+  if (physics == "multiphysics") {
+    block("physics", kSeveralSimulations);
+    return issues;
+  }
   if (physics.empty())
     block("physics", "Choose a physics.");
   else if (!caps.physicsEntry(physics))
@@ -2301,7 +2321,7 @@ void metricsSection(const json &result, const DisplayUnits &du) {
   }
   std::vector<kit::MetricRow> rows;
   std::vector<std::string> tips;
-  tips.reserve(3); // MetricRow::tooltip points into it (never reallocated)
+  tips.reserve(4); // MetricRow::tooltip points into it (never reallocated)
   auto add = [&](std::string label, double a, double b, const std::string &u,
                  int dir, std::string tip = std::string()) {
     if (!std::isfinite(a) && !std::isfinite(b))
@@ -2324,6 +2344,8 @@ void metricsSection(const json &result, const DisplayUnits &du) {
                             : std::string());
   add("Mass", num(s, "mass_baseline_g") * du.mass,
       num(s, "mass_final_g") * du.mass, du.massL, -1);
+  add("Mass of the reconstructed part", num(s, "mass_baseline_g") * du.mass,
+      num(s, "mass_reconstructed_g") * du.mass, du.massL, -1);
   if (rows.empty())
     kit::dimText("This run reported no baseline or final values.");
   else
@@ -2382,6 +2404,7 @@ void runDetailsCard(const json &result, const OutcomeSummary &o,
                                                  "volume_fraction_final",
                                                  "mass_baseline_g",
                                                  "mass_final_g",
+                                                 "mass_reconstructed_g",
                                                  "iterations",
                                                  "max_constraint_violation",
                                                  "convergence_criterion",
