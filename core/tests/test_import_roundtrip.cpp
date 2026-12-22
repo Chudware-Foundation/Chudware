@@ -70,6 +70,8 @@
 #include "doc/dwg.h"
 #include "doc/formats.h"
 #include "doc/session.h"
+#include "doc/sldprt_native.h"
+#include "environment_test_support.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/mesher.h"
 #endif
@@ -349,6 +351,64 @@ TEST_CASE("DWG part export round-trips solids as ACIS") {
         return;
     }
     check_cube_and_disc_round_trip("dwg");
+}
+
+TEST_CASE("the installed DWG converter comes before one on PATH") {
+    const fs::path root = tmp("dwg_lookup");
+    fs::remove_all(root);
+#ifdef _WIN32
+    const char* const exe = "dwg2dxf.exe";
+#else
+    const char* const exe = "dwg2dxf";
+#endif
+    const fs::path other = root / "other", managed = root / "Chudware" / "tools" / "libredwg" / "bin";
+    for (const fs::path& dir : {other, managed}) {
+        fs::create_directories(dir);
+        std::ofstream(dir / exe) << "x";
+        fs::permissions(dir / exe, fs::perms::owner_all);
+    }
+    struct Restore {
+        const char* name;
+        std::string old;
+        Restore(const char* n, const std::string& value) : name(n) {
+            if (const char* v = std::getenv(n)) old = v;
+            chudware::test::setEnvironment(name, value.c_str());
+        }
+        ~Restore() { chudware::test::setEnvironment(name, old.c_str()); }
+    } path_env("PATH", other.string()), data_env(chudware::test::appDataEnvironmentVariable(), root.string());
+    CHECK(fs::equivalent(chudware::doc::libredwg_tool("dwg2dxf"), managed / exe));
+    fs::remove(managed / exe);
+    CHECK(fs::equivalent(chudware::doc::libredwg_tool("dwg2dxf"), other / exe));
+    fs::remove_all(root);
+}
+
+TEST_CASE("the SolidWorks converter starts in its own folder, not the file's") {
+    const fs::path root = tmp("converter_cwd");
+    fs::remove_all(root);
+    fs::create_directories(root / "driver");
+    // Reports the folder it runs in as its failure.
+    std::ofstream(root / "driver" / "chudware_driver.js")
+        << "console.log(JSON.stringify({ok: false, error: 'cwd=' + process.cwd()}));\n";
+    std::ofstream(root / "a.sldprt") << "x";
+    chudware::test::setEnvironment("CHUDWARE_SLDPRT_ROOT", (root / "driver").string().c_str());
+    const bool available = chudware::doc::sldprt_native_unavailable_reason().empty();
+    std::string said;
+    if (available) {
+        try {
+            chudware::doc::sldprt_native_export_step((root / "a.sldprt").string());
+        } catch (const std::exception& e) {
+            said = e.what();
+        }
+    }
+    chudware::test::unsetEnvironment("CHUDWARE_SLDPRT_ROOT");
+    if (available) {
+        const std::size_t at = said.find("cwd=");
+        REQUIRE_MESSAGE(at != std::string::npos, said);
+        CHECK(fs::equivalent(said.substr(at + 4), root / "driver"));
+    } else {
+        MESSAGE("no JavaScript runtime; skipped");
+    }
+    fs::remove_all(root);
 }
 
 TEST_CASE("Inch export writes inch coordinates that re-import at the same size") {
