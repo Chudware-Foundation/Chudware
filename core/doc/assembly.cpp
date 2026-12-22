@@ -2940,7 +2940,9 @@ struct ComponentOwners {
     std::vector<TopoDS_Shape> shapes;
     std::vector<std::map<int, std::string>> faces, edges;
 };
-constexpr std::size_t kOwnerCacheLimit = 16;
+// Room for the distinct parts of a large assembly: queries visit every part in turn, so one
+// part too many made each of them compile again on the next query.
+constexpr std::size_t kOwnerCacheLimit = 128;
 std::mutex g_owner_mtx;
 std::map<std::string, std::pair<std::uint64_t, std::shared_ptr<const ComponentOwners>>>
     g_owner_cache;
