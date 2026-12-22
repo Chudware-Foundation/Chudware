@@ -496,7 +496,7 @@ static void helpMarker(const char* desc) {
 }
 
 // ---- label column for inline "caption [control]" rows ----
-// A group of caption-left rows (Plan preference / Subagent preference, the budget sliders, …)
+// A group of caption-left rows (Task list preference / Advisor preference, the budget sliders, …)
 // shares ONE label column sized to its widest caption, so every control in the group starts at
 // the same x. Before this each control began right after its own caption and the column read
 // ragged. The column is capped so a narrow pane still leaves the control a usable width; a
@@ -4556,13 +4556,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     // in the modal.
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
     static const char* kPrefLabels[] = {"Off", "Option", "Encourage", "Require"};
-    // The preference combos form one two-column grid: each table column gets ONE label column
-    // sized to the widest caption stacked in it, so every combo down a column starts at the
-    // same x.
-    const float harnessLeftColW = ImMax(settingsLabelLeadWidth("Plan preference", true),
-                                        settingsLabelLeadWidth("Subagent preference", true));
-    const float harnessRightColW = ImMax(settingsLabelLeadWidth("Task list preference", true),
-                                         settingsLabelLeadWidth("Advisor preference", true));
+    // The preference combos share ONE label column sized to the widest caption, so they start
+    // at the same x whether they sit side by side or stack.
+    const float prefLabelW = settingsLabelLeadWidth("Task list preference", true);
 
     auto prefCombo = [&](const char* label, const char* id, int* pref, const char* help,
                          float labelColW) {
@@ -4573,31 +4569,22 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         int v = (*pref < 0 || *pref > 3) ? 0 : *pref;
         if (settingsPopupRowCombo(id, &v, kPrefLabels, 4)) {
             *pref = v;
-            if (pref == &settings.planPreference)
-                settings.planMode = (v != 0);
             changed = true;
         }
     };
 
-    // ---- Preferences (4 combos) — ADVANCED in full ----
-    // Plan / task-list / subagent / advisor preference are agent-orchestration policy. The
+    // ---- Preferences (2 combos) — ADVANCED in full ----
+    // Task-list / advisor preference are agent-orchestration policy. The
     // shipped defaults already produce the normal behavior, and a user who has not read the
     // harness docs cannot tell Encourage from Require.
     if (adv) {
-        const float prefWidth = ImMax(harnessLeftColW, harnessRightColW)
+        const float prefWidth = prefLabelW
                               + ImGui::CalcTextSize("Encourage").x + ImGui::GetFrameHeight()
                               + 2.0f * ImGui::GetStyle().CellPadding.x;
         const int prefCols = ImGui::GetContentRegionAvail().x >= 2.0f * prefWidth ? 2 : 1;
         if (ImGui::BeginTable("##harness_prefs", prefCols,
                               ImGuiTableFlags_SizingStretchSame |
                               ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableNextColumn();
-            prefCombo("Plan preference", "##h_plan_pref", &settings.planPreference,
-                      "Off = never plan first (default — agent tools directly). "
-                      "Option = model may plan. "
-                      "Encourage = plan by default. "
-                      "Require = always draft a plan before building.",
-                      harnessLeftColW);
             ImGui::TableNextColumn();
             prefCombo("Task list preference", "##h_tasklist_pref",
                       &settings.taskListPreference,
@@ -4607,18 +4594,13 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                       "Require = the first reply starts by publishing one. "
                       "Applies when a chat's agent next starts. Drives OMP's todo.enabled "
                       "and todo.eager settings.",
-                      harnessRightColW);
-            ImGui::TableNextColumn();
-            prefCombo("Subagent preference", "##h_sub_pref", &settings.subagentPreference,
-                      "How freely the main agent may spawn subagents. "
-                      "Off disables nesting; Require pushes multi-agent splits.",
-                      harnessLeftColW);
+                      prefLabelW);
             ImGui::TableNextColumn();
             prefCombo("Advisor preference", "##h_adv_pref", &settings.advisorPreference,
                       "Off = no advisor. Option = only when the model asks. "
                       "Encourage = stronger guidance tone when proactive fires. "
                       "Require = more frequent checks when proactive is on.",
-                      harnessRightColW);
+                      prefLabelW);
             ImGui::EndTable();
         }
     }
@@ -4643,7 +4625,10 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         // (advisor injects) and ships off/lean, which is the correct normal configuration.
         if (adv) {
             ImGui::TableNextColumn();
-            if (sessionFlag("h_proactive", "Proactive advisor", &settings.proactiveAdvisor))
+            if (ui::kit::checkbox("h_proactive", "Proactive advisor", &settings.proactiveAdvisor,
+                                  nullptr, settings.advisorPreference != 0,
+                                  "Set Advisor preference above Off first.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth)))
                 changed = true;
             helpMarker("Opt-in mid-run guidance on failure streaks and thrash. "
                        "Cheap deterministic notes by default; at most one short "
@@ -4743,7 +4728,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "document ids and timings, drawers open by default.",
                                   // Same caption column as the preference combos above, so
                                   // every combo in the left column starts at one x.
-                                  adv ? harnessLeftColW : 0.0f);
+                                  adv ? prefLabelW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -7113,10 +7098,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
-    { "Plan preference",          "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan before building",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan mode",                "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Subagent preference",      "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Task list preference",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Advisor preference",       "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Proactive advisor",        "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },

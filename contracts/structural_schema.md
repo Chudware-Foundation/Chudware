@@ -103,3 +103,23 @@ follow-up.
 | `struct_analyze` | `{combo?}` → `{results:[AnalysisResult]}` |
 
 Error envelope identical to `worker_rpc.md`: `{ "code", "message", "detail" }`.
+
+## 6. Amendment 2026-12-22 — `struct_check` verdicts
+
+Additive, except that a row now passes only when it was fully checked.
+
+| field | where | meaning |
+|---|---|---|
+| `status` | row | `evaluated`, `not_checked` or `unavailable` |
+| `missing_checks` | row | list of plain sentences naming each check the member needs and did not get |
+| `reason` | row, result | one sentence saying why this is not a pass |
+| `dc_ratio` | row | `null` unless `status` is `evaluated` |
+| `partial_dc_ratio` | `not_checked` row | the ratio of the checks that did run; never a verdict |
+| `dc_buckling`, `dc_shear`, `buckling_basis` | row | column buckling, web shear, and the effective length used |
+| `passed` | result | true only when every member was fully checked and none fails |
+| `load_combos_checked` | result | the requested combinations, plus 1.4D when the document has a dead load |
+| `loads_not_included` | `struct_analyze`, `struct_check` result | load cases whose kind is in no combination |
+| `self_weight_included`, `limitations` | both results | always `false` and a list of sentences for now |
+
+`struct_analyze` rows add `axial_max_n`, `axial_min_n` (largest tension and compression along the
+member) and `torsion_nmm`.

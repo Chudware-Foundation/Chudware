@@ -394,21 +394,21 @@ def get_subagent_tool_call_budget(cfg: dict | None = None) -> int:
 
 
 # --------------------------------------------------------------------------- advisor (foreman)
-# GUI Settings / host options write ``agent.advisor`` (bool, default True).
+# GUI Settings / host options write ``agent.advisor`` (bool, default False).
 # Env ``CHUDWARE_ADVISOR`` still honored (0/false disables). Used by loop.py and
 # MissionDispatch so every agent/subagent can reach the advisor.
 
 ADVISOR_KEY = "advisor"
-DEFAULT_ADVISOR: bool = True
+DEFAULT_ADVISOR: bool = False
 
 
 def advisor_enabled(cfg: dict | None = None) -> bool:
-    """Return whether the foreman advisor is on (default True).
+    """Return whether the foreman advisor is on (default False).
 
     Precedence:
       1. Env ``CHUDWARE_ADVISOR`` — when set to 0/false/False, force off.
          When set to 1/true/True, force on (overrides config).
-      2. ``agent.advisor`` in config.json (bool, default True).
+      2. ``agent.advisor`` in config.json (bool, default False).
     """
     import os
 
@@ -424,15 +424,11 @@ def advisor_enabled(cfg: dict | None = None) -> bool:
 # --------------------------------------------------------------------------- preference enums
 # Shared with host Settings: off | option | encourage | require
 VALID_PREFERENCES = frozenset({"off", "option", "encourage", "require"})
-# Default Off: main chat should tool-call directly instead of forcing a
-# plan/intake breakdown (Settings → AI → Harness "Plan preference").
-DEFAULT_PLAN_PREFERENCE = "off"
-DEFAULT_SUBAGENT_PREFERENCE = "option"
 # Default Encourage: the copilot Task-list panel is only useful if the model
 # actually publishes to it, and before this knob existed the panel read
 # "No task list yet" on every general-lane run.
 DEFAULT_TASK_LIST_PREFERENCE = "encourage"
-DEFAULT_ADVISOR_PREFERENCE = "encourage"
+DEFAULT_ADVISOR_PREFERENCE = "off"
 DEFAULT_PROACTIVE_ADVISOR = False
 DEFAULT_MEMORY_ENABLED = True
 DEFAULT_MEMORY_TOKEN_BUDGET = 400
@@ -459,36 +455,6 @@ def _parse_preference(raw, default: str) -> str:
     if s in ("3", "required", "always"):
         return "require"
     return s if s in VALID_PREFERENCES else default
-
-
-def get_plan_preference(cfg: dict | None = None) -> str:
-    """Return plan preference string (default off). Honors legacy plan_mode bool."""
-    c = cfg if cfg is not None else load_config()
-    if not isinstance(c, dict):
-        return DEFAULT_PLAN_PREFERENCE
-    if "plan_preference" in c:
-        return _parse_preference(c.get("plan_preference"), DEFAULT_PLAN_PREFERENCE)
-    agent = c.get(AGENT_CONFIG_KEY) if isinstance(c.get(AGENT_CONFIG_KEY), dict) else {}
-    if isinstance(agent, dict) and "plan_preference" in agent:
-        return _parse_preference(agent.get("plan_preference"), DEFAULT_PLAN_PREFERENCE)
-    # Legacy bool — only honor when plan_preference was never set.
-    if "plan_mode" in c:
-        return "encourage" if bool(c.get("plan_mode")) else "off"
-    return DEFAULT_PLAN_PREFERENCE
-
-
-def get_subagent_preference(cfg: dict | None = None) -> str:
-    c = cfg if cfg is not None else load_config()
-    agent = _agent_block(c if isinstance(c, dict) else None)
-    if "subagent_preference" in agent:
-        return _parse_preference(
-            agent.get("subagent_preference"), DEFAULT_SUBAGENT_PREFERENCE
-        )
-    if isinstance(c, dict) and "subagent_preference" in c:
-        return _parse_preference(
-            c.get("subagent_preference"), DEFAULT_SUBAGENT_PREFERENCE
-        )
-    return DEFAULT_SUBAGENT_PREFERENCE
 
 
 def get_task_list_preference(cfg: dict | None = None) -> str:
@@ -526,8 +492,8 @@ def get_advisor_preference(cfg: dict | None = None) -> str:
             c.get("advisor_preference"), DEFAULT_ADVISOR_PREFERENCE
         )
     # Fall back to bool agent.advisor
-    if not advisor_enabled(c if isinstance(c, dict) else None):
-        return "off"
+    if advisor_enabled(c if isinstance(c, dict) else None):
+        return "encourage"
     return DEFAULT_ADVISOR_PREFERENCE
 
 

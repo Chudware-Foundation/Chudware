@@ -39,7 +39,7 @@
         "check_type": "dc_ratio"
       },
       "tools": null,
-      "end_condition": "All structural members have dc_ratio ≤ 1.0.",
+      "end_condition": "Every structural member is fully checked and passes struct_check.",
       "verify": null,
       "on_fail": "pause",
       "autonomy": "auto"

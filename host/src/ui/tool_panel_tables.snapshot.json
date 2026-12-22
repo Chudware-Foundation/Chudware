@@ -815,7 +815,7 @@
   "civil_water_solve": "Solve a site's pressurized water network and screen its jurisdictional limits.",
   "civil_watershed": "Delineate an ASCII DEM watershed and create/update its routed site catchment. UNITS: SI m/m²; outlet_xy is projected XY. Uses depression …",
   "close_part": "Close a part document and free it. Clears the current part if it was current.",
-  "code_check": "Run building-code compliance checks on a structural document.",
+  "code_check": "Screen a structural document against a few building-code rules; not a code approval.",
   "compare_parts": "Boolean-compare two documents' solids: how much volume they share and where they differ. The ground-truth check behind reverse_engineer — …",
   "composite_layup": "Screen a flat laminate and optionally plan its vacuum-bag layup and tooling.",
   "confirm_dimensions": "Close fit-critical demands with TYPED caliper values (the dims we refuse to guess).",
@@ -1302,7 +1302,7 @@
   "steering_turning_radius": "TURNING RADIUS of a steered vehicle, from its own solved geometry.",
   "stop_capture_session": "Stop the capture session and optionally run photogrammetry reconstruction.",
   "struct_analyze": "Run member-force and deflection analysis on a structural document.",
-  "struct_check": "Return preliminary strength and serviceability utilization by member.",
+  "struct_check": "Screen structural members for failure; most members get \"not checked\", not a pass.",
   "struct_estimate": "Estimate structural material and installation costs from a dated rate table.",
   "submit_bug_report": "Report a suspected Chudware bug, not an ordinary correctable call error.",
   "submit_part_photos": "Register the user's real photo FILES and/or submit the measurements you read from them.",
@@ -1416,7 +1416,7 @@
    "prompt_note": "Release gate after current review_drawing: doc_id is the SOURCE part/assembly and drawing_id its DRAWING doc. Pair view_id with annotation_id. Pass real manufacturing requirements, or the unchanged mfg_plan_get(view='audit_spec') result; an empty spec is refused. Release requires verdict=release_ready with missing_critical empty. Draft export does not require a release audit."
   },
   "bearing_life": {
-   "prompt_note": "Standalone hand-calc — no document needed. Set X/Y when Fa matters (defaults zero the axial term); C must come from a datasheet."
+   "prompt_note": "Standalone hand-calc — no document needed. With an axial load Fa give X and Y, or C0 of a deep-groove ball bearing; otherwise no life is returned. C must come from a datasheet."
   },
   "board_from_schematic": {
    "prompt_note": "One-call layout on the wired schematic. By default creates a sibling board file; if it already exists, ecad_open it and use ecad_update_from_sch instead. pcb_name or pcb_path selects a separate board without overwrite. Pass ERC first and inspect DRC.",
@@ -1700,7 +1700,7 @@
    "prompt_note": "save_part deliverables BEFORE closing — unsaved AI-owned docs return unsaved_changes and stay open; discard=True is for scratch only."
   },
   "code_check": {
-   "prompt_note": "doc_path must be an aicad.structure/1 JSON doc; post_size/connection_type run standalone without it. Preliminary check — not sealed engineering.",
+   "prompt_note": "doc_path must be an aicad.structure/1 JSON doc; post_size/connection_type run standalone without it, but can only fail or return not_checked, never pass. Preliminary check — not sealed engineering.",
    "timeout_s": 300
   },
   "compare_parts": {
@@ -3253,10 +3253,10 @@
    "timeout_s": 600
   },
   "struct_analyze": {
-   "prompt_note": "struct_check already runs this same analysis plus D/C ratios — use struct_analyze only when you want raw member forces, no pass/fail."
+   "prompt_note": "struct_check already runs this same analysis plus the member screen — use struct_analyze only when you want raw member forces, no pass/fail."
   },
   "struct_check": {
-   "prompt_note": "The go/no-go member check (AISC LRFD steel / NDS ASD wood); dc_ratio<=1 passes. Input is an aicad.structure/1 JSON file on disk."
+   "prompt_note": "A screen that can fail a member, not a go/no-go check. Report a pass only when passed is true; status not_checked is not a pass, and missing_checks says why (every beam in bending and every wood member). Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
   },
   "struct_estimate": {
    "prompt_note": "Rate-table budget figures, not vendor prices (those are bom_price — don't mix). Same structure doc as struct_check."

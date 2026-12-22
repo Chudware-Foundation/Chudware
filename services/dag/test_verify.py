@@ -122,6 +122,9 @@ def test_verify_pass(check_type, tool_result):
     ("drc",          _tool_ok(errors=1, warnings=3)),
     ("firmware",     _tool_ok(passed=False, assertions=["assert GPIO_PIN == 3"])),
     ("dc_ratio",     _tool_ok(results=[{"element_id": "B1", "dc_ratio": 1.15, "passed": False}])),
+    # Every listed row passes, but the check did not cover every member.
+    ("dc_ratio",     _tool_ok(complete=False, results=[
+        {"element_id": "B1", "dc_ratio": 0.4, "passed": True}])),
     ("buckling",     _tool_ok(critical_load_factor=0.99)),
     ("buckling",     _tool_ok(critical_load_factor=None)),
 ])

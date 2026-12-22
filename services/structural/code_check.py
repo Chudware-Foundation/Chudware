@@ -6,13 +6,14 @@ Two-layer approach
    returns a :class:`RuleResult`).  Encodes formulas and limits as Python code with
    clause citations; no copyrighted text is reproduced.  Three rules in v1:
 
-   * :func:`check_deflection`  — L/360 live-load limit (IBC 1604.3 / AISC 360).
-   * :func:`check_post_span`   — simplified lumber post capacity (NDS ASD; Fc is the
-     same public-domain Douglas Fir-Larch No.2 value as ``checks.py``; dressed section
-     areas come from the dressed-lumber table via
-     :func:`services.structural.sections.get_lumber_section`).
-   * :func:`check_fastener_schedule` — our own encoded fastener schedule with IBC table
-     citation; not a reproduction of IBC Table 2304.10.1.
+   * :func:`check_deflection`  — L/360 live-load limit (IBC 1604.3).
+   * :func:`check_post_span`   — crushing of a lumber post. It can fail a post, never
+     pass one: height, buckling, species and grade are not known here.
+   * :func:`check_fastener_schedule` — looks up a typical fastener by connection name.
+     It never passes a connection.
+
+   A rule that could not decide returns ``status="not_checked"``, ``passed=False`` and
+   the reason in ``detail``.
 
 2. **Agentic RAG** — :func:`agentic_rag` retrieves jurisdiction-specific citations from
    *user-supplied* PDF documents in a local corpus directory.  It does **not** scrape
@@ -60,7 +61,8 @@ class RuleResult:
     rule_id:
         Machine-readable rule identifier (e.g. ``"deflection_L360"``).
     passed:
-        True if the element satisfies the limit.
+        True if the element satisfies the limit.  Always False when ``status`` is
+        ``"not_checked"``.
     value:
         The computed demand value (same units as ``limit``).
     limit:
@@ -68,9 +70,11 @@ class RuleResult:
     unit:
         Unit string for both ``value`` and ``limit`` (e.g. ``"mm"``, ``"kN"``).
     citation:
-        Clause reference — e.g. ``"IBC 1604.3 / AISC 360 L/360 live-load deflection"``.
+        Clause reference — e.g. ``"IBC 1604.3 (L/360 live load)"``.
     detail:
         Human-readable explanation of the result.
+    status:
+        ``"evaluated"``, or ``"not_checked"`` when the rule could not decide.
     disclaimer:
         Always :data:`~services.structural.checks.DISCLAIMER`.
     """
@@ -82,6 +86,7 @@ class RuleResult:
     unit: str
     citation: str
     detail: str
+    status: str = "evaluated"
     disclaimer: str = field(default_factory=lambda: DISCLAIMER)
 
     def to_dict(self) -> dict:
@@ -121,7 +126,7 @@ def check_deflection(span_mm: float, deflection_mm: float) -> RuleResult:
             value=abs(deflection_mm),
             limit=0.0,
             unit="mm",
-            citation="IBC 1604.3 / AISC 360 deflection limits (L/360 live load)",
+            citation="IBC 1604.3 deflection limits (L/360 live load)",
             detail="Invalid span (≤ 0): cannot compute deflection limit.",
         )
 
@@ -146,171 +151,76 @@ def check_deflection(span_mm: float, deflection_mm: float) -> RuleResult:
         value=defl,
         limit=limit_mm,
         unit="mm",
-        citation="IBC 1604.3 / AISC 360 deflection limits (L/360 live load)",
+        citation="IBC 1604.3 deflection limits (L/360 live load)",
         detail=detail,
     )
 
 
-# Post compression material constant — Douglas Fir-Larch No.2, Fc = 9.307 MPa
-# (same public-domain reference value as checks.py; no Cp in v1).
-# Section areas come from the lumber table (get_lumber_section) — ANSI/AWC PS 20
-# dressed (S4S) dimensions — NOT a hardcoded table (a previous table here overstated
-# areas by 19–43%, which overstated post capacity).
+# NDS Supplement reference Fc of Douglas Fir-Larch No.2 dimension lumber, 1350 psi. No common
+# post is stronger along the grain, and stability only lowers it, so it bounds the capacity.
 _FC_MPA = 9.307
-# Unknown sizes fall back to the SMALLEST listed post (conservative: understates
-# capacity, never overstates it) with an explicit note in the result detail.
-_FALLBACK_POST = "4x4"
 
 
 def check_post_span(post_size: str, load_kn: float) -> RuleResult:
-    """Simplified NDS ASD compression check for a lumber post (no column stability Cp).
+    """Compare a lumber post's load with its crushing load, before any stability factor.
 
-    Demand = load_kn (kN).  Capacity = Fc × A (NDS ASD; no load-duration/wet-service
-    factors in v1).  Section area A comes from the dressed-lumber table
-    (:func:`services.structural.sections.get_lumber_section`).
-    Citation: "NDS 3.6 column compression / NDS Supplement Table 4D."
+    A load above the crushing load fails.  A load below it is ``not_checked``: buckling
+    governs most posts, and it needs the post's height, species and grade.
 
     Parameters
     ----------
     post_size:
-        Nominal lumber size string, e.g. ``"4x4"``, ``"4x6"``, ``"6x6"``, ``"6x8"``.
-        Case-insensitive.  Unknown sizes fall back to the smallest listed post
-        (``4x4`` — conservative) with an explicit note in the result detail.
+        Nominal lumber size string, e.g. ``"4x4"``, ``"6x6"``.  Case-insensitive.
     load_kn:
-        Applied compressive load in kilo-Newtons (positive = compression).
-
-    Returns
-    -------
-    :class:`RuleResult` with ``rule_id="post_compression_NDS_ASD"``.
+        Applied compressive load in kilonewtons.
     """
-    key = (post_size or "").strip().lower().replace(" ", "")
-    try:
-        section = get_lumber_section(key)
-        size_used = key
-        size_note = ""
-    except KeyError:
-        # Unknown size: fall back to the SMALLEST listed post — this understates
-        # capacity (safe direction) rather than overstating it.
-        section = get_lumber_section(_FALLBACK_POST)
-        size_used = _FALLBACK_POST
-        size_note = (
-            f" (unknown post size {post_size!r}; fell back to smallest listed post "
-            f"{_FALLBACK_POST} — conservative, capacity understated)"
-        )
-
-    A_mm2 = section["A"]  # dressed area, mm² (ANSI/AWC PS 20)
-    capacity_kn = _FC_MPA * A_mm2 / 1000.0  # N → kN
+    rule = {"rule_id": "post_compression_NDS_ASD", "passed": False, "unit": "kN",
+            "citation": "NDS 3.6 and 3.7 (wood columns)"}
     demand = abs(load_kn)
-    passed = demand < capacity_kn
-
-    if passed:
-        detail = (
-            f"Post load {demand:.2f} kN < NDS capacity {capacity_kn:.2f} kN "
-            f"(size={size_used}{size_note}) — PASS."
-        )
-    else:
-        detail = (
-            f"Post load {demand:.2f} kN ≥ NDS capacity {capacity_kn:.2f} kN "
-            f"(size={size_used}{size_note}) — FAIL."
-        )
-
-    return RuleResult(
-        rule_id="post_compression_NDS_ASD",
-        passed=passed,
-        value=demand,
-        limit=round(capacity_kn, 3),
-        unit="kN",
-        citation="NDS 3.6 column compression / NDS Supplement Table 4D (Douglas Fir-Larch No.2 Fc)",
-        detail=detail,
-    )
+    try:
+        area_mm2 = get_lumber_section((post_size or "").strip().lower().replace(" ", ""))["A"]
+    except KeyError:
+        return RuleResult(**rule, value=demand, limit=0.0, status="not_checked",
+                          detail=f"Not checked: post size {post_size!r} is not in the lumber table.")
+    crushing_kn = _FC_MPA * area_mm2 / 1000.0
+    if demand > crushing_kn:
+        return RuleResult(**rule, value=demand, limit=round(crushing_kn, 3), detail=(
+            f"Fails: {demand:.2f} kN is above the {crushing_kn:.2f} kN at which even a short "
+            f"{post_size} post crushes."))
+    return RuleResult(**rule, value=demand, limit=round(crushing_kn, 3), status="not_checked", detail=(
+        f"Not a pass: buckling is not checked, because the post's height, species and grade are "
+        f"not known here. The {crushing_kn:.2f} kN limit is for crushing of a very short post only."))
 
 
-# Fastener schedule — our own encoded requirements with IBC clause citation.
-# Source: public-domain construction practice + NDS general fastening requirements.
-# This is NOT a reproduction of IBC Table 2304.10.1 text.
-_FASTENER_SCHEDULE: dict[str, dict] = {
-    # connection_type: {fastener, min_count, min_length_mm, note}
-    "ledger_to_band_joist": {
-        "fastener": "1/2in lag screw or through-bolt",
-        "min_count": 2,
-        "min_length_mm": 38.1,  # 1.5 in minimum penetration into solid lumber
-        "note": "per IBC 2304.9.5 / AWC DCA6 ledger provisions",
-    },
-    "post_base": {
-        "fastener": "structural post base connector (e.g. Simpson ABU/ABA series)",
-        "min_count": 1,
-        "min_length_mm": 0.0,
-        "note": "connector must be rated for uplift per NDS 10.2 / IBC 2308.6",
-    },
-    "rim_joist_to_sill": {
-        "fastener": "16d common nail (3.5 in / 88.9 mm)",
-        "min_count": 3,
-        "min_length_mm": 88.9,
-        "note": "IBC 2304.9 nailing schedule — rim joist to sill plate",
-    },
-    "rafter_to_top_plate": {
-        "fastener": "hurricane/rafter tie (e.g. Simpson H2.5)",
-        "min_count": 1,
-        "min_length_mm": 0.0,
-        "note": "IBC 2308.8.5 / AWC WFCM rafter-to-plate connection",
-    },
-    "shear_wall_anchor": {
-        "fastener": "1/2in anchor bolt with 3x3x0.229 plate washer",
-        "min_count": 2,
-        "min_length_mm": 178.0,  # 7 in minimum embedment per IBC 2308.3.1
-        "note": "IBC 2308.3.1 sill plate anchor bolts",
-    },
+# Typical fasteners by connection name: a starting point for the user, not a verified schedule.
+_FASTENER_SCHEDULE: dict[str, tuple[str, int]] = {
+    "ledger_to_band_joist": ("1/2 in lag screw or through-bolt", 2),
+    "post_base": ("structural post base connector rated for the uplift", 1),
+    "rim_joist_to_sill": ("16d common nail", 3),
+    "rafter_to_top_plate": ("hurricane or rafter tie rated for the uplift", 1),
+    "shear_wall_anchor": ("1/2 in anchor bolt with plate washer", 2),
 }
 
 
 def check_fastener_schedule(connection_type: str) -> RuleResult:
-    """Check that a connection type is in our encoded fastener schedule.
+    """Look up a typical fastener for a connection name.
 
-    Returns the required fastener specification if known, or a FAIL with an advisory
-    to consult the full IBC Table 2304.10.1.
-
-    Parameters
-    ----------
-    connection_type:
-        Connection key (case-insensitive, spaces/hyphens normalised to underscores).
-        Known types: ``"ledger_to_band_joist"``, ``"post_base"``, ``"rim_joist_to_sill"``,
-        ``"rafter_to_top_plate"``, ``"shear_wall_anchor"``.
-
-    Returns
-    -------
-    :class:`RuleResult` with ``rule_id="fastener_schedule"``.  ``passed=True`` means the
-    connection type is encoded in our schedule; ``value=min_count``, ``limit=min_count``.
+    Always ``not_checked``: nothing here knows the fasteners, spacing, embedment or load
+    of the real connection.
     """
     key = (connection_type or "").strip().lower().replace("-", "_").replace(" ", "_")
-    spec = _FASTENER_SCHEDULE.get(key)
-
-    if spec is None:
-        return RuleResult(
-            rule_id="fastener_schedule",
-            passed=False,
-            value=0.0,
-            limit=0.0,
-            unit="count",
-            citation="IBC 2304.10 / NDS 10 fastener schedules",
-            detail=(
-                f"Connection type {connection_type!r} is not in the encoded fastener schedule. "
-                "Consult IBC Table 2304.10.1 and a licensed structural engineer."
-            ),
-        )
-
-    return RuleResult(
-        rule_id="fastener_schedule",
-        passed=True,
-        value=float(spec["min_count"]),
-        limit=float(spec["min_count"]),
-        unit="count",
-        citation=f"IBC 2304.10 / NDS 10 — {spec['note']}",
-        detail=(
-            f"Required: {spec['fastener']} × {spec['min_count']} minimum "
-            f"(min penetration {spec['min_length_mm']:.1f} mm). "
-            f"Schedule encoded — PASS (verify quantities on site)."
-        ),
-    )
+    typical = _FASTENER_SCHEDULE.get(key)
+    if typical is None:
+        detail = (f"Not checked: connection type {connection_type!r} is not in the list of typical "
+                  "fasteners. Use IBC Table 2304.10.1 and a licensed structural engineer.")
+    else:
+        detail = (f"Not a pass: only the connection's name was looked up; its fasteners, spacing, "
+                  f"embedment and load are not checked. Typical starting point: {typical[1]} x "
+                  f"{typical[0]}.")
+    return RuleResult(rule_id="fastener_schedule", passed=False, value=0.0,
+                      limit=float(typical[1]) if typical else 0.0, unit="count",
+                      citation="IBC Table 2304.10.1 (not checked here)", detail=detail,
+                      status="not_checked")
 
 
 # --------------------------------------------------------------------------- RAG layer
