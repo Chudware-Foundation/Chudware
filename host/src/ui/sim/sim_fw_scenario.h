@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <set>
@@ -16,7 +17,8 @@
 #include <nlohmann/json.hpp>
 #include "ui/dragdrop.h"
 #include "ui/file_dialog.h"
-#include "ui/settings_model.h"
+#include "ui/firmware/fw_checks.h"
+#include "ui/settings_form.h"
 #include "ui/widgets/kit.h"
 
 namespace ui::sim {
@@ -421,32 +423,16 @@ inline bool addFwScenarioLink(nlohmann::json& scenario, const std::string& proto
     links.push_back(std::move(link));
     return true;
 }
-// Register values as "0x10=25, 0x11=3".
-inline std::string fwScenarioRegisterText(const nlohmann::json& registers) {
-    std::string text;
-    for (const auto& item : registers.items())
-        text += (text.empty() ? "" : ", ") + item.key() + "=" + item.value().dump();
-    return text;
-}
-inline bool parseFwScenarioRegisters(const std::string& text, nlohmann::json& registers) {
-    auto out = nlohmann::json::object();
-    std::istringstream list(text);
-    std::string pair;
-    while (std::getline(list, pair, ',')) {
-        pair.erase(std::remove_if(pair.begin(), pair.end(), [](unsigned char c) { return std::isspace(c) != 0; }), pair.end());
-        const auto equals = pair.find('=');
-        if (equals == std::string::npos) return false;
-        try {
-            const auto value = pair.substr(equals + 1);
-            size_t used = 0;
-            const int number = std::stoi(value, &used, value.rfind("0x", 0) == 0 ? 16 : 10);
-            if (used != value.size()) return false;
-            out[pair.substr(0, equals)] = number;
-        } catch (...) { return false; }
-    }
-    if (!fwScenarioRegisters(out)) return false;
-    registers = std::move(out);
-    return true;
+// One byte as people write it: 25 or 0x19. False when it is not a whole number from 0 to 255.
+inline bool fwScenarioByte(const std::string& text, int& out) {
+    if (text.empty() || !std::isdigit(static_cast<unsigned char>(text[0]))) return false;
+    try {
+        size_t used = 0;
+        const int number = std::stoi(text, &used, text.rfind("0x", 0) == 0 || text.rfind("0X", 0) == 0 ? 16 : 10);
+        if (used != text.size() || number < 0 || number > 255) return false;
+        out = number;
+        return true;
+    } catch (...) { return false; }
 }
 inline bool addFwScenarioTrack(nlohmann::json& scenario, const std::string& kind, std::string& error) {
     auto track = fwScenarioTrackTemplate(kind);
@@ -543,18 +529,67 @@ inline void fwScenarioRefusal(bool entered, bool accepted, const char* reason) {
     if (entered) *refused = !accepted;
     if (*refused) kit::inlineStatus(reason, kit::Tone::Err);
 }
-inline constexpr const char* kFwRegisterHelp = "Enter pairs such as 0x10=25, 0x11=3, each from 0 to 255.";
+// One field per register, named by its address, and a line that adds another.
+inline bool drawFwRegisters(nlohmann::json& registers) {
+    if (!registers.is_object()) registers = nlohmann::json::object();
+    constexpr const char* kByte = "Enter a number from 0 to 255, such as 25 or 0x19.";
+    bool changed = false;
+    std::string remove;
+    for (auto& item : registers.items()) {
+        ImGui::PushID(item.key().c_str());
+        std::string text = form::valueText(item.value());
+        int number = 0;
+        const bool entered = kit::fieldText("value", ("Register " + item.key()).c_str(), &text, kit::FieldOpts().withTip(kByte));
+        const bool accepted = entered && fwScenarioByte(text, number);
+        if (accepted) { item.value() = number; changed = true; }
+        fwScenarioRefusal(entered, accepted, kByte);
+        if (kit::secondaryButton(("Remove register " + item.key() + "###remove").c_str())) remove = item.key();
+        ImGui::PopID();
+    }
+    if (!remove.empty()) { registers.erase(remove); changed = true; }
+    static std::map<ImGuiID, std::string> typed;  // the address being entered, per list
+    std::string& address = typed[ImGui::GetID("new_register")];
+    kit::fieldText("new_register", "New register", &address,
+                   kit::FieldOpts().withHint("0x10").withTip("Address of a register, from 0 to 255 or 0x00 to 0xFF."));
+    int number = 0;
+    const bool valid = fwScenarioByte(address, number);
+    bool known = false;
+    for (const auto& item : registers.items()) {
+        int other = 0;
+        known |= valid && fwScenarioByte(item.key(), other) && other == number;
+    }
+    if (kit::secondaryButton("Add register", valid && !known,
+                             known ? "This register is already listed." : "Enter an address from 0 to 255 first.")) {
+        registers[address] = 0;
+        address.clear();
+        changed = true;
+    }
+    return changed;
+}
+// What the run must show to pass, one check after the other.
+inline bool drawFwChecks(nlohmann::json& checks, form::Drafts& drafts) {
+    const nlohmann::json record = {{"checks", checks}};
+    return form::draw("fw_checks", record, firmware::fwCheckSettings(record), drafts,
+                      [&](const nlohmann::json& candidate, std::string& error) {
+                          nlohmann::json next = form::valueAt(candidate, "/checks");
+                          if (!next.is_array()) next = nlohmann::json::array();
+                          for (auto& check : next) {
+                              const std::string kind = check.value("kind", std::string("uart"));
+                              if (kind.rfind("uart", 0) == 0 && !check.contains("text")) check["text"] = "hello";
+                              error = firmware::fwCheckProblem(check);
+                              if (!error.empty()) return false;
+                          }
+                          checks = std::move(next);
+                          return true;
+                      });
+}
 inline bool drawFwScenarioValue(const char* id, const char* label, nlohmann::json& value, int depth = 0) {
     bool changed = false;
     ImGui::PushID(id);
     const bool numbers = value.is_array() && !value.empty() &&
         std::all_of(value.begin(), value.end(), [](const nlohmann::json& v) { return v.is_number(); });
     if (std::strcmp(id, "registers") == 0 && value.is_object()) {
-        std::string text = fwScenarioRegisterText(value);
-        const bool entered = kit::fieldText("value", label, &text, kit::FieldOpts().withHint("0x10=25, 0x11=3")
-                                                                       .withTip("Address and value of each register."));
-        changed = entered && parseFwScenarioRegisters(text, value);
-        fwScenarioRefusal(entered, changed, kFwRegisterHelp);
+        changed = drawFwRegisters(value);
     } else if (numbers) {
         std::string text = form::valueText(value);
         const bool entered = kit::fieldText("value", label, &text, kit::FieldOpts().withTip("Numbers separated by commas."));
@@ -655,17 +690,16 @@ inline bool drawFwScenarioTrackOptions(nlohmann::json& track, const nlohmann::js
                 event["extended"] = true;  // only the 29-bit form holds this number
                 changed = true;
             }
-    if (kind == "i2c_registers" && !track.contains("registers")) {
-        std::string text;
+    if (kind == "i2c_registers") {  // optional: the block exists only while it lists something
+        if (track.contains("registers") && track["registers"].is_object() && track["registers"].empty()) {
+            track.erase("registers");
+            changed = true;
+        }
         nlohmann::json registers;
-        const bool entered = kit::fieldText("registers", "Registers", &text, kit::FieldOpts().withHint("0x10=25, 0x11=3")
-                                                .withTip("Optional. Address and value of each register."));
-        const bool accepted = entered && (text.empty() || parseFwScenarioRegisters(text, registers));
-        if (accepted && !text.empty()) {
+        if (!track.contains("registers") && drawFwRegisters(registers)) {
             track["registers"] = std::move(registers);
             changed = true;
         }
-        fwScenarioRefusal(entered, accepted, kFwRegisterHelp);
     }
     if (scenario.contains("bus_links") && scenario["bus_links"].is_array() && !scenario["bus_links"].empty()) {
         std::vector<std::string> ids{"None"};

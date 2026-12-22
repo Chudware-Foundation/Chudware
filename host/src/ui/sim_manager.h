@@ -954,7 +954,8 @@ private:
         bool projectsLoaded = false, projectsPending = false;
         std::vector<std::string> projectIds, projectNames;
         int  projIdx = 0;
-        char asserts[256] = "";
+        nlohmann::json checks = nlohmann::json::array();  // firmware/fw_checks.h
+        form::Drafts checkDrafts;
         float durationMs = 1000.0f; // target virtual run horizon; host timeout is independent
         sim::FwScenarioEditor scenarioEditor;
         nlohmann::json scenario = nlohmann::json::object(), raw;

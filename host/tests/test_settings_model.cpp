@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "ui/firmware/fw_checks.h"
 #include "ui/settings_model.h"
 
 using namespace ui::form;
@@ -296,6 +297,63 @@ void bodyMaterials() {
     CHECK(withoutBodyMaterial(edited, "2") == steel);
 }
 
+// A record cut off by a size limit still reads as rows; plain text stays as it is.
+void cutRecords() {
+    CHECK(inlineText(json("top face")) == "top face");
+    CHECK(inlineText(json(4)) == "4");
+    CHECK(inlineText(json()).empty());
+    CHECK(inlineText(json{1, 2}) == "1, 2");
+    CHECK(readableJson("just text") == "just text");
+    CHECK(readableJson("{\"mesh_order\":2}") == "Mesh order: 2");
+    const std::string cut = readableJson("{\"mesh_order\":2,\"loads\":[{\"note\":\"a [b\"},{\"no");
+    CHECK(cut.find("Mesh order: 2") != std::string::npos);
+    CHECK(cut.find("a [b") != std::string::npos);
+    CHECK(cut.find('{') == std::string::npos && cut.find('"') == std::string::npos);
+}
+
+// Entries are added and removed as a whole, and a list covers only itself.
+void lists() {
+    const Setting nozzles = list("/nozzles", "Nozzles", "nozzle", {{"d_mm", 50.0}});
+    const std::vector<Setting> all{nozzles, number("/nozzles/0/d_mm", "Bore", "mm")};
+    json record = {{"nozzles", json::array({{{"d_mm", 50.0}, {"odd_key", 7}}})}};
+    const auto save = [&](const json& candidate, std::string&) { record = candidate; return true; };
+    const auto rest = otherSettings(record, all, {});
+    CHECK(find(rest, "/nozzles/0/odd_key") && !find(rest, "/nozzles/0/d_mm"));
+    Drafts drafts;
+    json grown = record["nozzles"];
+    grown.push_back(nozzles.newEntry);
+    CHECK(commit(drafts, record, nozzles, grown, all, save));
+    CHECK(record["nozzles"].size() == 2 && record["nozzles"][0]["odd_key"] == 7);
+}
+
+void firmwareChecks() {
+    using namespace ui::firmware;
+    const auto both = [](const json& check, const char* text, const char* sentence) {
+        CHECK(fwCheckText(check) == text);
+        CHECK(fwCheckSentence(text) == sentence);
+        CHECK(fwCheckProblem(check).empty());
+    };
+    both(fwNewCheck(), "uart:hello", "Serial text \"hello\"");
+    both({{"kind", "uart_within"}, {"text", "a@b; c"}, {"time_ms", 0.5}}, "uart_within:a@b; c@0.5ms",
+         "Serial text \"a@b; c\" within 0.5 ms");
+    both({{"kind", "gpio"}}, "gpio:PA5=1", "PA5 high at the end");
+    both({{"kind", "gpio"}, {"pin", "PC13"}, {"level", 0}, {"when", "after"}, {"time_ms", 10}},
+         "gpio:PC13=0@>10ms", "PC13 low after 10 ms");
+    both({{"kind", "gpio"}, {"when", "before"}}, "gpio:PA5=1@<100ms", "PA5 high before 100 ms");
+    both({{"kind", "gpio"}, {"when", "at"}}, "gpio:PA5=1@100ms", "PA5 high from 100 ms");
+    both({{"kind", "toggles"}, {"compare", "=="}, {"count", 4}}, "toggles:PA5==4", "PA5 changes exactly 4 times");
+    both({{"kind", "period"}, {"period_ms", 20}, {"tolerance_ms", 0.25}}, "period:PA5=20ms+-0.25ms",
+         "PA5 period 20 ms, give or take 0.25 ms");
+    CHECK(fwCheckText({{"kind", "gpio"}, {"when", "after"}, {"time_ms", 2000000}}) == "gpio:PA5=1@>2000000ms");
+    CHECK(!fwCheckProblem({{"kind", "gpio"}, {"pin", "PA16"}}).empty());
+    CHECK(!fwCheckProblem({{"kind", "uart"}, {"text", " "}}).empty());
+    CHECK(fwCheckSentence("something new") == "something new");
+    const json record = {{"checks", json::array({{{"kind", "gpio"}}, {{"kind", "toggles"}}})}};
+    const auto fields = fwCheckSettings(record);
+    CHECK(find(fields, "/checks/0/when") && !find(fields, "/checks/0/time_ms"));
+    CHECK(find(fields, "/checks/1/count") && !find(fields, "/checks/1/text"));
+}
+
 }  // namespace
 
 int main() {
@@ -310,6 +368,9 @@ int main() {
     blockChoicesShowWhatIsInside();
     waitingEdits();
     bodyMaterials();
+    cutRecords();
+    lists();
+    firmwareChecks();
     std::puts("test_settings_model: ok");
     return 0;
 }

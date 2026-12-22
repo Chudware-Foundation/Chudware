@@ -499,7 +499,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       DC, AC and transient settings; PCB thermal and heatsink handoffs retain
       their native mesh, schedule, source and thermal-interface parameters.
     Firmware: the simulation panel and Firmware workspace share editable native
-      scenarios, event tracks and assertions; scenario files can be loaded/dropped.
+      scenarios and event tracks, and pass or fail checks (serial text, pin level, changes
+      or period) as fields; scenario files can be loaded/dropped.
     Hydraulics: choose a Start template (power unit, cylinder circuit, motor circuit)
       or blank; drag components from the canvas toolbar and click two ports to connect.
       Delete removes a selection; Ctrl+Z undoes. Ribbon Simulate runs when ready and
