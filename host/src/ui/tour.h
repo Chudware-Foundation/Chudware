@@ -20,6 +20,10 @@ inline constexpr int kStartupTourVersion = 1;
 // its step falls back to a centered card.
 void tourAnchor(const char* key, ImVec2 min, ImVec2 max);
 
+// Keep the keyboard from the app while the tour is up. Call once per frame, right after
+// ImGui::NewFrame and before anything reads keys.
+void holdStartupTourKeyboard();
+
 // Draw the tour over everything else. Call once per frame, after all other windows.
 void drawStartupTour(AppState& st);
 

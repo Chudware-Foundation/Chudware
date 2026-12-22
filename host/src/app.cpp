@@ -3979,17 +3979,18 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.addLog(std::string("[ribbon] ") + cmd_id + " (no PM form yet)");
   };
   ui::setRibbonCallback(dispatchCmd);
-  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
-                      [&st] {
-                        // As with view preferences, captures never save.
-                        if (!st.shot) saveSettings(st.settings);
-                      }});
   // C25: expose the same dispatcher to UI widgets (shortcut bar, gesture
   // wheel).
   st.ribbonDispatch = dispatchCmd;
 
   loadSettings(st.settings);
   startup_trace::mark("settings loaded");
+  // After loadSettings: this drops saved ribbon choices whose command has left its menu.
+  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
+                      [&st] {
+                        // As with view preferences, captures never save.
+                        if (!st.shot) saveSettings(st.settings);
+                      }});
   st.orthographic =
       st.settings
           .orthographic; // live projection mode mirrors the persisted setting
@@ -7944,6 +7945,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("imgui_new_frame");
       ImGui::NewFrame();
     }
+    ui::holdStartupTourKeyboard();
 #ifndef __EMSCRIPTEN__
     if (io.WantSaveIniSettings) {
       io.WantSaveIniSettings = false;

@@ -1241,7 +1241,9 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
     bool mid_plane = feat.value("mid_plane", false) || end == "mid_plane";
     std::optional<Eigen::Vector3d> explicit_dir = opt_vec3(feat, "dir");
     const bool dir_was_explicit = explicit_dir.has_value();
-    Eigen::Vector3d dir = explicit_dir.value_or(profile_normal);
+    // A model face's normal points out of its body, so a cut from a face starts inward.
+    Eigen::Vector3d dir = explicit_dir.value_or(
+        model_faces && is_cut ? Eigen::Vector3d(-profile_normal) : profile_normal);
     // Reverse direction checkbox: negate the resolved dir after plane normal /
     // explicit dir so drag and PM share one truth. Must run before start-shift
     // and depth so offsets follow the flipped side.
