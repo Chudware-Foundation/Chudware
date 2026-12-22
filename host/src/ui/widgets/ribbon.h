@@ -6,6 +6,8 @@
 #include "imgui.h"
 #include "../ribbon_def.h"
 #include <functional>
+#include <map>
+#include <set>
 #include <string>
 
 namespace ui {
@@ -19,6 +21,15 @@ CommandAvailability ribbonCommandAvailability(const char* cmdId);
 // Register the command-dispatch callback (called once at startup).
 // Default handler logs "[ribbon] <cmd_id>" to stdout.
 void setRibbonCallback(std::function<void(const char* cmd_id)> cb);
+
+// Ribbon choices kept between sessions. The caller owns both containers; `save` writes them out.
+struct RibbonPrefs {
+    std::map<std::string, std::string, std::less<>>* variants = nullptr;  // split button -> command
+    std::set<std::string, std::less<>>* hiddenTabs = nullptr;             // names of hidden tabs
+    std::function<void()> save;
+};
+// Called once at startup, after the settings are loaded.
+void setRibbonPrefs(RibbonPrefs prefs);
 
 // C40: mark one command as the ACTIVE tool (accent-filled button, SolidWorks style) — the
 // armed sketch tool, e.g. "sk_line" while the Line tool is drawing. Pass ""/nullptr to clear.

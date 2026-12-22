@@ -75,6 +75,11 @@ rows give way to icon rows and then a single overflow menu. Keep the measurement
 paths on the same column widths, including split-button arrows. Use `CHUDWARE_SHOT=ribbon`
 and `CHUDWARE_TAB` to inspect an individual tab, or `CHUDWARE_SHOT=sketch` for an active edit.
 
+Groups shrink from the right, so the least used group of a tab goes last (`kTabGroupOrder`). On the
+Sketch tab, Modify and Relations keep their labels until every other group is down to icons. The
+last choice of each split button and the hidden optional tabs (`kOptionalTabs`) are saved under
+`view_prefs` in `config.json`. `CHUDWARE_SHOT=ribbon_choices` checks both with real clicks.
+
 **Add Relations** works before or after picking entities. Ctrl-click changes the selection
 while the panel stays open. **Display/Delete** manages existing relations. When space permits,
 the selection group also offers shortcuts for valid relations.

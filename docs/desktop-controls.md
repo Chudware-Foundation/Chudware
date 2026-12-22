@@ -14,6 +14,17 @@ commands, file and view actions such as Save, Undo and Isometric, and settings. 
 work too: "extruded cut" finds Extrude Cut. Choose with the arrow keys and press **Enter**. A grayed
 result cannot run yet; pressing Enter on it shows why.
 
+## Set up the ribbon
+
+A button with an arrow, such as **Rectangle** or **Sweep**, runs the choice you made last, also after
+a restart. Choose another from the arrow.
+
+To hide **Sheet Metal**, **Weldments** or **Surfaces**, right-click the row of tabs in the Model
+workspace and clear its check mark. Command search still finds the commands of a hidden tab.
+
+On a narrow window, the groups used least become icons first. Rest the pointer on an icon to see its
+name.
+
 ## Work from the selection
 
 Right-click part of the model for the commands that use it:

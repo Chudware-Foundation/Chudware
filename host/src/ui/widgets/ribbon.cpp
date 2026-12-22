@@ -28,7 +28,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,8 +37,8 @@
 
 static std::function<void(const char*)> s_RibbonCb;
 
-// C25: last-used variant per parent button cmd_id.
-static std::unordered_map<std::string_view, std::string> s_LastUsed;
+// The user's saved ribbon choices, owned by Settings (setRibbonPrefs).
+static ui::RibbonPrefs s_prefs;
 
 // C25 FIX: flyout open requests must be deferred. The buttons run inside their own PushID
 // scope, so calling OpenPopup there hashes the popup id with the button's seed while the
@@ -152,6 +151,7 @@ static bool ribbon_cmdEnabled(const ui::RibbonCmd* c) {
 // Manufacture workspace: Manufacture tab(12) only.
 // Model workspace (default): Features/Sketch/Evaluate/Assembly (assembly docs only)/Sheet Metal/
 //   Weldments/Surfaces/Appearance — NO sim/cam/ecad unless the legacy bools also say yes.
+static bool ribbon_tabHidden(int tab);
 static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbTools,
                               bool showDrawingTools) {
     // Drawing workspace (or Drawing doc override) has no mechanical Sketch tab.
@@ -181,7 +181,7 @@ static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbToo
     if (tab == 20) return showPcbTools;        // Schematic: same legacy ECAD bool as PCB Design
     if (tab == 12) return false;               // Manufacture: only in Manufacture workspace
     if (tab >= 13) return false;               // sim-gui per-type tabs + Topology + Piping + Hydraulics: Simulate only
-    return true;
+    return !ribbon_tabHidden(tab);
 }
 
 // C25c FIX (defect 3): the Draw group gained a big "Ellipse" split button (sk_ellipse_big) as the
@@ -222,15 +222,54 @@ static bool ribbon_isLauncher(const char* cmdId) {
     return false;
 }
 
-// C25c FIX (defect 3): seed last-used so a plain click on a default-mapped split button immediately
-// fires its functional default (e.g. clicking the big Ellipse draws an ellipse). Runs once.
-static void ribbon_seedDefaults() {
-    static bool seeded = false;
-    if (seeded) return;
-    seeded = true;
-    for (const auto& pd : kParentDefaults)
-        if (s_LastUsed.find(pd.parentId) == s_LastUsed.end())
-            s_LastUsed[pd.parentId] = pd.defaultCmd;
+// What a plain click on a split button runs: the user's last choice, else its functional default
+// (clicking the big Ellipse draws an ellipse), else the button's own command.
+static const char* ribbon_lastUsed(const char* parentId) {
+    if (s_prefs.variants)
+        if (const auto it = s_prefs.variants->find(parentId); it != s_prefs.variants->end())
+            return it->second.c_str();
+    const ParentDefault* pd = ribbon_parentDefault(parentId);
+    return pd ? pd->defaultCmd : parentId;
+}
+
+static void ribbon_remember(const char* parentId, const char* cmdId) {
+    if (!s_prefs.variants || std::strcmp(ribbon_lastUsed(parentId), cmdId) == 0) return;
+    (*s_prefs.variants)[parentId] = cmdId;
+    s_prefs.save();
+}
+
+// True when `cmdId` is one of the choices the split button `parentId` offers today.
+static bool ribbon_isVariant(const std::string& parentId, const std::string& cmdId) {
+    int n = 0;
+    const ui::RibbonCmd* all = ui::getRibbonCmds(n);
+    bool split = false, listed = cmdId == parentId;
+    for (int i = 0; i < n; ++i) {
+        if (!all[i].sub_of || parentId != all[i].sub_of || !ui::ribbonRowActive(i)) continue;
+        split = true;
+        if (cmdId == all[i].cmd_id) listed = true;
+    }
+    const ParentDefault* pd = ribbon_parentDefault(parentId.c_str());
+    return split && (listed || (pd && cmdId == pd->defaultCmd));
+}
+
+// Model tabs for special kinds of part. The user can hide them from the tab row's right-click menu.
+static constexpr int kOptionalTabs[] = {5 /*Sheet Metal*/, 6 /*Weldments*/, 8 /*Surfaces*/};
+
+static bool ribbon_tabHidden(int tab) {
+    return s_prefs.hiddenTabs && s_prefs.hiddenTabs->count(kRibbonTabs[tab]) != 0;
+}
+
+static void ribbon_tabMenu() {
+    if (!ImGui::BeginPopup("##ribbon_tab_menu")) return;
+    ImGui::TextDisabled("Show tabs");
+    for (const int tab : kOptionalTabs) {
+        const bool hidden = ribbon_tabHidden(tab);
+        if (!ImGui::MenuItem(kRibbonTabs[tab], nullptr, !hidden)) continue;
+        if (hidden) s_prefs.hiddenTabs->erase(kRibbonTabs[tab]);
+        else        s_prefs.hiddenTabs->insert(kRibbonTabs[tab]);
+        s_prefs.save();
+    }
+    ImGui::EndPopup();
 }
 
 // Ribbon geometry constants (logical pixels at 1x — always multiply by ui::uiScale)
@@ -310,10 +349,19 @@ static float ribbon_bigBtnW(const char* cmd_id, const char* label, bool hasDrop)
 
 // Width of a small button in screen pixels.
 // Mirrors the hit/draw geometry in ribbon_smBtn (icon + 4px gap + label + trailing pad).
+// A compact row drops the "Entities" of "Trim Entities"; the tall button and the tooltip keep it.
+static std::string_view ribbon_rowLabel(std::string_view label) {
+    constexpr std::string_view suffix = " Entities";
+    if (label.size() > suffix.size() && label.substr(label.size() - suffix.size()) == suffix)
+        label.remove_suffix(suffix.size());
+    return label;
+}
 static float ribbon_smBtnW(const char* label) {
+    const std::string_view text = ribbon_rowLabel(label);
     float s = ui::uiScale;
     // Snap so column packing, hit rect, fill, and content centering share one integer width.
-    return snap(kSmIconSlot * s + 4.0f * s + ImGui::CalcTextSize(label).x + 8.0f * s);
+    return snap(kSmIconSlot * s + 4.0f * s + ImGui::CalcTextSize(text.data(), text.data() + text.size()).x +
+                8.0f * s);
 }
 
 // C25c FIX (defect 1): a small-button stack flows top->bottom then wraps into a new column.
@@ -579,19 +627,23 @@ static const char* const kSimStudyGroupOrder[] = {
     "Study", "Setup", "Boundaries", "Mesh", "Run", "Results", "Reference",
 };
 // Piping / Hydraulics are design tools, not studies: the network or circuit, its design (sizing),
-// analysis, results, then Reference.
+// analysis, then results.
 static const char* const kPipingGroupOrder[] = {
-    "Network", "Design", "Analysis", "Results", "Reference",
+    "Network", "Design", "Analysis", "Results",
 };
 static const char* const kHydraulicsGroupOrder[] = {
-    "Circuit", "Design", "Analysis", "Results", "Reference",
+    "Circuit", "Design", "Analysis", "Results",
+};
+static const char* const kFeaturesGroupOrder[] = {
+    "Sketch", "3D Body", "Dress-up", "Hole", "Pattern", "Reference", "Multi-body",
 };
 static const char* const kSketchGroupOrder[] = {
-    "Sketch", "Dimension", "Draw", "Modify", "Relations", "Pattern", "Transform",
+    "Sketch", "Dimension", "Draw", "Modify", "Relations", "Transform", "Insert",
 };
-static const char* const kAppearanceGroupOrder[] = {"Appearance", "Material", "Display"};
+static const char* const kAppearanceGroupOrder[] = {"Appearance", "Material"};
 #define RIBBON_GROUP_ORDER(TAB, ARR) {TAB, ARR, (int)(sizeof(ARR) / sizeof(ARR[0]))}
 static const TabGroupOrder kTabGroupOrder[] = {
+    RIBBON_GROUP_ORDER("Features", kFeaturesGroupOrder),
     RIBBON_GROUP_ORDER("Sketch", kSketchGroupOrder),
     RIBBON_GROUP_ORDER("Appearance", kAppearanceGroupOrder),
     RIBBON_GROUP_ORDER("Manufacture", kManufactureGroupOrder),
@@ -1513,8 +1565,9 @@ static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const c
         ribbon_icon(dl, iconName, ix + slot * 0.5f, cy, iconSz, enabled, isActiveSm);
         if (labeled) {
             const ImVec2 pos(snap(ix + slot + 4.0f * s), snap(cy - ImGui::GetTextLineHeight() * 0.5f));
+            const std::string_view text = ribbon_rowLabel(label);
             dl->AddText(pos, ui::Palette::toU32(enabled ? ui::palette.text : ui::palette.textDisabled),
-                        label);
+                        text.data(), text.data() + text.size());
         }
         if (matRgb) {
             // Vertical color swatch strip to the left of the icon (compact row layout).
@@ -1727,7 +1780,7 @@ static void ribbon_sketchFinishBadge(ImDrawList* dl, float cx, float cy, float s
 }
 
 // Dedicated Cancel-only dropdown for the Finish Sketch button. Deliberately NOT ribbon_flyoutPopup:
-// that path injects the parent (Exit Sketch) row and writes s_LastUsed, which would corrupt the
+// that path injects the parent (Exit Sketch) row and saves the choice, which would corrupt the
 // finish button's face + plain-click action. This one offers a single "Cancel Sketch" item that
 // fires the matching *_cancel command and never touches last-used state. Uses the same deferred
 // s_flyoutOpenReq open handshake as the other split buttons (ID-scope fix, see comment ~L35).
@@ -1845,6 +1898,13 @@ void setRibbonCallback(std::function<void(const char* cmd_id)> cb) {
     s_RibbonCb = std::move(cb);
 }
 
+void setRibbonPrefs(RibbonPrefs prefs) {
+    s_prefs = std::move(prefs);
+    // A saved choice whose command has since left that button's menu is ignored.
+    for (auto it = s_prefs.variants->begin(); it != s_prefs.variants->end();)
+        it = ribbon_isVariant(it->first, it->second) ? std::next(it) : s_prefs.variants->erase(it);
+}
+
 void setRibbonActiveCmd(const char* cmd_id) {
     s_activeCmd = (cmd_id && *cmd_id) ? cmd_id : "";
 }
@@ -1882,7 +1942,6 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     if (!visible) return 0.0f;
     // PLM(5), PartsLibrary(6), AI(7): no ribbon band — viewport reclaims the full height.
     if (s_workspace >= 5) return 0.0f;
-    ribbon_seedDefaults();
     // A new assembly's tab is selected before its document lands, and the visibility check below
     // would drop it. Re-select it when the document becomes an assembly; a reload (None) is no change.
     static ui::CommandDocKind s_lastKind = ui::CommandDocKind::None;
@@ -2071,6 +2130,15 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         tabX += tw + 2.0f * s;
     }
     }
+    if (s_workspace == 0 && !showDrawingTools && s_prefs.hiddenTabs) {
+        ui::pushContextMenuStyle();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+            ImGui::IsMouseHoveringRect(wPos, ImVec2(wPos.x + vp->Size.x, wPos.y + tabH)))
+            ImGui::OpenPopup("##ribbon_tab_menu");
+        ribbon_tabMenu();
+        ui::popContextMenuStyle();
+    }
 
     dl->AddLine(ImVec2(wPos.x,              wPos.y + tabH),
                 ImVec2(wPos.x + vp->Size.x, wPos.y + tabH),
@@ -2180,7 +2248,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             g.collapse = COL_SMALL;
             static constexpr std::string_view order[] = {
                 "sk_line", "sk_rect_corner", "sk_circle", "sk_arc_3pt", "sk_slot", "sk_polygon",
-                "sk_spline", "sk_ellipse_big", "sk_text", "sk_airfoil", "sk_point", "sk_centerline"
+                "sk_spline", "sk_ellipse_big", "sk_point", "sk_centerline"
             };
             auto rank = [](const RibbonCmd* c) {
                 return std::find(std::begin(order), std::end(order), c->cmd_id);
@@ -2208,15 +2276,17 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         totalW += natW[i];
     }
     layout.relStrip = relStripWanted;
-    // Keep Add Relations named as long as possible, including while drawing
-    // on small displays. Do not change the visual order when shrinking.
-    auto isRelations = [&](int i) {
+    // Keep Add Relations and the everyday edits (Trim, Convert, Offset) named as long as
+    // possible, including while drawing on small displays; the shapes read well as icons.
+    // Do not change the visual order when shrinking.
+    auto keepsLabels = [&](int i) {
         return std::strcmp(srcTabName, "Sketch") == 0 &&
-               std::strcmp(groups[i].label, "Relations") == 0;
+               (std::strcmp(groups[i].label, "Relations") == 0 ||
+                std::strcmp(groups[i].label, "Modify") == 0);
     };
-    auto shrink = [&](CollapseLevel level, bool relations = false) {
+    auto shrink = [&](CollapseLevel level, bool kept = false) {
         for (int i = (int)groups.size() - 1; i >= 0 && totalW > availW; --i) {
-            if (isRelations(i) != relations || groups[i].collapse >= level) continue;
+            if (keepsLabels(i) != kept || groups[i].collapse >= level) continue;
             const float w = ribbon_groupNaturalW(groups[i], level);
             if (w >= natW[i]) continue;
             totalW += w - natW[i];
@@ -2384,9 +2454,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             showIcon = cmd->icon; showLabel = cmd->label;
             if (ribbon_isLauncher(cmd->cmd_id)) return ribbonPrimaryCommand(*cmd);
             if (!drop) return cmd->cmd_id;
-            auto it = s_LastUsed.find(cmd->cmd_id);
-            if (it == s_LastUsed.end() || it->second.empty()) return cmd->cmd_id;
-            const char* faceId = it->second.c_str();
+            const char* faceId = ribbon_lastUsed(cmd->cmd_id);
             if (const auto* pd = ribbon_parentDefault(cmd->cmd_id)) {
                 if (std::strcmp(faceId, pd->defaultCmd) == 0) {
                     showIcon = pd->icon; showLabel = pd->defaultLabel;
@@ -2411,7 +2479,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             const char* chosen = ribbon_flyoutPopup(cmd->cmd_id, grp.subCmds);
             // A launcher's shortcut fires once; the face stays the launcher (no last-used swap).
             if (chosen) {
-                if (!ribbon_isLauncher(cmd->cmd_id)) s_LastUsed[cmd->cmd_id] = chosen;
+                if (!ribbon_isLauncher(cmd->cmd_id)) ribbon_remember(cmd->cmd_id, chosen);
                 ribbon_fire(chosen);
             }
         };
@@ -2652,7 +2720,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     }
                     if (rowClicked && enabled) {
                         if (parentId && !ribbon_isLauncher(parentId))
-                            s_LastUsed[parentId] = cmd->cmd_id;
+                            ribbon_remember(parentId, cmd->cmd_id);
                         ribbon_fire(cmd->cmd_id);
                         ImGui::CloseCurrentPopup();
                     }

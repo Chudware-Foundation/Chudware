@@ -16,6 +16,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -247,6 +248,10 @@ struct Settings {
     bool panelDesignTable = false;
     bool panelCutList = false;
     bool panelEquations = false;
+    // Ribbon choices (ui::RibbonPrefs): the command each split button last ran, and the optional
+    // Model tabs the user hid.
+    std::map<std::string, std::string, std::less<>> ribbonVariants;
+    std::set<std::string, std::less<>> ribbonHiddenTabs;
     // Global sketch defaults a new document's SketchMode starts from (each document keeps its own
     // live value afterwards). The in-sketch inference master switch has no UI, so it is not here.
     bool sketchShowGrid = false;
@@ -1790,7 +1795,7 @@ struct AppState {
         // W17 drawing overhaul: contextual tabs shown ONLY while a Drawing doc is active
         // (they replace the mechanical tabs, SolidWorks-style). See ribbon_tabVisible().
         RT_ViewLayout = 9, RT_Annotation = 10,
-        // Appearance workspace — per-body color / RealView material / display style (3D docs).
+        // Appearance workspace — per-body color / RealView material (3D docs).
         RT_Appearance = 11,
         // Manufacture workspace — CAM toolpaths / post / material-removal sim (3D docs).
         RT_Manufacture = 12,
@@ -1804,7 +1809,7 @@ struct AppState {
         RT_Topology = 21,
     };
     bool showRibbon = true;        // View > Ribbon visibility toggle
-    bool profilerRunning = false;  // Evaluate > Profiler: sampling profiler active (libchudware prof_*)
+    bool profilerRunning = false;  // Settings > Diagnostics: sampling profiler active (libchudware prof_*)
     bool showProfilerWindow = false;  // in-app profiler results window (text report + flamegraph)
     bool showCommandSearch  = false;  // top-bar unified search popup (settings + modeling tools)
     bool showWeb            = false;  // "Web" title-bar chip: full-window in-app CEF browser overlay

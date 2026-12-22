@@ -65,7 +65,7 @@ private:
 struct RibbonCommandHooks {
     CommandHandler editCopy, editCut, editPaste, editDelete, editSelectAll;  // Wave 4C/4D + 5-fill
     CommandHandler makeDrawing;       // "Make Drawing" -> Drawing tab
-    CommandHandler displayStyle;      // Appearance tab: Display group
+    CommandHandler displayStyle;      // Display styles, from command search
     CommandHandler appearance;        // Appearance tab: Material group
     CommandHandler flatPattern;       // W16: one-click Flatten
     CommandHandler flatDxf;           // W14: flat-pattern DXF

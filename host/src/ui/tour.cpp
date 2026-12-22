@@ -63,7 +63,7 @@ const Step kSteps[] = {
      "Model is where parts and assemblies are built. The Features tab turns sketches into "
      "solids and refines them.",
      "title.workspaces+ribbon", ws(WS::Model), AppState::RT_Features,
-     {"3D Body: Extrude, Revolve, Sweep and Loft, as boss or cut.",
+     {"3D Body: Extrude, Revolve, Sweep and Loft, each with a cut.",
       "Dress-up: Fillet, Chamfer, Shell, Draft and Rib.",
       "Hole Wizard, Thread, Linear/Circular Pattern and Mirror.",
       "Reference planes, axes and points, and multi-body Combine and Split."}},
@@ -72,7 +72,8 @@ const Step kSteps[] = {
      "Every feature starts from a sketch. Pick New Sketch, then a plane or a flat face, and "
      "draw with these tools.",
      "ribbon", ws(WS::Model), AppState::RT_Sketch,
-     {"Draw: lines, rectangles, circles, arcs, polygons, slots and splines.",
+     {"Draw: lines, rectangles, circles, arcs, polygons, slots and splines. A button with an "
+      "arrow keeps your last choice.",
       "Dimension and Relations make the sketch exact and fully defined.",
       "Exit Sketch returns to the Features tab."}},
 
@@ -80,8 +81,9 @@ const Step kSteps[] = {
      "The other Model tabs cover the rest of part and assembly design.",
      "ribbon", ws(WS::Model), AppState::RT_Evaluate,
      {"Evaluate: measure, section, mass properties and geometry checks.",
-      "Sheet Metal, Weldments and Surfaces for specialised bodies.",
-      "Appearance: materials, colors and display styles.",
+      "Sheet Metal, Weldments and Surfaces for specialised bodies. Right-click the tab row to "
+      "hide any of them.",
+      "Appearance: materials and colors.",
       "Assembly appears when an assembly is open: components, mates and interference."}},
 
     {"Explorer and Feature Manager",
