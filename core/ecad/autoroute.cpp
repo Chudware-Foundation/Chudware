@@ -727,21 +727,27 @@ struct AStar {
     };
     std::vector<Node> nodes;
     std::vector<uint32_t> goal;
+    std::vector<int> goals;  // the nodes stamped in `goal`
     uint32_t epoch = 0, goal_epoch = 0;
 
     void ensure(size_t n) {
         if (nodes.size() == n) return;
         nodes.assign(n, Node{});
         goal.assign(n, 0);
+        goals.clear();
         epoch = goal_epoch = 0;
     }
     void new_goals() {
+        goals.clear();
         if (++goal_epoch == 0) {
             std::fill(goal.begin(), goal.end(), 0);
             goal_epoch = 1;
         }
     }
-    void add_goal(int n) { goal[n] = goal_epoch; }
+    void add_goal(int n) {
+        goal[n] = goal_epoch;
+        goals.push_back(n);
+    }
     bool is_goal(int n) const { return goal[n] == goal_epoch; }
 };
 
@@ -799,9 +805,70 @@ private:
     std::vector<Entry> heap_;
 };
 
+// The connected regions of the free nodes, whatever a way through them costs. A search that
+// starts in another region than its goals cannot succeed, but would only find out after
+// visiting everything it can reach. Built when a search first asks. Vias blocked after that
+// can only split a region further, so "not connected" stays true.
+class Regions {
+public:
+    bool connected(const Grid& grid, const Layers& blocked, const std::vector<char>* via_blocked,
+                   const std::vector<int>& from, const std::vector<int>& to) {
+        if (run_of_.empty()) build(grid, blocked, via_blocked);
+        std::set<int> roots;
+        for (int node : from)
+            if (run_of_[node] >= 0) roots.insert(find(run_of_[node]));
+        for (int node : to)
+            if (run_of_[node] >= 0 && roots.count(find(run_of_[node]))) return true;
+        return false;
+    }
+
+private:
+    void build(const Grid& grid, const Layers& blocked, const std::vector<char>* via_blocked) {
+        const int N = grid.cells(), L = grid.n_layers();
+        run_of_.assign((size_t)N * L, -1);
+        // runs of free cells along each row, joined to the runs they touch in the row before
+        for (int l = 0; l < L; ++l)
+            for (int c = 0; c < N; ++c) {
+                if (blocked[l][c]) continue;
+                int* run = &run_of_[(size_t)l * N + c];
+                if (c % grid.nx != 0 && run[-1] >= 0) {
+                    *run = run[-1];
+                } else {
+                    *run = (int)parent_.size();
+                    parent_.push_back(*run);
+                }
+                if (c >= grid.nx && run[-grid.nx] >= 0) join(*run, run[-grid.nx]);
+            }
+        for (int c = 0; c < N; ++c) {
+            if (via_blocked && (*via_blocked)[c]) continue;
+            int first = -1;
+            for (int l = 0; l < L; ++l) {
+                const int run = run_of_[(size_t)l * N + c];
+                if (run < 0) continue;
+                if (first < 0)
+                    first = run;
+                else
+                    join(first, run);
+            }
+        }
+    }
+    int find(int i) {
+        while (parent_[i] != i) i = parent_[i] = parent_[parent_[i]];
+        return i;
+    }
+    void join(int a, int b) {
+        a = find(a);
+        b = find(b);
+        parent_[std::max(a, b)] = std::min(a, b);
+    }
+    std::vector<int> run_of_;  // by node, -1 where blocked
+    std::vector<int> parent_;
+};
+
 struct SearchSpec {
     const Layers* blocked = nullptr;
     const std::vector<char>* via_blocked = nullptr;  // per cell, for a via through every layer
+    Regions* regions = nullptr;  // of these two maps
     const std::vector<float>* soft = nullptr;  // extra cost of entering a node (congestion)
     const std::vector<float>* via_soft = nullptr;  // the same for a via, per cell
     double via_cost = VIA_COST;
@@ -856,6 +923,9 @@ bool astar(const Grid& grid, AStar& st, const SearchSpec& sp, const std::vector<
     while (open.pop(g, node)) {
         if (g > st.nodes[node].g) continue;
         if ((++pops & 2047) == 0 && dl.expired()) return false;
+        if (pops == 2048 && sp.regions &&
+            !sp.regions->connected(grid, *sp.blocked, sp.via_blocked, starts, st.goals))
+            return false;
         if (st.is_goal(node)) {
             out_path.clear();
             for (int n = node; n >= 0; n = st.nodes[n].prev) out_path.push_back(n);
@@ -1432,6 +1502,7 @@ struct NetMaps {
     double halo = 0.0;
     Layers blocked;
     std::vector<char> via_blocked;     // per cell: no room for a via on some layer
+    Regions regions;                    // of the two maps
     std::vector<float> soft, via_soft;  // per node; per cell, summed over the layers
     std::vector<std::vector<const Shape*>> obstacles;  // other nets' routed copper, per layer
 };
@@ -1463,7 +1534,7 @@ NetMaps net_maps(Ctx& ctx, const std::string& net, const RouteOpts& ro) {
 // nodes). Fills `geom`; returns why it failed.
 Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
              const std::vector<int>& extra_starts, const std::vector<int>& extra_goals,
-             const RouteOpts& ro, const NetMaps& m, Geometry& geom) {
+             const RouteOpts& ro, NetMaps& m, Geometry& geom) {
     const NetRule& rule = ctx.rules.of(net);
     const json jn(net);
     const double halo = m.halo;
@@ -1509,6 +1580,7 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
     SearchSpec sp;
     sp.blocked = &blocked;
     sp.via_blocked = &m.via_blocked;
+    sp.regions = &m.regions;
     sp.via_cost = ctx.via_cost;
     sp.bend_cost = ctx.bend_cost;
     sp.via_gap_cells = (rule.via_drill + ctx.hole_gap()) / ctx.grid.pitch;
@@ -1546,7 +1618,7 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
 
 Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
              const RouteOpts& ro, Geometry& geom) {
-    const NetMaps m = net_maps(ctx, net, ro);
+    NetMaps m = net_maps(ctx, net, ro);
     return connect(ctx, net, a, b, {}, {}, ro, m, geom);
 }
 
@@ -2285,6 +2357,7 @@ int stitch_to_pour(Ctx& ctx, const std::string& net, const json& filled_board,
         SearchSpec sp;
         sp.blocked = &m.blocked;
         sp.via_blocked = &m.via_blocked;
+        sp.regions = &m.regions;
         sp.via_cost = ctx.via_cost;
         sp.bend_cost = ctx.bend_cost;
         sp.via_gap_cells = (rule.via_drill + ctx.hole_gap()) / grid.pitch;
