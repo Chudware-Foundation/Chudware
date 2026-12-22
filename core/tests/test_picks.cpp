@@ -1744,13 +1744,29 @@ TEST_CASE("doc_face_points names the face in the viewport's numbering") {
                 {"centered", false}, {"mode", "new"}});
     check_faces_round_trip(id, 1, 7);
     check_faces_round_trip(id, 2, 6);
+
+    // A pin that fills the bore: the two walls differ only in which side is solid.
+    add("cylinder", {{"radius", 5.0}, {"height", 20.0}, {"at", {20, 20, 0}},
+                     {"centered", false}, {"mode", "new"}});
+    check_faces_round_trip(id, 1, 7);
+    check_faces_round_trip(id, 2, 6);
+    check_faces_round_trip(id, 3, 3);
+    // Without a usable index the side of the surface still decides.
+    for (const int body : {1, 3})
+        for (int topo = 1; topo <= (body == 1 ? 7 : 3); ++topo) {
+            const json reply = doc_resolve_pick(id, body, "face", topo);
+            json selector = reply.value("document_selector", reply.at("selector"));
+            if (selector.at("surf") != "cylinder") continue;
+            selector.erase("hint_index");
+            CHECK(doc_face_points(id, selector, 1).at("pick").at("body") == body);
+        }
     doc_close(id);
 }
 
 TEST_CASE("a face picked on a placed component resolves on that component") {
     using namespace chudware::doc;
     const std::string part = doc_new("part", "PlacedBlock").at("doc_id");
-    const auto path = std::filesystem::temp_directory_path() / (part + "-placed.step");
+    const auto path = std::filesystem::temp_directory_path() / (part + "-placed.step+");
     struct Cleanup {
         std::filesystem::path path;
         std::vector<std::string> ids;

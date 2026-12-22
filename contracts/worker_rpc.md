@@ -4368,3 +4368,7 @@ the origin.
 
 `doc_face_points` replies carry `pick: {body, topo}`, the resolved face in the numbering of
 `doc_resolve_pick` and the display mesh at the current revision.
+
+Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
+bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
+`hint_index`.
