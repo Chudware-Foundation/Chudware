@@ -2714,7 +2714,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "freqs_hz": freqs,
         "mode_shapes_flat": shapes,
         "n_nodes": n_nodes,
-        "total_mass_kg": float(meta["total_mass_kg"]),
+        "participation": raw.get("participation") or [],
         "excitation_dir": list(meta.get("excitation_dir") or [0.0, 0.0, 1.0]),
         "zeta": zeta,
     }
@@ -5686,21 +5686,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "mesh_order": 2,
                 "fineness": mesh_fineness,
             }
-            # Total mass comes from the LIVE document at the study material's density
-            # (eval_mass returns mass_g = volume_mm3 * density; kg = g / 1000). It is a
-            # setup input to the modal superposition, so it is measured HERE, while the
-            # document is certainly open — the collect stage may run in a later turn, after
-            # a restart, with nothing but the job's metadata to work from.
-            dens = _finite_float(mat.get("density_g_cm3"), "material.density_g_cm3")
-            meas = cb.call("eval_mass", {"doc_id": d, "density_g_cm3": dens}) or {}
-            total_mass_kg = (
-                _finite_float(meas.get("mass_g"), "eval_mass.mass_g") / 1000.0
-            )
-            if total_mass_kg <= 0.0:
-                raise ValueError(
-                    "could not determine part mass (volume or density missing) — set a "
-                    "material with density_g_cm3 and ensure the part has solid volume"
-                )
             ctx = {
                 "analysis": "fea_frequency_response",
                 "doc": d,
@@ -5717,7 +5702,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "base_accel_g": base_accel_g,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,
                 "vibration_spec": vibration_spec,
-                "total_mass_kg": total_mass_kg,
             }
             _autosave_all_open()
             return _dumps(
@@ -5772,8 +5756,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         over-counts force (more so on curved/angled faces), so the magnitude of drag_n/cd can be
         off by an order of magnitude and is resolution-dependent. Use it to COMPARE configurations
         and read TRENDS (does +aoa add lift? does a fillet cut drag? A vs B?), which it now gets
-        right (drag scales as V^2, Cd is velocity-independent). For a TRUSTWORTHY absolute Cd/Cl,
-        use run_cfd_accurate() (OpenFOAM RANS — validated, but minutes per run). Treat these LBM
+        right (drag scales as V^2, Cd is velocity-independent). run_cfd_accurate()
+        (OpenFOAM RANS, body-fitted mesh) is closer, with its own stated error. Treat these LBM
         numbers as a fast directional estimate, not a certified coefficient.
         """
         try:
@@ -5851,11 +5835,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         preset: str = "coarse",
         doc_id: Optional[str] = None,
     ) -> str:
-        """HIGH-FIDELITY external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
+        """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Use this when you need a TRUSTWORTHY absolute Cd/Cl, not the coarse directional estimate
-        from run_cfd_flow (the built-in LBM). This is the validated path — sphere/cube land within
-        ~10-15% of experiment (regression gate: tools/foam_validation.py). It body-fits a
+        Closer than run_cfd_flow (the built-in LBM), but NOT an absolute Cd/Cl to size a part on
+        by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
+        (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
+        not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
         requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
         user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
@@ -6041,6 +6026,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          an explicit material is required.
         load_type      : "reversed" (R=-1, default) | "zero_based" (R=0) | "ratio" (use
                          load_ratio) — the cyclic load spectrum on the static result.
+                         Any mean stress is taken as tensile (von Mises has no sign).
         surface        : "ground"|"machined"|"hot_rolled"|"as_forged" (Marin ka).
         reliability_pct: design reliability for ke (50/90/99/99.9...).
         theory         : which mean-stress theory to report at top level (default goodman).

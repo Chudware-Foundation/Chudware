@@ -27,7 +27,7 @@
 #include <Eigen/SparseLU>
 #include "sim/supernodal_llt.h"
 #ifdef CHUDWARE_WITH_CHOLMOD
-#include <Eigen/CholmodSupport>  // Eigen::CholmodSupernodalLLT (SuiteSparse BLAS3 Cholesky)
+#include "sim/cholmod_llt.h"
 #endif
 
 namespace chudware::sim {
@@ -629,7 +629,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     // the LDLT → SparseLU ladder exactly as before.
     {
         cap_solver_threads_for_host();
-        Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
+        CholmodLLT chol;
         chol.compute(Kff);
         if (chol.info() == Eigen::Success) {
             Tf = chol.solve(f);
@@ -1361,7 +1361,7 @@ ThermalTransientResult fea_thermal_transient(
         Cff.makeCompressed();
     }
 #ifdef CHUDWARE_WITH_CHOLMOD
-    Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
+    CholmodLLT chol;
     bool use_chol = false;
     cap_solver_threads_for_host();
     chol.compute(A);
@@ -1435,7 +1435,7 @@ ThermalTransientResult fea_thermal_transient(
             // whole quasi-steady board solve (the sensor-node demo: minutes per run).
 #ifdef CHUDWARE_WITH_CHOLMOD
             if (use_chol) {
-                Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> step_chol;
+                CholmodLLT step_chol;
                 step_chol.compute(A_step);
                 if (step_chol.info() == Eigen::Success) {
                     Tf = step_chol.solve(rhs);

@@ -24,6 +24,7 @@
 #include <Eigen/Dense>
 
 #include "sim/fea_buckling.h"
+#include "sim/fea_contact.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
@@ -590,17 +591,22 @@ TEST_CASE("elements folded between their integration points are refused") {
         F[3 * m.elems[3] + 2] = 1.0;
         const std::vector<int> fixed{o, corner, m.elems[2]};
         const bool st = fea_static_solve(q.points, q.elems, 1000, 0.3, 100, fixed, F, 10).ok;
+        const auto modal = fea_modal_solve(q.points, q.elems, 1000, 0.3, 1.0, fixed, 1, 10);
+        // One element is too small for the eigensolver; only the fold verdict matters here.
+        const bool md = modal.error.find("inverted") == std::string::npos;
         const bool th = fea_thermal_solve(q.points, q.elems, 1.0, fixed, {0.0, 1.0, 2.0},
                                           std::vector<ThermalFluxLoad>{}, {}, 10).ok;
-        return std::array<double, 3>{lowest, double(st), double(th)};
+        return std::array<double, 4>{lowest, double(st), double(th), double(md)};
     };
     const auto good = run(0.1), folded = run(0.3);
     CHECK(good[0] > 0);
     CHECK(good[1] == 1.0);
     CHECK(good[2] == 1.0);
+    CHECK(good[3] == 1.0);
     CHECK(folded[0] < 0);
     CHECK(folded[1] == 0.0);
     CHECK(folded[2] == 0.0);
+    CHECK(folded[3] == 0.0);
 }
 
 // ── Published structural benchmarks (NAFEMS TNSB Rev. 3) ─────────────────────
@@ -712,6 +718,60 @@ TEST_CASE("elasticity: extreme-fibre bending stress converges") {
 
 // ── J2 plasticity ────────────────────────────────────────────────────────────
 // Simple shear is homogeneous: sqrt(3) tau = Y + H p and gamma = tau/G + sqrt(3) p.
+// Hertz: a shallow paraboloid of radius R pressed on a block of the same material. Contact
+// radius a = (3 F R / 4 E*)^(1/3), peak pressure 3F / (2 pi a^2), approach a^2 / R.
+TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
+    const Material c{200000.0, 0.3};
+    const double Es = c.E / (2 * (1 - c.nu * c.nu)), R = 100, a = 2, W = 12;
+    const double force = 4 * Es * a * a * a / (3 * R), p0 = 3 * force / (2 * kPi * a * a);
+    for (int npe : {4, 10})
+        for (const auto& [n, k] : npe == 4 ? std::vector<std::pair<int, int>>{{24, 24}, {24, 16}, {16, 24}}
+                                    : std::vector<std::pair<int, int>>{{12, 12}, {16, 12}, {12, 16}}) {
+            // Square pads, graded toward the contact; z runs away from the interface.
+            auto pad = [=](double side) {
+                return [=](const Vector3d& r) {
+                    auto g = [=](double t) { const double u = 2 * t - 1; return W * (0.35 * u + 0.65 * u * u * u); };
+                    const double x = g(r[0]), y = g(r[1]), s = r[2] * (0.25 + 0.75 * r[2]);
+                    const double crown = side > 0 ? (x * x + y * y) / (2 * R) : 0;
+                    return Vector3d(x, y, side * W * s + crown * (1 - s));
+                };
+            };
+            const Mesh top = make_mesh(npe, n, n, 6, pad(1)), low = make_mesh(npe, k, k, 6, pad(-1));
+            const int shift = low.nodes();
+            std::vector<double> points = low.points;
+            points.insert(points.end(), top.points.begin(), top.points.end());
+            std::vector<int> elems = low.elems;
+            for (int id : top.elems) elems.push_back(id + shift);
+            std::vector<double> F(low.points.size(), 0.0), Ft(top.points.size(), 0.0);
+            add_traction(top, 2, 1.0, [&](const Vector3d&, const Vector3d&) -> Vector3d {
+                return {0, 0, -force / (4 * W * W)}; }, Ft);
+            F.insert(F.end(), Ft.begin(), Ft.end());
+            ContactCandidateOptions o;
+            o.max_gap_mm = 0.1;
+            o.closed_fit = false;
+            const auto set = fea_contact_candidates(points, elems, npe, c.E, o);
+            REQUIRE_MESSAGE(set.error.empty(), set.error);
+            FeaContactOptions opt;
+            opt.max_iterations = 100;
+            opt.interface_h_mm = set.interface_h_mm;
+            opt.seat_tolerance_mm = set.seat_limit_mm;
+            FeaContactReport rep;
+            const auto r = fea_static_solve_contact(points, elems, c.E, c.nu, 1e9, low.on(2, 1.0), F, npe, {},
+                                                    set.springs, opt, rep);
+            REQUIRE_MESSAGE(r.ok, r.error);
+            std::printf("[hertz] %-5s %2d on %-2d h=%.3f active %d  peak %.0f MPa (exact %.0f, %+.1f%%)  "
+                        "area %.2f mm2 (exact %.2f)  penetration %.2e mm (approach %.2e)  balance %.4f\n",
+                        name(npe), n, k, set.interface_h_mm, rep.active_pairs, rep.groups[0].max_contact_pressure_mpa,
+                        p0, 100 * (rep.groups[0].max_contact_pressure_mpa / p0 - 1),
+                        rep.groups[0].contact_area_mm2, kPi * a * a, rep.groups[0].max_penetration_mm, a * a / R,
+                        rep.groups[0].contact_force_n / force);
+            CHECK(rep.groups[0].contact_force_n == doctest::Approx(force).epsilon(1e-3));
+            // Elements are 0.4 to 0.85 of the contact radius here.
+            CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (n == k ? 0.12 : 0.20));
+            CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < 0.35);
+        }
+}
+
 TEST_CASE("plasticity: simple shear matches the exact J2 hardening solution") {
     const Material c{200000.0, 0.3};
     const double Y = 250, H = 2000, tau = 170;
@@ -781,6 +841,31 @@ TEST_CASE("modal: exact 3-D axial mode converges from above at order 2k") {
         const double p = order(err[0], err[1]);
         std::printf("[order] modal %-5s frequency error %.3e p=%.2f (theory %d)\n", name(npe), err[1], p, 2 * k);
         CHECK(p > 2 * k - 0.35);
+    }
+}
+
+// How strongly a shaken base drives each mode. The clamped-free Euler beam gives
+// Gamma * phi(tip) = 1.5660, -0.8679, 0.5089 for bending. The three meshes put most of
+// their nodes at the root, evenly, and at the tip: a mass model that counts nodes instead
+// of integrating density gets a different answer from each.
+TEST_CASE("modal: base-motion participation is exact on unevenly refined meshes") {
+    const double L = 200, b = 6, h = 5;
+    for (const double grade : {-0.8, 0.0, 0.8}) {
+        const Mesh m = make_mesh(10, 24, 2, 2, [=](const Vector3d& r) {
+            return Vector3d(L * (r[0] + grade * r[0] * (1 - r[0])), b * r[1], h * r[2]); });
+        const auto r = fea_modal_solve(m.points, m.elems, 70000, 0.0, 2.7, m.on(0, 0.0), 6, 10);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const int tip = nearest(m, {L, b / 2, h / 2});
+        std::vector<double> got;
+        for (int q = 0; q < r.n_modes; ++q) {
+            const double* phi = &r.mode_shapes[(q * m.nodes() + tip) * 3];
+            if (std::abs(phi[2]) > 0.9) got.push_back(r.participation[3 * q + 2] * phi[2]);
+        }
+        REQUIRE(got.size() >= 2);
+        std::printf("[participation] grade %+.1f  bending modes %.4f %.4f (exact 1.5660 -0.8679)\n",
+                    grade, got[0], got[1]);
+        CHECK(got[0] == doctest::Approx(1.5660).epsilon(0.005));
+        CHECK(got[1] == doctest::Approx(-0.8679).epsilon(0.01));
     }
 }
 

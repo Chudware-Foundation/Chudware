@@ -5891,6 +5891,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     json out = {{"ok", true},
                 {"freqs_hz", r.freqs_hz},
                 {"mode_shapes", r.mode_shapes},
+                {"participation", r.participation},
                 {"n_modes", r.n_modes},
                 {"n_nodes", r.n_nodes},
                 {"n_dof", r.n_dof},
