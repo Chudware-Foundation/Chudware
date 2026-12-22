@@ -1319,7 +1319,11 @@ bool DocRegistry::releaseForDiscard(const std::string& docId, int requester) {
     for (const auto& scope : d.agentRuns)
         if (!own.count(scope)) return false;
     // Read-only views stay attached so they hear doc.closed (cell events are
-    // attachment-scoped); the close ignores them. The requester's own turn lets go now.
+    // attachment-scoped); the close ignores them. The requester's own turn lets go now:
+    // its sibling sockets stay on only as viewers, so the close does not count them.
+    for (auto& [client, attachment] : d.attach)
+        if (client != requester) attachment.mode = "ro";
+    d.hold = Hold{};
     if (!d.agentRuns.empty()) {
         d.agentRuns.clear();
         ++d.attachmentGeneration;

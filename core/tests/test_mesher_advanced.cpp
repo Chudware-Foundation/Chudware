@@ -59,7 +59,6 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
-#include <gp_XYZ.hxx>
 
 using namespace chudware::sim;
 using nlohmann::json;
@@ -1301,42 +1300,26 @@ TEST_CASE("camera cradle: the automatic size puts about two elements through its
     std::filesystem::remove(step);
 }
 
-// A 15 mm slab held 3 mm above a base plate by one central pillar. At 5.5 mm the
-// fill used to close the gap and weld the slab down over most of its length: a
-// camera on its cradle then moved 0.073 mm instead of 0.225 mm, with no warning.
-TEST_CASE("a gap narrower than the elements is kept open or reported, never closed silently") {
-    const TopoDS_Shape base = BRepPrimAPI_MakeBox(gp_Pnt(-45, -17, 0), 90, 34, 6).Shape();
-    const TopoDS_Shape slab = BRepPrimAPI_MakeBox(gp_Pnt(-42, -17, 9), 84, 34, 15).Shape();
-    const TopoDS_Shape pillar =
-        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 5), gp_Dir(0, 0, 1)), 12, 5).Shape();
-    const TopoDS_Shape part =
-        BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(base, pillar).Shape(), slab).Shape();
-    const std::string step = write_step(part, "narrow_gap");
-    for (const double size : {4.0, 5.5, 7.0}) {
-        MeshOptions options;
-        options.order = 2;
-        options.target_size_mm = size;
-        const MeshOut mesh = mesh_step(step, options);
-        INFO("size " << size << " mm, note: " << mesh.note);
-        REQUIRE(mesh.ok);
-        // The gap between slab and base, outside the pillar: no element may sit in it.
-        double filled = 0.0;
-        const int k = mesh.nodes_per_elem;
-        for (int e = 0; e < mesh.n_elems; ++e) {
-            gp_XYZ p[4], centre(0, 0, 0);
-            for (int i = 0; i < 4; ++i) {
-                const double* q = &mesh.points[3 * mesh.tets[e * k + i]];
-                p[i] = gp_XYZ(q[0], q[1], q[2]);
-                centre += p[i] * 0.25;
-            }
-            if (centre.Z() > 6.6 && centre.Z() < 8.4 && std::hypot(centre.X(), centre.Y()) > 13.5)
-                filled += std::abs((p[1] - p[0]).Dot((p[2] - p[0]).Crossed(p[3] - p[0]))) / 6.0;
-        }
-        MESSAGE("size " << size << ": " << mesh.n_elems << " elements, " << filled
-                        << " mm3 in the gap, buried " << mesh.buried_cad_area_mm2 << " mm2");
-        if (filled > 30.0) CHECK(mesh.buried_cad_area_mm2 > 0.0);
-        if (size < 7.0) CHECK(mesh.buried_cad_area_mm2 == 0.0);
-    }
+// fixtures/camera_cradle_gap.brep is a tilt head with a camera body held 3 mm above its
+// cradle. At 5.5 mm elements the fill joins the two over part of that gap, and the camera
+// then moved 0.073 mm instead of 0.225 mm with nothing in the result to say so.
+TEST_CASE("a gap the elements closed is reported, and a part without one is not") {
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = 5.5;
+    const MeshOut head =
+        mesh_step(chudware::source::path("core/tests/fixtures/camera_cradle_gap.brep"), options);
+    INFO(head.error << " " << head.note);
+    REQUIRE(head.ok);
+    MESSAGE("camera cradle: " << head.n_elems << " elements, " << head.buried_cad_area_mm2
+                              << " mm2 of CAD face inside the mesh near z "
+                              << head.buried_cad_point[2]);
+    CHECK(head.buried_cad_area_mm2 > 100.0);
+
+    const std::string step = write_step(BRepPrimAPI_MakeBox(60, 40, 12).Shape(), "no_gap");
+    const MeshOut plain = mesh_step(step, options);
+    REQUIRE(plain.ok);
+    CHECK(plain.buried_cad_area_mm2 == 0.0);
     std::filesystem::remove(step);
 }
 

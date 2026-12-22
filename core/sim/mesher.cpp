@@ -4749,7 +4749,7 @@ constexpr double kBuriedFrac = 0.5;
 
 struct BuriedFaces {
   double area_mm2 = 0.0;
-  std::vector<Eigen::Vector3d> points;
+  Eigen::Vector3d point = Eigen::Vector3d::Zero();  // one place on them
 };
 
 // Points spread evenly over a triangle, `spacing` apart, each with its share of
@@ -4830,7 +4830,7 @@ BuriedFaces buried_cad_faces(const LoadedModel &loaded, const MeshOut &mesh) {
                               if ((q.cast<double>() - p).squaredNorm() <= reach * reach) return;
                           }
                       out.area_mm2 += share;
-                      out.points.push_back(p);
+                      out.point = p;
                     });
   // Less than one element face of it is snapping noise at an edge.
   if (out.area_mm2 < mesh.char_len_mm * mesh.char_len_mm)
@@ -4838,48 +4838,16 @@ BuriedFaces buried_cad_faces(const LoadedModel &loaded, const MeshOut &mesh) {
   return out;
 }
 
-// The ladder's fill, checked for closed gaps. A closed gap is refilled with small
-// elements around it and the background size kept; the best attempt is delivered,
-// and whatever is still closed is reported in MeshOut::buried_cad_area_mm2.
+// The ladder's fill, checked for closed gaps. They are reported, not repaired:
+// refilling with elements half and a quarter the size around them left 268 of
+// 320 mm2 closed on a thin guard and took several times as long.
 bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
                         double h_start, MeshOut &out) {
   if (!fill_ladder(loaded, options, h_start, out))
     return false;
-  BuriedFaces buried = buried_cad_faces(loaded, out);
-  // A caller with a local size contract of its own keeps it, so only report there.
-  if (buried.area_mm2 > 0.0 && !options.local_refine.active()) {
-    const double h = out.char_len_mm, before = buried.area_mm2;
-    for (const double fraction : {0.5, 0.25}) {
-      MeshOptions local = options;
-      local.local_refine.size_mm = fraction * h;
-      local.local_refine.band_mm = h;
-      local.local_refine.label = "narrow gaps";
-      for (const Eigen::Vector3d &p : buried.points)
-        local.local_refine.points.insert(local.local_refine.points.end(), {p.x(), p.y(), p.z()});
-      MeshOut candidate;
-      if (!fill_ladder(loaded, local, h, candidate) ||
-          (loaded.band.element_limit > 0 &&
-           static_cast<uint64_t>(candidate.n_elems) > loaded.band.element_limit))
-        continue;
-      BuriedFaces left = buried_cad_faces(loaded, candidate);
-      if (!(left.area_mm2 < buried.area_mm2))
-        continue;
-      out = std::move(candidate);
-      buried = std::move(left);
-      char text[224];
-      std::snprintf(text, sizeof(text),
-                    "a %.4g mm fill closed a narrow gap (%.4g mm2 of CAD face inside the mesh); "
-                    "refilled at %.4g mm around it, %.4g mm2 left",
-                    h, before, fraction * h, buried.area_mm2);
-      append_note(out.note, text);
-      if (!(buried.area_mm2 > 0.0))
-        break;
-    }
-  }
+  const BuriedFaces buried = buried_cad_faces(loaded, out);
   out.buried_cad_area_mm2 = buried.area_mm2;
-  if (!buried.points.empty())
-    out.buried_cad_point = {buried.points.front().x(), buried.points.front().y(),
-                            buried.points.front().z()};
+  out.buried_cad_point = {buried.point.x(), buried.point.y(), buried.point.z()};
   return true;
 }
 
