@@ -972,10 +972,8 @@ struct AppState {
     int         wantFocusViewport = 0;      // frames to keep forcing the 3D Viewport tab forward
                                             // (set by the ECAD board->3D bridge so the board shows)
     int         wantFocusEcad = 0;          // frames to keep forcing the ECAD tab forward (AI Design)
-    std::string ecadAiRequest;              // NL circuit request from the ECAD launchpad
+    std::string ecadAiRequest;              // NL circuit request from the AI Design command
     bool        ecadAiGo = false;           // one-shot: run ecad_design(ecadAiRequest) this frame
-    bool        ecadAiBoardGo = false;      // one-shot: AI-design a schematic, then create+populate+
-                                            // outline+autoroute a board from it (reuses ecadAiRequest)
     // Native simulator (ecad_simulate): the last result payload + a one-shot run trigger. The plot
     // panel in ecad_panel.cpp renders ecadSimResults when non-empty (transient waveforms / AC bode).
     nlohmann::json ecadSimResults;          // results object from the last ecad_simulate ({op,tran,ac,log})

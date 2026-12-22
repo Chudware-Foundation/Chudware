@@ -1266,8 +1266,9 @@ bool ecadAiDesign(AppState &st, const std::string &request) {
   return true;
 }
 
-// One-click "AI Board": NL request -> AI designs a schematic -> a board is
-// created, populated from the schematic's netlist (real footprints + pads +
+// Scripted "AI Board" flow (CHUDWARE_ECAD_KIND=aiboard): NL request -> AI
+// designs a schematic -> a board is created, populated from the schematic's
+// netlist (real footprints + pads +
 // bound nets), given an auto-sized rectangular outline, and autorouted. The
 // finished board is loaded into the ECAD editor. Each step is a blocking worker
 // RPC mirroring ecadAiDesign's shape; every ops-response is adopted into the
@@ -9131,10 +9132,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       st.ecadAiGo = false;
       ecadAiDesign(st, st.ecadAiRequest);
     } // Wave P
-    if (st.ecadAiBoardGo) {
-      st.ecadAiBoardGo = false;
-      ecadAiBoard(st, st.ecadAiRequest);
-    } // Wave U
     if (st.ecadSimGo) {
       st.ecadSimGo = false;
       const std::string source = std::move(st.ecadSimRequestedDocId);

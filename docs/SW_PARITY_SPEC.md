@@ -647,7 +647,7 @@ checks and fabrication outputs. KiCad files are the document of record.
 | PCB Stackup Definition | Copper layers + dielectric + thickness/Er | done | schema stackup; pcb_set_stackup |
 | Session Management | 100-deep undo/redo, transactional ops, multi-doc | done | rpc `ecad_apply_ops`/`ecad_undo`/`ecad_redo`/`ecad_new`; `core/ecad/session.cpp` |
 | AI Schematic Design Orchestrator | NL → ERC-clean, sim-checked schematic | **beyond** | rpc `ecad_design`; `core/ecad/session.cpp`; orchestrated ERC/simulation acceptance is not implied by RPC presence |
-| One-Click AI Board | NL → sch → PCB → route → 3D in one call | **beyond** | ecad_make_board; AI Board button |
+| One-Click AI Board | NL → sch → PCB → route → 3D in one call | **beyond** | ecad_make_board |
 | MCP / AI Tool API | 24 tools with structured state + next_actions | **beyond** | `services/mcp/ecad_tools.py` tool context; the historical tool count is not a current catalog measurement |
 | PCB Net Classes / Design Rules | Per-class clearance/width/via, DRC+router aware | done | net_classes; pcb_set_rules |
 | Library Search / Part Finder | Keyword search → ranked libids | done | library search(); ecad_find_part |
