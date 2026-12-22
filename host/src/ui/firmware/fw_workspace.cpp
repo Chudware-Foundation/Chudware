@@ -1393,11 +1393,11 @@ static void drawEmulationSection(AppState& st, float h) {
         "fw_sim_backend", "Emulator", &s.simBackend, kSimBackends, 4,
         ui::kit::FieldOpts().withTip("Auto picks the one that fits the board. Another choice is refused "
                                      "when it cannot run the board. Signals need Renode."));
-    if (ImGui::CollapsingHeader("Scenario", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ui::kit::disclosure("Scenario", true)) {
         setupChanged |= ui::sim::drawFwScenarioEditor(s.scenarioEditor, s.scenario,
                                                      "firmware_scenario");
         ImGui::TextWrapped("Without tracks the firmware runs with no signals.");
-        if (ImGui::CollapsingHeader("Engineering units and model limits")) {
+        if (ui::kit::disclosure("Engineering units and model limits")) {
             ImGui::TextWrapped("Electrical links need an STM32F4 board in Renode. The run's "
                                "Engineering tab lists what was modeled and what was left out.");
             ImGui::TextWrapped("A lumped signal has a series resistance and a wire capacitance. A "
@@ -1410,7 +1410,7 @@ static void drawEmulationSection(AppState& st, float h) {
                                "about the board.");
         }
     }
-    if (ImGui::CollapsingHeader("Run time and time limit")) {
+    if (ui::kit::disclosure("Run time and time limit")) {
         setupChanged |= ui::kit::fieldNumber("fw_run_seconds", "Simulated time", &s.runSeconds,
                                              ui::kit::FieldOpts().withUnit("s").withMin(0.0));
         ImGui::TextWrapped("Simulated seconds in Renode. 0 runs until the last signal, so a time "
@@ -1420,7 +1420,7 @@ static void drawEmulationSection(AppState& st, float h) {
                                              ui::kit::FieldOpts().withUnit("s").withMin(0.0));
         ImGui::TextWrapped("Real seconds after which the run is stopped. 0 uses the default.");
     }
-    if (ImGui::CollapsingHeader("Pass or fail checks", ImGuiTreeNodeFlags_DefaultOpen))
+    if (ui::kit::disclosure("Pass or fail checks", true))
         setupChanged |= ui::sim::drawFwChecks(s.checks, s.checkDrafts);
     ImGui::EndDisabled();
     if (setupChanged) invalidateEmulationResult(s);

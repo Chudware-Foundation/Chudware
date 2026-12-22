@@ -593,7 +593,13 @@ inline bool drawFwScenarioValue(const char* id, const char* label, nlohmann::jso
     } else if (numbers) {
         changed = form::drawNumbers(label, value);
     } else if (value.is_object() || value.is_array()) {
-        if (depth < 24 && ImGui::TreeNodeEx("fields", ImGuiTreeNodeFlags_DefaultOpen, "%s (%zu)", label, value.size())) {
+        const std::string full = std::string(label) + " (" + std::to_string(value.size()) + ")";
+        const std::string shown = kit::elide(full.c_str(), ImGui::GetContentRegionAvail().x -
+                                                               ImGui::GetTreeNodeToLabelSpacing());
+        const bool open = depth < 24 &&
+            ImGui::TreeNodeEx("fields", ImGuiTreeNodeFlags_DefaultOpen, "%s", shown.c_str());
+        if (depth < 24 && shown != full) kit::itemTooltip(full.c_str());
+        if (open) {
             if (value.is_object()) {
                 kit::FieldGroup fields("fields_group");
                 for (auto& item : value.items()) {
@@ -608,7 +614,9 @@ inline bool drawFwScenarioValue(const char* id, const char* label, nlohmann::jso
                 }
             } else {
                 int remove = -1, moveFrom = -1, moveTo = -1;
-                for (size_t i = 0; i < value.size(); ++i) {
+                int first = 0, last = 0;  // a recorded signal can hold hundreds of events
+                kit::listPage("entries", static_cast<int>(value.size()), &first, &last);
+                for (size_t i = static_cast<size_t>(first); i < static_cast<size_t>(last); ++i) {
                     ImGui::PushID(static_cast<int>(i));
                     bool removed = false;
                     const std::string title = std::string(label) + " " + std::to_string(i + 1);
@@ -773,7 +781,7 @@ inline bool drawFwScenarioEditor(FwScenarioEditor& editor, nlohmann::json& canon
     const char* kinds[] = {"gpio_edges", "uart_rx", "i2c_register_stream", "spi_peer", "can_frames",
                           "button", "quadrature", "i2c_sensor", "i2c_registers", "spi_stub", "adc_waveform"};
     for (int i = 0; i < 11; ++i) {
-        if (i == 5 && !ImGui::CollapsingHeader("More stimuli")) break;
+        if (i == 5 && !kit::disclosure("More stimuli")) break;
         const char* title = fwScenarioKindTitle(kinds[i]);
         ImGui::PushID(i);
         if (kit::secondaryButton(title, true, nullptr, ImVec2(-1, 0))) changed |= addFwScenarioTrack(canonical, kinds[i], editor.error);
@@ -834,7 +842,7 @@ inline bool drawFwScenarioEditor(FwScenarioEditor& editor, nlohmann::json& canon
         }
         if (remove >= 0) { tracks.erase(tracks.begin() + remove); changed = true; }
         else if (moveFrom >= 0) changed |= moveFwScenarioTrack(canonical, moveFrom, moveTo, editor.error);
-        if (ImGui::CollapsingHeader("Scenario details and electrical links")) {
+        if (kit::disclosure("Scenario details and electrical links")) {
             kit::dimText("A link models the wiring of one bus. A new one starts with example values: "
                          "set the voltages, resistances and capacitances of your board.");
             static const std::pair<const char*, const char*> kProtocols[] = {

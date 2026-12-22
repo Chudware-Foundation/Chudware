@@ -857,7 +857,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
                        kit::FieldOpts().withUnit(kit::Unit::DegC).withIssue(
                            std::isfinite(el_.tempC) && el_.tempC > -273.15
                                ? nullptr : "Must be above absolute zero."));
-      if (ImGui::CollapsingHeader("Circuit parameters###circuit_parameters")) {
+      if (kit::disclosure("Circuit parameters###circuit_parameters")) {
         kit::dimText("Named values that expressions in the schematic can use. "
                      "Component values and models stay in the schematic.");
         if (form::drawNamedValues("sim_params", el_.simParams, el_.simParamDrafts,

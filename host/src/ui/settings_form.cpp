@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include <imgui.h>
 
@@ -25,9 +27,9 @@ std::string hintFor(const Setting& s, double scale, double offset) {
     return s.fallback.is_null() ? std::string() : valueText(s.fallback) + " (default)";
 }
 
-// Names the input of field "v" after its setting in the shot/audit item snapshot.
-void nameInput(const char* cell, const std::string& path) {
-    ImGui::PushID("v");
+// Names the input of a field after its setting in the shot/audit item snapshot.
+void nameInput(const char* cell, const std::string& path, const char* field = "v") {
+    ImGui::PushID(field);
     ui::audit::nameItem(ImGui::GetID(cell), path.c_str());
     ImGui::PopID();
 }
@@ -47,76 +49,91 @@ int selectedChoice(const Setting& s, const json& value) {
 
 // The rows of a table: one line of number cells per row, each with its own remove button.
 bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, json& out) {
-    // The cell being typed in: ImGui writes the number back every keystroke, the edit commits
-    // once the cell is left.
-    static ImGuiID activeCell = 0;
-    static double activeValue = 0.0;
     const bool list = s.kind == Kind::NumberList;  // one number in each row
     json rows = value.is_array() ? value : json::array();
     if (list)
         for (json& v : rows) v = json::array({v});
-    // The columns of a list: its unit, or none.
     const std::size_t cells = list ? 1 : s.columns.size();
     bool changed = false;
-    std::string columns;
-    for (const std::string& c : s.columns) columns += (columns.empty() ? "" : " | ") + c;
-    if (list) columns = s.unit.empty() ? std::to_string(rows.size()) : std::string(kit::unitText(s.unit.c_str()));
     kit::FieldOpts head = base;
     head.unit = nullptr;
-    kit::fieldReadout("head", s.label.c_str(), rows.empty() ? "None" : columns.c_str(), head);
+    const std::string count = !rows.empty() ? std::to_string(rows.size())
+                              : base.hint && base.hint[0] ? std::string(base.hint) : std::string("None");
+    kit::fieldReadout("head", s.label.c_str(), count.c_str(), head);
+
+    // Rows span the whole pane, not the value column, so their numbers stay readable. The captions
+    // stand above the cells they name; a plain list has its unit there.
+    std::vector<std::string> captions = s.columns;
+    if (list && !s.unit.empty()) captions = {kit::unitText(s.unit.c_str())};
+    int first = 0, last = 0;
+    kit::listPage("pages", static_cast<int>(rows.size()), &first, &last);
     const float button = ImGui::GetFrameHeight();
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    for (std::size_t r = 0; r < rows.size() && !changed; ++r) {
-        ImGui::PushID(static_cast<int>(r));
-        const std::string rowLabel = std::to_string(r + 1);
-        const float width = kit::fieldBegin("row", rowLabel.c_str());
+    const float numberW = ImGui::CalcTextSize(std::to_string(rows.size()).c_str()).x + gap;
+    const float room = ImGui::GetContentRegionAvail().x - numberW - button;
+    const auto cellWidth = [&](std::size_t n) {
+        const float k = static_cast<float>(std::max<std::size_t>(n, 1));
+        return std::max(room / k - gap, button);
+    };
+    const ImVec2 left = ImGui::GetCursorScreenPos();
+    if (!rows.empty() && !captions.empty()) {
+        const float cell = cellWidth(captions.size());
+        for (std::size_t c = 0; c < captions.size(); ++c) {
+            if (c) ImGui::SameLine(0.0f, 0.0f);
+            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + static_cast<float>(c) * (cell + gap),
+                                             ImGui::GetCursorScreenPos().y));
+            ImGui::BeginGroup();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cell);
+            kit::dimText(captions[c].c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndGroup();
+        }
+    }
+    std::vector<const char*> labels;
+    for (const Choice& x : s.choices) labels.push_back(x.label.c_str());
+    for (int row = first; row < last && !changed; ++row) {
+        const std::size_t r = static_cast<std::size_t>(row);
+        ImGui::PushID(row);
+        ImGui::AlignTextToFramePadding();
+        kit::dimText(std::to_string(row + 1).c_str());
         const std::size_t n = rows[r].is_array() ? rows[r].size() : 0;
-        const float cell = n ? (width - button - gap * static_cast<float>(n)) / static_cast<float>(n)
-                             : width;
+        const float cell = cellWidth(n);
         for (std::size_t c = 0; c < n; ++c) {
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + static_cast<float>(c) * (cell + gap),
+                                             ImGui::GetCursorScreenPos().y));
             ImGui::PushID(static_cast<int>(c));
-            const ImGuiID gid = ImGui::GetID("##cell");
-            ImGui::SetNextItemWidth(cell);
+            const char* tip = c < s.columns.size() ? s.columns[c].c_str() : nullptr;
             if (!s.choices.empty()) {
                 const auto now = std::find_if(s.choices.begin(), s.choices.end(),
                                               [&](const Choice& x) { return x.value == rows[r][c]; });
-                const std::string shown = now == s.choices.end() ? valueText(rows[r][c]) : now->label;
-                if (ImGui::BeginCombo("##cell", shown.c_str())) {
-                    for (const Choice& x : s.choices)
-                        if (ImGui::Selectable(x.label.c_str(), x.value == rows[r][c]) &&
-                            x.value != rows[r][c]) {
-                            rows[r][c] = x.value;
-                            changed = true;
-                        }
-                    ImGui::EndCombo();
-                } else if (c < s.columns.size()) {
-                    kit::itemTooltip(s.columns[c].c_str());
+                int sel = static_cast<int>(now - s.choices.begin());
+                std::vector<const char*> items = labels;
+                const std::string unlisted = now == s.choices.end() ? valueText(rows[r][c]) : std::string();
+                if (now == s.choices.end()) items.push_back(unlisted.c_str());
+                if (kit::enumCombo("cell", &sel, items.data(), static_cast<int>(items.size()), cell) &&
+                    sel < static_cast<int>(s.choices.size())) {
+                    rows[r][c] = s.choices[static_cast<std::size_t>(sel)].value;
+                    changed = true;
                 }
-                ImGui::PopID();
-                ImGui::SameLine(0.0f, gap);
-                continue;
-            }
-            double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
-            if (ImGui::InputDouble("##cell", &v, 0.0, 0.0, "%.6g")) {
-                activeCell = gid;
-                activeValue = v;
-            }
-            ui::audit::nameItem(gid, (s.path + "/" + std::to_string(r) +
-                                      (list ? "" : "/" + std::to_string(c))).c_str());
-            if (c < s.columns.size()) kit::itemTooltip(s.columns[c].c_str());
-            if (ImGui::IsItemDeactivatedAfterEdit() && activeCell == gid) {
-                rows[r][c] = activeValue;
-                activeCell = 0;
-                changed = true;
+            } else {
+                const ImGuiID gid = ImGui::GetID("##cell");
+                double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
+                if (kit::numberInput("##cell", &v, cell, tip)) {
+                    rows[r][c] = v;
+                    changed = true;
+                }
+                ui::audit::nameItem(gid, (s.path + "/" + std::to_string(r) +
+                                          (list ? "" : "/" + std::to_string(c))).c_str());
             }
             ImGui::PopID();
-            ImGui::SameLine(0.0f, gap);
         }
-        if (kit::iconButton("remove", "delete", "Remove this row", s.optional || rows.size() > 1, kit::Tone::Neutral, button)) {
+        ImGui::SameLine(0.0f, gap);
+        if (kit::iconButton("remove", "delete", "Remove this row", s.optional || rows.size() > 1,
+                            kit::Tone::Neutral, button)) {
             rows.erase(r);
             changed = true;
         }
-        kit::fieldEnd();
         ImGui::PopID();
     }
     const bool add = kit::secondaryButton(list ? "Add number###add" : "Add row###add");
@@ -387,6 +404,7 @@ bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& 
     }
     ImGui::BeginDisabled(!options.enabled);
     kit::fieldText("new_name", nameLabel, &newName, kit::FieldOpts().withHint(nameHint));
+    nameInput("##t", "/new_name", "new_name");
     const bool known = stored.contains(newName);
     const bool canAdd = !newName.empty() && !known;
     const char* why = known ? "This name is already listed." : "Enter a name first.";

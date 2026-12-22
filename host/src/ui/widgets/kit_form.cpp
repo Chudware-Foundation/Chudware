@@ -485,6 +485,15 @@ double clampNoted(double v, const FieldOpts& o, EditState& fs) {
     return v;
 }
 
+// Paragraphs and native JSON need a readable line. A single line asks for the width of its own text,
+// so a name (or the hint of an empty field) moves below its label instead of being cut short.
+float textNeed(const char* text, const FieldOpts& o) {
+    if (o.lines > 1) return ImGui::GetFontSize() * 16.0f;
+    if (!text || !text[0]) return 0.0f;
+    return ImMin(ImGui::CalcTextSize(text).x + ImGui::GetStyle().FramePadding.x * 2.0f,
+                 ImGui::GetFontSize() * kTextNeedEm);
+}
+
 // ---- text-mode numeric cell ------------------------------------------------------------------------
 enum class Cell { None, Value, Empty, Invalid };
 
@@ -541,9 +550,11 @@ Cell numberCell(const char* cid, const char* hint, double disp, bool has, bool i
     const ImGuiInputTextFlags flags =
         (integer ? ImGuiInputTextFlags_CharsDecimal : ImGuiInputTextFlags_CharsScientific) |
         ImGuiInputTextFlags_AutoSelectAll;
-    inputString(cid, hint, &s.text, flags);
+    const std::string shownHint = elide(hint, ImMax(width - preW - pad.x * 2.0f, ui::metrics::stroke(1.0f)));
+    inputString(cid, hint ? shownHint.c_str() : nullptr, &s.text, flags);
     if (paint) ImGui::PopStyleColor();
     if (preW > 0.0f) ImGui::PopStyleVar();
+    if (hint && s.text.empty() && shownHint != hint) itemTooltip(hint);
     focusRing();
 
     const ImVec2 a  = ImGui::GetItemRectMin();
@@ -1210,7 +1221,7 @@ void fieldReadout(const char* id, const char* label, const char* value, const Fi
 // ==================================================================================================
 bool fieldNumber(const char* id, const char* label, double* v, const FieldOpts& o) {
     if (!v) return false;
-    const float  w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float  w   = beginField(id, label, o, FieldKind{true, textNeed(o.hint, o)});
     EditState&   fs  = fieldState();
     const bool   has = !o.present || *o.present;
     double       nd  = 0.0;
@@ -1252,6 +1263,22 @@ bool fieldNumber(const char* id, const char* label, double* v, const FieldOpts& 
     return committed;
 }
 
+bool numberInput(const char* id, double* v, float width, const char* tip, int sigFigs) {
+    if (!v) return false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, chipRound());
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, ui::metrics::stroke(1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, roleVec(palette.controlBorder));
+    double      nd = 0.0;
+    std::string bad;
+    const Cell  c  = numberCell(id, nullptr, *v, true, false, sigFigs, width, &nd, &bad);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    itemTooltip(tip);
+    if (c != Cell::Value || !std::isfinite(nd) || nd == *v) return false;
+    *v = nd;
+    return true;
+}
+
 bool fieldNumber(const char* id, const char* label, float* v, const FieldOpts& o) {
     if (!v) return false;
     double     t = (double)*v;
@@ -1262,7 +1289,7 @@ bool fieldNumber(const char* id, const char* label, float* v, const FieldOpts& o
 
 bool fieldInt(const char* id, const char* label, int* v, const FieldOpts& o) {
     if (!v) return false;
-    const float w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float w   = beginField(id, label, o, FieldKind{true, textNeed(o.hint, o)});
     EditState&  fs  = fieldState();
     const bool  has = !o.present || *o.present;
     double      nd  = 0.0;
@@ -1634,17 +1661,6 @@ bool fieldSlider(const char* id, const char* label, float* v, float lo, float hi
 // ==================================================================================================
 // text / path
 // ==================================================================================================
-namespace {
-// Paragraphs and native JSON need a readable line. A single line asks for the width of its own text,
-// so a name moves below its label instead of showing its first few letters.
-float textNeed(const char* text, const FieldOpts& o) {
-    if (o.lines > 1) return ImGui::GetFontSize() * 16.0f;
-    if (!text || !text[0]) return 0.0f;
-    return ImMin(ImGui::CalcTextSize(text).x + ImGui::GetStyle().FramePadding.x * 2.0f,
-                 ImGui::GetFontSize() * kTextNeedEm);
-}
-}  // namespace
-
 bool fieldText(const char* id, const char* label, char* buf, std::size_t n, const FieldOpts& o) {
     if (!buf || n == 0) return false;
     const float        w   = beginField(id, label, o, FieldKind{true, textNeed(buf, o)});
@@ -1856,6 +1872,44 @@ bool enumCombo(const char* id, int* sel, const char* const* items, int n, float 
     const bool changed = comboCore("##combo", sel, n, arrayItem, items, w, FieldOpts());
     ImGui::PopID();
     return changed;
+}
+
+void listPage(const char* id, int count, int* first, int* last, int perPage) {
+    ImGui::PushID(id);
+    ImGuiStorage* state = ImGui::GetStateStorage();
+    const ImGuiID pageId = ImGui::GetID("page"), countId = ImGui::GetID("count");
+    const int known    = state->GetInt(countId, -1);
+    const int lastPage = ImMax(0, (count - 1) / perPage);
+    int       page     = ImClamp(state->GetInt(pageId, 0), 0, lastPage);
+    if (known >= 0 && count > known) page = lastPage;
+    if (lastPage > 0) {
+        const int from = page * perPage;
+        dimText((std::to_string(from + 1) + " to " + std::to_string(ImMin(from + perPage, count)) +
+                 " of " + std::to_string(count)).c_str());
+        int turn = 0;
+        if (secondaryButton("Previous", page > 0, "This is the first page.")) turn = -1;
+        ImGui::SameLine();
+        if (secondaryButton("Next", page < lastPage, "This is the last page.")) turn = 1;
+        page += turn;
+    }
+    *first = page * perPage;
+    *last  = ImMin(*first + perPage, count);
+    state->SetInt(pageId, page);
+    state->SetInt(countId, count);
+    ImGui::PopID();
+}
+
+bool disclosure(const char* label, bool openAtFirst) {
+    const std::string full(label, ImGui::FindRenderedTextEnd(label));
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() -
+                       ImGui::GetStyle().FramePadding.x;
+    const std::string shown = elide(full.c_str(), ImMax(room, ui::metrics::stroke(1.0f)));
+    const bool open = ImGui::CollapsingHeader((shown + "###" + label).c_str(),
+                                              openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    [[maybe_unused]] ImGuiContext& g = *GImGui;
+    IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label, g.LastItemData.StatusFlags);
+    if (shown != full) itemTooltip(full.c_str());
+    return open;
 }
 
 bool fieldCombo(const char* id, const char* label, int* sel, const std::vector<std::string>& items,
