@@ -513,8 +513,12 @@ if __name__ == "__main__":
 
 def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
     """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
+    from services.mcp.mechanical_tools import register_mechanical_tools
+
+    calculators = _CaptureMCP()
+    register_mechanical_tools(calculators)
     pull = 4000.0
-    picked = json.loads(tools["bolt_select"](
+    picked = json.loads(calculators.tools["bolt_select"](
         top_thickness_mm=12, bottom_thickness_mm=15, tension_n=pull, more={"count": 1}))
     assert picked["ok"] and picked["verdict"] == "pass", picked
     bolt = {**picked["data"]["fea_bolt"], "head": [0, 0, 27], "nut": [0, 0, 0]}

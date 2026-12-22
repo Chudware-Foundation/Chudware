@@ -2,7 +2,6 @@
 #include "sim/fea_bolts.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -62,7 +61,7 @@ void thin(const std::vector<double>& points, std::vector<int>& nodes, std::vecto
 }
 
 std::optional<RemotePoint> remote_point(const std::vector<double>& points, const std::unordered_set<int>& set,
-                               const FaceWeights& weights) {
+                                         const FaceWeights& weights) {
     if (set.size() < 3) return std::nullopt;
     const std::vector<double> w = weights(set);
     std::vector<int> nodes;
@@ -75,24 +74,67 @@ std::optional<RemotePoint> remote_point(const std::vector<double>& points, const
     return RemotePoint::build(points, nodes, area);
 }
 
-// Force pressing each body pair together, and the friction force in every contact spring.
-std::map<int, double> clamps(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio,
-                             std::vector<std::array<double, 3>>& grip) {
-    std::map<int, double> clamp;
-    grip.assign(springs.size(), {0.0, 0.0, 0.0});
+// What each contact spring carries: the force pressing it closed and the friction force along it.
+struct Contact {
+    std::map<int, double> clamp;  // total pressing force per body pair
+    std::vector<double> press;
+    std::vector<Eigen::Vector3d> grip;
+};
+
+Contact read_contact(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio) {
+    Contact out;
+    out.press.assign(springs.size(), 0.0);
+    out.grip.assign(springs.size(), Eigen::Vector3d::Zero());
     for (std::size_t p = 0; p < springs.size(); ++p) {
         const ContactSpring& s = springs[p];
-        double du[3], along = 0.0;
-        for (std::size_t c = 0; c < 3; ++c) {
-            du[c] = u[static_cast<std::size_t>(s.b) * 3 + c] - u[static_cast<std::size_t>(s.a) * 3 + c];
-            along += s.normal[c] * du[c];
-        }
-        double& total = clamp[s.group];
-        if (s.gap0_mm + along >= 0.0) continue;  // open here
-        total -= s.k * (s.gap0_mm + along);
-        for (std::size_t c = 0; c < 3; ++c) grip[p][c] = s.k * grip_ratio * (du[c] - along * s.normal[c]);
+        const Eigen::Vector3d n(s.normal[0], s.normal[1], s.normal[2]);
+        const Eigen::Vector3d du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
+        const double gap = s.gap0_mm + n.dot(du);
+        double& total = out.clamp[s.group];
+        if (gap >= 0.0) continue;  // open here
+        out.press[p] = -s.k * gap;
+        out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
+        total += out.press[p];
     }
-    return clamp;
+    return out;
+}
+
+// Friction each clamped face needs so that nothing slides: the net sideways force and twist the
+// load puts on the zone around each bolt. The grip that only balances itself there (the parts
+// squash sideways around a tight bolt) moves nothing.
+std::map<int, double> friction_needed(const std::vector<double>& points, const std::vector<ContactSpring>& springs,
+                                      const std::vector<BoltSpec>& bolts, const Contact& before, const Contact& after) {
+    struct Zone {
+        Eigen::Vector3d force = Eigen::Vector3d::Zero();
+        double twist = 0.0, press = 0.0, press_arm = 0.0;
+    };
+    std::map<int, std::vector<Zone>> zones;
+    for (std::size_t p = 0; p < springs.size(); ++p) {
+        std::size_t nearest = 0;
+        Eigen::Vector3d arm = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::Zero();
+        for (std::size_t i = 0; i < bolts.size(); ++i) {
+            const Eigen::Vector3d along = (bolts[i].nut - bolts[i].head).normalized();
+            const Eigen::Vector3d r = RemotePoint::node(points, springs[p].a) - bolts[i].head;
+            const Eigen::Vector3d out = r - r.dot(along) * along;
+            if (i > 0 && out.norm() >= arm.norm()) continue;
+            nearest = i;
+            arm = out;
+            axis = along;
+        }
+        auto& around = zones[springs[p].group];
+        around.resize(bolts.size());
+        Zone& z = around[nearest];
+        const Eigen::Vector3d added = after.grip[p] - before.grip[p];
+        z.force += added;
+        z.twist += arm.cross(added).dot(axis);
+        z.press += after.press[p];
+        z.press_arm += after.press[p] * arm.norm();
+    }
+    std::map<int, double> need;
+    for (const auto& [group, around] : zones)
+        for (const Zone& z : around)
+            need[group] += std::hypot(z.force.norm(), z.press_arm > 0.0 ? z.twist * z.press / z.press_arm : 0.0);
+    return need;
 }
 
 }  // namespace
@@ -265,14 +307,9 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         return last;
     }
 
-    std::vector<std::array<double, 3>> grip0, grip1;
-    const auto clamp0 = clamps(contact_springs, first.displacement, options.tangential_stabilization, grip0);
-    const auto clamp1 = clamps(contact_springs, last.displacement, options.tangential_stabilization, grip1);
-    std::map<int, double> friction_needed;  // beyond the squeeze-out grip tightening alone sets up
-    for (std::size_t p = 0; p < contact_springs.size(); ++p)
-        friction_needed[contact_springs[p].group] +=
-            std::sqrt(std::pow(grip1[p][0] - grip0[p][0], 2) + std::pow(grip1[p][1] - grip0[p][1], 2) +
-                      std::pow(grip1[p][2] - grip0[p][2], 2));
+    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization);
+    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization);
+    const auto needed = friction_needed(points, contact_springs, specs, tight, service);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();
     std::string verdict = "pass";
@@ -302,10 +339,10 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         }
     }
     double least_kept = 1.0, least_slip = std::numeric_limits<double>::infinity();
-    for (const auto& [group, before] : clamp0) {
-        const double after = clamp1.at(group);
+    for (const auto& [group, before] : tight.clamp) {
+        const double after = service.clamp.at(group);
         if (!(std::max(before, after) > 0.0)) continue;  // never touch
-        const double need = friction_needed[group], have = friction * after;
+        const double need = needed.at(group), have = friction * after;
         const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
         faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},
                          {"clamp_kept", before > 0.0 ? json(after / before) : json(nullptr)}, {"friction_needed_n", need}, {"friction_available_n", have},

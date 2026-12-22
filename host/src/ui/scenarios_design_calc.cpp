@@ -44,7 +44,7 @@ void designCalcTick(AppState& st) {
         }
         return ok;
     };
-    if (pipingNow() - s.started > 90.0) { check("timeout", false); return; }
+    if (pipingNow() - s.started > 240.0) { check("timeout", false); return; }
     if (!st.workerStarted || st.frame < 5 || !s.capture.empty()) return;
     if (s.settle > 0) { --s.settle; return; }
     const auto next = [&](int settle = 20) { ++s.step; s.settle = settle; s.since = pipingNow(); };
@@ -52,10 +52,11 @@ void designCalcTick(AppState& st) {
         if (s.input.phase) return s.input.click(s.input.point);
         return item && s.input.click(shotPoint(*item));
     };
-    // Waits up to 20 s for the engine's answer to be on screen, then captures it.
+    const auto type = [&](const char* text) { ImGui::GetIO().AddInputCharactersUTF8(text); };
+    // Waits for the engine's answer to be on screen, then captures it.
     const auto answered = [&](const char* name) {
         if (!shotItem("Copy report", true, "calc_answer")) {
-            if (pipingNow() - s.since > 20.0) check(name, false);
+            if (pipingNow() - s.since > 60.0) check(name, false);
             return;
         }
         check(name, true);
@@ -69,31 +70,53 @@ void designCalcTick(AppState& st) {
         st.activeWorkspace = AppState::Workspace::Model;
         st.ribbonDispatch("eval_calculators");
         next(); return;
-    case 1: answered("bolts"); return;
+    case 1:
+        // The form comes with the engine's first answer; with no load yet it asks for one.
+        if (shotItem("##v", true, "calc_form")) next();
+        else if (pipingNow() - s.since > 120.0) check("form", false);
+        return;
     case 2:
+        if (pipingNow() - s.since < 12.0) return;  // the first answer waits behind the app's own start
+        s.capture = s.dir + "/start.png";
+        next(); return;
+    case 3:
+    case 15:
+        if (click(shotItem("##v", true, "calc_form"))) next();
+        return;
+    case 4: type("4000"); next(); return;
+    case 16: type("40"); next(); return;
+    case 5:
+    case 17:
+        // The pointer goes to the status bar, so no tooltip covers the answer.
+        ImGui::GetIO().AddMousePosEvent(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y - 4.0f);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+        next(); return;
+    case 6: answered("bolts"); return;
+    case 7:
         // Reading on: the checks, then the equations.
         if (const auto* copy = shotItem("Copy report", true, "calc_answer")) {
             const ImVec2 at = shotPoint(*copy);
             ImGui::GetIO().AddMousePosEvent(at.x, at.y + 80.0f);
         }
         next(4); return;
-    case 3:
-    case 5:
-        ImGui::GetIO().AddMouseWheelEvent(0.0f, s.step == 3 ? -9.0f : -40.0f);
+    case 8:
+    case 10:
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, s.step == 8 ? -6.0f : -40.0f);
         next(30); return;
-    case 4: s.capture = s.dir + "/bolts_checks.png"; next(); return;
-    case 6: s.capture = s.dir + "/bolts_equations.png"; next(); return;
-    case 7:
+    case 9: s.capture = s.dir + "/bolts_checks.png"; next(); return;
+    case 11: s.capture = s.dir + "/bolts_equations.png"; next(); return;
+    case 12:
         if (click(shotItem("##find", true, "calc_list"))) next();
         return;
-    case 8:
-        ImGui::GetIO().AddInputCharactersUTF8("weld");
+    case 13:
+        type("shaft diameter");
         next(); return;
-    case 9:
+    case 14:
         if (click(shotItem("##kit_rowhit", true, "calc_list"))) next(40);
         return;
-    case 10: answered("weld"); return;
-    case 11: s.done = true; return;
+    case 18: answered("shaft"); return;
+    case 19: s.done = true; return;
     }
 }
 

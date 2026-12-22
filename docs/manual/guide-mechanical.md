@@ -26,8 +26,9 @@ HOW TO WORK
   4. Give the user the answer, the torque, the assumptions and the warnings.
      steps holds every equation with its numbers and textbook source.
   5. For real part shapes, confirm a bolted joint with run_fea_contact(bolts=...).
-     Expect the FEA and the calculator to agree on the load the bolt gains within
-     about a third; a larger gap means the model or the inputs differ.
+     The calculator assumes the pull acts in line with the bolt, so in the FEA a bolt
+     usually gains no more than that, and much less when the pull is spread over a wide
+     part. If it gains clearly more, the parts are prying: trust the FEA.
 
 GEAR TEETH AND BEARINGS WITH YOUR OWN FACTORS (to model the teeth:
 cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need fewer.

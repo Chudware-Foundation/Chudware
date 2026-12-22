@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,23 @@ std::string failure(const core::RpcResult& r) {
     return r.err.empty() ? "The engine did not answer." : r.err;
 }
 
+// The engine names inputs by key; the form shows them by label.
+std::string withLabels(std::string text, const json& calc) {
+    for (const auto& f : arr(calc, "fields")) {
+        const std::string key = str(f, "key"), label = str(f, "label");
+        const auto word = [&](size_t i) {
+            return i < text.size() && (std::isalnum((unsigned char)text[i]) || text[i] == '_');
+        };
+        for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at)) {
+            if ((at > 0 && word(at - 1)) || word(at + key.size())) { at += key.size(); continue; }
+            text.replace(at, key.size(), label);
+            at += label.size();
+        }
+    }
+    if (!text.empty()) text[0] = (char)std::toupper((unsigned char)text[0]);
+    return text;
+}
+
 void select(int index) {
     g.selected = index;
     g.reply = json();
@@ -103,9 +121,18 @@ void calculate(AppState& st) {
     json inputs = json::object();
     for (const auto& [key, value] : g.inputs[id].items())
         if (!value.is_null()) inputs[key] = value;
+    std::string missing;
+    for (const auto& f : arr(g.list[(size_t)g.selected], "fields"))
+        if (f.value("required", false) && !inputs.contains(str(f, "key")))
+            missing += (missing.empty() ? "Fill in: " : ", ") + str(f, "label");
+    if (!missing.empty()) {
+        g.error = missing;
+        g.reply = json();
+        return;
+    }
     st.rpc.call("design_calc", {{"calc", id}, {"inputs", inputs}}, [gen](const core::RpcResult& r) {
         if (gen != g.gen) return;
-        g.error = failure(r);
+        g.error = withLabels(failure(r), g.list[(size_t)g.selected]);
         g.reply = g.error.empty() ? r.result : json();
     });
 }
@@ -122,10 +149,20 @@ const char* statusWord(const std::string& s) {
     return s == "fail" ? "Not safe" : "Info";
 }
 
+// Breaks lines at spaces only: the library also breaks after a period, which splits "1.66".
 void wrapped(const std::string& text) {
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(foldToAtlasGlyphs(text).c_str());
-    ImGui::PopTextWrapPos();
+    const float room = ImGui::GetContentRegionAvail().x, space = ImGui::CalcTextSize(" ").x;
+    std::istringstream words(foldToAtlasGlyphs(text));
+    std::string out, word;
+    float used = 0.0f;
+    while (words >> word) {
+        const float w = ImGui::CalcTextSize(word.c_str()).x;
+        const bool breakLine = !out.empty() && used + space + w > room;
+        if (!out.empty()) out += breakLine ? '\n' : ' ';
+        used = breakLine || out.empty() ? w : used + space + w;
+        out += word;
+    }
+    ImGui::TextUnformatted(out.c_str());
 }
 
 std::string valueText(const json& row) {
@@ -142,8 +179,13 @@ bool matches(const json& calc, const std::string& query) {
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         return s;
     };
-    return lower(str(calc, "title") + " " + str(calc, "summary") + " " + str(calc, "use_when") + " " +
-                 str(calc, "group")).find(lower(query)) != std::string::npos;
+    const std::string text = lower(str(calc, "title") + " " + str(calc, "summary") + " " +
+                                   str(calc, "use_when") + " " + str(calc, "group"));
+    std::istringstream words(lower(query));
+    std::string word;
+    while (words >> word)
+        if (text.find(word) == std::string::npos) return false;
+    return true;
 }
 
 void drawList() {
@@ -324,10 +366,11 @@ void drawChecks(const json& checks) {
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(foldToAtlasGlyphs(str(c, "name")).c_str());
-        const std::string sf = "safety factor " + kit::fmtValue(num(c, "safety_factor"), 3) + " (wants " +
-                               kit::fmtValue(num(c, "required"), 3) + "), " +
-                               kit::fmtQuantityScaled(num(c, "demand"), unit.c_str()) + " of " +
-                               kit::fmtQuantityScaled(num(c, "capacity"), unit.c_str());
+        std::string sf = "safety factor " + kit::fmtValue(num(c, "safety_factor"), 3) + " (wants " +
+                         kit::fmtValue(num(c, "required"), 3) + ")";
+        if (!unit.empty())
+            sf += ", " + kit::fmtQuantityScaled(num(c, "demand"), unit.c_str()) + " of " +
+                  kit::fmtQuantityScaled(num(c, "capacity"), unit.c_str());
         kit::dimText(foldToAtlasGlyphs(sf).c_str());
         kit::dimText(foldToAtlasGlyphs(str(c, "meaning")).c_str());
         if (status != "pass") kit::inlineStatus(foldToAtlasGlyphs("To fix: " + str(c, "fix")).c_str(), tone);
@@ -356,11 +399,13 @@ void drawOptions(const json& options) {
 void drawSteps(AppState& st, const json& steps) {
     kit::sectionHeader("Equations, with your numbers");
     for (const auto& s : steps) {
-        ImGui::TextUnformatted(foldToAtlasGlyphs(str(s, "title")).c_str());
-        const std::string source = str(s, "source");
+        const std::string name = foldToAtlasGlyphs(str(s, "title"));
+        const std::string source = foldToAtlasGlyphs(str(s, "source"));
+        const float room = ImGui::GetContentRegionAvail().x;
+        wrapped(name);
         if (!source.empty()) {
-            ImGui::SameLine();
-            kit::dimText(foldToAtlasGlyphs(source).c_str());
+            if (ImGui::CalcTextSize((name + "  " + source).c_str()).x < room) ImGui::SameLine();
+            kit::dimText(source.c_str());
         }
         ImGui::PushFont(st.fonts.mono);
         ImGui::PushTextWrapPos(0.0f);
@@ -414,7 +459,7 @@ std::string report(const json& calc, const json& r) {
 
 void drawAnswer(AppState& st, const json& calc) {
     if (!g.error.empty()) {
-        kit::blockedState("No answer yet", foldToAtlasGlyphs(g.error).c_str(), "Change an input on the left.");
+        kit::emptyState("equations", "No answer yet", foldToAtlasGlyphs(g.error).c_str());
         return;
     }
     if (!g.reply.is_object()) {
@@ -457,7 +502,7 @@ void drawAnswer(AppState& st, const json& calc) {
 }
 
 void column(const char* id, float width, void (*body)(AppState&), AppState& st) {
-    if (ImGui::BeginChild(id, ImVec2(width, 0))) body(st);
+    if (ImGui::BeginChild(id, ImVec2(width, 0), ImGuiChildFlags_AlwaysUseWindowPadding)) body(st);
     ImGui::EndChild();
 }
 
@@ -471,7 +516,7 @@ void drawBody(AppState& st) {
     if (g.stale) calculate(st);
 
     const float gap = metrics::px(14);
-    const float listW = metrics::px(190);
+    const float listW = metrics::px(230);
     const float rest = ImGui::GetContentRegionAvail().x - listW - 2.0f * gap;
     column("calc_list", listW, [](AppState&) { drawList(); }, st);
     ImGui::SameLine(0.0f, gap);
@@ -491,7 +536,7 @@ void openDesignCalc(const char* calcId) {
 
 void drawDesignCalcPanel(AppState& st) {
     if (!g.open) return;
-    setNextCommandDialogPlacement("Design Calculators", ImVec2(metrics::px(980), metrics::px(680)),
+    setNextCommandDialogPlacement("Design Calculators", ImVec2(metrics::px(1080), metrics::px(720)),
                                   ImVec2(metrics::px(680), metrics::px(360)));
 
     // Frosted content under an opaque title bar, like the Equations window.

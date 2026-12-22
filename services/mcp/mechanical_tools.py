@@ -55,8 +55,8 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         means and how to fix it), data.options (the ranked alternatives),
         data.shopping_list and steps (every equation with its numbers and source).
         Tell the user the assumptions and warnings. To check a joint that already exists
-        use machine_calc("bolted_joint", {...}); for real part shapes, pass data.fea_bolt
-        to run_fea_contact(bolts=...).
+        use machine_calc("bolted_joint", {...}); for real part shapes, add each
+        bolt's head and nut points to data.fea_bolt and pass them to run_fea_contact(bolts=[...]).
         """
         return _calc("bolt_select", {
             "top_thickness_mm": top_thickness_mm, "bottom_thickness_mm": bottom_thickness_mm,

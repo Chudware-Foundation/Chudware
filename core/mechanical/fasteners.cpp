@@ -643,10 +643,10 @@ void joint_answer(const Joint& j, CalcReport& r) {
                  "Needs at least " + fmt(j.need_engagement, 3) + " mm");
     }
     r.result("load_share", "Bolt's share of outside pull", j.C, "", "");
-    r.data["fea_bolt"] = {{"size", s.name}, {"grade", j.g.id}, {"d_mm", s.d}, {"preload_n", j.Fi},
-                          {"grip_mm", j.grip}, {"tensile_area_mm2", j.At}, {"axial_stiffness_n_per_mm", j.kb},
-                          {"E_mpa", j.g.E}, {"proof_mpa", j.g.proof}, {"head_diameter_mm", j.hole_bearing_d},
-                          {"friction", j.mu}};
+    // One study.bolts entry (sim/fea_bolts.h), complete but for the two seat points.
+    r.data["fea_bolt"] = {{"size", s.name}, {"grade", j.g.id}, {"preload_n", j.Fi},
+                          {"washers", j.washers}, {"tapped", j.tapped}};
+    if (j.tapped) r.data["fea_bolt"]["engagement_mm"] = j.engagement;
     r.data["drawing"] = {{"d_mm", s.d}, {"head_mm", s.across_flats}, {"nut_height_mm", s.nut_height},
                          {"washer_od_mm", j.washers ? s.washer_od : 0.0}, {"washer_t_mm", j.washers ? s.washer_t : 0.0},
                          {"hole_mm", s.clearance}, {"top_mm", j.t1}, {"bottom_mm", j.t2}, {"tapped", j.tapped},

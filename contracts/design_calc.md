@@ -45,8 +45,8 @@ Reply `chudware.design_calc/1`:
 | `data` | calculator-specific, below |
 
 Bolt calculators put in `data`: `options` (ranked alternatives), `shopping_list`, `drawing`
-(dimensions for the section view) and `fea_bolt`, whose `size`, `grade` and `preload_n` go into
-`study.bolts` with the two seat points.
+(dimensions for the section view) and `fea_bolt`, one entry of `study.bolts` complete but for the
+two seat points `head` and `nut`.
 
 Calculators: `bolt_select`, `bolted_joint`, `bolt_torque`, `tapped_hole`, `pin_joint`,
 `fillet_weld`, `press_fit`, `beam`, `column`, `shaft`, `shaft_key`, `bearing_select`,
