@@ -4828,6 +4828,7 @@ def test_sdk_auth_and_project_memory_use_bridge_and_isolated_cwd(tmp_path, monke
     monkeypatch.setattr(config, "memory_backend", lambda: "off")
     factory = FakeFactory()
     host = OmpSessionHost(client_factory=factory)
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
     try:
         auth = host.auth_call("auth_state", {"provider": "openai"})
         assert auth == {"provider": "openai", "configured": True, "oauth": False}

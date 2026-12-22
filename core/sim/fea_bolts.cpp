@@ -88,7 +88,9 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
     for (std::size_t p = 0; p < springs.size(); ++p) {
         const ContactSpring& s = springs[p];
         const Eigen::Vector3d n(s.normal[0], s.normal[1], s.normal[2]);
-        const Eigen::Vector3d du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
+        Eigen::Vector3d du = Eigen::Vector3d::Zero();
+        if (s.opening.empty()) du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
+        for (const auto& [node, weight] : s.opening) du += weight * RemotePoint::node(u, node);
         const double gap = s.gap0_mm + n.dot(du);
         double& total = out.clamp[s.group];
         if (gap >= 0.0) continue;  // open here

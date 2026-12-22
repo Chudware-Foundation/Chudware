@@ -117,6 +117,15 @@ def test_the_child_environment_is_restored_when_lockdown_ends(state):
     assert "GIT_ALLOW_PROTOCOL" not in os.environ
 
 
+def test_a_test_that_plays_another_system_still_reads_this_ones_policy(monkeypatch):
+    here = egress.machine_locked()
+    monkeypatch.setattr(sys, "platform", "linux" if sys.platform == "win32" else "win32")
+    assert egress.machine_locked() == here
+    monkeypatch.setattr(egress, "POLICY_FILE", os.devnull)  # an unreadable policy counts as on
+    monkeypatch.setattr(egress, "POLICY_KEY", r"Software\ChudwareTest\None")
+    assert egress.machine_locked() == (os.name != "nt")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps the policy in the registry")
 @pytest.mark.parametrize("text, expected", [
     ('{"network_lockdown": true}', True), ('{"network_lockdown": false}', False),

@@ -4336,7 +4336,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
 
     dimText("Choose three model sizes for the team, each with its thinking effort, or turn on "
             "per-role overrides below. Unassigned sizes follow the chat model. "
-            "Redaction remains local and is configured in Advanced overrides.");
+            "The redaction role takes only a local model and is set in Advanced overrides.");
 
     const bool ro = drawModelRolesStatus(st);
     const bool hasDraft = !s_roles.pendingPatch.is_null();
@@ -4419,7 +4419,9 @@ static void drawModelRolesSection(AppState& st, float sc) {
             } else if (std::strcmp(key, "plm") == 0) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
-                helpMarker("Local-only model that redacts sensitive data before anything leaves the machine.");
+                helpMarker("Local model that marks sensitive text for Chudware's own text scrub. It does not "
+                           "decide what leaves this computer: \"Sensitive data: local AI model only\" "
+                           "and Offline mode, under Behavior, do that.");
             } else if (std::strcmp(key, "sketch2d") == 0) {
                 helpMarker("2D specialist: sketches, ECAD drawings, and other planar work. "
                            "Does not build 3D solids — model3d delegates sketch jobs here.");
@@ -4448,8 +4450,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Local only \xe2\x80\x94 the redaction stage must not leave the machine.\n"
-                        "Hard-locked to loopback providers; cloud picks are refused.");
+                        "Only a model on this computer can be chosen for this role.");
             }
 
             ImGui::TableNextColumn();
@@ -4468,7 +4469,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 setRoleAssign(st, key, next);
             if (rowRo || !hasEffort) ImGui::EndDisabled();
 
-            // Redaction ITAR note lives on the Role [local] badge tooltip — never
+            // The redaction note lives on the Role [local] badge tooltip — never
             // TextWrapped inside the fixed-width Thinking column (that blew out the row).
 
             ImGui::PopID();
@@ -4625,7 +4626,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
     // Include the checkbox, its caption and the help chip when deciding how many cells fit.
-    const char* privacyLabel = "Redact sensitive data (local model only)";
+    const char* privacyLabel = "Sensitive data: local AI model only";
     const float helpWidth = helpMarkerGap() + helpMarkerWidth();
     const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
                           + ImGui::CalcTextSize(privacyLabel).x + helpWidth
@@ -4683,9 +4684,10 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                              sizeof(settings.complianceMode) - 1);
                 saveSettings(st.settings);
             }
-            helpMarker("The Copilot cannot redact what it sends to a cloud model, so while this "
-                       "is on it runs on a local model only. To keep all of Chudware off the "
-                       "network, use Offline mode.");
+            helpMarker("Chudware's AI features use only a model on this computer. Without one they "
+                       "stop and say so. Nothing is rewritten or removed from your text. Web and "
+                       "vendor lookups, updates and other network features still work: use Offline "
+                       "mode to stop those too.");
         }
         if (adv) {
             ImGui::TableNextColumn();

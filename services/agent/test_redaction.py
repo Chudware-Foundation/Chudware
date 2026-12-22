@@ -310,6 +310,11 @@ class TestLocalOnlyMode:
         assert isinstance(p, R.RedactingProvider)
         assert p.supports_vision is False
 
+    def test_redact_mode_refuses_cloud(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "stand-in")
+        with pytest.raises(cfg.OfflineModeError, match="nothing was sent"):
+            cfg.get_provider("openai", {"compliance_mode": "redact"})
+
     def test_off_mode_no_wrap(self):
         p = cfg.get_provider("mock", {"compliance_mode": "off"})
         assert not isinstance(p, R.RedactingProvider)

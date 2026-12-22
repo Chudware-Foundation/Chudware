@@ -109,7 +109,7 @@ BondTies::BondTies(const std::vector<double>& points, const std::vector<int>& el
             static_cast<int>(i / static_cast<std::size_t>(stride_));
 }
 
-void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out) const {
+std::vector<std::pair<int, double>> BondTies::weights(int node, int partner) const {
     const auto at = [&](int n) {
         const double* p = &points_[static_cast<std::size_t>(n) * 3];
         return Eigen::Vector3d(p[0], p[1], p[2]);
@@ -167,8 +167,7 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
         Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
         for (int n : nodes) spread += (at(n) - centre) * (at(n) - centre).transpose();
         if (!(spread.determinant() > 1e-12 * std::pow(spread.trace(), 3))) {
-            out.push_back({node, partner, k});
-            return;
+            return {{partner, 1.0}};
         }
         const Eigen::Vector3d slope = spread.inverse() * (target - centre);
         weight.clear();
@@ -192,14 +191,21 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
         weight[0] -= shift.sum();
         for (std::size_t c = 0; c < 3; ++c) weight[c + 1] += shift(static_cast<int>(c));
     }
+    std::vector<std::pair<int, double>> out;
+    for (std::size_t n = 0; n < nodes.size(); ++n)
+        if (std::abs(weight[n]) >= 1e-9) out.emplace_back(nodes[n], weight[n]);
+    return out;
+}
+
+void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out) const {
     // k*(u_node - sum w_n u_n)^2 written as springs between pairs of nodes, which it
     // equals because the weights sum to one.
-    for (std::size_t a = 0; a < nodes.size(); ++a) {
-        if (std::abs(weight[a]) < 1e-9) continue;
-        out.push_back({node, nodes[a], k * weight[a]});
-        for (std::size_t b = a + 1; b < nodes.size(); ++b)
-            if (std::abs(weight[b]) >= 1e-9)
-                out.push_back({nodes[a], nodes[b], -k * weight[a] * weight[b]});
+    const auto point = weights(node, partner);
+    for (std::size_t a = 0; a < point.size(); ++a) {
+        out.push_back({node, point[a].first, k * point[a].second});
+        for (std::size_t b = a + 1; b < point.size(); ++b)
+            out.push_back({point[a].first, point[b].first,
+                           -k * point[a].second * point[b].second});
     }
 }
 
@@ -606,6 +612,10 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 continue;
             }
             s.group = git->second;
+            s.opening = ties.weights(i, b.node);
+            for (auto& [node, weight] : s.opening)
+                if (flip) weight = -weight;
+            s.opening.emplace_back(i, flip ? 1.0 : -1.0);
             out.springs.push_back(s);
             std::array<double, 3> support = s.normal;
             if (options.gap_probe != nullptr) {

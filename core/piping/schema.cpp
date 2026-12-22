@@ -241,6 +241,10 @@ std::vector<std::string> validate_run(const ojson& run, const std::string& loc) 
                        ".bore_mm: must be a positive number (mm) or null, got " +
                        py_repr(bore));
     }
+    const ojson rough = run.value("roughness_mm", ojson(nullptr));
+    if (!rough.is_null() && (!is_num(rough) || rough.get<double>() < 0))
+        errs.push_back(loc + ".roughness_mm: must be a number >= 0 (mm) or null, got " +
+                       py_repr(rough));
     return errs;
 }
 
@@ -298,7 +302,7 @@ std::set<std::string> fitting_param_keys(const std::string& type) {
         {"tee", {"run_ids", "branch_run", "branch_nps", "k_model_run", "k_model_branch"}},
         {"reducer", {"nps2"}},
         {"flange", {"flange_class", "flange_face"}},
-        {"valve", {"valve_type"}},
+        {"valve", {"valve_type", "flow_direction"}},
         {"orifice", {"beta", "bore_mm"}},
     };
     if (const auto it = by_type.find(type); it != by_type.end())
@@ -385,6 +389,10 @@ std::vector<std::string> validate_fitting(const ojson& ft, const std::string& lo
         const auto vt = params.value("valve_type", ojson(nullptr));
         if (!vt.is_string() || !valves.count(vt.get<std::string>()))
             errs.push_back(loc + ".params.valve_type: unknown valve type");
+        const auto way = params.value("flow_direction", ojson(nullptr));
+        if (!way.is_null() && way != "a_to_b" && way != "b_to_a")
+            errs.push_back(loc + ".params.flow_direction: must be 'a_to_b' or 'b_to_a' (along the "
+                                 "run's path), or null");
     }
     if (ftype == "orifice") {
         const auto beta = params.value("beta", ojson(nullptr));

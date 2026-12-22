@@ -39,15 +39,18 @@ DISABLE_AGENT_SHELL = ("DisableAgentShell", "disable_agent_shell")
 COPILOT_RUNTIME_VERSION = ("CopilotRuntimeVersion", "copilot_runtime_version")
 POLICY_FILE = "/etc/chudware/policy.json"
 _RECHECK_S = 2.0
+# Read once: tests of installer code change sys.platform while the audit hook is on.
+_WINDOWS = sys.platform == "win32"
 
 _DEAD_PROXY = ("127.0.0.1", 9)
-_CHILD_ENV = {
+#: Keeps a program that honours proxy settings on this computer.
+LOCAL_ONLY_ENV = {
     **{name: "http://%s:%d" % _DEAD_PROXY for name in (
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")},
     "NO_PROXY": "localhost,127.0.0.1,::1",
     "no_proxy": "localhost,127.0.0.1,::1",
-    "GIT_ALLOW_PROTOCOL": "file",
 }
+_CHILD_ENV = {**LOCAL_ONLY_ENV, "GIT_ALLOW_PROTOCOL": "file"}
 _NETWORK_PROGRAMS = frozenset({
     "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
     "msedge", "microsoft-edge", "firefox", "camoufox",
@@ -75,7 +78,7 @@ def _policy_value(setting: tuple[str, str]) -> object:
 
     Raises OSError or ValueError when a policy exists but cannot be read."""
     value, key_name = setting
-    if sys.platform == "win32":
+    if _WINDOWS:
         import winreg
 
         try:

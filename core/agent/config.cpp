@@ -258,7 +258,7 @@ std::string compliance_mode(const json& cfg) {
 
 bool local_only_enabled(const json& cfg) {
     // offline_mode remains the legacy hard switch; compliance_mode=local_only is the named
-    // WS3 equivalent. redact does NOT imply local-only (it wraps cloud traffic instead).
+    // WS3 equivalent. "redact" also refuses cloud models, in resolve_provider.
     return offline_enabled(cfg) || compliance_mode(cfg) == "local_only";
 }
 
@@ -607,6 +607,12 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
             " is NOT local-only, so the run is refused. Switch to a local "
             "(loopback) model server or disable offline mode in Settings.");
     }
+    // Redaction mode: the scrub in providers.cpp misses names, unitless numbers and coordinates,
+    // so it does not make a cloud model acceptable.
+    if (compliance_mode(cfg) == "redact" && !provider_offline_safe(desc))
+        return refusal("\"Sensitive data: local AI model only\" is on, so nothing was sent to the "
+                       "cloud model. Choose a local model in Accounts, or turn the setting off in "
+                       "Settings > AI > Behavior.");
     // Reasoning effort (Off/Low/Medium/High) flows to the provider as a hint; the
     // provider layer maps it per-backend (gemini thinkingConfig, anthropic effort).
     if (auto eff = cfg_str(cfg, "reasoning_effort"); eff && !eff->empty())
@@ -620,10 +626,6 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
     if (compliance_mode(cfg) == "redact") {
         json role = redaction_role_from(cfg);
         if (!role.is_null()) desc["redaction_role"] = role;
-        // RedactingProvider forces supports_vision off in redact mode so the run loop never
-        // attaches screenshots that complete() would then have to drop (cloud only; loopback
-        // providers are never wrapped and keep their vision capability).
-        if (desc["offline_safe"].get<bool>() == false) desc["supports_vision"] = false;
     }
     return desc;
 }
