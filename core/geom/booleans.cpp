@@ -96,10 +96,10 @@ int solid_count(const TopoDS_Shape& s) {
     return n;
 }
 
-int face_count_for_parallel(const TopoDS_Shape& s) {
+int count_of(const TopoDS_Shape& s, TopAbs_ShapeEnum kind) {
     if (s.IsNull()) return 0;
     TopTools_IndexedMapOfShape m;
-    TopExp::MapShapes(s, TopAbs_FACE, m);
+    TopExp::MapShapes(s, kind, m);
     return m.Extent();
 }
 
@@ -107,7 +107,7 @@ int face_count_for_parallel(const TopoDS_Shape& s) {
 // bodies are well above this; pure box×box / single-hole cuts stay serial.
 bool want_run_parallel(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     return !chudware::pool::in_forked_child() &&
-           face_count_for_parallel(a) + face_count_for_parallel(b) >= 16;
+           count_of(a, TopAbs_FACE) + count_of(b, TopAbs_FACE) >= 16;
 }
 
 bool want_run_parallel_list(const TopTools_ListOfShape& args,
@@ -117,9 +117,9 @@ bool want_run_parallel_list(const TopTools_ListOfShape& args,
     if (tls.Extent() >= 4) return true;
     int n = 0;
     for (TopTools_ListIteratorOfListOfShape it(args); it.More(); it.Next())
-        n += face_count_for_parallel(it.Value());
+        n += count_of(it.Value(), TopAbs_FACE);
     for (TopTools_ListIteratorOfListOfShape it(tls); it.More(); it.Next())
-        n += face_count_for_parallel(it.Value());
+        n += count_of(it.Value(), TopAbs_FACE);
     return n >= 16;
 }
 
@@ -545,11 +545,6 @@ TopoDS_Shape unify_same_domain(const TopoDS_Shape& s) {
         BRepBuilderAPI_Copy copier(s, Standard_False, Standard_False);
         const TopoDS_Shape work = copier.Shape();
         if (work.IsNull()) return s;
-        if (op_history_recording()) {
-            TopTools_ListOfShape args;
-            args.Append(s);
-            op_history_record(new BRepTools_History(args, copier));
-        }
         // Unify faces AND edges sharing a domain (concatBSplines=false): the seam between
         // two flush coplanar faces collapses to one face, matching build123d's clean().
         ShapeUpgrade_UnifySameDomain up(work, Standard_True, Standard_True, Standard_False);
@@ -557,8 +552,19 @@ TopoDS_Shape unify_same_domain(const TopoDS_Shape& s) {
         up.Build();
         TopoDS_Shape r = up.Shape();
         if (r.IsNull()) return s;
-        // UnifySameDomain rebuilds every face it merges; its history names the pieces.
-        if (op_history_recording()) op_history_record(up.History());
+        // Merging only ever removes faces and edges. When none went, the copy is no better than
+        // the shape itself, and it would make every face look new to what follows: a body with
+        // one pair of faces that look mergeable was copied, meshed and checked whole per edit.
+        if (count_of(r, TopAbs_FACE) == count_of(s, TopAbs_FACE) &&
+            count_of(r, TopAbs_EDGE) == count_of(s, TopAbs_EDGE))
+            return s;
+        if (op_history_recording()) {
+            TopTools_ListOfShape args;
+            args.Append(s);
+            op_history_record(new BRepTools_History(args, copier));
+            // UnifySameDomain rebuilds every face it merges; its history names the pieces.
+            op_history_record(up.History());
+        }
         return r;
     } catch (...) {
         return s;  // best-effort: keep the un-unified shape on any kernel hiccup

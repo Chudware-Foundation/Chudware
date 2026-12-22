@@ -76,6 +76,8 @@ extern char** environ;
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
+#include <gp_Elips.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -317,6 +319,30 @@ TEST_CASE("cut_unify leaves a result its caller refuses un-unified") {
 // The shortcuts a chain of primitive cuts and bosses takes must answer exactly what the full
 // kernel passes would: a feature that merges nothing skips the unify, the validity check
 // looks at the new faces only, and the volume is BRepGProp's to the last bit.
+TEST_CASE("a cut that leaves nothing to merge keeps the faces it did not touch") {
+    // Two spline walls that meet along an edge: only trying tells whether they merge.
+    BRepOffsetAPI_ThruSections loft(Standard_True);
+    for (const double z : {0.0, 20.0, 50.0}) {
+        const gp_Elips ring(gp_Ax2(gp_Pnt(z / 10, 0, z), gp::DZ()), 20 - z / 10, 9 + z / 20);
+        loft.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(ring, 0, M_PI).Edge(),
+                                             BRepBuilderAPI_MakeEdge(ring, M_PI, 2 * M_PI).Edge()).Wire());
+    }
+    loft.Build();
+    const TopoDS_Shape body = loft.Shape();
+    const TopoDS_Shape out =
+        geom::cut_unify(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, 0, -1), gp::DZ()), 2, 60).Shape());
+    CHECK_FALSE(geom::nothing_to_unify(out));
+
+    TopTools_MapOfShape before;
+    for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) before.Add(ex.Current());
+    REQUIRE(before.Extent() == 4);
+    int kept = 0, faces = 0;
+    for (TopExp_Explorer ex(out, TopAbs_FACE); ex.More(); ex.Next(), ++faces)
+        kept += before.Contains(ex.Current());
+    CHECK(faces == 5);
+    CHECK(kept == 2);  // the walls; the hole goes through both caps
+}
+
 TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel passes") {
     const auto count = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind) {
         TopTools_IndexedMapOfShape map;
