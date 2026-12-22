@@ -4269,6 +4269,8 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
     source path, at most `limit`); unreadable sources are skipped, never guessed."""
     import zipfile  # noqa: PLC0415
 
+    from .model_card import read_member  # noqa: PLC0415
+
     try:
         open_docs = {os.path.normcase(os.path.abspath(e["path"])): e["doc_id"]
                      for e in (cb.call("doc_list", {}) or {}).get("docs", [])
@@ -4288,7 +4290,7 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
                 return None
         try:
             with zipfile.ZipFile(path) as archive:
-                document = json.loads(archive.read("document.json"))
+                document = json.loads(read_member(archive, "document.json"))
         except Exception:  # noqa: BLE001 — not a native file / unreadable: no verdict
             return None
         return document if isinstance(document, dict) else None

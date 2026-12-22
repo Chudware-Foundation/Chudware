@@ -9,11 +9,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import struct
+import tracemalloc
+import zlib
 from pathlib import Path
 
 import pytest
 
-from services.sw_import import sw_native
+from services.sw_import import sw_container, sw_native
 from services.sw_import.sw_translate import translate
 from tools.sw_oracle.compare import compare_part
 
@@ -343,3 +346,38 @@ def test_a_profile_at_the_far_end_runs_the_helix_back_to_its_sketch():
     assert h["axis_model"] == pytest.approx([0, 0, -1])
     assert h["center_model"] == pytest.approx([0, 0, 6])
     assert h["start_model"] == pytest.approx([0, 10, 6])
+
+
+def _modern(name: bytes, body: bytes, claimed: int, wbits: int = -15) -> bytes:
+    """A 2015+ document with one stream that says it inflates to ``claimed`` bytes."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    packed = packer.compress(body) + packer.flush()
+    head = bytearray(30)
+    head[4:10] = sw_container._SIG
+    struct.pack_into("<IIII", head, 14, zlib.crc32(body), len(packed), claimed, len(name))
+    return bytes(16) + bytes(head) + name + packed
+
+
+def test_a_stream_is_not_inflated_past_the_size_it_claims(monkeypatch):
+    for wbits in (-15, 15):
+        assert sw_container.read_modern(_modern(b"a", b"hello", 5, wbits)) == {"a": b"hello"}
+    bomb = _modern(b"a", bytes(64 << 20), 5)
+    tracemalloc.start()
+    try:
+        assert sw_container.read_modern(bomb) == {}
+        assert tracemalloc.get_traced_memory()[1] < 4 << 20
+    finally:
+        tracemalloc.stop()
+    monkeypatch.setattr(sw_container, "_MAX_INFLATED", 8)
+    two = _modern(b"a", b"hello", 5) + _modern(b"b", b"world", 5)
+    assert sw_container.read_modern(two) == {"a": b"hello"}
+
+
+def test_a_looping_ole2_sector_table_is_refused():
+    head = bytearray(512)
+    head[:4] = b"\xD0\xCF\x11\xE0"
+    struct.pack_into("<HH", head, 30, 9, 6)
+    struct.pack_into("<IIIIIIII", head, 44, 1, 0, 0, 4096, 0, 0, 0, 0xFFFFFFFF)
+    loop = struct.pack("<128I", *([0] * 128))  # its last entry names itself as the next one
+    with pytest.raises(ValueError, match="loops"):
+        sw_container.read_ole2(bytes(head) + loop)

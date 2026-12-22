@@ -486,3 +486,13 @@ def test_cam_audit_defaults_to_the_cam_job_not_the_part(monkeypatch):
     assert calls[-1] == ("cam_audit", {"doc_id": "cam7"})
     out = asyncio.run(_run({"doc_id": "doc-cpp-12"}))
     assert out["ok"] is False and "not an open CAM job" in out["error"], out
+
+
+def test_an_oversized_job_is_refused_before_it_is_inflated(tmp_path, monkeypatch):
+    from services.mcp import cam_audit
+    path = tmp_path / "big.cam+"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("job.json", b" " * (65 << 20))
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda *a, **k: pytest.fail("inflated"))
+    with pytest.raises(ValueError, match="larger than 64 MB"):
+        cam_audit._load_cam_plus(str(path))
