@@ -45,6 +45,26 @@ Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
 `services/worker/`, and `services/installer/`; the deeper, more specific file wins.
 
+## Build cache and the merge train
+
+Compute on the build machines is the bottleneck. These rules come before the rest of this file.
+
+1. **Preserving the build cache is the first priority.** Don't delete or reconfigure a build tree,
+   clear ccache, run `build.sh clean`, or change compiler flags, launchers or build paths unless
+   there is no other way, and say so before you do. Build incrementally in an existing tree, and
+   keep runner caches and their paths intact.
+2. **No full or long builds for a single change.** Run `scripts/check.py`, build the smallest
+   target that covers the change and run its targeted tests. A change that would need a full,
+   gate, LTO or release build to check goes to the merge train as it is, with that stated in the
+   PR.
+3. **Hand off and move on.** Push the branch, open the PR and label it `merge-train`. Don't wait
+   for a full build or merge it yourself.
+4. **One merge-train session at a time** takes the labelled PRs as a batch, builds them together
+   once in its persistent trees, fixes or sends back what breaks, lands the batch on `master`,
+   and from time to time builds or releases from it.
+5. **Use the machines between builds.** The merge train installs each batch build on the test
+   machines, so it can be evaluated by hand while nothing is compiling.
+
 ## Build and test
 
 Start with the [fast rebuild guide](.github/CONTRIBUTING.md#fast-rebuilds).
@@ -155,8 +175,9 @@ does not know what a dependency is.
 
 ## Submitting changes
 
-Every agent change lands through a pull request that Hunter reviews. Never commit or push to
-`master`, and never merge or enable auto-merge on your own PR unless he asks for it.
+Every agent change lands through a pull request. Never commit or push to `master`, and never
+merge or enable auto-merge on your own PR: the [merge train](#build-cache-and-the-merge-train)
+lands it, and Hunter reviews what he wants to.
 
 1. **Branch.** Start one scoped branch per change from the current `origin/master`, named
    `feat/…`, `fix/…`, `docs/…` or `chore/…`. The main checkout is shared and often holds someone
@@ -169,7 +190,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
 
 2. **Commit and push to that branch** as each piece is verified, staging explicit paths. Keep
    unrelated fixes for their own branch.
-3. **Open the PR** against `master` with `gh pr create`, filling in
+3. **Open the PR** against `master` with `gh pr create --label merge-train`, filling in
    [the template](.github/PULL_REQUEST_TEMPLATE.md): what changed and why, the suites you ran
    with their results, and anything you could not verify.
 4. **Show visible changes.** A PR that changes anything on screen includes screenshots of the
@@ -184,7 +205,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
 5. **Write the release note.** The template's "Release note" is one plain line for someone
    installing the app ("Big assemblies open in half the time"), or "None" for CI, tests,
    refactors and anything else internal. Release pages list these as their highlights.
-6. **After the merge,** remove the worktree and delete the branch.
+6. **After the merge train lands it,** remove the worktree and delete the branch.
 
 ## Commits and attribution
 
