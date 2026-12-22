@@ -1522,7 +1522,7 @@ void PipingPanel::openHandoff(AppState& st, const nlohmann::json& pipingDoc, con
     say(Form::Solve,
         "Opened the hose runs as a pipe network \xc2\xb7 " +
             countNoun((long long)jarr(network_, "runs").size(), "run") + " \xc2\xb7 " +
-            (jstr(fluid, "name").empty() ? std::string("handoff fluid") : fluidName(jstr(fluid, "name"))),
+            (jstr(fluid, "name").empty() ? std::string("Fluid from the hydraulic circuit") : fluidName(jstr(fluid, "name"))),
         1);
 }
 

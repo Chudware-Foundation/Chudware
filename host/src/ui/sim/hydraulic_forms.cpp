@@ -515,7 +515,7 @@ void HydraulicPanel::drawHoses(AppState& st, int onlyIndex) {
     const ui::Palette& pal = ui::palette;
     int removeIdx = -1;
     bool geomEdited = false;
-    const char* kVolumeTip = "Sets the line's oil volume in the simulation and its pressure drop in the piping handoff.";
+    const char* kVolumeTip = "Sets the line's oil volume in the simulation and its pressure drop in the pipe flow check.";
     // One removable card per hose: its ends as chips, then length, bore and rating. The selected
     // hose (highlighted on the schematic) carries an accent outline.
     for (int i = 0; i < (int)hoses.size(); ++i) {
@@ -547,9 +547,9 @@ void HydraulicPanel::drawHoses(AppState& st, int onlyIndex) {
                 if (kit::fieldNumber("bore", "Inside diameter", &bore,
                                      fieldU("mm", us).withMin(0.1).withTip(us ?
                                          "Hose inside diameter (a -8 hose is 1/2 in, a -12 is 3/4 in). It sets the "
-                                         "line's oil volume in the simulation and its pressure drop in the piping handoff." :
+                                         "line's oil volume in the simulation and its pressure drop in the pipe flow check." :
                                          "Hose inside diameter (1/2\" = 12.7 mm, 3/4\" = 19.0 mm). It sets the line's "
-                                         "oil volume in the simulation and its pressure drop in the piping handoff."))) {
+                                         "oil volume in the simulation and its pressure drop in the pipe flow check."))) {
                     h["id_mm"] = bore;
                     geomEdited = true;
                 }
@@ -674,7 +674,7 @@ void HydraulicPanel::drawConnect(AppState& st) {
                            "Optional label shown on the schematic and the plots, e.g. \"Pressure line\"."));
         kit::fieldNumber("len", "Length", &hoseLengthMm_,
                          fieldU("mm", us).withMin(0.0).withTip(
-                             "Sets the line's oil volume in the simulation and its pressure drop in the piping handoff."));
+                             "Sets the line's oil volume in the simulation and its pressure drop in the pipe flow check."));
         kit::fieldNumber("bore", "Inside diameter", &hoseIdMm_,
                          fieldU("mm", us).withMin(0.1).withTip(us ?
                              "Hose inside diameter: a -8 hose is 1/2 in, a -12 is 3/4 in." :
@@ -1434,7 +1434,7 @@ void HydraulicPanel::drawPipingForm(AppState& st) {
     const bool us = SimManager::unitSys(st).us;
     const json& hoses = jarr(circuit_, "hoses");
     if (hoses.empty()) {
-        if (kit::emptyState("route_pipe", "No hoses to hand off",
+        if (kit::emptyState("route_pipe", "No hoses to check",
                             "Connect components with hoses first; each hose becomes a pipe run.", "Connect ports"))
             handleCommand(st, "sim_hyd_hose");
         return;

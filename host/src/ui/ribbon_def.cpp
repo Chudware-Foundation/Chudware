@@ -1326,17 +1326,23 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
             return disabled(why.c_str());
         }
     if (id == "sim_new_freqresp" && c.vibrationCapabilityKnown && !c.vibrationCapabilityAvailable)
-        return disabled("The frequency response solver did not load. Restart Chudware, then try again.");
+        {
+            static const std::string why = chudware::platform::builtInNotLoaded("The frequency response solver");
+            return disabled(why.c_str());
+        }
     if (id == "sim_new_thermal" && c.thermalCfdCapabilityKnown && !c.thermalCfdCapabilityAvailable)
         return disabled("The flow solver on this computer cannot include heat. Use Thermal FEA.");
     if (id == "sim_em_run") {
         if (!c.emAnalysisOpen) return disabled("Open an EM analysis first.");
         if (!c.emCapabilityKnown)
             return disabled(c.emCapabilityProbeFailed
-                                ? "Could not determine EM solver capability; check the connection."
-                                : "Waiting for the EM solver capability check.");
+                                ? "The electromagnetics solver did not answer. Choose Check again in its panel."
+                                : "Wait while Chudware checks the electromagnetics solver.");
         if (!c.emCapabilityAvailable)
-            return disabled("The electromagnetics solver did not load. Restart Chudware, then try again.");
+            {
+                static const std::string why = chudware::platform::builtInNotLoaded("The electromagnetics solver");
+                return disabled(why.c_str());
+            }
     }
 
     if (id == "sim_modal_options" && !c.hasModalStudy)

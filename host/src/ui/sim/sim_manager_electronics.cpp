@@ -1763,9 +1763,11 @@ void SimManager::drawHandoffPanel(AppState &st) {
   if (!sourceOpen)
     blocker = "Reopen the source board and start a new study.";
   else if (capsStatus_ == 0)
-    blocker = "Wait for the board thermal capability check.";
+    blocker = "Wait while Chudware checks the board heat solver.";
+  else if (capsStatus_ < 0)
+    blocker = "Chudware could not check its simulation parts. It tries again by itself.";
   else if (!seamUp)
-    blocker = "The board heat solver did not load. Restart Chudware, then try again.";
+    blocker = chudware::platform::builtInNotLoaded("The board heat solver");
   else if (ho_.heatsinkRunning)
     blocker = "Wait for heatsink selection to finish.";
   const bool haveResult = ho_.result.is_object() && ho_.result.value("ok", false);
@@ -1889,7 +1891,7 @@ void SimManager::drawHandoffPanel(AppState &st) {
                       kit::Tone::Warn);
   if (ho_.running) {
     kit::spinner("Solving the board\xe2\x80\xa6 results appear here when the "
-                 "worker returns.");
+                 "run ends.");
   } else if (!ho_.error.empty()) {
     const std::string message = electronicsMessage(ho_.error);
     if (kit::blockedState("The study failed", message.c_str(),
@@ -1976,8 +1978,9 @@ void SimManager::drawHandoffPanel(AppState &st) {
                  "available", false);
   const std::string hsReason =
       hsUp ? heatsinkSetupBlocker(st)
-           : capsStatus_ == 0 ? "Wait for the heatsink capability check."
-                              : "The heatsink chooser did not load. Restart Chudware, then try again.";
+           : capsStatus_ == 0 ? "Wait while Chudware checks the heatsink chooser."
+           : capsStatus_ < 0 ? "Chudware could not check its simulation parts. It tries again by itself."
+                             : chudware::platform::builtInNotLoaded("The heatsink chooser");
   if (handoffReady && sourceOpen) {
     if (kit::cardBegin("powered_palette", "Mapped powered components", "study_thermal")) {
       ImGui::BeginDisabled(ho_.running || ho_.heatsinkRunning);

@@ -1407,10 +1407,10 @@ nlohmann::json HydraulicPanel::handoffDefinition() const {
 bool HydraulicPanel::configureHandoff(AppState& st, const json& definition, std::string& error) {
     error.clear();
     if (busy()) error = "Wait for the running request to finish.";
-    else if (!definition.is_object()) error = "The handoff settings could not be read.";
+    else if (!definition.is_object()) error = "The pipe flow check settings could not be read.";
     else {
         for (const char* key : {"doc", "circuit", "id", "type", "results"})
-            if (definition.contains(key)) error = std::string(key) + " is not a handoff setting.";
+            if (definition.contains(key)) error = form::labelFromKey(key) + " is not a setting of the pipe flow check.";
         for (const char* key : {"supply_pressure_bar", "flow_lpm", "default_id_mm", "default_length_mm"})
             if (definition.contains(key) && !definition[key].is_null() &&
                 (!definition[key].is_number() || !std::isfinite(definition[key].get<double>()) ||
@@ -1563,7 +1563,7 @@ bool HydraulicPanel::runPipingHandoff(AppState& st) {
 void HydraulicPanel::onHandoff(AppState& st, bool ok, const nlohmann::json& r, const std::string& why) {
     // A failed live solve still returns the generated network: keep it, flagged.
     if (!ok && !r.contains("piping_doc")) {
-        setStatus("Piping handoff refused: " + why, 3);
+        setStatus("The pipe flow check did not start: " + why, 3);
         return;
     }
     handoff_ = stripAdvice(r);
@@ -1825,7 +1825,7 @@ void HydraulicPanel::draw(AppState& st) {
     static const char* const kTips[] = {"Components, hoses and connections.",
                                        "Cylinder, pump, motor and electric pump-drive sizing.",
                                        "Valve schedule, loads, fluid and expert simulation settings.",
-                                       "Simulation outcome, bill of materials and piping handoff."};
+                                       "Simulation outcome, bill of materials and pipe flow check."};
     int f = (int)form_;
     if (kit::formTabs("forms", kTabs, kTabs, 4, &f, kTips)) setForm((Form)f);
     drawSubPages();

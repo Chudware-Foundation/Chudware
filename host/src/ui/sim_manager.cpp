@@ -2387,6 +2387,7 @@ void SimManager::probeCaps(AppState &st) {
         } else {
           caps_.clear();
           capsStatus_ = -1;
+          capsRetryT_ = ImGui::GetTime() + 15.0;
         }
       },
       8000);

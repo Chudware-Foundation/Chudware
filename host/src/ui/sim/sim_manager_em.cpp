@@ -13,6 +13,7 @@
 
 #include "../file_dialog.h"    // openFileDialog — optional driven-sweep geometry STL
 #include "imgui_internal.h"    // ImGuiWindow — field-level landing scrolls the pane body
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -34,6 +35,10 @@ enum EmFocus {
 };
 int gEmFocus = kEmFocusNone;
 bool gEmProbeUnanswered = false;   // em_status failed, which says nothing about what is installed
+const char *emNotLoaded() {
+  static const std::string text = chudware::platform::builtInNotLoaded("The electromagnetics solver");
+  return text.c_str();
+}
 // Where the reason emRunBlocker() last returned is fixed.
 int gEmBlockerFocus = kEmFocusNone;
 int gEmFlashTarget = kEmFocusNone;
@@ -127,8 +132,8 @@ bool SimManager::handleEmCommand(AppState &st, const std::string &cmdId) {
   if (emStatus_ == 0)
     probeEmStatus(st);
   if (emStatus_ < 0 && cmdId == "sim_em_run") {
-    st.toast(ui::ToastLevel::Warn, "The electromagnetics solver did not load. Restart Chudware, "
-                                  "then try again. You can still edit the setup.");
+    st.toast(ui::ToastLevel::Warn, gEmProbeUnanswered ? "The electromagnetics solver did not answer. Choose Check again in its panel."
+                                                     : emNotLoaded());
     return true;
   }
   // Setup remains editable offline; native capability checks still gate Run.
@@ -697,7 +702,7 @@ const char *SimManager::emRunBlocker() const {
     return at(kEmFocusStl, "Pick an existing .stl file or clear it.");
   if (emStatus_ < 0)
     return gEmProbeUnanswered ? "The electromagnetics solver did not answer. Check again above."
-                              : "The electromagnetics solver did not load. Restart Chudware, then try again.";
+                              : emNotLoaded();
   if (emStatus_ == 0)
     return "Wait while Chudware checks the electromagnetics solver.";
   const int fi = static_cast<int>(emForm_);
@@ -727,7 +732,10 @@ const char *SimManager::emRunBlocker() const {
   if (!available)
     return at(kEmFocusBackend, "Choose a solver that can run this analysis.");
   if (em_.stlPath[0] && emForm_ != EmForm::Eigenmode && *requested != "openems")
-    return at(kEmFocusBackend, "Choose the full-wave solver (openEMS) to use an STL shape.");
+    return at(kEmFocusBackend, std::find(em_.backendNames[fi].begin(), em_.backendNames[fi].end(), "openems") !=
+                      em_.backendNames[fi].end()
+                  ? "Choose the openEMS solver to use an STL shape."
+                  : "An STL shape needs the openEMS solver, which Chudware does not include yet. Clear the shape.");
   if (*requested == "openems" && em_.stdIdx < 0 && em_.shape == 1)
     return at(kEmFocusWaveguide, "Choose a rectangular waveguide for openEMS modal ports.");
   return nullptr;
@@ -1240,8 +1248,8 @@ void SimManager::drawEmForm(AppState &st) {
     changed |= kit::fieldPath(
         "stl", "Geometry STL", em_.stlPath, sizeof(em_.stlPath), &browse,
         kit::FieldOpts().withHint("Optional")
-            .withTip("Drop an existing .stl file here. Real geometry requires "
-                     "an installed full-wave backend selected explicitly.")
+            .withTip("Drop an existing .stl file here. It needs the openEMS "
+                     "solver, which Chudware does not include yet.")
             .withIssue(em_.stlPath[0] && !emStlPathExists_
                            ? "An existing .stl mesh file is required." : nullptr));
     ImGui::EndGroup();
@@ -1378,7 +1386,7 @@ void SimManager::drawEmPanel(AppState &st) {
       kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
                                            : "Electromagnetics solver not ready",
                         gEmProbeUnanswered ? "The simulation services may still be starting."
-                                           : "The electromagnetics solver did not load. Restart Chudware, then check again.",
+                                           : emNotLoaded(),
                         nullptr, "Check again"))
     emStatus_ = 0;   // the manager's update asks again
   if (emStatus_ == 0)
@@ -1487,7 +1495,7 @@ void SimManager::drawEmPanel(AppState &st) {
       }
     }
     if (runningHere) {
-      kit::spinner("Solving\xe2\x80\xa6 results appear here when the worker "
+      kit::spinner("Solving\xe2\x80\xa6 results appear here when the solver "
                    "returns.");
     } else if (result == 0) {
       const std::string &err = emForm_ == EmForm::Eigenmode ? em_.eigError

@@ -891,6 +891,7 @@ private:
     // pattern: absent legs show doctor guidance, never dead buttons).
     int  capsStatus_ = 0;             // 0 = not probed, 1 = loaded, -1 = probe failed
     bool capsInflight_ = false;
+    double capsRetryT_ = 0.0;         // when a failed check is asked again
     nlohmann::json caps_;             // cached sim_caps payload
     unsigned toolSetupSteps_ = 0;     // AppState::toolSetupSteps at the last two probes
     bool thermalCfdCapabilityKnown_ = false;
