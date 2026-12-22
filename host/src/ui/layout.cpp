@@ -20,6 +20,10 @@
 #include "config_panel.h"       // ConfigPanel::drawEmbedded (live Configurations tab)
 #include "plm/plm_hub.h"         // g_plmHub, PlmPage
 #include "sim_manager.h"        // SimManager::drawTreeBody (live Simulation tab)
+#include "equations_dialog.h"   // the tools the FeatureManager tab hosts (kLeftTools)
+#include "evaluate_dialogs.h"
+#include "sketch_mode.h"
+#include "widgets/sketch_relations_strip.h"
 #include "cam/cam_panel.h"      // drawCamTreeBody (the Manufacture workspace's left tree)
 #include "manufacture/manufacture_panel.h"  // Manufacture Devices/Run/Attention rail bodies + critical count
 #include "ecad/ecad_panel.h"    // drawEcadManagerBody (the Electronics workspace's left tree)
@@ -29,7 +33,6 @@
 #include "metrics.h"            // logical dp scaling
 #include "panel_collapse.h"     // ui::PanelCollapseAnim — shared vertical-collapse animation
 #include "widgets/kit.h"         // ui::kit::elide
-#include "settings_modal.h"      // SettingsRoute deep links (Configurations -> Settings General)
 #include "workspace_home.h"     // the empty-workspace home layout (wider column, Explorer tiles)
 
 #include <filesystem>
@@ -413,43 +416,74 @@ static bool drawManagerTabButton(const char* id,
     return clicked;
 }
 
-// ---- Configurations tab body (no Begin/End) -------------------------------
-// The part-document engine has no named-configuration schema yet (config_* RPCs exist for the
-// dockable ConfigPanel, but parts ship a single implicit configuration). Render the implicit
-// "Default [Active]" entry plus a short note pointing at the future design-tables work, matching
-// the SolidWorks ConfigurationManager's at-rest appearance for a single-config part.
-void drawConfigurationsBody(AppState& st) {
-    const auto& pal = ui::palette;
-    const ImVec4 accentCol(pal.accent[0], pal.accent[1], pal.accent[2], 1);
-    // Liquid glass v2: dim text over this over-viewport pane tracks the adaptive surface
-    // (host contract §H4); the surface is a cached idempotent-per-frame lookup (A2) of the SAME
-    // "host_left_glass" id drawLeftPane already painted this frame — no signature change needed
-    // since this function is a fixed layout.h entry point.
-    const ImVec2 cfgWp = ImGui::GetWindowPos(), cfgWs = ImGui::GetWindowSize();
-    const ImRect cfgRect(cfgWp, ImVec2(cfgWp.x + cfgWs.x, cfgWp.y + cfgWs.y));
-    const ui::AdaptiveSurface& cfgSurf =
-        ui::adaptivePanel(ui::panelId("host_left_glass"), cfgRect, ui::GlassGroup::FeatureManager);
-    const ImVec4& dimCol = cfgSurf.textSecondary;
+// ---- tools hosted in the FeatureManager tab's body -------------------------
 
-    ImGui::PushFont(st.fonts.medium);
-    ImGui::TextColored(accentCol, "Configurations");
-    ImGui::PopFont();
-    ImGui::Spacing();
+struct LeftToolDef {
+    LeftTool id;
+    const char* title;
+    const char* icon;
+    bool (*open)(AppState&);
+    void (*draw)(AppState&, const AdaptiveSurface&);
+    void (*close)(AppState&);
+};
+static const LeftToolDef kLeftTools[] = {
+    {LeftTool::Relations, "Add Relations", "relations",
+     [](AppState& st) { return st.sketchMode && st.sketchMode->relationsOpen(); },
+     [](AppState& st, const AdaptiveSurface&) { st.sketchMode->drawRelationsBody(st); },
+     [](AppState& st) { st.sketchMode->closeRelations(); }},
+    {LeftTool::RelationList, "Display/Delete Relations", "relations",
+     [](AppState& st) { return st.sketchMode && st.sketchMode->relationListOpen(); },
+     [](AppState& st, const AdaptiveSurface&) { st.sketchMode->drawRelationListBody(st); },
+     [](AppState& st) { st.sketchMode->closeRelationList(); }},
+    {LeftTool::Measure, "Measure", "measure",
+     [](AppState& st) {
+         return st.evaluateDialogs && st.evaluateDialogs->openWindowKind() == "measure";
+     },
+     [](AppState& st, const AdaptiveSurface&) {
+         st.evaluateDialogs->prepareFrame(st);
+         st.evaluateDialogs->drawMeasure(st);
+     },
+     [](AppState& st) { st.evaluateDialogs->closeExclusive(st); }},
+    {LeftTool::Equations, "Equations", "equations",
+     [](AppState& st) { return st.showEquations && !st.settings.equationsFloat; },
+     [](AppState& st, const AdaptiveSurface& surf) { drawEquationsBody(st, surf); },
+     [](AppState& st) { st.showEquations = false; }},
+};
 
-    // Implicit single configuration: bold accent dot + "[Active]" tag (SolidWorks bolds the active).
-    ImGui::PushStyleColor(ImGuiCol_Text, accentCol);
-    ImGui::TextUnformatted("*  Default");
-    ImGui::PopStyleColor();
-    ImGui::SameLine();
-    ImGui::TextColored(dimCol, "[Active]");
+static unsigned s_dockedTools = 0;   // one bit per LeftTool
+static int s_dockedFrame = -1;
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
-    ImGui::TextColored(dimCol,
-        "Configurations are saved in this document. Edit values in Design Table.");
-    ImGui::PopTextWrapPos();
+bool leftToolDocked(LeftTool tool) {
+    return s_dockedFrame == ImGui::GetFrameCount() && (s_dockedTools >> (int)tool & 1u);
+}
+
+// The tool to show this frame, or null. `opened` is set on the frame one appears. A tool under a
+// form or a newer tool stays docked and waits, instead of jumping out over the model.
+static const LeftToolDef* pickLeftTool(AppState& st, bool formActive, bool& opened) {
+    static bool s_wasOpen[IM_ARRAYSIZE(kLeftTools)] = {};
+    static LeftTool s_latest = LeftTool::None;
+    const LeftToolDef* shown = nullptr;
+    const unsigned before = s_dockedFrame == ImGui::GetFrameCount() - 1 ? s_dockedTools : 0;
+    s_dockedTools = 0;
+    s_dockedFrame = ImGui::GetFrameCount();
+    for (int i = 0; i < IM_ARRAYSIZE(kLeftTools); ++i) {
+        const LeftToolDef& tool = kLeftTools[i];
+        const unsigned bit = 1u << (int)tool.id;
+        const bool open = tool.open(st);
+        if (open && (!formActive || (before & bit))) s_dockedTools |= bit;
+        if (formActive) continue;
+        if (open && !s_wasOpen[i]) {
+            s_latest = tool.id;
+            opened = true;
+        }
+        s_wasOpen[i] = open;
+        if (open && (!shown || tool.id == s_latest)) shown = &tool;
+    }
+    // Without room for the ribbon's relations strip, a sketch selection brings its relations here.
+    if (!formActive && !shown && st.sketchMode && st.sketchMode->offersRelations() &&
+        !sketchRelationsStripShown())
+        shown = &kLeftTools[0];
+    return shown;
 }
 
 // ---- the SolidWorks-faithful tabbed left pane -----------------------------
@@ -501,6 +535,7 @@ void drawLeftPane(AppState& st,
     static int s_wasHome = -1;
     const bool home = workspaceHomeActive(st);
     if (home && (st.leftPaneTab == kLeftPaneFeatureManager ||
+                 st.leftPaneTab == kLeftPaneConfigurations ||
                  st.leftPaneTab == kLeftPaneSimulation))
         st.leftPaneTab = kLeftPaneExplorer;
     if (s_wasHome != (int)home) {
@@ -509,6 +544,27 @@ void drawLeftPane(AppState& st,
             st.leftPaneTab = kLeftPaneFeatureManager;
         s_wasHome = (int)home;
     }
+
+    // Workspace-rail columns (Simulate's Simulation Manager, Manufacture, Electronics) draw no
+    // collapse chevron: their tree IS the workspace's primary surface. They therefore never inherit
+    // the Model FeatureManager's persisted roll-up — a collapsed fm_collapsed used to pin the
+    // Simulation Manager column to its 69px header strip, so the whole study list was clipped to a
+    // blank rail with no control to expand it. s_collapsed (the Model choice) is kept untouched.
+    const bool railWs = (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager) ||
+                        st.activeWorkspace == AppState::Workspace::Manufacture ||
+                        st.activeWorkspace == AppState::Workspace::Electronics;
+    // A tool that opens comes into view like a form does; so do the Configurations, which the View
+    // menu and command search can ask for while the column is rolled up.
+    bool toolOpened = false;
+    const LeftToolDef* tool = home || railWs ? nullptr : pickLeftTool(st, pmActive, toolOpened);
+    if (toolOpened) {
+        st.leftPaneTab = kLeftPaneFeatureManager;
+        s_collapsed = false;
+    }
+    static int s_lastTab = -1;
+    if (st.leftPaneTab == kLeftPaneConfigurations && s_lastTab != kLeftPaneConfigurations)
+        s_collapsed = false;
+    s_lastTab = st.leftPaneTab;
 
     const auto& pal = ui::palette;
     const float S = ui::uiScale;
@@ -556,14 +612,6 @@ void drawLeftPane(AppState& st,
         st.settings.fmCollapsed = false;
         saveSettings(st.settings);
     }
-    // Workspace-rail columns (Simulate's Simulation Manager, Manufacture, Electronics) draw no
-    // collapse chevron: their tree IS the workspace's primary surface. They therefore never inherit
-    // the Model FeatureManager's persisted roll-up — a collapsed fm_collapsed used to pin the
-    // Simulation Manager column to its 69px header strip, so the whole study list was clipped to a
-    // blank rail with no control to expand it. s_collapsed (the Model choice) is kept untouched.
-    const bool railWs = (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager) ||
-                        st.activeWorkspace == AppState::Workspace::Manufacture ||
-                        st.activeWorkspace == AppState::Workspace::Electronics;
     // Screenshot hook: --ui-screenshot always resets the overlay columns for determinism
     // (io.IniFilename is nulled in shot mode, so DockBuilderGetNode is always null and the reset
     // branch above always fires) — the persisted collapse setting can't survive that on its own.
@@ -674,8 +722,7 @@ void drawLeftPane(AppState& st,
                                      nullptr, lpFlags);
     ImGui::PopStyleVar(2);
     if (!lpOpen) { ImGui::End(); return; }
-    // Dark theme: one theme glass slab under the whole column (no-op in light, where the column
-    // stays transparent over the viewport). Painted first so the resize hairline and every row
+    // One theme glass slab under the whole column. Painted first so the resize hairline and every row
     // draw above it; its surface matches the theme-toned ink adaptivePanel hands the column.
     {
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
@@ -1024,19 +1071,20 @@ void drawLeftPane(AppState& st,
     static const TabDef kTabs[] = {
         { kLeftPaneExplorer,        "body_folder", "E", "Explorer" },
         { kLeftPaneFeatureManager,  "history",     "F", "Feature Manager" },
+        { kLeftPaneConfigurations,  "parts_all",   "V", "Configurations" },
         { kLeftPaneChanges,         "git",         "C", "Changes" },
     };
 
     const float btn = 30.0f * S;
     const float glyph = 18.0f * S;
     const float gap = 6.0f * S;
-    // No FeatureManager tab until a file or part is open (see the workspace-home switch above).
-    const int   nTabs      = (int)(sizeof(kTabs)/sizeof(kTabs[0])) - (home ? 1 : 0);
+    // The document's own tabs wait until a file or part is open (see the workspace-home switch above).
+    const int   nTabs      = (int)(sizeof(kTabs)/sizeof(kTabs[0])) - (home ? 2 : 0);
     const float rowPad     = 6.0f * S;
     const float railRowH   = rowPad + btn + rowPad;   // full top-row height (icons + top/bottom pad)
     const float paneInnerWFull = ImGui::GetContentRegionAvail().x;
     // The tab-strip child now spans ONLY the tab buttons (was the whole row minus the chevron).
-    // This frees the top row's right span — between the last tab (Configurations) and the collapse
+    // This frees the top row's right span — between the last tab and the collapse
     // chevron — for the relocated OK/Cancel command buttons rendered below while a form is active.
     const float tabsW = nTabs * btn + (nTabs - 1) * gap;
     const float railW = std::max(btn, tabsW);
@@ -1049,12 +1097,12 @@ void drawLeftPane(AppState& st,
     ImGui::SetCursorPosY(rowPad);
     for (int i = 0, k = 0; k < (int)(sizeof(kTabs)/sizeof(kTabs[0])); ++k) {
         const TabDef& t = kTabs[k];
-        if (home && t.id == kLeftPaneFeatureManager) continue;
+        if (home && (t.id == kLeftPaneFeatureManager || t.id == kLeftPaneConfigurations)) continue;
         const int col = i++;
         const bool selected = (st.leftPaneTab == t.id) ||
                               (t.id == kLeftPaneFeatureManager && st.leftPaneTab == kLeftPaneSimulation);
         // PM form now lives in the FeatureManager tab, so the attention dot rides that tab.
-        const bool attention = (t.id == kLeftPaneFeatureManager && pmActive);
+        const bool attention = (t.id == kLeftPaneFeatureManager && (pmActive || tool));
         const int changes = t.id == kLeftPaneChanges ? fileChangesCount(st) : 0;
         char idBuf[16];
         std::snprintf(idBuf, sizeof(idBuf), "%d", t.id);
@@ -1095,6 +1143,26 @@ void drawLeftPane(AppState& st,
             const float chevLeftX  = lpPaneRect.Max.x - chevSz - 8.0f * S;
             const float rowCenterY = lpPaneRect.Min.y + 8.0f * S + chevSz * 0.5f;
             pm->drawChromeButtons(st, chevLeftX - 8.0f * S, rowCenterY);
+        } else if (tool && st.leftPaneTab == kLeftPaneFeatureManager) {
+            // Close, plus Equations' way out of the column for wide tables.
+            const float size = chevSz, y = lpPaneRect.Min.y + 8.0f * S;
+            const float closeX = lpPaneRect.Max.x - chevSz - 16.0f * S - size;
+            const ImVec2 saved = ImGui::GetCursorScreenPos();
+            const LeftToolDef* shown = tool;
+            ImGui::SetCursorScreenPos(ImVec2(closeX, y));
+            if (kit::iconButton("lp_tool_close", "cancel_x", "Close (Esc)", true, kit::Tone::Neutral, size)) {
+                shown->close(st);
+                tool = nullptr;
+            }
+            if (shown->id == LeftTool::Equations) {
+                ImGui::SetCursorScreenPos(ImVec2(closeX - gap - size, y));
+                if (kit::iconButton("lp_tool_float", "browser_panel", "Open in its own window", true,
+                                    kit::Tone::Neutral, size)) {
+                    setEquationsFloat(st, true);
+                    tool = nullptr;
+                }
+            }
+            ImGui::SetCursorScreenPos(saved);
         } else {
             // Pane title INLINE with the square tab buttons: right-aligned in the header
             // row, vertically centered on the button row, NO icon — the highlighted tab button
@@ -1197,11 +1265,7 @@ void drawLeftPane(AppState& st,
                 break;
 
             case kLeftPaneConfigurations:
-                // Configurations moved to Settings → General. Legacy leftPaneTab
-                // values (View menu / stale state) redirect there once.
-                st.openSettings = true;
-                st.openSettingsTab = SettingsGeneral;  // Configurations
-                st.leftPaneTab = kLeftPaneFeatureManager;
+                if (st.configPanel) st.configPanel->drawEmbedded(st);
                 break;
 
             case 5:  // retired PLM rail tab; preserve older in-memory selections
@@ -1217,6 +1281,18 @@ void drawLeftPane(AppState& st,
                 // simulation section.
                 if (pmActive) {
                     pm->drawBody(st);
+                } else if (tool) {
+                    // Esc closes the tool like a form, after a popup, a text field or the sketch.
+                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput &&
+                        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+                        !(st.sketchMode && st.sketchMode->active())) {
+                        tool->close(st);
+                        break;
+                    }
+                    pmDrawFormHeader(tool->icon, tool->title);
+                    kit::pushDensity(kit::Density::Cozy);
+                    tool->draw(st, surf);
+                    kit::popDensity();
                 } else {
                     // [sim-gui rework] The simulation study tree does NOT render
                     // here any more: it exists ONLY in the Simulate workspace (the early-return

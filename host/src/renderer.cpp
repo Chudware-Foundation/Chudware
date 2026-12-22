@@ -645,9 +645,12 @@ void Renderer::setBackground3(const float top[3], const float mid[3], const floa
     }
 }
 
-void Renderer::setEdgeStyle(float r, float g, float b, float widthPx) {
-    updateContent(edgeColor_[0], r); updateContent(edgeColor_[1], g);
-    updateContent(edgeColor_[2], b); updateContent(edgeWidthPx_, widthPx);
+void Renderer::setEdgeStyle(const float shaded[3], const float line[3], float widthPx) {
+    for (int i = 0; i < 3; ++i) {
+        updateContent(edgeColor_[i], shaded[i]);
+        updateContent(edgeLineColor_[i], line[i]);
+    }
+    updateContent(edgeWidthPx_, widthPx);
 }
 
 void Renderer::setDefaultPartColor(float r, float g, float b) {
@@ -2347,7 +2350,10 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
         // HiddenLinesVisible: first draw occluded edges dim (depth GL_GREATER), then visible edges.
         if (ds == DisplayStyle::HiddenLinesVisible) {
             glDepthFunc(GL_GREATER);
-            glUniform3f(eColorLoc, 0.62f, 0.65f, 0.70f);  // dim grey for hidden edges
+            float hidden[3];   // most of the way from the line color to the background
+            for (int i = 0; i < 3; ++i)
+                hidden[i] = bgMid_[i] + 0.3f * (edgeLineColor_[i] - bgMid_[i]);
+            glUniform3fv(eColorLoc, 1, hidden);
             for (const auto& s : subs_) {
                 if (!s.visible || s.edgeVerts <= 0) continue;
                 if (offsetEdges) edgeShifted |= applyBodyOffset(uEdge_.offset, s);
@@ -2357,7 +2363,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
             glDepthFunc(GL_LESS);
         }
 
-        glUniform3fv(eColorLoc, 1, edgeColor_);
+        glUniform3fv(eColorLoc, 1, (hlr || !drawFaces) ? edgeLineColor_ : edgeColor_);
         for (const auto& s : subs_) {
             if (!s.visible || s.edgeVerts <= 0) continue;
             if (offsetEdges) edgeShifted |= applyBodyOffset(uEdge_.offset, s);

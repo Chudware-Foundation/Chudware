@@ -8,6 +8,7 @@
 #include "ui_audit.h"
 #include "layout.h"
 #include "metrics.h"
+#include "doc_tabs.h"
 #include "settings_modal.h"
 #include "copilot/copilot_internal.h"
 #include "sim/sim_scene.h"
@@ -437,8 +438,10 @@ static bool contrastMeasureLabel(const ContrastFrame& f, ImGuiWindow* owner,
                 failures.push_back(contrastSampleJson(sample, x, y));
         }
     }
+    const bool choices = ui::activeTheme != ui::Theme::Light ? lightChoice * 10 >= darkPixels * 9
+                                                             : lightChoice * 10 <= darkPixels;
     return contrastCheck(checkName,
-        darkPixels >= 8 && readable * 10 >= darkPixels * 9 && lightChoice * 10 >= darkPixels * 9,
+        darkPixels >= 8 && readable * 10 >= darkPixels * 9 && choices,
         {{"label", label}, {"owner", owner->Name}, {"glyph_quads", glyphs.size()},
          {"dark_scene_pixels", darkPixels}, {"other_scene_pixels", otherPixels},
          {"dark_pixels_choosing_light", lightChoice}, {"readable_dark_pixels", readable},
@@ -498,7 +501,7 @@ static ContrastCounts contrastMeasure(const ContrastFrame& f, const ImRect& targ
 
 static bool contrastMeasureFrame(const ContrastFrame& f, const char* phase, const ImRect& target) {
     const auto n = contrastMeasure(f, target);
-    const bool darkTheme = ui::activeTheme == ui::Theme::Dark;
+    const bool lightInk = ui::activeTheme != ui::Theme::Light;
     const nlohmann::json evidence = {
         {"phase", phase}, {"glyph_quads", f.glyphs.size()}, {"scene_dark_pixels", n.dark},
         {"scene_bright_pixels", n.bright}, {"scene_dark_readable", n.darkGood},
@@ -518,10 +521,10 @@ static bool contrastMeasureFrame(const ContrastFrame& f, const char* phase, cons
     const bool splitCovered = std::strcmp(phase, "split") != 0 || (n.splitDark > 0 && n.splitBright > 0);
     const bool splitReadable = !n.splitDark || !n.splitBright ||
         (n.splitDarkGood * 10 >= n.splitDark * 9 && n.splitBrightGood * 10 >= n.splitBright * 9);
-    // Dark theme's real pinned slab deliberately darkens even the bright studio. The
-    // composited background, not the unoccluded scene FBO, determines the right ink.
-    const bool choices = darkTheme ? n.brightLight * 10 >= n.bright * 9
-                                   : n.darkLight * 10 >= n.dark * 9 && n.brightLight * 10 <= n.bright;
+    // The pinned slab hides the scene in every theme. The composited background, not the
+    // unoccluded scene FBO, determines the right ink.
+    const int litPixels = n.darkLight + n.brightLight, pixels = n.dark + n.bright;
+    const bool choices = lightInk ? litPixels * 10 >= pixels * 9 : litPixels * 10 <= pixels;
     const std::string name = std::string(phase) + "_local_pixel_contrast";
     return contrastCheck(name.c_str(), enough && readable && splitCovered && splitReadable && choices, evidence);
 }
@@ -553,8 +556,8 @@ static bool contrastMeasureMotion(const ContrastFrame& before, const ContrastFra
             if (!a.valid || !b.valid || a.sceneLum <= 0.40 || b.sceneLum >= 0.12) continue;
             ++transitioned;
             readable += a.readable && b.readable;
-            compositedChoice += ui::activeTheme == ui::Theme::Dark
-                ? a.light && b.light : !a.light && b.light;
+            const bool lightInk = ui::activeTheme != ui::Theme::Light;   // the slab's, both times
+            compositedChoice += a.light == lightInk && b.light == lightInk;
             if (examples.size() < 5)
                 examples.push_back({{"before", contrastSampleJson(a, x, y)},
                                     {"after", contrastSampleJson(b, x, y)}});
@@ -643,9 +646,16 @@ void textContrastTick(AppState& st) {
         st.yaw = 0.0f; st.pitch = 90.0f; st.zoom = 2.0f;
         st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
         contrastBox(*st.renderer);
+        // The dark box needs a bright scene beside it, whatever canvas the theme brings.
+        {
+            const ui::Palette light = ui::themePalette(ui::Theme::Light);
+            std::copy_n(light.viewportTop, 4, ui::palette.viewportTop);
+            std::copy_n(light.viewportMid, 4, ui::palette.viewportMid);
+            std::copy_n(light.viewportBottom, 4, ui::palette.viewportBottom);
+        }
         p.report["mesh"] = {{"kind", "shaded_closed_box"}, {"triangles", 12},
                             {"dimensions", {100, 100, 10}}, {"material_rgb", {0.025, 0.025, 0.025}}};
-        p.report["theme"] = ui::activeTheme == ui::Theme::Dark ? "dark" : "light";
+        p.report["theme"] = ui::themeId(ui::activeTheme);
         p.report["ui_scale"] = ui::uiScale;
         p.step = 1;
         break;
@@ -866,6 +876,7 @@ static struct SettingsRouteShot {
     bool init = false, want = false, done = false, failed = false;
     int step = 0, settle = 0, route = 0, scrollTicks = 0;
     double started = 0;
+    const char* capture = nullptr;  // file name of the next frame's screenshot
     SceneShotInput input;
     nlohmann::json checks = nlohmann::json::array();
 } g_settingsRoute;
@@ -949,7 +960,7 @@ void settingsRouteTick(AppState& st) {
         next(3);
         break;
     case 3:
-        if (p.route == static_cast<int>(sizeof(queries) / sizeof(queries[0]))) { p.done = true; break; }
+        if (p.route == static_cast<int>(sizeof(queries) / sizeof(queries[0]))) { next(7); break; }
         st.showCommandSearch = true;
         next(4);
         break;
@@ -975,6 +986,71 @@ void settingsRouteTick(AppState& st) {
         ++p.route;
         next(3);
         break;
+    // A command on many ribbon tabs is listed once, under its full name too.
+    case 7:
+        if (!st.docMirror.hasDoc()) { ui::createNewDoc(st, 0); next(7, 15); break; }
+        st.openSettings = false;
+        st.showCommandSearch = true;
+        next(8);
+        break;
+    case 8:
+        ImGui::GetIO().AddInputCharactersUTF8("reference plane");
+        next(9);
+        break;
+    case 9: {
+        int rows = 0;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("label", std::string()) == "##row" &&
+                item.value("window", std::string()).find("CommandSearch") != std::string::npos)
+                ++rows;
+        if (rows != 1) { fail("search_lists_a_command_once"); return; }
+        p.checks.push_back({{"name", "search_lists_a_command_once"}, {"ok", true}});
+        p.capture = "search_command.png";
+        next(10);
+        break;
+    }
+    case 10:
+        if (p.input.key(ImGuiKey_Escape)) next(11);
+        break;
+    // Down then Enter runs the second result: Equations, then Design Table.
+    case 11:
+        st.showCommandSearch = true;
+        next(12);
+        break;
+    case 12:
+        ImGui::GetIO().AddInputCharactersUTF8("file view");
+        next(13);
+        break;
+    case 13:
+        if (p.input.key(ImGuiKey_DownArrow)) { p.capture = "search_actions.png"; next(14); }
+        break;
+    case 14:
+        if (p.input.key(ImGuiKey_Enter)) next(15);
+        break;
+    case 15:
+        if (st.showCommandSearch || st.showEquations || !st.showDesignTablePanel) {
+            fail("search_arrow_keys_choose_a_result"); return;
+        }
+        p.checks.push_back({{"name", "search_arrow_keys_choose_a_result"}, {"ok", true}});
+        st.showDesignTablePanel = false;
+        st.showCommandSearch = true;
+        next(16);
+        break;
+    // Outside a sketch, Exit Sketch is refused with the reason and the window stays open.
+    case 16:
+        ImGui::GetIO().AddInputCharactersUTF8("exit sketch");
+        next(17);
+        break;
+    case 17:
+        if (p.input.key(ImGuiKey_Enter)) next(18);
+        break;
+    case 18:
+        if (!st.showCommandSearch || !shotItem("Start a 2D sketch first.", true, "CommandSearch")) {
+            fail("search_explains_an_unavailable_command"); return;
+        }
+        p.checks.push_back({{"name", "search_explains_an_unavailable_command"}, {"ok", true}});
+        p.done = true;
+        break;
     }
 }
 
@@ -982,6 +1058,11 @@ bool settingsRouteEndFrame(AppState& st, int dw, int dh, const char* screenshotP
     auto& p = g_settingsRoute;
     if (!p.want) return false;
     ++st.frame;
+    if (p.capture) {
+        const std::string path = std::string("scratch/settings_routes_shots/") + p.capture;
+        writeBackbufferPng(path.c_str(), dw, dh, nullptr);
+        p.capture = nullptr;
+    }
     if (p.done)
         writeBackbufferPng("scratch/settings_routes_shots/final.png", dw, dh, screenshotPath);
     std::ofstream out("scratch/settings_routes_shots/report.json", std::ios::trunc);

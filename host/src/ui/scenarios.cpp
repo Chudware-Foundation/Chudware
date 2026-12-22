@@ -1841,6 +1841,9 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     runOnboarding(st);
 
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    runStartupTour(st);
+
     // ---------- Icon pipeline (CHUDWARE_SHOT=iconpipe) ----------
     runIconPipe(st);
 
@@ -1894,6 +1897,9 @@ void ScenarioRunner::tick(AppState& st) {
     copilotShowcaseTick(st);
     textContrastTick(st);
     settingsRouteTick(st);
+    selectionActionsTick(st);
+    ribbonChoicesTick(st);
+    leftColumnTick(st);
     modelSettingsTick(st);
 
     // ---------- live document editing lock / keep-exit / takeover (CHUDWARE_SHOT=agentlock) ----------
@@ -2072,6 +2078,19 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
         }
         swapScenarioFrame(st.win);
         return apDone ? FrameAction::Break : FrameAction::Continue;
+    }
+
+    // guided tour scenario: one capture per step to scratch/startup_tour_shots.
+    if (stWant) {
+        ++st.frame;
+        if (!stCapture.empty()) {
+            writeBackbufferPng(stCapture.c_str(), dw, dh, nullptr);
+            std::printf("startup_tour screenshot -> %s (%dx%d)\n", stCapture.c_str(), dw, dh);
+            std::fflush(stdout);
+            stCapture.clear();
+        }
+        swapScenarioFrame(st.win);
+        return stDone ? FrameAction::Break : FrameAction::Continue;
     }
 
     // onboarding scenario: the single setup page is captured to scratch/onboarding_shots and
@@ -2278,6 +2297,16 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool textContrastBreak = false;
     if (textContrastEndFrame(st, dw, dh, screenshotPath, textContrastBreak))
         return textContrastBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool selectionActionsBreak = false;
+    if (selectionActionsEndFrame(st, dw, dh, screenshotPath, selectionActionsBreak))
+        return selectionActionsBreak ? FrameAction::Break : FrameAction::Continue;
+    bool ribbonChoicesBreak = false;
+    if (ribbonChoicesEndFrame(st, dw, dh, screenshotPath, ribbonChoicesBreak))
+        return ribbonChoicesBreak ? FrameAction::Break : FrameAction::Continue;
+    bool leftColumnBreak = false;
+    if (leftColumnEndFrame(st, dw, dh, screenshotPath, leftColumnBreak))
+        return leftColumnBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool settingsRouteBreak = false;
     if (settingsRouteEndFrame(st, dw, dh, screenshotPath, settingsRouteBreak))

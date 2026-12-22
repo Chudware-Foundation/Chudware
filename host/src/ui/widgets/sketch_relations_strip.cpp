@@ -14,6 +14,7 @@ namespace {
 
 SketchRelationsStripModel s_model;
 SketchRelationsStripResult s_result;
+int s_drawnFrame = -2;
 std::string s_menuId;         // existing relation the context menu was opened on
 
 float snapPx(float v) { return std::floor(v + 0.5f); }
@@ -66,9 +67,14 @@ float sketchRelationsStripWidth() {
     return metrics::px(244.0f);
 }
 
+bool sketchRelationsStripShown() {
+    return s_drawnFrame >= ImGui::GetFrameCount() - 1;
+}
+
 void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float contentH) {
     s_result.hoveredId.clear();
     if (max.x - min.x <= 0.0f || max.y - min.y <= 0.0f) return;
+    s_drawnFrame = ImGui::GetFrameCount();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImGuiIO& io = ImGui::GetIO();
 

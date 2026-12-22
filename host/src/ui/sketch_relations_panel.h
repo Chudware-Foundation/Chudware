@@ -42,6 +42,11 @@ struct RelationsPanelResult {
     std::string hoveredId;               // row under the mouse this frame ("" when none)
 };
 
+// The panel's content, in the current window (the left column hosts it, see LeftTool).
+RelationsPanelResult drawRelationsBody(RelationsPanelState& state,
+                                       const std::vector<RelationRow>& rows,
+                                       const std::vector<std::string>& selected);
+
 // Draws the panel as a floating window placed inside [viewportMin, viewportMax] (top-right by
 // default, user-movable). `selected` is the current relation selection. Does nothing and
 // returns an empty result while state.open is false; the window close button clears it.

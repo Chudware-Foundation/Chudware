@@ -197,6 +197,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/settings_modal.cpp
   src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
+  src/ui/tour.cpp             # first-run guided spotlight tour
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
   src/ui/omp_descriptors.cpp           # OMP worker payload parsing (GL-free; unit-tested)
@@ -308,6 +309,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
+  src/ui/command_match.cpp     # its name matching and ranking
   # --- ECAD 2D GUI (schematic / PCB editor) ---
   src/ui/ecad/ecad_mirror.cpp
   src/ui/ecad/ecad_canvas.cpp
@@ -468,6 +470,9 @@ else()
     src/ui/scenarios_copilot.cpp
     src/ui/scenarios_agent.cpp
     src/ui/scenarios_settings.cpp
+    src/ui/scenarios_selection.cpp
+    src/ui/scenarios_ribbon.cpp
+    src/ui/scenarios_left_column.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
@@ -823,6 +828,17 @@ target_include_directories(test_command_capability PRIVATE
 set_target_properties(test_command_capability PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_command_capability COMMAND test_command_capability)
+
+add_executable(test_command_match
+  tests/test_command_match.cpp
+  src/ui/command_match.cpp
+  src/ui/ribbon_def.cpp)
+target_include_directories(test_command_match PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+set_target_properties(test_command_match PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_command_match COMMAND test_command_match)
 
 # --- Signed desktop auto-update (GL-free security + semver contract) ---
 add_executable(test_updater
