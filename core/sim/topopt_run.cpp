@@ -190,7 +190,7 @@ const std::set<std::string> &envelope_keys() {
       "advisor_max_dof", "governor_probes",
       // physics
       "material", "topology", "fixtures", "loads", "load_cases", "thermal",
-      "flow", "preserve", "exclude", "build_plate"};
+      "flow", "preserve", "exclude", "build_plate", "simulations"};
   return keys;
 }
 
@@ -349,6 +349,34 @@ json copy_without_faces(const json &entry, const std::string &label) {
   return out;
 }
 
+// The sections one simulation of a multiphysics study brings itself.
+constexpr const char *kSimulationSections[] = {"fixtures", "loads",
+                                               "load_cases", "thermal", "flow"};
+
+// Runs fn(entry, name, sub_topology) for every simulation, naming the entry in
+// any refusal.
+template <class Fn>
+void for_each_simulation(const json &study, const json &topology, Fn &&fn) {
+  const json &sims = array_at(study, "simulations", "study");
+  if (sims.empty())
+    refuse("section_missing",
+           "physics multiphysics needs simulations: a non-empty array");
+  for (std::size_t i = 0; i < sims.size(); ++i) {
+    const std::string name = simulation_name(sims[i], static_cast<int>(i));
+    const std::string ctx = "simulation '" + name + "'";
+    check_entry_keys(sims[i],
+                     {"name", "physics", "objective", "weight", "limits",
+                      "material", "temperature_from", "pressure_from",
+                      "fixtures", "loads", "load_cases", "thermal", "flow"},
+                     ctx);
+    try {
+      fn(sims[i], name, simulation_topology(topology, sims[i]));
+    } catch (const ModelError &e) {
+      refuse(e.code(), ctx + ": " + e.what());
+    }
+  }
+}
+
 // ── Normalization (dry when mesh == nullptr)
 // ─────────────────────────────────
 json normalize_envelope(const json &study, const json &topology,
@@ -488,6 +516,12 @@ json normalize_envelope(const json &study, const json &topology,
                         {"nodes", nodes[shared.size() + i].size()}});
         }
         std::vector<double> forces(3 * N, 0.0);
+        std::vector<std::uint8_t> supported(3 * N, 0);
+        for (std::size_t i = 0; mesh && i < all.size(); ++i)
+          for (const json &n : nodes[i])
+            for (const json &d :
+                 all[i].dofs.is_null() ? json({0, 1, 2}) : all[i].dofs)
+              supported[3 * n.get<std::size_t>() + d.get<std::size_t>()] = 1;
         for (const LoadEntry &l : in.loads) {
           if (!mesh)
             continue;
@@ -500,6 +534,24 @@ json normalize_envelope(const json &study, const json &topology,
           std::size_t loaded = 0;
           for (const auto &s : vec.selections)
             loaded += s.nodes.size();
+          // A pressurized wall that meets a support hands the support the share
+          // of its edge nodes, as in any static solve. A point or face force
+          // aimed at a support stays an error (load_on_fixed_dof).
+          double carried[3] = {0, 0, 0};
+          if (l.load["type"] == "pressure") {
+            bool acts = false;
+            for (std::size_t k = 0; k < forces.size(); ++k) {
+              if (supported[k]) {
+                carried[k % 3] += vec.forces[k];
+                vec.forces[k] = 0.0;
+              }
+              acts = acts || vec.forces[k] != 0.0;
+            }
+            if (!acts)
+              refuse("load_on_fixed_dof",
+                     "load case '" + in.name + "' " + l.label +
+                         ": the whole pressure acts on supports");
+          }
           for (std::size_t k = 0; k < forces.size(); ++k)
             forces[k] += vec.forces[k];
           ev.push_back(
@@ -510,6 +562,7 @@ json normalize_envelope(const json &study, const json &topology,
                {"nodes", loaded},
                {"resultant_n",
                 {vec.resultant_n[0], vec.resultant_n[1], vec.resultant_n[2]}},
+               {"carried_by_supports_n", {carried[0], carried[1], carried[2]}},
                {"notes", vec.notes}});
         }
         json cj = {{"name", in.name}, {"forces_n", forces}};
@@ -520,9 +573,10 @@ json normalize_envelope(const json &study, const json &topology,
         if (in.loads.empty())
           ev.push_back({{"section", "load"},
                         {"case", in.name},
-                        {"label", "thermal expansion only"},
+                        {"label", "no applied load"},
                         {"note", "no mechanical load; the case is driven by "
-                                 "the thermal eigenstrain"}});
+                                 "the thermal eigenstrain (and by the fluid "
+                                 "pressure when pressure_from is given)"}});
         out_cases.push_back(std::move(cj));
       }
       out["load_cases"] = std::move(out_cases);
@@ -626,6 +680,31 @@ json normalize_envelope(const json &study, const json &topology,
     out["flow"] = std::move(f);
   }
 
+  // ── Simulations: each entry's sections resolve exactly like a study's own
+  if (phys == PhysicsKind::Multiphysics) {
+    json sims = json::array();
+    for_each_simulation(
+        study, topology,
+        [&](const json &in, const std::string &name, const json &sub) {
+          json part_ev;
+          json part =
+              normalize_envelope(in, sub, parse_settings(sub).physics, mesh,
+                                 include_regions, &part_ev);
+          json sim = in;
+          for (const char *key : kSimulationSections) {
+            sim.erase(key);
+            if (part.contains(key))
+              sim[key] = std::move(part[key]);
+          }
+          for (json &row : part_ev) {
+            row["simulation"] = name;
+            ev.push_back(std::move(row));
+          }
+          sims.push_back(std::move(sim));
+        });
+    out["simulations"] = std::move(sims);
+  }
+
   // ── Passive regions
   if (include_regions) {
     for (const char *which : {"preserve", "exclude"}) {
@@ -679,6 +758,9 @@ std::string objective_unit(ObjectiveKind k) {
     return "W";
   case ObjectiveKind::MeanTemperature:
     return "C";
+  case ObjectiveKind::WeightedSum:
+  case ObjectiveKind::WorstCase:
+    return "-";
   }
   return "-";
 }
@@ -1110,6 +1192,16 @@ PhysicsText physics_text(PhysicsKind p) {
             "solid is a Brinkman resistance; rho = 1 solid, volume_fraction "
             "budgets fluid; Brinkman leakage through nominal solid advects "
             "heat and is reported (thermal.heat_leakage)"};
+  case PhysicsKind::Multiphysics:
+    return {"Several simulations of one design",
+            "every simulation solved on the shared density field with its own "
+            "boundary conditions, limits and operating-point material; all "
+            "limits enforced together; objective is a weighted sum or smooth "
+            "maximum of baseline-relative objectives, or mass; stress can "
+            "take temperature and fluid pressure from another simulation, "
+            "with exact coupled adjoints",
+            "Each simulation keeps its own physics' validity; coupling is one "
+            "way (deformation does not change heat or flow); steady state"};
   }
   return {"", "", ""};
 }
@@ -1231,7 +1323,7 @@ json combination(Method m, PhysicsKind p) {
   for (ObjectiveKind o : objectives_for(p)) {
     json t = base;
     t["objective"] = to_string(o);
-    if (o == ObjectiveKind::Mass)
+    if (o == ObjectiveKind::Mass && p != PhysicsKind::Multiphysics)
       t["stress_limit_mpa"] = 100.0; // mass needs an explicit limit
     std::string why;
     if (accepted(t, &why))
@@ -1474,6 +1566,57 @@ json manufacturing_json(const Settings &s, const OptimizationResult &r,
           {"enforcement", to_json(m)}};
 }
 
+// ── Per-simulation summary (report units)
+// Rows from the evaluators' own evidence: objective at the start, the final
+// relaxed design and the reanalysed geometry, with that simulation's limits.
+json simulations_json(const Problem &problem, const Evaluation *baseline,
+                      const Evaluation *final, const Evaluation *reanalysis,
+                      double tolerance) {
+  json out = json::array();
+  for (std::size_t i = 0; i < problem.simulations.size(); ++i) {
+    const Simulation &sim = problem.simulations[i];
+    const ObjectiveKind k = sim.problem->settings.objective;
+    auto objective = [&](const Evaluation *ev) {
+      return ev ? json(objective_report(
+                      k, ev->evidence["simulations"][i]["objective_value"]
+                             .get<double>()))
+                : json(nullptr);
+    };
+    auto limits = [&](const Evaluation *ev) {
+      std::vector<Constraint> mine;
+      const std::string tag = "@" + sim.name;
+      if (ev)
+        for (const Constraint &c : ev->constraints) {
+          const std::string suffix = c.name.substr(base_name(c.name).size());
+          if (suffix == tag || suffix.rfind(tag + "/", 0) == 0)
+            mine.push_back(c);
+        }
+      return constraints_json(mine, tolerance, tolerance);
+    };
+    auto from = [&](int index) {
+      return index < 0 ? json(nullptr) : json(problem.simulations[index].name);
+    };
+    json row = {{"name", sim.name},
+                {"physics", to_string(sim.problem->settings.physics)},
+                {"objective", to_string(k)},
+                {"objective_units", objective_unit(k)},
+                {"objective_sense", objective_sense(k) == ObjectiveSense::Minimize
+                                        ? "minimize"
+                                        : "maximize"},
+                {"temperature_from", from(sim.temperature_from)},
+                {"pressure_from", from(sim.pressure_from)},
+                {"objective_baseline", objective(baseline)},
+                {"objective_final", objective(final)},
+                {"objective_reanalysis", objective(reanalysis)},
+                {"constraints", limits(final)},
+                {"reanalysis_constraints", limits(reanalysis)}};
+    if (problem.settings.objective != ObjectiveKind::Mass)
+      row["weight"] = sim.weight;
+    out.push_back(std::move(row));
+  }
+  return out;
+}
+
 // ── Failure packet
 // ───────────────────────────────────────────────────────────
 json failure_packet(const std::string &code, const std::string &message,
@@ -1521,6 +1664,98 @@ json provenance_base(const json &study) {
     p["peak_rss_scope"] = "solver_process_lifetime";
   }
   return p;
+}
+
+// Which sections one physics needs or refuses. `study` is the whole envelope,
+// or one entry of a multiphysics study.
+void check_sections(const json &study, PhysicsKind p,
+                    bool external_temperature) {
+  const char *ps = to_string(p);
+  const bool structural_input = is_present(study, "fixtures") ||
+                                is_present(study, "loads") ||
+                                is_present(study, "load_cases");
+  if (structural_input && !uses_structural_boundary(p))
+    refuse("section_not_applicable",
+           std::string("fixtures/loads/load_cases do not apply to physics ") +
+               ps + "; remove them or switch physics");
+  if (p == PhysicsKind::Modal &&
+      (is_present(study, "loads") || is_present(study, "load_cases")))
+    refuse("section_not_applicable",
+           "modal topology uses fixtures only; remove loads/load_cases");
+  if (is_present(study, "loads") && is_present(study, "load_cases"))
+    refuse("ambiguous_loads",
+           "give top-level loads OR load_cases (with their own loads), not "
+           "both");
+  if (uses_structural_boundary(p)) {
+    bool supported = is_present(study, "fixtures");
+    if (!supported && is_present(study, "load_cases")) {
+      supported = true;
+      for (const auto &c : study["load_cases"])
+        supported = supported && c.is_object() && is_present(c, "fixtures");
+    }
+    if (!supported)
+      refuse("section_missing", std::string("physics ") + ps +
+                                    " needs fixtures (shared or in "
+                                    "every load case)");
+  }
+  if ((p == PhysicsKind::Structural || p == PhysicsKind::Buckling) &&
+      !is_present(study, "loads") && !is_present(study, "load_cases"))
+    refuse("section_missing",
+           std::string("physics ") + ps + " needs loads or load_cases");
+  if (is_present(study, "load_cases"))
+    for (std::size_t c = 0; c < study["load_cases"].size(); ++c) {
+      const json &lc = study["load_cases"][c];
+      if (p != PhysicsKind::Thermomechanical &&
+          !(lc.is_object() && is_present(lc, "loads")))
+        refuse("section_missing",
+               "load case " + std::to_string(c + 1) + " has no loads");
+    }
+  if (is_present(study, "thermal") && !uses_thermal_boundary(p))
+    refuse("section_not_applicable", std::string("thermal does not apply to "
+                                                 "physics ") +
+                                         ps + "; remove it or switch physics");
+  if (uses_thermal_boundary(p) &&
+      !(study.contains("thermal") && study["thermal"].is_object()))
+    refuse("section_missing",
+           std::string("physics ") + ps + " needs a thermal section");
+  if (is_present(study, "flow") && !uses_flow_boundary(p))
+    refuse("section_not_applicable", std::string("flow does not apply to "
+                                                 "physics ") +
+                                         ps + "; remove it or switch physics");
+  if (uses_flow_boundary(p) &&
+      !(study.contains("flow") && study["flow"].is_object()))
+    refuse("section_missing",
+           std::string("physics ") + ps + " needs a flow section");
+  if (uses_flow_boundary(p)) {
+    const json &fl = study["flow"];
+    for (const char *key : {"inlets", "outlets"})
+      if (!is_present(fl, key))
+        refuse("section_missing", std::string("flow needs at least one ") +
+                                      (key[0] == 'i' ? "inlet" : "outlet"));
+  }
+  if (uses_thermal_boundary(p)) {
+    const json &th = study["thermal"];
+    bool heat_input = false, convection = false;
+    if (th.contains("loads") && th["loads"].is_array())
+      for (const auto &l : th["loads"]) {
+        const std::string type =
+            l.is_object() && l.contains("type") && l["type"].is_string()
+                ? l["type"].get<std::string>()
+                : std::string();
+        heat_input = heat_input || type == "flux" || type == "power";
+        convection = convection || type == "convection";
+      }
+    if ((p == PhysicsKind::Thermal || p == PhysicsKind::Cht) && !heat_input)
+      refuse("zero_load", std::string("physics ") + ps +
+                              " needs a flux or power heat input in "
+                              "thermal.loads");
+    const bool fixed = is_present(th, "fixtures") ||
+                       (p == PhysicsKind::Cht && uses_flow_boundary(p));
+    if (!fixed && !convection && !external_temperature)
+      refuse("thermal_unconstrained",
+             "the temperature field needs a fixed temperature or a "
+             "convection boundary in thermal");
+  }
 }
 
 } // namespace
@@ -1621,99 +1856,30 @@ Settings validate_topology_envelope(const json &study) {
   require_material(convert_material(parse_material(study["material"])),
                    s.physics);
 
-  // Section applicability.
-  const PhysicsKind p = s.physics;
-  const char *ps = to_string(p);
-  const bool structural_input = is_present(study, "fixtures") ||
-                                is_present(study, "loads") ||
-                                is_present(study, "load_cases");
-  if (structural_input && !uses_structural_boundary(p))
-    refuse("section_not_applicable",
-           std::string("fixtures/loads/load_cases do not apply to physics ") +
-               ps + "; remove them or switch physics");
-  if (p == PhysicsKind::Modal &&
-      (is_present(study, "loads") || is_present(study, "load_cases")))
-    refuse("section_not_applicable",
-           "modal topology uses fixtures only; remove loads/load_cases");
-  if (is_present(study, "loads") && is_present(study, "load_cases"))
-    refuse("ambiguous_loads",
-           "give top-level loads OR load_cases (with their own loads), not "
-           "both");
-  if (uses_structural_boundary(p)) {
-    bool supported = is_present(study, "fixtures");
-    if (!supported && is_present(study, "load_cases")) {
-      supported = true;
-      for (const auto &c : study["load_cases"])
-        supported = supported && c.is_object() && is_present(c, "fixtures");
-    }
-    if (!supported)
-      refuse("section_missing", std::string("physics ") + ps +
-                                    " needs fixtures (shared or in "
-                                    "every load case)");
-  }
-  if ((p == PhysicsKind::Structural || p == PhysicsKind::Buckling) &&
-      !is_present(study, "loads") && !is_present(study, "load_cases"))
-    refuse("section_missing",
-           std::string("physics ") + ps + " needs loads or load_cases");
-  if (is_present(study, "load_cases"))
-    for (std::size_t c = 0; c < study["load_cases"].size(); ++c) {
-      const json &lc = study["load_cases"][c];
-      if (p != PhysicsKind::Thermomechanical &&
-          !(lc.is_object() && is_present(lc, "loads")))
-        refuse("section_missing",
-               "load case " + std::to_string(c + 1) + " has no loads");
-    }
-  if (is_present(study, "thermal") && !uses_thermal_boundary(p))
-    refuse("section_not_applicable", std::string("thermal does not apply to "
-                                                 "physics ") +
-                                         ps + "; remove it or switch physics");
-  if (uses_thermal_boundary(p) &&
-      !(study.contains("thermal") && study["thermal"].is_object()))
-    refuse("section_missing",
-           std::string("physics ") + ps + " needs a thermal section");
-  if (is_present(study, "flow") && !uses_flow_boundary(p))
-    refuse("section_not_applicable", std::string("flow does not apply to "
-                                                 "physics ") +
-                                         ps + "; remove it or switch physics");
-  if (uses_flow_boundary(p) &&
-      !(study.contains("flow") && study["flow"].is_object()))
-    refuse("section_missing",
-           std::string("physics ") + ps + " needs a flow section");
-  if (uses_flow_boundary(p)) {
-    const json &fl = study["flow"];
-    for (const char *key : {"inlets", "outlets"})
-      if (!is_present(fl, key))
-        refuse("section_missing", std::string("flow needs at least one ") +
-                                      (key[0] == 'i' ? "inlet" : "outlet"));
-  }
-  if (uses_thermal_boundary(p)) {
-    const json &th = study["thermal"];
-    bool heat_input = false, convection = false;
-    if (th.contains("loads") && th["loads"].is_array())
-      for (const auto &l : th["loads"]) {
-        const std::string type =
-            l.is_object() && l.contains("type") && l["type"].is_string()
-                ? l["type"].get<std::string>()
-                : std::string();
-        heat_input = heat_input || type == "flux" || type == "power";
-        convection = convection || type == "convection";
-      }
-    if ((p == PhysicsKind::Thermal || p == PhysicsKind::Cht) && !heat_input)
-      refuse("zero_load", std::string("physics ") + ps +
-                              " needs a flux or power heat input in "
-                              "thermal.loads");
-    const bool fixed = is_present(th, "fixtures") ||
-                       (p == PhysicsKind::Cht && uses_flow_boundary(p));
-    if (!fixed && !convection)
-      refuse("thermal_unconstrained",
-             "the temperature field needs a fixed temperature or a "
-             "convection boundary in thermal");
+  if (s.physics == PhysicsKind::Multiphysics) {
+    for (const char *key : kSimulationSections)
+      if (is_present(study, key))
+        refuse("section_not_applicable",
+               std::string(key) + " belongs inside a simulations entry when "
+                                  "physics is multiphysics");
+    for_each_simulation(
+        study, study["topology"],
+        [&](const json &in, const std::string &, const json &sub) {
+          check_sections(in, parse_settings(sub).physics,
+                         is_present(in, "temperature_from"));
+        });
+  } else {
+    if (is_present(study, "simulations"))
+      refuse("section_not_applicable",
+             std::string("simulations does not apply to physics ") +
+                 to_string(s.physics) + "; use physics multiphysics");
+    check_sections(study, s.physics, false);
   }
 
   // Every entry's shape, plus the typed parser on the normalized form (node
   // lists empty until the mesh exists).
   const json dry =
-      normalize_envelope(study, study["topology"], p, nullptr, true, nullptr);
+      normalize_envelope(study, study["topology"], s.physics, nullptr, true, nullptr);
   (void)parse_problem_spec(dry);
   return s;
 }
@@ -1802,6 +1968,36 @@ json topology_capabilities() {
     out["methods"] = std::move(ms);
     out["physics"] = std::move(ps);
     out["combinations"] = std::move(combos);
+    // Kept apart from physics/combinations: a multiphysics study has no
+    // boundary sections of its own, only simulations of the physics above.
+    const PhysicsText mt = physics_text(PhysicsKind::Multiphysics);
+    json members = json::array();
+    for (PhysicsKind p : physics) {
+      json objectives = json::array();
+      for (ObjectiveKind o : objectives_for(p))
+        if (o != ObjectiveKind::Mass)
+          objectives.push_back(to_string(o));
+      members.push_back({{"physics", to_string(p)},
+                         {"objectives", std::move(objectives)},
+                         {"limits", combination(Method::Simp, p)["limits"]}});
+    }
+    json multi_combos = json::array();
+    for (Method m : methods)
+      multi_combos.push_back(combination(m, PhysicsKind::Multiphysics));
+    out["multiphysics"] = {
+        {"label", mt.label},
+        {"formulation", mt.formulation},
+        {"validity", mt.validity},
+        {"volume_phase", to_string(design_phase(PhysicsKind::Multiphysics))},
+        {"combinations", std::move(multi_combos)},
+        {"simulations", std::move(members)},
+        {"coupling",
+         {{"temperature_from",
+           {{"reader", "thermomechanical"},
+            {"sources", json::array({"thermal", "cht"})}}},
+          {"pressure_from",
+           {{"reader", "thermomechanical"},
+            {"sources", json::array({"flow", "cht"})}}}}}};
     out["mesh"] = {{"element", "tet4"},
                    {"mesh_order", 1},
                    {"note", "other element orders are refused, not converted"}};
@@ -2157,7 +2353,7 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
         };
         try {
           rea = reanalyze_reconstruction(problem, *rec, topology_json, resolver,
-                                         cancel);
+                                         cancel, physics.get());
         } catch (const EvaluationCancelled &) {
           reanalysis_cancelled = true;
         }
@@ -2217,6 +2413,11 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
                          ": an incomplete design is not reconstructed"}};
     }
     result["reconstruction"] = std::move(reconstruction);
+    if (!problem.simulations.empty())
+      result["simulations"] = simulations_json(
+          problem, r.has_baseline ? &r.baseline : nullptr,
+          r.has_final ? &r.final_evaluation : nullptr,
+          rea && rea->evaluated ? &rea->evaluation : nullptr, tol);
     if (reanalysis_cancelled) {
       result["ok"] = false;
       result["converged"] = false;
@@ -2426,7 +2627,8 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
                       tets.size() * sizeof(int));
       json setup = json::object();
       for (const char *key : {"fixtures", "loads", "load_cases", "thermal",
-                              "flow", "preserve", "exclude", "build_plate"})
+                              "flow", "preserve", "exclude", "build_plate",
+                              "simulations"})
         if (study.contains(key))
           setup[key] = study[key];
       provenance["hashes"] = {

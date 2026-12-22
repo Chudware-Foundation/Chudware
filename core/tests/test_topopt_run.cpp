@@ -819,3 +819,209 @@ TEST_CASE("finished cantilever exports a pinned validated smoother print surface
   check_artifacts(result, result["result_dir"].get<std::string>());
   fs::remove_all(dir);
 }
+
+TEST_CASE("multiphysics capabilities list simulations, coupling and methods") {
+  const json m = topology_capabilities()["multiphysics"];
+  REQUIRE(m["combinations"].size() == 4);
+  for (const json &c : m["combinations"]) {
+    const bool gradient = c["method"] == "simp" || c["method"] == "ramp";
+    CHECK(c["supported"].get<bool>() == gradient);
+    if (gradient)
+      CHECK(c["objectives"] == json({"weighted_sum", "worst_case", "mass"}));
+    else
+      CHECK_FALSE(c["reason"].get<std::string>().empty());
+  }
+  REQUIRE(m["simulations"].size() == 7);
+  CHECK(m["simulations"][0]["physics"] == "structural");
+  CHECK(m["simulations"][0]["limits"] ==
+        json({"stress_limit_mpa", "max_displacement_mm"}));
+}
+
+TEST_CASE("mass minimization meets the limits of every simulation, which a "
+          "single simulation's design does not") {
+  const fs::path dir = scratch_dir("multi_mass");
+  auto bend = [&](const char *name, json force) {
+    return json{{"name", name},
+                {"physics", "structural"},
+                {"limits", {{"max_displacement_mm", 0.03}}},
+                {"fixtures", json::array({{{"faces", x_face(0.0)}}})},
+                {"loads", json::array({{{"faces", x_face(kLx)},
+                                        {"type", "force"},
+                                        {"vector", force}}})}};
+  };
+  json study = cantilever(dir, 60);
+  study.erase("fixtures");
+  study.erase("loads");
+  study["topology"]["physics"] = "multiphysics";
+  study["topology"]["objective"] = "mass";
+  study["topology"]["volume_fraction"] = 1.0;
+  const json down = bend("lift", {0.0, 0.0, -100.0});
+  const json side = bend("side", {0.0, 160.0, 0.0});
+  study["simulations"] = {down, side};
+  const json r = fea_run_topology(study);
+  INFO(r.value("error", std::string()));
+  REQUIRE(r["ok"].get<bool>());
+  CHECK(r["feasible"].get<bool>());
+  CHECK(r["summary"]["objective_units"] == "g");
+  CHECK(r["summary"]["mass_final_g"].get<double>() <
+        0.9 * r["summary"]["design_domain_volume_mm3"].get<double>() * 7.85e-3);
+  REQUIRE(r["simulations"].size() == 2);
+  for (const json &sim : r["simulations"]) {
+    CAPTURE(sim["name"].get<std::string>());
+    CHECK_FALSE(sim.contains("weight"));
+    REQUIRE(sim["constraints"].size() == 1);
+    CHECK(sim["constraints"][0]["satisfied"].get<bool>());
+    CHECK(sim["constraints"][0]["units"] == "mm");
+  }
+  check_artifacts(r, r["result_dir"].get<std::string>());
+
+  // The design for the lift load alone, checked against both.
+  json single = study;
+  single["simulations"] = json::array({down});
+  const json one = fea_run_topology(single);
+  REQUIRE(one["ok"].get<bool>());
+  CHECK(one["feasible"].get<bool>());
+  CHECK(one["summary"]["mass_final_g"].get<double>() <
+        r["summary"]["mass_final_g"].get<double>());
+  const auto density = one["density"].get<std::vector<double>>();
+  const Evaluation both =
+      make_topology_physics(prepare_topology_study(study).problem)
+          ->evaluate(Eigen::Map<const Eigen::VectorXd>(density.data(),
+                                                       density.size()),
+                     false, nullptr);
+  REQUIRE(both.constraints.size() == 2);
+  CHECK(both.constraints[0].name == "max_displacement@lift");
+  CHECK(both.constraints[0].value <= 1e-3);
+  CHECK(both.constraints[1].value > 0.05);
+  fs::remove_all(dir);
+}
+
+TEST_CASE("hot-fire wall: heat, coupled stress and vibration in one run") {
+  const fs::path dir = scratch_dir("multi_hot");
+  json study = cantilever(dir, 80);
+  study.update(box_mesh(16, 4, 5)); // both faces stay solid; design in between
+  study.erase("fixtures");
+  study.erase("loads");
+  study["material"]["alpha_per_k"] = 12e-6;
+  study["topology"]["physics"] = "multiphysics";
+  study["topology"]["volume_fraction"] = 0.6;
+  const json mount = json::array({{{"faces", x_face(0.0)}, {"label", "Flange"}}});
+  study["simulations"] = {
+      {{"name", "hot fire"},
+       {"physics", "thermomechanical"},
+       {"material", {{"E_mpa", 120000.0}}},
+       {"temperature_from", "heat"},
+       {"limits", {{"stress_limit_mpa", 900.0}}},
+       {"fixtures", mount},
+       {"loads", json::array({{{"faces", z_face(0.0)},
+                               {"type", "pressure"},
+                               {"magnitude", 0.5}}})},
+       {"thermal", {{"reference_temperature_c", 20.0}}}},
+      {{"name", "heat"},
+       {"physics", "thermal"},
+       {"weight", 0.5},
+       {"limits", {{"max_temperature_c", 700.0}}},
+       {"thermal",
+        {{"loads", json::array({{{"faces", z_face(0.0)},
+                                 {"type", "flux"},
+                                 {"magnitude_w_m2", 2.0e5}},
+                                {{"faces", z_face(kLz)},
+                                 {"type", "convection"},
+                                 {"h_w_m2k", 3000.0},
+                                 {"ambient_c", 40.0}}})}}}},
+      {{"name", "vibration"},
+       {"physics", "modal"},
+       {"weight", 0.5},
+       {"limits", {{"min_frequency_hz", 2000.0}}},
+       {"fixtures", mount}}};
+  const json r = fea_run_topology(study);
+  INFO(r.value("error", std::string()));
+  REQUIRE(r["ok"].get<bool>());
+  INFO(r["constraints"].dump());
+  CHECK(r["feasible"].get<bool>());
+  CHECK(r["summary"]["objective_final"].get<double>() <
+        r["summary"]["objective_baseline"].get<double>());
+  // The pressurized face meets the flange: its edge share goes to the support.
+  bool shared = false;
+  for (const json &row : r["evidence"]["boundary_resolution"])
+    if (row["section"] == "load") {
+      const double total = row["resultant_n"][2].get<double>();
+      const double carried = row["carried_by_supports_n"][2].get<double>();
+      CHECK(total == doctest::Approx(0.5 * kLx * kLy));
+      CHECK(carried > 0.0);
+      CHECK(carried < 0.1 * total);
+      CHECK(row["simulation"] == "hot fire");
+      shared = true;
+    }
+  CHECK(shared);
+  const json &sims = r["simulations"];
+  REQUIRE(sims.size() == 3);
+  CHECK(sims[0]["temperature_from"] == "heat");
+  CHECK(sims[0]["objective_units"] == "N*mm");
+  CHECK(sims[2]["objective_units"] == "Hz");
+  CHECK(sims[2]["objective_sense"] == "maximize");
+  std::set<std::string> names;
+  for (const json &f : r["fields"])
+    names.insert(f["name"].get<std::string>());
+  for (const char *n : {"von_mises@hot fire", "temperature@heat"})
+    CHECK(names.count(n) == 1);
+
+  // The reconstructed part is solved again by every simulation, on the
+  // design's own normalization.
+  const json &re = r["reconstruction"]["reanalysis"];
+  INFO(re.dump().substr(0, 400));
+  REQUIRE(re["status"] == "completed");
+  CHECK(re["domain"] == "clipped_solid");
+  CHECK(re["constraints"].size() == 3);
+  double sum = 0;
+  for (std::size_t i = 0; i < 3; ++i) {
+    REQUIRE(sims[i]["objective_reanalysis"].is_number());
+    const double a = sims[i]["objective_baseline"].get<double>();
+    const double b = sims[i]["objective_reanalysis"].get<double>();
+    sum += sims[i]["weight"].get<double>() * (i == 2 ? a / b : b / a);
+  }
+  CHECK(re["objective"].get<double>() == doctest::Approx(sum).epsilon(1e-9));
+  check_artifacts(r, r["result_dir"].get<std::string>());
+  fs::remove_all(dir);
+}
+
+TEST_CASE("multiphysics envelopes are refused before any mesh or directory") {
+  const fs::path dir = scratch_dir("multi_refuse");
+  json good = cantilever(dir, 5);
+  json sim = {{"name", "a"}, {"physics", "structural"},
+              {"fixtures", good["fixtures"]}, {"loads", good["loads"]}};
+  good["topology"]["physics"] = "multiphysics";
+  auto refused = [&](const json &study, const std::string &code,
+                     const std::string &mentions) {
+    const json r = fea_run_topology(study);
+    CHECK_FALSE(r["ok"].get<bool>());
+    CHECK(r["error_code"] == code);
+    INFO(r["error"].get<std::string>());
+    CHECK(r["error"].get<std::string>().find(mentions) != std::string::npos);
+    CHECK(children(dir) == 0);
+  };
+  refused(good, "section_not_applicable", "inside a simulations entry");
+  good.erase("fixtures");
+  good.erase("loads");
+  refused(good, "section_missing", "simulations");
+  json s = good;
+  json bad = sim;
+  bad.erase("fixtures");
+  s["simulations"] = json::array({bad});
+  refused(s, "section_missing", "simulation 'a'");
+  bad = sim;
+  bad["mystery"] = 1;
+  s["simulations"] = json::array({bad});
+  refused(s, "unknown_key", "mystery");
+  s["simulations"] = json::array({sim});
+  s["topology"]["method"] = "beso";
+  {
+    const json r = fea_run_topology(s);
+    CHECK_FALSE(r["ok"].get<bool>());
+    CHECK(children(dir) == 0);
+  }
+  s = cantilever(dir, 5);
+  s["simulations"] = json::array({sim});
+  refused(s, "section_not_applicable", "multiphysics");
+  fs::remove_all(dir);
+}

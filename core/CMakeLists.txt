@@ -2928,6 +2928,7 @@ target_sources(chudware_sim PRIVATE
   sim/topopt_flow.cpp
   sim/topopt_cht.cpp
   sim/topopt_thermomechanical.cpp
+  sim/topopt_multiphysics.cpp
   sim/topopt_optimizer.cpp
   sim/topopt_manufacturing.cpp)
 target_link_libraries(chudware_sim PUBLIC chudware_aicm)
@@ -2986,6 +2987,13 @@ target_link_libraries(test_topopt_thermomechanical PRIVATE chudware_sim)
 set_target_properties(test_topopt_thermomechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME topopt_thermomechanical COMMAND test_topopt_thermomechanical)
+
+add_executable(test_topopt_multiphysics tests/test_topopt_multiphysics.cpp)
+target_include_directories(test_topopt_multiphysics PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_topopt_multiphysics PRIVATE chudware_sim)
+set_target_properties(test_topopt_multiphysics PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME topopt_multiphysics COMMAND test_topopt_multiphysics)
 
 add_executable(test_topopt_optimizer tests/test_topopt_optimizer.cpp)
 target_include_directories(test_topopt_optimizer PRIVATE ${doctest_SOURCE_DIR})
