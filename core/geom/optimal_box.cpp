@@ -1,8 +1,10 @@
 #include "geom/optimal_box.h"
 
 #include <BRepBndLib.hxx>
+#include <BRep_Tool.hxx>
 #include <Precision.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 
 #include <algorithm>
 #include <array>
@@ -46,8 +48,16 @@ Bnd_Box optimal_box(const TopoDS_Shape& shape, bool with_tolerance) {
             add(it.Current());
             continue;
         }
-        // The optimal box is widened by at least a confusion, the quick one by its tolerance.
-        quick.Enlarge(2.0 * Precision::Confusion());
+        // The optimal box of a curved face can follow its edges, and an imported edge may lie
+        // well off the surface: the quick box of the face alone knows only the surface. Both
+        // boxes are widened by tolerances, in different places.
+        double tolerance = std::max(Precision::Confusion(),
+                                    BRep_Tool::Tolerance(TopoDS::Face(it.Current())));
+        for (TopExp_Explorer edge(it.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+            BRepBndLib::Add(edge.Current(), quick, Standard_False);
+            tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Edge(edge.Current())));
+        }
+        quick.Enlarge(2.0 * tolerance);
         faces.push_back({it.Current(), extent_of(quick)});
     }
     for (TopExp_Explorer it(shape, TopAbs_EDGE, TopAbs_FACE); it.More(); it.Next())
