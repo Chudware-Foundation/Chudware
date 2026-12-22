@@ -37,8 +37,8 @@ double opt_num(const json& p, const char* key, double dflt) {
 // Optional-None numeric: null/absent -> no value (Python's Optional[float] = None).
 bool opt_none_num(const json& p, const char* key, double& out) {
     const auto it = p.find(key);
-    if (it == p.end() || it->is_null() || !it->is_number()) return false;
-    out = it->get<double>();
+    if (it == p.end() || it->is_null()) return false;
+    out = opt_num(p, key, 0.0);
     return true;
 }
 
