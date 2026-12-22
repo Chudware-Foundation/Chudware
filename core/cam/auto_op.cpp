@@ -368,6 +368,8 @@ json cam_auto_operation(const json& params, const ExtractFn& extract) {
         chosen = nullptr;
         for (const json& s : setups) if (!chosen && suits(s)) chosen = &s;
     }
+    json blank;           // the stock this operation cuts
+    bool faced = false;   // a Face operation in the setup already brings it down to the part
     if (chosen) {
         if (!setup_id.empty() && (*chosen)["id"] != setup_id)
             notes.push_back("added to " + (*chosen)["name"].get<std::string>() +
@@ -382,6 +384,8 @@ json cam_auto_operation(const json& params, const ExtractFn& extract) {
             st["max"] = {hi[0].get<double>() + xy, hi[1].get<double>() + xy, zmax + st.value("off_ztop", 0.0)};
             batch.push_back({{"op", "set_stock"}, {"setup_id", setup_id}, {"stock", st}});
         }
+        blank = st;
+        for (const json& o : (*chosen)["operations"]) faced = faced || o["type"] == "face";
     } else {
         machine = need.fallback;
         const char* record = machine == "lathe" ? "lathe_basic" : machine == "mill4" ? "vmc_4th_a"
@@ -409,6 +413,7 @@ json cam_auto_operation(const json& params, const ExtractFn& extract) {
                   {"max", json::array({hi[0].get<double>() + side, hi[1].get<double>() + side, zmax + top})}};
         }
         st["material"] = material;
+        blank = st;
         setup_id = "setup_auto_" + std::to_string(tree_resp["revision"].get<long>() + 1) + "_" +
                    std::to_string(setups.size() + 1);
         batch.push_back({{"op", "add_setup"},
@@ -429,6 +434,20 @@ json cam_auto_operation(const json& params, const ExtractFn& extract) {
             } else {
                 notes.push_back("post this setup on its own with a " + machine + " post such as " + post);
             }
+        }
+    }
+
+    // Facing and roughing start where the stock does, and retracts clear it.
+    double stock_top = zmax;
+    if (!turning) {
+        const std::string kind = blank.value("type", std::string());
+        if (kind == "box" || kind == "box_offset")
+            stock_top = std::max(zmax, blank["max"][2].get<double>());
+        else if (kind == "cylinder")
+            stock_top = std::max(zmax, blank["base"][2].get<double>() + blank["height"].get<double>());
+        for (Piece& p : pieces) {
+            if (type == "face") p.top = std::max(p.top, stock_top);
+            else if ((type == "adaptive_clear3d" || type == "pocket3d") && !faced) p.top = stock_top;
         }
     }
 
@@ -464,8 +483,8 @@ json cam_auto_operation(const json& params, const ExtractFn& extract) {
     };
 
     constexpr double kMaxDrill = 13.0;   // mm; a wider hole is bored with an end mill
-    const double clearance = type == "rotary_wrap" ? 15.0 : zmax + 15.0;
-    const double retract = type == "rotary_wrap" ? 5.0 : zmax + 5.0;
+    const double clearance = type == "rotary_wrap" ? 15.0 : stock_top + 15.0;
+    const double retract = type == "rotary_wrap" ? 5.0 : stock_top + 5.0;
     int number = 0, n = 0;
     json op_ids = json::array();
     const json overrides = params.value("operation", json::object());

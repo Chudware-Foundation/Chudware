@@ -120,6 +120,24 @@ TEST_CASE("auto operation: a setup and cutter that fit are reused") {
     cam_close(doc);
 }
 
+TEST_CASE("auto operation: roughing starts at the stock top unless a Face operation is there") {
+    const std::string doc = cam_new(json{{"name", "tall"}})["doc_id"];
+    // 5 mm of stock over the part, whose top is Z0.
+    const json stock{{"type", "box_offset"}, {"off_ztop", 5.0}, {"min", {-30, -20, -20}}, {"max", {30, 20, 5}}};
+    cam_apply_ops(doc, -1, json::array({{{"op", "add_setup"},
+                                        {"setup", {{"id", "s1"}, {"machine", {{"kind", "mill3"}}}, {"stock", stock}}}}}));
+    auto heights = [&](const char* type) {
+        const json r = cam_auto_operation({{"doc_id", doc}, {"type", type}, {"setup_id", "s1"}}, fake_part);
+        return r["tree"]["setups"][0]["operations"].back()["detail"]["heights"];
+    };
+    const json rough = heights("adaptive_clear3d");
+    CHECK(rough["top"].get<double>() == doctest::Approx(5.0));
+    CHECK(rough["retract"].get<double>() == doctest::Approx(10.0));   // clear of the stock
+    CHECK(heights("face")["top"].get<double>() == doctest::Approx(5.0));
+    CHECK(heights("pocket3d")["top"].get<double>() == doctest::Approx(0.0));
+    cam_close(doc);
+}
+
 TEST_CASE("auto operation: holes are grouped by size and wide ones are bored") {
     const std::string doc = cam_new(json{{"name", "holes"}})["doc_id"];
     const json r = cam_auto_operation({{"doc_id", doc}, {"type", "drill"}}, fake_part);

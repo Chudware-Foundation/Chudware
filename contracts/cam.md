@@ -769,6 +769,8 @@ Job tools and stocks are validated by the core whenever an op writes them.
     geometry. Holes the template's cutter does not fit are skipped with a note.
   - `drill` and `bore2d` split holes by diameter and may add several operations.
   - A setup whose `box_offset` stock was never measured takes this part's size.
+  - `face`, and 3D roughing in a setup without a `face` operation, start at the top of the stock;
+    other milling starts at the top of the part. Clearance and retract are above the stock.
   - One call is one undo step (one per operation with a `template`). A refusal, `no_geometry` when
     the part has nothing for the type, leaves the job as it was.
 - `cam_tree` operation rows carry `detail`: the operation record with its geometry reduced to
