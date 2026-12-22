@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 
 from services.sw_export.plan import arc_points
 
@@ -50,8 +51,14 @@ def _m(x: float) -> str:
     return _n(x * M)
 
 
+def _line(text) -> str:
+    """Text from a file kept on the one macro line it is written into: VBA ends a string or a
+    comment at the end of the line."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(text))
+
+
 def _s(text) -> str:
-    return '"' + str(text).replace('"', '""') + '"'
+    return '"' + _line(text).replace('"', '""') + '"'
 
 
 def _b(v) -> str:
@@ -1337,8 +1344,9 @@ def write_macro(plan: dict, path: str, fallback_step: str = "", body_only: str =
             subs.append(f"Sub Step{i}_{k}()\n    Dim pts() As Double\n" + "\n".join(part) +
                         "\nEnd Sub")
     calls = "\n".join(f"    Step{i}" for i in range(1, len(w.subs) + 1))
-    fmt = {"name": str(plan["name"]).replace('"', "'"), "stem": stem,
-           "file": f"{stem}.SLDPRT", "fallback": os.path.basename(fallback_step),
+    stem = _line(stem)
+    fmt = {"name": _line(plan["name"]).replace('"', "'"), "stem": stem,
+           "file": f"{stem}.SLDPRT", "fallback": _line(os.path.basename(fallback_step)),
            "body_only": " ".join(body_only.replace('"', "'").split())}
     exp = plan.get("expected") or {}
     text = (_LIBRARY.format(checks=_checks(exp), near_checks=_checks(exp, "near", CLOSE_FACTOR),
@@ -1547,7 +1555,7 @@ def write_assembly_macro(name: str, path: str, components: list[dict],
     (sub-assemblies after their parts); ``components`` = [{"file", "transform"}] with the
     16-value SolidWorks placement array (:func:`services.sw_export.assembly.sw_transform`).
     ``expected``: volume, centre of mass and inertia diagonal (``expected_in_sw``)."""
-    stem = os.path.splitext(os.path.basename(path))[0]
+    stem = _line(os.path.splitext(os.path.basename(path))[0])
     files: list[str] = []
     for c in components:
         if c["file"] not in files:
@@ -1557,7 +1565,7 @@ def write_assembly_macro(name: str, path: str, components: list[dict],
     pl = "\n".join(f"    Place {_s(c['file'])}, Array(" +
                    ", ".join(_n(x) for x in c["transform"]) + ")" for c in components)
     checks = _checks({k: v for k, v in expected.items() if k != "body_count"})
-    text = _ASM_MACRO.format(name=name.replace('"', "'"), stem=stem, file=f"{stem}.SLDASM",
+    text = _ASM_MACRO.format(name=_line(name).replace('"', "'"), stem=stem, file=f"{stem}.SLDASM",
                              builds=b, opens=o, places=pl, checks=checks)
     _write(path, text)
     return path

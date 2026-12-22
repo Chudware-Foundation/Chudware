@@ -20,6 +20,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
+#include "util/portable_ref.h"
 #include "util/resource_governor.h"
 
 #include <algorithm>
@@ -1291,6 +1292,7 @@ static chudware::sourcing::Seams build_sourcing_seams() {
             std::transform(ext.begin(), ext.end(), ext.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (ext != ".step+" && ext != ".stepplus") continue;
+            if (chudware::util::networkRefRefused(path, fs::u8path(base))) continue;
             try {
                 const std::string resolved = chudware::doc::native_policy::rooted()
                     ? chudware::doc::native_policy::resolve_reference(path, base)

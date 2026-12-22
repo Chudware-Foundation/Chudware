@@ -4269,6 +4269,8 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
     source path, at most `limit`); unreadable sources are skipped, never guessed."""
     import zipfile  # noqa: PLC0415
 
+    from .model_card import read_member  # noqa: PLC0415
+
     try:
         open_docs = {os.path.normcase(os.path.abspath(e["path"])): e["doc_id"]
                      for e in (cb.call("doc_list", {}) or {}).get("docs", [])
@@ -4288,7 +4290,7 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
                 return None
         try:
             with zipfile.ZipFile(path) as archive:
-                document = json.loads(archive.read("document.json"))
+                document = json.loads(read_member(archive, "document.json"))
         except Exception:  # noqa: BLE001 — not a native file / unreadable: no verdict
             return None
         return document if isinstance(document, dict) else None
@@ -7634,7 +7636,7 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
     (the model, _label_keepout).
 
     `arrows` is [{"at": world xyz anchor, "vec": world force, "mag": N, "rel": 0..1,
-    "rgb": (r,g,b), "label": str|None}]. The arrow flies INTO its anchor (tail upstream
+    "rgb": (r,g,b), "label": str|None, "length": world mm instead of rel}]. The arrow flies INTO its anchor (tail upstream
     along the force direction, tip ON the face centroid) so the paint under the tip stays
     readable, and its length interpolates `rel` between a legible floor and a frame-relative
     ceiling — the largest entry is the longest arrow, and equal magnitudes draw equal.
@@ -7660,10 +7662,12 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
         dx, dy = float(S[1, 0] - S[0, 0]), float(S[1, 1] - S[0, 1])
         dz = float(S[1, 2] - S[0, 2])
         plen = math.hypot(dx, dy)
-        L = lo + (hi - lo) * max(0.0, min(1.0, float(a.get("rel", 1.0))))
+        # A stated world length (mm) is drawn to scale, so an arrow in a bore stays in it.
+        L = (plen * float(a["length"]) if a.get("length") else
+             lo + (hi - lo) * max(0.0, min(1.0, float(a.get("rel", 1.0)))))
         rgb = tuple(int(c) for c in a["rgb"])
         rec = {"label": a.get("label"), "mag": a.get("mag"), "head_on": False,
-               "tip": (int(round(tipx)), int(round(tipy)))}
+               "tip": (int(round(tipx)), int(round(tipy))), "entry": a.get("entry")}
         if plen < _ARROW_AXIAL_TOL * max(frame.get("scale", 1.0), 1e-9):
             r = max(7.0, 0.18 * L)
             draw.ellipse([tipx - r, tipy - r, tipx + r, tipy + r], outline=rgb, width=3)
@@ -7681,6 +7685,8 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
             ux, uy = dx / plen, dy / plen
             tail = (tipx - ux * L, tipy - uy * L)
             hl = max(8.0, min(20.0, 0.34 * L))
+            if a.get("length"):
+                hl = min(hl, 0.6 * L)
             hw = hl * 0.5
             bx, by = tipx - ux * hl, tipy - uy * hl
             draw.line([tail, (bx, by)], fill=rgb, width=4)

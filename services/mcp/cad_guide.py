@@ -102,6 +102,38 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 
+CHECK THE SETUP: call render_study_setup with the same fixtures and loads before the solve.
+  It draws what is held and pushed, and lists each selection's faces and area, the resultant
+  and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
+  in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.
+  - Pass a face as its sid ("F58db6d") or a query. {"centroid": [x,y,z]} from a record
+    also names one face. {"area_or_len": ...} alone is refused: it would match every face.
+  - +pressure on a bore pushes outward into the wall all round, so its net force is about 0.
+  - "peak_note" means the reported peak sits in about one element. Do not quote it or its
+    factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
+  - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.
+    "faces":[a, b] applies the full force to EACH face.
+
+WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
+  welded or cast into something stiff: fix the joined face. The stress right at the fixed edge
+    is singular and grows with refinement; read it a plate thickness away.
+  bolted plate: fix the hole walls (or the washer area), not the whole back face. Holding the
+    whole face makes the part too stiff and hides prying. Fixed holes are still stiffer than
+    bolts, and the stress in them is not the bolt or bearing stress: use fastener_check.
+  resting on a surface: {"face": q, "dofs": [normal axis]} plus what stops it sliding. It also
+    holds the part DOWN. If the load can lift it, use run_fea_contact.
+  pin, shaft or bearing force in a hole: a force on the whole hole wall gives right reactions
+    and far-field stress, but it pulls on the unloaded half. The warning states the real
+    one-sided peak. For stress at the hole load the touching half or model the pin with
+    run_fea_contact.
+  press fit: there is no interference load. Get the contact pressure from the Lame equations
+    (fit_calc for the interference) and apply it as pressure to the bore.
+  symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
+  own weight: there is no gravity load. If weight (volume x density x 9.81) is not small
+    against the applied load, add it as a force on the faces that carry it, and say so.
+  pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
+    the end caps too, or add that force when the model is an open tube.
+
 sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
   series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
   to sim_report as probes. For unsaved results use the setup and study_result as below.
@@ -125,6 +157,9 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequ
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
   ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+
+  fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
+  elastic_freqs_hz holds the first n_modes real vibrations.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -182,8 +217,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
-  No friction, no large sliding, no preload (apply the clamp force as a face load). A load
-  that pulls the parts apart is refused as a mechanism. In-house engine, no ccx. Bonded
+  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
+  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
@@ -192,6 +230,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
   natural frequencies". Builds on run_fea_modal's modes via modal superposition:
     Harmonic: SDOF-per-mode transmissibility sweep → response acceleration (g) vs frequency
               (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
+              sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
+              "band_warning" means modes above the last solved one are missing: raise n_modes.
     Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
@@ -4110,11 +4150,36 @@ def cad_guide_text(topic: str = "") -> str:
             "project History checkpoints.\n\n"
             "See also: cad_guide('doc_diff') for semantic feature diffs."
         )
-    if topic in ("mechanical", "gear_check", "bearing_life", "bearing",
-                 "agma", "iso281", "transmission", "power_transmission"):
+    if topic in ("mechanical", "gear_check", "bearing_life", "bearing", "bolt", "bolts",
+                 "bolt_select", "torque", "preload", "machine_calc", "machine_design", "weld",
+                 "shaft", "spring", "agma", "iso281", "transmission", "power_transmission"):
         return (
-            "MECHANICAL CHECKS — AGMA gear tooth stress + ISO 281 bearing L10 life\n\n"
-            "Tools: gear_check / bearing_life. To model the teeth: cad_guide('spur_gear').\n\n"
+            "MACHINE DESIGN — bolts, welds, shafts, keys, gears, bearings, springs, fatigue\n\n"
+            "Tools: bolt_select / machine_calc / gear_check / bearing_life.\n"
+            "Never quote a bolt size, torque or safety factor from memory: run the calculator.\n\n"
+            "  bolt_select(top_thickness_mm, bottom_thickness_mm, tension_n, shear_n, ...)\n"
+            "    Which bolts, how many, how long, the torque and a shopping list. Loads are for\n"
+            "    the whole joint. more={...} takes the rest: tilt_nm, twist_nm, pattern,\n"
+            "    load_type 'repeated', service 'permanent', lubrication, series 'inch', count.\n\n"
+            "  machine_calc()                 lists the 18 calculators\n"
+            "  machine_calc('shaft')          lists its inputs, units, choices and defaults\n"
+            "  machine_calc('shaft', {...})   runs it\n"
+            "    bolted_joint checks a joint that exists: yield, separation, slip, bolt shear,\n"
+            "    bearing, tear-out, crushing, fatigue, thread stripping, tightening scatter.\n"
+            "    bolt_torque turns torque into preload and back.\n\n"
+            "HOW TO WORK\n"
+            "  1. Get the load. If the user cannot say, estimate it from weights, pressure or\n"
+            "     motor torque and say so. safety_factor tells which margin to ask for.\n"
+            "  2. Run the calculator. Read verdict, headline, then the lowest safety factor.\n"
+            "  3. On fail or marginal, apply the check's own fix text and run again.\n"
+            "  4. Give the user the answer, the torque, the assumptions and the warnings.\n"
+            "     steps holds every equation with its numbers and textbook source.\n"
+            "  5. For real part shapes, confirm a bolted joint with run_fea_contact(bolts=...).\n"
+            "     The calculator assumes the pull acts in line with the bolt, so in the FEA a bolt\n"
+            "     usually gains no more than that, and much less when the pull is spread over a wide\n"
+            "     part. If it gains clearly more, the parts are prying: trust the FEA.\n\n"
+            "GEAR TEETH AND BEARINGS WITH YOUR OWN FACTORS (to model the teeth:\n"
+            "cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need fewer.\n\n"
             "  gear_check(Wt, module, face_width, pitch_diameter, J, I, ...)\n"
             "    AGMA 2001 bending + contact (pitting) stress for spur gears.\n"
             "    Returns sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact.\n"
@@ -4129,8 +4194,8 @@ def cad_guide_text(topic: str = "") -> str:
             "    The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.\n"
             "    Never fabricate C; if unknown, ask the user or mark the field TBD.\n"
             "    bearing_type: 'ball' (p=3) or 'roller' (p=10/3).\n\n"
-            "Both tools return a disclaimer — preliminary estimates, not certified analysis.\n"
-            "Reference: Shigley's MED 10th ed., Ch. 11 (bearing) + Ch. 14 (gear)."
+            "All of these are preliminary estimates, not certified analysis.\n"
+            "Reference: Shigley's Mechanical Engineering Design, 10th ed."
         )
     if topic in ("sketch3d", "3d_sketch", "3dsketch", "sketch_3d",
                  "sketch3d_tools", "sketch_preview", "guide_curve", "sweep_guide"):

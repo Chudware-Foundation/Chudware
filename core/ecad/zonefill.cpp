@@ -40,21 +40,23 @@ int n_cu_of(const json& board) {
 }
 
 // even-odd point-in-polygon for a single point (mirrors _points_in_polygon scalar).
-bool point_in_polygon(double xs, double ys, const std::vector<Point>& poly) {
-    int n = (int)poly.size();
-    bool inside = false;
-    int j = n - 1;
-    for (int i = 0; i < n; ++i) {
-        double xi = poly[i].first, yi = poly[i].second;
-        double xj = poly[j].first, yj = poly[j].second;
-        bool cond = (yi > ys) != (yj > ys);
-        double denom = yj - yi;
-        if (denom == 0.0) denom = 1e-30;
-        double xint = (xj - xi) * (ys - yi) / denom + xi;
-        if (cond && (xs < xint)) inside = !inside;
-        j = i;
+// Which of the ascending `cx` lie inside the polygons (even-odd) along the row `y`.
+void fill_row(std::vector<bool>& row, const std::vector<double>& cx, double y,
+              const std::vector<std::vector<Point>>& polys) {
+    std::vector<double> crossings;
+    for (const auto& poly : polys)
+        for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+            const auto& [xi, yi] = poly[i];
+            const auto& [xj, yj] = poly[j];
+            if ((yi > y) != (yj > y))
+                crossings.push_back((xj - xi) * (y - yi) / (yj - yi) + xi);
+        }
+    std::sort(crossings.begin(), crossings.end());
+    size_t passed = 0;
+    for (size_t c = 0; c < cx.size(); ++c) {
+        while (passed < crossings.size() && !(cx[c] < crossings[passed])) ++passed;
+        row[c] = (crossings.size() - passed) % 2 != 0;
     }
-    return inside;
 }
 
 std::vector<Point> json_to_poly(const json& jp) {
@@ -350,77 +352,50 @@ std::vector<Point> simplify_collinear(const std::vector<Point>& loop) {
 }
 
 // boundary loops of a 4-connected component in grid-corner coords (mirrors _boundary_loops).
-bool boundary_loops(const std::vector<std::vector<bool>>& comp, int ny, int nx,
-                    std::vector<Point>& outer, std::vector<std::vector<Point>>& holes) {
-    // Adjacency: ordered list of out-edges per vertex; pop() is LIFO (matches Python list.pop()).
-    std::map<Point, std::vector<Point>> adj;
-    auto add_edge = [&](const Point& p, const Point& q) { adj[p].push_back(q); };
-    for (int r = 0; r < ny; ++r) {
-        for (int c = 0; c < nx; ++c) {
-            if (!comp[r][c]) continue;
-            Point bl{(double)c, (double)r};
-            Point br{(double)(c + 1), (double)r};
-            Point tr{(double)(c + 1), (double)(r + 1)};
-            Point tl{(double)c, (double)(r + 1)};
-            if (r == 0 || !comp[r - 1][c]) add_edge(bl, br);
-            if (c == nx - 1 || !comp[r][c + 1]) add_edge(br, tr);
-            if (r == ny - 1 || !comp[r + 1][c]) add_edge(tr, tl);
-            if (c == 0 || !comp[r][c - 1]) add_edge(tl, bl);
+bool boundary_loops(const std::vector<std::vector<int>>& labels, int label,
+                    const CellRect& box, std::vector<Point>& outer, std::vector<std::vector<Point>>& holes) {
+    // Each corner has at most two outgoing edges, one per diagonal cell. They are followed last
+    // in, first out, and loops start in the order their corners were found (as the Python did).
+    struct Corner {
+        unsigned char count = 0, out[2] = {0, 0};  // index into kStep
+    };
+    static const int kStep[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // row, column
+    const int width = box.cols.end - box.cols.begin + 1;
+    std::vector<Corner> corners((size_t)width * (box.rows.end - box.rows.begin + 1));
+    std::vector<size_t> found;
+    auto add_edge = [&](int r, int c, int step) {
+        const size_t at = (size_t)(r - box.rows.begin) * width + (c - box.cols.begin);
+        if (corners[at].count == 0) found.push_back(at);
+        corners[at].out[corners[at].count++] = (unsigned char)step;
+    };
+    auto in = [&](int r, int c) {
+        return r >= box.rows.begin && r < box.rows.end && c >= box.cols.begin &&
+               c < box.cols.end && labels[r][c] == label;
+    };
+    for (int r = box.rows.begin; r < box.rows.end; ++r)
+        for (int c = box.cols.begin; c < box.cols.end; ++c) {
+            if (labels[r][c] != label) continue;
+            if (!in(r - 1, c)) add_edge(r, c, 0);
+            if (!in(r, c + 1)) add_edge(r, c + 1, 1);
+            if (!in(r + 1, c)) add_edge(r + 1, c + 1, 2);
+            if (!in(r, c - 1)) add_edge(r + 1, c, 3);
         }
-    }
-    // chain edges into closed loops. Python iterates dict in INSERTION order to find a start.
-    // Reproduce insertion order with a parallel key list.
-    std::vector<Point> key_order;
-    {
-        std::set<Point> seen;
-        for (int r = 0; r < ny; ++r)
-            for (int c = 0; c < nx; ++c) {
-                if (!comp[r][c]) continue;
-                Point bl{(double)c, (double)r}, br{(double)(c + 1), (double)r};
-                Point tr{(double)(c + 1), (double)(r + 1)}, tl{(double)c, (double)(r + 1)};
-                auto note = [&](const Point& p, bool present) {
-                    if (present && !seen.count(p)) {
-                        seen.insert(p);
-                        key_order.push_back(p);
-                    }
-                };
-                note(bl, r == 0 || !comp[r - 1][c]);
-                note(br, c == nx - 1 || !comp[r][c + 1]);
-                note(tr, r == ny - 1 || !comp[r + 1][c]);
-                note(tl, c == 0 || !comp[r][c - 1]);
-            }
-    }
-    long total = 0;
-    for (auto& kv : adj) total += (long)kv.second.size();
-    long used = 0;
     std::vector<std::vector<Point>> loops;
-    size_t start_index = 0;
-    while (used < total) {
-        // Exhausted keys never regain edges. Retain the insertion-order frontier
-        // instead of rescanning every earlier contour for each new loop.
-        Point start;
-        bool found = false;
-        while (start_index < key_order.size()) {
-            const Point& k = key_order[start_index];
-            auto it = adj.find(k);
-            if (it != adj.end() && !it->second.empty()) {
-                start = k;
-                found = true;
-                break;
-            }
-            ++start_index;
+    for (size_t next = 0; next < found.size();) {
+        const size_t start = found[next];
+        if (corners[start].count == 0) {
+            ++next;
+            continue;
         }
-        if (!found) break;
-        std::vector<Point> loop{start};
-        Point cur = start;
-        while (true) {
-            auto it = adj.find(cur);
-            if (it == adj.end() || it->second.empty()) break;
-            Point nxt = it->second.back();
-            it->second.pop_back();
-            ++used;
-            loop.push_back(nxt);
-            cur = nxt;
+        int r = box.rows.begin + (int)(start / width), c = box.cols.begin + (int)(start % width);
+        std::vector<Point> loop{{(double)c, (double)r}};
+        size_t cur = start;
+        while (corners[cur].count > 0) {
+            const int* step = kStep[corners[cur].out[--corners[cur].count]];
+            r += step[0];
+            c += step[1];
+            cur = (size_t)(r - box.rows.begin) * width + (c - box.cols.begin);
+            loop.push_back({(double)c, (double)r});
             if (cur == start) break;
         }
         std::vector<Point> trimmed = (loop.back() == loop.front())
@@ -448,7 +423,13 @@ bool boundary_loops(const std::vector<std::vector<bool>>& comp, int ny, int nx,
 std::vector<Point> bridge_hole(const std::vector<Point>& outer, const std::vector<Point>& hole) {
     double best = std::numeric_limits<double>::infinity();
     int bi = 0, bj = 0;
-    for (int i = 0; i < (int)outer.size(); ++i)
+    double x0, y0, x1, y1;
+    poly_bbox(hole, x0, y0, x1, y1);
+    for (int i = 0; i < (int)outer.size(); ++i) {
+        // The corners are whole numbers, so this bound is exact.
+        const double dx = std::max({0.0, x0 - outer[i].first, outer[i].first - x1});
+        const double dy = std::max({0.0, y0 - outer[i].second, outer[i].second - y1});
+        if (dx * dx + dy * dy >= best) continue;
         for (int j = 0; j < (int)hole.size(); ++j) {
             double d = (outer[i].first - hole[j].first) * (outer[i].first - hole[j].first) +
                        (outer[i].second - hole[j].second) * (outer[i].second - hole[j].second);
@@ -458,6 +439,7 @@ std::vector<Point> bridge_hole(const std::vector<Point>& outer, const std::vecto
                 bj = j;
             }
         }
+    }
     std::vector<Point> hole_seq;
     for (int k = bj; k < (int)hole.size(); ++k) hole_seq.push_back(hole[k]);
     for (int k = 0; k < bj; ++k) hole_seq.push_back(hole[k]);
@@ -470,11 +452,11 @@ std::vector<Point> bridge_hole(const std::vector<Point>& outer, const std::vecto
     return out;
 }
 
-std::vector<Point> trace_component(const std::vector<std::vector<bool>>& comp, int ny, int nx,
-                                   double x0, double y0, double res) {
+std::vector<Point> trace_component(const std::vector<std::vector<int>>& labels, int label,
+                                   const CellRect& box, double x0, double y0, double res) {
     std::vector<Point> outer;
     std::vector<std::vector<Point>> holes;
-    if (!boundary_loops(comp, ny, nx, outer, holes)) return {};
+    if (!boundary_loops(labels, label, box, outer, holes)) return {};
     std::vector<Point> ring = outer;
     for (auto& hole : holes) ring = bridge_hole(ring, hole);
     std::vector<Point> world;
@@ -487,6 +469,7 @@ json mask_to_polygons(const std::vector<std::vector<bool>>& mask, int ny, int nx
                       double y0, double res, int min_cells) {
     json polys = json::array();
     std::vector<std::vector<int>> labels(ny, std::vector<int>(nx, 0));
+    std::vector<std::pair<int, CellRect>> islands;  // label and the cells it spans
     int cur = 0;
     for (int sr = 0; sr < ny; ++sr) {
         for (int sc = 0; sc < nx; ++sc) {
@@ -495,12 +478,15 @@ json mask_to_polygons(const std::vector<std::vector<bool>>& mask, int ny, int nx
             std::vector<std::pair<int, int>> stack{{sr, sc}};
             labels[sr][sc] = cur;
             int count = 0;
+            CellRect box{{sr, sr + 1}, {sc, sc + 1}};
             const int dr[4] = {1, -1, 0, 0};
             const int dc[4] = {0, 0, 1, -1};
             while (!stack.empty()) {
                 auto [r, c] = stack.back();
                 stack.pop_back();
                 ++count;
+                box.rows = {std::min(box.rows.begin, r), std::max(box.rows.end, r + 1)};
+                box.cols = {std::min(box.cols.begin, c), std::max(box.cols.end, c + 1)};
                 for (int k = 0; k < 4; ++k) {
                     int nr = r + dr[k], nc = c + dc[k];
                     if (nr >= 0 && nr < ny && nc >= 0 && nc < nx && mask[nr][nc] && !labels[nr][nc]) {
@@ -509,24 +495,11 @@ json mask_to_polygons(const std::vector<std::vector<bool>>& mask, int ny, int nx
                     }
                 }
             }
-            if (count < min_cells) {
-                for (int r = 0; r < ny; ++r)
-                    for (int c = 0; c < nx; ++c)
-                        if (labels[r][c] == cur) labels[r][c] = 0;
-            }
+            if (count >= min_cells) islands.push_back({cur, box});
         }
     }
-    for (int lab = 1; lab <= cur; ++lab) {
-        std::vector<std::vector<bool>> comp(ny, std::vector<bool>(nx, false));
-        bool any = false;
-        for (int r = 0; r < ny; ++r)
-            for (int c = 0; c < nx; ++c)
-                if (labels[r][c] == lab) {
-                    comp[r][c] = true;
-                    any = true;
-                }
-        if (!any) continue;
-        std::vector<Point> ring = trace_component(comp, ny, nx, x0, y0, res);
+    for (const auto& [label, box] : islands) {
+        std::vector<Point> ring = trace_component(labels, label, box, x0, y0, res);
         if (ring.size() >= 3) {
             json jp = json::array();
             for (const auto& p : ring) jp.push_back(json::array({p.first, p.second}));
@@ -589,20 +562,14 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     for (int i = 0; i < nx; ++i) cx[i] = minx + (i + 0.5) * res;
     for (int i = 0; i < ny; ++i) cy[i] = miny + (i + 0.5) * res;
 
-    // 1) inside zone polygon  (mask[r][c])
+    // 1) inside the zone polygon and 2) inside the board outline (even-odd union of fills)
     std::vector<std::vector<bool>> mask(ny, std::vector<bool>(nx, false));
-    for (int r = 0; r < ny; ++r)
-        for (int c = 0; c < nx; ++c) mask[r][c] = point_in_polygon(cx[c], cy[r], poly);
-
-    // 2) inside board outline (even-odd union of fills)
-    if (!outline_polys.empty()) {
-        for (int r = 0; r < ny; ++r)
-            for (int c = 0; c < nx; ++c) {
-                bool inside = false;
-                for (const auto& op : outline_polys)
-                    if (point_in_polygon(cx[c], cy[r], op)) inside = !inside;
-                mask[r][c] = mask[r][c] && inside;
-            }
+    for (int r = 0; r < ny; ++r) {
+        fill_row(mask[r], cx, cy[r], {poly});
+        if (outline_polys.empty()) continue;
+        std::vector<bool> inside(nx, false);
+        fill_row(inside, cx, cy[r], outline_polys);
+        for (int c = 0; c < nx; ++c) mask[r][c] = mask[r][c] && inside[c];
     }
 
     // 3) subtract clearance around DIFFERENT-net copper on this layer

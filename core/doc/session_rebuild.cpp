@@ -12,6 +12,7 @@
 #include "geom/optimal_box.h"
 #include "util/aicm_handoff.h"
 #include "util/expr.h"
+#include "util/portable_ref.h"
 #include "util/process_isolation.h"
 #include "util/resource_governor.h"
 #include "util/thread_pool.h"
@@ -2612,9 +2613,25 @@ Session& new_part_session_locked(const std::string& name) {
 
 }  // namespace session_detail
 
+// A file named in an edit is the user's choice, not one a document made.
+static void allow_op_shares(const json& ops) {
+    const auto allow = [](const json& holder, const char* key) {
+        if (holder.is_object() && holder.contains(key) && holder[key].is_string())
+            chudware::util::allowNetworkShareOf(holder[key].get_ref<const std::string&>());
+    };
+    if (!ops.is_array()) return;
+    for (const json& op : ops) {
+        if (!op.is_object()) continue;
+        if (op.contains("source")) allow(op["source"], "path");
+        const json& feature = op.contains("feature") ? op["feature"] : op;
+        if (feature.is_object() && feature.contains("params")) allow(feature["params"], "source_path");
+    }
+}
+
 json doc_apply_ops(const std::string& doc_id, long base_revision, const json& ops, bool coalesce,
                    bool with_tess, bool reject_unknown, std::uint64_t sketch_session,
                    bool with_exact, const std::string& preview_through) {
+    allow_op_shares(ops);
     DocLock lk;
     Session& s = require_session(doc_id);
     if (s.is_assembly()) ensure_assembly_current(s);

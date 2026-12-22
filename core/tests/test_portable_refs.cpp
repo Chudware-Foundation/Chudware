@@ -99,6 +99,66 @@ std::size_t bodies_after_open(TempRoot& t, const fs::path& assembly) {
 
 }  // namespace
 
+TEST_CASE("a network path is recognised in any spelling") {
+    using chudware::util::networkShare;
+    for (const char* text : {"\\\\Server\\Share\\a.step+", "//server/share/a.step+", "\\/server/Share\\a",
+                             "/\\server\\share", "\\\\?\\UNC\\server\\share\\a", "//?/unc/server/share/a",
+                             "\\??\\UNC\\server\\share\\a"})
+        CHECK_MESSAGE(networkShare(text) == "server/share", text);
+    for (const char* text : {"\\\\?\\C:\\a", "\\\\.\\pipe\\a", "//./a", "\\??\\C:\\a", "\\\\?"})
+        CHECK_MESSAGE(networkShare(text) == "?", text);
+    CHECK(networkShare("\\\\server") == "server/");
+    for (const char* text : {"", "/", "a\\\\b", "..\\a", "/home/me/a", "C:\\a", "C://a", "./x//y"})
+        CHECK_MESSAGE(networkShare(text).empty(), text);
+}
+
+TEST_CASE("a file cannot name another computer, except the share it is on itself") {
+    using chudware::util::networkRefRefused;
+    using chudware::util::resolveStoredRef;
+    TempRoot t("network-refs");
+    const fs::path& local = t.dir;
+    const fs::path share = fs::u8path("\\\\nas\\Projects\\pump");
+    for (const char* text : {"\\\\other\\s\\a.step+", "//other/s/a.step+", "\\/other\\s/a.step+",
+                             "\\\\?\\UNC\\other\\s\\a.step+", "\\\\.\\pipe\\a", "\\\\?\\C:\\a.step+"}) {
+        CHECK_MESSAGE(networkRefRefused(text, local), text);
+        CHECK_MESSAGE(networkRefRefused(text, share), text);
+        const auto r = resolveStoredRef(text, local);
+        CHECK_FALSE(r.found);
+        CHECK(r.path.empty());
+        CHECK(std::string(r.how) == "network");
+    }
+    CHECK(networkRefRefused("\\\\nas\\projects\\parts\\a.step+", local));
+    CHECK(networkRefRefused("\\\\nas\\projects\\parts\\a.step+", {}));
+    CHECK_FALSE(networkRefRefused("\\\\NAS\\projects\\parts\\a.step+", share));
+    CHECK_FALSE(networkRefRefused("//nas/projects/parts/a.step+", share));
+    CHECK_FALSE(networkRefRefused("..\\parts\\a.step+", share));
+    CHECK_FALSE(networkRefRefused("C:\\parts\\a.step+", local));
+    // A share the user opened a file from may be referred to by the files they open next.
+    chudware::util::allowNetworkShareOf("\\\\library\\Bolts\\m6.step+");
+    CHECK_FALSE(networkRefRefused("//library/bolts/m8.step+", local));
+    CHECK(networkRefRefused("//library/other/m8.step+", local));
+    chudware::util::allowNetworkShareOf("\\\\.\\pipe\\a");
+    CHECK(networkRefRefused("\\\\.\\pipe\\a", local));
+}
+
+TEST_CASE("a refused network reference still finds the moved project beside the document") {
+    TempRoot t("refused-share");
+    touch(t.dir / "parts" / "block.step+");
+    const auto r = chudware::util::resolveStoredRef("\\\\other\\s\\proj\\parts\\block.step+", t.dir);
+    CHECK(r.found);
+    CHECK(std::string(r.how) == "moved");
+    CHECK(fs::equivalent(r.path, t.dir / "parts" / "block.step+"));
+}
+
+TEST_CASE("an assembly refuses a component on a share it is not on") {
+    TempRoot t("refused-component");
+    make_block(t, t.dir / "block.step+");
+    make_assembly(t, t.dir / "block.step+", t.dir / "top.step+");
+    store_reference(t.dir / "top.step+", "\\\\chudware-refused.invalid\\s\\other.step+");
+    CHECK(bodies_after_open(t, t.dir / "top.step+") == 0);
+    CHECK(stored_source(t.dir / "top.step+").at("path") == "\\\\chudware-refused.invalid\\s\\other.step+");
+}
+
 TEST_CASE("stored references parse the same whichever OS wrote them") {
     auto r = chudware::util::parseStoredRef("..\\Parts\\Block.step+");
     CHECK(r.kind == StoredRef::Kind::Relative);

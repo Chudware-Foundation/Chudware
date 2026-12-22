@@ -1,4 +1,5 @@
 #include "scad_process.h"
+#include "managed_tools.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -454,7 +455,7 @@ static Result run_impl(const Request& request) {
     const auto absolute_deadline = std::chrono::steady_clock::now() + request.deadline;
     const auto exe = find_program(request.executable);
     if (exe.empty()) return failure(Status::dependency_unavailable,
-        "OpenSCAD executable not found or not executable; install OpenSCAD or configure CHUDWARE_OPENSCAD_BIN.");
+        platform::toolNotReady("OpenSCAD", "", "CHUDWARE_OPENSCAD_BIN"));
     const auto bwrap = find_bubblewrap();
     if (bwrap.empty()) return failure(Status::sandbox_unavailable,
         "Bubblewrap is required to run OpenSCAD safely; install bubblewrap and enable user namespaces.");
