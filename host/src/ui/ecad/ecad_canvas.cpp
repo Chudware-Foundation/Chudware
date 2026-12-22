@@ -1426,7 +1426,7 @@ EcadCanvasIO EcadCanvas::draw(const EcadMirror& doc, const std::vector<EcadViola
         wantFit_ = false;
     }
 
-    // Background fill (the light "studio" canvas, same idea as the 3D viewport in both themes).
+    // Background fill (the same canvas tone as the 3D viewport).
     dl_->AddRectFilled(imgMin_, ImVec2(imgMin_.x + avail.x, imgMin_.y + avail.y),
                        col(ui::palette.viewportBottom));
 

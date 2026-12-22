@@ -448,25 +448,6 @@ struct RibbonGroup {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-// Glass v2.1: the ribbon stays a SOLID chrome band (locked design — no frosting over the
-// viewport), but it subtly adopts the Global glass group's user tint so the shell follows the
-// Appearance config. Quiet by design: 35% of the resolved tintStrength, hue/sat from the config,
-// value + alpha of the base palette role preserved. Out of the box (strength 0) this returns the
-// palette color unchanged, so the default look is byte-identical.
-static ImVec4 ribbon_chromeTint(const float base[4]) {
-    const ui::GlassStyleResolved& gs = ui::glassStyleResolved(ui::GlassGroup::Global);
-    ImVec4 c(base[0], base[1], base[2], base[3]);
-    if (gs.tintStrength <= 0.001f || gs.tintSat <= 0.001f) return c;
-    float h, sat, v;
-    ImGui::ColorConvertRGBtoHSV(c.x, c.y, c.z, h, sat, v);
-    float tr, tg, tb;
-    ImGui::ColorConvertHSVtoRGB(gs.tintHue / 360.0f, gs.tintSat, v, tr, tg, tb);
-    const float m = ImClamp(gs.tintStrength * 0.35f, 0.0f, 1.0f);
-    c.x += (tr - c.x) * m;
-    c.y += (tg - c.y) * m;
-    c.z += (tb - c.z) * m;
-    return c;
-}
 // Press feedback scrim: the palette's drop-shadow role at a light alpha, so "click-down" darkening
 // is the same wash on every ribbon button size.
 static ImU32 ribbon_pressScrim() {
@@ -1936,7 +1917,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     // tooltip does the same via a transparent PopupBg. Keep the chrome-tint hue (so the band still
     // follows the Global glass tint) but drop its alpha; the glass fill/shine/border supply the
     // surface. See docs/dev/gui-theme-layout.md.
-    ImVec4 ribbonBase = ribbon_chromeTint(palette.ribbonBg);
+    ImVec4 ribbonBase(palette.ribbonBg[0], palette.ribbonBg[1], palette.ribbonBg[2], palette.ribbonBg[3]);
     ribbonBase.w = 0.0f;
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ribbonBase);
 

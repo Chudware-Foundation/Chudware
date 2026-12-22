@@ -173,8 +173,10 @@ public:
     void setBackground(float tr, float tg, float tb, float br, float bg, float bb);
     // 3-stop vertical background gradient (top / mid-band ~55% / bottom floor glow).
     void setBackground3(const float top[3], const float mid[3], const float bot[3]);
-    // Feature-edge color + screen-space line width (px); width is scaled by the supersample factor.
-    void setEdgeStyle(float r, float g, float b, float widthPx);
+    // Feature-edge colors + screen-space line width (px); width is scaled by the supersample
+    // factor. `shaded` is drawn over shaded bodies, `line` over the background (wireframe and
+    // hidden-line styles).
+    void setEdgeStyle(const float shaded[3], const float line[3], float widthPx);
     // Fallback body color used when a body carries no explicit color (palette.partDefault).
     void setDefaultPartColor(float r, float g, float b);
     // Soft contact-shadow blob color + peak alpha (alpha falls to 0 at the blob rim).
@@ -773,7 +775,8 @@ private:
     float bgTop_[3] = {0.957f, 0.965f, 0.976f};
     float bgMid_[3] = {0.851f, 0.867f, 0.894f};
     float bgBot_[3] = {0.933f, 0.941f, 0.953f};
-    float edgeColor_[3] = {0.090f, 0.100f, 0.120f};
+    float edgeColor_[3] = {0.090f, 0.100f, 0.120f};       // over shaded bodies
+    float edgeLineColor_[3] = {0.090f, 0.100f, 0.120f};   // over the background
     float edgeWidthPx_ = 1.6f;
     float defaultPart_[3] = {0.776f, 0.792f, 0.847f};
     float groundShadow_[4] = {0.20f, 0.22f, 0.26f, 0.35f};

@@ -248,7 +248,7 @@ render::DocThumbStyle thumbStyle() {
         s.bgTop[i] = palette.viewportTop[i];
         s.bgMid[i] = palette.viewportMid[i];
         s.bgBot[i] = palette.viewportBottom[i];
-        s.edge[i]  = palette.viewportEdge[i];
+        s.edge[i]  = palette.modelEdge[i];
     }
     return s;
 }

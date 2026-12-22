@@ -48,7 +48,7 @@ const Step kSteps[] = {
 
     {"The File menu",
      "Create, open, import, save and export documents here. Recent files, View options "
-     "(ribbon, panels, light theme, Reset layout) and searchable help live in this menu too.",
+     "(ribbon, panels, themes, Reset layout) and searchable help live in this menu too.",
      "title.file", -1, -1,
      {"New part: Ctrl+N. Open: Ctrl+O. Save: Ctrl+S.",
       "Export writes STEP, IGES, STL, 3MF, glTF, DXF and more."}},
@@ -163,7 +163,7 @@ const Step kSteps[] = {
     {"Settings",
      "Make Chudware yours.",
      "title.settings|title.more", -1, -1,
-     {"Appearance: theme, glass and motion.",
+     {"Appearance: theme, UI scale, glass and motion.",
       "Document: units, display quality and configurations.",
       "Workspace and Integrations: the project folder and cloud mirroring.",
       "AI: providers, models and Copilot behavior.",

@@ -19,7 +19,14 @@ struct Fonts {
 };
 
 // Canonical theme identifiers.
-enum class Theme { Dark, Light };
+enum class Theme { Dark, Light, ScootPurple };
+inline constexpr Theme kThemes[] = {Theme::Light, Theme::Dark, Theme::ScootPurple};   // menu order
+
+// config.json "theme" value and the name shown in Settings and the View menu. An unknown saved
+// name loads as Dark.
+const char* themeId(Theme t);
+const char* themeLabel(Theme t);
+Theme       themeFromId(const std::string& id);
 
 // Shared Measure reference and Interference emphasis colors, matching the MCP view.
 extern const float evalEmphasisPalette[10][4];
@@ -66,9 +73,8 @@ struct Palette {
     float textDisabled[4]  = {0.471f,0.502f,0.549f, 1};
 
     // ---- accent (PRIMARY: what an operation PRODUCED) ----
-    // Shared by both palettes and user-overridable — see setAccentColors. Dim/Soft/Mid are
-    // DERIVED from the base at install time; the literals below are only the out-of-box pair
-    // (#F28216 orange / #0078D7 blue) so a default-constructed Palette matches what ships.
+    // Each theme owns its pair; Dim/Soft/Mid are DERIVED from the base when the theme is filled.
+    // The literals below are the dark theme's (#F28216 orange / #0078D7 blue).
     float accent[4]        = {0.949f,0.510f,0.086f, 1};   // orange #F28216
     float accentDim[4]     = {0.664f,0.357f,0.060f, 1};
     float accentSoft[4]    = {0.949f,0.510f,0.086f, 0.22f};
@@ -94,15 +100,18 @@ struct Palette {
     float frameBgActive[4] = {0.192f,0.224f,0.271f, 1};
 
     // ---- viewport ----
-    // C25: the 3D viewport is light in BOTH themes (SolidWorks studio look).
+    // The 3D viewport follows the theme: a light studio in Light, dark in Dark, medium-dark grey in
+    // Scoot Purple. Ink drawn over it (viewportEdge, sketch*, dimension roles) contrasts with it;
+    // modelEdge is drawn on shaded bodies, which are light in every theme.
     float viewportTop[4]   = {0.957f,0.965f,0.976f, 1};   // bg gradient top    (#F4F6F9)
     float viewportMid[4]   = {0.851f,0.867f,0.894f, 1};   // bg gradient mid    (#D9DDE4)
     float viewportBottom[4]= {0.933f,0.941f,0.953f, 1};   // bg floor glow      (#EEF0F3)
-    float viewportEdge[4]  = {0.090f,0.100f,0.120f, 1};   // model feature-edge lines
+    float viewportEdge[4]  = {0.090f,0.100f,0.120f, 1};   // lines drawn over the background
+    float modelEdge[4]     = {0.090f,0.100f,0.120f, 1};   // feature edges on shaded bodies
     float partDefault[4]   = {0.776f,0.792f,0.847f, 1};   // default body color (#C6CAD8)
     float groundShadow[4]  = {0.200f,0.220f,0.260f, 0.35f}; // soft contact shadow (a = max)
     float overlayBg[4]     = {0.039f,0.055f,0.075f, 0.843f}; // pill overlays on 3D view
-    float overlayBorder[4] = {0.949f,0.510f,0.086f, 0.275f};   // accent-derived (setAccentColors)
+    float overlayBorder[4] = {0.949f,0.510f,0.086f, 0.275f};   // accent-derived
     float overlayText[4]   = {0.886f,0.906f,0.941f, 0.941f};
     // W4-K: SolidWorks-style datum planes — subtle light-blue translucent fill + thin blue
     // outline (alpha in [3] is the base; the renderer scales it per emphasis state).
@@ -143,23 +152,27 @@ struct Palette {
     // ---- C18 sketch mode ----
     float sketchUnder[4]   = {0.337f,0.612f,0.960f, 1};   // under-defined entity (SW-style blue)
     float sketchGrid[4]    = {0.520f,0.560f,0.620f, 0.18f}; // faint sketch grid lines
-    // C40: ink drawn ON the 3D viewport (which is light in BOTH themes) — fully-defined
-    // entities and dimension lines/text must be dark like SolidWorks, never the panel text
-    // role (near-white in the dark theme = invisible on the white canvas).
+    // C40: ink drawn ON the 3D viewport: fully-defined entities and dimension lines/text. It
+    // contrasts with the viewport gradient, never with the panels.
     float sketchInk[4]     = {0.090f,0.100f,0.125f, 1};   // fully-defined entities, dim text
     float sketchDimLine[4] = {0.165f,0.184f,0.220f, 1};   // dim/extension lines + arrows
-    // C41: relation-badge chips (SolidWorks-like): light green fill + darker green border;
-    // the glyph itself is drawn with sketchInk (dark on the light canvas in both themes).
+    // C41: relation-badge chips (SolidWorks-like): green fill + border that sketchInk, which
+    // draws the glyph, reads on.
     float sketchRelBg[4]     = {0.550f,0.780f,0.550f, 0.90f};
     float sketchRelBorder[4] = {0.300f,0.520f,0.300f, 1};
     // C49: sketch inference ink (dashed alignment lines + snap markers). Amber so it reads on
-    // the light canvas in both themes and never collides with the under-defined blue.
+    // every canvas and never collides with the under-defined blue.
     float sketchInfer[4]     = {0.950f,0.650f,0.200f, 0.85f};
     // Associative Convert Entities — entities owned by an external ref render in a
     // distinct violet (fully-defined ink would hide their provenance); a STALE ref (source no
     // longer resolves; last-good geometry kept) renders dashed in the warning amber.
     float sketchExternal[4]      = {0.500f,0.380f,0.820f, 1};   // live external-ref entities
     float sketchExternalStale[4] = {0.953f,0.610f,0.220f, 1};   // stale (dashed) entities
+
+    // ---- drawing sheet: white paper with dark ink in every theme ----
+    float sheetPaper[4]    = {0.957f,0.965f,0.976f, 1};
+    float sheetInk[4]      = {0.090f,0.100f,0.125f, 1};
+    float sheetLine[4]     = {0.165f,0.184f,0.220f, 1};
 
     // ---- status ----
     // statusOk is SUCCESS, not brand: it used to be the accent literal verbatim, so a user
@@ -176,7 +189,7 @@ struct Palette {
     float consoleDim[4]    = {0.620f,0.660f,0.720f, 1};
 
     // ---- code / diff ----
-    float chipBg[4]        = {0.949f,0.510f,0.086f, 0.30f};   // accent-derived (setAccentColors)
+    float chipBg[4]        = {0.949f,0.510f,0.086f, 0.30f};   // accent-derived
     float codeBg[4]        = {0.055f,0.065f,0.085f, 1};
     // NOTE: proseBg is ≈ the Copilot pane's dark base (windowBg ~0.082) since the panes
     // went opaque-dark, so prose cards now read by their BORDER, not fill contrast. If chat
@@ -262,21 +275,8 @@ struct Palette {
 // Must be called after ImGui::CreateContext() and whenever the theme is toggled.
 void applyTheme(Theme t, float scale = 1.0f);
 
-// Out-of-box accent pair. PRIMARY is the color an operation's RESULT is drawn in (and the hue the
-// baked 3D ribbon tiles paint new geometry with); SECONDARY is the direction cue (arrows, axes,
-// annotation). Settings persists the user's override; these are the values it falls back to and
-// the values the Appearance tab's "Reset to defaults" restores.
-extern const float kDefaultAccentPrimary[3];    // #F28216 orange
-extern const float kDefaultAccentSecondary[3];  // #0078D7 blue
-
-// Install an accent pair: writes the accent*/accent2* families plus every accent-DERIVED wash
-// (selection, hover, overlay border, chip fill, tree hover), re-points the ~18 accent-dependent
-// ImGuiCol slots, and retints the baked icon atlas via ui::recolorIconAtlas so the ribbon tracks
-// the chrome. The pair is remembered and re-installed by applyTheme(), because a theme switch
-// re-runs the palette fill and would otherwise stomp the user's colors back to the default.
-// Call once at startup (after loadSettings AND loadIcons) and on every Appearance-tab edit.
-// GUI thread only.
-void setAccentColors(const float primary[3], const float secondary[3]);
+// The palette a theme would install, without applying it (theme previews in Settings).
+Palette themePalette(Theme t);
 
 Fonts loadFonts(const std::string& assetsDir, float pxScale = 1.0f);
 
@@ -384,6 +384,9 @@ extern Palette palette;
 // The active theme — readable from any code that needs to branch on dark vs. light.
 extern Theme activeTheme;
 
+// Range of the user's own zoom (Settings::uiScale), applied on top of the display's scaling.
+inline constexpr float kUiScaleMin = 0.75f, kUiScaleMax = 2.0f;
+
 // The active UI content scale (1.0 at 100% DPI, 1.5 at 150%, etc). Set by applyTheme().
 // Custom-drawn widgets (e.g. the ribbon) multiply their pixel geometry by this so it tracks
 // the pre-scaled font atlas. Prefer this over ImGui::GetIO().FontGlobalScale, which the app
@@ -411,9 +414,6 @@ enum class GlassGroup : uint8_t { Global = 0, FeatureManager, Copilot, Hud, Coun
 // resolve to the built-in default shown in the trailing comment. Default-constructed GlassStyle
 // == today's glass GEOMETRY/opacity with dynamic color ON (the out-of-box look).
 struct GlassStyle {
-    float tintHue           = -1.f;   // scrim hue, degrees 0..360; <0 inherit (Global: 210)
-    float tintSat           = -1.f;   // scrim saturation 0..1; <0 inherit (Global: 0 = neutral)
-    float tintStrength      = -1.f;   // 0..1 tint mix into the scrim; <0 inherit (Global: 0)
     int   glassLevel        = -1;     // 0..3 forces UltraThin..Thick; -1 inherit (Global: call-site level)
     float opacityMul        = -1.f;   // scrim-alpha multiplier 0.25..2; <0 inherit (Global: 1)
     float rounding          = -1.f;   // logical dp override; <0 inherit (Global: call-site rounding)
@@ -438,7 +438,7 @@ const GlassConfig& glassConfig();
 // Fully-resolved (sentinel-free) style for a group, cached by setGlassConfig(). Safe to call
 // before the first setGlassConfig (static defaults == default config resolution).
 struct GlassStyleResolved {
-    float tintHue = 210.f, tintSat = 0.f, tintStrength = 0.f;
+    float tintHue = 210.f, tintSat = 0.f, tintStrength = 0.f;   // written by dynamic color only
     int   glassLevel = -1;          // -1 = keep the call-site GlassLevel
     float opacityMul = 1.f;
     float rounding = -1.f;          // -1 = keep the call-site rounding
@@ -460,7 +460,7 @@ struct AdaptiveSurface {
     // by glassText()/glassIconHalo() halo alpha. 0 = today's halo.
     float contrastBoost = 0.f;
     // Tone pinned to the active theme (palette chrome) rather than sampled from the backdrop —
-    // adaptivePanel() sets it for every non-HUD surface in the dark theme. glassPanel() then paints
+    // adaptivePanel() sets it for every non-HUD surface. glassPanel() then paints
     // the layered theme glass instead of the (light) viewport backdrop image.
     bool themeTone = false;
 };
@@ -519,9 +519,9 @@ AdaptiveSurface adaptiveSurface(float avgLuminance, GlassGroup group = GlassGrou
 // call every frame; live AND fallback results are idempotent within a frame, GUI thread only.
 // Missing readbacks retain the last live contrast pair while the backdrop remains live.
 // `group` selects GlassStyle; pass the SAME group every frame for a given id.
-// Dark theme: every group except Hud resolves to the theme surface (palette fallback,
-// themeTone = true) — panes, pinned columns and dialogs follow the theme; only the HUD chips
-// drawn ON the viewport (light studio gradient in both themes) keep sampling the backdrop.
+// Every group except Hud resolves to the theme surface (palette fallback, themeTone = true): panes,
+// pinned columns and dialogs follow the theme; only the HUD chips drawn ON the viewport keep
+// sampling the backdrop.
 const AdaptiveSurface& adaptivePanel(ImGuiID id, const ImRect& rect,
                                      GlassGroup group = GlassGroup::Global);
 
@@ -533,10 +533,9 @@ void glassPanel(ImDrawList* dl, const ImRect& rect, GlassLevel level, float roun
                 const AdaptiveSurface& surf, float alpha = 1.f);
 
 // Pinned overlay column surface (FeatureManager / Copilot columns, whose windows are
-// NoBackground). Light theme: paints nothing — the column stays transparent over the light
-// viewport and only its rows/cards carry glass. Dark theme: one theme glass slab over the whole
-// column, so its theme-toned (light) ink never lands on the light viewport. Call right after the
-// column's Begin, before any content, with the window rect and the column's group.
+// NoBackground): one theme glass slab over the whole column, so its ink and edge never depend on
+// the viewport behind it. Call right after the column's Begin, before any content, with the window
+// rect and the column's group.
 void pinnedColumnSurface(ImDrawList* dl, const ImRect& rect, GlassGroup group);
 
 // Draw text with a contrast halo (1px offset soft shadow in the opposite tone) — for text

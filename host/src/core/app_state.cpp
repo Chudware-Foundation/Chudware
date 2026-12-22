@@ -659,6 +659,9 @@ void loadSettings(Settings& s) {
         safely([&] { s.contextWindow = j.value("context_window", 0); });
         safely([&] { s.systemPrompt = j.value("system_prompt", ""); });
         safely([&] { s.theme = j.value("theme", "light"); });
+        safely([&] {
+            s.uiScale = std::clamp(j.value("ui_scale", 1.0f), ui::kUiScaleMin, ui::kUiScaleMax);
+        });
         safely([&] { s.orthographic = j.value("orthographic", true); });
         safely([&] {
             s.displayQuality = j.value("display_quality", std::string("fine"));
@@ -692,9 +695,6 @@ void loadSettings(Settings& s) {
                     auto go = gl.value(kGlassGroupKey[gi], nlohmann::json::object());
                     if (!go.is_object()) continue;
                     ui::GlassStyle& g = s.glassCfg.group[gi];
-                    g.tintHue           = go.value("tint_hue", g.tintHue);
-                    g.tintSat           = go.value("tint_sat", g.tintSat);
-                    g.tintStrength      = go.value("tint_strength", g.tintStrength);
                     g.glassLevel        = go.value("glass_level", g.glassLevel);
                     g.opacityMul        = go.value("opacity", g.opacityMul);
                     g.rounding          = go.value("rounding", g.rounding);
@@ -718,26 +718,6 @@ void loadSettings(Settings& s) {
             const int motion = app.contains("brand_motion") && app["brand_motion"].is_number_integer()
                                    ? app["brand_motion"].get<int>() : 0;
             s.brandMotion = motion == 1 || motion == 2 ? motion : 0;
-            // User accent pair ("appearance.accent.primary"/".secondary", 3-element arrays).
-            // Absent or malformed (wrong length / non-numeric) leaves the Settings default in
-            // place, so a hand-edited config can never paint the whole UI black.
-            {
-                auto ac = app.is_object() ? app.value("accent", nlohmann::json::object())
-                                          : nlohmann::json::object();
-                auto rgb = [&ac](const char* key, float dst[3]) {
-                    if (!ac.is_object()) return;
-                    auto it = ac.find(key);
-                    if (it == ac.end() || !it->is_array() || it->size() != 3) return;
-                    float v[3];
-                    for (size_t i = 0; i < 3; ++i) {
-                        if (!(*it)[i].is_number()) return;
-                        v[i] = std::clamp((*it)[i].get<float>(), 0.0f, 1.0f);
-                    }
-                    dst[0] = v[0]; dst[1] = v[1]; dst[2] = v[2];
-                };
-                rgb("primary",   s.accentPrimary);
-                rgb("secondary", s.accentSecondary);
-            }
         }
         // Pinned-column vertical-collapse state.
         safely([&] { s.fmCollapsed = j.value("fm_collapsed", false); });
@@ -1439,6 +1419,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
     if (s.contextWindow > 0) j["context_window"] = s.contextWindow;
     if (!s.systemPrompt.empty()) j["system_prompt"] = s.systemPrompt;
     j["theme"] = s.theme;
+    j["ui_scale"] = s.uiScale;
     j["orthographic"] = s.orthographic;
     j["display_quality"] = s.displayQuality;
     j["sketch_drag_snap_relations"] = s.sketchDragSnapRelations;
@@ -1454,9 +1435,6 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         for (size_t gi = 0; gi < (size_t)ui::GlassGroup::Count; ++gi) {
             const ui::GlassStyle& g = s.glassCfg.group[gi];
             nlohmann::json go = nlohmann::json::object();
-            if (g.tintHue           != def.tintHue)           go["tint_hue"] = g.tintHue;
-            if (g.tintSat           != def.tintSat)           go["tint_sat"] = g.tintSat;
-            if (g.tintStrength      != def.tintStrength)      go["tint_strength"] = g.tintStrength;
             if (g.glassLevel        != def.glassLevel)        go["glass_level"] = g.glassLevel;
             if (g.opacityMul        != def.opacityMul)        go["opacity"] = g.opacityMul;
             if (g.rounding          != def.rounding)          go["rounding"] = g.rounding;
@@ -1470,19 +1448,6 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         if (!glassJ.empty()) appJ["glass"] = glassJ;
         if (s.brandAnim != 0) appJ["brand_anim"] = s.brandAnim;
         if (s.brandMotion != 0) appJ["brand_motion"] = s.brandMotion;
-        // Accent pair: same omit-when-default rule as the glass sentinels. Exact compare against
-        // the shipped defaults, not an epsilon — the picker writes whatever ColorEdit3 produced,
-        // and "Reset to defaults" copies the constants back byte-for-byte.
-        {
-            nlohmann::json accentJ = nlohmann::json::object();
-            auto emitIfMoved = [&accentJ](const char* key, const float v[3], const float def[3]) {
-                if (v[0] == def[0] && v[1] == def[1] && v[2] == def[2]) return;
-                accentJ[key] = {v[0], v[1], v[2]};
-            };
-            emitIfMoved("primary",   s.accentPrimary,   ui::kDefaultAccentPrimary);
-            emitIfMoved("secondary", s.accentSecondary, ui::kDefaultAccentSecondary);
-            if (!accentJ.empty()) appJ["accent"] = accentJ;
-        }
         if (!appJ.empty()) j["appearance"] = appJ;
     }
     // Pinned-column vertical-collapse state.

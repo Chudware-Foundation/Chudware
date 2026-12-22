@@ -792,25 +792,6 @@ static float aiEditorHeight(float reserved) {
 }
 
 
-// Apply a dark/light theme immediately (settings.theme persists on Save) and sync the viewport
-// background. Shared by the General-tab theme control. MUST pass st.scale: applyTheme re-seeds all
-// style-vars to base and only multiplies them by the scale argument (ScaleAllSizes) — passing 1.0f
-// on a HiDPI display collapses every padding/rounding to 100% while the pre-scaled fonts stay large,
-// and clobbers ui::uiScale, desyncing every custom-drawn widget. (Was hardcoded 1.0f — bug.)
-static void applyThemeNow(AppState& st, bool light) {
-    ui::Theme next = light ? ui::Theme::Light : ui::Theme::Dark;
-    ui::applyTheme(next, st.scale);
-    st.settings.theme = light ? "light" : "dark";
-    // Persist immediately: the checkbox is labeled "saved immediately" and the View-menu copy
-    // already saves on toggle — without this, toggle-then-Cancel applied the theme in memory
-    // but lost it on restart (audit P1).
-    saveSettings(st.settings);
-    if (st.renderer)
-        st.renderer->setBackground(
-            ui::palette.viewportTop[0], ui::palette.viewportTop[1], ui::palette.viewportTop[2],
-            ui::palette.viewportBottom[0], ui::palette.viewportBottom[1],
-            ui::palette.viewportBottom[2]);
-}
 // ---- Subscription accounts (Settings → AI → Providers → Accounts) ------------
 // Drives subscription_switch / subscription_login / subscription_logout. The model, the
 // parsing and the subscription_accounts/subscription_status/subscription_usage polls live in
@@ -7069,11 +7050,12 @@ const SettingsEntry kSettingsEntries[] = {
     { "Theme",                    "Appearance",   0 },
     { "Light theme",              "Appearance",   0 },
     { "Dark theme",               "Appearance",   0 },
+    { "Scoot Purple theme",       "Appearance",   0 },
+    { "UI scale",                 "Appearance",   0 },
+    { "Text size",                "Appearance",   0 },
     { "Brand mark",               "Appearance",   SettingsAppearance },
     { "Reduced motion",           "Appearance",   SettingsAppearance },
     { "Liquid glass",             "Appearance",   0 },
-    { "Glass tint",               "Appearance",   0 },
-    { "Tint strength",            "Appearance",   0 },
     { "Glass level",              "Appearance",   0 },
     { "Glass opacity",            "Appearance",   0 },
     { "Corner rounding",          "Appearance",   0 },
@@ -7215,9 +7197,36 @@ const SettingsEntry kSettingsEntries[] = {
 const int kSettingsEntryCount =
     (int)(sizeof(kSettingsEntries) / sizeof(kSettingsEntries[0]));
 
+// A small picture of the app in `theme`: title strip, side panel, model and accent button.
+static void drawThemePreview(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ui::Theme theme) {
+    const ui::Palette p = ui::themePalette(theme);
+    const auto col = [](const float c[4]) { return ui::Palette::toU32(c); };
+    const float s = ui::uiScale, w = mx.x - mn.x, h = mx.y - mn.y;
+    const float top = mn.y + h * 0.20f, side = mn.x + w * 0.34f, pad = 6.0f * s;
+    dl->AddRectFilled(mn, mx, col(p.viewportMid), 6.0f * s);
+    dl->AddRectFilled(ImVec2(mn.x, top), ImVec2(side, mx.y), col(p.panelBg), 6.0f * s,
+                      ImDrawFlags_RoundCornersBottomLeft);
+    dl->AddRectFilled(mn, ImVec2(mx.x, top), col(p.headerBg), 6.0f * s, ImDrawFlags_RoundCornersTop);
+    const float line = 3.0f * s;
+    for (int i = 0; i < 3; ++i) {
+        const float y = top + pad + i * (line + 5.0f * s);
+        dl->AddRectFilled(ImVec2(mn.x + pad, y), ImVec2(side - pad - i * 3.0f * s, y + line),
+                          col(i == 0 ? p.text : p.textDim), line * 0.5f);
+    }
+    const ImVec2 c((side + mx.x) * 0.5f, (top + mx.y) * 0.5f);
+    const float r = h * 0.17f;
+    dl->AddRectFilled(ImVec2(c.x - r * 1.4f, c.y - r), ImVec2(c.x + r * 1.4f, c.y + r),
+                      col(p.partDefault), 2.0f * s);
+    dl->AddRect(ImVec2(c.x - r * 1.4f, c.y - r), ImVec2(c.x + r * 1.4f, c.y + r),
+                col(p.viewportEdge), 2.0f * s, 0, 1.0f * s);
+    dl->AddRectFilled(ImVec2(mn.x + pad, mx.y - pad - 8.0f * s), ImVec2(side - pad, mx.y - pad),
+                      col(p.accent), 3.0f * s);
+    dl->AddRect(mn, mx, col(ui::activeTheme == theme ? ui::palette.accent : ui::palette.controlBorder),
+                6.0f * s, 0, (ui::activeTheme == theme ? 2.0f : 1.0f) * s);
+}
+
 // ---- Settings page: Appearance ----
-// The canonical theme control lives here (moved from General; the View-menu item
-// stays a synced shortcut). The glass knobs edit Settings::glassCfg per group and
+// The canonical theme control lives here (the View-menu items are synced shortcuts). The glass knobs edit Settings::glassCfg per group and
 // live-apply via ui::setGlassConfig + persist via saveSettings on every change —
 // so the persisted "appearance.glass" block is no longer a dead round-trip.
 static void drawAppearancePage(AppState& st) {
@@ -7225,60 +7234,41 @@ static void drawAppearancePage(AppState& st) {
     const float sc = ui::uiScale;
     settingsTabBodyBegin("##tab_appearance");
     settingsGlassSectionBegin("##app_theme", "Theme", 0.0f, /*first=*/true);
-    bool isLight = (ui::activeTheme == ui::Theme::Light);
-    if (ui::kit::checkbox("app_light", "Light theme", &isLight))
-        applyThemeNow(st, isLight);
-    dimText("Switches the whole UI between the dark and light palettes. "
-            "Saved immediately.");
+    // Radio buttons keep keyboard selection and its focus ring; the pictures are click targets too.
+    constexpr int kThemeCount = (int)IM_ARRAYSIZE(ui::kThemes);
+    const int themeCols = std::clamp(int(ImGui::GetContentRegionAvail().x / (150.0f * sc)), 1,
+                                     kThemeCount);
+    if (ImGui::BeginTable("##themes", themeCols, ImGuiTableFlags_SizingStretchSame)) {
+        for (ui::Theme theme : ui::kThemes) {
+            ImGui::TableNextColumn();
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            const float width = ImMin(ImGui::GetContentRegionAvail().x, 220.0f * sc);
+            const ImVec2 size(width, width * 0.56f);
+            ImGui::Dummy(size);
+            const bool clicked = ImGui::IsItemClicked();
+            drawThemePreview(ImGui::GetWindowDrawList(), pos,
+                             ImVec2(pos.x + size.x, pos.y + size.y), theme);
+            if (ImGui::RadioButton(ui::themeLabel(theme), ui::activeTheme == theme) || clicked)
+                ui::selectTheme(st, theme);
+        }
+        ImGui::EndTable();
+    }
     settingsGlassSectionEnd();
 
-    settingsGlassSectionBegin("##app_accent", "Accent colors");
-    dimText("Primary is the color a modeling operation's result is drawn in \xe2\x80\x94 "
-            "the same role the 3D ribbon icons bake their new geometry with. Secondary "
-            "is the direction cue: arrows, axes, annotation. The ribbon retints as you "
-            "drag. Saved immediately.");
-    ImGui::Dummy(ImVec2(0, 4 * sc));
+    settingsGlassSectionBegin("##app_scale", "UI scale");
     {
-        bool accentChanged = false;
-        // Same aligned label column as the glass rows below.
-        const float accLabelW = 150.0f * sc;
-        auto accentRow = [&](const char* label) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
-            ImGui::SameLine(accLabelW);
-        };
-        accentRow("Primary");
-        if (ImGui::ColorEdit3("##accentprimary", settings.accentPrimary,
-                              ImGuiColorEditFlags_NoInputs))
-            accentChanged = true;
-        ImGui::SameLine();
-        dimText("(extrudes, bosses \xe2\x80\x94 what the operation produced)");
-        accentRow("Secondary");
-        if (ImGui::ColorEdit3("##accentsecondary", settings.accentSecondary,
-                              ImGuiColorEditFlags_NoInputs))
-            accentChanged = true;
-        ImGui::SameLine();
-        dimText("(direction arrows, axes, dimensions)");
-        ImGui::Dummy(ImVec2(0, 4 * sc));
-        // "##accent" only disambiguates the ImGui id: the Liquid Glass section below
-        // has a button with the identical visible label, and two same-label buttons in
-        // one window share an id (the second one becomes unclickable).
-        if (ui::kit::secondaryButton("Reset to defaults##accent", true, nullptr, ImVec2(150.0f * sc, 28.0f * sc))) {
-            std::memcpy(settings.accentPrimary, ui::kDefaultAccentPrimary,
-                        sizeof(settings.accentPrimary));
-            std::memcpy(settings.accentSecondary, ui::kDefaultAccentSecondary,
-                        sizeof(settings.accentSecondary));
-            accentChanged = true;
+        static const float kScales[] = {0.75f, 0.90f, 1.0f, 1.10f, 1.25f, 1.50f, 1.75f, 2.0f};
+        static const char* kScaleLabels[] = {"75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%"};
+        // A hand-edited value between two presets shows as the nearest one.
+        int pick = 0;
+        for (int i = 1; i < IM_ARRAYSIZE(kScales); ++i)
+            if (std::fabs(kScales[i] - settings.uiScale) < std::fabs(kScales[pick] - settings.uiScale))
+                pick = i;
+        if (ui::kit::fieldEnum("ui_scale", "Size", &pick, kScaleLabels, IM_ARRAYSIZE(kScales))) {
+            settings.uiScale = kScales[pick];   // the frame loop rebuilds fonts and spacing
+            saveSettings(settings);
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Restore the shipped orange / blue pair");
-        if (accentChanged) {
-            // Live-apply, matching the glass pair below: setAccentColors rewrites the
-            // palette, the accent-derived ImGuiCol slots and the baked icon atlas in one
-            // call, so the whole UI tracks the drag. The save follows the drag's end.
-            ui::setAccentColors(settings.accentPrimary, settings.accentSecondary);
-            s_appearanceSavePending = true;
-        }
+        dimText("Resizes text, icons and panels, on top of your display's own scaling. Saved immediately.");
     }
     settingsGlassSectionEnd();
 
@@ -7329,8 +7319,7 @@ static void drawAppearancePage(AppState& st) {
 
     settingsGlassSectionBegin("##app_glass", "Liquid Glass");
     dimText("Per-surface styling for the glass panels floating over the viewport. "
-            "Dynamic color auto-tints each panel for max contrast against the live "
-            "model; pin a tint below to override it. Saved immediately.");
+            "Colors come from the theme. Saved immediately.");
     ImGui::Dummy(ImVec2(0, 4 * sc));
 
     // Group selector — segmented pills. Global is the inheritance base: the other
@@ -7348,24 +7337,6 @@ static void drawAppearancePage(AppState& st) {
     bool glassChanged = false;
 
     ImGui::Dummy(ImVec2(0, 6 * sc));
-    // Tint is hue+saturation only (brightness comes from the glass level/opacity),
-    // so edit it through an HSV swatch with the value channel pinned at 1.
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Tint color");
-    ImGui::SameLine();
-    {
-        float rgb[3];
-        ImGui::ColorConvertHSVtoRGB(res.tintHue / 360.0f, res.tintSat, 1.0f,
-                                    rgb[0], rgb[1], rgb[2]);
-        if (ImGui::ColorEdit3("##glasstint", rgb, ImGuiColorEditFlags_NoInputs)) {
-            float h, s2, v;
-            ImGui::ColorConvertRGBtoHSV(rgb[0], rgb[1], rgb[2], h, s2, v);
-            g.tintHue = h * 360.0f;
-            g.tintSat = s2;
-            glassChanged = true;
-        }
-        dimText("Choose a color, then set its strength below.");
-    }
     // The kit pairs each track with a validated numeric field and wraps it on narrow panes.
     // Apply live drag changes and explicit commits without pinning inherited values on view.
     auto glassSlider = [&](const char* id, const char* label, float current, float& stored,
@@ -7378,8 +7349,6 @@ static void drawAppearancePage(AppState& st) {
             glassChanged = true;
         }
     };
-    glassSlider("glassstrength", "Tint strength", res.tintStrength, g.tintStrength,
-                0.0f, 1.0f, 3, nullptr, "0 to 1");
     {
         static const char* kLevels[] = {"Automatic", "Ultra thin", "Thin",
                                         "Regular", "Thick"};
@@ -7403,8 +7372,8 @@ static void drawAppearancePage(AppState& st) {
         g.dynamicColor = dyn ? 1 : 0;
         glassChanged = true;
     }
-    dimText("On (default): each panel samples the live viewport and steers its tint "
-            "for legibility. Off: the pinned tint above is used as-is.");
+    dimText("On (default): controls drawn over the model sample it and adjust their tint "
+            "for legibility.");
 
     ImGui::Dummy(ImVec2(0, 4 * sc));
     if (ui::kit::secondaryButton("Reset to defaults", true, nullptr, ImVec2(150.0f * sc, 28.0f * sc))) {
@@ -9739,6 +9708,16 @@ static void openSettingsRoute(AppState& st, int route) {
 }
 
 namespace ui {
+
+// MUST pass st.scale: applyTheme re-seeds all style-vars to base and only multiplies them by the
+// scale argument (ScaleAllSizes). Passing 1.0f on a HiDPI display collapses every padding/rounding
+// to 100% while the pre-scaled fonts stay large, and clobbers ui::uiScale. The frame loop pushes
+// the new viewport colors to the renderer.
+void selectTheme(AppState& st, Theme theme) {
+    ui::applyTheme(theme, st.scale);
+    st.settings.theme = ui::themeId(theme);
+    saveSettings(st.settings);
+}
 
 // settings_modal.h publishes drawHarnessSessionKnobs as ui::drawHarnessSessionKnobs (the AI
 // workspace reuses the same Options-tab run-behavior grid), but the definition above lives in

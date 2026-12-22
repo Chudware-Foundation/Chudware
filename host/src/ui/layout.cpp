@@ -674,8 +674,7 @@ void drawLeftPane(AppState& st,
                                      nullptr, lpFlags);
     ImGui::PopStyleVar(2);
     if (!lpOpen) { ImGui::End(); return; }
-    // Dark theme: one theme glass slab under the whole column (no-op in light, where the column
-    // stays transparent over the viewport). Painted first so the resize hairline and every row
+    // One theme glass slab under the whole column. Painted first so the resize hairline and every row
     // draw above it; its surface matches the theme-toned ink adaptivePanel hands the column.
     {
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();

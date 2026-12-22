@@ -3720,10 +3720,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // applyTheme() again.
   {
     const char *envTheme = std::getenv("CHUDWARE_THEME");
-    ui::Theme initTheme = ui::Theme::Light;
-    if (envTheme && std::strcmp(envTheme, "dark") == 0)
-      initTheme = ui::Theme::Dark;
-    ui::applyTheme(initTheme, scale);
+    ui::applyTheme(envTheme ? ui::themeFromId(envTheme) : ui::Theme::Light,
+                   scale);
   }
   ui::Fonts fonts = ui::loadFonts(assets, scale);
   startup_trace::mark("fonts loaded");
@@ -3798,9 +3796,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                      ui::palette.viewportBottom[1],
                      ui::palette.viewportBottom[2]};
     renderer.setBackground3(top3, mid3, bot3);
-    renderer.setEdgeStyle(ui::palette.viewportEdge[0],
-                          ui::palette.viewportEdge[1],
-                          ui::palette.viewportEdge[2], 1.6f * ui::uiScale);
+    renderer.setEdgeStyle(ui::palette.modelEdge, ui::palette.viewportEdge,
+                          1.6f * ui::uiScale);
     renderer.setDefaultPartColor(ui::palette.partDefault[0],
                                  ui::palette.partDefault[1],
                                  ui::palette.partDefault[2]);
@@ -3847,6 +3844,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       std::strcmp(std::getenv("CHUDWARE_COPILOT_VIEW"), "help") == 0)
     st.focusHelpTab = true;
   st.scale = scale;
+  // The scale before the user's own zoom (Settings::uiScale) is applied.
+  float displayScale = scale;
   // "Open with" / file association (task 05): a document handed in on the
   // command line is queued on the same deferred open pump the menu / OS
   // file-drop use. The pump holds an open request pending until the worker is
@@ -4003,10 +4002,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // the first frame (idempotent; re-pushed every frame in the loop below so
   // runtime mutations self-heal).
   ui::setGlassConfig(st.settings.glassCfg);
-  // User accent pair: writes the palette + accent-derived ImGuiCol slots and
-  // retints the baked ribbon atlas. Ordered after loadIcons (line ~1939) so the
-  // atlas is decoded and the first retint actually lands.
-  ui::setAccentColors(st.settings.accentPrimary, st.settings.accentSecondary);
   // editor buffer for the system-prompt override (Settings > Agent)
   std::strncpy(st.spBuf.data(), st.settings.systemPrompt.c_str(),
                st.spBuf.size() - 1);
@@ -4025,8 +4020,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     const char *envTheme = std::getenv("CHUDWARE_THEME");
     if (!envTheme) {
       // No env override — use the saved setting.
-      ui::Theme t =
-          (st.settings.theme == "light") ? ui::Theme::Light : ui::Theme::Dark;
+      ui::Theme t = ui::themeFromId(st.settings.theme);
       if (t != ui::activeTheme)
         ui::applyTheme(t, scale);
     }
@@ -5621,13 +5615,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
   auto desiredThemeForFrame = [&st]() {
     static const char *envTheme = std::getenv("CHUDWARE_THEME");
-    if (envTheme) {
-      if (std::strcmp(envTheme, "light") == 0)
-        return ui::Theme::Light;
-      if (std::strcmp(envTheme, "dark") == 0)
-        return ui::Theme::Dark;
-    }
-    return (st.settings.theme == "light") ? ui::Theme::Light : ui::Theme::Dark;
+    return ui::themeFromId(envTheme ? envTheme : st.settings.theme);
   };
   auto styleColorMatchesRole = [](const ImVec4 &c, const float *role) {
     return std::fabs(c.x - role[0]) < 0.006f &&
@@ -7869,27 +7857,33 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // and Settings modal — deliberately ANY run, not just the viewed one.
     bool busy = st.anyRunActive();
 
+    // Dragging the window to a monitor with another DPI, changing the display scale or choosing a
+    // UI scale in Settings re-bakes the fonts and metrics together. Only safe here, between
+    // frames: every ImFont is replaced.
 #ifndef __EMSCRIPTEN__
-    // Dragging the window to a monitor with another DPI (or changing the display scale) re-bakes
-    // the fonts and metrics, so the ribbon and panels keep their physical size. Only safe here,
-    // between frames: every ImFont is replaced.
     if (!shot && !std::getenv("CHUDWARE_SCALE")) {
       float nx = 1.0f, ny = 1.0f;
       glfwGetWindowContentScale(win, &nx, &ny);
       const float now = std::max(nx, ny);
-      if (now >= 0.5f && now <= 4.0f && std::fabs(now - scale) > 0.01f) {
-        scale = now;
-        st.scale = scale;
-        hitLayout.resizeBorder = (int)(6 * scale);
-        ui::applyTheme(ui::activeTheme, scale);
-        ImGui_ImplOpenGL3_DestroyFontsTexture();
-        io.Fonts->Clear();
-        fonts = ui::loadFonts(assets, scale);
-        st.fonts = fonts;
-        ImGui_ImplOpenGL3_CreateFontsTexture();
-      }
+      if (now >= 0.5f && now <= 4.0f)
+        displayScale = now;
     }
 #endif
+    const float wantedScale =
+        std::clamp(displayScale * st.settings.uiScale, 0.5f, 4.0f);
+    if (std::fabs(wantedScale - scale) > 0.01f) {
+      scale = wantedScale;
+      st.scale = scale;
+#ifndef __EMSCRIPTEN__
+      hitLayout.resizeBorder = (int)(6 * scale);
+#endif
+      ui::applyTheme(ui::activeTheme, scale);
+      ImGui_ImplOpenGL3_DestroyFontsTexture();
+      io.Fonts->Clear();
+      fonts = ui::loadFonts(assets, scale);
+      st.fonts = fonts;
+      ImGui_ImplOpenGL3_CreateFontsTexture();
+    }
 
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
@@ -8216,9 +8210,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                        ui::palette.viewportBottom[1],
                        ui::palette.viewportBottom[2]};
       renderer.setBackground3(top3, mid3, bot3);
-      renderer.setEdgeStyle(ui::palette.viewportEdge[0],
-                            ui::palette.viewportEdge[1],
-                            ui::palette.viewportEdge[2], 1.6f * ui::uiScale);
+      renderer.setEdgeStyle(ui::palette.modelEdge, ui::palette.viewportEdge,
+                          1.6f * ui::uiScale);
       renderer.setDefaultPartColor(ui::palette.partDefault[0],
                                    ui::palette.partDefault[1],
                                    ui::palette.partDefault[2]);
