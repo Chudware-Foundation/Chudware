@@ -115,7 +115,8 @@ same private paths; it right-clicks a flat face, a curved face, an edge and an a
 runs the first command of each menu, and presses the Ctrl and Alt number keys, reporting to
 `scratch/selection_actions_shots/report.json`. `ribbon_choices` does the same for the ribbon's own
 buttons, remembered split buttons and optional tabs, reporting to
-`scratch/ribbon_choices_shots/report.json`.
+`scratch/ribbon_choices_shots/report.json`, and `left_column` for the tools and tabs of the left
+column, reporting to `scratch/left_column_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both

@@ -91,6 +91,8 @@ const Step kSteps[] = {
      "assembly open, the Feature Manager tab lists every sketch and feature in build order.",
      "leftpane", ws(WS::Model), AppState::RT_Features,
      {"In the Feature Manager, double-click a feature to edit it, or drag the rollback bar.",
+      "Configurations switches between the versions of a part or assembly.",
+      "Feature forms, Measure, Equations and sketch relations open here too.",
       "Changes lists files changed since your last checkpoint.",
       "Drag the column's right edge to resize it; the chevron collapses it."}},
 
@@ -169,7 +171,7 @@ const Step kSteps[] = {
      "Make Chudware yours.",
      "title.settings|title.more", -1, -1,
      {"Appearance: theme, glass and motion.",
-      "Document: units, display quality and configurations.",
+      "Document: units and display quality.",
       "Workspace and Integrations: the project folder and cloud mirroring.",
       "AI: providers, models and Copilot behavior.",
       "Diagnostics: engine status, repair and the profiler."}},

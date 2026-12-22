@@ -701,6 +701,7 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "settings_routes") == 0 ||
                                       std::strcmp(shot, "selection_actions") == 0 ||
                                       std::strcmp(shot, "ribbon_choices") == 0 ||
+                                      std::strcmp(shot, "left_column") == 0 ||
                                       std::strcmp(shot, "model_settings") == 0 ||
                                       std::strcmp(shot, "model_history") == 0 ||
                                       std::strcmp(shot, "toolnest") == 0 ||

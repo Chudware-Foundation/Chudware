@@ -7853,6 +7853,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "settings_routes") == 0 ||
          std::strcmp(shotMode, "selection_actions") == 0 ||
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
+         std::strcmp(shotMode, "left_column") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||

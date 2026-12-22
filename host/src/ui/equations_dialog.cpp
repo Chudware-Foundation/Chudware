@@ -86,15 +86,14 @@ struct ExprBuf {
 
 }  // namespace
 
-void drawEquationsDialog(AppState& st) {
-    if (!st.showEquations) return;
-    const auto& pal = ui::palette;
+void setEquationsFloat(AppState& st, bool floating) {
+    st.settings.equationsFloat = floating;
+    if (!st.shot) saveSettings(st.settings);
+}
 
-    // Per-row expr edit buffers (persist across frames) + the Add-row buffers.
-    static std::vector<ExprBuf> s_rows;
-    static std::vector<char> s_addName{std::vector<char>(64, 0)};
-    static std::vector<char> s_addExpr{std::vector<char>(256, 0)};
-    static std::string s_addError;  // inline validation error under the Add row
+void drawEquationsDialog(AppState& st) {
+    if (!st.showEquations || leftToolDocked(LeftTool::Equations)) return;
+    const auto& pal = ui::palette;
 
     ui::setNextCommandDialogPlacement("Equations",
         ImVec2(ui::metrics::px(460), ui::metrics::px(360)),
@@ -133,157 +132,175 @@ void drawEquationsDialog(AppState& st) {
         ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
         ImGui::TextUnformatted("Global Variables");
         ImGui::PopStyleColor();
+        if (st.settings.equationsFloat) {
+            ImGui::SameLine();
+            if (kit::secondaryButton("Dock##eq_dock")) setEquationsFloat(st, false);
+            kit::itemTooltip("Show Equations in the left column");
+        }
         ImGui::Separator();
 
-        // ---- pull the current globals from the doc tree ----
-        std::vector<std::pair<std::string, std::string>> globals;  // (name, expr)
-        if (st.docMirror.hasDoc()) {
-            const auto& tree = st.docMirror.tree();
-            if (tree.is_object()) {
-                auto eq = tree.find("equations");
-                if (eq != tree.end() && eq->is_object()) {
-                    auto gl = eq->find("globals");
-                    if (gl != eq->end() && gl->is_array())
-                        for (const auto& g : *gl)
-                            if (g.is_object())
-                                globals.emplace_back(g.value("name", std::string()),
-                                                     g.value("expr", std::string()));
-                }
-            }
-        }
-
-        if (!st.docMirror.hasDoc()) {
-            pushText(pal.statusWarn);
-            ImGui::TextWrapped("No document open. Open or create a part first.");
-            ImGui::PopStyleColor();
-        } else {
-            // ---- table of current globals ----
-            if (globals.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
-                ImGui::TextWrapped("No global variables. Add one below.");
-                ImGui::PopStyleColor();
-            } else {
-                ImGuiTableFlags tf = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
-                                     ImGuiTableFlags_SizingStretchProp;
-                if (ImGui::BeginTable("##eq_table", 3, tf)) {
-                    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed,
-                                            ui::metrics::pmLabelCol());
-                    ImGui::TableSetupColumn("Value / Equation", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed,
-                                            ui::metrics::pmOkBtn());
-                    ImGui::TableHeadersRow();
-
-                    // Reconcile the per-row edit buffers with the current set of names.
-                    for (const auto& g : globals) {
-                        bool found = false;
-                        for (auto& rb : s_rows) if (rb.name == g.first) { found = true; break; }
-                        if (!found) {
-                            ExprBuf rb; rb.name = g.first; rb.lastDoc = g.second;
-                            std::strncpy(rb.buf.data(), g.second.c_str(), rb.buf.size() - 1);
-                            s_rows.push_back(std::move(rb));
-                        }
-                    }
-
-                    std::string pendingDeleteName;  // applied after the loop (avoid mutating mid-draw)
-                    for (const auto& g : globals) {
-                        const std::string& name = g.first;
-                        const std::string& expr = g.second;
-                        // Locate this row's buffer; reseed it if the doc value changed externally.
-                        ExprBuf* rb = nullptr;
-                        for (auto& cand : s_rows) if (cand.name == name) { rb = &cand; break; }
-                        if (rb && rb->lastDoc != expr) {
-                            // Preserve a human's uncommitted expression across external changes.
-                            if (rb->lastDoc == rb->buf.data()) {
-                                std::memset(rb->buf.data(), 0, rb->buf.size());
-                                std::strncpy(rb->buf.data(), expr.c_str(), rb->buf.size() - 1);
-                            }
-                            rb->lastDoc = expr;
-                        }
-
-                        ImGui::TableNextRow();
-                        ImGui::PushID(name.c_str());
-
-                        // col 0: name (plain text — the quotes are equation syntax, not a label)
-                        ImGui::TableSetColumnIndex(0);
-                        ImGui::AlignTextToFramePadding();
-                        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-                        ImGui::TextUnformatted(name.c_str());
-                        ImGui::PopStyleColor();
-
-                        // col 1: editable expr — commit on Enter
-                        ImGui::TableSetColumnIndex(1);
-                        ImGui::SetNextItemWidth(-1);
-                        if (rb && ImGui::InputText("##expr", rb->buf.data(), rb->buf.size(),
-                                                   ImGuiInputTextFlags_EnterReturnsTrue)) {
-                            applyEqOp(st, {{"op", "eq_set"}, {"name", name},
-                                           {"expr", std::string(rb->buf.data())}},
-                                      "Edit equation");
-                        }
-
-                        // col 2: delete
-                        ImGui::TableSetColumnIndex(2);
-                        const std::string delTip = "Delete " + name;
-                        if (kit::iconButton("del", "delete", delTip.c_str(), true))
-                            pendingDeleteName = name;
-
-                        ImGui::PopID();
-                    }
-                    ImGui::EndTable();
-
-                    if (!pendingDeleteName.empty()) {
-                        if (applyEqOp(st, {{"op", "eq_delete"}, {"name", pendingDeleteName}},
-                                      "Delete equation")) {
-                            // Drop the row's edit buffer so a re-add starts fresh.
-                            for (size_t i = 0; i < s_rows.size(); ++i)
-                                if (s_rows[i].name == pendingDeleteName) {
-                                    s_rows.erase(s_rows.begin() + (long)i); break;
-                                }
-                        }
-                    }
-                }
-            }
-
-            // ---- Add row ----
-            ImGui::Spacing();
-            ImGui::SeparatorText("Add Global Variable");
-            ImGui::SetNextItemWidth(ui::metrics::pmLabelCol());
-            ImGui::InputTextWithHint("##add_name", "name", s_addName.data(), s_addName.size());
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(-(ui::metrics::asmBtnW() + ui::metrics::U(2)));
-            bool exprEnter = ImGui::InputTextWithHint("##add_expr", "= equation", s_addExpr.data(),
-                                                      s_addExpr.size(),
-                                                      ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::SameLine();
-            bool addClicked = kit::primaryButton("Add", true, nullptr,
-                                                 ImVec2(ui::metrics::asmBtnW(), 0));
-
-            if (addClicked || exprEnter) {
-                if (!validName(s_addName.data())) {
-                    s_addError = "Name must start with a letter or _ and contain only letters, "
-                                 "digits, or _.";
-                } else if (!s_addExpr[0]) {
-                    s_addError = "Enter an equation (e.g. 25.4 or width * 2).";
-                } else {
-                    s_addError.clear();
-                    if (applyEqOp(st, {{"op", "eq_set"}, {"name", std::string(s_addName.data())},
-                                       {"expr", std::string(s_addExpr.data())}},
-                                  "Add equation")) {
-                        std::memset(s_addName.data(), 0, s_addName.size());
-                        std::memset(s_addExpr.data(), 0, s_addExpr.size());
-                    }
-                }
-            }
-            if (!s_addError.empty()) {
-                pushText(pal.statusErr);
-                ImGui::TextWrapped("%s", s_addError.c_str());
-                ImGui::PopStyleColor();
-            }
-        }
+        drawEquationsBody(st, surf);
         ImGui::PopStyleColor();  // default text ink
     }
     ImGui::End();
     ImGui::PopStyleColor();  // ImGuiCol_WindowBg
     st.showEquations = open;  // close box drives the AppState flag
+}
+
+void drawEquationsBody(AppState& st, const AdaptiveSurface& surf) {
+    const auto& pal = ui::palette;
+    // Per-row expr edit buffers (persist across frames) + the Add-row buffers.
+    static std::vector<ExprBuf> s_rows;
+    static std::vector<char> s_addName{std::vector<char>(64, 0)};
+    static std::vector<char> s_addExpr{std::vector<char>(256, 0)};
+    static std::string s_addError;  // inline validation error under the Add row
+
+    // ---- pull the current globals from the doc tree ----
+    std::vector<std::pair<std::string, std::string>> globals;  // (name, expr)
+    if (st.docMirror.hasDoc()) {
+        const auto& tree = st.docMirror.tree();
+        if (tree.is_object()) {
+            auto eq = tree.find("equations");
+            if (eq != tree.end() && eq->is_object()) {
+                auto gl = eq->find("globals");
+                if (gl != eq->end() && gl->is_array())
+                    for (const auto& g : *gl)
+                        if (g.is_object())
+                            globals.emplace_back(g.value("name", std::string()),
+                                                 g.value("expr", std::string()));
+            }
+        }
+    }
+
+    if (!st.docMirror.hasDoc()) {
+        pushText(pal.statusWarn);
+        ImGui::TextWrapped("No document open. Open or create a part first.");
+        ImGui::PopStyleColor();
+    } else {
+        // ---- table of current globals ----
+        if (globals.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
+            ImGui::TextWrapped("No global variables. Add one below.");
+            ImGui::PopStyleColor();
+        } else {
+            ImGuiTableFlags tf = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_SizingStretchProp;
+            if (ImGui::BeginTable("##eq_table", 3, tf)) {
+                ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed,
+                                        ui::metrics::pmLabelCol());
+                ImGui::TableSetupColumn("Value / Equation", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed,
+                                        ui::metrics::pmOkBtn());
+                ImGui::TableHeadersRow();
+
+                // Reconcile the per-row edit buffers with the current set of names.
+                for (const auto& g : globals) {
+                    bool found = false;
+                    for (auto& rb : s_rows) if (rb.name == g.first) { found = true; break; }
+                    if (!found) {
+                        ExprBuf rb; rb.name = g.first; rb.lastDoc = g.second;
+                        std::strncpy(rb.buf.data(), g.second.c_str(), rb.buf.size() - 1);
+                        s_rows.push_back(std::move(rb));
+                    }
+                }
+
+                std::string pendingDeleteName;  // applied after the loop (avoid mutating mid-draw)
+                for (const auto& g : globals) {
+                    const std::string& name = g.first;
+                    const std::string& expr = g.second;
+                    // Locate this row's buffer; reseed it if the doc value changed externally.
+                    ExprBuf* rb = nullptr;
+                    for (auto& cand : s_rows) if (cand.name == name) { rb = &cand; break; }
+                    if (rb && rb->lastDoc != expr) {
+                        // Preserve a human's uncommitted expression across external changes.
+                        if (rb->lastDoc == rb->buf.data()) {
+                            std::memset(rb->buf.data(), 0, rb->buf.size());
+                            std::strncpy(rb->buf.data(), expr.c_str(), rb->buf.size() - 1);
+                        }
+                        rb->lastDoc = expr;
+                    }
+
+                    ImGui::TableNextRow();
+                    ImGui::PushID(name.c_str());
+
+                    // col 0: name (plain text — the quotes are equation syntax, not a label)
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
+                    ImGui::TextUnformatted(name.c_str());
+                    ImGui::PopStyleColor();
+
+                    // col 1: editable expr — commit on Enter
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1);
+                    if (rb && ImGui::InputText("##expr", rb->buf.data(), rb->buf.size(),
+                                               ImGuiInputTextFlags_EnterReturnsTrue)) {
+                        applyEqOp(st, {{"op", "eq_set"}, {"name", name},
+                                       {"expr", std::string(rb->buf.data())}},
+                                  "Edit equation");
+                    }
+
+                    // col 2: delete
+                    ImGui::TableSetColumnIndex(2);
+                    const std::string delTip = "Delete " + name;
+                    if (kit::iconButton("del", "delete", delTip.c_str(), true))
+                        pendingDeleteName = name;
+
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+
+                if (!pendingDeleteName.empty()) {
+                    if (applyEqOp(st, {{"op", "eq_delete"}, {"name", pendingDeleteName}},
+                                  "Delete equation")) {
+                        // Drop the row's edit buffer so a re-add starts fresh.
+                        for (size_t i = 0; i < s_rows.size(); ++i)
+                            if (s_rows[i].name == pendingDeleteName) {
+                                s_rows.erase(s_rows.begin() + (long)i); break;
+                            }
+                    }
+                }
+            }
+        }
+
+        // ---- Add row ----
+        ImGui::Spacing();
+        ImGui::SeparatorText("Add Global Variable");
+        // In the left column the name takes its own row, so the equation keeps a usable width.
+        const bool stacked = ImGui::GetContentRegionAvail().x < ui::metrics::px(360);
+        ImGui::SetNextItemWidth(stacked ? -1.0f : ui::metrics::pmLabelCol());
+        ImGui::InputTextWithHint("##add_name", "name", s_addName.data(), s_addName.size());
+        if (!stacked) ImGui::SameLine();
+        ImGui::SetNextItemWidth(-(ui::metrics::asmBtnW() + ui::metrics::U(2)));
+        bool exprEnter = ImGui::InputTextWithHint("##add_expr", "= equation", s_addExpr.data(),
+                                                  s_addExpr.size(),
+                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        bool addClicked = kit::primaryButton("Add", true, nullptr,
+                                             ImVec2(ui::metrics::asmBtnW(), 0));
+
+        if (addClicked || exprEnter) {
+            if (!validName(s_addName.data())) {
+                s_addError = "Name must start with a letter or _ and contain only letters, "
+                             "digits, or _.";
+            } else if (!s_addExpr[0]) {
+                s_addError = "Enter an equation (e.g. 25.4 or width * 2).";
+            } else {
+                s_addError.clear();
+                if (applyEqOp(st, {{"op", "eq_set"}, {"name", std::string(s_addName.data())},
+                                   {"expr", std::string(s_addExpr.data())}},
+                              "Add equation")) {
+                    std::memset(s_addName.data(), 0, s_addName.size());
+                    std::memset(s_addExpr.data(), 0, s_addExpr.size());
+                }
+            }
+        }
+        if (!s_addError.empty()) {
+            pushText(pal.statusErr);
+            ImGui::TextWrapped("%s", s_addError.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
 }
 
 }  // namespace ui

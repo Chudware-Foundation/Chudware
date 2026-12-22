@@ -2366,7 +2366,7 @@ static bool pmGroupDefaultOpen(const char* label) {
 // a static caption and its collapsible primitive (cardBegin/cardEnd) is a paired container, which
 // this call site cannot be: the group card that follows is opened here and closed by the NEXT
 // group's header. Nothing below duplicates a kit painter.
-static bool pmSectionHeader(const char* label, const Palette& pal) {  // gui-lint: allow (disclosure control, not a caption painter)
+static bool pmSectionHeader(const char* label, const Palette& pal, bool startOpen) {  // gui-lint: allow (disclosure control, not a caption painter)
     if (!label || !label[0]) return true;
     const float S = ui::uiScale;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * S, 4.0f * S));
@@ -2398,7 +2398,7 @@ static bool pmSectionHeader(const char* label, const Palette& pal) {  // gui-lin
                            /*stripe=*/false, /*selected=*/false, hov ? 0.42f : 0.30f);
     // Force default open/closed when the header appears (form open / first show). User toggles
     // stick for the rest of the session while the form stays open (ImGuiCond_Appearing).
-    ImGui::SetNextItemOpen(pmGroupDefaultOpen(label), ImGuiCond_Appearing);
+    ImGui::SetNextItemOpen(startOpen, ImGuiCond_Appearing);
     const bool open = ImGui::CollapsingHeader(label);
 
     ImGui::PopStyleColor(4);
@@ -2969,7 +2969,12 @@ void PropertyManager::drawBody(AppState& st) {
         if (!curGroup || std::strcmp(curGroup, f.def->group) != 0) {
             closeGroupCard();
             curGroup = f.def->group;
-            groupOpen = pmSectionHeader(curGroup, pal);
+            // A group holding a single checkbox opens: hiding one click behind another saves nothing.
+            const bool lone = f.def->kind == PMFieldKind::Check &&
+                std::none_of(fields_.begin() + (std::ptrdiff_t)i + 1, fields_.end(), [&](const PMField& o) {
+                    return std::strcmp(o.def->group, curGroup) == 0 && fieldVisible(*o.def, fields_);
+                });
+            groupOpen = pmSectionHeader(curGroup, pal, lone || pmGroupDefaultOpen(curGroup));
             if (groupOpen) openGroupCard();
         }
         if (!groupOpen) continue;

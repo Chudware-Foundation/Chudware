@@ -773,6 +773,7 @@ void loadSettings(Settings& s) {
             flag("design_table", s.panelDesignTable);
             flag("cut_list", s.panelCutList);
             flag("equations", s.panelEquations);
+            flag("equations_float", s.equationsFloat);
             flag("sketch_grid", s.sketchShowGrid);
             flag("sketch_auto_relations", s.sketchAutoRelations);
             if (const auto it = vp->find("ribbon_variants"); it != vp->end() && it->is_object())
@@ -1512,6 +1513,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         if (s.panelDesignTable) v["design_table"] = true;
         if (s.panelCutList) v["cut_list"] = true;
         if (s.panelEquations) v["equations"] = true;
+        if (s.equationsFloat) v["equations_float"] = true;
         if (s.sketchShowGrid) v["sketch_grid"] = true;
         if (!s.sketchAutoRelations) v["sketch_auto_relations"] = false;
         if (!s.ribbonVariants.empty()) v["ribbon_variants"] = s.ribbonVariants;
@@ -1895,7 +1897,8 @@ void AppState::seedViewPrefsFromSettings() {
     showViewport = settings.panelViewport;
     showDesignTablePanel = settings.panelDesignTable;
     showCutListPanel = settings.panelCutList;
-    showEquations = settings.panelEquations;
+    // In the left column it covers the feature tree, so only its own window comes back.
+    showEquations = settings.panelEquations && settings.equationsFloat;
 }
 
 void AppState::persistViewPrefs() {
@@ -1914,7 +1917,7 @@ void AppState::persistViewPrefs() {
     sync(settings.viewDragMode, vpDragMode);
     sync(settings.panelDesignTable, showDesignTablePanel);
     sync(settings.panelCutList, showCutListPanel);
-    sync(settings.panelEquations, showEquations);
+    sync(settings.panelEquations, showEquations && settings.equationsFloat);
     if (dirty) saveSettings(settings);
 }
 

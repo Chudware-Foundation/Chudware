@@ -248,6 +248,7 @@ struct Settings {
     bool panelDesignTable = false;
     bool panelCutList = false;
     bool panelEquations = false;
+    bool equationsFloat = false;         // Equations in its own window, not the left column
     // Ribbon choices (ui::RibbonPrefs): the command each split button last ran, and the optional
     // Model tabs the user hid.
     std::map<std::string, std::string, std::less<>> ribbonVariants;
