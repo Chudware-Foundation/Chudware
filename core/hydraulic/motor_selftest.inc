@@ -93,10 +93,10 @@ TEST_CASE("pump_drive_size: centrifugal 50 m³/h, 30 m, η 0.7 → IEC 7.5 kW 13
     CHECK(r["poles"] == 4);
     CHECK(r["sync_speed_rpm"].get<double>() == doctest::Approx(1500.0));
     CHECK(r["iec_frame"] == "132M");
-    // IEC 60034-30-1 IE3 4-pole 7.5 kW = 90.4 %; typical pf 0.84
+    // IEC 60034-30-1 IE3 4-pole 7.5 kW = 90.4 %; pf 0.75 (ABB M2BAX 132MLA4)
     CHECK(r["motor_efficiency"].get<double>() == doctest::Approx(0.904));
-    // FLC = (7.5/0.904) kW / (√3 · 400 · 0.84) = 14.256 A
-    CHECK(r["full_load_current_a"].get<double>() == doctest::Approx(14.256).epsilon(1e-3));
+    // FLC = (7.5/0.904) kW / (√3 · 400 · 0.75) = 15.967 A
+    CHECK(r["full_load_current_a"].get<double>() == doctest::Approx(15.967).epsilon(1e-3));
     // input at duty = 5.8256/0.904 = 6.444 kW
     CHECK(r["input_power_kw"].get<double>() == doctest::Approx(6.4443).epsilon(1e-3));
     CHECK(r["warnings"].empty());
@@ -122,6 +122,19 @@ TEST_CASE("pump_drive_size: hydraulic HPU 40 L/min, 180 bar, η 0.85 → IEC 18.
     CHECK(pump_drive_size(p)["motor_efficiency"].get<double>() == doctest::Approx(0.942));
 }
 
+TEST_CASE("pump_drive_size: full-load current against the catalogue's own current column") {
+    // ABB M2BAX IE3 4-pole at 415 V 50 Hz lists 15.4, 68.5 and 343 A for 7.5, 37 and 200 kW.
+    for (const auto& [lpm, kw, amps] : std::initializer_list<std::tuple<double, double, double>>{
+             {17, 7.5, 15.4}, {88, 37, 68.5}, {480, 200, 343}}) {
+        const auto r = pump_drive_size({{"kind", "hydraulic"}, {"flow_lpm", lpm},
+                                        {"pressure_bar", 180}, {"pump_efficiency", 0.85},
+                                        {"voltage_v", 415}});
+        REQUIRE(r["ok"] == true);
+        CHECK(r["motor_rating_kw"].get<double>() == doctest::Approx(kw));
+        CHECK(r["full_load_current_a"].get<double>() == doctest::Approx(amps).epsilon(0.01));
+    }
+}
+
 TEST_CASE("pump_drive_size: NEMA hp selection and T-frame") {
     // same HPU on NEMA: 16.235 kW / 0.7457 = 21.77 hp → 25 hp, 4-pole 284T,
     // defaults 60 Hz / 460 V → sync 1800 rpm at the default 4-pole speed
@@ -143,10 +156,11 @@ TEST_CASE("pump_drive_size: NEMA hp selection and T-frame") {
     const auto d = pump_drive_size(on50);
     CHECK(d["motor_rating_hp"].get<double>() == doctest::Approx(30.0));
     CHECK(d["warnings"][0].get<std::string>().find("60 Hz") != std::string::npos);
-    // TEFC 4-pole frames above 75 hp (NEMA frame charts of Baldor and of WorldWide Electric)
+    // TEFC 4-pole frames above 75 hp (Nidec U.S. Motors 841 Plus list, WEG W22, Baldor)
     for (const auto& [lpm, hp, frame] :
          std::initializer_list<std::tuple<double, double, const char*>>{
-             {170, 100, "405T"}, {225, 125, "444T"}, {270, 150, "445T"}}) {
+             {170, 100, "405T"}, {225, 125, "444T"}, {270, 150, "445T"},
+             {350, 200, "447T"}, {440, 250, "449T"}, {530, 300, "449T"}, {720, 400, "449T"}}) {
         auto q = p;
         q["flow_lpm"] = lpm;
         const auto big = pump_drive_size(q);
