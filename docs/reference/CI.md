@@ -94,7 +94,9 @@ tools exercised by the packaging suite.
 
 The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
 count for `gate.sh`, matching the existing pytest worker count. The gate
-still runs one suite at a time. CTest can overlap independent tests within
+still runs one suite at a time. The WebAssembly build is a second job in the
+same workflow, with its own compiler cache, so it does not hold up the tests.
+CTest can overlap independent tests within
 each suite and respects `RUN_SERIAL`.
 
 On hosted Windows runners, the native and Python jobs run in parallel.
@@ -108,9 +110,10 @@ the same checkout, dependencies and runtime. If the core built successfully,
 a GUI or CTest failure still leaves the Python step eligible to run.
 The installer job stays on a hosted runner.
 
-Windows core CTest runs two tests at a time and respects `RUN_SERIAL`.
-The gate pins the same pytest-xdist and execnet versions as Linux. Each file
-stays on one worker, up to two workers, with private daemons for MCP tests.
+Windows core CTest and pytest use one worker per four logical processors, from
+two (hosted runners) to six (the self-hosted gate machine). CTest respects
+`RUN_SERIAL`. The gate pins the same pytest-xdist and execnet versions as Linux.
+Each file stays on one worker, with private daemons for MCP tests.
 Single files run in-process.
 
 ### Compiler cache
