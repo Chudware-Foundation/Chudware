@@ -6,11 +6,12 @@ Meshes the copper of ONE power net (zone pours, track segments, pads, via barrel
 
 Model
 -----
-* Each copper layer carrying the net is rasterised onto a uniform square grid of pitch
-  ``resolution_mm``.  Every copper cell is a node; 4-neighbour copper cells are joined by
-  a conductance ``G = 1/R_sheet`` (for square cells the aspect ratio cancels, so a uniform
-  strip solves to the exact ``R = R_sheet * L/W`` closed form).  Sheet resistance comes
-  from the stackup copper thickness: ``R_sheet = rho_Cu / t``.
+* Each copper layer carrying the net is laid over a uniform square grid of pitch
+  ``resolution_mm``.  Every cell holding copper is a node; neighbours are joined by
+  ``G = open / R_sheet``, where ``open`` is the fraction of their shared face that is copper.
+  Uniform current then balances in every cell cut by a copper edge, so a strip gives
+  ``R = R_sheet * L/W`` at any angle, not only along the grid.  Sheet resistance comes
+  from the stackup copper thickness: ``R_sheet = rho_Cu / t``, at 20 C.
 * Plated holes (vias and through-hole pads) join every copper layer they pass with the classic annular-barrel
   resistance ``R = rho_Cu * L / (pi * (r_drill+plating)^2 - pi * r_drill^2)``, the span
   length taken from the dielectric thicknesses between the spanned copper layers. Their
@@ -34,8 +35,7 @@ into the ``pdn`` boardphys sidecar extension (schema ``aicad.pdn/1``) consumed b
 ECAD→thermal handoff; :func:`attach_pdn` merges one or more net results onto
 an ``aicad.boardphys/1`` sidecar document.
 
-Deliberate v1 scope: DC only (no plane inductance / AC impedance), arc tracks ignored
-(same scope note as drc.py), single net per solve (the return path is a separate solve
+Deliberate v1 scope: DC only (no plane inductance / AC impedance), single net per solve (the return path is a separate solve
 of the GND net).
 """
 from __future__ import annotations
@@ -61,6 +61,7 @@ DEFAULT_COPPER_T_MM = 0.035      # 1 oz foil when the stackup carries no thickne
 DEFAULT_J_LIMIT_A_MM2 = 30.0     # conservative external-layer current-density ceiling
 DEFAULT_RESOLUTION_MM = 0.25
 MAX_CELLS_PER_LAYER = 1_200_000  # auto-coarsen guard (keeps demo boards <10 s)
+FACE_SAMPLES = 16                # points along a cell face when measuring its copper
 I2R_MAX_CELL_ROWS = 20_000       # sidecar cap; remainder reported as omitted_w
 
 PDN_SCHEMA = "aicad.pdn/1"
@@ -150,11 +151,27 @@ def _barrels(items: dict) -> list[dict]:
     return out
 
 
+def _segments(track: dict) -> list[dict]:
+    """A straight track as itself, an arc as chords that stay within 1 um of it."""
+    if track.get("kind", "segment") == "segment":
+        return [track]
+    if track.get("kind") != "arc":
+        return []
+    cx, cy = (float(v) for v in track["center"])
+    p1 = track.get("p1")
+    r = float(track.get("radius") or math.hypot(float(p1[0]) - cx, float(p1[1]) - cy))
+    a0, a1 = math.radians(float(track["a0"])), math.radians(float(track["a1"]))
+    step = 2.0 * math.acos(max(0.0, 1.0 - 1e-3 / r)) if r > 0 else math.pi
+    n = max(1, math.ceil(abs(a1 - a0) / step))
+    pts = [[cx + r * math.cos(a0 + (a1 - a0) * k / n), cy + r * math.sin(a0 + (a1 - a0) * k / n)]
+           for k in range(n + 1)]
+    return [{**track, "kind": "segment", "p1": a, "p2": b} for a, b in zip(pts, pts[1:])]
+
+
 def _net_items(board: dict, net: str) -> dict:
     """Collect the net's copper primitives: tracks, vias, zones, pads (with world pose)."""
     cu_ids = copper_layer_ids(int(board.get("stackup", {}).get("copper_layers", 2)))
-    tracks = [t for t in board.get("tracks", [])
-              if t.get("net") == net and t.get("kind", "segment") == "segment"]
+    tracks = [s for t in board.get("tracks", []) if t.get("net") == net for s in _segments(t)]
     vias = [v for v in board.get("vias", []) if v.get("net") == net]
     zones = [z for z in board.get("zones", []) if z.get("net") == net]
     pads = []  # (fp, pad, world_xy, [copper layers])
@@ -171,7 +188,10 @@ def _net_items(board: dict, net: str) -> dict:
 # ── rasterisation ────────────────────────────────────────────────────────────────
 
 class _Grid:
-    """Per-layer boolean copper masks on a shared uniform square grid."""
+    """Copper of each layer on a shared uniform square grid.
+
+    ``masks`` marks the cells that hold copper. ``faces`` holds how much of every face between
+    two neighbours is copper (0..1), as (across x, across y), once :meth:`close` has run."""
 
     def __init__(self, x0: float, y0: float, nx: int, ny: int, res: float,
                  layers: list[str]):
@@ -180,6 +200,32 @@ class _Grid:
         # cell-centre coordinate vectors
         self.xs = x0 + (np.arange(nx) + 0.5) * res
         self.ys = y0 + (np.arange(ny) + 0.5) * res
+        k = FACE_SAMPLES
+        fine_x = x0 + (np.arange(nx * k) + 0.5) * res / k
+        fine_y = y0 + (np.arange(ny * k) + 0.5) * res / k
+        # sample lines on the faces: (x of each column, y of each row, samples per layer)
+        self._across_x = (x0 + np.arange(1, nx) * res, fine_y,
+                          {lid: np.zeros((ny * k, nx - 1), dtype=bool) for lid in layers})
+        self._across_y = (fine_x, y0 + np.arange(1, ny) * res,
+                          {lid: np.zeros((ny - 1, nx * k), dtype=bool) for lid in layers})
+        self._faces: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def faces(self, layer: str) -> tuple[np.ndarray, np.ndarray]:
+        if layer not in self._faces:
+            k = FACE_SAMPLES
+            fx = self._across_x[2][layer].reshape(self.ny, k, self.nx - 1).mean(axis=1)
+            fy = self._across_y[2][layer].reshape(self.ny - 1, self.nx, k).mean(axis=2)
+            self._faces[layer] = (fx, fy)
+        return self._faces[layer]
+
+    def close(self) -> None:
+        """Every cell beside an open face holds copper, even if its centre does not."""
+        for lid, mask in self.masks.items():
+            fx, fy = self.faces(lid)
+            mask[:, :-1] |= fx > 0
+            mask[:, 1:] |= fx > 0
+            mask[:-1] |= fy > 0
+            mask[1:] |= fy > 0
 
     def cell_of(self, x: float, y: float) -> tuple[int, int] | None:
         ix = int((x - self.x0) // self.res)
@@ -195,53 +241,43 @@ class _Grid:
         iy1 = min(self.ny, int(math.ceil((by1 - self.y0) / self.res)) + 1)
         return ix0, iy0, ix1, iy1
 
-    def stamp_segment(self, layer: str, p1, p2, width: float) -> None:
-        r = width / 2.0
-        bx0, bx1 = min(p1[0], p2[0]) - r, max(p1[0], p2[0]) + r
-        by0, by1 = min(p1[1], p2[1]) - r, max(p1[1], p2[1]) + r
-        ix0, iy0, ix1, iy1 = self._sub(bx0, by0, bx1, by1)
-        if ix0 >= ix1 or iy0 >= iy1:
-            return
-        X, Y = np.meshgrid(self.xs[ix0:ix1], self.ys[iy0:iy1])
-        ax, ay = p1
-        dx, dy = p2[0] - ax, p2[1] - ay
-        L2 = dx * dx + dy * dy
-        if L2 <= 1e-18:
-            d2 = (X - ax) ** 2 + (Y - ay) ** 2
-        else:
-            t = np.clip(((X - ax) * dx + (Y - ay) * dy) / L2, 0.0, 1.0)
-            d2 = (X - (ax + t * dx)) ** 2 + (Y - (ay + t * dy)) ** 2
-        self.masks[layer][iy0:iy1, ix0:ix1] |= d2 <= r * r
+    def _stamp(self, layer: str, box: tuple, inside) -> None:
+        """Mark where ``inside(X, Y)`` holds within ``box``, at cell centres and on faces."""
+        for xs, ys, target in ((self.xs, self.ys, self.masks), self._across_x, self._across_y):
+            ix0, ix1 = np.searchsorted(xs, (box[0] - 1e-9, box[2] + 1e-9))
+            iy0, iy1 = np.searchsorted(ys, (box[1] - 1e-9, box[3] + 1e-9))
+            if ix0 < ix1 and iy0 < iy1:
+                X, Y = np.meshgrid(xs[ix0:ix1], ys[iy0:iy1])
+                target[layer][iy0:iy1, ix0:ix1] |= inside(X, Y)
 
-    def stamp_disk(self, layer: str, cx: float, cy: float, r: float) -> None:
-        ix0, iy0, ix1, iy1 = self._sub(cx - r, cy - r, cx + r, cy + r)
-        if ix0 >= ix1 or iy0 >= iy1:
-            return
-        X, Y = np.meshgrid(self.xs[ix0:ix1], self.ys[iy0:iy1])
-        self.masks[layer][iy0:iy1, ix0:ix1] |= \
-            (X - cx) ** 2 + (Y - cy) ** 2 <= r * r
-        # always claim the centre cell so attachment/via nodes exist even when r < res/2
-        c = self.cell_of(cx, cy)
+    def _claim(self, layer: str, x: float, y: float) -> None:
+        """Attachment and via nodes must exist however small the pad is."""
+        c = self.cell_of(x, y)
         if c:
             self.masks[layer][c] = True
 
+    def stamp_segment(self, layer: str, p1, p2, width: float) -> None:
+        r = width / 2.0
+        (ax, ay), dx, dy = p1, p2[0] - p1[0], p2[1] - p1[1]
+        len2 = max(dx * dx + dy * dy, 1e-18)
+
+        def inside(X, Y):
+            t = np.clip(((X - ax) * dx + (Y - ay) * dy) / len2, 0.0, 1.0)
+            return (X - (ax + t * dx)) ** 2 + (Y - (ay + t * dy)) ** 2 <= r * r
+        self._stamp(layer, (min(ax, p2[0]) - r, min(ay, p2[1]) - r,
+                            max(ax, p2[0]) + r, max(ay, p2[1]) + r), inside)
+
+    def stamp_disk(self, layer: str, cx: float, cy: float, r: float) -> None:
+        self._stamp(layer, (cx - r, cy - r, cx + r, cy + r),
+                    lambda X, Y: (X - cx) ** 2 + (Y - cy) ** 2 <= r * r)
+        self._claim(layer, cx, cy)
+
     def stamp_rect(self, layer: str, cx: float, cy: float, w: float, h: float,
                    angle_deg: float) -> None:
-        hw, hh = w / 2.0, h / 2.0
-        rad = math.radians(angle_deg)
-        ext = abs(hw * math.cos(rad)) + abs(hh * math.sin(rad))
-        eyt = abs(hw * math.sin(rad)) + abs(hh * math.cos(rad))
-        ix0, iy0, ix1, iy1 = self._sub(cx - ext, cy - eyt, cx + ext, cy + eyt)
-        if ix0 >= ix1 or iy0 >= iy1:
-            return
-        X, Y = np.meshgrid(self.xs[ix0:ix1], self.ys[iy0:iy1])
-        c, s = math.cos(-rad), math.sin(-rad)
-        lx = (X - cx) * c - (Y - cy) * s
-        ly = (X - cx) * s + (Y - cy) * c
-        self.masks[layer][iy0:iy1, ix0:ix1] |= (np.abs(lx) <= hw) & (np.abs(ly) <= hh)
-        cc = self.cell_of(cx, cy)
-        if cc:
-            self.masks[layer][cc] = True
+        ext = math.hypot(w, h) / 2.0
+        self._stamp(layer, (cx - ext, cy - ext, cx + ext, cy + ext),
+                    lambda X, Y: _in_rect(X, Y, cx, cy, w, h, angle_deg))
+        self._claim(layer, cx, cy)
 
     def stamp_polygons(self, layer: str, polys: list) -> None:
         for poly in polys:
@@ -249,33 +285,37 @@ class _Grid:
                 continue
             xs = [p[0] for p in poly]
             ys = [p[1] for p in poly]
-            ix0, iy0, ix1, iy1 = self._sub(min(xs), min(ys), max(xs), max(ys))
-            if ix0 >= ix1 or iy0 >= iy1:
-                continue
-            X, Y = np.meshgrid(self.xs[ix0:ix1], self.ys[iy0:iy1])
-            self.masks[layer][iy0:iy1, ix0:ix1] |= _points_in_polygon(X, Y, poly)
+            self._stamp(layer, (min(xs), min(ys), max(xs), max(ys)),
+                        lambda X, Y, poly=poly: _points_in_polygon(X, Y, poly))
+
+
+def _in_rect(X, Y, cx: float, cy: float, w: float, h: float, angle_deg: float) -> np.ndarray:
+    """Points inside a w x h rectangle turned by ``angle_deg`` about its centre."""
+    c, s = math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg))
+    lx = (X - cx) * c + (Y - cy) * s
+    ly = -(X - cx) * s + (Y - cy) * c
+    return (np.abs(lx) <= w / 2.0 + 1e-9) & (np.abs(ly) <= h / 2.0 + 1e-9)
 
 
 def _build_grid(board: dict, items: dict, resolution_mm: float | None) -> _Grid | None:
-    pts_x: list[float] = []
-    pts_y: list[float] = []
+    boxes: list[tuple[float, float, float]] = []  # x, y and how far copper reaches from there
     widths: list[float] = []
     for t in items["tracks"]:
-        for p in (t.get("p1", [0, 0]), t.get("p2", [0, 0])):
-            pts_x.append(float(p[0])); pts_y.append(float(p[1]))
-        widths.append(float(t.get("width", 0.25)))
+        w = float(t.get("width", 0.25))
+        boxes += [(float(p[0]), float(p[1]), w / 2.0)
+                  for p in (t.get("p1", [0, 0]), t.get("p2", [0, 0]))]
+        widths.append(w)
     for v in items["vias"]:
-        at = v.get("at", [0, 0])
-        pts_x.append(float(at[0])); pts_y.append(float(at[1]))
+        x, y = v.get("at", [0, 0])[:2]
+        boxes.append((float(x), float(y), float(v.get("diameter") or 0.0) / 2.0))
     for z in items["zones"]:
         for poly in (z.get("filled_polys") or [z.get("polygon") or []]):
-            for p in poly:
-                pts_x.append(float(p[0])); pts_y.append(float(p[1]))
+            boxes += [(float(p[0]), float(p[1]), 0.0) for p in poly]
     for _fp, pad, (wx, wy), _layers in items["pads"]:
-        pts_x.append(wx); pts_y.append(wy)
-        size = pad.get("size", [1.0, 1.0])
-        widths.append(min(float(size[0]), float(size[1])))
-    if not pts_x:
+        w, h = (float(v) for v in pad.get("size", [1.0, 1.0])[:2])
+        boxes.append((wx, wy, math.hypot(w, h) / 2.0))
+        widths.append(min(w, h))
+    if not boxes:
         return None
     res = float(resolution_mm) if resolution_mm else 0.0
     if res <= 0:
@@ -284,10 +324,10 @@ def _build_grid(board: dict, items: dict, resolution_mm: float | None) -> _Grid 
     margin = 2.0 * res + 1.0
     # snap the origin to a multiple of res so cell centres are deterministic
     # (res*(k+0.5)) regardless of the board's bounding box
-    x0 = res * math.floor((min(pts_x) - margin) / res)
-    y0 = res * math.floor((min(pts_y) - margin) / res)
-    x1 = max(pts_x) + margin
-    y1 = max(pts_y) + margin
+    x0 = res * math.floor((min(x - r for x, _, r in boxes) - margin) / res)
+    y0 = res * math.floor((min(y - r for _, y, r in boxes) - margin) / res)
+    x1 = max(x + r for x, _, r in boxes) + margin
+    y1 = max(y + r for _, y, r in boxes) + margin
     # coarsen rather than explode on huge boards
     while ((x1 - x0) / res) * ((y1 - y0) / res) > MAX_CELLS_PER_LAYER:
         res *= 1.5
@@ -338,6 +378,7 @@ class _Network:
     def __init__(self, board: dict, items: dict, grid: _Grid,
                  plating_mm: float = DEFAULT_PLATING_MM):
         self.grid = grid
+        grid.close()
         self.thick = _copper_thicknesses(board)
         self.node_of: dict[str, np.ndarray] = {}   # layer -> int array (ny,nx), -1 = no copper
         self.node_layer: list[str] = []
@@ -359,21 +400,26 @@ class _Network:
         rows: list[np.ndarray] = []
         cols: list[np.ndarray] = []
         gs: list[np.ndarray] = []
-        # in-plane edges: square cells -> conductance = 1/R_sheet per neighbour pair
+        opens: list[np.ndarray] = []
+        # in-plane edges: square cells -> conductance = open face fraction / R_sheet
         for lid in items["cu_ids"]:
             g = 1.0 / sheet_resistance(self.thick[lid])
             idx = self.node_of[lid]
-            m = grid.masks[lid]
-            for (sa, sb) in (((slice(None), slice(0, -1)), (slice(None), slice(1, None))),
-                             ((slice(0, -1), slice(None)), (slice(1, None), slice(None)))):
-                both = m[sa] & m[sb]
+            across_x, across_y = grid.faces(lid)
+            for (sa, sb, face, along) in (
+                    ((slice(None), slice(0, -1)), (slice(None), slice(1, None)), across_x, 0),
+                    ((slice(0, -1), slice(None)), (slice(1, None), slice(None)), across_y, 1)):
+                both = face > 0
                 a = idx[sa][both]
                 b = idx[sb][both]
                 if a.size:
                     rows.append(a); cols.append(b)
-                    gs.append(np.full(a.size, g))
+                    gs.append(g * face[both])
+                    opens.append(np.c_[face[both], np.full(a.size, along)])
         # barrel edges: every grid cell a plated hole covers links one layer to the next
         self.n_plane = sum(a.size for a in rows)  # edges from here on run between layers
+        #: (open face fraction, 0 = across x / 1 = across y) of every in-plane edge
+        self.plane_face = np.concatenate(opens) if opens else np.zeros((0, 2))
         self.via_edges: list[dict] = []
         for hole in _barrels(items):
             iy, ix = _disk_cells(grid, *hole["at"], hole["drill"] / 2.0 + plating_mm)
@@ -460,8 +506,11 @@ def _pad_nodes(netw: _Network, grid: _Grid, fp: dict, pad: dict,
     """All copper nodes under a pad's extent (the pad is the contact patch — treating
     it as a distributed contact avoids fictitious point-injection spreading R)."""
     wx, wy = pad_world(fp, pad)
-    size = pad.get("size", [1.0, 1.0])
-    r = max(float(size[0]), float(size[1])) / 2.0
+    # A pad thinner than a cell still touches the copper along its whole length.
+    w, h = (max(float(v), grid.res) for v in pad.get("size", [1.0, 1.0])[:2])
+    round_pad = pad.get("shape") == "circle"
+    angle = pad_world_angle(fp, pad)
+    r = w / 2.0 if round_pad else math.hypot(w, h) / 2.0
     nodes: list[int] = []
     for layer in layers:
         idx = netw.node_of.get(layer)
@@ -471,7 +520,9 @@ def _pad_nodes(netw: _Network, grid: _Grid, fp: dict, pad: dict,
         if ix0 < ix1 and iy0 < iy1:
             sub = idx[iy0:iy1, ix0:ix1]
             X, Y = np.meshgrid(grid.xs[ix0:ix1], grid.ys[iy0:iy1])
-            sel = sub[(sub >= 0) & ((X - wx) ** 2 + (Y - wy) ** 2 <= r * r)]
+            under = ((X - wx) ** 2 + (Y - wy) ** 2 <= r * r if round_pad else
+                     _in_rect(X, Y, wx, wy, w, h, angle))
+            sel = sub[(sub >= 0) & under]
             nodes.extend(int(n) for n in sel)
         if not nodes:
             nd = netw.attach(layer, wx, wy)
@@ -660,15 +711,15 @@ def solve_pdn(board: dict, net: str, *,
     cell_p = np.zeros(netw.n)
     np.add.at(cell_p, er, pe / 2.0)
     np.add.at(cell_p, ec, pe / 2.0)
-    # per-cell current: half the sum of |I| on incident edges
-    cell_i = np.zeros(netw.n)
-    np.add.at(cell_i, er, np.abs(ie) / 2.0)
-    np.add.at(cell_i, ec, np.abs(ie) / 2.0)
-    # in-plane current density J = I_cell / (res * t)  [A/mm^2]
-    node_layers = np.array(netw.node_layer)
+    # current density vector of a cell: its through-current along x and y, each over the copper
+    # width of the two faces it crosses  [A/mm^2]
     t_of_node = np.array([netw.thick[l] for l in netw.node_layer])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        j_cell = cell_i / (grid.res * t_of_node)
+    open_mm, along = netw.plane_face[:, 0] * grid.res, netw.plane_face[:, 1].astype(int)
+    flow, width = np.zeros((2, netw.n)), np.zeros((2, netw.n))
+    for ends in (er, ec):
+        np.add.at(flow, (along, ends), ie)
+        np.add.at(width, (along, ends), open_mm)
+    j_cell = np.hypot(*np.divide(flow, width, out=np.zeros_like(flow), where=width > 0)) / t_of_node
     # exclude Dirichlet cells from hotspot stats (point injection is a mesh artefact)
     stat = np.ones(netw.n, dtype=bool)
     stat[src_nodes] = False
