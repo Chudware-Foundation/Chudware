@@ -936,14 +936,15 @@ void uxQualityTick(AppState& st) {
                 {"equation_rejection", 4000}, {"equation_curve", 4050}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
                 {"sketch_regions", 4270},
-                {"study_lifecycle", 4300}, {"sketch_fitted", 4370}, {"feature_rejection", 4400},
+                {"study_lifecycle", 4300}, {"sketch_fitted", 4370}, {"sketch_picking", 4380},
+                {"feature_rejection", 4400},
                 {"feature_rollback", 4450}, {"flatten_rejection", 4500},
                 {"appearance_body", 4550}, {"assembly_failed_component", 4600},
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
                 {"parked_mutation", 5100}, {"parked_mechanical", 5200},
                 {"piping_footer", 5300}, {"boolean_editor", 5400},
-                {"hole_thread", 1159}, {"commands", 199}
+                {"cam", 6000}, {"hole_thread", 1159}, {"commands", 199}
             };
             for (const auto& entry : cases)
                 if (s.regressionCase == entry.first) s.step = entry.second;

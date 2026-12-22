@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -87,6 +88,12 @@ bool point_on_polyline(const Vec3& pt, const ojson& path, double tol) {
 
 // ── network assembly ─────────────────────────────────────────────────────────
 
+// A fitting on a link: `at` is +1 at the link's start node, -1 at its end node, 0 in between.
+struct LinkFitting {
+    ojson ft;
+    int at = 0;
+};
+
 struct Node {
     std::string id;
     Vec3 xyz{0, 0, 0};  // mm
@@ -94,6 +101,7 @@ struct Node {
     bool fixed = false;
     double head = 0.0;    // m (liquid) / P² (gas), set for fixed nodes
     double demand = 0.0;  // m³/s (liquid) / kg/s (gas) leaving the system
+    bool fitted = false;  // an elbow or tee sits here
 };
 
 struct Link {
@@ -105,7 +113,9 @@ struct Link {
     double eps = 4.6e-5;
     double kfit = 0.0;  // summed fitting K
     std::vector<ojson> kbreak;
-    std::vector<ojson> fittings;
+    std::vector<LinkFitting> fittings;
+    double bend_r_mm = 0.0;       // swept corner radius (run.bend_radius, null = 1.5·OD)
+    Vec3 dir_a{}, dir_b{};        // from each end node into the pipe
     ojson pump = nullptr;  // optional pump dict (head-vs-flow)
     double flow = 1e-4;    // m³/s (liquid) / kg/s (gas) current iterate
     double fd = 0.02;
@@ -144,6 +154,9 @@ void snap_nodes(const ojson& runs, double tol, NetCtx& ctx,
 // Default fitting K-factors (Crane TP-410 order of magnitude); the report
 // always records which method produced each K.
 constexpr double kKTeeRun = 0.6, kKTeeBranch = 1.3, kKFlange = 0.0, kKReducer = 0.10;
+// Friction and bend losses are laminar below kReLaminar, turbulent above kReTurbulent and
+// blended in between, so head loss is a continuous function of flow.
+constexpr double kReLaminar = 2100.0, kReTurbulent = 4000.0;
 constexpr int kTeeAuto = -1, kTeeRun = 0, kTeeBranch = 1;  // fitting_K tee_path
 
 // fluids.fittings.bend_rounded, Rennels method (fd given).
@@ -155,6 +168,33 @@ double bend_rounded_rennels(double Di, double angle_deg, double fd, double bend_
     return fd * angle * rc / Di + (0.10 + 2.4 * fd) * sin_term +
            6.6 * fd * (std::sqrt(sin_term) + sin_term) /
                std::pow(rc / Di, 4.0 * angle / kPi);
+}
+
+// Elbow / bend K at any Reynolds number. Rennels is a turbulent correlation; below Re 2100 the
+// loss follows Hooper's 2-K method, K = K1/Re + Kinf·(1 + 1/D_in), with the coefficients of
+// W. B. Hooper, "The two-K method predicts head losses in pipe fittings", Chemical Engineering,
+// 24 Aug 1981, for flanged/welded elbows: 90° K1 = 800, 45° K1 = 500, 180° K1 = 1000 and
+// Kinf = 0.20 / 0.15 / 0.30 at R/D = 1.5 (0.05 more at R/D = 1). Other angles and radii are
+// interpolated. Re 2100-4000 blends the two, so K has no step.
+double bend_K(double d_m, double angle_deg, double fd, double bend_diameters, double Re) {
+    const double turbulent = bend_rounded_rennels(d_m, angle_deg, fd, bend_diameters);
+    if (Re >= kReTurbulent) return turbulent;
+    const auto at_angle = [&](double k45, double k90, double k180) {
+        if (angle_deg <= 45) return k45 * angle_deg / 45;
+        if (angle_deg <= 90) return k45 + (k90 - k45) * (angle_deg - 45) / 45;
+        return k90 + (k180 - k90) * (angle_deg - 90) / 90;
+    };
+    const double tight = std::clamp((1.5 - bend_diameters) / 0.5, 0.0, 1.0);  // 1 at R/D = 1
+    const double kinf = at_angle(0.15, 0.20, 0.30) + tight * at_angle(0.05, 0.05, 0.05);
+    const double laminar = at_angle(500, 800, 1000) / std::max(Re, 1e-6) +
+                           kinf * (1 + 0.0254 / d_m);
+    const double w = std::max(0.0, (Re - kReLaminar) / (kReTurbulent - kReLaminar));
+    return (1 - w) * laminar + w * turbulent;
+}
+std::string bend_method(double Re, const std::string& what) {
+    return (Re >= kReTurbulent ? "bend_rounded(" :
+            Re > kReLaminar    ? "Hooper two_k/bend_rounded blend(" :
+                                 "Hooper two_k laminar(") + what + ")";
 }
 
 // fluids.fittings.contraction_conical, Rennels method (fd + cone length given).
@@ -215,9 +255,10 @@ std::optional<std::pair<double, std::string>> k_model_K(const ojson& km, double 
 // kTeeAuto derives it from attribution (branch_run == run_id) or, for legacy
 // unattributed tees, from a reducing branch_nps. A tee's params.k_model_run /
 // params.k_model_branch override that path; params.k_model overrides both.
+// `leaving`: the flow leaves the owner pipe through the fitting (reducers only).
 std::pair<double, std::string> fitting_K(const ojson& ft, double d_m, double fd,
                                          double Re, const std::string& run_id = "",
-                                         int tee_path = kTeeAuto) {
+                                         int tee_path = kTeeAuto, bool leaving = true) {
     const std::string ftype = ft.value("type", std::string());
     const ojson params = ft.value("params", ojson::object());
     const auto getp = [&](const char* k) -> ojson {
@@ -293,28 +334,46 @@ std::pair<double, std::string> fitting_K(const ojson& ft, double d_m, double fd,
         const double bd = radius_mm.is_number() ? radius_mm.get<double>() / (d_m * 1000) :
                                                 up == "LR" ? 1.5 : 1.0;
         try {
-            return {bend_rounded_rennels(d_m, angle, fd, bd),
-                    "bend_rounded(" + radius + "," + pyutil::py_str(angle_v) + "deg)"};
+            return {bend_K(d_m, angle, fd, bd, Re),
+                    bend_method(Re, radius + "," + pyutil::py_str(angle_v) + "deg")};
         } catch (...) {
         }
     }
+    if (ftype == "bend") {  // a swept path corner with no elbow fitting (build_network)
+        const double angle = params["angle"].get<double>();
+        const double rd = params["radius_mm"].get<double>() / (d_m * 1000.0);
+        return {bend_K(d_m, angle, fd, rd, Re),
+                bend_method(Re, "path corner," + fmt_g(angle, 4) + "deg,r/D=" + fmt_g(rd, 3))};
+    }
     if (ftype == "reducer") {
         try {
-            const ojson nps2 = ft.value("nps2", ojson(nullptr));
-            const ojson d2 = nearest_pipe(nps2, ft.value("schedule", std::string("40")));
-            if (d2.value("ok", false)) {
-                const double d_small = d2["inner_dia"].get<double>() / 1000.0;
-                const double d1 = std::max(d_m, d_small), d0 = std::min(d_m, d_small);
-                // contraction_conical needs a cone length; use the catalog reducer length.
-                const ojson dims = fitting_dims("reducer", ft.value("nps", ojson(nullptr)).get<double>(),
-                                                nps2);
-                const double L = (dims.value("length", ojson(nullptr)).is_number()
-                                      ? dims["length"].get<double>()
-                                      : 0.0) /
-                                 1000.0;
-                if (L > 0) {
-                    return {contraction_conical_rennels(d1, d0, L, fd), "contraction_conical"};
+            const std::string sched = ft.value("schedule", std::string("40"));
+            const ojson nps = ft.value("nps", ojson(nullptr)), nps2 = ft.value("nps2", ojson(nullptr));
+            const ojson p1 = nearest_pipe(nps, sched), p2 = nearest_pipe(nps2, sched);
+            if (p1.value("ok", false) && p2.value("ok", false)) {
+                const double id1 = p1["inner_dia"].get<double>() / 1000.0;
+                const double id2 = p2["inner_dia"].get<double>() / 1000.0;
+                const double big = std::max(id1, id2), small = std::min(id1, id2);
+                if (big - small < 1e-6) return {0.0, "reducer(equal bores)"};
+                const ojson dims = reducer_dims(nps, nps2);
+                const bool listed = dims.value("length", ojson(nullptr)).is_number();
+                // B16.9 reducers are about one large-end diameter long.
+                const double L = listed ? dims["length"].get<double>() / 1000.0 : big;
+                const bool owner_big = std::abs(d_m - big) < std::abs(d_m - small);
+                const bool contraction = owner_big == leaving;
+                double K;
+                if (contraction) {
+                    K = contraction_conical_rennels(big, small, L, fd);
+                } else {
+                    // Crane TP-410 gradual enlargement, K on the small bore.
+                    const double beta2 = small * small / (big * big);
+                    const double sin_half = std::sin(std::atan((big - small) / (2.0 * L)));
+                    K = std::min(1.0, 2.6 * sin_half) * (1 - beta2) * (1 - beta2);
                 }
+                // Both K values are on the small-bore velocity; the link uses its own.
+                return {K * std::pow(d_m / small, 4),
+                        std::string(contraction ? "contraction_conical" : "Crane TP-410(enlargement)") +
+                            (listed ? "" : " [length assumed]")};
             }
         } catch (...) {
         }
@@ -324,23 +383,81 @@ std::pair<double, std::string> fitting_K(const ojson& ft, double d_m, double fd,
     if (ftype == "elbow") return {0.3, "default(elbow)"};  // fluids-absent fallback
     return {0.0, "default(none)"};
 }
+
+bool attributed_tee(const ojson& ft) {
+    const ojson params = ft.value("params", ojson::object());
+    return ft.value("type", std::string()) == "tee" && ft.value("run_id", ojson(nullptr)).is_string() &&
+           params.value("run_ids", ojson(nullptr)).is_array() && params["run_ids"].size() == 2 &&
+           params.value("branch_run", ojson(nullptr)).is_string();
+}
+
+// K of one fitting for flow in the link's own direction (forward) or against it. nullopt: a
+// through leg feeding the tee. The straight-through loss belongs to each through leg that
+// carries flow away from the tee, so it follows the flow and is never charged upstream.
+std::optional<std::pair<double, std::string>> link_fitting_K(const Link& lk, const LinkFitting& lf,
+                                                             double fd, double Re, bool forward) {
+    if (attributed_tee(lf.ft) && lf.ft["params"]["branch_run"] != lk.id) {
+        const bool away = lf.at == 0 ? lf.ft["params"]["run_ids"][1] == lk.id
+                                     : (lf.at > 0) == forward;
+        if (!away) return std::nullopt;
+    }
+    const bool leaving = lf.at > 0 ? !forward : forward;
+    return fitting_K(lf.ft, lk.d_m, fd, Re, lk.id, kTeeAuto, leaving);
+}
+
 void refresh_link_fittings(Link& lk) {
     lk.kfit = 0.0;
     lk.kbreak.clear();
     const double Re = lk.mu > 0 && lk.area > 0 ?
         std::abs(lk.flow) * lk.d_m * (lk.mass_flow ? 1.0 : lk.rho) / (lk.area * lk.mu) : 1e5;
-    for (const auto& ft : lk.fittings) {
-        auto [K, method] = fitting_K(ft, lk.d_m, lk.fd, Re, lk.id);
-        lk.kfit += K;
+    for (const auto& lf : lk.fittings) {
+        const auto k = link_fitting_K(lk, lf, lk.fd, Re, lk.flow >= 0);
+        if (!k) continue;
+        lk.kfit += k->first;
         ojson kb = ojson::object();
-        kb["fitting"] = ft.value("id", ojson(nullptr));
-        kb["type"] = ft.value("type", ojson(nullptr));
-        kb["K"] = pyround(K, 4);
-        kb["method"] = method;
+        kb["fitting"] = lf.ft.value("id", ojson(nullptr));
+        kb["type"] = lf.ft.value("type", ojson(nullptr));
+        kb["K"] = pyround(k->first, 4);
+        kb["method"] = k->second;
         lk.kbreak.push_back(std::move(kb));
     }
 }
 
+LinkFitting swept_bend(double angle_deg, double radius_mm, int at) {
+    return {ojson{{"id", nullptr}, {"type", "bend"},
+                  {"params", {{"angle", angle_deg}, {"radius_mm", radius_mm}}}}, at};
+}
+
+Vec3 toward(const Vec3& from, const Vec3& to) {
+    const double d = dist3(from, to);
+    if (d <= 0) return {};
+    return {(to[0] - from[0]) / d, (to[1] - from[1]) / d, (to[2] - from[2]) / d};
+}
+
+// Two pipes that meet at an angle with no elbow fitting still turn the flow. Only at a joint
+// with no boundary flow of its own; call once the boundary is on the nodes.
+void add_joint_bends(NetCtx& ctx) {
+    for (const auto& nd : ctx.nodes) {
+        if (nd.fixed || nd.demand != 0.0 || nd.fitted) continue;
+        std::vector<std::pair<Link*, int>> ends;
+        for (auto& lk : ctx.links) {
+            if (lk.a == nd.idx) ends.emplace_back(&lk, 1);
+            if (lk.b == nd.idx) ends.emplace_back(&lk, -1);
+        }
+        if (ends.size() != 2) continue;
+        const auto dir = [](const std::pair<Link*, int>& e) {
+            return e.second > 0 ? e.first->dir_a : e.first->dir_b;
+        };
+        const Vec3 u = dir(ends[0]), w = dir(ends[1]);
+        const double turn =
+            180.0 - std::acos(std::clamp(u[0] * w[0] + u[1] * w[1] + u[2] * w[2], -1.0, 1.0)) *
+                        180.0 / M_PI;
+        if (turn < 0.5 || turn > 179.5) continue;
+        Link& lk = *ends[1].first;
+        lk.fittings.push_back(swept_bend(turn, lk.bend_r_mm, ends[1].second));
+        refresh_link_fittings(lk);
+    }
+}
 
 NetCtx build_network(const ojson& doc, const ojson& fluid, double tol) {
     NetCtx ctx;
@@ -371,10 +488,12 @@ NetCtx build_network(const ojson& doc, const ojson& fluid, double tol) {
             return ctx;
         }
         const ojson bore_override = run.value("bore_mm", ojson(nullptr));
+        double od_mm = 0.0;
         if (py_truthy(bore_override)) {
             // Explicit inner diameter (mm) — externally-supplied networks (e.g.
             // the hydraulic→piping handoff) bypass the schedule lookup.
             lk.d_m = pyutil::to_double(bore_override) / 1000.0;
+            od_mm = lk.d_m * 1000.0;
         } else {
             const ojson spec = nearest_pipe(run.value("nps", ojson(nullptr)),
                                             run.value("schedule", std::string("40")));
@@ -386,8 +505,11 @@ NetCtx build_network(const ojson& doc, const ojson& fluid, double tol) {
                 return ctx;
             } else {
                 lk.d_m = spec["inner_dia"].get<double>() / 1000.0;
+                od_mm = spec["outer_dia"].get<double>();
             }
         }
+        const ojson br = run.value("bend_radius", ojson(nullptr));
+        lk.bend_r_mm = br.is_number() && br.get<double>() > 0 ? br.get<double>() : 1.5 * od_mm;
         lk.area = M_PI * lk.d_m * lk.d_m / 4.0;
         if (!std::isfinite(lk.d_m) || lk.d_m <= 0 ||
             !std::isfinite(lk.area) || lk.area <= 0) {
@@ -411,6 +533,9 @@ NetCtx build_network(const ojson& doc, const ojson& fluid, double tol) {
             ctx.warnings.push_back(lk.id + ": zero-length run skipped");
             continue;
         }
+        const ojson& path = run["path"];
+        lk.dir_a = toward(to_vec3(path[0]), to_vec3(path[1]));
+        lk.dir_b = toward(to_vec3(path[path.size() - 1]), to_vec3(path[path.size() - 2]));
         ctx.links.push_back(std::move(lk));
     }
 
@@ -424,34 +549,70 @@ NetCtx build_network(const ojson& doc, const ojson& fluid, double tol) {
     std::vector<const ojson*> nonzero_runs;
     for (const auto& r : runs)
         if (polyline_length_mm(r["path"]) > 0) nonzero_runs.push_back(&r);
-    for (const auto& ft : doc.value("fittings", ojson::array())) {
-        if (ft.value("suppressed", false)) continue;
+    std::vector<Vec3> elbows;
+    for (ojson ft : doc.value("fittings", ojson::array())) {
+        if (!fitting_active(doc, ft, tol)) continue;
         const Vec3 origin = to_vec3(ft.value("origin", ojson::array({0.0, 0.0, 0.0})));
+        const std::string type = ft.value("type", std::string());
+        const std::string fid = pyutil::py_str(ft.value("id", ojson(nullptr)));
+        if (type == "elbow" || type == "tee")
+            for (auto& nd : ctx.nodes)
+                if (dist3(nd.xyz, origin) <= tol) nd.fitted = true;
+        if (type == "elbow") {
+            elbows.push_back(origin);
+            const double turn = turn_angle_deg(doc, ft["origin"], tol);
+            ojson params = ft.value("params", ojson::object());
+            const ojson stored = params.value("angle", ojson(nullptr));
+            const double angle = py_truthy(stored) ? pyutil::to_double(stored) : 90.0;
+            if (turn > 0.5 && turn < 179.5 && std::abs(angle - turn) > 0.5) {
+                params["angle"] = pyround(turn, 4);
+                ft["params"] = params;
+                ctx.warnings.push_back("fitting " + fid + ": angle " + fmt_g(angle, 4) +
+                                       " deg does not match the " + fmt_g(turn, 4) +
+                                       " deg turn of the pipe; the pipe's angle was used");
+            }
+        }
         bool placed = false;
         const auto owner = ft.value("run_id", ojson(nullptr));
-        const auto params = ft.value("params", ojson::object());
-        const bool attributed_tee = owner.is_string() && ft.value("type", "") == "tee" &&
-            params.value("run_ids", ojson(nullptr)).is_array() &&
-            params.value("branch_run", ojson(nullptr)).is_string();
+        const bool tee = attributed_tee(ft);
         for (size_t i = 0; i < ctx.links.size() && i < nonzero_runs.size(); ++i) {
-            const auto& id = ctx.links[i].id;
-            const bool owns = attributed_tee ?
-                (params["branch_run"] == id || (params["run_ids"].size() == 2 &&
-                                               params["run_ids"][1] == id)) :
-                owner.is_string() ? owner == id :
+            Link& lk = ctx.links[i];
+            const auto& ids = tee ? ft["params"]["run_ids"] : owner;
+            const bool owns = tee ? ft["params"]["branch_run"] == lk.id || ids[0] == lk.id ||
+                                        ids[1] == lk.id :
+                owner.is_string() ? owner == lk.id :
                 point_on_polyline(origin, (*nonzero_runs[i])["path"], tol);
             if (owns) {
-                ctx.links[i].fittings.push_back(ft);
+                const int at = dist3(ctx.nodes[lk.a].xyz, origin) <= tol ? 1 :
+                               dist3(ctx.nodes[lk.b].xyz, origin) <= tol ? -1 : 0;
+                lk.fittings.push_back({ft, at});
                 placed = true;
-                if (!attributed_tee) break;
+                if (!tee) break;
             }
         }
         if (!placed) {
-            ctx.warnings.push_back("fitting " + pyutil::py_str(ft.value("id", ojson(nullptr))) +
-                                   " at " + py_repr(ft.value("origin", ojson(nullptr))) +
+            ctx.warnings.push_back("fitting " + fid + " at " +
+                                   py_repr(ft.value("origin", ojson(nullptr))) +
                                    " not on any run — K ignored");
         }
     }
+    // A path corner with no elbow fitting is still a swept bend in the bore (as
+    // services/piping/threed.py and cfd_handoff.py sweep it) and turns the flow.
+    for (size_t i = 0; i < ctx.links.size() && i < nonzero_runs.size(); ++i) {
+        const ojson& path = (*nonzero_runs[i])["path"];
+        for (size_t k = 1; k + 1 < path.size(); ++k) {
+            const Vec3 at = to_vec3(path[k]);
+            const Vec3 u = toward(to_vec3(path[k - 1]), at), w = toward(at, to_vec3(path[k + 1]));
+            const double cosang = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+            if (dist3(u, {}) <= 0 || dist3(w, {}) <= 0) continue;
+            const double turn = std::acos(std::clamp(cosang, -1.0, 1.0)) * 180.0 / M_PI;
+            if (turn < 0.5 || std::any_of(elbows.begin(), elbows.end(), [&](const Vec3& e) {
+                    return dist3(e, at) <= tol; }))
+                continue;
+            ctx.links[i].fittings.push_back(swept_bend(turn, ctx.links[i].bend_r_mm, 0));
+        }
+    }
+    for (const auto& w : joint_warnings(doc, tol)) ctx.warnings.push_back(w);
     for (auto& lk : ctx.links) refresh_link_fittings(lk);
 
     ctx.ok = true;
@@ -944,11 +1105,17 @@ double reynolds(double V, double D, double rho, double mu) {
     return V * D / nu;
 }
 
+// Darcy friction factor: 64/Re laminar, Colebrook turbulent, linear in Re between.
+double darcy_friction(double Re, double eD) {
+    if (Re < kReLaminar) return std::max(64.0 / std::max(Re, 1e-6), 1e-4);
+    if (Re >= kReTurbulent) return clamond(Re, eD);
+    const double w = (Re - kReLaminar) / (kReTurbulent - kReLaminar);
+    return (1 - w) * 64.0 / kReLaminar + w * clamond(kReTurbulent, eD);
+}
+
 double friction_factor_lk(const Link& lk, double q_abs, double mu, double rho) {
     const double v = q_abs / lk.area;
-    const double Re = reynolds(std::max(v, 1e-9), lk.d_m, rho, mu);
-    if (Re < 2100) return std::max(64.0 / std::max(Re, 1e-6), 1e-4);
-    return clamond(Re, lk.eps / lk.d_m);
+    return darcy_friction(reynolds(std::max(v, 1e-9), lk.d_m, rho, mu), lk.eps / lk.d_m);
 }
 
 // r such that friction+fitting headloss h = r·Q² (m), at the current fd + K.
@@ -981,7 +1148,7 @@ std::pair<double, double> link_flow(Link& lk, double dH) {
             }
             const double re =
                 lk.area ? lk.rho * (q_mag / lk.area) * lk.d_m / lk.mu : 0.0;
-            if (re < 2100.0) {
+            if (re < kReLaminar) {
                 lk.fd = std::max(64.0 / std::max(re, 1e-6), 1e-4);
                 const double q = std::copysign(q_mag, dH);
                 const double denom = c_lam + 2.0 * r_fit * q_mag;
@@ -1047,20 +1214,23 @@ double max_abs(const std::vector<double>& v) {
 }
 
 // Iterate the flow<->friction fixed point at converged heads; returns the max
-// free-node mass imbalance (m³/s).
+// free-node mass imbalance (m³/s), or infinity if the flows never settled.
 double finalize_flows(std::vector<Node>& nodes, std::vector<Link>& links,
                       const std::vector<double>& H, double mu, double rho) {
-    for (int i = 0; i < 60; ++i) {
-        double dmax = 0.0;
+    bool settled = false;
+    for (int i = 0; i < 60 && !settled; ++i) {
+        double dmax = 0.0, qmax = 0.0;
         for (auto& lk : links) {
             lk.fd = friction_factor_lk(lk, std::max(std::abs(lk.flow), kMinAbsQ), mu, rho);
             refresh_link_fittings(lk);
             const double q = link_flow(lk, H[lk.a] - H[lk.b]).first;
             dmax = std::max(dmax, std::abs(q - lk.flow));
+            qmax = std::max(qmax, std::abs(q));
             lk.flow = q;
         }
-        if (dmax < 1e-10) break;
+        settled = dmax < std::max(1e-10, 1e-9 * qmax);
     }
+    if (!settled) return std::numeric_limits<double>::infinity();
     std::map<int, double> imbalance;
     for (const auto& nd : nodes)
         imbalance[nd.idx] = nd.fixed ? 0.0 : -nd.demand;
@@ -1129,6 +1299,15 @@ ojson assemble_result(const NetCtx& ctx, const std::vector<Node>& nodes,
                 " m/s exceeds the 3 m/s general erosion/noise advisory limit");
         }
     }
+    for (const auto& nd : nodes) {
+        const double p_abs = P_ATM + rho * kG * (H[nd.idx] - nd.xyz[2] / 1000.0);
+        if (p_abs <= 0) {
+            warnings.push_back("node " + nd.id + ": pressure " +
+                               fmt_f((p_abs - P_ATM) / 1000.0, 1) +
+                               " kPa gauge is below absolute zero, so this flow cannot be "
+                               "reached; raise the supply pressure or cut the demand or losses");
+        }
+    }
     ojson hint = nullptr;
     ojson next_actions = ojson::array();
     if (!converged) {
@@ -1151,7 +1330,8 @@ ojson assemble_result(const NetCtx& ctx, const std::vector<Node>& nodes,
     if (!converged) out["reason"] = "piping solver did not converge";
     out["converged"] = converged;
     out["iterations"] = it;
-    out["max_imbalance_m3h"] = pyround(max_imbalance * 3600.0, 6);
+    out["max_imbalance_m3h"] =
+        std::isfinite(max_imbalance) ? ojson(pyround(max_imbalance * 3600.0, 6)) : ojson(nullptr);
     out["fluid"] = std::move(fluid_out);
     out["nodes"] = std::move(node_out);
     out["links"] = std::move(link_out);
@@ -1206,6 +1386,7 @@ ojson solve(const ojson& doc, const ojson& boundary, const ojson& fluid,
     if (ojson err = apply_boundary(ctx, boundary, tol_mm, rho); !err.is_null()) return err;
     if (ojson err = validate_anchored_components(ctx, "head/pressure"); !err.is_null())
         return err;
+    add_joint_bends(ctx);
     if (ojson err = attach_pumps(ctx, pumps); !err.is_null()) return err;
 
     std::vector<Node>& nodes = ctx.nodes;
@@ -1290,8 +1471,11 @@ ojson solve(const ojson& doc, const ojson& boundary, const ojson& fluid,
 
             const double enorm = max_abs(e);
             if (enorm < tol_q) {
-                converged = true;
-                break;
+                // Balanced at the previous iterate's friction. Converged only if it still
+                // balances with friction and K settled at these heads; else keep iterating.
+                converged = finalize_flows(nodes, links, H, mu, rho) <= tol_q;
+                if (converged) break;
+                continue;
             }
             std::vector<double> neg_e(e.begin(), e.end());
             for (double& v : neg_e) v = -v;
@@ -1367,23 +1551,12 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
     const double v = flow_m3s / lk.area;
     const double Re = reynolds(v, lk.d_m, rho, mu);
     const double eps_m = roughness_mm >= 0.0 ? roughness_mm * 1e-3 : lk.eps;
-    const double fd = Re < 2100 ? std::max(64.0 / std::max(Re, 1e-6), 1e-4)
-                                : clamond(Re, eps_m / lk.d_m);
+    const double fd = darcy_friction(Re, eps_m / lk.d_m);
     const double q = 0.5 * rho * v * v;
 
     // Friction over the run's centreline measured corner to corner — the length piping_solve
-    // (and Crane practice) uses — plus the K of every fitting on the run. A path corner with no
-    // elbow fitting is still a swept bend in the bore (run.bend_radius, null = 1.5·OD, as
-    // services/piping/threed.py and cfd_handoff.py sweep it), so it adds a Rennels bend K.
-    double od_mm = lk.d_m * 1000.0;
-    if (!py_truthy(run->value("bore_mm", ojson(nullptr)))) {
-        const ojson spec = nearest_pipe(run->value("nps", ojson(nullptr)),
-                                        run->value("schedule", std::string("40")));
-        if (spec.value("ok", false) && spec["outer_dia"].is_number())
-            od_mm = spec["outer_dia"].get<double>();
-    }
-    const ojson br = run->value("bend_radius", ojson(nullptr));
-    const double bend_r_mm = br.is_number() && br.get<double>() > 0 ? br.get<double>() : 1.5 * od_mm;
+    // (and Crane practice) uses — plus the K of every fitting and swept corner on the run.
+    const double bend_r_mm = lk.bend_r_mm;
     const ojson& path = (*run)["path"];
     const double poly_mm = polyline_length_mm(path);
     int bends = 0;
@@ -1395,10 +1568,11 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
         fittings.push_back({{"id", id}, {"type", type}, {"K", K}, {"method", method},
                             {"dp_pa", K * q}});
     };
-    for (const auto& ft : lk.fittings) {
-        const auto [K, method] = fitting_K(ft, lk.d_m, fd, std::abs(Re), lk.id);
-        add_fitting(nlohmann::json(ft.value("id", ojson(nullptr))),
-                    ft.value("type", std::string()), K, method);
+    for (const auto& lf : lk.fittings) {
+        const auto k = link_fitting_K(lk, lf, fd, Re, true);
+        if (!k) continue;
+        add_fitting(nlohmann::json(lf.ft.value("id", ojson(nullptr))),
+                    lf.ft.value("type", std::string()), k->first, k->second);
     }
     // Swept-arc take-out R·tan(θ/2) at each corner: what is left of the straight end legs.
     std::vector<double> takeout(path.size(), 0.0);
@@ -1413,17 +1587,6 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
         if (theta_deg < 0.5) continue;
         ++bends;
         takeout[i] = bend_r_mm * std::tan(0.5 * theta_deg * M_PI / 180.0);
-        bool has_elbow = false;
-        for (const auto& ft : lk.fittings)
-            if (ft.value("type", std::string()) == "elbow" &&
-                dist3(to_vec3(ft.value("origin", ojson::array({0.0, 0.0, 0.0}))), b) <= kSnapTolMm)
-                has_elbow = true;
-        if (!has_elbow) {  // a swept corner with no elbow fitting still turns the flow
-            const double rd = bend_r_mm / (lk.d_m * 1000.0);
-            add_fitting(nullptr, "bend", bend_rounded_rennels(lk.d_m, theta_deg, fd, rd),
-                        "bend_rounded(path corner," + fmt_g(theta_deg, 4) + "deg,r/D=" +
-                            fmt_g(rd, 3) + ")");
-        }
     }
     // Straight run from each end to the first bend's tangent point (the whole path if none).
     auto end_straight = [&](bool from_start) {
@@ -1490,6 +1653,15 @@ ojson pressure_drop_report(const ojson& doc, const ojson& result_in,
     std::map<std::string, ojson> link_res;
     for (const auto& lk : result["links"]) link_res[lk["id"].get<std::string>()] = lk;
 
+    // The solve's own boundary nodes decide which open joints turn the flow.
+    for (const auto& row : result.value("nodes", ojson::array()))
+        for (auto& nd : ctx.nodes)
+            if (row["id"] == nd.id) {
+                nd.fixed = row.value("fixed", false);
+                nd.demand = row.value("demand_m3h", 0.0);
+            }
+    add_joint_bends(ctx);
+
     ojson segments = ojson::array();
     std::map<std::string, double> segment_loss_kpa;
     for (auto& lk : ctx.links) {
@@ -1501,6 +1673,7 @@ ojson pressure_drop_report(const ojson& doc, const ojson& result_in,
         const ojson& lr = it->second;
         const double q = lr["flow_m3h"].get<double>() / 3600.0;
         const double v = lk.area ? q / lk.area : 0.0;
+        lk.flow = q;
         lk.fd = friction_factor_lk(lk, std::max(std::abs(q), kMinAbsQ), mu, rho);
         refresh_link_fittings(lk);
         // friction component (fluids K_from_f / dP_from_K)
@@ -1740,8 +1913,7 @@ constexpr double kPhiJacFloorFrac = 1e-9;  // |Δφ| floor fraction in the Jacob
 double gas_friction_factor(const Link& lk, double mdot_abs, double mu) {
     if (lk.area <= 0) return 0.02;
     const double Re = mdot_abs * lk.d_m / (lk.area * mu);
-    if (Re < 2100) return std::max(64.0 / std::max(Re, 1e-6), 1e-4);
-    return clamond(std::max(Re, 1.0), lk.eps / lk.d_m);
+    return darcy_friction(Re, lk.eps / lk.d_m);
 }
 
 // Mass flow ṁ (kg/s, a→b positive) and conductance dṁ/dφ for Δφ = φ_a−φ_b.
@@ -1847,6 +2019,7 @@ ojson assemble_gas_result(const NetCtx& ctx, const std::vector<Node>& nodes,
         node_out.push_back(std::move(row));
     }
     ojson link_out = ojson::array();
+    ojson warnings = ctx.warnings;
     for (const auto& lk : links) {
         const double m = lk.flow;
         const double p_a = std::sqrt(std::max(phi[lk.a], 0.0));
@@ -1868,6 +2041,22 @@ ojson assemble_gas_result(const NetCtx& ctx, const std::vector<Node>& nodes,
         row["friction_factor"] = pyround(lk.fd, 5);
         row["dp_kpa"] = pyround((p_a - p_b) / 1000.0, 4);
         row["k_total"] = pyround(lk.kfit, 4);
+        // Isothermal flow chokes where the velocity at the low-pressure end reaches
+        // sqrt(R·T/M), the isothermal speed of sound.
+        const double rho_out = std::min(p_a, p_b) * M / (R_UNIVERSAL * T);
+        const double mach = lk.area && rho_out > 0
+                                ? std::abs(m) / (lk.area * rho_out) / std::sqrt(R_UNIVERSAL * T / M)
+                                : 0.0;
+        row["outlet_mach"] = pyround(mach, 4);
+        if (mach >= 1.0) {
+            warnings.push_back(lk.id + ": choked: outlet Mach " + fmt_f(mach, 2) +
+                               " is above 1, so the pipe cannot pass this flow; the reported "
+                               "flow is too high");
+        } else if (mach > 0.3) {
+            warnings.push_back(lk.id + ": outlet Mach " + fmt_f(mach, 2) +
+                               " is above 0.3; the solver neglects the gas's acceleration, so "
+                               "the real flow is lower");
+        }
         link_out.push_back(std::move(row));
     }
     ojson next_actions =
@@ -1891,14 +2080,15 @@ ojson assemble_gas_result(const NetCtx& ctx, const std::vector<Node>& nodes,
     out["network_type"] = "gas";
     out["converged"] = converged;
     out["iterations"] = it;
-    out["max_imbalance_kgh"] = pyround(max_imbalance * 3600.0, 8);
+    out["max_imbalance_kgh"] =
+        std::isfinite(max_imbalance) ? ojson(pyround(max_imbalance * 3600.0, 8)) : ojson(nullptr);
     out["fluid"] = std::move(fluid_out);
     out["assumptions"] = ojson::array(
         {"isothermal", "ideal gas (Z=1)",
          "Weymouth form (2·ln(P1/P2) momentum term neglected)"});
     out["nodes"] = std::move(node_out);
     out["links"] = std::move(link_out);
-    out["warnings"] = ctx.warnings;
+    out["warnings"] = std::move(warnings);
     out["hint"] = converged
                       ? ojson(nullptr)
                       : ojson("gas solve did not converge in " + std::to_string(it) +
@@ -1946,6 +2136,7 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
         return err;
     if (ojson err = validate_anchored_components(ctx, "pressure"); !err.is_null())
         return err;
+    add_joint_bends(ctx);
 
     std::vector<Node>& nodes = ctx.nodes;
     std::vector<Link>& links = ctx.links;
@@ -1990,6 +2181,37 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
         }
     };
 
+    // Settle mass flows against Reynolds-dependent friction at the current potentials;
+    // returns the max free-node imbalance (kg/s), or infinity if the flows never settled.
+    auto settle = [&]() {
+        bool settled = false;
+        for (int i = 0; i < 60 && !settled; ++i) {
+            double dmax = 0.0, qmax = 0.0;
+            for (auto& lk : links) {
+                lk.fd = gas_friction_factor(lk, std::max(std::abs(lk.flow), 1e-9), mu);
+                refresh_link_fittings(lk);
+                const double m =
+                    gas_link_flow(lk, phi[lk.a] - phi[lk.b], coef[lk.id], phi_floor).first;
+                dmax = std::max(dmax, std::abs(m - lk.flow));
+                qmax = std::max(qmax, std::abs(m));
+                lk.flow = m;
+            }
+            settled = dmax < std::max(1e-12, 1e-9 * qmax);
+        }
+        if (!settled) return std::numeric_limits<double>::infinity();
+        std::map<int, double> imbalance;
+        for (const auto& nd : nodes)
+            imbalance[nd.idx] = nd.fixed ? 0.0 : -nd.demand;
+        for (const auto& lk : links) {
+            imbalance[lk.b] += lk.flow;
+            imbalance[lk.a] -= lk.flow;
+        }
+        double worst = 0.0;
+        for (const auto& nd : nodes)
+            if (!nd.fixed) worst = std::max(worst, std::abs(imbalance[nd.idx]));
+        return worst;
+    };
+
     bool converged = nfree == 0;
     int it = 0;
     if (nfree) {
@@ -2026,8 +2248,9 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
 
             const double enorm = max_abs(e);
             if (enorm < tol_mass) {
-                converged = true;
-                break;
+                converged = settle() <= tol_mass;  // with friction at the settled flow
+                if (converged) break;
+                continue;
             }
             std::vector<double> neg_e(e.begin(), e.end());
             for (double& v : neg_e) v = -v;
@@ -2054,30 +2277,7 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
         }
     }
 
-    // settle mass flows against Reynolds-dependent friction at the converged
-    // potentials
-    for (int i = 0; i < 60; ++i) {
-        double dmax = 0.0;
-        for (auto& lk : links) {
-            lk.fd = gas_friction_factor(lk, std::max(std::abs(lk.flow), 1e-9), mu);
-            refresh_link_fittings(lk);
-            const double m =
-                gas_link_flow(lk, phi[lk.a] - phi[lk.b], coef[lk.id], phi_floor).first;
-            dmax = std::max(dmax, std::abs(m - lk.flow));
-            lk.flow = m;
-        }
-        if (dmax < 1e-12) break;
-    }
-    std::map<int, double> imbalance;
-    for (const auto& nd : nodes)
-        imbalance[nd.idx] = nd.fixed ? 0.0 : -nd.demand;
-    for (const auto& lk : links) {
-        imbalance[lk.b] += lk.flow;
-        imbalance[lk.a] -= lk.flow;
-    }
-    double max_imbalance = 0.0;
-    for (const auto& nd : nodes)
-        if (!nd.fixed) max_imbalance = std::max(max_imbalance, std::abs(imbalance[nd.idx]));
+    const double max_imbalance = settle();
     for (double value : phi)
         converged = converged && std::isfinite(value) && value > 0;
     converged = converged && std::isfinite(max_imbalance) &&
@@ -2513,7 +2713,7 @@ ojson piping_fitting_k(const ojson& args) {
             tee_path = path == "branch" ? kTeeBranch : kTeeRun;
         }
         auto evaluate = [&](double re, int which) {
-            return fitting_K(ft, d, re < 2100 ? 64/re : clamond(re, 0.0000457/d), re,
+            return fitting_K(ft, d, darcy_friction(re, 0.0000457/d), re,
                              ft.value("run_id", std::string()), which);
         };
         const auto [K, method] = evaluate(Re, tee_path);

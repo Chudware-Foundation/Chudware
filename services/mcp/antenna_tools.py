@@ -1,7 +1,7 @@
 """PCB antenna design + EM-analysis MCP tools.
 
-Thin FastMCP wrappers over :mod:`engine_oracle.ecad.antenna` and
-:mod:`engine_oracle.sim.em.antenna_bridge`. Registration is deferred behind
+Thin FastMCP wrappers over :mod:`services.ecad.antenna` and
+:mod:`services.sim.em.antenna_bridge`. Registration is deferred behind
 :func:`register_antenna_tools` so ``server.py`` wires us in with a one-line call.
 
 Tools return compact JSON envelopes ``{ok, warnings, hint, next_actions, ...}``
@@ -10,6 +10,8 @@ honest skip (never a traceback / never fabricated S11).
 """
 from __future__ import annotations
 
+from copy import deepcopy
+import math
 from typing import Any
 
 from services.ecad import antenna as antenna_mod  # STAYS: no C++ counterpart
@@ -21,7 +23,7 @@ _dumps, _err, _ok = analysis_envelope(mark_callables=True)
 
 
 def _compact_geometry(geom: dict) -> dict:
-    """Summarise geometry copper counts; drop full vertex lists unless small."""
+    """Include counts and copper primitives, omitting placed footprint records."""
     tracks = geom.get("tracks") or []
     zones = geom.get("zones") or []
     pads = geom.get("pads") or []
@@ -32,6 +34,7 @@ def _compact_geometry(geom: dict) -> dict:
         "layer": geom.get("layer"),
         "ground_layer": geom.get("ground_layer"),
         "net": geom.get("net"),
+        "feed_nets": geom["feed_nets"],
         "gnd_net": geom.get("gnd_net"),
         "bbox_mm": geom.get("bbox_mm"),
         "n_tracks": len(tracks),
@@ -43,6 +46,76 @@ def _compact_geometry(geom: dict) -> dict:
         "pads": pads,
         "vias": vias,
     }
+
+
+def _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_kind, feed_z0,
+            meander_turns, inset_frac, velocity_factor, array_count, spacing_mm, steer_deg):
+    if not 0 <= meander_turns <= 64 or not 0 <= (inset_frac or 0) < 0.5:
+        raise ValueError("meander_turns must be 0..64 and inset_frac in [0,0.5)")
+    if not all(math.isfinite(v) and v > 0 for v in (
+            freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_z0)) or substrate_er < 1:
+        raise ValueError("frequency, substrate, copper and impedance must be positive and finite, er >= 1")
+    design = antenna_mod.design_antenna(
+        kind, freq_hz, substrate_er=substrate_er, substrate_h_mm=substrate_h_mm,
+        copper_t_mm=copper_t_mm, feed_kind=feed_kind, feed_z0=feed_z0,
+        meander_turns=meander_turns, inset_frac=inset_frac,
+        velocity_factor=velocity_factor or None,
+    )
+    return design, antenna_mod.linear_array(design, array_count, spacing_mm, steer_deg)
+
+
+def _warnings(design, array):
+    warnings = []
+    feed = design["dimensions"]["feed"]
+    if abs(feed["z0"] - feed["target_z0"]) > 0.25:
+        warnings.append("Feed impedance target is outside the available width range.")
+    if feed["kind"] != "microstrip":
+        warnings.append("Add the coplanar side grounds and verify the gap before routing.")
+    if design["kind"] in ("ifa", "pifa"):
+        warnings.append("The intentional feed-to-ground short requires a net tie and DRC review.")
+    if design["kind"] == "patch":
+        warnings.append("A patch is narrow-band: 1 % of error in the real er moves it 0.5 %. "
+                        "Leave copper to trim.")
+    else:
+        warnings.append("Join the antenna's ground to the board's. The length assumes a ground about "
+                        "a third of a wavelength on a side and can be "
+                        f"{antenna_mod.RESONANCE_TOLERANCE_PCT[design['kind']]:g} % off: leave room "
+                        "for a matching network and trim against a measurement.")
+    if array:
+        warnings.append("Drive each feed separately. The ideal array factor excludes element coupling.")
+        if array["grating_lobes_deg"]:
+            warnings.append(f"Visible grating lobes at {array['grating_lobes_deg']} degrees.")
+    return warnings
+
+
+def _place(doc_id, base_revision, geometry):
+    from services.mcp.ecad_common import _ECAD_OPERATION_LOCK, _get_pcb, ecad_session
+
+    if not doc_id:
+        raise ValueError("place=True requires the board doc_id")
+    with _ECAD_OPERATION_LOCK:
+        session = _get_pcb(doc_id)
+        revision = session.revision
+        if base_revision is not None and base_revision != revision:
+            raise ValueError(f"Board changed: expected revision {base_revision}, got {revision}")
+        board = deepcopy(session.doc)
+        if int(board.get("stackup", {}).get("copper_layers", 2)) < 2:
+            raise ValueError("Antenna placement needs front and back copper layers")
+        if (board.get("outline") or {}).get("closed"):
+            from services.ecad.board_render import board_bounds
+
+            left, bottom, right, top = board_bounds(board)
+            x0, y0, x1, y1 = geometry["bbox_mm"]
+            if x0 < left or y0 < bottom or x1 > right or y1 > top:
+                raise ValueError("copper exceeds board bounds; adjust origin or array size")
+        occupied = {tuple(fp["pos"]) for fp in board.get("footprints", [])}
+        if any(tuple(pad["pos"]) in occupied for pad in geometry["pads"]):
+            raise ValueError("A footprint already occupies a proposed feed position")
+        antenna_mod.place_geometry(board, geometry)
+        ecad_session.swap_doc(session, board, base_revision=revision)
+        return {"doc_id": session.doc_id, "revision": session.revision,
+                "refs": [fp["ref"] for fp in geometry["footprints"]],
+                "nets": geometry["feed_nets"] + [geometry["gnd_net"]]}
 
 
 def register_antenna_tools(mcp) -> None:
@@ -59,43 +132,49 @@ def register_antenna_tools(mcp) -> None:
         feed_z0: float = 50.0,
         meander_turns: int = 3,
         velocity_factor: float = 0.0,
-        inset_frac: float = 0.3,
+        inset_frac: float | None = None,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
         include_geometry: bool = True,
         detail: bool = False,
+        array_count: int = 1,
+        spacing_mm: float = 0.0,
+        steer_deg: float = 0.0,
+        net: str = "ANT",
+        gnd_net: str = "GND",
+        place: bool = False,
+        doc_id: str = "",
+        base_revision: int | None = None,
     ) -> str:
         """Parametric PCB antenna design (patch / monopole / ifa / pifa).
 
-        Returns closed-form dimensions (mm) from textbook design equations plus
+        Returns dimensions (mm) plus
         board copper geometry (tracks/zones/pads) placeable on an aicad.pcb/1
-        document. Feed width is synthesised for ``feed_z0`` via the IPC-2141 /
-        CPWG calculators in engine.ecad.impedance.
+        document. Preview by default. Set place=True and doc_id to add the copper as one
+        undoable edit. Supply base_revision to reject stale placements. Check fit and
+        clearance, fill zones and run DRC after placement. For a uniform +X array use
+        array_count=2..64, spacing_mm=0 for half free-space wavelength, steer_deg off
+        broadside toward +X. The origin locates element one. Feed nets use net with
+        1-based suffixes, e.g. ANT1. No feed network is synthesized.
+        Sizes are a starting point for trimming, not a finished design: read the warnings.
 
         ``kind``: 'patch' | 'monopole' | 'ifa' | 'pifa'.
-        ``velocity_factor``: optional monopole vf (0 = auto from microstrip eeff).
+        ``velocity_factor``: monopole or ifa path over a free-space quarter wave (0 = fitted value).
+        After measuring, retune by multiplying it by measured / wanted frequency; for an ifa or
+        pifa by the square root of that, because they shift about twice as fast as they lengthen.
+        ``inset_frac``: patch feed depth over its length (omit to match ``feed_z0``).
         """
         try:
-            opts: dict[str, Any] = {
-                "meander_turns": int(meander_turns),
-                "inset_frac": float(inset_frac),
-            }
-            if velocity_factor and velocity_factor > 0:
-                opts["velocity_factor"] = float(velocity_factor)
-            design = antenna_mod.design_antenna(
-                kind,
-                float(freq_hz),
-                substrate_er=float(substrate_er),
-                substrate_h_mm=float(substrate_h_mm),
-                copper_t_mm=float(copper_t_mm),
-                feed_kind=str(feed_kind),
-                feed_z0=float(feed_z0),
-                **opts,
-            )
+            design, array = _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm,
+                                    feed_kind, feed_z0, meander_turns, inset_frac, velocity_factor,
+                                    array_count, spacing_mm, steer_deg)
+            geom = antenna_mod.design_geometry(design, array, (origin_x, origin_y), net, gnd_net)
+            placement = _place(doc_id, base_revision, geom) if place else None
         except Exception as exc:  # noqa: BLE001
             return _err(
                 f"{type(exc).__name__}: {exc}",
-                hint="kind must be patch|monopole|ifa|pifa; freq_hz > 0; er >= 1.",
+                hint="Check geometry, array spacing, feed nets and board revision.",
+                detail=getattr(exc, "detail", {}),
                 next_actions=[
                     "ecad_antenna_design(kind='patch', freq_hz=2.4e9, substrate_er=4.4, substrate_h_mm=1.6)",
                     "ecad_antenna_design(kind='monopole', freq_hz=2.45e9)",
@@ -109,19 +188,29 @@ def register_antenna_tools(mcp) -> None:
             "kind": design["kind"],
             "dimensions": dims,
         }
+        warnings = _warnings(design, array)
+        if array:
+            payload["array"] = array
+        if placement:
+            from services.mcp.ecad_common import _attach_board_ascii_readback
+
+            payload["placement"] = placement
+            warnings.append("Fill zones, check return paths, board edges and clearance, then run DRC.")
+            _attach_board_ascii_readback(payload, placement["doc_id"])
         if include_geometry:
-            geom = design["geometry"]((float(origin_x), float(origin_y)))
             if detail:
                 payload["geometry"] = geom
             else:
                 payload["geometry"] = _compact_geometry(geom)
         return _ok(
             payload,
+            warnings=warnings,
             hint=(f"{design['kind']} @ {dims.get('freq_ghz')} GHz: "
                   f"see dimensions; feed Z0≈{dims.get('feed', {}).get('z0')} Ω."),
             next_actions=[
                 "ecad_antenna_analyze(kind=..., freq_hz=..., ...)",
-                "place geometry tracks/zones onto a pcb doc via engine.ecad.antenna.place_antenna_on_board",
+                "ecad_fill_zones() then ecad_run_drc()" if place else
+                "After checking fit, repeat with place=True and doc_id=<board>.",
             ],
         )
 
@@ -140,33 +229,31 @@ def register_antenna_tools(mcp) -> None:
         n_freq: int = 41,
         max_timesteps: int = 40_000,
         detail: bool = False,
+        array_count: int = 1,
+        spacing_mm: float = 0.0,
+        steer_deg: float = 0.0,
+        inset_frac: float | None = None,
     ) -> str:
         """Antenna resonance / return-loss analysis.
 
-        Always returns an analytic closed-form resonance estimate. When
+        Always returns the resonance the design equations give for the design's own sizes. That is
+        close to the target by construction, not an independent check; analytic.tolerance_pct is
+        its error in independent wave simulations. When
         ``want_fullwave`` is True and openEMS is installed, also runs a real
-        FDTD S11 sweep; when openEMS is absent the full-wave block is an honest
+        FDTD S11 sweep on a simplified single element (that model is unverified). For array_count=2..64
+        use spacing_mm (0 = half free-space wavelength) and steer_deg off broadside.
+        Arrays return the ideal normalized array factor and isolated element resonance.
+        Coupled array S11 and installed board radiation are outside this model.
+        When openEMS is absent the full-wave block is an honest
         ``{skipped:true, reason}`` (never fabricated).
         """
         try:
-            opts: dict[str, Any] = {
-                "meander_turns": int(meander_turns),
-            }
-            if velocity_factor and velocity_factor > 0:
-                opts["velocity_factor"] = float(velocity_factor)
-            design = antenna_mod.design_antenna(
-                kind,
-                float(freq_hz),
-                substrate_er=float(substrate_er),
-                substrate_h_mm=float(substrate_h_mm),
-                copper_t_mm=float(copper_t_mm),
-                feed_kind=str(feed_kind),
-                feed_z0=float(feed_z0),
-                **opts,
-            )
+            design, array = _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm,
+                                    feed_kind, feed_z0, meander_turns, inset_frac, velocity_factor,
+                                    array_count, spacing_mm, steer_deg)
             result = bridge.analyze_antenna(
                 design,
-                want_fullwave=bool(want_fullwave),
+                want_fullwave=bool(want_fullwave and not array),
                 n_freq=int(n_freq),
                 max_timesteps=int(max_timesteps),
             )
@@ -180,9 +267,13 @@ def register_antenna_tools(mcp) -> None:
                 ],
             )
 
-        warnings: list[str] = []
+        warnings = _warnings(design, array)
         fw = result.get("fullwave") or {}
-        if fw.get("skipped"):
+        if array and want_fullwave:
+            fw = {"ok": False, "skipped": True,
+                  "reason": "Coupled array S11 is unavailable. Resonance refers to one isolated element."}
+            result["fullwave_skipped"] = True
+        if want_fullwave and (fw.get("skipped") or not fw.get("ok")):
             warnings.append(str(fw.get("reason") or "full-wave skipped"))
 
         # Compact: drop full S11 arrays unless detail.
@@ -195,6 +286,9 @@ def register_antenna_tools(mcp) -> None:
             "s11_min_db": result.get("s11_min_db"),
             "analytic": result.get("analytic"),
         }
+        if array:
+            compact["array"] = array
+        compact["scope"] = "Simplified isolated element. No installed-board or coupled array S11."
         if want_fullwave:
             if detail:
                 compact["fullwave"] = fw
@@ -224,6 +318,7 @@ def register_antenna_tools(mcp) -> None:
             warnings=warnings,
             next_actions=[
                 "ecad_antenna_design(kind=..., freq_hz=...)",
-                "ecad_antenna_analyze(..., detail=True)  # full S11 arrays",
+                "Inspect grating_lobes_deg and apply phases_deg at the feed pads." if array else
+                "ecad_antenna_analyze(..., detail=True)  # S11 samples if simulated",
             ],
         )

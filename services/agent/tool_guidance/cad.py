@@ -518,7 +518,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "wait_job": {
         "prompt_note": (
             "Block on a get_job/sim job_id until it finishes (timeout_s ≤ 900, default "
-            "120) instead of sleep/ps loops or repeated get_job polls. still_running:true "
+            "120) instead of sleep/ps loops or repeated get_job polls. You are told when a "
+            "background job finishes, even after your last message, so do other useful work first and wait only when nothing "
+            "else is left, about 240 s at a time (longer lets the prompt cache expire). still_running:true "
             "means call it again; waiting never cancels the job (sim_cancel does). Call it "
             "directly, never inside eval: the cell timeout counts the wait and can expire "
             "before the job finishes. Retrieve its result with get_job, then use a short eval."

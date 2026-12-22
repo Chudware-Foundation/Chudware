@@ -4,8 +4,10 @@
 #include "docstall_scenario.h"
 #include "memsoak_scenario.h"
 #include "sketchstall_scenario.h"
+#include "featuredrag_scenario.h"
 #include "ui/feature_tree.h"
 #include "../core/app_state.h"
+#include "../app_commands.h"
 #include "../core/frame_stats.h"
 #include "../renderer.h"
 #include "../render/splat_renderer.h"
@@ -348,10 +350,16 @@ static bool studyShotReady(AppState& st, StudyShot& S, const char* tag, double t
                           S.docId + ")");
         return false;
     }
-    if (st.simManager && !st.rpc.busy()) return true;
+    // Setup commands are refused while the study list reloads (after a new study or part edit),
+    // so an idle engine alone is not enough.
+    const auto context = ui::commandContext(st);
+    if (st.simManager && !st.rpc.busy() && !context.studyListPending &&
+        !context.simCreationPending && context.studyFactsCurrent)
+        return true;
     if (pipingNow() - S.stepStart > timeoutS)
         studyShotFail(S, tag, "engine_busy",
-                      std::string(st.simManager ? "the engine stayed busy" : "no Simulation manager") +
+                      std::string(st.simManager ? "the engine or study list stayed busy"
+                                    : "no Simulation manager") +
                           " for " + std::to_string((int)timeoutS) + " s");
     return false;
 }
@@ -1327,6 +1335,15 @@ void ScenarioRunner::tick(AppState& st) {
                     feaStep = 99; break;
                 }
                 sm.configureActive(st, kDensity, "steel_1018");
+                F.stepStart = pipingNow();
+                feaStep = 102; break;
+            }
+            case 102: {  // The material edits the part, so the study list reloads before the picks
+                if (!studyShotReady(st, F, "fea", kReadyTimeoutS)) {
+                    if (F.failed) feaStep = 99;
+                    break;
+                }
+                ui::SimManager& sm = *st.simManager;
                 // -X / +X end faces by centroid, injected exactly as a viewport click resolves them.
                 struct Face { uint32_t tid = 0; nlohmann::json sel; double cx = 0.0; };
                 Face lo, hi;
@@ -1640,7 +1657,7 @@ void ScenarioRunner::tick(AppState& st) {
             ui::camDebugShowMachine(spec.substr(0, colon),
                                     colon == std::string::npos ? std::string() : spec.substr(colon + 1));
         }
-        // CHUDWARE_CAM_EDITOR=tool|stock opens the cutter or stock editor instead.
+        // CHUDWARE_CAM_EDITOR=tool|stock|operation|setup opens that editor instead.
         if (const char* which = std::getenv("CHUDWARE_CAM_EDITOR"); which && *which)
             ui::camDebugShowEditor(which);
         // Wave 3: drive a framed sim + adopt toolpaths synchronously so the headless capture
@@ -1841,6 +1858,9 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     runOnboarding(st);
 
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    runStartupTour(st);
+
     // ---------- Icon pipeline (CHUDWARE_SHOT=iconpipe) ----------
     runIconPipe(st);
 
@@ -1859,10 +1879,12 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- piping / industrial scenario (CHUDWARE_SHOT=piping) ----------
     pipingShotTick(st);
     pipeDrawTick(st);
+    simClickTick(st);
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
     ui::sketchStallTick(st);
+    ui::featureDragTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -1894,6 +1916,9 @@ void ScenarioRunner::tick(AppState& st) {
     copilotShowcaseTick(st);
     textContrastTick(st);
     settingsRouteTick(st);
+    selectionActionsTick(st);
+    ribbonChoicesTick(st);
+    leftColumnTick(st);
     modelSettingsTick(st);
 
     // ---------- live document editing lock / keep-exit / takeover (CHUDWARE_SHOT=agentlock) ----------
@@ -1935,7 +1960,7 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // by writing the last step to it.)
     if (st.wantM1) {
         ++st.frame;
-        if (!m1Capture.empty()) {
+        if (!m1Capture.empty() && m1Settle == 0) {
             // Mirror the final step to the caller-requested screenshotPath.
             const char* mirror = m1Capture.find("m1_06_reopen") != std::string::npos
                                ? screenshotPath : nullptr;
@@ -2074,6 +2099,19 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
         return apDone ? FrameAction::Break : FrameAction::Continue;
     }
 
+    // guided tour scenario: one capture per step to scratch/startup_tour_shots.
+    if (stWant) {
+        ++st.frame;
+        if (!stCapture.empty()) {
+            writeBackbufferPng(stCapture.c_str(), dw, dh, nullptr);
+            std::printf("startup_tour screenshot -> %s (%dx%d)\n", stCapture.c_str(), dw, dh);
+            std::fflush(stdout);
+            stCapture.clear();
+        }
+        swapScenarioFrame(st.win);
+        return stDone ? FrameAction::Break : FrameAction::Continue;
+    }
+
     // onboarding scenario: the single setup page is captured to scratch/onboarding_shots and
     // mirrored to --ui-screenshot.
     if (obWant) {
@@ -2186,6 +2224,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     }
 
     // piping scenario: per-step captures; the final one is mirrored to --ui-screenshot.
+    bool simClickBreak = false;
+    if (simClickEndFrame(st, dw, dh, screenshotPath, simClickBreak))
+        return simClickBreak ? FrameAction::Break : FrameAction::Continue;
+
     bool pipeDrawBreak = false;
     if (pipeDrawEndFrame(st, dw, dh, screenshotPath, pipeDrawBreak))
         return pipeDrawBreak ? FrameAction::Break : FrameAction::Continue;
@@ -2207,6 +2249,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool sketchStallBreak = false;
     if (ui::sketchStallEndFrame(st, sketchStallBreak))
         return sketchStallBreak ? FrameAction::Break : FrameAction::Continue;
+    bool featureDragBreak = false;
+    if (ui::featureDragEndFrame(st, dw, dh, featureDragBreak))
+        return featureDragBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))
@@ -2278,6 +2323,16 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool textContrastBreak = false;
     if (textContrastEndFrame(st, dw, dh, screenshotPath, textContrastBreak))
         return textContrastBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool selectionActionsBreak = false;
+    if (selectionActionsEndFrame(st, dw, dh, screenshotPath, selectionActionsBreak))
+        return selectionActionsBreak ? FrameAction::Break : FrameAction::Continue;
+    bool ribbonChoicesBreak = false;
+    if (ribbonChoicesEndFrame(st, dw, dh, screenshotPath, ribbonChoicesBreak))
+        return ribbonChoicesBreak ? FrameAction::Break : FrameAction::Continue;
+    bool leftColumnBreak = false;
+    if (leftColumnEndFrame(st, dw, dh, screenshotPath, leftColumnBreak))
+        return leftColumnBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool settingsRouteBreak = false;
     if (settingsRouteEndFrame(st, dw, dh, screenshotPath, settingsRouteBreak))

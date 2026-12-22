@@ -1153,7 +1153,12 @@ def _shape_motion_output(out: dict, detail: str) -> dict:
             shaped["trajectory_mode"] = "full"
     else:
         shaped["trajectory_mode"] = "full"
-    if len(json.dumps(shaped, indent=2, default=str)) > _MOTION_MAX_REPLY_CHARS:
+    def too_long(reply: dict) -> bool:
+        return len(json.dumps(reply, indent=2, default=str)) > _MOTION_MAX_REPLY_CHARS
+
+    if shaped["trajectory_mode"] == "full" and trajectory and too_long(shaped):
+        shaped = _motion_digest(out, f"the full reply is over {_MOTION_MAX_REPLY_CHARS} characters")
+    if too_long(shaped):
         # Do not pretend the omitted evidence is available, including for explicit full mode.
         # The sweep (and optional study save) already happened; report both facts accurately.
         result = {
@@ -1267,8 +1272,9 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
               `motion_study_error`, never dropped.
     detail  : "auto" (default) returns every frame's body poses while the trajectory is small
               (<= 40000 characters) and a DIGEST beyond that; "full" requests every
-              frame; "digest" requests the digest. Replies exceeding 250000 characters
-              are refused with motion_output_limit rather than silently truncating evidence.
+              frame; "digest" (or "summary") requests the digest. A full reply over 250000
+              characters comes back as the digest (its `reason` says so); a digest over that
+              is refused with motion_output_limit rather than silently truncating evidence.
               The digest
               (`trajectory_digest`, `trajectory_mode:"digest"`, no `trajectory`) holds one
               status row per frame (frame_rows: converged, residual, interference,
@@ -1333,6 +1339,8 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
     watch it: its `view` path.
     """
     try:
+        if detail == "summary":  # what the other tools call their short reply
+            detail = "digest"
         if detail not in _MOTION_DETAIL_MODES:
             raise ValueError(f"simulate_motion: detail must be one of "
                              f"{', '.join(_MOTION_DETAIL_MODES)}; got {detail!r}.")

@@ -109,6 +109,36 @@ const ojson& alias_index() {
     return idx;
 }
 
+// A designation without its punctuation and leading metal word, so the spellings people and
+// tools make up from a registry key ("al_5052_h32", "Al 6061-T6") meet the published one:
+// "al_5052_h32" -> "5052h32". The metal word goes only when digits follow it.
+std::string designation(const std::string& name) {
+    std::string s;
+    for (const char c : lower(name))
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.') s.push_back(c);
+    for (const char* word : {"aluminium", "aluminum", "alu", "al", "steel", "stainless"}) {
+        const std::string w = word;
+        if (s.size() > w.size() && s.compare(0, w.size(), w) == 0 &&
+            s[w.size()] >= '0' && s[w.size()] <= '9')
+            return s.substr(w.size());
+    }
+    return s;
+}
+
+// designation -> canonical key; "" when two materials share one, which is never guessed at.
+const std::map<std::string, std::string>& designation_index() {
+    static const std::map<std::string, std::string> idx = [] {
+        std::map<std::string, std::string> out;
+        for (auto it = alias_index().begin(); it != alias_index().end(); ++it) {
+            const std::string key = it.value().get<std::string>();
+            const auto [at, fresh] = out.emplace(designation(it.key()), key);
+            if (!fresh && at->second != key) at->second.clear();
+        }
+        return out;
+    }();
+    return idx;
+}
+
 // ordered -> plain json boundary conversion (the registry is ~25 KB; records are tiny).
 json plain(const ojson& v) { return json::parse(v.dump()); }
 
@@ -218,8 +248,9 @@ std::string resolve_key(const std::string& name) {
     if (Custom c; parse_custom(name, c)) return custom_key(c);
     const std::string k = strip(lower(name));
     const auto it = alias_index().find(k);
-    if (it == alias_index().end() || !it->is_string()) return "";
-    return it->get<std::string>();
+    if (it != alias_index().end() && it->is_string()) return it->get<std::string>();
+    const auto loose = designation_index().find(designation(k));
+    return loose == designation_index().end() ? "" : loose->second;
 }
 
 json get(const std::string& name) {

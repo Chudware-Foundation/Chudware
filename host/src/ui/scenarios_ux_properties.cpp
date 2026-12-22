@@ -191,6 +191,7 @@ void UxQualityFrame::properties() {
         uxNext(3211); return;
     case 3211:
         if (!idle()) return;
+        if (pipingNow() - s.stepStart < 0.6) return;   // the line waits for the form to settle
         if (!uxEnsurePmStatus("pending_result_initial_status", "Preview up to date")) return;
         s.background = {{"base_revision", st.docMirror.revision()}, {"barrier", nullptr}};
         uxNext(3212, 0); return;

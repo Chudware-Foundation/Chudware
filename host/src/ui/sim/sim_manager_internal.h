@@ -658,6 +658,19 @@ inline bool simOriginActive(const AppState &st, const SimManager *manager,
          st.docMirror.docId() == docId;
 }
 
+// A study write advances the document revision without a new model. The engine tells only the
+// other clients, so pull the tree here; otherwise the next model edit is refused as stale.
+inline void catchUpStudyRevision(AppState &st, const std::string &docId, int revision) {
+  if (st.docMirror.docId() != docId || revision <= st.docMirror.revision())
+    return;
+  st.rpc.call("doc_tree", {{"doc_id", docId}}, [&st, docId](const core::RpcResult &r) {
+    if (st.docMirror.docId() != docId || !r.ok || !r.result.is_object() ||
+        r.result.value("revision", -1) <= st.docMirror.revision())
+      return;
+    st.docMirror.ingestTreeResponse(r.result);
+  });
+}
+
 inline bool simDocOpen(const AppState &st, const std::string &docId) {
   return std::any_of(st.docTabs.begin(), st.docTabs.end(),
                      [&](const AppState::DocTab &tab) {
@@ -767,7 +780,17 @@ inline std::string topoArtifactFormat(const nlohmann::json &a) {
 struct MotionJoint {
   std::string id, label, type, unit;
   double value = 0.0;
+  std::string components[2];
 };
+
+// The native inverse-dynamics inputs of a Motion study ({} when it only checks motion).
+inline const nlohmann::json *motionDynamics(const Study &s) {
+  const auto motion = s.definition.find("motion");
+  if (motion == s.definition.end() || !motion->is_object())
+    return nullptr;
+  const auto dynamics = motion->find("dynamics");
+  return dynamics != motion->end() && dynamics->is_object() ? &*dynamics : nullptr;
+}
 
 inline std::vector<MotionJoint> motionJoints(const nlohmann::json &tree) {
   std::vector<MotionJoint> joints;
@@ -830,6 +853,8 @@ inline std::vector<MotionJoint> motionJoints(const nlohmann::json &tree) {
     if (joint.label.empty())
       joint.label = "Joint";
     joint.label += " [" + id + "] - " + type + " (" + joint.unit + ")";
+    joint.components[0] = a->first;
+    joint.components[1] = b->first;
     joints.push_back(std::move(joint));
   }
   return joints;
@@ -1270,6 +1295,10 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     }
     if (s.motionSteps < 2 || s.motionSteps > 120) {
       blocker = "Set between 2 and 120 motion steps.";
+      return false;
+    }
+    if (s.motionSteps < 3 && motionDynamics(s)) {
+      blocker = "Joint forces need at least 3 samples.";
       return false;
     }
     return true;

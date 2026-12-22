@@ -319,6 +319,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_auto_operation": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
   "cam_bend_plan": {
     "cell": "allow",
     "right": "read",
@@ -1313,6 +1318,11 @@
     "cell": "allow",
     "right": "run",
     "scope": "actor"
+  },
+  "em_pcb_rf": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
   },
   "em_status": {
     "cell": "allow",

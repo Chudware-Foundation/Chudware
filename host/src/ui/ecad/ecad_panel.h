@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -42,6 +43,10 @@ void ecadEditorLoadResponse(const nlohmann::json& resp);
 // Set the primary canvas selection to one frozen-contract "<kind>:<id>" token, or clear it.
 // Interactive selection is ordered multi-select; this single-token hook is for scripted scenarios.
 void ecadEditorSelect(const std::string& sel);
+// What is selected on a schematic, as the circuit simulator names it: the nets of the selected wires,
+// pins, labels, power symbols and junctions, and the references of the selected parts.
+void ecadSchematicSelection(const std::string& docId, std::vector<std::string>& nets,
+                            std::vector<std::string>& refs);
 // Raw status and check RPC data, and file state, are addressed to the appropriate ECAD tab.
 // A check result may include `_source_revision` to mark results from an older revision stale.
 void ecadSetKicadStatus(const nlohmann::json& status);
@@ -50,6 +55,7 @@ void ecadSetFileState(const std::string& docId, const std::string& path,
                       bool dirty, bool fileChanged, bool kicadLocked);
 // Switch the active project manager to its KiCad checks view.
 void ecadEditorShowChecks();
+void ecadEditorShowRf();
 void ecadEditorHighlightNet(const std::string& net);
 
 // Pan + zoom the canvas to the first ERC/DRC violation that has a location and flash a marker there

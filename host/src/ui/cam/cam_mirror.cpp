@@ -81,6 +81,7 @@ void CamMirror::loadTree(const nlohmann::json& resp) {
         }
         if (s.contains("stock")) row.stock = s["stock"];
         if (s.contains("wcs")) row.wcs = s["wcs"];
+        if (s.contains("workholding")) row.workholding = s["workholding"];
         if (row.stock.is_object() && row.stock.contains("min") && row.stock.contains("max")) {
             const auto& mn = row.stock["min"];
             const auto& mx = row.stock["max"];
@@ -108,24 +109,7 @@ void CamMirror::loadTree(const nlohmann::json& resp) {
                 op.type = jstr(o, "type");
                 op.tool_number = (int)jnum(o, "tool_number");
                 op.suppressed = o.value("suppressed", false);
-                const nlohmann::json* params =
-                    (o.contains("params") && o["params"].is_object()) ? &o["params"] : nullptr;
-                auto opnum = [&](const char* key, double fallback = 0.0) {
-                    if (o.contains(key) && o[key].is_number()) return o[key].get<double>();
-                    return params ? jnum(*params, key, fallback) : fallback;
-                };
-                op.stepover = opnum("stepover");
-                op.stepdown = opnum("stepdown");
-                op.stock_leave = opnum("stock_to_leave", opnum("stock_leave"));
-                op.feed = opnum("feed");
-                op.rpm = opnum("rpm");
-                if (o.contains("heights") && o["heights"].is_object()) {
-                    const auto& h = o["heights"];
-                    op.top = jnum(h, "top");
-                    op.bottom = jnum(h, "bottom");
-                    op.clearance = jnum(h, "clearance");
-                    op.retract = jnum(h, "retract");
-                }
+                if (o.contains("detail") && o["detail"].is_object()) op.detail = o["detail"];
                 row.ops.push_back(std::move(op));
             }
         }

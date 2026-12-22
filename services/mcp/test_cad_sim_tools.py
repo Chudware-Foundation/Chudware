@@ -841,7 +841,8 @@ def test_modal_num_modes_returns_that_many_ascending_positive_frequencies(bc_doc
     assert freqs == sorted(freqs), freqs               # ascending, lowest first
     canon = _await(json.loads(_dispatch()("run_fea_modal")(
         fixtures=["bottom"], n_modes=3, mesh_fineness="coarse", doc_id=bc_doc)))
-    assert canon["freqs_hz"] == freqs, (canon["freqs_hz"], freqs)
+    # A solve on several threads may differ in the last digit.
+    assert canon["freqs_hz"] == pytest.approx(freqs, rel=1e-9), (canon["freqs_hz"], freqs)
 
 
 # ----------------------------------------------------------- unit-level item-key normalizer
@@ -2242,7 +2243,7 @@ def test_a_ladder_that_outruns_the_call_budget_keeps_solving_its_legs_in_order(
     """The old handoff queued EVERY remaining leg as its own job the moment the sync
     budget expired — three simultaneous solves from one call. Now the same sequential
     driver finishes the ladder, re-attaching to the leg that was already in flight."""
-    monkeypatch.setattr(sim_tools, "_SYNC_SOLVE_BUDGET_S", 0.01)
+    monkeypatch.setattr(sim_tools, "_inline_budget_s", lambda: 0.01)
     stub = _LegStub(monkeypatch, {0: 100.0, 1: 104.0, 2: 105.0})
     reply = json.loads(tools["run_fea_convergence"](
         fixtures=["bottom"], loads=[{"face": "top", "force": [0, 0, -200]}],
@@ -2482,3 +2483,56 @@ def test_roller_faces_do_not_count_as_fully_fixed_for_load_rejection():
     sim_tools._reject_fully_constrained_loads([{"points": point, "dofs": [0]}], load, "static FEA")
     with pytest.raises(sim_tools._StudyRefusal):
         sim_tools._reject_fully_constrained_loads([{"points": point}], load, "static FEA")
+
+
+# ------------------------------------------------- remote loads and attached masses
+
+@pytest.fixture
+def two_faces(monkeypatch):
+    monkeypatch.setattr(sim_tools, "_sim_face_points", lambda d, q: [
+        {"points": [[0, 0, 0], [1, 0, 0]] if q == "a" else [[9, 9, 9]], "tol_mm": 0.1}])
+
+
+def test_a_remote_force_keeps_its_point_and_moment(two_faces):
+    loads = sim_tools._norm_bc_list(
+        [{"face": "a", "force": [0, 0, -5], "at": [0, 40, 60]},
+         {"face": "a", "moment": [0, 100, 0]}], "loads")
+    first, second = sim_tools._build_load_specs("d", loads, "static FEA")
+    assert (first["vector"], first["at"]) == ([0, 0, -5], [0, 40, 60])
+    assert (second["vector"], second["moment"]) == ([0, 0, 0], [0, 100, 0])
+
+
+def test_one_remote_force_on_several_faces_is_not_multiplied(two_faces):
+    loads = sim_tools._norm_bc_list(
+        [{"faces": ["a", "b"], "force": [0, 0, -5], "at": [0, 0, 60]}], "loads")
+    (spec,) = sim_tools._build_load_specs("d", loads, "static FEA")
+    assert len(spec["faces"]["facesets"]) == 2
+    # Without a point the documented rule stands: the same load on each face.
+    assert len(sim_tools._norm_bc_list(
+        [{"faces": ["a", "b"], "force": [0, 0, -5]}], "loads")) == 2
+
+
+def test_a_pressure_with_a_point_is_refused(two_faces):
+    with pytest.raises(ValueError, match="at"):
+        sim_tools._build_load_specs(
+            "d", [{"face": "a", "pressure": 1.0, "at": [0, 0, 1]}], "static FEA")
+
+
+def test_attached_masses_are_validated_and_shared(two_faces):
+    (spec,) = sim_tools._build_mass_specs(
+        "d", [{"faces": ["a", "b"], "mass_g": 72, "at": [1, 2, 3]}])
+    assert spec["mass_g"] == 72 and spec["at"] == [1, 2, 3]
+    assert len(spec["faces"]["facesets"]) == 2
+    for bad in ({"face": "a"}, {"face": "a", "mass_g": 0}, {"mass_g": 5},
+                {"face": "a", "mass_g": 5, "kg": 1}):
+        with pytest.raises(ValueError):
+            sim_tools._build_mass_specs("d", [bad])
+
+
+def test_modal_takes_an_exact_mesh_size(two_faces, monkeypatch):
+    monkeypatch.setattr(sim_tools, "_doc", lambda doc_id: "d")
+    monkeypatch.setattr(sim_tools, "_require_sim_geometry", lambda d: [{}])
+    monkeypatch.setattr(sim_tools.cb, "call", lambda *a, **k: {"ok": True})
+    args = (["a"], _MATERIAL, sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
+    assert sim_tools._build_modal_study(*args, mesh_size_mm=2.5)["study"]["target_size_mm"] == 2.5
+    assert "target_size_mm" not in sim_tools._build_modal_study(*args)["study"]

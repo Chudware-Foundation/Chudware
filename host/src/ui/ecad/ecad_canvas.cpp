@@ -914,7 +914,7 @@ void EcadCanvas::drawSch(const EcadMirror& doc) {
 
 // ---- board ---------------------------------------------------------------------------------
 
-void EcadCanvas::drawPcb(const EcadMirror& doc) {
+void EcadCanvas::drawPcb(const EcadMirror& doc, bool hovered) {
     const ui::Palette& p = ui::palette;
     const ImU32 outlineCol = col(p.statusWarn);
     const ImU32 courtCol   = col(p.sketchDimLine, 0.70f);
@@ -929,8 +929,12 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
     // Every track pass goes through this path, so arcs cannot regress to endpoint chords when
     // highlighted or selected.
     auto drawTrack = [this](const EcadTrack& track, ImU32 color, float widthPx) {
+        auto segment = [&](ImVec2 a, ImVec2 b) {
+            dl_->AddLine(a, b, color, widthPx);
+            pcbLabels_.reserveStroke(a, b, widthPx * 0.5f + ui::metrics::px(2.0f));
+        };
         if (track.kind != "arc") {
-            dl_->AddLine(toScreen(track.p1), toScreen(track.p2), color, widthPx);
+            segment(toScreen(track.p1), toScreen(track.p2));
             return;
         }
         const float radius =
@@ -947,18 +951,23 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
                 (track.a0 + sweep * static_cast<float>(i) / segments) * kPi / 180.0f;
             const ImVec2 q = toScreen({track.center.x + radius * std::cos(a),
                                        track.center.y + radius * std::sin(a)});
-            if (i > 0) dl_->AddLine(prev, q, color, widthPx);
+            if (i > 0) segment(prev, q);
             prev = q;
         }
     };
 
-    pcbOverlayKeepouts_.clear();
-    for (const auto& fp : doc.footprints()) {
-        if (!fp.hasCourtyard) continue;
-        pcbOverlayKeepouts_.push_back({
-            toScreen({fp.courtyardMin.x, fp.courtyardMax.y}),
-            toScreen({fp.courtyardMax.x, fp.courtyardMin.y})});
-    }
+    pcbLabels_.clip = {dl_->GetClipRectMin(), dl_->GetClipRectMax()};
+    pcbLabels_.occupied.clear();
+    pcbLabels_.beginStrokes(ui::metrics::px(4.0f));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const EcadFootprint* hot = nullptr;
+    const EcadPad* hotPad = nullptr;
+    float nearest = FLT_MAX;
+    auto bounds = [this](const EcadFootprint& fp) -> LabelBox {
+        if (!fp.hasCourtyard) return {toScreen(fp.pos), toScreen(fp.pos)};
+        return {toScreen({fp.courtyardMin.x, fp.courtyardMax.y}),
+                toScreen({fp.courtyardMax.x, fp.courtyardMin.y})};
+    };
 
     auto drawCourtyard = [this](const EcadFootprint& fp, ImU32 color) {
         const EcadPt mn = fp.courtyardMin;
@@ -1031,9 +1040,11 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
                 dl_->AddLine(points[i], points[(i + 1) % pointCount], edge, edgeTh);
         };
 
-    for (const auto& outline : doc.outline())
-        dl_->AddLine(toScreen(outline.p1), toScreen(outline.p2), outlineCol,
-                     ui::metrics::stroke(1.8f));
+    for (const auto& outline : doc.outline()) {
+        const ImVec2 a = toScreen(outline.p1), b = toScreen(outline.p2);
+        dl_->AddLine(a, b, outlineCol, ui::metrics::stroke(1.8f));
+        pcbLabels_.reserveStroke(a, b, ui::metrics::px(2.0f));
+    }
 
     for (const auto& zone : doc.zones()) {
         if (!doc.layerVisible(zone.layer) || !doc.netVisible(zone.net)) continue;
@@ -1097,7 +1108,17 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
     }
 
     for (const auto& fp : doc.footprints()) {
-        if (fp.hasCourtyard) drawCourtyard(fp, courtCol);
+        const LabelBox body = bounds(fp);
+        if (!body.outset(ui::metrics::px(2)).intersects(pcbLabels_.clip)) continue;
+        pcbLabels_.occupied.push_back(body);
+        if (fp.hasCourtyard && std::min(body.max.x - body.min.x, body.max.y - body.min.y) >
+                                   ui::metrics::px(6.0f))
+            drawCourtyard(fp, courtCol);
+        if (hovered && !hotPad && body.outset(ui::metrics::px(2)).intersects({mouse, mouse})) {
+            const ImVec2 c = body.center();
+            const float d = std::hypot(mouse.x - c.x, mouse.y - c.y);
+            if (d < nearest) { hot = &fp; nearest = d; }
+        }
 
         for (const auto& pad : fp.pads) {
             if (!doc.netVisible(pad.net)) continue;
@@ -1134,6 +1155,19 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
             const ImU32 edge =
                 col(p.text, highlightedNet_.empty() ? 0.58f : (matched ? 0.86f : 0.12f));
             const EcadPt center = pad.pos;
+            if (hovered) {
+                const ImVec2 q = toScreen(center);
+                const float dx = mouse.x - q.x, dy = mouse.y - q.y;
+                const float a = pad.angle * kPi / 180.0f;
+                const float d = std::hypot(dx, dy);
+                if ((!hotPad || d < nearest) &&
+                    std::fabs(dx * std::cos(a) - dy * std::sin(a)) <= pad.w * pxPerMm_ * 0.5f &&
+                    std::fabs(dx * std::sin(a) + dy * std::cos(a)) <= pad.h * pxPerMm_ * 0.5f) {
+                    hot = &fp;
+                    hotPad = &pad;
+                    nearest = d;
+                }
+            }
             drawPadShape(pad, center, fill, edge,
                          throughHole ? ui::metrics::stroke(1.0f) : 0.0f);
             if (selected("pad", fp.id, pad.number) || selected("pad", fp.id))
@@ -1179,9 +1213,9 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
             matched ? col(p.selectionHighlight, 1.8f)
                     : col(p.text, highlightedNet_.empty() ? 0.90f : 0.14f);
         const ImVec2 center = toScreen(via.at);
-        dl_->AddCircleFilled(
-            center, std::max(ui::metrics::px(2.0f), via.diameter * 0.5f * pxPerMm_),
-            ring, 28);
+        const float radius = std::max(ui::metrics::px(2.0f), via.diameter * 0.5f * pxPerMm_);
+        pcbLabels_.reserveStroke(center, center, radius + ui::metrics::px(2.0f));
+        dl_->AddCircleFilled(center, radius, ring, 28);
         dl_->AddCircleFilled(
             center, std::max(ui::metrics::px(1.0f), via.drill * 0.5f * pxPerMm_),
             highlightedNet_.empty() || matched ? drillCol : col(p.windowBg, 0.38f), 20);
@@ -1193,13 +1227,17 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
         }
     }
 
+    // Dense unrouted boards can have hundreds of crossing airwires at fit.
+    // Keep the complete connectivity visible and give highlighted nets full contrast.
+    const float airAlpha = doc.ratsnest().size() > 64
+        ? std::clamp(pxPerMm_ / ui::metrics::px(20), 0.22f, 1.0f) : 1.0f;
     for (const auto& airwire : doc.ratsnest()) {
         if (!doc.netVisible(airwire.net)) continue;
         const bool matched =
             !highlightedNet_.empty() && airwire.net == highlightedNet_;
         const ImU32 color =
             matched ? col(p.selectionHighlight, 1.8f)
-                    : col(p.sketchInfer, highlightedNet_.empty() ? 1.0f : 0.14f);
+                    : col(p.sketchInfer, highlightedNet_.empty() ? airAlpha : 0.14f);
         drawDashedLine(dl_, toScreen(airwire.p1), toScreen(airwire.p2), color,
                        ui::metrics::stroke(matched ? 1.7f : 1.2f),
                        ui::metrics::U(1.25f), ui::metrics::U(1.0f));
@@ -1218,76 +1256,74 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
 
     const ImU32 selectionOuter = col(p.selectionHighlight, 0.62f);
     const ImU32 selectionInner = col(p.selectionHighlight);
+    struct Reference { const EcadFootprint* fp; LabelBox body; bool active; float span; };
+    std::vector<Reference> refs;
+    const float pad = ui::metrics::px(2.0f);
+    const float gap = ui::metrics::px(5.0f);
     for (const auto& fp : doc.footprints()) {
-        if (!selected("fp", fp.id)) continue;
-        EcadPt mn, mx;
-        bool haveBounds = false;
-        if (fp.hasCourtyard) {
-            mn = fp.courtyardMin;
-            mx = fp.courtyardMax;
-            haveBounds = true;
-        } else {
-            for (const auto& pad : fp.pads) {
-                const float angle = pad.angle * kPi / 180.0f;
-                const float halfW = pad.w * 0.5f, halfH = pad.h * 0.5f;
-                const float ex = std::fabs(std::cos(angle)) * halfW +
-                                 std::fabs(std::sin(angle)) * halfH;
-                const float ey = std::fabs(std::sin(angle)) * halfW +
-                                 std::fabs(std::cos(angle)) * halfH;
-                const EcadPt center = pad.pos;
-                if (!haveBounds) {
-                    mn = {center.x - ex, center.y - ey};
-                    mx = {center.x + ex, center.y + ey};
-                    haveBounds = true;
-                } else {
-                    mn.x = std::min(mn.x, center.x - ex);
-                    mn.y = std::min(mn.y, center.y - ey);
-                    mx.x = std::max(mx.x, center.x + ex);
-                    mx.y = std::max(mx.y, center.y + ey);
-                }
-            }
+        const LabelBox body = bounds(fp);
+        if (!body.outset(pad).intersects(pcbLabels_.clip)) continue;
+        const bool active = selected("fp", fp.id) || hot == &fp ||
+            (!selected_.empty() && std::any_of(fp.pads.begin(), fp.pads.end(), [&](const EcadPad& pad) {
+                return selected("pad", fp.id, pad.number);
+            }));
+        if (active) {
+            const LabelBox box = body.outset(pad);
+            dl_->AddRect(box.min, box.max, selectionOuter, 0.0f, 0, ui::metrics::stroke(4.0f));
+            dl_->AddRect(box.min, box.max, selectionInner, 0.0f, 0, ui::metrics::stroke(1.5f));
         }
-        if (!haveBounds) continue;
-        ImVec2 a = toScreen({mn.x, mx.y});
-        ImVec2 b = toScreen({mx.x, mn.y});
-        const float pad = ui::metrics::px(2.0f);
-        a.x -= pad;
-        a.y -= pad;
-        b.x += pad;
-        b.y += pad;
-        dl_->AddRect(a, b, selectionOuter, 0.0f, 0, ui::metrics::stroke(4.0f));
-        dl_->AddRect(a, b, selectionInner, 0.0f, 0, ui::metrics::stroke(1.5f));
+        if (fp.ref.empty() || fp.ref.front() == '#') continue;
+        const float span = std::max(body.max.x - body.min.x, body.max.y - body.min.y);
+        if (!active && span < ImGui::GetFontSize() * 0.75f) continue;
+        refs.push_back({&fp, body, active, span});
     }
-    // Reference designators live outside the complete rotated pad envelope, and paint
-    // after all copper. Reserve their measured rectangles for subsequent labels/DRC.
-    const float labelGap = ui::metrics::px(4.0f);
-    const float labelPad = ui::metrics::px(2.0f);
-    for (const auto& fp : doc.footprints()) {
-        if (fp.ref.empty()) continue;
-        const ImVec2 origin = toScreen(fp.pos);
-        const ImVec2 size = ImGui::CalcTextSize(fp.ref.c_str());
-        const float top = fp.hasCourtyard
-            ? toScreen({fp.pos.x, fp.courtyardMax.y}).y
-            : origin.y;
-        ImVec2 pos(origin.x - size.x * 0.5f, top - labelGap - size.y);
-        for (size_t attempt = 0; attempt <= pcbOverlayKeepouts_.size(); ++attempt) {
-            bool blocked = false;
-            for (const auto& rect : pcbOverlayKeepouts_) {
-                if (pos.x - labelPad < rect.max.x && pos.x + size.x + labelPad > rect.min.x &&
-                    pos.y - labelPad < rect.max.y && pos.y + size.y + labelPad > rect.min.y) {
-                    pos.y = rect.min.y - labelGap - size.y - labelPad;
-                    blocked = true;
-                    break;
-                }
-            }
-            if (!blocked) break;
+    // Give larger packages first choice. Zoom exposes small passives without
+    // ever shifting a crowded reference away from its own footprint.
+    std::stable_sort(refs.begin(), refs.end(), [](const Reference& a, const Reference& b) {
+        return a.active != b.active ? a.active : a.span > b.span;
+    });
+    const EcadFootprint* deferred = nullptr;
+    for (const auto& ref : refs) {
+        const char* text = ref.fp->ref.c_str();
+        const ImVec2 size = ImGui::CalcTextSize(text);
+        LabelBox label;
+        const ImVec2 padded{size.x + 2*pad, size.y + 2*pad};
+        // One extra line of clearance can bridge the board edge without
+        // pushing labels indefinitely or covering the outline.
+        if (!pcbLabels_.adjacent(ref.body, padded, gap, label) &&
+            !pcbLabels_.adjacent(ref.body, padded, gap + padded.y, label)) {
+            if (ref.active && !deferred) deferred = ref.fp;
+            continue;
         }
-        const OverlayRect label{{pos.x - labelPad, pos.y - labelPad},
-                                {pos.x + size.x + labelPad, pos.y + size.y + labelPad}};
-        dl_->AddRectFilled(label.min, label.max, col(p.viewportBottom),
-                           ui::metrics::px(2.0f));
-        dl_->AddText(pos, refCol, fp.ref.c_str());
-        pcbOverlayKeepouts_.push_back(label);
+        const ImVec2 c = label.center();
+        const ImVec2 anchor{std::clamp(c.x, ref.body.min.x, ref.body.max.x),
+                            std::clamp(c.y, ref.body.min.y, ref.body.max.y)};
+        dl_->AddLine(anchor, c, refCol, ui::metrics::stroke(1.0f));
+        dl_->AddRectFilled(label.min, label.max, col(p.viewportBottom), pad);
+        dl_->AddText({label.min.x + pad, label.min.y + pad}, refCol, text);
+        pcbLabels_.occupied.push_back(label.outset(pad * 0.5f));
+    }
+    if (deferred && !hot) {
+        const std::string caption = "Selected   " + deferred->ref + "   " + deferred->value;
+        const ImVec2 size = ImGui::CalcTextSize(caption.c_str());
+        const ImVec2 corner = pcbLabels_.clip.min;
+        const LabelBox label{{corner.x + gap, corner.y + gap},
+                             {corner.x + gap + size.x + 2*pad, corner.y + gap + size.y + 2*pad}};
+        if (pcbLabels_.fits(label)) {
+            dl_->AddRectFilled(label.min, label.max, col(p.viewportBottom), pad);
+            dl_->AddText({label.min.x + pad, label.min.y + pad}, refCol, caption.c_str());
+            pcbLabels_.occupied.push_back(label);
+        }
+    }
+    if (hot && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+        !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+        ImGui::BeginTooltip();
+        ImGui::Text("%s   %s", hot->ref.c_str(), hot->value.c_str());
+        ImGui::Text("%s   %s", hot->side.c_str(), hot->fpid.c_str());
+        if (hotPad) ImGui::Text("Pad %s   %s", hotPad->number.c_str(),
+                                hotPad->net.empty() ? "No net" : hotPad->net.c_str());
+        ImGui::TextUnformatted("Double-click to zoom");
+        ImGui::EndTooltip();
     }
 }
 
@@ -1305,10 +1341,9 @@ void EcadCanvas::drawOverlays(const EcadMirror& doc, const std::vector<EcadViola
     }
 
     if (doc.isPcb()) {
-        // Locate every offender precisely, but place its badge outside the footprint
+        // Locate every offender precisely, placing its badge outside the footprint
         // and refdes envelopes. A hairline and tiny anchor dot retain the true location.
         // Errors paint first; nearby anchors deduplicate rather than stacking badges.
-        drcMarkerPts_.clear();
         drcAnchorPts_.clear();
         const float r = ui::metrics::U(2.2f);
         const float minSepSq = r * r;
@@ -1345,32 +1380,19 @@ void EcadCanvas::drawOverlays(const EcadMirror& doc, const std::vector<EcadViola
                     }
                     if (crowded) continue;
                     drcAnchorPts_.push_back(q);
-                    ImVec2 badge = q;
                     const float gap = ui::metrics::px(3.0f);
-                    const float separation = r * 2.0f + gap;
-                    const size_t maxMoves = pcbOverlayKeepouts_.size() + drcMarkerPts_.size() + 1;
-                    for (size_t attempt = 0; attempt < maxMoves; ++attempt) {
-                        bool blocked = false;
-                        for (const auto& rect : pcbOverlayKeepouts_) {
-                            if (badge.x + r + gap > rect.min.x && badge.x - r - gap < rect.max.x &&
-                                badge.y + r + gap > rect.min.y && badge.y - r - gap < rect.max.y) {
-                                badge.y = rect.min.y - r - gap;
-                                blocked = true;
-                                break;
-                            }
-                        }
-                        if (blocked) continue;
-                        for (const ImVec2& drawn : drcMarkerPts_) {
-                            const float dx = badge.x - drawn.x, dy = badge.y - drawn.y;
-                            if (dx * dx + dy * dy < separation * separation) {
-                                badge.y = drawn.y - separation;
-                                blocked = true;
-                                break;
-                            }
-                        }
-                        if (!blocked) break;
+                    const float half = r + gap * 0.5f;
+                    LabelBox point{q, q};
+                    LabelBox box = point.outset(half);
+                    if (!pcbLabels_.fits(box) &&
+                        !pcbLabels_.adjacent(point.outset(half), {2*half, 2*half}, gap, box) &&
+                        !pcbLabels_.adjacent(point.outset(3*half), {2*half, 2*half}, gap, box)) {
+                        // Preserve the exact violation location even in a solid field of pads.
+                        dl_->AddCircleFilled(q, ui::metrics::px(2.5f), c, 10);
+                        continue;
                     }
-                    drcMarkerPts_.push_back(badge);
+                    pcbLabels_.occupied.push_back(box);
+                    const ImVec2 badge = box.center();
                     if (badge.x != q.x || badge.y != q.y) {
                         dl_->AddLine(q, badge, col(role, 0.55f), ui::metrics::stroke(1.0f));
                         dl_->AddCircleFilled(q, ui::metrics::px(1.25f), c, 8);
@@ -1407,26 +1429,24 @@ EcadCanvasIO EcadCanvas::draw(const EcadMirror& doc, const std::vector<EcadViola
     imgMin_ = ImGui::GetCursorScreenPos();
     imgSize_ = avail;
 
-    // First-frame / requested fit. Fit to the VISIBLE canvas, not the full region: the pinned
-    // Copilot column floats over this canvas's right side, so fitting to `avail` framed the
-    // board partly underneath it (its right Edge.Cuts edge vanished in the ecad capture).
+    ImVec2 drawClipMin = imgMin_;
+    ImVec2 drawClipMax(imgMin_.x + avail.x, imgMin_.y + avail.y);
+    const float managerEdge = ui::overlayColumnEdge(0);
+    const float copilotEdge = ui::overlayColumnEdge(1);
+    if (managerEdge >= imgMin_.x && managerEdge < drawClipMax.x)
+        drawClipMin.x = managerEdge;
+    if (copilotEdge > drawClipMin.x && copilotEdge <= drawClipMax.x)
+        drawClipMax.x = copilotEdge;
+    const float centerOffset = (imgMin_.x + avail.x * 0.5f) - (drawClipMin.x + drawClipMax.x) * 0.5f;
+
+    // Both pinned columns can cover part of the canvas. Fit and zoom to the clear strip.
     if (!inited_ || wantFit_) {
-        ImVec2 visible = avail;
-        float hiddenPx = 0.0f;
-        const float copilotEdge = ui::overlayColumnEdge(1);
-        if (copilotEdge > imgMin_.x) {
-            visible.x = std::max(64.0f, std::min(visible.x, copilotEdge - imgMin_.x));
-            hiddenPx = avail.x - visible.x;
-        }
-        zoomToFit(doc, visible);
-        // toWorld/toScreen centre on the FULL region, so shrinking the zoom alone still parks the
-        // board's middle under the column. Push the pan so the board's centre lands on the centre
-        // of the visible strip instead.
-        if (hiddenPx > 0.0f && pxPerMm_ > 0.0f) pan_.x += (hiddenPx * 0.5f) / pxPerMm_;
+        zoomToFit(doc, {std::max(1.0f, drawClipMax.x - drawClipMin.x), avail.y});
+        pan_.x += centerOffset / pxPerMm_;
         wantFit_ = false;
     }
 
-    // Background fill (the light "studio" canvas, same idea as the 3D viewport in both themes).
+    // Background fill (the same canvas tone as the 3D viewport).
     dl_->AddRectFilled(imgMin_, ImVec2(imgMin_.x + avail.x, imgMin_.y + avail.y),
                        col(ui::palette.viewportBottom));
 
@@ -1444,18 +1464,15 @@ EcadCanvasIO EcadCanvas::draw(const EcadMirror& doc, const std::vector<EcadViola
     }
 
     handleNavigation(io, avail);
-    ImVec2 drawClipMin = imgMin_;
-    ImVec2 drawClipMax(imgMin_.x + avail.x, imgMin_.y + avail.y);
-    const float managerEdge = ui::overlayColumnEdge(0);
-    const float copilotEdge = ui::overlayColumnEdge(1);
-    if (managerEdge >= imgMin_.x && managerEdge <= drawClipMax.x)
-        drawClipMin.x = managerEdge;
-    if (copilotEdge >= drawClipMin.x && copilotEdge <= drawClipMax.x)
-        drawClipMax.x = copilotEdge;
+    if (doc.isPcb() && io.hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        // Inspect a dense neighbourhood without losing the point that was picked.
+        pxPerMm_ = std::min(400.0f, pxPerMm_ * 3.0f);
+        pan_ = {io.worldMouse.x + centerOffset / pxPerMm_, io.worldMouse.y};
+    }
     dl_->PushClipRect(drawClipMin, drawClipMax, true);
     drawGrid(doc, avail);
     if (doc.isSch()) drawSch(doc);
-    else if (doc.isPcb()) drawPcb(doc);
+    else if (doc.isPcb()) drawPcb(doc, io.hovered);
     drawOverlays(doc, checks);
 
     dl_->PopClipRect();

@@ -386,7 +386,8 @@ bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
-                               int nodes_per_elem, const SimCancelToken& cancel_token) {
+                               int nodes_per_elem, const SimCancelToken& cancel_token,
+                               const std::vector<FeaAttachedMass>& attached) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -474,9 +475,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // split + low reading (Bug N-1).
     std::vector<Eigen::Triplet<double>> trips;
     std::vector<Eigen::Triplet<double>> mtrips;
-    // Mass each free DOF feels when the whole body translates: row sums over ALL nodes,
+    // Mass each free DOF feels when the whole body translates along x, y or z (the
+    // columns): row sums over ALL nodes,
     // fixed ones included, because a moving base carries them.
-    Eigen::VectorXd translated_mass = Eigen::VectorXd::Zero(n_free);
+    Eigen::MatrixX3d translated_mass = Eigen::MatrixX3d::Zero(n_free, 3);
     const int npe = nodes_per_elem;
     trips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 900 : 144));
     mtrips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 300 : 48));
@@ -514,7 +516,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
                         if (ra < 0) continue;
-                        translated_mass(ra) += coef;
+                        translated_mass(ra, k) += coef;
                         if (rb < 0) continue;
                         mtrips.emplace_back(ra, rb, coef);
                     }
@@ -585,12 +587,35 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
                         if (ra < 0) continue;
-                        translated_mass(ra) += coef;
+                        translated_mass(ra, k) += coef;
                         if (rb < 0) continue;
                         mtrips.emplace_back(ra, rb, coef);
                     }
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
+        }
+    }
+    // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
+    for (const FeaAttachedMass& mass : attached) {
+        std::vector<Eigen::Matrix3d> follow;
+        for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
+            follow.push_back(mass.tie.follow(points, i, mass.at));
+        for (std::size_t i = 0; i < follow.size(); ++i) {
+            // The point translates with the body, so its row sum is m T_i^T. An offset
+            // mass also loads a DOF across its own axis.
+            for (int a = 0; a < 3; ++a) {
+                const int ra = reduced[mass.tie.nodes[i] * 3 + a];
+                if (ra >= 0) translated_mass.row(ra) += mass.mass_g * follow[i].col(a).transpose();
+            }
+            for (std::size_t j = 0; j < follow.size(); ++j) {
+                const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) {
+                        const int ra = reduced[mass.tie.nodes[i] * 3 + a];
+                        const int rb = reduced[mass.tie.nodes[j] * 3 + b];
+                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, block(a, b));
+                    }
+            }
         }
     }
     Eigen::SparseMatrix<double> Kff(n_free, n_free);
@@ -726,8 +751,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
         for (int d = 0; d < n_dof; ++d)
             if (reduced[d] >= 0)
-                res.participation[static_cast<std::size_t>(m) * 3 + d % 3] +=
-                    u_full[d] * translated_mass(reduced[d]) / (modal_mass * inv);
+                for (int c = 0; c < 3; ++c)
+                    res.participation[static_cast<std::size_t>(m) * 3 + c] +=
+                        u_full[d] * translated_mass(reduced[d], c) / (modal_mass * inv);
     }
     res.ok = true;
     return res;

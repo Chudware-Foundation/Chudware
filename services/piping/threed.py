@@ -241,6 +241,31 @@ def _reducer_solid(ft: dict, spec, summary: _Summary):
         return outer
 
 
+def _valve_solid(ft: dict, spec, summary: _Summary):
+    """Envelope of a valve along Z: a bored body with a flanged look and a stem along +Y."""
+    from build123d import Cylinder, Pos, Rot
+    od = spec.outer_dia
+    body = Cylinder(radius=0.8 * od, height=1.3 * od)
+    stem = Pos(0, 1.2 * od, 0) * Rot(-90, 0, 0) * Cylinder(radius=0.2 * od, height=1.2 * od)
+    return _bore(body + stem, spec.inner_dia, 1.3 * od + 2)
+
+
+def _orifice_solid(ft: dict, spec, summary: _Summary):
+    """Orifice plate along Z, bored to its beta ratio (or bore_mm)."""
+    from build123d import Cylinder
+    params = ft.get("params", {}) or {}
+    bore = float(params.get("bore_mm") or float(params.get("beta") or 0.5) * spec.inner_dia)
+    thk = max(3.0, 0.1 * spec.outer_dia)
+    return _bore(Cylinder(radius=0.85 * spec.outer_dia, height=thk), bore, thk + 2)
+
+
+def _custom_solid(ft: dict, spec, summary: _Summary):
+    """A custom fitting has no shape of its own: a bored sleeve marks where it sits."""
+    from build123d import Cylinder
+    od = spec.outer_dia
+    return _bore(Cylinder(radius=0.7 * od, height=1.5 * od), spec.inner_dia, 1.5 * od + 2)
+
+
 def _flange_solid(ft: dict, spec, summary: _Summary):
     """Weld-neck flange proxy: disc + short hub, bored, with bolt-circle holes."""
     from build123d import Cylinder, Pos, Rot
@@ -275,7 +300,96 @@ def _flange_solid(ft: dict, spec, summary: _Summary):
 _FITTING_BUILDERS = {
     "elbow": _elbow_solid, "tee": _tee_solid,
     "reducer": _reducer_solid, "flange": _flange_solid,
+    "valve": _valve_solid, "orifice": _orifice_solid, "custom": _custom_solid,
 }
+
+
+# ── joints: pipes stop where the elbow, tee or reducer between them starts ──────
+
+_SNAP = 1.0  # mm, the solver's node snap
+
+
+def _ends_at(runs: list, p) -> list:
+    """``(run, end, direction into the run, spec)`` of every run end within the snap of ``p``."""
+    out = []
+    for run, spec in runs:
+        pts = run["path"]
+        for end, (tip, nxt) in enumerate(((pts[0], pts[1]), (pts[-1], pts[-2]))):
+            if _norm(_sub(tip, p)) <= _SNAP:
+                out.append((run, end, _unit(_sub(nxt, tip)), spec))
+    return out
+
+
+def _cut(run: dict, end: int, length: float) -> float:
+    """Shorten a run at one end; returns how much its last leg could give."""
+    pts = run["path"]
+    tip, nxt = (0, 1) if end == 0 else (-1, -2)
+    leg = _norm(_sub(pts[nxt], pts[tip]))
+    length = min(length, 0.49 * leg if len(pts) == 2 else 0.98 * leg)
+    pts[tip] = _add(pts[tip], _scale(_unit(_sub(pts[nxt], pts[tip])), length))
+    return length
+
+
+def _axes(z, x=None):
+    """Location at the origin with local Z along ``z`` and local X as near ``x`` as it can be."""
+    from build123d import Plane
+    ref = x if x is not None else ((0.0, 0.0, 1.0) if abs(z[2]) < 0.9 else (0.0, 1.0, 0.0))
+    ref = _sub(ref, _scale(z, _dot(ref, z)))
+    return Plane(origin=(0, 0, 0), x_dir=_unit(ref), z_dir=z).location
+
+
+def _fitting_at_joint(ft: dict, spec, runs: list, summary: _Summary):
+    """The fitting's solid in world position, cutting the runs it joins. ``False`` when the
+    run already carries it (an elbow on a run's own corner), None when it could not be built."""
+    from build123d import Pos
+    kind = ft.get("type")
+    p = tuple(map(float, ft.get("origin") or (0, 0, 0)))
+    ends = _ends_at(runs, p)
+    if kind == "elbow":
+        if any(_norm(_sub(q, p)) <= _SNAP for run, _ in runs for q in run["path"][1:-1]):
+            return False
+        if len(ends) == 2:
+            (r0, e0, d0, s0), (r1, e1, d1, _) = ends
+            turn = math.acos(max(-1.0, min(1.0, -_dot(d0, d1))))
+            radius = r0.get("bend_radius") or 1.5 * s0.outer_dia
+            t = radius * math.tan(turn / 2.0)
+            t = min(_cut(r0, e0, t), _cut(r1, e1, t))
+            return _run_solid({"id": ft.get("id"), "bend_radius": t / math.tan(turn / 2.0),
+                               "path": [_add(p, _scale(d0, t)), p, _add(p, _scale(d1, t))]},
+                              s0, _Summary())
+        return _place(_elbow_solid(ft, spec, summary), ft.get("origin"), ft.get("orient"))
+    shape = _FITTING_BUILDERS[kind](ft, spec, summary)
+    if shape is None:
+        return None
+    if kind == "tee" and len(ends) == 3:
+        # the branch is the end that is not opposite another
+        branch = min(range(3), key=lambda i: _dot(ends[(i + 1) % 3][2], ends[(i + 2) % 3][2]))
+        along, up = ends[(branch + 1) % 3][2], ends[branch][2]
+        dims = catalog.fitting_dims("tee", spec.nps)
+        half = float(dims.get("center_to_end") or 1.5 * spec.outer_dia)
+        for run, end, _, _ in ends:
+            _cut(run, end, half)
+        z = (along[1] * up[2] - along[2] * up[1], along[2] * up[0] - along[0] * up[2],
+             along[0] * up[1] - along[1] * up[0])
+        return Pos(*p) * _axes(_unit(z), along) * shape
+    if kind == "reducer" and len(ends) == 2:
+        ends.sort(key=lambda e: -e[3].outer_dia)
+        half = shape.bounding_box().size.Z / 2.0
+        for run, end, _, _ in ends:
+            _cut(run, end, half)
+        return Pos(*p) * _axes(ends[1][2]) * shape
+    # inline on a pipe: along the segment it sits on
+    best = None
+    for run, _ in runs:
+        for a, b in zip(run["path"], run["path"][1:]):
+            u, leg = _unit(_sub(b, a)), _norm(_sub(b, a))
+            t = max(0.0, min(leg, _dot(_sub(p, a), u)))
+            d = _norm(_sub(p, _add(a, _scale(u, t))))
+            if best is None or d < best[0]:
+                best = (d, u)
+    if kind == "tee" or best is None or best[0] > _SNAP:
+        return _place(shape, ft.get("origin"), ft.get("orient"))
+    return Pos(*p) * _axes(best[1]) * shape
 
 
 def _place(shape, origin, orient):
@@ -305,6 +419,15 @@ def piping_to_step(doc: dict, out_path: str, opts=None) -> dict:
     doc_mat = doc.get("material")
     children: list = []
 
+    def add(shape, item: dict, label: str) -> None:
+        try:
+            shape.color = _color(_mat_color(item, doc_mat))
+            shape.label = str(label)
+        except Exception:  # noqa: BLE001
+            pass
+        children.append(shape)
+
+    runs = []
     for run in doc.get("runs", []):
         if run.get("suppressed"):
             continue
@@ -312,18 +435,10 @@ def piping_to_step(doc: dict, out_path: str, opts=None) -> dict:
         if spec is None:
             summary.n_skipped += 1
             continue
-        solid = _run_solid(run, spec, summary)
-        if solid is None:
-            summary.n_skipped += 1
-            continue
-        try:
-            solid.color = _color(_mat_color(run, doc_mat))
-            solid.label = str(run.get("name") or run.get("id") or "run")
-        except Exception:  # noqa: BLE001
-            pass
-        children.append(solid)
-        summary.n_runs += 1
+        # a copy: joints below cut its ends back
+        runs.append(({**run, "path": [tuple(map(float, p)) for p in run["path"]]}, spec))
 
+    # Fittings first: they decide where their pipes stop.
     for ft in doc.get("fittings", []):
         if ft.get("suppressed"):
             continue
@@ -331,27 +446,29 @@ def piping_to_step(doc: dict, out_path: str, opts=None) -> dict:
         if spec is None:
             summary.n_skipped += 1
             continue
-        builder = _FITTING_BUILDERS.get(ft.get("type"))
-        if builder is None:
+        if ft.get("type") not in _FITTING_BUILDERS:
             summary.warnings.append(f"{ft.get('id')}: unknown fitting type {ft.get('type')!r}")
             summary.n_skipped += 1
             continue
         try:
-            shape = builder(ft, spec, summary)
+            shape = _fitting_at_joint(ft, spec, runs, summary)
         except Exception as exc:  # noqa: BLE001
             summary.warnings.append(f"{ft.get('id')}: build failed — {exc}")
             shape = None
         if shape is None:
             summary.n_skipped += 1
             continue
-        placed = _place(shape, ft.get("origin"), ft.get("orient"))
-        try:
-            placed.color = _color(_mat_color(ft, doc_mat))
-            placed.label = str(ft.get("name") or ft.get("id") or ft.get("type"))
-        except Exception:  # noqa: BLE001
-            pass
-        children.append(placed)
+        if shape is not False:
+            add(shape, ft, ft.get("name") or ft.get("id") or ft.get("type"))
         summary.n_fittings += 1
+
+    for run, spec in runs:
+        solid = _run_solid(run, spec, summary)
+        if solid is None:
+            summary.n_skipped += 1
+            continue
+        add(solid, run, run.get("name") or run.get("id") or "run")
+        summary.n_runs += 1
 
     if not children:
         raise PipingGeometryError(

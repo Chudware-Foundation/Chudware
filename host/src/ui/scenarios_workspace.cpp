@@ -11,6 +11,7 @@
 #include "drawing_panel.h"
 #include "property_manager.h"
 #include "onboarding.h"
+#include "tour.h"
 #include "sim_manager.h"
 #include "sim_topology.h"
 #include "sketch_mode.h"
@@ -101,6 +102,45 @@ void ScenarioRunner::runOnboarding(AppState& st) {
     obDone = true;
     std::printf("onboarding: scenario complete\n");
     std::fflush(stdout);
+}
+
+// Guided tour visual proof: every step is opened through the public seam (the tour never opens
+// by itself under CHUDWARE_SHOT) and captured once its spotlight has settled.
+void ScenarioRunner::runStartupTour(AppState& st) {
+    if (!stInit) {
+        stInit = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        stWant = st.shot && mode && std::strcmp(mode, "startup_tour") == 0;
+        if (stWant) {
+            const char* repo = std::getenv("CHUDWARE_REPO");
+            stSavePath = std::string(repo ? repo : ".") + "/scratch/startup_tour_shots";
+            std::error_code ec;
+            std::filesystem::create_directories(stSavePath, ec);
+        }
+    }
+    if (!stWant || stDone) return;
+    // The tour picks each step's workspace, Model included; the generic shot pin would put a
+    // previous step's workspace back.
+    st.shotWorkspacePin = -1;
+    if (st.frame < 3 || !stCapture.empty()) return;
+    if (stSettle > 0) {
+        // Wait out the workspace switch and the spotlight glide, then capture.
+        if (--stSettle == 0) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "/startup_tour_%02d.png", stStep + 1);
+            stCapture = stSavePath + name;
+            ++stStep;
+        }
+        return;
+    }
+    if (stStep >= startupTourStepCount()) {
+        stDone = true;
+        std::printf("startup_tour: scenario complete\n");
+        std::fflush(stdout);
+        return;
+    }
+    startStartupTour(stStep);
+    stSettle = 40;
 }
 
 // Icon pipeline (CHUDWARE_SHOT=iconpipe). Recipe-driven clean-viewport icon generator: reads a
@@ -1415,6 +1455,26 @@ void ScenarioRunner::runDrawing(AppState& st) {
                         (int)(top_y < front_y), (ok && top_y < front_y) ? "PASS" : "CHECK");
             std::fflush(stdout);
             dwgCapture = dwgSavePath + "/drawing_02_first_angle.png"; dwgSettle = kSettle; ++dwgStep;
+            break;
+        }
+        case 4: {  // Also inspect the actual lettering at drafting scale.
+            if (!st.activeTabIsDrawing()) { st.drawingShotDone = true; break; }
+            auto& tab = st.docTabs[st.activeTab];
+            if (tab.drawFetching || tab.drawNeedFit) return;
+            const auto& sheet = tab.drawingDoc.at("sheets").at(0);
+            for (const auto& v : sheet.at("views")) {
+                if (v.value("orientation", "") != "top") continue;
+                const auto& bb = v.at("bbox");
+                const float cx = tab.drawPanX + sheet.at("size_mm")[0].get<float>() * tab.drawZoom / 2;
+                const float cy = tab.drawPanY - sheet.at("size_mm")[1].get<float>() * tab.drawZoom / 2;
+                tab.drawZoom *= 3.2f;
+                tab.drawPanX = cx - ((bb[0].get<float>() + bb[2].get<float>()) / 2 + 6) * tab.drawZoom;
+                tab.drawPanY = cy + (bb[1].get<float>() + bb[3].get<float>()) / 2 * tab.drawZoom;
+                dwgCapture = dwgSavePath + "/drawing_03_callouts.png";
+                dwgSettle = kSettle;
+                break;
+            }
+            ++dwgStep;
             break;
         }
         default:

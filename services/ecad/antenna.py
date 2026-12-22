@@ -1,19 +1,18 @@
-"""Parametric PCB antenna design helpers (clean-room textbook equations).
+"""Parametric PCB antenna design: rectangular patch, quarter-wave monopole, inverted-F.
 
-Designs rectangular patch, quarter-wave monopole, and meandered inverted-F /
-PIFA antennas from target frequency + substrate parameters, then emits real
-board copper (tracks / zones / pads) placeable on an ``aicad.pcb/1`` document.
+From target frequency and substrate to real board copper (tracks / zones / pads) placeable on an
+``aicad.pcb/1`` document. Feed widths come from :mod:`services.ecad.impedance`.
 
-Feed widths for 50 Ω are synthesised via the existing IPC-2141 / CPWG closed
-forms in :mod:`services.ecad.impedance` (binary search on width).
+  * Patch: size from Balanis *Antenna Theory* 14.2 (cavity model with Hammerstad's length
+    extension); feed inset from the radiation and loss of the same cavity.
+  * Monopole and inverted-F: no closed form covers a trace beside a board's ground, so their length
+    is ``velocity_factor`` quarter waves, with the factor fitted to three-dimensional wave
+    simulations.
 
-References (standard textbook forms, not vendor tables):
-  * Rectangular patch — Balanis *Antenna Theory* §14.2 / Pozar *Microwave
-    Engineering* §14.2 (width from low-er effective medium; length from
-    effective permittivity + Hammerstad length extension ΔL).
-  * Quarter-wave monopole — L = v_f · c / (4 f).
-  * Meandered IFA / PIFA — total copper path ≈ λ_g / 4 on the substrate,
-    folded into a shorted inverted-F layout sized for 2.4 GHz class bands.
+``benchmarks/electromagnetics/antennas.py`` simulates the copper this module returns, with a solver that
+shares nothing with it; ``docs/simulation/SOLVER_VERIFICATION.md`` lists the results. Every design
+here is a starting point: a real board, its enclosure and nearby parts detune an antenna, so leave
+room for a matching network and trim against a measurement.
 """
 from __future__ import annotations
 
@@ -178,6 +177,26 @@ def synthesize_feed_width(
 # --------------------------------------------------------------------------- patch
 
 
+def _patch_edge(f: float, w: float, l: float, h: float, eeff: float,
+                loss_tangent: float) -> Tuple[float, float]:
+    """(resistance at the radiating edge in ohm, loaded Q) of a patch, sizes in mm.
+
+    Two radiating slots a patch length apart (Balanis 14-12 and 14-18a), the dielectric's loss and
+    the copper's, all across the edge voltage."""
+    import numpy as np
+    from scipy.special import j0
+    k = 2.0 * math.pi * f / C0_MM_S
+    angle = np.linspace(0.0, math.pi, 2001)[1:-1]
+    beam = (w / 2.0 * k * np.sinc(k * w / (2.0 * math.pi) * np.cos(angle))) ** 2 * np.sin(angle) ** 3
+    slots = 2.0 * float((beam * (1.0 + j0(k * l * np.sin(angle)))).sum()) * float(angle[1] - angle[0])
+    radiation = slots / (120.0 * math.pi ** 2)
+    skin_mm = 1e3 * math.sqrt(1.72e-8 / (math.pi * f * 4e-7 * math.pi))
+    # Half the parallel-plate capacitance: the voltage falls as a cosine along the patch.
+    susceptance = 2.0 * math.pi * f * 8.8541878128e-15 * eeff * w * l / h / 2.0
+    total = radiation + susceptance * (loss_tangent + skin_mm / h)
+    return 1.0 / total, susceptance / total
+
+
 def design_patch(
     freq_hz: float,
     *,
@@ -186,7 +205,8 @@ def design_patch(
     copper_t_mm: float = 0.035,
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
-    inset_frac: float = 0.3,
+    inset_frac: Optional[float] = None,
+    loss_tangent: float = 0.02,
 ) -> dict:
     """Rectangular microstrip patch (Balanis §14.2 / Pozar §14.2).
 
@@ -197,9 +217,10 @@ def design_patch(
         ΔL  = 0.412 h · (εeff+0.3)(W/h+0.264) / ((εeff-0.258)(W/h+0.8))
         L   = c / (2 f √εeff) − 2 ΔL
 
-    Feed is a 50 Ω microstrip/CPW synthesised via :func:`synthesize_feed_width`.
-    Inset feed distance is ``inset_frac · L`` from the radiating edge (classic
-    50 Ω match heuristic; refined by full-wave later).
+    Feed is a 50 Ω microstrip/CPW synthesised via :func:`synthesize_feed_width`, let into the patch
+    by ``inset_frac · L``. Left out, that is the depth where the resistance, which falls from the
+    edge as ``cos⁴(π y/L)`` for a notched feed (Basilio et al., IEEE Trans. AP 49, 2001), equals
+    ``feed_z0``.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -231,13 +252,12 @@ def design_patch(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
+    edge_ohm, q = _patch_edge(f, w_mm, l_mm, h_mm, eeff, float(loss_tangent))
+    if inset_frac is None:
+        inset_frac = math.acos(min(1.0, (feed_z0 / edge_ohm) ** 0.25)) / math.pi
     inset_mm = max(0.0, float(inset_frac) * l_mm)
-    # Rough fractional bandwidth for thin substrates (Balanis-ish):
-    # BW ≈ 3.77*(εr-1)/(εr^2) * (h/λ0) * (W/L)  (VSWR 2:1 order estimate)
-    lam0_mm = C0_MM_S / f
-    bw_frac = (3.77 * (er - 1.0) / (er * er)
-               * (h_mm / lam0_mm) * (w_mm / l_mm))
-    bw_frac = max(bw_frac, 0.005)
+    # A matched resonator reflects a tenth of the power 1/(3 Q) either side of its centre.
+    bw_frac = 2.0 / (3.0 * q)
 
     dims = {
         "kind": "patch",
@@ -251,6 +271,8 @@ def design_patch(
         "delta_l_mm": _round(dl_mm, 4),
         "eeff": _round(eeff, 6),
         "inset_mm": _round(inset_mm, 4),
+        "edge_resistance_ohm": _round(edge_ohm, 1),
+        "loss_tangent": float(loss_tangent),
         "feed": feed,
         "bandwidth_frac": _round(bw_frac, 6),
         "bandwidth_hz": _round(bw_frac * f, 1),
@@ -313,6 +335,8 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
     if inset > 0.05:
         # Notched patch: U-shape around the inset feed.
         notch_half = fw / 2.0 + slot
+        if notch_half >= w / 2 or inset >= l:
+            raise ValueError("inset feed does not fit the patch; reduce feed width or inset")
         poly = [
             [x0, y0],
             [ox - notch_half, y0],
@@ -346,6 +370,28 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
 
 # --------------------------------------------------------------------------- monopole
 
+# Fitted to benchmarks/electromagnetics: length over a free-space quarter wave, and the smallest
+# fraction of the target frequency matched to -10 dB.
+_MONOPOLE_FACTOR = 0.70
+_MONOPOLE_BAND = 0.10
+_IFA_BAND = 0.09
+_IFA_FOLDS = (1.0, 1.21, 1.36, 1.47)  # by meander turns; more were not simulated
+# How far those simulations resonated from the target, worst case.
+RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 22.0, "ifa": 8.0, "pifa": 8.0}
+
+
+def _ifa_factor(f: float, er: float, h_mm: float, turns: int) -> float:
+    """Thicker or denser laminate slows the wave along the arm, in proportion as far as was tried."""
+    loading = min((er - 1.0) * h_mm * f / C0_MM_S, 0.06)
+    return (0.944 - 3.9 * loading) * _IFA_FOLDS[min(turns, len(_IFA_FOLDS) - 1)]
+
+
+def _path_factor(given: Optional[float], fitted: float) -> float:
+    factor = fitted if given is None else float(given)
+    if not 0.1 <= factor <= 2.0:
+        raise ValueError("velocity_factor must be in [0.1, 2.0]")
+    return factor
+
 
 def design_monopole(
     freq_hz: float,
@@ -358,16 +404,13 @@ def design_monopole(
     feed_z0: float = 50.0,
     trace_width_mm: Optional[float] = None,
 ) -> dict:
-    """Quarter-wave monopole (PCB trace form).
+    """Quarter-wave monopole: a straight trace running out from the edge of the ground::
 
-    Free-space length L0 = c/(4 f). On a dielectric the effective length shortens
-    by the velocity factor ``v_f`` (default 1/√εeff of a microstrip of the feed
-    width on the given substrate; overridable)::
+        L = velocity_factor · c / (4 f)
 
-        L = v_f · c / (4 f)
-
-    The radiator is a straight F.Cu track of width ``trace_width_mm`` (defaults
-    to the 50 Ω feed width) over a partial ground plane that stops at the feed.
+    There is no ground under the trace, so a microstrip's effective permittivity does not apply. The
+    default factor suits a board whose ground is about a third of a wavelength on a side. The size
+    of that ground moves the resonance as much as the substrate does.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -379,18 +422,8 @@ def design_monopole(
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
     w_mm = float(trace_width_mm) if trace_width_mm is not None else float(feed["width_mm"])
-    if velocity_factor is None:
-        # Microstrip velocity factor from the feed eeff.
-        vf = 1.0 / math.sqrt(max(feed["eeff"], 1.0))
-    else:
-        vf = float(velocity_factor)
-        if not (0.1 <= vf <= 1.0):
-            raise ValueError("velocity_factor must be in [0.1, 1.0]")
+    vf = _path_factor(velocity_factor, _MONOPOLE_FACTOR)
     l_mm = vf * C0_MM_S / (4.0 * f)
-    # Rough BW for thin monopole ~ few percent.
-    bw_frac = 0.08 * (h_mm / max(l_mm, 1e-6)) ** 0.5
-    bw_frac = min(max(bw_frac, 0.02), 0.15)
-
     dims = {
         "kind": "monopole",
         "freq_hz": f,
@@ -402,8 +435,8 @@ def design_monopole(
         "width_mm": _round(w_mm, 4),
         "velocity_factor": _round(vf, 6),
         "feed": feed,
-        "bandwidth_frac": _round(bw_frac, 6),
-        "bandwidth_hz": _round(bw_frac * f, 1),
+        "bandwidth_frac": _MONOPOLE_BAND,
+        "bandwidth_hz": _round(_MONOPOLE_BAND * f, 1),
         "formula": "L = vf·c/(4f) quarter-wave monopole",
     }
 
@@ -477,20 +510,18 @@ def design_ifa(
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
     short_spacing_mm: Optional[float] = None,
+    height_mm: Optional[float] = None,
+    velocity_factor: Optional[float] = None,
 ) -> dict:
-    """Meandered inverted-F antenna (IFA) / planar-IFA (PIFA-class) for ~2.4 GHz.
+    """Inverted-F antenna: a short to ground, an arm along the ground edge, and a feed between.
 
-    Total radiating copper path is sized to a guided quarter-wave on the
-    substrate::
+    The path from the short to the open end is::
 
-        L_total ≈ λ_g / 4 = c / (4 f √εeff)
+        L_total = velocity_factor · c / (4 f)
 
-    folded into a shorted inverted-F: a vertical short to ground, a horizontal
-    radiating arm (optionally meandered), and a feed tap between the short and
-    the open end. Classic layout for 2.4 GHz ISM on FR-4.
-
-    ``meander_turns`` folds the horizontal arm to shrink the bounding box;
-    set 0 for a straight IFA.
+    ``meander_turns`` folds the arm to shorten its span. Folds cancel part of one another, so each
+    turn needs a longer path; 0 is a straight arm, which has the widest band. The defaults suit a
+    board whose ground is about a third of a wavelength on a side.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -501,27 +532,24 @@ def design_ifa(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
-    eeff = float(feed["eeff"])
-    # Guided quarter-wave total path length.
-    l_total = C0_MM_S / (4.0 * f * math.sqrt(max(eeff, 1.0)))
-    # Height of the IFA "F" (short length) ~ a few mm; rest is the arm.
-    h_ifa = min(max(h_mm * 2.5, 3.0), l_total * 0.25)
-    arm = max(l_total - h_ifa, l_total * 0.6)
     turns = max(0, int(meander_turns))
-    # Meander pitch chosen so the unfolded length ≈ arm.
-    if turns > 0:
-        pitch = arm / (2.0 * turns + 1.0)
-        meander_depth = min(arm * 0.22, 4.0)
-        span = pitch * (2 * turns + 1)
-    else:
-        pitch = arm
-        meander_depth = 0.0
-        span = arm
+    vf = _path_factor(velocity_factor, _ifa_factor(f, er, h_mm, turns))
+    l_total = vf * C0_MM_S / (4.0 * f)
+    # Height of the "F" above the ground edge; the rest is the arm.
+    h_ifa = float(height_mm) if height_mm is not None else min(0.05 * C0_MM_S / f, l_total / 3.0)
+    arm = max(l_total - h_ifa, l_total * 0.6)
+    # Put the feed on a straight section before the folds. Every down/up
+    # excursion uses two depths of the available guided quarter-wave path.
     short_s = float(short_spacing_mm) if short_spacing_mm is not None else max(
-        float(feed["width_mm"]) * 2.5, 1.5)
-    w_trace = float(feed["width_mm"])
-    # IFA bandwidth is moderate on FR-4 (~4–8%).
-    bw_frac = 0.06
+        0.0286 * C0_MM_S / f, float(feed["width_mm"]) / 2.0 + 0.5)
+    if not 0 < short_s < arm:
+        raise ValueError("feed tap must be inside the IFA arm; reduce substrate height or frequency")
+    meander_depth = min((arm - short_s) / (4 * turns), h_ifa / 2) if turns else 0.0
+    span = arm - 2 * turns * meander_depth
+    pitch = (span - short_s) / (2 * turns + 1)
+    w_trace = min(float(feed["width_mm"]), pitch * 0.5, short_s * 0.5)
+    if w_trace < 0.1 or short_s <= (float(feed["width_mm"]) + 0.6) / 2:
+        raise ValueError("IFA cannot clear the short or folds; reduce turns or feed width")
     dims = {
         "kind": "ifa",
         "freq_hz": f,
@@ -538,11 +566,11 @@ def design_ifa(
         "meander_depth_mm": _round(meander_depth, 4),
         "short_spacing_mm": _round(short_s, 4),
         "trace_width_mm": _round(w_trace, 4),
-        "eeff": _round(eeff, 6),
+        "velocity_factor": _round(vf, 6),
         "feed": feed,
-        "bandwidth_frac": bw_frac,
-        "bandwidth_hz": _round(bw_frac * f, 1),
-        "formula": "L_total≈λg/4 meandered inverted-F (PIFA-class)",
+        "bandwidth_frac": _IFA_BAND,
+        "bandwidth_hz": _round(_IFA_BAND * f, 1),
+        "formula": "L_total = vf·c/(4f) inverted-F",
     }
 
     def geometry(origin: Sequence[float] = (0.0, 0.0),
@@ -564,6 +592,7 @@ def design_pifa(
     meander_turns: int = 2,
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
+    velocity_factor: Optional[float] = None,
 ) -> dict:
     """Planar inverted-F (PIFA-class) — thin-board meandered IFA alias.
 
@@ -574,11 +603,11 @@ def design_pifa(
     res = design_ifa(
         freq_hz, substrate_er=substrate_er, substrate_h_mm=substrate_h_mm,
         copper_t_mm=copper_t_mm, meander_turns=meander_turns,
-        feed_kind=feed_kind, feed_z0=feed_z0,
+        feed_kind=feed_kind, feed_z0=feed_z0, velocity_factor=velocity_factor,
     )
     dims = dict(res["dimensions"])
     dims["kind"] = "pifa"
-    dims["formula"] = "L_total≈λg/4 planar inverted-F (PIFA-class PCB)"
+    dims["formula"] = "L_total = vf·c/(4f) planar inverted-F"
     geom_fn = res["geometry"]
 
     def geometry(origin: Sequence[float] = (0.0, 0.0), **kw) -> dict:
@@ -619,17 +648,16 @@ def _geometry_ifa(dims: dict, origin: Sequence[float], *, layer: str,
     if turns <= 0:
         pts.append([ox + span, y])
     else:
-        direction = 1.0
-        for i in range(turns):
+        x += short_s
+        for _ in range(turns):
             x += pitch
             pts.append([x, y])
-            y = oy + h - direction * depth
+            y = oy + h - depth
             pts.append([x, y])
             x += pitch
             pts.append([x, y])
             y = oy + h
             pts.append([x, y])
-            direction *= 1.0  # keep meander downward then back up already done
         # final stub to reach span
         if x < ox + span:
             pts.append([ox + span, oy + h])
@@ -639,7 +667,8 @@ def _geometry_ifa(dims: dict, origin: Sequence[float], *, layer: str,
     # Feed tap between short and open end (short_spacing from short).
     feed_x = ox + short_s
     tracks.append(_seg(next_t(), net, layer, fw,
-                       [feed_x, oy - feed_len], [feed_x, oy + h]))
+                       [feed_x, oy - feed_len], [feed_x, oy]))
+    tracks.append(_seg(next_t(), net, layer, w, [feed_x, oy], [feed_x, oy + h]))
     # Connect feed vertical to the arm at y=oy+h (already crosses).
     feed_pad = _pad(next_p(), net, [feed_x, oy - feed_len], [fw, fw], layer=layer)
 
@@ -728,7 +757,8 @@ def design_antenna(
         feed_z0=feed_z0,
     )
     if k == "patch":
-        return design_patch(freq_hz, inset_frac=opts.get("inset_frac", 0.3), **common)
+        return design_patch(freq_hz, inset_frac=opts.get("inset_frac"),
+                            loss_tangent=opts.get("loss_tangent", 0.02), **common)
     if k == "monopole":
         return design_monopole(
             freq_hz,
@@ -741,15 +771,109 @@ def design_antenna(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 3)),
             short_spacing_mm=opts.get("short_spacing_mm"),
+            height_mm=opts.get("height_mm"),
+            velocity_factor=opts.get("velocity_factor"),
             **common,
         )
     if k == "pifa":
         return design_pifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 2)),
+            velocity_factor=opts.get("velocity_factor"),
             **common,
         )
     raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
+
+
+def linear_array(design: dict, array_count: int = 1, spacing_mm: float = 0.0,
+                 steer_deg: float = 0.0) -> dict | None:
+    """Equal-amplitude transmit weights along +X, e^(jωt) convention.
+
+    Off-broadside angles use the principal plane containing the array axis.
+    See Analog Dialogue, Phased Array Antenna Patterns parts 1 and 2.
+    """
+    if type(array_count) is not int or not 1 <= array_count <= 64:
+        raise ValueError("array_count must be an integer from 1 to 64")
+    if not math.isfinite(spacing_mm) or spacing_mm < 0 or not -90 <= steer_deg <= 90:
+        raise ValueError("spacing_mm must be nonnegative and steer_deg in [-90,90]")
+    if array_count == 1:
+        if steer_deg or spacing_mm:
+            raise ValueError("steering and spacing require array_count >= 2")
+        return None
+
+    wavelength = C0_MM_S / design["dimensions"]["freq_hz"]
+    spacing = spacing_mm or wavelength / 2
+    ratio = spacing / wavelength
+    if ratio > 16:
+        raise ValueError("spacing_mm exceeds 16 wavelengths")
+    envelope = design_geometry(design, None, (0.0, 0.0))["bbox_mm"]
+    if spacing <= envelope[2] - envelope[0]:
+        raise ValueError(f"elements overlap; use spacing_mm > {envelope[2] - envelope[0]:.4f}")
+
+    sine = math.sin(math.radians(steer_deg))
+    step = -360 * ratio * sine
+    aliases = []
+    # Other fully coherent directions satisfy d/λ (sin θ - sin θ0) = m.
+    bound = math.ceil(2 * ratio)
+    for m in range(-bound, bound + 1):
+        u = sine + m / ratio
+        if m and abs(u) <= 1 + 1e-12:
+            aliases.append(_round(math.degrees(math.asin(max(-1.0, min(1.0, u))))))
+    pattern = []
+    for theta in range(-90, 91):
+        delta = 2 * math.pi * ratio * (math.sin(math.radians(theta)) - sine)
+        field = sum(complex(math.cos(i * delta), math.sin(i * delta)) for i in range(array_count))
+        pattern.append(_round(20 * math.log10(max(abs(field) / array_count, 1e-4)), 3))
+    return {
+        "count": array_count, "spacing_mm": spacing, "wavelength_mm": wavelength,
+        "span_mm": spacing * (array_count - 1), "steer_deg": steer_deg,
+        "phase_step_deg": _round(step), "phases_deg": [_round(step * i) % 360 for i in range(array_count)],
+        "grating_lobes_deg": aliases, "pattern_db": pattern,
+        "note": ("Ideal uniform linear array along +X. Transmit phases use exp(+jωt). "
+                 "Normalized array factor from -90 to +90 degrees off broadside in 1 degree steps, "
+                 "floor -80 dB. Excludes element pattern, mutual coupling and feed losses."),
+    }
+
+
+def design_geometry(design: dict, array: dict | None, origin: Sequence[float],
+                    net: str = "ANT", gnd_net: str = "GND") -> dict:
+    """Emit the same copper for preview and board placement, one pad per RF feed."""
+    if not all(math.isfinite(v) for v in origin):
+        raise ValueError("origin must be finite")
+    if not net.strip() or not gnd_net.strip() or net == gnd_net:
+        raise ValueError("provide distinct, nonempty feed and ground nets")
+    count = array["count"] if array else 1
+    pitch = array["spacing_mm"] if array else 0.0
+    feeds = [f"{net}{i+1}" for i in range(count)] if array else [net]
+    if gnd_net in feeds:
+        raise ValueError("array feed name collides with ground net")
+    elements = [design["geometry"]((origin[0] + i * pitch, origin[1]),
+                                   net=feed, gnd_net=gnd_net, id_prefix=f"a{i+1}_" if array else "")
+                for i, feed in enumerate(feeds)]
+    geom = dict(elements[0])
+    if array:
+        geom["net"] = None
+    geom["feed_nets"] = feeds
+    for key in ("tracks", "pads", "vias", "zones"):
+        geom[key] = [obj for element in elements for obj in element[key]]
+    # Include copper widths and ground extents in the placement envelope.
+    xs, ys = [], []
+    for zone in geom["zones"]:
+        for x, y in zone["polygon"]:
+            xs.append(x)
+            ys.append(y)
+    for track in geom["tracks"]:
+        r = track["width"] / 2
+        for x, y in (track["p1"], track["p2"]):
+            xs.extend((x - r, x + r))
+            ys.extend((y - r, y + r))
+    for via in geom["vias"]:
+        x, y = via["at"]
+        r = via["diameter"] / 2
+        xs.extend((x - r, x + r))
+        ys.extend((y - r, y + r))
+    geom["bbox_mm"] = [min(xs), min(ys), max(xs), max(ys)]
+    return geom
 
 
 def place_antenna_on_board(
@@ -774,93 +898,56 @@ def place_antenna_on_board(
     if not callable(geom_fn):
         raise ValueError("design must expose a geometry() callable")
 
-    nets = board.setdefault("nets", [])
-    names = {n.get("name") for n in nets if isinstance(n, dict)}
-    for n in (net, gnd_net):
-        if n not in names:
-            nets.append({"name": n, "class": "default"})
-            names.add(n)
-
-    # Prefer board-local id allocation when schema is available.
-    try:
-        from services.ecad import schema as _schema
-
-        def _pref(prefix: str) -> str:
-            # next_id returns e.g. 't12'; strip the numeric so geometry ids stay unique
-            return ""
-
-        # Use schema.next_id by rewriting after emit if no prefix given.
-        use_schema_ids = not id_prefix
-    except Exception:  # noqa: BLE001
-        use_schema_ids = False
-
     geom = geom_fn(origin, layer=layer, ground_layer=ground_layer,
                    net=net, gnd_net=gnd_net, id_prefix=id_prefix or "ant")
+    return place_geometry(board, geom, id_prefix=id_prefix)
 
-    if use_schema_ids:
-        from services.ecad import schema as _schema
 
-        # next_id only sees ids already on the board; stage each object onto the
-        # board as we allocate so subsequent next_id calls stay unique.
-        for t in geom.get("tracks", []):
-            t["id"] = _schema.next_id(board, "t")
-            board.setdefault("tracks", []).append(t)
-        for z in geom.get("zones", []):
-            z["id"] = _schema.next_id(board, "z")
-            board.setdefault("zones", []).append(z)
-        for v in geom.get("vias", []):
-            v["id"] = _schema.next_id(board, "v")
-            board.setdefault("vias", []).append(v)
-        pads = geom.get("pads") or []
-        if pads:
-            fid = _schema.next_id(board, "fp")
-            ox, oy = float(origin[0]), float(origin[1])
-            local_pads = []
-            for i, p in enumerate(pads):
-                lp = dict(p)
-                lp["id"] = str(i + 1)
-                lp["pos"] = [_round(p["pos"][0] - ox), _round(p["pos"][1] - oy)]
-                local_pads.append(lp)
-            board.setdefault("footprints", []).append({
-                "id": fid,
-                "ref": f"ANT_{design.get('kind', 'X').upper()}",
-                "fpid": f"Antenna:{design.get('kind', 'custom')}",
-                "pos": [_round(ox), _round(oy)],
-                "side": "top",
-                "angle": 0.0,
-                "pads": local_pads,
-            })
-            geom["footprints"] = [board["footprints"][-1]]
-        return geom
-    else:
-        for p in geom.get("pads") or []:
-            # Standalone pad list (not in a footprint) — attach via a footprint.
-            pass
-        pads = geom.get("pads") or []
-        if pads:
-            ox, oy = float(origin[0]), float(origin[1])
-            board.setdefault("footprints", []).append({
-                "id": f"{id_prefix or 'ant'}fp1",
-                "ref": f"ANT_{design.get('kind', 'X').upper()}",
-                "fpid": f"Antenna:{design.get('kind', 'custom')}",
-                "pos": [_round(ox), _round(oy)],
-                "side": "top",
-                "angle": 0.0,
-                "pads": [
-                    {**p, "id": str(i + 1),
-                     "pos": [_round(p["pos"][0] - ox), _round(p["pos"][1] - oy)]}
-                    for i, p in enumerate(pads)
-                ],
-            })
+def place_geometry(board: dict, geom: dict, *, id_prefix: str = "") -> dict:
+    """Attach one antenna or a strip of independent feeds to a staged board."""
+    from services.ecad import schema
 
-    board.setdefault("tracks", []).extend(geom.get("tracks") or [])
-    board.setdefault("zones", []).extend(geom.get("zones") or [])
-    board.setdefault("vias", []).extend(geom.get("vias") or [])
+    nets = board.setdefault("nets", [])
+    names = {n["name"] for n in nets}
+    for name in [*(geom.get("feed_nets") or [geom["net"]]), geom["gnd_net"]]:
+        if name not in names:
+            nets.append({"name": name, "class": "default"})
+            names.add(name)
+
+    for key, prefix in (("tracks", "t"), ("zones", "z"), ("vias", "v")):
+        start = int(schema.next_id(board, prefix)[len(prefix):])
+        for i, item in enumerate(geom[key]):
+            if not id_prefix:
+                item["id"] = f"{prefix}{start + i}"
+            board.setdefault(key, []).append(item)
+
+    footprints = board.setdefault("footprints", [])
+    refs = {fp.get("ref") for fp in footprints}
+    start = int(schema.next_id(board, "fp")[2:])
+    geom["footprints"] = []
+    ref_number = 1
+    for i, pad in enumerate(geom["pads"]):
+        while f"ANT{ref_number}" in refs:
+            ref_number += 1
+        fp = {
+            "id": f"{id_prefix}fp{i+1}" if id_prefix else f"fp{start+i}",
+            "ref": f"ANT{ref_number}",
+            "value": geom["kind"],
+            "fpid": f"Antenna:{geom['kind']}_feed",
+            "pos": pad["pos"], "side": "top", "angle": 0.0,
+            "pads": [{**pad, "id": "1", "number": "1", "pos": [0.0, 0.0]}],
+        }
+        ref_number += 1
+        footprints.append(fp)
+        geom["footprints"].append(fp)
     return geom
 
 
 __all__ = [
     "SUPPORTED_KINDS",
+    "linear_array",
+    "design_geometry",
+    "place_geometry",
     "FEED_KINDS",
     "C0",
     "C0_MM_S",

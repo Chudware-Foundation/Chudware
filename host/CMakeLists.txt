@@ -197,6 +197,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/settings_modal.cpp
   src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
+  src/ui/tour.cpp             # first-run guided spotlight tour
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
   src/ui/omp_descriptors.cpp           # OMP worker payload parsing (GL-free; unit-tested)
@@ -257,6 +258,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- C18: sketch mode UI ---
   src/ui/sketch_mode.cpp
   src/ui/sketch_model_snap.cpp   # model-geometry inference (vertex / midpoint / center / on-edge) + external-ref binding
+  src/ui/sketch_badge_layout.cpp   # relation badge placement clear of the geometry
   src/ui/sketch_relations_panel.cpp   # Display/Delete Relations panel (sketch_relations_panel.h)
   src/ui/airfoil.cpp   # NACA 4-/5-digit + .dat airfoil profile generator (SketchTool::Airfoil)
   src/ui/sketch3d_mode.cpp   # 3D free-space sketcher (sketch3d features)
@@ -292,6 +294,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/pipe_scene.cpp        # Piping producer: shaded network, picking, draw/insert tools
   src/ui/sim/pipe_sketch.cpp       # 3D pipe line tool: working plane, snapping, rubber band
   src/ui/sim/pipe_mesh.cpp         # pipe/fitting tube tessellation (cached per network revision)
+  src/ui/sim/pipe_geom.cpp         # pipe, bend and fitting geometry and how run ends join
   src/ui/sim/hydraulic_scene.cpp   # Hydraulics producer: 3D components + hoses, placement tool
   src/ui/sim_topology.cpp
   src/ui/sim_topology_bc.cpp
@@ -307,6 +310,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
+  src/ui/command_match.cpp     # its name matching and ranking
   # --- ECAD 2D GUI (schematic / PCB editor) ---
   src/ui/ecad/ecad_mirror.cpp
   src/ui/ecad/ecad_canvas.cpp
@@ -315,6 +319,8 @@ set(CHUDWARE_CORE_SOURCES
   # --- CAM (computer-aided machining) workspace: toolpaths / post / sim ---
   src/ui/cam/cam_mirror.cpp
   src/ui/cam/cam_panel.cpp
+  src/ui/cam/cam_inspector.cpp
+  src/ui/cam/cam_dialogs.cpp
   # --- end CAM ---
   # --- Manufacture: device / run / approval operator surfaces (mfg_* lane mirror) ---
   src/ui/manufacture/mfg_mirror.cpp
@@ -374,7 +380,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
   src/ui/plm/versions_tab.cpp # PLM Versions and history commit DAG
   src/ui/plm/plm_compare.cpp # PLM Compare page: rendered geometry diff of two revisions
-  src/ui/plm/plm_quickbar.cpp # embedded per-doc PLM control (status-bar chip + popover)
+  src/ui/plm/plm_quickbar.cpp # per-doc PLM controls (feature-tree badge popover, status-bar presence)
   src/ui/plm/graph_tab.cpp     # PLM Graph tab (cad_graph_get/blast draw-list)
   src/ui/plm/graph_force.cpp    # PLM Graph force-directed layout engine (headless)
   src/ui/plm/graph_changes.cpp  # PLM Graph "what changed since I last looked" (cad_graph_changes + watch overlay)
@@ -457,16 +463,21 @@ else()
   set(CHUDWARE_SCENARIO_SOURCES
     src/ui/scenarios.cpp
     src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_cam.cpp
     src/ui/scenarios_ux_commands.cpp
     src/ui/scenarios_ux_properties.cpp
     src/ui/scenarios_ux_recovery.cpp
     src/ui/scenarios_ux_sketch.cpp
     src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simclick.cpp
     src/ui/scenarios_simulation.cpp
     src/ui/scenarios_modeling.cpp
     src/ui/scenarios_copilot.cpp
     src/ui/scenarios_agent.cpp
     src/ui/scenarios_settings.cpp
+    src/ui/scenarios_selection.cpp
+    src/ui/scenarios_ribbon.cpp
+    src/ui/scenarios_left_column.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
@@ -474,6 +485,7 @@ else()
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
+    src/ui/featuredrag_scenario.cpp  # CHUDWARE_SHOT=featuredrag extrude-arrow drag smoothness
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
@@ -822,6 +834,17 @@ target_include_directories(test_command_capability PRIVATE
 set_target_properties(test_command_capability PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_command_capability COMMAND test_command_capability)
+
+add_executable(test_command_match
+  tests/test_command_match.cpp
+  src/ui/command_match.cpp
+  src/ui/ribbon_def.cpp)
+target_include_directories(test_command_match PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+set_target_properties(test_command_match PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_command_match COMMAND test_command_match)
 
 # --- Signed desktop auto-update (GL-free security + semver contract) ---
 add_executable(test_updater
@@ -1242,6 +1265,20 @@ add_test(NAME test_sketch_model_snap
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end sketch model-geometry inference ---
 
+# --- Sketch relation badge placement: ui/sketch_badge_layout.{h,cpp} (ImVec2 only, no context).
+add_executable(test_sketch_badge_layout
+  tests/test_sketch_badge_layout.cpp
+  src/ui/sketch_badge_layout.cpp)
+target_include_directories(test_sketch_badge_layout PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_sketch_badge_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_sketch_badge_layout
+  COMMAND test_sketch_badge_layout
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+# --- end sketch relation badge placement ---
+
 # --- CEF metrics spool bound: links the REAL GL/CEF-free filesystem cleanup.
 # Exercises both exact Chromium spool directories without loading libcef or a GL context.
 add_executable(test_cef_spool_reaper
@@ -1543,6 +1580,15 @@ add_test(NAME test_cam_mirror
   COMMAND test_cam_mirror
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end CAM mirror parsing/timing + simulation-field mesh conversion ---
+
+add_executable(test_label_layout tests/test_label_layout.cpp)
+target_include_directories(test_label_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${imgui_SOURCE_DIR})
+add_test(NAME test_label_layout COMMAND test_label_layout)
+
+add_executable(test_pipe_geom src/ui/sim/pipe_geom.cpp tests/test_pipe_geom.cpp)
+target_include_directories(test_pipe_geom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_pipe_geom PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME test_pipe_geom COMMAND test_pipe_geom)
 
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

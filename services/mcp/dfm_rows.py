@@ -23,6 +23,7 @@ from services.mcp.dfm_common import DfmContext, not_evaluated
 
 _PRODUCER_MODULES = (
     "services.mcp.dfm_rows_additive",     # FDM/SLA/SLS/MJF corner + anisotropy rows
+    "services.mcp.dfm_rows_dmls",         # metal printing: supplier alloys, pins, corners, tolerances
     "services.mcp.dfm_rows_machining",    # CNC mill/lathe rows, hole standards, tolerance feasibility
     "services.mcp.dfm_rows_sheetmetal",   # sheet-metal bend rules
     "services.mcp.dfm_rows_molding",      # injection/cast draft, undercut, rib, uniformity

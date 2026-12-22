@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import math
 import time
+import sys
 import unittest
+from unittest import mock
 
 import numpy as np
+import pytest
 
 from services.ecad import antenna as ant
 from ...sim.em import antenna_bridge as bridge
@@ -190,3 +193,41 @@ class TestFullwaveRealOrMock(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_bandwidth_excludes_disconnected_matched_band():
+    raw = {"freq_hz": [1e9, 2e9, 3e9, 4e9, 5e9], "s11": [0.2, 0.1, 0.8, 0.2, 0.2]}
+    shaped = bridge._shape_s11_result(raw, {"kind": "patch"}, {})
+    assert shaped["bandwidth_hz_s11_m10db"] == 1e9
+    for invalid in ([0] * 5, [0.2, 0.1], [float("nan")] * 5):
+        raw["s11"] = invalid
+        assert not bridge._shape_s11_result(raw, {"kind": "patch"}, {})["ok"]
+
+
+@pytest.mark.parametrize("kind", ["monopole", "ifa", "pifa"])
+def test_the_openems_model_is_a_connected_antenna_on_a_board(kind, monkeypatch):
+    """openEMS is not needed: the boxes handed to it must join up and lie on the laminate."""
+    boxes = {}
+
+    def add(name, **_):
+        metal = mock.MagicMock()
+        metal.AddBox.side_effect = lambda a, b, **k: boxes.setdefault(name, []).append((a, b))
+        return metal
+    structure = mock.MagicMock()
+    structure.AddMetal.side_effect = structure.AddMaterial.side_effect = add
+    solver = mock.MagicMock()
+    solver.Run.side_effect = RuntimeError("model recorded")
+    for name, module in (("CSXCAD", mock.MagicMock(ContinuousStructure=lambda: structure)),
+                         ("openEMS", mock.MagicMock(openEMS=lambda **_: solver)),
+                         ("openEMS.physical_constants", mock.MagicMock(C0=bridge.C0))):
+        monkeypatch.setitem(sys.modules, name, module)
+    out = bridge.fullwave_s11(ant.design_antenna(kind, 2.45e9), _execute=bridge._openems_run_antenna)
+    assert "model recorded" in out["reason"]
+    (low, high), = boxes["substrate"]
+    (g_low, g_high), = boxes["gnd"]
+    assert g_high[0] - g_low[0] == pytest.approx(bridge.C0 / 2.45e9 / 3.0 * 1e3, rel=0.01)
+    for a, b in boxes["radiator"] + boxes["gnd"]:
+        assert all(low[i] <= min(a[i], b[i]) and max(a[i], b[i]) <= high[i] for i in range(3))
+    if kind != "monopole":  # the short reaches from the arm to the ground
+        assert any(a[2] == 0.0 and b[2] == high[2] and a[1] == b[1] == g_high[1]
+                   and g_low[0] <= a[0] <= g_high[0] for a, b in boxes["radiator"])

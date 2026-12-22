@@ -39,17 +39,16 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "ecad_antenna_design": {
         "prompt_note": (
-            "Design first, then validate via ecad_antenna_analyze with the same "
-            "params. meander_turns only affects ifa/pifa, velocity_factor only "
-            "monopole; include_geometry=False returns dims only."
+            "Preview the copper and check board fit first. For a linear array set the count, "
+            "spacing in mm and steering angle in degrees. To place, supply the board ID, "
+            "current revision and place=True. Fill zones and run DRC afterward."
         ),
     },
     "ecad_antenna_analyze": {
         "prompt_note": (
-            "Always returns a closed-form resonance estimate. want_fullwave=True additionally "
-            "uses openEMS only when installed; otherwise fullwave.skipped is evidence of no "
-            "full-wave result, not PASS. Frequencies are Hz. Refine n_freq/max_timesteps and "
-            "check the full-wave block before trusting S11."
+            "Use the design inputs in Hz and mm. Arrays return an ideal array factor and "
+            "isolated resonance. Only simplified single elements can use openEMS here. "
+            "A null S11 means no simulated match result."
         ),
         "timeout_s": 600,
     },

@@ -395,8 +395,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         """DC power-delivery (IR-drop) analysis of the active board's power-net copper.
 
         Meshes the net's pours/tracks/pads into a 2.5D resistor grid (sheet resistance
-        from the stackup copper thickness) with via barrels as annular resistors, then
-        does a sparse DC solve. Sources = regulator/connector output pads (auto-detected
+        from the stackup copper thickness, copper at 20 C: add 0.39 % per degree above that)
+        with via barrels as annular resistors, then does a sparse DC solve. Sources = regulator/connector output pads (auto-detected
         from ``power_out`` symbol pins, or pass ``source_refs='U3,J1'``) held at ``vsrc``
         (default: the rail's ``voltage_v_nom`` metadata, else parsed from names like
         '+3V3'). Sinks = per-component supply currents from the aicad.boardphys/1 rail
@@ -1132,7 +1132,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         loss = (board_em.net_loss(result, freq_ghz, float(rules.get("roughness_um") or 0.0))
                 if freq_ghz else None)
         rows = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in g.items()
-                 if k not in ("model", "loss_tangent")} for g in result["segments"]]
+                 if k not in ("model", "loss_tangent", "cut")} for g in result["segments"]]
         status = "within tolerance" if within else "OUT OF TOLERANCE"
         reading = (f"{label}: Z0={result['z0']:.1f} ohm over most of its length, "
                    f"{result['z0_min']:.1f}-{result['z0_max']:.1f} overall "

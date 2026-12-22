@@ -10,7 +10,7 @@ individual panels contain is covered in [gui-architecture.md](gui-architecture.m
 
 | File | Role |
 |---|---|
-| `host/src/ui_theme.cpp/.h` | Liquid Glass v2: palette (dark default, light), glass helpers, elevation. **The only place colors are defined** |
+| `host/src/ui_theme.cpp/.h` | Liquid Glass v2: palettes (light default, dark), glass helpers, elevation. **The only place colors are defined** |
 | `host/src/ui/widgets/kit.h/.cpp` | `ui::kit`: the app-wide widget vocabulary, one implementation of every composite widget. Read its header comment before adding a painter |
 | `host/src/ui/anim.h/.cpp` | `ui::anim`: duration tokens, easings, per-id tweens, frame pump |
 | `host/src/ui/metrics.h` | DPI-aware fonts and spacing; every GUI dimension scales through it |
@@ -102,8 +102,17 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
 
 ## Theme system
 
-- Modes are `"dark"` (default) and `"light"`, persisted to `config.json` on shutdown; the
-  toggle also calls `syncIconTheme()` (`host/src/ui/icons.cpp`) to swap the icon atlas.
+- Themes are `"light"` (default, orange accent) and `"dark"` (purple accent) (`ui::kThemes`, `ui::themeId`).
+  Settings → Appearance and File → View both go through `ui::selectTheme()`, which saves at once.
+- Each theme owns its accent pair. There are no user color pickers; `applyTheme()` retints the
+  baked icon atlas from the new palette's accents.
+- Panes, pinned columns and dialogs take their surface and ink from the theme in every theme. Only
+  the HUD chips drawn on the viewport sample it.
+- The 3D viewport follows the theme: light or dark. Ink over the background uses
+  `viewportEdge` and the `sketch*` roles, which contrast with it; `modelEdge` draws edges on
+  shaded bodies and stays dark. Drawing sheets are white paper in every theme (`sheet*` roles).
+- UI scale (`Settings::uiScale`, `ui_scale` in `config.json`, 0.75 to 2) multiplies the display's
+  own scale. The frame loop in `app.cpp` rebuilds fonts and metrics together, between frames.
 - Glass helpers in `ui_theme.h`: `pushGlassWindowStyle/popGlassWindowStyle` around a floating
   `Begin`, `pushGlassChildStyle/popGlassChildStyle` around a `BeginChild` card, `glassPanel()`
   with a four-level `GlassLevel` (UltraThin, Thin, Regular, Thick), `glassRowBackground()`,
@@ -154,11 +163,11 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
   group Today / Yesterday / Earlier when more than one group is present; only on-screen rows are
   submitted, and rows holding an open card, rename, delete prompt or menu are always submitted.
 - **Overlay band:** a screen-space rectangle between the ribbon and the status bar, published
-  every frame; floating dialogs (Measure, BOM, ...) anchor inside it.
+  every frame; floating dialogs (Mass Properties, BOM, ...) anchor inside it.
 - `setNextCommandDialogPlacement(windowName, preferredSizePx, minimumSizePx)` takes
   already-scaled pixels and is called immediately before the matching `Begin`. It preserves
   user placement and size and recovers off-screen bounds after viewport or DPI changes.
-  Analysis windows (Measure, Mass/Section Properties, BOM, Cut List, Design Table) are normal
+  Analysis windows (Mass/Section Properties, BOM, Cut List, Design Table) are normal
   resizable windows: no `AlwaysAutoResize`, no double scaling.
 - "Reset layout" calls `resetOverlayColumns()` to restore default widths.
 - Frame-loop draw order lives in `run_gui()` in `host/src/app.cpp`: title bar, left pane tabs,

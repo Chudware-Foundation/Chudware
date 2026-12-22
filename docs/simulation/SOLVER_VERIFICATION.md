@@ -1,4 +1,8 @@
-# Why the structural and thermal solvers can be trusted, and where they cannot
+# Why the solvers can be trusted, and where they cannot
+
+Sections 1 to 3 are about structures and heat. Circuits, airflow, pipes and composites are in section
+4, and trace impedance, power networks, waveguides and antennas have their own part of it:
+[Electromagnetics](#electromagnetics).
 
 This document states what Chudware's finite element solvers assume, proves that the method
 they use converges to the right answer, and links each proof to a test that checks the code.
@@ -566,6 +570,105 @@ Found in the second round, and fixed:
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment. It is not |
 
+### Electromagnetics
+
+**What these solvers assume**, in plain words. If one is false for your board, the result is about a
+different board.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| E1 | A trace is long and uniform, so a slice through it says everything | Bends, vias, connectors, pads, gaps in the plane |
+| E2 | The field around a trace looks like a static one (no dispersion) | The dielectric is thicker than about a twentieth of a wavelength in it: 1.6 mm above about 5 GHz |
+| E3 | The reference plane is solid copper | Slots and splits. The board check refuses to pass a trace whose plane it cannot find |
+| E4 | Laminate has one permittivity in every direction, as entered | Woven glass varies by a few percent. Usually the largest error in real work |
+| E5 | A power network carries steady current, in copper at 20 °C | Copper gains 0.39 % resistance per degree. Decoupling and ripple are not modelled |
+| E6 | A waveguide is straight, lossless and perfectly matched | Any real joint. S11 is zero by assumption, not a result |
+| E7 | An antenna sits on a bare board with ground about a third of a wavelength square | Enclosures, batteries, cables, hands and other board sizes all detune it |
+
+**How each was checked.** The formulas are compared with a field solver, and the field solver with exact
+theory and other vendors' published results, so the chain ends outside Chudware.
+
+| Solver | Reference | Largest difference |
+|---|---|---|
+| Field solver, coupled stripline | Exact theory (published table) | 0.4 %; test limit 1 % |
+| Field solver, thin stripline | Cohn's exact solution | 0.4 % |
+| Field solver, coated and etched pairs, single lines | Polar Instruments and HyperLynx published values | test limit 1 % |
+| Microstrip formula, w/h 0.1 to 10, εr 1 to 10.2 | Field solver | 1.7 %; effective permittivity 3 % |
+| Stripline formula, centred | Field solver | 0.6 % |
+| Stripline formula, off centre 2:1, 3.5:1, 10:1 | Field solver | 2.2, 5.0 and **12.8 %** |
+| Grounded coplanar formula, copper 0 to 70 µm | Field solver | 4.6 % |
+| Pair formulas, copper 0, 35 and 70 µm | Field solver | 0.8, 3.2 and 6.9 % |
+| Copper loss, 1 to 10 GHz, single lines and pairs | Current solved inside the metal, a separate method | 4.9 % |
+| Copper loss, 5 to 100 MHz | The same | 9.4 % high |
+| Crosstalk, near end | Exact even and odd modes | 3 % |
+| Crosstalk, far end | The same | 10 % low when the gap is half the trace width, less when wider |
+| Power network, track at any angle, arcs, wide copper | Sheet resistance × squares | 2 % |
+| Power network, right-angle corner | Exact, 0.5587 squares (Hall 1968) | 0.6, 0.2 and 0.1 % at 0.25, 0.1 and 0.05 mm cells |
+| Power network, peak current density | Current ÷ cross-section | −2 to +15 %. At a sharp corner it has no finite value and grows as cells shrink |
+| Waveguide cutoffs, 10:1 guide, all names and modes | Exact | 0.64 % |
+| Waveguide cutoffs, WR-90, square, round | Exact | 0.13, 0.03 and 1.4 % (0.5 % with 200 cells) |
+| Waveguide pulse, 0.05 to 30 m | Nothing may arrive before light; energy in = energy out | 0.002 % arrives early; 0.13 % of the energy unaccounted for |
+
+**Antennas.** The copper each calculator returns was laid on a grid and Maxwell's equations stepped
+through a pulse by a separate program
+([`benchmarks/electromagnetics`](../../benchmarks/electromagnetics/antennas.py)), which uses none of the
+calculators' formulas. That program was first checked on a thin half-wave dipole: resonant at 0.460 and
+0.466 wavelengths with 72 Ω on two grids, where textbooks give 0.46 to 0.48 and 70 to 73 Ω. S11 is in dB
+at a 50 Ω feed: −10 dB reflects a tenth of the power, −6 dB a quarter.
+
+| Antenna | GHz | εr | Laminate mm | Ground side, wavelengths | Best match against target | S11 at target |
+|---|---|---|---|---|---|---|
+| Patch | 2.45 | 4.4 | 1.6 | full | −2.2 % | −5.7 |
+| Patch | 2.45 | 2.2 | 1.6 | full | +0.8 % | −14.6 |
+| Patch | 5.8 | 4.4 | 0.8 | full | −1.5 % | −9.3 |
+| Patch | 5.8 | 4.4 | 1.6 | full | +0.5 % | −8.4 |
+| Monopole | 2.45 | 4.4 | 1.6 | 0.33 | +8.7 % | −12.5 |
+| Monopole | 2.45 | 4.4 | 1.6 | 0.20 | −6.0 % | −13.5 |
+| Monopole | 2.45 | 4.4 | 1.6 | 0.50 | −5.8 % | −9.7 |
+| Monopole | 2.45 | 2.2 | 1.6 | 0.33 | +22.2 % | −7.5 |
+| Monopole | 2.45 | 10.2 | 1.27 | 0.33 | −8.0 % | −13.0 |
+| Monopole | 5.8 | 4.4 | 0.8 | 0.33 | −0.7 % | −20.5 |
+| Monopole | 1.575 | 4.4 | 1.6 | 0.33 | +9.0 % | −12.9 |
+| Monopole | 0.915 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
+| Inverted-F | 2.45 | 4.4 | 0.8 | 0.33 | −0.2 % | −13.4 |
+| Inverted-F | 2.45 | 2.2 | 1.6 | 0.33 | +1.8 % | −19.8 |
+| Inverted-F | 2.45 | 4.4 | 1.6 | 0.33 | +0.5 % | −33.1 |
+| Inverted-F | 5.8 | 4.4 | 0.8 | 0.33 | −1.7 % | −17.5 |
+| Inverted-F, 1 fold | 2.45 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
+| Inverted-F, 2 folds | 2.45 | 4.4 | 1.6 | 0.33 | +2.2 % | −15.0 |
+| Inverted-F, 3 folds | 2.45 | 4.4 | 1.6 | 0.33 | −2.0 % | −17.2 |
+| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.20 | −0.5 % | −13.4 |
+| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.50 | −2.0 % | −14.4 |
+| Inverted-F † | 0.915 | 4.4 | 1.6 | 0.33 | −2.0 % | −12.2 |
+| Inverted-F † | 2.45 | 3.5 | 1.0 | 0.33 | −7.8 % | −10.7 |
+| Inverted-F † | 1.575 | 4.4 | 1.6 | 0.33 | −3.5 % | −15.8 |
+| Inverted-F, 2 folds † | 2.45 | 4.4 | 0.8 | 0.33 | −4.2 % | −14.2 |
+
+† Not used to set the inverted-F rule, so these test it. The monopole's single factor is an average of
+its cases.
+
+What this says: a patch lands within about 2.5 % of the target, but its whole band is only about that wide,
+so expect to trim it. On 1.6 mm laminate at 5.8 GHz its best match is only −8.7 dB: use thinner laminate. A monopole can land 22 % off on low-permittivity laminate and still reflect less than a
+fifth of the power at the target, because its band is wide. An inverted-F stays within 8 %. The runs used
+copper with no thickness or loss, and square boards with nothing else on them. The simulation has its own
+error: the 2.45 GHz patch moved 0.3 % on a 1.5 times finer grid, but the 5.8 GHz patches moved about 5 %, so
+the finer runs are listed for those. The monopoles and inverted-Fs were run on one grid each, and a few
+percent of their error may be the simulation's. Nothing here has been measured on a real board.
+
+**Defects found by the electromagnetic work, and fixed:**
+
+| Where | What was wrong |
+|---|---|
+| Impedance formulas | The IPC-2141 forms were used far outside their range. Wide microstrip and stripline read up to 100 % low; pairs from 25 % low to 19 % high |
+| Trace loss | Copper loss read 70 to 230 % high |
+| Power network | Tracks off the grid's axes read 15 to 58 % too resistive and up to twice the current density. Arc tracks counted as open. Long pads and wide copper were cut off at the edge of the grid |
+| Waveguide modes | Modes missing from the tables were mislabelled or left without a name |
+| Waveguide pulse | In guides longer than a few metres the late part of the pulse appeared at the start; past 10 m the whole pulse did |
+| Monopole antenna | Tuned 36 to 43 % above the target, because it was sized as if ground ran under it |
+| Inverted-F antenna | No usable resonance near the target |
+| Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
+| Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -594,7 +697,14 @@ How far each solver can be relied on today:
 | OpenFOAM external airflow | Sphere and cube against experiment, section 4 | Comparing shapes. Drag of blunt shapes is wrong by tens of percent; streamlined shapes not measured |
 | Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
 | Waveguide modes | Analytic cutoffs | Rectangular guides, design work. Round guides need 160 cells or more |
-| Other electromagnetics (antennas, driven, time domain) | Not examined in this work | See their own tests |
+| Trace impedance, board check (2D field solver) | Exact theory, other vendors' tools | Design work within E1 to E4. The laminate's real permittivity is the main error: ask the fab, and order a test coupon if it matters |
+| Trace impedance formulas | Field solver | First sizing. Use the board check for the final width, and always for off-centre stripline |
+| Trace loss and crosstalk | Current solved inside the metal; exact modes | Design work below E2's limit. Roughness uses Hammerstad's factor, which is not checked here and is too low above about 5 GHz on rough foil |
+| Power network, DC | Exact resistances and corner | Design work. Add 0.39 % per degree above 20 °C. AC impedance and decoupling are **not modelled** |
+| Waveguide driven and pulse | Exact, with energy and causality checks | An ideal straight guide only (E6) |
+| Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A first prototype, never a final design. Leave copper to trim and room for a matching network, and measure |
+| Antenna arrays | Definition of the array factor | Beam direction. Coupling between elements is ignored |
+| openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
 | Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
 | Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
 | 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
@@ -631,7 +741,7 @@ model is *validated* by measurement, and a qualified person or authority accepts
 
 Recommended order:
 
-1. **Done here:** code verification for structures, heat, vibration and circuits.
+1. **Done here:** code verification for structures, heat, vibration, circuits and board electromagnetics.
 2. **Next, and most valuable:** measure something. One strain-gauged bracket and one heated plate,
    with predictions written down *before* the test and measurement uncertainty stated. Without
    this no reviewer can accept the solver for your use.
@@ -651,6 +761,10 @@ core/build-occt-linux/bin/test_fea_verification
 python -m pytest services/sim/test_solver_proofs.py
 python -m pytest services/sim/test_independent_references.py   # the CalculiX part needs ccx
 python -m tools.foam_validation                                # needs OpenFOAM
+python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
+python -m pytest services/ecad/test_antenna.py services/sim/em
+python benchmarks/electromagnetics/copper_loss.py              # seconds
+python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 ```
 
 The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.

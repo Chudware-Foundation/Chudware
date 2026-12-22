@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 
 from .cad_common import (
     archive_before_write,
@@ -56,6 +57,7 @@ from .cad_common import (
     require_mapping,
     SUPERSEDED_PREFIX,
     _dumps,
+    _solve_sync_or_handoff,
     resolve_agent_path,
     _err,
 )
@@ -727,11 +729,6 @@ def _packet_checks(packet: Path) -> list:
 
 # --------------------------------------------------------------------------- polymesh CLI
 
-#: Wall-clock ceiling for one CLI invocation. A `solve --adapt` on a real frame is a
-#: multi-minute job, so the bound is generous — but it IS bounded: an unbounded subprocess
-#: wedges the MCP transport, and a wedged transport drops open documents.
-_POLYMESH_TIMEOUT_S = 3600.0
-
 _POLYMESH_ACTIONS = ("check", "mesh", "solve", "diag")
 
 #: The staged binary's basename. It is installed beside chudware-hostd/libchudware by
@@ -797,10 +794,12 @@ def _resolve_polymesh_cli() -> tuple:
             return str(p.resolve()), searched
     hostd = resolve_hostd_bin()
     if hostd:
-        cand = Path(hostd).parent / _POLYMESH_BIN
-        searched.append(str(cand))
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand.resolve()), searched
+        beside = Path(hostd).parent
+        # The Linux package keeps the engine family in usr/lib and hostd in usr/bin.
+        for cand in (beside / _POLYMESH_BIN, beside.parent / "lib" / _POLYMESH_BIN):
+            searched.append(str(cand))
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand.resolve()), searched
     else:
         searched.append("<beside chudware-hostd> (no hostd binary resolved)")
     which = shutil.which(_POLYMESH_BIN)
@@ -1349,7 +1348,7 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
         max_elems: Optional[int] = None,
         model_units: str = "mm",
         extra_args: Optional[Union[list, str]] = None,
-        timeout_s: float = _POLYMESH_TIMEOUT_S,
+        timeout_s: Optional[float] = None,
         overwrite: bool = False,
     ) -> str:
         """Run the Polyhedral-FEA CLI directly — the runbook's INDEPENDENT cross-check lane.
@@ -1364,8 +1363,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                  "solve"  — linear static (optionally adaptive) -> <case>_result.vtu
                  "diag"   — setup diagnostics as JSON -> <case>_diag.json (parsed back into
                             the reply's "json" field)
-        step_path : path to the exact STEP revision. A relative path is project-root
-                   relative.
+        step_path : path to the exact STEP revision, or a .step+ file: its saved geometry
+                   is written to <out_dir>/<case>_input.step and used. A relative path is
+                   project-root relative.
         model_units : units the STEP file itself is written in — "mm" (default; every
                    Chudware export) or "m". With "mm" the CLI is invoked with
                    `--scale 0.001`, which converts the loaded geometry to metres BEFORE
@@ -1394,7 +1394,8 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                    budget cannot hold is refused before anything runs. Size h_m for the
                    part: a 4 mm plate does not need a 1.5 mm element.
         extra_args : additional argv strings appended verbatim.
-        timeout_s : wall-clock bound, default 3600.
+        timeout_s : kill the run after this many seconds; unset, it runs to the end. A
+                   long run replies with a job_id (wait_job / sim_cancel).
         overwrite : DANGEROUS, default False. The artifacts of a previous run of this
                    action in the same out_dir (`<case>_result.vtu` / `<case>_mesh.vtu` /
                    `<case>_diag.json` and `<action>.log`) are MOVED into
@@ -1451,6 +1452,13 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
             units = (model_units or "").strip().lower()
             if units not in ("mm", "m"):
                 raise ValueError(f'model_units must be "mm" or "m", got {model_units!r}.')
+            if zipfile.is_zipfile(step):  # a native .step+ carries its geometry as STEP
+                with zipfile.ZipFile(step) as package:
+                    if "geometry.step" not in package.namelist():
+                        raise ValueError(f"{step.name} holds no saved geometry; rebuild and save "
+                                         "it, or export a .step file.")
+                    step = Path(f"{prefix}_input.step")
+                    step.write_bytes(package.read("geometry.step"))
             argv = [cli, action, str(step)]
             if units == "mm":
                 # The STEP is millimetre-based; scale it to metres before any work so
@@ -1525,78 +1533,83 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                     hash_source=outputs[0] if outputs else None,
                 )
             )
-            timeout = _num(timeout_s, "timeout_s")
-            try:
-                proc = subprocess.run(
+            limit = None if timeout_s is None else _num(timeout_s, "timeout_s")
+            progress: dict = {}
+
+            def _run() -> dict:
+                proc = subprocess.Popen(
                     child_memory.disposable_argv(argv),
-                    capture_output=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     encoding="utf-8", errors="replace",
-                    timeout=timeout,
                     cwd=str(out),
                 )
-                exit_code = proc.returncode
-                captured = (proc.stdout or "") + (proc.stderr or "")
+                progress["solver_pid"] = proc.pid  # sim_cancel ends this process
                 timed_out = False
-            except subprocess.TimeoutExpired as exc:
-                exit_code = None
-                # TimeoutExpired carries the raw byte buffers even under text=True.
-                captured = "".join(
-                    part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part
-                    for part in (exc.stdout, exc.stderr)
-                    if part
-                )
-                timed_out = True
-            log_path.write_text(
-                f"$ {' '.join(argv)}\n\n{captured}"
-                + ("\n\n*** TIMEOUT after "
-                   f"{timeout:.0f}s — the process was killed ***\n" if timed_out else ""),
-                encoding="utf-8",
-            )
-            written = [p for p in outputs if Path(p).is_file()]
-            parsed = None
-            if action == "diag" and written:
                 try:
-                    parsed = json.loads(Path(written[0]).read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    parsed = {"parse_error": str(exc)}
-            reply = {
-                "ok": (not timed_out) and exit_code == 0 and len(written) == len(outputs),
-                "action": action,
-                "cli": cli,
-                "argv": argv,
-                "exit_code": exit_code,
-                "outputs": written,
-                "log_path": str(log_path),
-                "archived_to": archive["archived_to"] if archive else None,
-                "tail": captured[-2000:],
-            }
-            if parsed is not None:
-                reply["json"] = parsed
-            if timed_out:
-                reply["error"] = (
-                    f"polymesh {action} exceeded timeout_s={timeout:.0f} and was killed; "
-                    "coarsen h_m, lower --adapt, or raise timeout_s."
+                    stdout, stderr = proc.communicate(timeout=limit)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    proc.kill()
+                    stdout, stderr = proc.communicate()
+                finally:
+                    progress.pop("solver_pid", None)
+                exit_code = None if timed_out else proc.returncode
+                captured = (stdout or "") + (stderr or "")
+                log_path.write_text(
+                    f"$ {' '.join(argv)}\n\n{captured}"
+                    + ("\n\n*** TIMEOUT after "
+                       f"{limit:.0f}s — the process was killed ***\n" if timed_out else ""),
+                    encoding="utf-8",
                 )
-            elif child_memory.killed_for_memory(exit_code):
-                reply["reason"] = "out_of_memory"
-                reply["error"] = (
-                    f"polymesh {action} was killed by the system, almost certainly for "
-                    f"running out of memory{_budget_note(budget)}. The mesh at "
-                    f"h_m={h_m} is too large for this machine: coarsen "
-                    "h_m (halving it multiplies the element count 4-8x) or lower max_elems. "
-                    "The cross-check did NOT run."
-                )
-            elif exit_code != 0:
-                reply["error"] = (
-                    f"polymesh {action} exited {exit_code}; see {log_path} — the "
-                    "cross-check did NOT run."
-                )
-            elif len(written) != len(outputs):
-                missing = [p for p in outputs if p not in written]
-                reply["error"] = (
-                    f"polymesh {action} reported success but did not write {missing}; "
-                    "refusing to report an artifact that does not exist."
-                )
-            return _dumps(reply)
+                written = [p for p in outputs if Path(p).is_file()]
+                parsed = None
+                if action == "diag" and written:
+                    try:
+                        parsed = json.loads(Path(written[0]).read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as exc:
+                        parsed = {"parse_error": str(exc)}
+                reply = {
+                    "ok": (not timed_out) and exit_code == 0 and len(written) == len(outputs),
+                    "action": action,
+                    "cli": cli,
+                    "argv": argv,
+                    "exit_code": exit_code,
+                    "outputs": written,
+                    "log_path": str(log_path),
+                    "archived_to": archive["archived_to"] if archive else None,
+                    "tail": captured[-2000:],
+                }
+                if parsed is not None:
+                    reply["json"] = parsed
+                if timed_out:
+                    reply["error"] = (
+                        f"polymesh {action} exceeded timeout_s={limit:.0f} and was killed; "
+                        "coarsen h_m, lower --adapt, or raise timeout_s."
+                    )
+                elif progress.get("cancelled"):
+                    reply["error"] = f"polymesh {action} was cancelled; the cross-check did NOT run."
+                elif child_memory.killed_for_memory(exit_code):
+                    reply["reason"] = "out_of_memory"
+                    reply["error"] = (
+                        f"polymesh {action} was killed by the system, almost certainly for "
+                        f"running out of memory{_budget_note(budget)}. The mesh at "
+                        f"h_m={h_m} is too large for this machine: coarsen "
+                        "h_m (halving it multiplies the element count 4-8x) or lower max_elems. "
+                        "The cross-check did NOT run."
+                    )
+                elif exit_code != 0:
+                    reply["error"] = (
+                        f"polymesh {action} exited {exit_code}; see {log_path} — the "
+                        "cross-check did NOT run."
+                    )
+                elif len(written) != len(outputs):
+                    missing = [p for p in outputs if p not in written]
+                    reply["error"] = (
+                        f"polymesh {action} reported success but did not write {missing}; "
+                        "refusing to report an artifact that does not exist."
+                    )
+                return reply
+
+            return _dumps(_solve_sync_or_handoff("polymesh_cli", _run, progress))
         except Exception as e:  # noqa: BLE001
             return _err(e)

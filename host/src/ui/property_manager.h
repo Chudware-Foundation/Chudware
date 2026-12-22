@@ -303,6 +303,10 @@ public:
     bool dragSetCheck(const std::string& key, bool value);
     // Read a visible+enabled Check field's current value (for flip_at_press capture). False if absent.
     bool dragGetCheck(const std::string& key, bool& out) const;
+    // The canonical value of a visible+enabled Dim field. False when absent or equation-driven.
+    bool dragGetDim(const std::string& key, double& out) const;
+    // The current choice of a visible Combo field, "" when there is none.
+    std::string comboChoice(const std::string& key) const;
     // True once the create-mode preview feature exists or in edit mode — i.e. there is a concrete
     // feature whose dimensions the viewport may show drag handles for.
     bool hasPreviewTarget() const { return active_ && !targetId_.empty(); }
@@ -570,6 +574,11 @@ private:
     bool acceptRequested_ = false; // chrome/Enter, processed after the fields have been drawn
     bool acceptPending_ = false;   // waiting for the latest accepted final-quality apply
     double lastEditTime_ = 0.0;    // ImGui::GetTime() of the last field change (debounce)
+    int previewMeshRevision_ = -1;   // latest preview whose mesh was sent to load, and when
+    double previewMeshTime_ = 0.0;
+    double previewSentTime_ = -1.0;  // ImGui::GetTime() when the latest preview was sent
+    double statusBusyTime_ = -1.0;   // last time the status line had an edit or a preview pending
+    bool statusSlow_ = false;        // that work has run long enough to say so
     double dirtySince_ = 0.0;      // ImGui::GetTime() when dirty_ last went false -> true
     bool dirtySeen_ = false;       // dirty_ as of the previous tick (edge detector for dirtySince_)
     bool firstPreviewDone_ = false;

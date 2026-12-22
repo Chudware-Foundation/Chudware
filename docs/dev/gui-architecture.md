@@ -109,7 +109,14 @@ theme/DPI matrix. `CHUDWARE_TEXT_CONTRAST_OUT` selects the report/capture direct
 presented and user-opened live documents; use an isolated daemon instance and private
 paths. `settings_routes` uses private HOME/XDG paths and `CHUDWARE_ENGINE_DAEMON=0`;
 it exercises Quick Settings → Prompts and keyboard/click search navigation across the
-AI tabs and sections, reporting to `scratch/settings_routes_shots/report.json`.
+AI tabs and sections, then command search itself (one row per command, arrow keys, refused
+commands), reporting to `scratch/settings_routes_shots/report.json`. `selection_actions` uses the
+same private paths; it right-clicks a flat face, a curved face, an edge and an assembly component,
+runs the first command of each menu, and presses the Ctrl and Alt number keys, reporting to
+`scratch/selection_actions_shots/report.json`. `ribbon_choices` does the same for the ribbon's own
+buttons, remembered split buttons and optional tabs, reporting to
+`scratch/ribbon_choices_shots/report.json`, and `left_column` for the tools and tabs of the left
+column, reporting to `scratch/left_column_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both
@@ -283,6 +290,16 @@ It checks the sketch and the history against the engine after every step.
 a form pick; the report in `CHUDWARE_SKETCHSTALL_OUT` gives the input-to-screen time of each
 step and how many of the form clicks reached the form.
 
+`CHUDWARE_SHOT=featuredrag` (`host/src/ui/featuredrag_scenario.h`) drags the depth arrow of an
+extrude: creating a boss, then editing the plate under a hole grid
+(`CHUDWARE_FEATUREDRAG_HOLES`), a pocket and a mid-plane pad. Its report in
+`CHUDWARE_FEATUREDRAG_OUT` gives how far the face on screen trails the pointer, how many frames
+it stood still, how far the camera moved, and how many frames changed text in the left column
+outside the field being dragged. The first three stay near zero because `updateDepthPreview`
+(`viewport_panel.cpp`) slides the cap of the mesh on screen to the wanted depth in the vertex
+shader (`Renderer::setFaceDrag`) until the engine's exact mesh arrives, and a mesh loaded for an
+open feature form keeps the picture where it is.
+
 For automated tests, use the isolated suites described in
 [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
@@ -388,7 +405,8 @@ unless something declares work; presented FPS therefore varies with activity by 
 | `host/src/ui/feature_tree.cpp/.h` | FeatureManager tree: hierarchy, suppress/reorder, rollback bar, badges, context menus, viewport-to-tree sync |
 | `host/src/ui/property_manager.cpp` | PropertyManager shell (per-doc form state); `PropertyManager::openForCommand` |
 | `host/src/ui/pm_forms.cpp` | Per-feature form schemas |
-| `host/src/ui/command_search.cpp` | Command palette over the ribbon table |
+| `host/src/ui/command_search.cpp` | Command search: one ranked list of ribbon commands (each once), File / View actions (`kActions`) and settings entries |
+| `host/src/ui/command_match.cpp/.h` | Its GL-free name matching, and the SolidWorks names of ribbon commands (`kAliases`) |
 | `host/src/app_commands.cpp/.h` | `buildRibbonCommandRouter`: ordered rules mapping ids/prefixes to modules; `CommandRouter::authorize` |
 
 `RibbonCmd` fields: `cmd_id` (unique snake_case), `label` (12 characters fit a big button),
@@ -551,6 +569,7 @@ on the next line. File open, and undo/redo from the keyboard and the FeatureMana
 | File | Role |
 |---|---|
 | `host/src/ui/sketch_mode.cpp/.h` | The 2D sketcher: tool state machine, gestures, entity drawing, relation glyphs, smart dimensions, trim/extend/offset/convert/mirror/pattern |
+| `host/src/ui/sketch_badge_layout.cpp/.h` | Where relation badges go: clear of curves, axes, dimensions and each other |
 | `host/src/ui/sketch3d_mode.cpp/.h` | 3D sketcher: free-space curves in world coordinates |
 | `host/src/ui/sketch_relations_panel.cpp/.h` | Display/Delete Relations panel over a plain `RelationRow` model |
 | [`contracts/interaction.md`](../../contracts/interaction.md) | The gesture language (click/drag/hover semantics) |
@@ -565,6 +584,13 @@ on the next line. File open, and undo/redo from the keyboard and the FeatureMana
   Finish and Cancel unfreeze model framing before the next mesh upload. Exercise
   these paths with `CHUDWARE_SHOT=uxquality` and `CHU_UXQUALITY_CASE` set to
   `sketch_framing` or `sketch2d_cancel`.
+- Picking prefers the smaller target: relation badge, then point, entity, datum axis and profile
+  interior. A point's reach shrinks with its curve, so a short line or small circle can still be
+  picked itself, and of two entities on top of each other the shorter one wins.
+- Relation badges never cover geometry. One with no clear spot is left out until the view is
+  zoomed in, and a plain corner join shows its badge only while the cursor is at the corner.
+  Problems and selected relations always show. Check picking and badges with
+  `CHU_UXQUALITY_CASE=sketch_picking`.
 - Each tool is a state-machine branch keyed by its ribbon command id; the tool set mirrors the
   Sketch sections of `contracts/icons.md`. New gestures need an appended entry in
   `contracts/interaction.md`.

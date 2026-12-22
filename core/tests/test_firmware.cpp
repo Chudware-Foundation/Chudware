@@ -579,6 +579,19 @@ TEST_CASE("fw_status: doctor payload shape (tools may or may not be installed)")
     CHECK(r.contains("missing"));
 }
 
+TEST_CASE("fw_status: versions=false reports the same tools without starting them") {
+    const json full = call("fw_status", json::object());
+    const json quick = call("fw_status", {{"versions", false}});
+    CHECK(quick["families"] == full["families"]);
+    CHECK(quick["missing"] == full["missing"]);
+    for (const auto& [name, tool] : quick["tools"].items()) {
+        CAPTURE(name);
+        CHECK(tool["found"] == full["tools"][name]["found"]);
+        CHECK(tool["path"] == full["tools"][name]["path"]);
+        CHECK(tool["version"].is_null());
+    }
+}
+
 TEST_CASE("rp2: boards, BOM detection and the pico-sdk template") {
     using namespace chudware::firmware;
     CHECK(rp2_board("pico")->chip == "RP2040");

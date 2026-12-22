@@ -38,7 +38,9 @@
 #include "tesseract.h"         // ui::drawTesseract (vector brand mark in the title bar)
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
-#include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings Document)
+#include "settings_modal.h"    // SettingsRoute deep links
+#include "workspace_home.h"     // ui::workspaceHomeActive
+#include "tour.h"               // guided-tour anchors + File > Guided tour
 
 #include <algorithm>
 #include <filesystem>      // Recent-files menu labels
@@ -95,24 +97,6 @@ bool windowButton(const char* id, WinBtn kind, float h, bool maximized) {
 // Wave 1C: buildDefaultLayout() moved to ui/layout.cpp.
 
 namespace ui {
-
-// Glass v2.1: the title bar stays a SOLID chrome band (locked design) but subtly adopts the
-// Global glass group's user tint — mirror of ribbon_chromeTint in widgets/ribbon.cpp.
-static ImVec4 titleBar_chromeTint(const float base[4]) {
-    const ui::GlassStyleResolved& gs = ui::glassStyleResolved(ui::GlassGroup::Global);
-    ImVec4 c(base[0], base[1], base[2], base[3]);
-    if (gs.tintStrength <= 0.001f || gs.tintSat <= 0.001f) return c;
-    float h, sat, v;
-    ImGui::ColorConvertRGBtoHSV(c.x, c.y, c.z, h, sat, v);
-    float tr, tg, tb;
-    ImGui::ColorConvertHSVtoRGB(gs.tintHue / 360.0f, gs.tintSat, v, tr, tg, tb);
-    float m = gs.tintStrength * 0.35f;
-    if (m > 1.0f) m = 1.0f;
-    c.x += (tr - c.x) * m;
-    c.y += (tg - c.y) * m;
-    c.z += (tb - c.z) * m;
-    return c;
-}
 
 // ---- procedural line-art glyphs for the title-bar chips -----------------
 // Vector-drawn with ImDrawList so they stay crisp at any uiScale and adapt to
@@ -537,6 +521,25 @@ static float chipMeasureW(const char* label, float padX, ImFont* boldFont,
     return iconSz + iconGap + textW + padX * 2.0f;
 }
 
+bool canExportModel(const AppState& st) {
+    return st.activeTab >= 0 && !st.activeTabIsDrawing() && !st.activeTabIsEcad();
+}
+
+void exportModel(AppState& st, const char* format) {
+    // Mesh and drawing-exchange formats ask for a tessellation first; the rest go to a file dialog.
+    static constexpr const char* kTessellated[] = {"stl", "obj", "ply", "3mf", "gltf", "glb",
+                                                   "dxf", "dwg"};
+    for (const char* mesh : kTessellated)
+        if (std::strcmp(format, mesh) == 0) {
+            st.exportTess.open = true;
+            st.exportTess.fmt = format;
+            st.exportTess.estimateDirty = true;
+            st.exportTess.estimateValid = false;
+            return;
+        }
+    st.requestExportFormat = format;
+}
+
 // ---- File menu contents (self-contained; called inside BeginPopup) ----------
 struct FilMenuDrawer {
     AppState& st;
@@ -569,33 +572,27 @@ struct FilMenuDrawer {
         if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, hasDoc)) st.requestSaveAs = true;
         if (ImGui::MenuItem("Save All", nullptr, false, hasDoc)) st.requestSaveAll = true;
         ImGui::Separator();
-        const bool canExport3d = hasDoc && !st.activeTabIsDrawing() && !st.activeTabIsEcad();
-        auto openMeshExport = [&](const char* fmt) {
-            st.exportTess.open = true;
-            st.exportTess.fmt = fmt;
-            st.exportTess.estimateDirty = true;
-            st.exportTess.estimateValid = false;
-        };
+        const bool canExport3d = canExportModel(st);
         if (ImGui::BeginMenu("Export", canExport3d)) {
-            if (ImGui::MenuItem("STEP (.step)...")) st.requestExportFormat = "step";
-            if (ImGui::MenuItem("IGES (.iges)...")) st.requestExportFormat = "iges";
-            if (ImGui::MenuItem("BREP (.brep)...")) st.requestExportFormat = "brep";
-            if (ImGui::MenuItem("ACIS SAT (.sat)...")) st.requestExportFormat = "sat";
-            if (ImGui::MenuItem("OpenSCAD source (.scad)...")) st.requestExportFormat = "scad";
+            if (ImGui::MenuItem("STEP (.step)...")) exportModel(st, "step");
+            if (ImGui::MenuItem("IGES (.iges)...")) exportModel(st, "iges");
+            if (ImGui::MenuItem("BREP (.brep)...")) exportModel(st, "brep");
+            if (ImGui::MenuItem("ACIS SAT (.sat)...")) exportModel(st, "sat");
+            if (ImGui::MenuItem("OpenSCAD source (.scad)...")) exportModel(st, "scad");
             // Written by an installed Siemens NX (core sldprt_native.h nx_save_part_from_step).
-            if (ImGui::MenuItem("Siemens NX part (.prt)...")) st.requestExportFormat = "nx";
+            if (ImGui::MenuItem("Siemens NX part (.prt)...")) exportModel(st, "nx");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Needs Siemens NX on this computer; without it, export STEP");
             ImGui::Separator();
-            if (ImGui::MenuItem("STL (.stl)..."))   openMeshExport("stl");
-            if (ImGui::MenuItem("OBJ (.obj)..."))   openMeshExport("obj");
-            if (ImGui::MenuItem("PLY (.ply)..."))   openMeshExport("ply");
-            if (ImGui::MenuItem("3MF (.3mf)..."))   openMeshExport("3mf");
-            if (ImGui::MenuItem("glTF (.gltf)...")) openMeshExport("gltf");
-            if (ImGui::MenuItem("GLB (.glb)..."))   openMeshExport("glb");
+            if (ImGui::MenuItem("STL (.stl)..."))   exportModel(st, "stl");
+            if (ImGui::MenuItem("OBJ (.obj)..."))   exportModel(st, "obj");
+            if (ImGui::MenuItem("PLY (.ply)..."))   exportModel(st, "ply");
+            if (ImGui::MenuItem("3MF (.3mf)..."))   exportModel(st, "3mf");
+            if (ImGui::MenuItem("glTF (.gltf)...")) exportModel(st, "gltf");
+            if (ImGui::MenuItem("GLB (.glb)..."))   exportModel(st, "glb");
             ImGui::Separator();
-            if (ImGui::MenuItem("DXF (.dxf)..."))   openMeshExport("dxf");
-            if (ImGui::MenuItem("DWG (.dwg)..."))   openMeshExport("dwg");
+            if (ImGui::MenuItem("DXF (.dxf)..."))   exportModel(st, "dxf");
+            if (ImGui::MenuItem("DWG (.dwg)..."))   exportModel(st, "dwg");
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Convert native to OpenSCAD...", nullptr, false, canExport3d))
@@ -641,11 +638,8 @@ struct FilMenuDrawer {
             leftPaneEntry("FeatureManager",     AppState::LP_FeatureManager);
             leftPaneEntry("PropertyManager",    AppState::LP_PropertyManager,
                           st.propertyManager && st.propertyManager->active());
-            if (ImGui::MenuItem("ConfigurationManager", nullptr,
-                                st.openSettings && st.openSettingsTab == SettingsGeneral)) {
-                st.openSettings = true;
-                st.openSettingsTab = SettingsGeneral;  // Settings → Document → Configurations
-            }
+            leftPaneEntry("ConfigurationManager", AppState::LP_Configurations,
+                          !ui::workspaceHomeActive(st));
             leftPaneEntry("Explorer",           AppState::LP_Explorer);
             ImGui::MenuItem("Design Table",     nullptr, &st.showDesignTablePanel);
             ImGui::MenuItem("Cut List",         nullptr, &st.showCutListPanel);
@@ -659,17 +653,10 @@ struct FilMenuDrawer {
                 saveSettings(st.settings);
             }
             ImGui::Separator();
-            bool isLight = (ui::activeTheme == ui::Theme::Light);
-            if (ImGui::MenuItem("Light theme", nullptr, isLight)) {
-                ui::Theme next = isLight ? ui::Theme::Dark : ui::Theme::Light;
-                ui::applyTheme(next, st.scale);
-                st.settings.theme = (next == ui::Theme::Light) ? "light" : "dark";
-                saveSettings(st.settings);
-                if (st.renderer)
-                    st.renderer->setBackground(
-                        ui::palette.viewportTop[0], ui::palette.viewportTop[1],
-                        ui::palette.viewportTop[2], ui::palette.viewportBottom[0],
-                        ui::palette.viewportBottom[1], ui::palette.viewportBottom[2]);
+            for (ui::Theme theme : ui::kThemes) {
+                const std::string label = std::string(ui::themeLabel(theme)) + " theme";
+                if (ImGui::MenuItem(label.c_str(), nullptr, ui::activeTheme == theme))
+                    ui::selectTheme(st, theme);
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Reset layout")) st.resetLayout = true;
@@ -680,6 +667,7 @@ struct FilMenuDrawer {
         if (ImGui::MenuItem("AI Help")) st.focusHelpTab = true;
         if (ImGui::MenuItem("Report a problem or AI content..."))
             ui::openExternalHttpUrl("https://chudware.com/contact/#ai-content");
+        if (ImGui::MenuItem("Guided tour")) ui::startStartupTour();
         if (ImGui::MenuItem("About Chudware")) st.showAbout = true;
         ImGui::Separator();
         // Repair/install runtime. A Store package is read-only and Windows repairs it.
@@ -716,7 +704,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
     hitLayout.clearSpans();  // reset fine-grained spans each frame
 
     // Solid chrome band, subtly following the Global glass tint.
-    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, titleBar_chromeTint(ui::palette.headerBg));
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, ImVec4(ui::palette.headerBg[0], ui::palette.headerBg[1], ui::palette.headerBg[2], ui::palette.headerBg[3]));
     if (ImGui::BeginMainMenuBar()) {
         const float winX = ImGui::GetWindowPos().x;  // window origin in screen space
         const float winW = ImGui::GetWindowWidth();
@@ -835,6 +823,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   TbIcon::File, iconSz, iconGap);
             // Window-relative span for hit-testing (both Windows WndProc and Linux tick use relX).
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + fileW));
+            ui::tourAnchor("title.file", chipP0, ImVec2(cx + fileW, chipP0.y + chipH));
             if (res.clicked) ImGui::OpenPopup("##file_popup");
             if (shortLabels && res.hovered) ImGui::SetTooltip("File");
             cx += fileW + chipGap;
@@ -844,6 +833,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   moreW, chipH, false, chipRound, boldFont,
                                   TbIcon::Settings, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + moreW));
+            ui::tourAnchor("title.more", ImVec2(cx, barTopScreenY + chipVPad),
+                           ImVec2(cx + moreW, barTopScreenY + chipVPad + chipH));
             if (shortLabels && res.hovered) ImGui::SetTooltip("More");
             if (res.clicked) ImGui::OpenPopup("##toolbar_more");
             ImGui::SetNextWindowPos(ImVec2(cx, barTopScreenY + barH), ImGuiCond_Always);
@@ -883,6 +874,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   false, chipRound, boldFont,
                                   TbIcon::Search, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + searchW));
+            ui::tourAnchor("title.search", chipP0, ImVec2(cx + searchW, chipP0.y + chipH));
             if (res.clicked) st.showCommandSearch = true;
             cx += searchW + chipGap;
         }
@@ -906,6 +898,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   false, chipRound, boldFont,
                                   TbIcon::Settings, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + settingsW));
+            ui::tourAnchor("title.settings", chipP0, ImVec2(cx + settingsW, chipP0.y + chipH));
             if (res.clicked) st.openSettings = true;
             cx += settingsW + chipGap;
         }
@@ -931,6 +924,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   st.showWeb, chipRound, boldFont,
                                   TbIcon::Web, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + webW));
+            ui::tourAnchor("title.web", chipP0, ImVec2(cx + webW, chipP0.y + chipH));
             if (res.clicked) st.showWeb = !st.showWeb;
             cx += webW + chipGap;
         }
@@ -972,6 +966,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
             float ctrlW = 0.0f;
             auto res = drawActiveProjectControl(st, ctrlP0, chipH, boldFont, projectRoom, ctrlW);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + ctrlW));
+            ui::tourAnchor("title.project", ctrlP0, ImVec2(cx + ctrlW, ctrlP0.y + chipH));
             if (res.clicked) {
                 openProjectFolderAction(st);
             }
@@ -1066,6 +1061,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   pickerW, chipH, true, chipRound, boldFont,
                                   workspaceIcon, iconSz, iconGap);
             hitLayout.addSpan((int)(pickerX - winX), (int)(pickerX - winX + pickerW));
+            ui::tourAnchor("title.workspaces", ImVec2(pickerX, barTopScreenY + chipVPad),
+                           ImVec2(pickerX + pickerW, barTopScreenY + chipVPad + chipH));
             if (pickerW >= iconW + 2.0f * arrow) {
                 const float x = pickerX + pickerW - padX, y = barTopScreenY + barH * 0.5f;
                 ImGui::GetWindowDrawList()->AddTriangleFilled(
@@ -1102,6 +1099,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         float tx = winX + tabsStartRelX;  // current tab x, screen-absolute
+        ui::tourAnchor("title.workspaces", ImVec2(tx, barTopScreenY + tabVPad),
+                       ImVec2(tx + totalTabsW, barTopScreenY + tabVPad + tabH));
         bool drewPrevTab = false;         // gate the between-tab dividers
 
         for (int i = 0; i < kTabCount; ++i) {

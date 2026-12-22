@@ -32,6 +32,11 @@ TEST_CASE("registry loads and resolves aliases (case/whitespace-insensitive)") {
     // a hand designer asked for plain "Spring steel" and was refused
     CHECK(resolve_key("Spring steel") == "steel_c75s_hardened_spring_strip");
     CHECK(resolve_key("spring wire") == "steel_en10270_1_dh_bezinal");
+    // Spellings built from a registry key or a drawing note, not published anywhere.
+    CHECK(resolve_key("al_5052_h32") == "aluminum_5052_h32_sheet");
+    CHECK(resolve_key("Al 6061-T6") == resolve_key("6061"));
+    CHECK(resolve_key("aluminium_7075_t6") == resolve_key("7075-T6"));
+    CHECK(resolve_key("al_5052_h99").empty());  // a temper we do not have is not guessed
     CHECK(resolve_key("unobtanium-9000").empty());
     CHECK(resolve_key("").empty());
 

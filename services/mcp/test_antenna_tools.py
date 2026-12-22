@@ -86,6 +86,18 @@ class TestAntennaMcpTools(unittest.TestCase):
         self.assertIn("error", r)
         self.assertIn("hint", r)
 
+    def test_array_preview_and_analysis(self):
+        request = dict(kind="patch", array_count=4, steer_deg=-30)
+        preview = _call(self.tools, "ecad_antenna_design", **request, net="RF")
+        self.assertTrue(preview["ok"], preview)
+        self.assertEqual(preview["geometry"]["feed_nets"], ["RF1", "RF2", "RF3", "RF4"])
+        self.assertNotIn("placement", preview)
+        result = _call(self.tools, "ecad_antenna_analyze", **request)
+        self.assertEqual(result["array"], preview["array"])
+        self.assertTrue(result["fullwave"]["skipped"])
+        self.assertIsNone(result["s11_min_db"])
+        self.assertFalse(_call(self.tools, "ecad_antenna_design", **request, spacing_mm=1)["ok"])
+
     def test_analyze_analytic_only(self):
         t0 = time.perf_counter()
         r = _call(self.tools, "ecad_antenna_analyze",
@@ -95,6 +107,7 @@ class TestAntennaMcpTools(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["source"], "analytic")
         self.assertIn("analytic", r)
+        self.assertIsNone(r["s11_min_db"])
         self.assertTrue(r["analytic"]["ok"])
         self.assertIn("f_res_ghz", r)
 
@@ -151,3 +164,31 @@ class TestAntennaMcpTools(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_place_array_in_live_board(tmp_path, monkeypatch):
+    from services.ecad import schema
+    from services.mcp.ecad_common import ecad_session
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    board = schema.new_board("array")
+    board["outline"] = {"closed": True, "shapes": [
+        {"type": "rect", "p1": [0, 0], "p2": [160, 100]}]}
+    session = ecad_session.open_session(board, path=str(tmp_path / "array.kicad_pcb"))
+    try:
+        request = dict(doc_id=session.doc_id, base_revision=session.revision, place=True,
+                       array_count=2, origin_x=40, origin_y=35, net="RF")
+        tools = _load()
+        outside = _call(tools, "ecad_antenna_design", **{**request, "origin_x": 0})
+        assert not outside["ok"] and "bounds" in outside["error"]
+        result = _call(tools, "ecad_antenna_design", **request)
+        assert result["ok"], result
+        assert result["placement"]["refs"] == ["ANT1", "ANT2"]
+        assert result["placement"]["doc_id"] == session.doc_id
+        assert not _call(tools, "ecad_antenna_design", **request)["ok"]
+        state = ecad_session.tree(session)
+        assert state["revision"] == result["placement"]["revision"]
+        assert len(state["tree"]["zones"]) == 4
+        assert {t["net"] for t in state["tree"]["tracks"]} == {"RF1", "RF2"}
+        assert (tmp_path / "array.kicad_pcb").is_file()
+    finally:
+        ecad_session.close_session(session.doc_id)

@@ -26,6 +26,7 @@
 #include "imgui_internal.h"  // ImRect (ui::adaptivePanel rect argument)
 
 #include "feature_tree.h"
+#include "cam/cam_panel.h"
 #include "feature_tree_nested.h"  // recursive cached component document data
 #include "doc_tabs.h"
 #include "file_dialog.h"   // C41: native Win32 Save/Open dialogs
@@ -35,8 +36,8 @@
 #include "property_manager.h"  // sweep/loft PATH pick from the tree (routePathFeature)
 #include "appearance_common.h"  // W1-B (item 9): shared MaterialPreset table + appearance picker
 #include "cursors.h"        // C37-E: ResizeV cursor over the rollback bar
-#include "plm/plm_hub.h"       // g_plmHub, PlmPage, plmLifecycleBadge (FM PLM badge)
-#include "plm/plm_quickbar.h"  // ui::plmActiveDocPlmState
+#include "plm/plm_hub.h"       // g_plmHub, PlmPage (FM "links" button)
+#include "plm/plm_quickbar.h"  // ui::drawPlmDocBadge
 #include "plm/graph_tab.h"     // ui::plmGraphFocus (jump to this part's links)
 #include "widgets/kit.h"       // ui::kit::elide — row labels elide against the right-edge eye
 #include "copilot/context_chips.h"  // ui::addContextRef — context-cube picks from tree rows
@@ -2216,11 +2217,11 @@ static const char* featureFallback(const std::string& type) {
 //   extrude/revolve/sweep/loft → accent (teal); cuts → statusErr (red-orange)
 //   box/cyl/sphere/cone/torus  → accent (teal solids)
 //   hole                       → statusWarn (amber)
-//   fillet/chamfer/shell/...   → sketchExternal (violet dress-up)
+//   fillet/chamfer/shell/...   → sketchExternal (dress-up)
 //   patterns / mirror          → camPlunge (cyan)
 //   helix / curves             → camArc (violet-blue)
 //   split                      → camCut (blue)
-//   boolean                    → sketchExternal (violet)
+//   boolean                    → sketchExternal
 //   datums (plane/axis/point)  → axisZ (blue); axes/planes keep RGB at call site
 //   import / components        → textDim (neutral slate)
 //   sheet-metal (sm_*)         → statusWarn (amber)
@@ -4506,8 +4507,13 @@ static void drawFeatureManagerTopStrip(AppState& st) {
         st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size() &&
         st.docTabs[st.activeTab].docId == st.docMirror.docId() &&
         !st.docTabs[st.activeTab].historyCleared;
-    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) st.docUndoAsync();
-    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) st.docRedoAsync();
+    const bool camJob = camOwnsUndo(st);
+    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) {
+        if (camJob) camUndoRedo(st, false); else st.docUndoAsync();
+    }
+    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) {
+        if (camJob) camUndoRedo(st, true); else st.docRedoAsync();
+    }
     ImGui::PopID();
     // Restore the layout cursor after absolute-positioned buttons (they leave it mid-row).
     ImGui::SetCursorScreenPos(ImVec2(toolRowMin.x, toolRowMin.y + bw));
@@ -4915,15 +4921,12 @@ void drawFeatureTreeBody(AppState& st,
         // PLM: revision badge + a jump-to-this-part's-links button. They ride in the header's
         // trailing slot when the full doc name still fits beside them; on a narrow pane they drop
         // to their own right-aligned row below instead of overlapping the name and chevron.
-        std::string plmRev, plmLife; bool plmDirty = false;
-        const bool hasPlm = ui::plmActiveDocPlmState(st, plmRev, plmLife, plmDirty);
+        const bool hasPlm = ui::plmActiveDocTracked(st);
         const ImGuiStyle& fmStyle = ImGui::GetStyle();
         float plmW = 0.0f;
         if (hasPlm) {
-            const std::string badgeText =
-                plmRev.empty() ? plmLife : plmRev + " \xc2\xb7 " + plmLife;
-            plmW = ImGui::CalcTextSize("links").x + fmStyle.FramePadding.x * 2.0f +
-                   fmStyle.ItemSpacing.x + ImGui::CalcTextSize(badgeText.c_str()).x;
+            plmW = ImGui::CalcTextSize("links").x + fmStyle.FramePadding.x * 4.0f +
+                   fmStyle.ItemSpacing.x + ImGui::CalcTextSize(ui::plmDocBadgeText().c_str()).x;
         }
         auto drawPlmControls = [&](ImVec2 at) {
             ImGui::SetCursorScreenPos(at);
@@ -4935,7 +4938,7 @@ void drawFeatureTreeBody(AppState& st,
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show this part's links in the project graph");
             ImGui::SameLine();
-            ui::plmLifecycleBadge(plmLife, plmRev);
+            ui::drawPlmDocBadge(st);
         };
         // Header geometry mirrors fmSectionHeaderRow: 4dp inset, name, 6+8dp gaps, slot, 6dp, 18dp chevron.
         const float plmS = ui::uiScale;

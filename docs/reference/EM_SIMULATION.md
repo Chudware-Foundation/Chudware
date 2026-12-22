@@ -1,5 +1,35 @@
 # Full-wave electromagnetic simulation (EM sim family)
 
+## PCB Manager
+
+Open a board and select **RF** beside **Checks** in the PCB Manager. The panel
+keeps settings and results with that board. Use a normal desktop session with
+the shared engine running for live board checks and edits.
+
+- **Impedance** checks one routed net or two distinct nets as a differential
+  pair. Enter the target in ohms, tolerance in percent and frequency in GHz.
+  Check the minimum and maximum impedance, off-target length, delay and
+  insertion loss. An incomplete reference plane prevents a passing result.
+  The 2D solver uses the board stackup and excludes bends, vias and connectors.
+  Loss is for copper at 20 °C and uses the stackup's loss tangent.
+- **Traces** post-processes routed copper. Choose **Whole board** to use declared
+  impedance targets, or choose a net and enter its single-ended target.
+  **Organic bends** requests tangent arcs on eligible bends. The standard pass
+  rounds right angles and adds teardrops. **Apply and save traces** persists the
+  edit and other pending board edits. Recheck impedance, fill zones and run DRC.
+- **Antenna** previews a patch, monopole, IFA or PIFA at a board origin in mm.
+  Enter the physical dielectric thickness, relative permittivity, copper
+  thickness and feed impedance. Set **Elements** above one for a linear array.
+  Pitch zero uses half a free-space wavelength. Steering is in degrees off
+  broadside. The array factor assumes ideal elements and excludes mutual
+  coupling. Confirm the copper bounds, feed placement and ground clearance
+  before **Place and save antenna**, then fill zones and run DRC.
+  **Analyze antenna** repeats the design equations, so its resonance agrees with the
+  target by construction. It is not a check of the design. For a single element, request
+  a full-wave sweep to see S11 if the solver succeeds. A skipped simulation
+  provides no S11 measurement.
+
+
 Eigenmode/modal analysis of waveguide cross-sections, frequency-domain driven S-parameters,
 and broadband time-domain response are available
 behind a pluggable solver adapter layer with openEMS (FDTD) as the primary full-wave engine.
@@ -89,17 +119,16 @@ Geometry intake v1: `geometry.stl_path` feeds openEMS as a PEC polyhedron
 (CSXCAD `AddPolyhedronReader`) — export the doc body with `export_part` first.
 The adapter does not directly accept document solids or material assignments.
 
-## Validation results (dated record, 2026-07-07 — not re-measured since)
+## How far to trust it
 
-| Case | Reference | Computed | Error |
-|------|-----------|----------|-------|
-| WR-90 TE10 cutoff (builtin-fdfd, 80x36 grid) | 6.5571 GHz analytic | 6.5567 GHz | **0.006 %** |
-| WR-90 TE20 / TE01 / TE11 / TM11 cutoffs | analytic table | labeled + matched | < 0.04 % |
-| Circular r=10 mm TE11 (degenerate pair) | 8.7850 GHz (p'11=1.8412) | 8.761 GHz | 0.27 % |
-| TE10 group delay, 200 mm @ 10 GHz (analytic TD path) | L/vg closed form | pulse-peak delay | < 0.15 ns |
-| openEMS driven pipeline (mocked `_execute`) | analytic S21=exp(-γL) | s21_db: <-40 dB below cutoff, \|·\|<0.01 dB above | pass |
+[SOLVER_VERIFICATION.md](../simulation/SOLVER_VERIFICATION.md#electromagnetics) states what each
+electromagnetic solver assumes, what it was compared with, the largest error found and how to run the
+comparison again. In short: trace impedance, loss, crosstalk, DC power networks and waveguide modes were
+checked against exact or separate solutions. Antenna sizes are a starting point for a prototype. The
+driven and time-domain waveguide results describe an ideal straight guide, so S11 is zero by assumption.
+The openEMS route has not been checked, and no full-wave solver ships with Chudware.
 
-The live openEMS WR-90 run (`test_live_openems_if_installed`) asserts ~0 dB S21 in the
+A live openEMS WR-90 run (`test_live_openems_if_installed`) asserts ~0 dB S21 in the
 propagating band and runs automatically wherever openEMS is present.
 
 ## Install recipes
@@ -139,3 +168,48 @@ serve `em_*`), the whole `sim_em_*` set is greyed with an "EM solver not install
 tooltip. Otherwise the EM panel opens and issues `em_eigenmode` / `em_driven` /
 `em_timedomain`. EM runs are stateless one-shot analyses, not doc-persisted studies
 (`host/src/ui/sim_manager.h`).
+
+## PCB antennas and phased arrays
+
+Preview the copper before placing a design. This example assumes a 2.45 GHz
+four-element patch array on 1.6 mm dielectric with 35 µm copper. Substitute the
+actual dielectric thickness to the reference plane, dielectric constant and copper thickness.
+
+```python
+spec = dict(kind="patch", freq_hz=2.45e9, substrate_er=4.4,
+            substrate_h_mm=1.6, copper_t_mm=0.035,
+            array_count=4, spacing_mm=0, steer_deg=30)
+ecad_antenna_design(**spec, origin_x=40, origin_y=40)
+ecad_antenna_analyze(**spec)
+```
+
+Check `geometry.bbox_mm` against the outline, obstacles and keepouts.
+Repeat the design call with `place=True`, the board's `doc_id` and its current
+`base_revision` to place the feeds, tracks, ground and radiator copper in one edit.
+The origin is the first element's reference point. For one element omit the array
+parameters. Other element types are `monopole`, `ifa` and `pifa`. The latter is a
+planar meander approximation. A shorted inverted F needs intentional net-tie
+review. A coplanar feed requires side grounds at the calculated gap.
+After placement, fill zones and inspect DRC, the ground return, antenna keepouts,
+and per-feed impedance and loss at the operating frequency.
+
+Elements run along +X. Positive angles scan from broadside toward +X.
+Zero spacing selects half the free-space wavelength. For the example,
+the relative transmit phases at ANT1 through ANT4 are 0°, 270°, 180°, 90°
+with the exp(+jωt) convention. Supply a feed network or individual drivers
+and account for line delay separately. The ideal equal-amplitude array factor
+samples −90° through +90° in one-degree steps, normalized to the coherent peak
+and floored at −80 dB. Check `grating_lobes_deg` for other coherent directions.
+See Analog Devices on [array factor](https://www.analog.com/en/resources/analog-dialogue/articles/phased-array-antenna-patterns-part1.html)
+and [grating lobes](https://www.analog.com/en/resources/analog-dialogue/articles/phased-array-antenna-patterns-part2.html).
+
+Monopole and inverted-F lengths are fitted to wave simulations of a board whose ground is about a
+third of a wavelength on a side. Join the antenna's ground to the board's, leave room for a matching
+network, and trim: after a measurement, set `velocity_factor` to its old value times measured over
+wanted frequency. For an inverted-F use the square root of that ratio, because it shifts about twice as
+fast as its length changes.
+
+Resonance is an isolated-element estimate that repeats the design equations. The optional openEMS model
+approximates a single radiator and has not been verified. A null `s11_min_db` means there is no simulated match result.
+The array factor excludes individual radiation patterns, mutual coupling, feed
+network losses and the rest of the board. Validate the assembled system separately.

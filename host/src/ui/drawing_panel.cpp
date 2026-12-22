@@ -32,9 +32,8 @@
 
 namespace ui {
 
-// Sheet ink. The drawing sheet is white paper in BOTH themes (exactly like the 3D viewport), so
-// everything painted on it comes from the on-canvas sketch-ink family and the light-canvas
-// viewport roles — never the panel text/chrome roles, which are near-white in the dark theme.
+// Sheet ink. The drawing sheet is white paper in every theme, so its lines and text come from
+// the sheet* roles, never the panel text/chrome or viewport ink roles, which follow the theme.
 static inline ImU32 sheetCol(const float role[4], float a = 1.0f) {
     float c[4] = {role[0], role[1], role[2], role[3] * a};
     return Palette::toU32(c);
@@ -664,6 +663,9 @@ struct SheetPen {
     float baseRatio = 0.8f;     // baseline below the line top / font size
     std::vector<ImVec2> buf;    // reused per polyline (no per-line allocation)
     std::string textBuf;
+    bool inspectText = false;
+    std::string readout;
+    float nearest = FLT_MAX;
 
     SheetPen(ImDrawList* d, ImVec2 o, float zoom) : dl(d), origin(o), z(zoom) {
         // Paper-space weights, floored at a hairline; thick always reads heavier than thin.
@@ -761,20 +763,34 @@ struct SheetPen {
             }
             const float capPx = (float)djnum(t, "h", 3.5) * z;
             const float fpx = capPx / capRatio;
-            if (fpx < 1.0f) continue;
+            if (fpx <= 0.0f) continue;
             const char* b = txt->c_str();
             const char* e = b + txt->size();
             const ImVec2 a = at(t["pos"][0].get<double>(), t["pos"][1].get<double>());
             const std::string align = djstr(t, "align"), valign = djstr(t, "valign");
             float x = a.x;
+            const bool small = inspectText && fpx < ImGui::GetFontSize();
+            const float w = small || align == "center" || align == "right"
+                ? font->CalcTextSizeA(fpx, FLT_MAX, 0.0f, b, e).x : 0.0f;
             if (align == "center" || align == "right") {
-                const float w = font->CalcTextSizeA(fpx, FLT_MAX, 0.0f, b, e).x;
                 x -= align == "center" ? w * 0.5f : w;
             }
             float baseY = a.y;                          // "base": pos is the baseline
             if (valign == "mid") baseY += capPx * 0.5f; // pos is mid cap-height
             else if (valign == "top") baseY += capPx;   // pos is the top of capitals
-            dl->AddText(font, fpx, ImVec2(x, baseY - baseRatio * fpx), col, b, e);
+            if (small) {
+                // Inspect the actual compiled lettering, including tolerances and symbols.
+                const ImVec2 m = ImGui::GetIO().MousePos;
+                const float dx = m.x - std::clamp(m.x, x, x + w);
+                const float dy = m.y - (baseY - capPx * 0.5f);
+                const float dist = std::hypot(dx, dy);
+                if (dist < nearest && dist < capPx * 0.5f + ui::metrics::px(3)) {
+                    nearest = dist;
+                    readout = *txt;
+                }
+            }
+            if (fpx >= 1.0f)
+                dl->AddText(font, fpx, ImVec2(x, baseY - baseRatio * fpx), col, b, e);
         }
     }
     // One draw block. Missing keys are empty; unknown keys are ignored.
@@ -1587,12 +1603,8 @@ void drawDrawingSheet(AppState& st) {
     }
     if (paperW <= 0 || paperH <= 0) { paperW = 420.0; paperH = 297.0; }  // A3 fallback
 
-    // ---- one-shot fit: frame the sheet in the clear rect, above the bottom HUD row ----
-    if (tab.drawNeedFit || tab.drawZoom <= 0.0f) {
-        float bx0, by0, bx1, by1;
-        if (!sheetBounds(*sheet, bx0, by0, bx1, by1)) {
-            bx0 = 0; by0 = 0; bx1 = (float)paperW; by1 = (float)paperH;
-        }
+    // Both sheet fit and view inspection use the clear area above the bottom HUD.
+    auto fitBounds = [&](float bx0, float by0, float bx1, float by1) {
         const ImRect fitR(clear.Min, ImVec2(clear.Max.x, clear.Max.y - hudRowHeight()));
         const float bw = std::max(1.0f, bx1 - bx0), bh = std::max(1.0f, by1 - by0);
         const float margin = 0.92f;  // leave a little air around the paper
@@ -1605,6 +1617,11 @@ void drawDrawingSheet(AppState& st) {
         tab.drawPanX = (c.x - canvasMin.x) - cxMm * tab.drawZoom;
         tab.drawPanY = (c.y - canvasMin.y) + cyMm * tab.drawZoom;
         tab.drawNeedFit = false;
+    };
+    if (tab.drawNeedFit || tab.drawZoom <= 0.0f) {
+        float bx0, by0, bx1, by1;
+        if (sheetBounds(*sheet, bx0, by0, bx1, by1)) fitBounds(bx0, by0, bx1, by1);
+        else fitBounds(0, 0, (float)paperW, (float)paperH);
     }
 
     const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -1668,13 +1685,15 @@ void drawDrawingSheet(AppState& st) {
                           ImVec2(paper1.x + grow, paper1.y + grow + drop),
                           sheetCol(pal.glassShadow, 0.22f), grow);
     }
-    dl->AddRectFilled(paper0, paper1, sheetCol(pal.viewportTop));
-    dl->AddRect(paper0, paper1, sheetCol(pal.sketchInk, 0.14f), 0.0f, 0, ui::metrics::stroke(1.0f));
+    dl->AddRectFilled(paper0, paper1, sheetCol(pal.sheetPaper));
+    dl->AddRect(paper0, paper1, sheetCol(pal.sheetInk, 0.14f), 0.0f, 0, ui::metrics::stroke(1.0f));
 
     // One sheet ink for every line class; selection/hover stays the theme accent.
-    const ImU32 ink = sheetCol(pal.sketchInk);
+    const ImU32 ink = sheetCol(pal.sheetInk);
     const ImU32 accent = ui::Palette::toU32(pal.accent);
     SheetPen pen(dl, origin, z);
+    pen.inspectText = overSheet && !anyDrawToolActive(tab) && !panning &&
+                      !tab.viewDragActive && !s_annDragActive;
     if (sheet->contains("frame")) pen.block((*sheet)["frame"], ink);
 
     // ---- views: hatch (thin), hidden (thin dashed), visible (thick), core decorations ----
@@ -1703,7 +1722,7 @@ void drawDrawingSheet(AppState& st) {
                 const float px = ui::metrics::U(1.5f), py = ui::metrics::U(0.75f);
                 const ImVec2 t0(anchor.x - ts.x * 0.5f - px, anchor.y - ts.y * 0.5f - py);
                 const ImVec2 t1(t0.x + ts.x + px * 2.0f, t0.y + ts.y + py * 2.0f);
-                dl->AddRectFilled(t0, t1, sheetCol(pal.viewportTop, 0.92f), ui::metrics::rounding(3.0f));
+                dl->AddRectFilled(t0, t1, sheetCol(pal.sheetPaper, 0.92f), ui::metrics::rounding(3.0f));
                 dl->AddRect(t0, t1, sheetCol(pal.statusErr, 0.85f), ui::metrics::rounding(3.0f), 0,
                             ui::metrics::stroke(1.0f));
                 dl->AddText(ImVec2(t0.x + px, t0.y + py), sheetCol(pal.statusErr), note.c_str());
@@ -1731,6 +1750,8 @@ void drawDrawingSheet(AppState& st) {
             }
         }
     }
+
+    if (!pen.readout.empty()) ImGui::SetTooltip("%s", pen.readout.c_str());
 
     // Clearance boxes are review aids only. Keep the actual lettering and all
     // exported ink unchanged, even while the highlighted text is selected.
@@ -2027,6 +2048,31 @@ void drawDrawingSheet(AppState& st) {
                 if (!hovAnnId.empty()) {
                     tab.selAnnViewId = hovAnnView; tab.selAnnId = hovAnnId;
                     s_annEditOpen = true; s_annEditLoaded = false;
+                } else if (!hovViewId.empty()) {
+                    for (const auto& v : (*sheet)["views"]) {
+                        double x0, y0, x1, y1;
+                        if (viewIdOf(v) != hovViewId || !viewBox(v, x0, y0, x1, y1)) continue;
+                        // Leave space for exterior dimensions and include long callouts.
+                        x0 -= 15; y0 -= 15; x1 += 15; y1 += 15;
+                        if (v.contains("annotations")) for (const auto& a : v["annotations"]) {
+                            if (!a.contains("draw") || !a["draw"].contains("texts")) continue;
+                            for (const auto& t : a["draw"]["texts"]) {
+                                if (!t.contains("pos") || !SheetPen::num2(t["pos"])) continue;
+                                const double h = djnum(t, "h", 3.5);
+                                const auto text = djstr(t, "text");
+                                const double w = pen.font->CalcTextSizeA((float)h / pen.capRatio,
+                                                                         FLT_MAX, 0, text.c_str()).x;
+                                const std::string align = djstr(t, "align");
+                                const double x = t["pos"][0].get<double>() -
+                                    (align == "right" ? w : align == "center" ? w * .5 : 0.);
+                                const double y = t["pos"][1].get<double>();
+                                x0 = std::min(x0, x); x1 = std::max(x1, x + w);
+                                y0 = std::min(y0, y - h); y1 = std::max(y1, y + h);
+                            }
+                        }
+                        fitBounds((float)x0, (float)y0, (float)x1, (float)y1);
+                        break;
+                    }
                 }
             } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !spaceDown && !panning) {
                 std::string hv, ha; double hx = 0, hy = 0;
@@ -2129,8 +2175,8 @@ void drawDrawingSheet(AppState& st) {
         const float tableH = rowH * (nRows + 2) + pad * 2;   // header + title + rows
         ImVec2 t0(clear.Max.x - tableW - 10 * s, clear.Min.y + 10 * s);
         ImVec2 t1(t0.x + tableW, t0.y + tableH);
-        dl->AddRectFilled(t0, t1, sheetCol(pal.viewportTop, 0.94f), 3.0f);
-        dl->AddRect(t0, t1, sheetCol(pal.sketchDimLine), 3.0f, 0, 1.2f * s);
+        dl->AddRectFilled(t0, t1, sheetCol(pal.sheetPaper, 0.94f), 3.0f);
+        dl->AddRect(t0, t1, sheetCol(pal.sheetLine), 3.0f, 0, 1.2f * s);
         float yy = t0.y + pad;
         dl->AddText(ImVec2(t0.x + pad, yy), ink, "Bill of Materials");
         yy += rowH;
@@ -2138,14 +2184,14 @@ void drawDrawingSheet(AppState& st) {
             const char* msg = bom.is_object() && bom.contains("note") && bom["note"].is_string()
                                   ? bom["note"].get_ptr<const std::string*>()->c_str()
                                   : (isAsm ? "no components" : "part drawing - no BOM");
-            dl->AddText(ImVec2(t0.x + pad, yy), sheetCol(pal.sketchInk, 0.55f), msg);
+            dl->AddText(ImVec2(t0.x + pad, yy), sheetCol(pal.sheetInk, 0.55f), msg);
         } else {
             // Header row.
             dl->AddText(ImVec2(t0.x + pad, yy), ink, "#");
             dl->AddText(ImVec2(t0.x + pad + wItem, yy), ink, "Part");
             dl->AddText(ImVec2(t0.x + pad + wItem + wName, yy), ink, "Qty");
             dl->AddLine(ImVec2(t0.x + pad, yy + rowH - 2), ImVec2(t1.x - pad, yy + rowH - 2),
-                        sheetCol(pal.sketchInk, 0.35f), 1.0f * s);
+                        sheetCol(pal.sheetInk, 0.35f), 1.0f * s);
             yy += rowH;
             for (const auto& r : *rows) {
                 if (!r.is_object()) continue;

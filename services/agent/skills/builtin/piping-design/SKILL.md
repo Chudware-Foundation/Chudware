@@ -62,8 +62,8 @@ values.
 - Tee losses are per path. A stated straight-through/branch pair goes on the
   auto-created tee: `{"op":"update_fitting","id":<tee>,"params":{"k_model_run":
   {"kind":"constant","K":0.38},"k_model_branch":{"kind":"constant","K":1.14}}}`.
-  The run K is charged on `run_ids[1]` and the branch K on `branch_run`, each on
-  that pipe's velocity; `params.k_model` alone sets both paths. Never add custom
+  The run K is charged on each `run_ids` leg that carries flow away from the tee
+  and the branch K on `branch_run`, each on that pipe's velocity; `params.k_model` alone sets both paths. Never add custom
   fittings as stand-in loss records (each is a BOM item). Unknown `params` keys
   refuse `unknown_param` with the accepted keys listed.
 - Calibrate a doubtful fitting with

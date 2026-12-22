@@ -4342,3 +4342,45 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
   depended on mesh grading. A request without `participation` is refused.
 - `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
   a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
+
+## PCB Manager RF actions
+
+`em_pcb_rf` runs on the general services worker. Its request carries `action`,
+`options`, `doc_id` and `base_revision`. Design and analysis use the parameters
+of `ecad_antenna_design` and `ecad_antenna_analyze`. The `design` action previews
+geometry, `place` applies a confirmed design and `analyze` checks the antenna.
+The `line` and `pair` actions use single-ended and differential impedance options.
+The `polish` action accepts `organic` and an optional `net` and `target` in ohms.
+All board actions require a live PCB at the stated revision. Only `place` and
+`polish` can write and persist a board. The result has `ok` and the matching
+analysis payload or an `error`. A successful solve alone does not establish
+that the target impedance was met. Inspect `complete` and `pass`.
+
+## Topology optimization over several simulations (append-only, 2026-12-22)
+
+`sim_run_topology` accepts `topology.physics:"multiphysics"` (methods `simp`, `ramp`). One density
+field is optimized against every entry of the new top-level list `simulations`:
+`{name, physics, objective?, weight?, limits?, material?, temperature_from?, pressure_from?,
+fixtures?, loads?, load_cases?, thermal?, flow?}`. `physics` is one of the seven single physics.
+`weight >= 0` defaults to 1. `limits` holds the response limits of that physics. `material` overlays
+the shared material and may not set `density_g_cm3`. Names are unique and contain neither `@` nor
+`/`. `topology`, `material`, `preserve`, `exclude` and `build_plate` stay shared at the top level;
+boundary sections and response limits there are refused.
+
+- `topology.objective`: `weighted_sum` (default), `worst_case` or `mass`. The first two use each
+  objective relative to the initial design.
+- `temperature_from` (a `thermal` or `cht` simulation) and `pressure_from` (`flow` or `cht`) are
+  allowed on `thermomechanical` only.
+- `result.simulations[]` lists per simulation `name`, `physics`, `objective`, its baseline, final and
+  reanalysis values, `constraints` and `reanalysis_constraints`. In `constraints`, fields and
+  artifacts, a name belonging to one simulation reads `<name>@<simulation>` or
+  `<name>@<simulation>/<case>`.
+- Capabilities keep `physics` and `combinations` unchanged and add the object `multiphysics`
+  (`label`, `formulation`, `validity`, `volume_phase`, `combinations`, `simulations`, `coupling`).
+- In every topology run, a `pressure` load whose face meets a support gives the shared nodes' force to
+  that support instead of refusing `load_on_fixed_dof`. `boundary_resolution` rows report it as
+  `carried_by_supports_n`. A force aimed at a support still refuses.
+- `summary.mass_reconstructed_g` is the mass of the thresholded, reconstructed part (present with
+  `mass_final_g` when a design was reconstructed). `mass_final_g` counts partly dense elements.
+- The finished job reply of `run_topology_optimization` adds `simulations`, an object keyed by
+  simulation name.

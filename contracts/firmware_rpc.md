@@ -623,3 +623,10 @@ RP2040 only, the minimal platform), `can_flash` (probe-rs), `missing` (may name 
 picotool_dir}`, `usb_stdio` (TinyUSB found), `boards` = `[{board, chip, pico_board}]` and
 `notes`; `platforms.rp2350` (`emulation: "none"`). Wi-Fi and Bluetooth (cyw43-driver, lwIP,
 BTstack, mbedTLS) are not set up, so `pico_w` / `pico2_w` builds cover the RP2 side only.
+
+## 15. `fw_status` without versions (appended)
+
+`fw_status` takes an optional `versions` bool, default `true`. `false` only looks the tools up
+and starts none of them, so it returns at once: every `tools[*].version` is `null` and all other
+fields are the same. With versions, the tools are probed in parallel (5 s limit each) and a known
+version is reused until the program file changes.

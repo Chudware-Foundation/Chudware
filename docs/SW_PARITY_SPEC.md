@@ -569,10 +569,10 @@ and high-DPI ribbon arithmetic.
 | View — zoom area | Rubber-band zoom | done | zoom-area drag; HUD [1] |
 | View — display style | Shaded/Shaded+Edges/HLR/HLV/Wireframe | done | 5-mode dropdown |
 | View — section view | Real-time cross-section, movable plane | **partial** | HUD toggle + SectionTool; interactive plane drag unverified |
-| Heads-up toolbar — navigation bar | Floating nav bar above viewport | **partial** | 8-button pill; no Previous View / 3D Drawing View |
-| Heads-up — 'S' shortcut bar | Context-aware quick commands | done | shortcut_bar.cpp 6 cmds/mode |
+| Heads-up toolbar — navigation bar | Floating nav bar above viewport | **partial** | 9-button pill with Measure; no Previous View / 3D Drawing View |
+| Heads-up — 'S' shortcut bar | Context-aware quick commands | done | shortcut_bar.cpp; part, assembly, 2D and 3D sketch sets |
 | Heads-up — customizable 'S' bar | Drag commands in/out | **missing** | hardcoded arrays |
-| Command search | Search box jumps to commands | **missing** | no widget |
+| Command search | Search box jumps to commands | done | command_search.cpp; Ctrl+P |
 | Keyboard — standard shortcuts | F/Ctrl+1-8/S/Space/Ctrl+Z/Y/Del/Esc | done | viewport_panel + app.cpp + shortcut_bar |
 | Keyboard — customizable bindings | Tools>Customize>Keyboard | **missing** | hardcoded |
 | Rollback bar — keyboard Ctrl+Up/Down | Step rollback bar | **partial** | Ctrl+Up/Down reorders features, not rollback bar |
@@ -585,7 +585,7 @@ and high-DPI ribbon arithmetic.
 | Configurations manager | List/switch/add/delete | done | config_panel + design_table_panel |
 | Themes — dark/light runtime | Switch without restart | done | applyThemeNow (DPI bug fixed) |
 | DPI / HiDPI scaling | Clean at 100–200% + cross-monitor | **partial** | foundation sound; ribbon width bugs ≥2×, no cross-monitor handler |
-| Right-click viewport menu | View orient/zoom/appearance/clear | done | viewport context menu |
+| Right-click viewport menu | Commands for the picked face/edge/component first; View list, zoom, appearance, clear | done | viewport context menu |
 | Sketch — plane lock + normal-to | Camera locked to sketch plane | done | cameraLock; Ctrl+8 sketch flip |
 | Sketch — status line | Under/Fully/Over + DOF, color-coded | done | statusLine() role-colored |
 | Sketch — inference snapping | Mid/rim/tangent/H-V inference | done | snapPoint prefixes; C49 tolerances |
@@ -647,7 +647,7 @@ checks and fabrication outputs. KiCad files are the document of record.
 | PCB Stackup Definition | Copper layers + dielectric + thickness/Er | done | schema stackup; pcb_set_stackup |
 | Session Management | 100-deep undo/redo, transactional ops, multi-doc | done | rpc `ecad_apply_ops`/`ecad_undo`/`ecad_redo`/`ecad_new`; `core/ecad/session.cpp` |
 | AI Schematic Design Orchestrator | NL → ERC-clean, sim-checked schematic | **beyond** | rpc `ecad_design`; `core/ecad/session.cpp`; orchestrated ERC/simulation acceptance is not implied by RPC presence |
-| One-Click AI Board | NL → sch → PCB → route → 3D in one call | **beyond** | ecad_make_board; AI Board button |
+| One-Click AI Board | NL → sch → PCB → route → 3D in one call | **beyond** | ecad_make_board |
 | MCP / AI Tool API | 24 tools with structured state + next_actions | **beyond** | `services/mcp/ecad_tools.py` tool context; the historical tool count is not a current catalog measurement |
 | PCB Net Classes / Design Rules | Per-class clearance/width/via, DRC+router aware | done | net_classes; pcb_set_rules |
 | Library Search / Part Finder | Keyword search → ranked libids | done | library search(); ecad_find_part |

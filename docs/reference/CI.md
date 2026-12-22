@@ -21,7 +21,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
 | `runner-check.yml` | Manual, before tagging a release | A few minutes: runs one short job on each self-hosted machine a release or gate would use (`chudware-linux` in the release's `fedora:44` container, `WINDOWS_RUNNER_LABEL`, `WINDOWS_GATE_RUNNER_LABEL`), and reports its CPUs, memory, free disk and compiler cache. A stale job-started hook, an offline runner, a full disk or a lost cache fails or warns here, not hours into a release. |
-| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts it, checks that the first start downloads and sets up the copilot runtime and every helper program by itself (about 3 GB, 11.4 GB on disk; a user can pause it from the status bar), uninstalls it, and runs the Windows App Certification Kit. |
+| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts it, checks that the first start downloads and sets up the copilot runtime and every helper program by itself (about 3 GB, 11.4 GB on disk; a user can pause it from the status bar), uninstalls it, and runs the Windows App Certification Kit. With `update-from`, it instead updates an installed earlier package in place and starts the new version. |
 | `installer-check.yml` | Called by `release.yml` when the installers changed since the last published release (`RELEASE_INSTALLER_CHECKS`: `auto`, `always` or `never`); manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
 | `self-host.yml` | Push to `master` that changes the deployment (`web/`), the daemon or worker the image starts, or what it installs; push of a `v*` tag excluding `v*-store.*`; manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
@@ -94,7 +94,9 @@ tools exercised by the packaging suite.
 
 The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
 count for `gate.sh`, matching the existing pytest worker count. The gate
-still runs one suite at a time. CTest can overlap independent tests within
+still runs one suite at a time. The WebAssembly build is a second job in the
+same workflow, with its own compiler cache, so it does not hold up the tests.
+CTest can overlap independent tests within
 each suite and respects `RUN_SERIAL`.
 
 On hosted Windows runners, the native and Python jobs run in parallel.
@@ -108,9 +110,10 @@ the same checkout, dependencies and runtime. If the core built successfully,
 a GUI or CTest failure still leaves the Python step eligible to run.
 The installer job stays on a hosted runner.
 
-Windows core CTest runs two tests at a time and respects `RUN_SERIAL`.
-The gate pins the same pytest-xdist and execnet versions as Linux. Each file
-stays on one worker, up to two workers, with private daemons for MCP tests.
+Windows core CTest and pytest use one worker per four logical processors, from
+two (hosted runners) to six (the self-hosted gate machine). CTest respects
+`RUN_SERIAL`. The gate pins the same pytest-xdist and execnet versions as Linux.
+Each file stays on one worker, with private daemons for MCP tests.
 Single files run in-process.
 
 ### Compiler cache

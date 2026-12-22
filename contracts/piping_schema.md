@@ -418,3 +418,58 @@ fitting's type — every type: `k_model`, `label`, `geometry`; elbow `angle`, `r
 `unknown_param`, the hint naming every offending key and the accepted set. A `null`
 value (delete) and re-sending a value already stored are always accepted, so older
 documents round-trip through the GUI unchanged.
+
+### 9.5 Joints, regimes and warnings (appended 2026-12-22)
+
+This section corrects §3 and §9.1–9.3 where they differ.
+
+**Sizes.** `STD` and `XS` have their own wall tables: `STD` equals Sch 40 through NPS 10
+and is 9.53 mm above it; `XS` equals Sch 80 through NPS 8 and is 12.70 mm above it.
+
+**Tee through loss.** The straight-through loss is charged to each through leg
+(`run_ids`) that carries flow *away* from the tee, on that leg's own velocity, not always
+to `run_ids[1]`. A through leg feeding the tee carries none. The branch loss stays on
+`branch_run`. The order of `run_ids` therefore no longer matters.
+
+**Tee size.** The editor gives a tee the `nps`, `schedule` and `material` of its through
+pipe (the larger leg) and stores a different branch size in `params.branch_nps`; it keeps
+them current when a connected run is resized.
+
+**Reducers.** K comes from both nominal sizes, in either order: Rennels conical
+contraction when the flow goes to the smaller pipe, Crane TP-410 gradual enlargement
+otherwise. Both are on the small-bore velocity and are converted to the owner's bore by
+`(d_owner/d_small)^4`. A size pair missing from the catalog takes the length of its large
+end, which is what B16.9 length depends on; without one the length is taken as one large
+bore and the method string ends in `[length assumed]`.
+
+**Corners.** A path corner, or an angled joint of exactly two runs with no boundary flow,
+that has no elbow fitting carries a swept-bend K at the run's `bend_radius`. Its breakdown
+row has `item:"bend"` and `fitting:null`. An elbow's angle follows the pipe: the editor
+stores the pipe's own turn, and the solver and BOM use it, with a warning, when a document
+disagrees by more than 0.5 degrees. An elbow and both pipes it joins share one LR/SR kind.
+`params.radius_mm` also sets the elbow's BOM take-out and mass.
+
+**Reynolds regimes.** Friction is `64/Re` below Re 2100, Colebrook above 4000 and linear in
+Re between. Bend loss below Re 2100 is Hooper's 2-K (Chemical Engineering, 24 Aug 1981;
+90-degree LR `K1=800`, `Kinf=0.20`), Rennels above 4000 and a linear blend between, so
+neither has a step. Methods: `Hooper two_k laminar(...)`,
+`Hooper two_k/bend_rounded blend(...)`, `bend_rounded(...)`.
+
+**Editing.** `move_vertex` on a run end snaps onto another run within `tol_mm`, splitting it
+and adding the tee. A run drawn or moved over another run's free end is split there. Inline
+fittings keep their relative place on a moved segment. A size change keeps the LR/SR kind of
+the bend instead of its millimetres.
+
+**BOM.** `valve`, `orifice` and `custom` are their own items (with `valve_type`, `beta`,
+`bore_mm` or `label`), with `mass_kg:null` and no take-out or welds. Elbow items may carry
+`radius_mm`. Fittings on a suppressed run are left out.
+
+**New reply fields.** Gas links carry `outlet_mach`, the isothermal Mach number at the
+low-pressure end. `max_imbalance_m3h` / `max_imbalance_kgh` is null when the flows did not
+settle.
+
+**New warnings.** `piping_edit.warnings` is now filled in. Solve: node pressure below
+absolute zero, gas outlet Mach above 0.3 or choked, elbow angle mismatch. Solve, BOM and
+edit: two pipe sizes meeting with no reducer. BOM: corners and joints with no elbow
+fitting, elbow angle mismatch, fittings without catalogued dimensions. Edit: a refused
+elbow angle, a run crossing a joint without connecting.

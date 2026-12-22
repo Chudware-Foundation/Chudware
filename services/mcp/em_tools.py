@@ -126,6 +126,7 @@ def _compact_sparams(raw: dict, *, detail: bool) -> dict:
         "mode": raw.get("mode"),
         "fc_ghz": raw.get("fc_ghz"),
         "length_mm": raw.get("length_mm"),
+        "assumptions": raw.get("assumptions"),
     }
     if freq and s21_db:
         # Key points: mid-band S21, min/max S21, and S21 near 1.5*fc when available.
@@ -163,6 +164,7 @@ def _compact_timedomain(raw: dict, *, detail: bool) -> dict:
         "n_samples": len(t_ns),
         "t_max_ns": t_ns[-1] if t_ns else None,
         "excitation": raw.get("excitation"),
+        "assumptions": raw.get("assumptions"),
     }
     if p1:
         out["port1_peak"] = max(abs(v) for v in p1)
@@ -386,9 +388,6 @@ def register_em_tools(mcp) -> None:
         payload = {"analysis": "driven", **compact}
         if want_detail and "solver_detail" in raw:
             payload["solver_detail"] = raw["solver_detail"]
-        # Analytic cross-check: for analytic-uniform, S21 mid-band should be ~0 dB above cutoff.
-        if raw.get("solver") == "analytic-uniform" and compact.get("s21_db_mid") is not None:
-            payload["analytic_s21_db_mid"] = compact["s21_db_mid"]
         return _ok(payload,
                    hint=(f"S21 mid-band {compact.get('s21_db_mid')} dB via {compact.get('solver')}."
                          if compact.get("s21_db_mid") is not None else "Driven S-params ready."),

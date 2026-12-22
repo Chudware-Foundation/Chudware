@@ -4,8 +4,8 @@ Solves Laplace's equation on a graded grid for one trace or a coupled pair over 
 reference planes, with layered dielectrics, solder mask and etch taper. The capacitance
 matrix with and without the dielectric gives impedance, delay, coupling and dielectric loss.
 
-The IPC-2141 closed forms in :mod:`services.ecad.impedance` hold only for narrow microstrip
-and centred stripline; this has no such range. It is still a cross-section model: it assumes
+The closed forms in :mod:`services.ecad.impedance` cover bare microstrip, stripline and coplanar
+lines; this also takes solder mask, etch taper and mixed layers. It is still a cross-section model: it assumes
 solid reference planes (see :mod:`services.ecad.board_em` for the check) and knows nothing of
 bends, vias or dispersion. All lengths are millimetres.
 """
@@ -213,21 +213,48 @@ def solve(widths: tuple[float, ...], gap: float, t: float,
     }
 
 
-def loss_db_per_mm(z0: float, width: float, delay_ps_per_mm: float, loss_tangent: float,
-                   freq_ghz: float, roughness_um: float = 0.0) -> dict:
-    """Insertion loss of one trace at ``freq_ghz``.
+@lru_cache(maxsize=4096)
+def _skin_factor(widths, gap, t, below, above, etch, coplanar) -> float:
+    """Skin-effect resistance per mm of a trace and its return path, over the surface resistance.
 
-    Dielectric: pi f tau tan(d), with the solver's field-weighted loss tangent. Conductor: the
-    wide-trace skin-effect term Rs / (Z0 w) with Hammerstad's roughness factor, a first-order
-    figure that ignores current crowding at the trace edges."""
-    if not (freq_ghz > 0 and z0 > 0 and width > 0):
-        raise ValueError("loss needs positive frequency, impedance and width")
+    Wheeler's incremental inductance rule: the rate at which the impedance in air rises as every
+    copper surface recedes, over the impedance of free space. A pair gives one leg's odd mode."""
+    step = min([t, *widths] + [layer[0] for layer in below[:1] + above[:1]] +
+               [g for g in coplanar if g > 0] + ([gap] if len(widths) == 2 else [])) / 5
+
+    def air(d: float) -> float:
+        side = [((sum(layer[0] for layer in layers) + 2 * d, 1.0, 0.0),) if layers else ()
+                for layers in (below, above)]
+        r = solve(tuple(w - 2 * d for w in widths), gap + 2 * d if len(widths) == 2 else 0.0,
+                  t - 2 * d, *side, etch=min(etch, 0.5 * min(widths)),
+                  coplanar=tuple(g + 2 * d if g > 0 else 0.0 for g in coplanar))
+        return r["z0_odd"] if len(widths) == 2 else r["z0"]
+    return (air(step) - air(-step)) / (2 * step) / (MU0 * C_MM_PER_PS * 1e9)
+
+
+def loss_db_per_mm(widths: tuple[float, ...], gap: float, t: float,
+                   below: tuple[tuple[float, float, float], ...],
+                   above: tuple[tuple[float, float, float], ...] = (),
+                   mask: tuple[float, float, float, float] | None = None, etch: float = 0.0,
+                   coplanar: tuple[float, float] = (0.0, 0.0), *, freq_ghz: float,
+                   roughness_um: float = 0.0) -> dict:
+    """Insertion loss at ``freq_ghz`` of a section described as for :func:`solve`.
+
+    Dielectric: pi f tau tan(d), with the solver's field-weighted loss tangent. Conductor: the skin
+    effect on every face of the copper (:func:`_skin_factor`) times Hammerstad's roughness factor,
+    joined to the trace's DC resistance. Copper is at 20 C. A pair gives its differential loss."""
+    if not (freq_ghz > 0 and t > 0):
+        raise ValueError("loss needs a positive frequency and copper thickness")
+    r = solve(widths, gap, t, below, above, mask, etch, coplanar)
     to_db = 20 / math.log(10)
-    dielectric = to_db * math.pi * freq_ghz * 1e-3 * delay_ps_per_mm * loss_tangent
+    dielectric = to_db * math.pi * freq_ghz * 1e-3 * r["delay_ps_per_mm"] * r["loss_tangent"]
     f = freq_ghz * 1e9
     surface_ohm = math.sqrt(math.pi * f * MU0 / COPPER_S_PER_M)
     skin_um = 1e6 / math.sqrt(math.pi * f * MU0 * COPPER_S_PER_M)
     rough = 1 + 2 / math.pi * math.atan(1.4 * (roughness_um / skin_um) ** 2)
-    conductor = to_db * surface_ohm / (z0 * width * 1e-3) * rough * 1e-3
+    skin = surface_ohm * rough * _skin_factor(widths, gap, t, below, above, etch, coplanar)
+    direct = 1e3 / (COPPER_S_PER_M * (widths[0] - etch / 2) * t)
+    z0 = r["z0_odd"] if len(widths) == 2 else r["z0"]
+    conductor = to_db * math.hypot(skin, direct) / (2 * z0)
     return {"dielectric_db_per_mm": dielectric, "conductor_db_per_mm": conductor,
             "total_db_per_mm": dielectric + conductor}

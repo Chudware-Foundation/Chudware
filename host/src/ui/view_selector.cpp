@@ -324,9 +324,9 @@ void ViewSelector::draw(AppState& st, ImDrawList* dl, ImVec2 vr0, ImVec2 vr1) {
     const auto& pal = ui::palette;
     const float s = ui::uiScale;
 
-    // Color roles (never hardcoded). Faces: subtle light translucent fill + dark edge. Every
-    // viewportEdge stroke rides on a light halo under-stroke (glassText's two-pass idea) so the
-    // box edges read over BOTH the light canvas and a dark part appearance (contrast audit P1).
+    // Color roles (never hardcoded). Faces: subtle canvas-toned translucent fill + contrasting edge. Every
+    // viewportEdge stroke rides on a canvas-toned halo under-stroke (glassText's two-pass idea) so the
+    // box edges read over BOTH the canvas and any part appearance (contrast audit P1).
     float faceFillF[4];  ui::Palette::withAlpha(pal.viewportTop, faceFillF, 0.18f);
     const ImU32 faceFill   = ui::Palette::toU32(faceFillF);
     float edgeF[4];      ui::Palette::withAlpha(pal.viewportEdge, edgeF, 0.55f);

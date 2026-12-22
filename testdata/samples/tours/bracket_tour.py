@@ -249,7 +249,7 @@ general-purpose aluminium alloy for CNC work.
     def step6():
         r = cb.call("doc_apply_ops", {
             "doc_id": state["doc_id"], "revision": state["rev"], "background": False,
-            "ops": [{"op": "set_material", "key": "aluminium_6061"}],
+            "ops": [{"op": "set_material", "key": "alu_6061"}],
         })
         state["rev"] = r["revision"]
         mass = cb.call("eval_mass", {"doc_id": state["doc_id"]})
@@ -267,7 +267,7 @@ general-purpose aluminium alloy for CNC work.
 Let's review what we built:
 
   Volume and mass tell us how much material we need and the finished part weight.
-  For a bracket like this, we'd expect roughly 60-90 g in Al 6061.
+  For a bracket like this, we'd expect roughly 240 g in Al 6061.
 
 Here's a summary of the finished part:
 """)
@@ -277,7 +277,7 @@ Here's a summary of the finished part:
         wt   = state.get("weight_g", 0)
         print(f"    Volume : {vol:.0f} mm³  ({vol/1000:.1f} cm³)")
         print(f"    Mass   : {wt:.1f} g  ({wt/1000:.3f} kg)")
-        print(f"    Material: Aluminium 6061 (density 2.71 g/cm³)")
+        print(f"    Material: Aluminium 6061 (density 2.70 g/cm³)")
         ok = vol > 0
         return {"ok": ok, "detail": f"vol={vol:.0f} mm³, mass={wt:.1f} g"}
 

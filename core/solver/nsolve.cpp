@@ -422,7 +422,8 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
     std::vector<Eigen::Triplet<double>> entries;
     Eigen::SparseMatrix<double> sparse_jacobian;
     Eigen::VectorXd sparse_rhs;
-    Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> sparse_qr;
+    Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> order;
+    Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::NaturalOrdering<int>> sparse_qr;
     if (sparse_step) {
         entries.reserve(potential_entries + n_vars());
         sparse_jacobian.resize(bs.n_rows + n_vars(), n_vars());
@@ -458,7 +459,16 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                 }
                 row += block->m;
             }
-            sparse_rhs.head(bs.n_rows) = -r;
+            sparse_rhs.tail(bs.n_rows) = -r;
+            // SparseQR pivots column k on row k and never moves a row. Under the Jacobian a
+            // pivot row belongs to an unrelated constraint, and a closed chain of 284 arcs
+            // filled 650,000 entries from 4,800. So order the columns here and put the
+            // damping rows first in the same order: each pivot then sits in its own column.
+            Eigen::SparseMatrix<double> jacobian(bs.n_rows, n_vars());
+            jacobian.setFromTriplets(entries.begin(), entries.end());
+            Eigen::COLAMDOrdering<int>()(jacobian, order);
+            for (auto& e : entries)
+                e = {n_vars() + e.row(), order.indices()(e.col()), e.value()};
         } else {
             Eigen::MatrixXd J = jacobian_of(bs, x);
             JtJ = J.transpose() * J;
@@ -486,12 +496,13 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                 return best_x;
             }
             if (sparse_step) {
-                // [J; sqrt(lambda * diag)] step = [-r; 0] is the same damped
+                // [sqrt(lambda * diag); J] step = [0; -r] is the same damped
                 // least-squares problem, without losing weak rotation directions
                 // to the squared spectrum of J^T J.
                 entries.resize(jacobian_entries);
                 for (int c = 0; c < n_vars(); ++c)
-                    entries.emplace_back(bs.n_rows + c, c, std::sqrt(lam * diag(c)));
+                    entries.emplace_back(order.indices()(c), order.indices()(c),
+                                         std::sqrt(lam * diag(c)));
                 sparse_jacobian.setFromTriplets(entries.begin(), entries.end());
                 sparse_qr.setPivotThreshold(std::numeric_limits<double>::epsilon() *
                     sparse_jacobian.rows() * std::sqrt((1.0 + lam) * diag.maxCoeff()));
@@ -512,6 +523,7 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                     cod.compute(Eigen::MatrixXd(sparse_jacobian));
                     step = cod.solve(sparse_rhs);
                 }
+                step = order.transpose() * step;
             } else {
                 Eigen::MatrixXd A = JtJ;
                 A.diagonal() += lam * diag;

@@ -1,10 +1,12 @@
 // Sketch mode UI (C18) implementation. See sketch_mode.h for the design overview.
 #include "sketch_mode.h"
 #include "metrics.h"
+#include "label_layout.h"
 
 #include "camera_anim.h"   // C34: restore the pre-sketch camera on exit
 
 #include <algorithm>
+#include <cfloat>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -30,6 +32,7 @@
 #include "property_manager.h"   // pmParseDim (Smart Dimension value parsing)
 #include "airfoil.h"            // NACA 4-/5-digit + .dat profile generator (SketchTool::Airfoil)
 #include "file_dialog.h"        // openFileDialog (.dat import)
+#include "sketch_badge_layout.h"
 #include "widgets/kit.h"        // ui::kit primitives + bounded text elision
 #include "widgets/sketch_relations_strip.h"   // Sketch-ribbon relations strip
 
@@ -181,7 +184,7 @@ static void curveHandles(const SketchEntity& e, Fn&& fn) {
 
 constexpr float kSnapPx = 6.0f;        // endpoint coincident snap radius (screen px)
 constexpr float kRimInlinePx = 14.0f;  // rim point inline with origin/center: reach along rim (px)
-constexpr float kHandlePx = 8.0f;      // drag hit-test radius (screen px)
+constexpr float kHandlePx = 10.0f;     // point pick radius (screen px)
 constexpr float kHVDeg = 5.0f;         // horizontal/vertical auto-relation tolerance (deg)
 constexpr float kGridStep = 10.0f;     // sketch grid spacing (mm)
 // C49 inference tolerances:
@@ -277,26 +280,27 @@ ImU32 col(const float role[4], float a = 1.0f) {
     return ui::Palette::toU32(c);
 }
 
-// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the (always light) viewport.
-// The dark theme's accent teal is itself light (Rec.709 lum ~0.69), so hover/selection ink
-// drawn with it reads WORSE than the resting dark ink; darken it toward the on-canvas ink
-// family while keeping the hue. The light theme accent is already dark — passes through.
+float roleLum(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+
+// Light sketch ink needs a dark outline where it crosses a part, which is light in every theme.
+bool darkCanvas() { return roleLum(ui::palette.viewportMid) < 0.5f; }
+
+// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the viewport. On a light canvas a
+// light accent reads WORSE than the resting ink, so it is darkened there, keeping the hue.
 ImU32 canvasAccent(float a = 1.0f) {
     const float* r = ui::palette.accent;
-    float lum = 0.2126f * r[0] + 0.7152f * r[1] + 0.0722f * r[2];
-    float k = lum > 0.5f ? 0.55f : 1.0f;
+    float k = roleLum(r) > 0.5f && !darkCanvas() ? 0.55f : 1.0f;
     float c[4] = {r[0] * k, r[1] * k, r[2] * k, r[3] * a};
     return ui::Palette::toU32(c);
 }
 
-// Light backing chip behind on-canvas annotation text (dimension labels). Near-invisible over
-// the light canvas (it IS the canvas tone) but keeps the dark ink readable when a label crosses
-// a dark model face — the same rescue the relation badges get from their green chip fill.
+// Backing chip behind on-canvas annotation text (dimension labels). Near-invisible over the
+// canvas (it IS the canvas tone) but keeps the ink readable when a label crosses a model face — the same rescue the relation badges get from their green chip fill.
 void labelChip(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
     const float s = ui::uiScale;
     dl->AddRectFilled(ImVec2(mn.x - 3.0f * s, mn.y - 1.5f * s),
                       ImVec2(mx.x + 3.0f * s, mx.y + 1.5f * s),
-                      col(ui::palette.viewportTop, 0.78f), 3.0f * s);
+                      col(ui::palette.viewportTop), 3.0f * s);
 }
 
 // Adaptive tessellation for (u,v)-sampled circles/arcs: segment count from the projected
@@ -498,6 +502,12 @@ void drawDashedPolyline(ImDrawList* dl, const std::vector<ImVec2>& pts, ImU32 co
 // forward-declare it here so SketchMode::hitTestHandle below can gate an arc's draggable rim
 // handle to the drawn sweep.
 bool arcSweepContains(const SketchEntity& arc, float ang);
+
+// Angle an arc covers, 0..360 degrees, in its own direction.
+float arcSweepDegrees(const SketchEntity& e) {
+    const float sweep = std::fmod((e.ccw ? e.end - e.start : e.start - e.end) + 720.0f, 360.0f);
+    return sweep < 1e-4f ? 360.0f : sweep;
+}
 
 }  // namespace
 
@@ -1508,9 +1518,7 @@ void SketchMode::fullyDefine(AppState& st) {
              "Fully Define Sketch: " + std::to_string(dof_) + " DOF remaining");
 }
 
-void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& hi) {
-    panelHoverRel_ = stripHoverRel_;   // a relation chip hovered in the ribbon strip lights its badge
-    if (!relationsPanel_.open) return;
+std::vector<RelationRow> SketchMode::relationRows() const {
     std::vector<RelationRow> rows;
     rows.reserve(cons_.size());
     for (const auto& c : cons_) {
@@ -1545,9 +1553,27 @@ void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& 
         }
         rows.push_back(std::move(row));
     }
-    auto result = drawRelationsPanel(relationsPanel_, rows, selRelIds_, lo, hi);
+    return rows;
+}
+
+void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& hi) {
+    panelHoverRel_ = std::exchange(dockedHoverRel_, {});
+    // A relation chip hovered in the ribbon strip lights its badge.
+    if (panelHoverRel_.empty()) panelHoverRel_ = stripHoverRel_;
+    if (!relationsPanel_.open || leftToolDocked(LeftTool::RelationList)) return;
+    auto result = drawRelationsPanel(relationsPanel_, relationRows(), selRelIds_, lo, hi);
+    if (!result.hoveredId.empty()) panelHoverRel_ = result.hoveredId;
+    applyRelationList(st, std::move(result));
+}
+
+void SketchMode::drawRelationListBody(AppState& st) {
+    auto result = ui::drawRelationsBody(relationsPanel_, relationRows(), selRelIds_);
+    dockedHoverRel_ = result.hoveredId;
+    applyRelationList(st, std::move(result));
+}
+
+void SketchMode::applyRelationList(AppState& st, RelationsPanelResult result) {
     if (result.selectionChanged) selRelIds_ = std::move(result.selectIds);
-    if (!result.hoveredId.empty()) panelHoverRel_ = std::move(result.hoveredId);
     if (!result.deleteIds.empty()) {
         nlohmann::json ops = nlohmann::json::array();
         for (const auto& id : result.deleteIds)
@@ -1586,6 +1612,7 @@ void SketchMode::syncRelationsStrip(AppState& st) {
     if (clicks.openPanel) { relationsPanel_.open = true; relationsPanel_.filter = 5; }
     if (clicks.openAddRelation) beginRelations(st);
 
+    if (selIds_.empty()) relationsDismissed_ = false;
     SketchRelationsStripModel model;
     model.hasSelection = !selIds_.empty() || !selRelIds_.empty();
     model.drawGlyph = &drawRelationGlyph;
@@ -1877,10 +1904,20 @@ std::vector<SketchMode::RelationOffer> SketchMode::availableRelations(
     return offers;
 }
 
+void SketchMode::closeRelations() {
+    relPopupOpen_ = relModelPicking_ = false;
+    relIds_.clear();
+    relationsDismissed_ = true;
+}
+
 void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImVec2 hi) {
     if (!relPopupOpen_ && !relModelPicking_) return;
-    if (!relModelPicking_) relIds_ = selIds_;
-    refreshRelationModelRefs(st);
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        closeRelations();
+        escHandled = true;
+        return;
+    }
+    if (leftToolDocked(LeftTool::Relations)) return;
     // Use the left side like a PropertyManager, leaving the geometry visible.
     // On a narrow canvas cover the tree before shrinking the editing controls.
     const auto* viewport = ImGui::GetMainViewport();
@@ -1892,22 +1929,24 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImV
     ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height));
     const auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove;
+    bool open = true;
+    if (ImGui::Begin("Add Relations##SketchRel", &open, flags)) drawRelationsBody(st);
+    ImGui::End();
+    if (!open) closeRelations();
+}
+
+void SketchMode::drawRelationsBody(AppState& st) {
     if (relModelPicking_) {
-        if (ImGui::Begin("Select model geometry##SketchRelPick", nullptr, flags)) {
-            ImGui::TextWrapped("Pick model vertices, edges or faces. Ctrl-click to add more. "
-                               "Your sketch selection is retained.");
-            if (ui::kit::primaryButton("Use selected geometry##relation_use_model")) {
-                relModelPicking_ = false; relPopupOpen_ = true;
-                relPopupPos_ = ImGui::GetMousePos();
-            }
-            if (ui::kit::secondaryButton("Cancel##relation_cancel_model") ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-                relModelPicking_ = false; relPopupOpen_ = false; escHandled = true;
-            }
+        ImGui::TextWrapped("Pick model vertices, edges or faces. Ctrl-click to add more. "
+                           "Your sketch selection is retained.");
+        if (ui::kit::primaryButton("Use selected geometry##relation_use_model")) {
+            relModelPicking_ = false; relPopupOpen_ = true;
         }
-        ImGui::End();
+        if (ui::kit::secondaryButton("Cancel##relation_cancel_model")) closeRelations();
         return;
     }
+    relIds_ = selIds_;
+    refreshRelationModelRefs(st);
 
     std::vector<RelationTarget> targets;
     addRelationTargets(relIds_, targets);
@@ -1920,144 +1959,139 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImV
             targets.push_back(makeRelationTarget(ref, &model.entities[j], (int)i));
         }
     }
-    if (ImGui::Begin("Add Relations##SketchRel", &relPopupOpen_, flags)) {
-        ImGui::Text("Selected entities (%zu)", relIds_.size() + relModelRefs_.size());
-        ImGui::TextWrapped("Pick geometry in the sketch. Ctrl-click to add or remove.");
-        std::string selection;
-        for (const auto& target : targets) {
-            if (!selection.empty()) selection += ", ";
-            selection += target.source >= 0 ? "Model " + target.type :
-                         target.type + " " + target.ref;
-        }
-        if (!selection.empty()) ImGui::TextWrapped("%s", selection.c_str());
-        ImGui::Separator();
-        ImGui::PushTextWrapPos(0);
-        bool referencesChanged = false;
-        const bool referencesPending = std::any_of(st.selection.items().begin(), st.selection.items().end(),
-            [](const auto& item) { return modelPickKind(item.hit.kind) && item.selector.empty(); });
-        for (size_t i = 0; i < relModelRefs_.size(); ++i) {
-            auto& model = relModelRefs_[i];
-            if (model.entities.size() < 2) continue;
-            ImGui::PushID((int)i);
-            referencesChanged |= ui::kit::fieldCombo("boundary", "Projected boundary",
-                &model.selectedEntity, model.labels);
-            ImGui::PopID();
-        }
-        bool projectionsReady = true;
-        for (const auto& model : relModelRefs_) {
-            if (!model.entities.empty()) continue;
-            projectionsReady = false;
-            ui::kit::dimText(model.canPierce ? "This edge only supports a Pierce reference here." :
-                                             "This reference does not project into the sketch.");
-        }
-        if (referencesPending) {
-            bool failed = false;
-            for (const auto& item : st.selection.items())
-                if (modelPickKind(item.hit.kind) && !item.resolution_error.empty()) {
-                    ui::kit::dimText(item.resolution_error.c_str()); failed = true;
-                }
-            if (!failed) ui::kit::dimText("Resolving selected model geometry...");
-        }
-        const bool enabled = projectionsReady && !referencesPending && !referencesChanged;
-        const char* disabledWhy = referencesPending ? "Waiting for selected model geometry" :
-                                  !projectionsReady ? "Choose a projectable reference" : nullptr;
-        ImGui::PopTextWrapPos();
-        const auto offers = availableRelations(targets, !relModelRefs_.empty());
-        auto action = [&](const char* type, const char* text, bool allowed) {
-            const float side = ui::metrics::px(21);
-            const ImVec2 start = ImGui::GetCursorScreenPos();
-            const float h = std::max(side + ui::metrics::U(1), ImGui::GetFrameHeight());
-            ImGui::BeginDisabled(!allowed);
-            const bool hit = ImGui::Selectable("##add", false, 0, ImVec2(0, h));
-            const float tx = start.x + side + ui::metrics::U(2);
-            const float room = ImGui::GetItemRectMax().x - tx - ui::metrics::U(2);
-            const std::string label = kit::elide(text, std::max(1.0f, room));
-            auto* dl = ImGui::GetWindowDrawList();
-            const float cy = start.y + h * 0.5f;
-            drawRelationGlyph(dl, ImVec2(start.x + side * 0.5f, cy), side, type,
-                              ImGui::GetColorU32(ImGuiCol_Text));
-            dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f),
-                        ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                if (!allowed && disabledWhy) ImGui::SetTooltip("%s", disabledWhy);
-                else if (label != text) ImGui::SetTooltip("%s", text);
+    ImGui::Text("Selected entities (%zu)", relIds_.size() + relModelRefs_.size());
+    ImGui::TextWrapped("Pick geometry in the sketch. Ctrl-click to add or remove.");
+    std::string selection;
+    for (const auto& target : targets) {
+        if (!selection.empty()) selection += ", ";
+        selection += target.source >= 0 ? "Model " + target.type :
+                     target.type + " " + target.ref;
+    }
+    if (!selection.empty()) ImGui::TextWrapped("%s", selection.c_str());
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(0);
+    bool referencesChanged = false;
+    const bool referencesPending = std::any_of(st.selection.items().begin(), st.selection.items().end(),
+        [](const auto& item) { return modelPickKind(item.hit.kind) && item.selector.empty(); });
+    for (size_t i = 0; i < relModelRefs_.size(); ++i) {
+        auto& model = relModelRefs_[i];
+        if (model.entities.size() < 2) continue;
+        ImGui::PushID((int)i);
+        referencesChanged |= ui::kit::fieldCombo("boundary", "Projected boundary",
+            &model.selectedEntity, model.labels);
+        ImGui::PopID();
+    }
+    bool projectionsReady = true;
+    for (const auto& model : relModelRefs_) {
+        if (!model.entities.empty()) continue;
+        projectionsReady = false;
+        ui::kit::dimText(model.canPierce ? "This edge only supports a Pierce reference here." :
+                                         "This reference does not project into the sketch.");
+    }
+    if (referencesPending) {
+        bool failed = false;
+        for (const auto& item : st.selection.items())
+            if (modelPickKind(item.hit.kind) && !item.resolution_error.empty()) {
+                ui::kit::dimText(item.resolution_error.c_str()); failed = true;
             }
-            return hit;
-        };
-        bool any = !offers.empty(), applied = false;
-        for (size_t i = 0; i < offers.size() && !applied; ++i) {
-            const RelationOffer& o = offers[i];
-            ImGui::PushID((int)i);
-            const bool clicked = action(o.type.c_str(), o.label.c_str(), enabled);
-            ImGui::PopID();
-            if (!clicked) continue;
-            nlohmann::json ops = nlohmann::json::array(), refs = nlohmann::json::array();
-            for (const auto& model : relModelRefs_) refs.push_back(model.source);
-            if (!refs.empty())
-                ops.push_back({{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", refs},
-                               {"construction", true}, {"fix", true}, {"associative", true}});
-            for (const auto& group : o.groups)
-                ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_},
-                               {"constraint", {{"type", o.type}, {"refs", group}}}});
-            applied = true;
-            addRelationOps(st, ops, o.label);
+        if (!failed) ui::kit::dimText("Resolving selected model geometry...");
+    }
+    const bool enabled = projectionsReady && !referencesPending && !referencesChanged;
+    const char* disabledWhy = referencesPending ? "Waiting for selected model geometry" :
+                              !projectionsReady ? "Choose a projectable reference" : nullptr;
+    ImGui::PopTextWrapPos();
+    const auto offers = availableRelations(targets, !relModelRefs_.empty());
+    auto action = [&](const char* type, const char* text, bool allowed) {
+        const float side = ui::metrics::px(21);
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const float h = std::max(side + ui::metrics::U(1), ImGui::GetFrameHeight());
+        ImGui::BeginDisabled(!allowed);
+        const bool hit = ImGui::Selectable("##add", false, 0, ImVec2(0, h));
+        const float tx = start.x + side + ui::metrics::U(2);
+        const float room = ImGui::GetItemRectMax().x - tx - ui::metrics::U(2);
+        const std::string label = kit::elide(text, std::max(1.0f, room));
+        auto* dl = ImGui::GetWindowDrawList();
+        const float cy = start.y + h * 0.5f;
+        drawRelationGlyph(dl, ImVec2(start.x + side * 0.5f, cy), side, type,
+                          ImGui::GetColorU32(ImGuiCol_Text));
+        dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f),
+                    ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (!allowed && disabledWhy) ImGui::SetTooltip("%s", disabledWhy);
+            else if (label != text) ImGui::SetTooltip("%s", text);
         }
-        // Pierce is a coincident relation to the associative edge/plane intersection point.
-        if (!applied && relIds_.size() == 1 && relModelRefs_.size() == 1 &&
-            relModelRefs_[0].canPierce) {
-            float u = 0, v = 0;
-            const auto& h = relIds_[0];
-            const auto* e = entById(skBaseId(h));
-            if ((h == "origin" || (e && (e->type == "point" || h.find('.') != std::string::npos))) &&
-                relationPointUV(h, u, v)) {
-                any = true;
-                if (action("pierce", "Pierce", !referencesPending)) {
-                    auto ref = relModelRefs_[0].source;
-                    ref["mode"] = "pierce"; ref["near"] = {u, v};
-                    auto ops = nlohmann::json::array({
-                        {{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", nlohmann::json::array({ref})},
-                         {"construction", true}, {"fix", true}, {"associative", true}},
-                        {{"op", "sketch_add_constraint"}, {"sketch", fid_},
-                         {"constraint", {{"type", "coincident"}, {"refs", {h, "$0"}}}}}});
-                    addRelationOps(st, ops, "Pierce"); applied = true;
-                }
+        return hit;
+    };
+    bool any = !offers.empty(), applied = false;
+    for (size_t i = 0; i < offers.size() && !applied; ++i) {
+        const RelationOffer& o = offers[i];
+        ImGui::PushID((int)i);
+        const bool clicked = action(o.type.c_str(), o.label.c_str(), enabled);
+        ImGui::PopID();
+        if (!clicked) continue;
+        nlohmann::json ops = nlohmann::json::array(), refs = nlohmann::json::array();
+        for (const auto& model : relModelRefs_) refs.push_back(model.source);
+        if (!refs.empty())
+            ops.push_back({{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", refs},
+                           {"construction", true}, {"fix", true}, {"associative", true}});
+        for (const auto& group : o.groups)
+            ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_},
+                           {"constraint", {{"type", o.type}, {"refs", group}}}});
+        applied = true;
+        // The over-define prompt (if any) opens where the relation was clicked.
+        if (ImGui::IsMousePosValid()) relPopupPos_ = ImGui::GetMousePos();
+        addRelationOps(st, ops, o.label);
+    }
+    // Pierce is a coincident relation to the associative edge/plane intersection point.
+    if (!applied && relIds_.size() == 1 && relModelRefs_.size() == 1 &&
+        relModelRefs_[0].canPierce) {
+        float u = 0, v = 0;
+        const auto& h = relIds_[0];
+        const auto* e = entById(skBaseId(h));
+        if ((h == "origin" || (e && (e->type == "point" || h.find('.') != std::string::npos))) &&
+            relationPointUV(h, u, v)) {
+            any = true;
+            if (action("pierce", "Pierce", !referencesPending)) {
+                auto ref = relModelRefs_[0].source;
+                ref["mode"] = "pierce"; ref["near"] = {u, v};
+                auto ops = nlohmann::json::array({
+                    {{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", nlohmann::json::array({ref})},
+                     {"construction", true}, {"fix", true}, {"associative", true}},
+                    {{"op", "sketch_add_constraint"}, {"sketch", fid_},
+                     {"constraint", {{"type", "coincident"}, {"refs", {h, "$0"}}}}}});
+                addRelationOps(st, ops, "Pierce"); applied = true;
             }
-        }
-        if (!applied && targets.size() == 1 && relModelRefs_.empty() && !targets[0].point &&
-            targets[0].type == "arc" &&
-            ui::kit::secondaryButton("Arc length dimension...##relation_arc_length")) {
-            const auto* e = entById(targets[0].ref);
-            if (e) {
-                float sweep = e->end - e->start;
-                if (e->ccw) { while (sweep < 0) sweep += 360.0f; }
-                else { while (sweep > 0) sweep -= 360.0f; }
-                dimType_ = "arc_length"; dimMeasured_ = e->radius * std::abs(sweep) * 3.141592653589793 / 180.0;
-                dimPending_ = {{"type", dimType_}, {"refs", {e->id}}};
-                SketchConstraint con; con.type = dimType_; con.refs = {e->id};
-                defaultPlacement(con, dimPlaceU_, dimPlaceV_);
-                tool_ = SketchTool::SmartDim; relPopupOpen_ = false; relIds_.clear();
-                dimOpenModify(ImGui::GetMousePos()); applied = true;
-            }
-        }
-        if (!any && !targets.empty())
-            ImGui::TextWrapped("No additional relations for this selection.");
-        ImGui::Separator();
-        if (!applied && !relIds_.empty() && kit::secondaryButton("Display/Delete Relations")) {
-            relationsPanel_.open = true;
-            relationsPanel_.filter = 5;
-            relationsPanel_.search[0] = 0;
-            relPopupOpen_ = false;
-        }
-        if (!applied && ui::kit::secondaryButton("Select model geometry...##relation_model_pick")) {
-            relModelPicking_ = true; relPopupOpen_ = false;
-        }
-        if (!applied && (ui::kit::secondaryButton("Cancel##relation_cancel") ||
-                        ImGui::IsKeyPressed(ImGuiKey_Escape))) {
-            escHandled = true; relPopupOpen_ = false; relIds_.clear();
         }
     }
-    ImGui::End();
+    if (!applied && targets.size() == 1 && relModelRefs_.empty() && !targets[0].point &&
+        targets[0].type == "arc" &&
+        ui::kit::secondaryButton("Arc length dimension...##relation_arc_length")) {
+        const auto* e = entById(targets[0].ref);
+        if (e) {
+            float sweep = e->end - e->start;
+            if (e->ccw) { while (sweep < 0) sweep += 360.0f; }
+            else { while (sweep > 0) sweep -= 360.0f; }
+            dimType_ = "arc_length"; dimMeasured_ = e->radius * std::abs(sweep) * 3.141592653589793 / 180.0;
+            dimPending_ = {{"type", dimType_}, {"refs", {e->id}}};
+            SketchConstraint con; con.type = dimType_; con.refs = {e->id};
+            defaultPlacement(con, dimPlaceU_, dimPlaceV_);
+            tool_ = SketchTool::SmartDim; relPopupOpen_ = false; relIds_.clear();
+            dimOpenModify(ImGui::GetMousePos()); applied = true;
+        }
+    }
+    if (!any && !targets.empty())
+        ImGui::TextWrapped("No additional relations for this selection.");
+    ImGui::Separator();
+    if (!applied && !relIds_.empty() && kit::secondaryButton("Display/Delete Relations")) {
+        relationsPanel_.open = true;
+        relationsPanel_.filter = 5;
+        relationsPanel_.search[0] = 0;
+        relPopupOpen_ = false;
+    }
+    if (!applied && ui::kit::secondaryButton("Select model geometry...##relation_model_pick")) {
+        relModelPicking_ = true; relPopupOpen_ = false;
+    }
 }
 
 bool SketchMode::smartDimPicking() const {
@@ -2964,8 +2998,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
     if (cmdId == "sk_fully_define") { fullyDefine(st); return true; }
     if (cmdId == "sk_relations") {
         if (relPopupOpen_ || relModelPicking_) {
-            relPopupOpen_ = relModelPicking_ = false;
-            relIds_.clear();
+            closeRelations();
         } else beginRelations(st);
         return true;
     }
@@ -3288,8 +3321,8 @@ void SketchMode::drawAirfoilPopup(AppState& st, bool& escHandled) {
         else                     prof = airfoil::fromDatFile(afDatPath_, afChord_, afAoA_);
 
         // ---- live preview ----
-        // Mini canvas: light viewport tone + the sketcher's under-defined blue stroke, so the
-        // preview matches what lands on the real (always light) canvas in both themes.
+        // Mini canvas: viewport tone + the sketcher's under-defined blue stroke, so the preview
+        // matches what lands on the real canvas.
         ImGui::Separator();
         const float pw = 240.0f * ui::uiScale, ph = 90.0f * ui::uiScale;
         ImVec2 org = ImGui::GetCursorScreenPos();
@@ -3988,80 +4021,227 @@ std::string SketchMode::modelRefEntity(AppState& st, const nlohmann::json& ref) 
                                                            : std::string();
 }
 
+// Visit every selectable end, centre and control point with its pick radius in screen pixels.
+template <class Fn>
+void SketchMode::forEachPointTarget(bool arcEnds, Fn&& fn) const {
+    const float full = kHandlePx * ui::uiScale;
+    const float pxPerU = std::hypot(uAxisS_.x, uAxisS_.y);
+    const float D2R = 3.14159265f / 180.0f;
+    for (const auto& e : ents_) {
+        if (e.type == "line" || e.type == "slot") {
+            const ImVec2 a = uvToScreen(e.p1[0], e.p1[1]), b = uvToScreen(e.p2[0], e.p2[1]);
+            const float reach = sketchbadge::pointReach(full, std::hypot(b.x - a.x, b.y - a.y));
+            fn(e.id + ".p1", e.p1[0], e.p1[1], reach);
+            fn(e.id + ".p2", e.p2[0], e.p2[1], reach);
+        } else if (e.type == "circle" || e.type == "arc" || e.type == "arc_slot" ||
+                   e.type == "ellipse") {
+            const float r = (e.type == "ellipse" ? std::fmin(e.rx, e.ry) : e.radius) * pxPerU;
+            fn(e.id + ".center", e.center[0], e.center[1], sketchbadge::pointReach(full, 2 * r));
+            if (arcEnds && e.type == "arc") {
+                const float reach = sketchbadge::pointReach(full, r * arcSweepDegrees(e) * D2R);
+                fn(e.id + ".start_angle", e.center[0] + e.radius * std::cos(e.start * D2R),
+                   e.center[1] + e.radius * std::sin(e.start * D2R), reach);
+                fn(e.id + ".end_angle", e.center[0] + e.radius * std::cos(e.end * D2R),
+                   e.center[1] + e.radius * std::sin(e.end * D2R), reach);
+            }
+        } else if (e.type == "point") {
+            fn(e.id + ".p", e.p1[0], e.p1[1], full);
+        } else if (!e.pts.empty()) {
+            curveHandles(e, [&](const std::string& h, float u, float v) { fn(h, u, v, full); });
+        }
+    }
+}
+
+// Collect the relation badges with the spots each may take, and everything they must not cover.
+void SketchMode::layoutRelationBadges(AppState& st, const ImVec2& imgMin, int vw, int vh,
+                                      const ImVec2& viewMin, const ImVec2& viewMax) {
+    const float s = ui::uiScale;
+    const float side = 16.0f * s;
+    const float pxPerU = std::hypot(uAxisS_.x, uAxisS_.y);
+    const float D2R = 3.14159265f / 180.0f;
+
+    sketchbadge::Obstacles taken = dimObstacles_;
+    auto line = [&](ImVec2 a, ImVec2 b) { taken.segments.push_back(a); taken.segments.push_back(b); };
+    auto box = [&](ImVec2 c, float half) {
+        taken.boxes.push_back(ImVec2(c.x - half, c.y - half));
+        taken.boxes.push_back(ImVec2(c.x + half, c.y + half));
+    };
+    ImVec2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
+    for (const auto& e : ents_) {
+        auto& uv = boundaryScratch_;
+        bool closed;
+        entityBoundaryUV(e, uv, closed);
+        auto& sp = projectedScratch_;
+        sp.clear();
+        for (const auto& p : uv) {
+            sp.push_back(uvToScreen(p.x, p.y));
+            lo = ImVec2(std::fmin(lo.x, sp.back().x), std::fmin(lo.y, sp.back().y));
+            hi = ImVec2(std::fmax(hi.x, sp.back().x), std::fmax(hi.y, sp.back().y));
+        }
+        for (size_t i = 1; i < sp.size(); ++i) line(sp[i - 1], sp[i]);
+        if (closed && sp.size() > 2) line(sp.back(), sp.front());
+        if (e.type == "slot") line(uvToScreen(e.p1[0], e.p1[1]), uvToScreen(e.p2[0], e.p2[1]));
+    }
+    forEachPointTarget(true, [&](const std::string&, float u, float v, float) {
+        box(uvToScreen(u, v), 6.0f * s);
+    });
+    const ImVec2 origin = uvToScreen(0, 0);
+    box(origin, 8.0f * s);
+    for (const ImVec2& axis : {uAxisS_, vAxisS_})
+        if (const float len = std::hypot(axis.x, axis.y); len > 1e-6f)
+            line(origin, ImVec2(origin.x + axis.x / len * 26.0f * s, origin.y + axis.y / len * 26.0f * s));
+    if (st.renderer) {
+        const auto& cam = st.renderer->camera();
+        for (const auto& d : st.renderer->refDatums()) {
+            if (d.kind != Renderer::RefDatum::Kind::Axis || st.hiddenFeatures.count(d.id) ||
+                length(d.dir) < 1e-9f) continue;
+            const Vec3 reach = normalize(d.dir) * st.renderer->refAxisHalfLength(d.id);
+            const Vec3 p = d.origin - reach, q = d.origin + reach;
+            ImVec2 a, b;
+            if (worldToScreen(cam, imgMin, vw, vh, p.x, p.y, p.z, a) &&
+                worldToScreen(cam, imgMin, vw, vh, q.x, q.y, q.z, b)) line(a, b);
+        }
+    }
+
+    // Spots beside the annotated curve: its middle first, then along it. The preferred side faces
+    // away from the middle of the sketch, where there is usually more room.
+    const ImVec2 mid((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+    auto sitesOf = [&](const std::string& ref) {
+        std::vector<sketchbadge::Site> sites;
+        const auto* e = ref.find('.') == std::string::npos ? entById(ref) : nullptr;
+        if (e && (e->type == "line" || e->type == "slot")) {
+            const ImVec2 a = uvToScreen(e->p1[0], e->p1[1]), b = uvToScreen(e->p2[0], e->p2[1]);
+            const ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+            const float len = std::hypot(b.x - a.x, b.y - a.y);
+            if (len > 1e-3f) {
+                const ImVec2 t((b.x - a.x) / len, (b.y - a.y) / len);
+                ImVec2 n(-t.y, t.x);
+                if (n.x * (m.x - mid.x) + n.y * (m.y - mid.y) < 0) n = ImVec2(-n.x, -n.y);
+                const float out = e->type == "slot" ? e->width * 0.5f * pxPerU : 0.0f;
+                for (int k = 0; k <= 12; ++k) {
+                    const float along = ((k + 1) / 2) * side * (k % 2 ? 1.0f : -1.0f);
+                    if (k && std::fabs(along) > len * 0.5f) break;
+                    sites.push_back({ImVec2(m.x + t.x * along + n.x * out, m.y + t.y * along + n.y * out), n});
+                }
+                return sites;
+            }
+        }
+        if (e && (e->type == "circle" || e->type == "arc" || e->type == "arc_slot") && e->radius > 0) {
+            const float r = e->radius + (e->type == "arc_slot" ? e->width * 0.5f : 0.0f);
+            const ImVec2 c = uvToScreen(e->center[0], e->center[1]);
+            auto rim = [&](float degrees) {
+                const ImVec2 p = uvToScreen(e->center[0] + r * std::cos(degrees * D2R),
+                                            e->center[1] + r * std::sin(degrees * D2R));
+                const float len = std::hypot(p.x - c.x, p.y - c.y);
+                if (len > 1e-3f) sites.push_back({p, ImVec2((p.x - c.x) / len, (p.y - c.y) / len)});
+            };
+            if (e->type == "circle") {
+                for (const float a : {45, 135, 315, 225, 90, 0, 180, 270, 22, 67, 112, 157}) rim(a);
+            } else {
+                const float sweep = arcSweepDegrees(*e) * (e->ccw ? 1.0f : -1.0f);
+                for (const float t : {0.5f, 0.35f, 0.65f, 0.2f, 0.8f}) rim(e->start + sweep * t);
+            }
+            if (!sites.empty()) return sites;
+        }
+        float u, v;
+        if (relationPointUV(ref, u, v)) sites.push_back({uvToScreen(u, v), ImVec2(0, 0)});
+        return sites;
+    };
+    // Two curve ends joined at a corner: the drawing already shows it.
+    auto isCornerJoin = [&](const SketchConstraint& c) {
+        if (c.type != "coincident" || c.refs.size() != 2) return false;
+        for (const auto& ref : c.refs) {
+            const auto dot = ref.find('.');
+            const auto* e = dot == std::string::npos ? nullptr : entById(ref.substr(0, dot));
+            if (!e || e->external || e->externalPierce || e->type == "point") return false;
+            const auto end = ref.substr(dot + 1);
+            if (end != "p1" && end != "p2" && end != "start" && end != "end") return false;
+        }
+        return true;
+    };
+    relationBadges_.clear();
+    badgeSpots_.clear();
+    auto isAxis = [](const std::string& ref) { return ref.rfind("axis.", 0) == 0; };
+    for (const auto& c : cons_) {
+        if (c.isDimensional() || c.refs.empty()) continue;
+        std::string type = c.type;
+        if (type == "coincident")
+            for (const auto& ref : c.refs)
+                if (const auto* e = entById(skBaseId(ref)); e && e->externalPierce) type = "pierce";
+        const bool pair = c.type == "parallel" || c.type == "perpendicular" ||
+            c.type == "equal" || c.type == "tangent" || c.type == "concentric" ||
+            c.type == "collinear" || c.type == "coradial" || c.type == "symmetric" ||
+            c.type == "smooth" || c.type == "equal_curve_length";
+        // An axis has no place of its own to annotate, so its partner carries the badge.
+        const bool axisOnly = std::all_of(c.refs.begin(), c.refs.end(), isAxis);
+        const bool quiet = isCornerJoin(c);
+        for (const auto& ref : c.refs) {
+            if (isAxis(ref) && !axisOnly) continue;
+            auto sites = sitesOf(ref);
+            if (!sites.empty()) {
+                sketchbadge::Badge spot;
+                spot.sites = std::move(sites);
+                spot.quiet = quiet;
+                badgeSpots_.push_back(std::move(spot));
+                relationBadges_.push_back({c.id, type, c.automatic});
+            }
+            if (!pair) break;
+        }
+    }
+    sketchbadge::Metrics metrics;
+    metrics.side = side;
+    metrics.gap *= s;
+    metrics.clearance *= s;
+    metrics.pointGap *= s;
+    sketchbadge::place(badgeSpots_, taken, metrics, viewMin, viewMax);
+}
+
 int SketchMode::hitTestHandle(const ImVec2& s, std::string& handleOut, float& uOut, float& vOut) const {
-    float best = (kHandlePx * ui::uiScale) * (kHandlePx * ui::uiScale);
+    float best = 1e30f;
     int hit = -1;
-    auto consider = [&](const std::string& handle, float eu, float ev) {
+    auto consider = [&](const std::string& handle, float eu, float ev, float reach) {
         ImVec2 p = uvToScreen(eu, ev);
         float dx = p.x - s.x, dy = p.y - s.y;
         float d2 = dx * dx + dy * dy;
-        if (d2 < best) { best = d2; handleOut = handle; uOut = eu; vOut = ev; hit = 1; }
-    };
-    for (const auto& e : ents_) {
-        if (e.type == "line" || e.type == "slot") {
-            consider(e.id + ".p1", e.p1[0], e.p1[1]);
-            consider(e.id + ".p2", e.p2[0], e.p2[1]);
-        } else if (e.type == "circle" || e.type == "arc" || e.type == "arc_slot" ||
-                   e.type == "ellipse") {
-            consider(e.id + ".center", e.center[0], e.center[1]);
-            // C-bug1: a draggable RIM handle (resize radius) for circles/arcs, plus arc endpoint
-            // angle handles. Computed in screen space then mapped back to (u,v) so the rim handle
-            // tracks the actual circle under the cursor regardless of zoom / anisotropic basis.
-            if (e.type == "circle" || e.type == "arc") {
-                ImVec2 cc = uvToScreen(e.center[0], e.center[1]);
-                ImVec2 rimRef = uvToScreen(e.center[0] + e.radius, e.center[1]);
-                float rpx = std::hypot(rimRef.x - cc.x, rimRef.y - cc.y);
-                if (rpx > 3.0f) {   // skip sub-pixel circles
-                    float dxS = s.x - cc.x, dyS = s.y - cc.y;
-                    float dS = std::hypot(dxS, dyS);
-                    if (dS > 1e-3f) {
-                        ImVec2 rimS(cc.x + dxS / dS * rpx, cc.y + dyS / dS * rpx);
-                        float rimU, rimV; screenToUV(rimS, rimU, rimV);
-                        if (e.type == "circle") {
-                            consider(e.id + ".rim", rimU, rimV);
-                        } else {
-                            // Arc: endpoint handles always; the rim handle only inside the sweep.
-                            // Registered center-first, endpoints-before-rim so endpoints win a tie.
-                            const float D2R = 3.14159265f / 180.0f;
-                            consider(e.id + ".start_angle",
-                                     e.center[0] + e.radius * std::cos(e.start * D2R),
-                                     e.center[1] + e.radius * std::sin(e.start * D2R));
-                            consider(e.id + ".end_angle",
-                                     e.center[0] + e.radius * std::cos(e.end * D2R),
-                                     e.center[1] + e.radius * std::sin(e.end * D2R));
-                            float rimAng = std::atan2(rimV - e.center[1],
-                                                      rimU - e.center[0])
-                                           * 180.0f / 3.14159265f;
-                            if (rimAng < 0) rimAng += 360.0f;
-                            if (arcSweepContains(e, rimAng))
-                                consider(e.id + ".rim", rimU, rimV);
-                        }
-                    }
-                }
-            }
-        } else if (e.type == "point") {
-            consider(e.id + ".p", e.p1[0], e.p1[1]);
-        } else if (!e.pts.empty()) {
-            curveHandles(e, consider);
+        if (d2 < best && d2 < reach * reach) {
+            best = d2; handleOut = handle; uOut = eu; vOut = ev; hit = 1;
         }
-    }
+    };
+    forEachPointTarget(true, consider);
     // The sketch origin (0,0) is a real, pickable point handle so it can be selected and given
     // relations (coincident / horizontal / vertical / point_on …) against other geometry. It is a
     // virtual entity — not in ents_ — and the engine resolves the bare ref "origin" to a fixed (0,0).
     // Considered LAST so a real vertex sitting exactly on the origin wins the tie (strict d2<best);
     // the origin is then picked only when no geometry handle is nearer. It is fixed, so it is
     // selectable but never promotes to a drag (see the drag-promotion guard).
-    consider("origin", 0.0f, 0.0f);
+    consider("origin", 0.0f, 0.0f, kHandlePx * ui::uiScale);
     return hit;
 }
 
+// Size on screen, for choosing between entities that lie on top of each other.
+float SketchMode::entityScreenLength(const SketchEntity& e) const {
+    const float pxPerU = std::hypot(uAxisS_.x, uAxisS_.y);
+    if (e.type == "point") return 0.0f;
+    if (e.type == "line" || e.type == "slot")
+        return std::hypot(e.p2[0] - e.p1[0], e.p2[1] - e.p1[1]) * pxPerU;
+    if (e.type == "arc" || e.type == "arc_slot")
+        return e.radius * arcSweepDegrees(e) * 0.01745329f * pxPerU;
+    if (e.type == "circle") return e.radius * 6.2831853f * pxPerU;
+    if (e.type == "ellipse") return (e.rx + e.ry) * 3.14159265f * pxPerU;
+    float sum = 0.0f;
+    for (size_t k = 1; k < e.pts.size(); ++k)
+        sum += std::hypot(e.pts[k].x - e.pts[k - 1].x, e.pts[k].y - e.pts[k - 1].y);
+    return sum * pxPerU;
+}
+
 // Nearest whole entity under the screen point. Distance is measured to the projected geometry:
-// segment for lines/slots, |dist-to-center - radius_px| for circles/arcs, and the same rim metric
-// (no angular clamp) for arcs — a deliberately simple approximation matching the Smart-Dimension
-// picker. Returns the ents_ index or -1 when nothing is within maxPx.
+// segment for lines/slots, the rim for circles, the drawn sweep for arcs. Where entities lie on top
+// of each other the shorter one wins: the longer one can still be picked elsewhere along its length.
+// Returns the ents_ index or -1 when nothing is within maxPx.
 int SketchMode::hitTestEntity(const ImVec2& s, float maxPx) const {
     maxPx *= ui::uiScale;   // pick reach tracks DPI (callers pass logical px)
-    float best = maxPx * maxPx;
+    const float tie = 1.5f * ui::uiScale;
+    float best = maxPx, bestLength = 0.0f;
     int hit = -1;
     for (size_t i = 0; i < ents_.size(); ++i) {
         const SketchEntity& e = ents_[i];
@@ -4096,6 +4276,16 @@ int SketchMode::hitTestEntity(const ImVec2& s, float maxPx) const {
             float rpx = std::hypot(rim.x - cc.x, rim.y - cc.y);
             float dm = std::hypot(s.x - cc.x, s.y - cc.y);
             d2 = (dm - rpx) * (dm - rpx);
+            float u, v; screenToUV(s, u, v);
+            if (e.type == "arc" && !arcSweepContains(
+                    e, std::atan2(v - e.center[1], u - e.center[0]) * 57.2957795f)) {
+                d2 = 1e30f;
+                for (const float end : {e.start, e.end}) {
+                    const ImVec2 p = uvToScreen(e.center[0] + e.radius * std::cos(end * 0.01745329f),
+                                                e.center[1] + e.radius * std::sin(end * 0.01745329f));
+                    d2 = std::fmin(d2, (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y));
+                }
+            }
         } else if (e.type == "point") {                       // C42: distance to the point itself
             ImVec2 p = uvToScreen(e.p1[0], e.p1[1]);
             d2 = (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y);
@@ -4127,7 +4317,11 @@ int SketchMode::hitTestEntity(const ImVec2& s, float maxPx) const {
                                             uvToScreen(e.pts[k].x, e.pts[k].y)));
             }
         }
-        if (d2 < best) { best = d2; hit = (int)i; }
+        const float d = std::sqrt(d2);
+        if (d >= maxPx || (hit >= 0 && d > best + tie)) continue;
+        const float len = entityScreenLength(e);
+        if (hit < 0 || d < best - tie || len < bestLength) { hit = (int)i; bestLength = len; }
+        best = std::fmin(best, d);
     }
     return hit;
 }
@@ -5369,11 +5563,34 @@ bool SketchMode::defaultPlacement(const SketchConstraint& c, float& pu, float& p
 
 // Render one dimension annotation. (pu,pv) is the placement in (u,v).
 void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 lineCol,
-                               ImU32 textCol, bool hovered, float pu, float pv, DimHit* hitOut) const {
+                               ImU32 textCol, bool hovered, float pu, float pv, DimHit* hitOut,
+                               LabelLayout* layout, ImVec2 shift) const {
     // C50g: helper to record the rendered text box (padded) + a dim-line segment for picking.
-    auto recText = [&](ImVec2 pos, ImVec2 size) {
-        if (!hitOut) return;
-        const float pad = 4.0f * ui::uiScale;
+    auto paintText = [&](ImVec2 pos, ImVec2 size, const std::string& text) {
+        const float pad = ui::metrics::px(4.0f);
+        const LabelBox natural = LabelBox{pos, {pos.x + size.x, pos.y + size.y}}.outset(pad);
+        if (layout && natural.intersects(layout->clip)) {
+            // Manual placements have priority. Only offset the displayed value,
+            // keeping the dimension line and stored placement exactly as drawn.
+            const LabelBox box = dimDragging_ && dimDragCid_ == c.id
+                ? natural : layout->dimension(natural, pad);
+            shift = {box.min.x - natural.min.x, box.min.y - natural.min.y};
+            layout->occupied.push_back(box);
+        }
+        if (shift.x || shift.y) {
+            const ImVec2 a = natural.center();
+            dl->AddLine(a, {a.x + shift.x, a.y + shift.y}, lineCol, ui::metrics::stroke(1.0f));
+            pos.x += shift.x;
+            pos.y += shift.y;
+        }
+        if (!hitOut) {
+            labelChip(dl, pos, {pos.x + size.x, pos.y + size.y});
+            dl->AddText(pos, textCol, text.c_str());
+            return;
+        }
+        hitOut->text = text;
+        hitOut->textColor = textCol;
+        hitOut->textShift = shift;
         hitOut->textMin = ImVec2(pos.x - pad, pos.y - pad);
         hitOut->textMax = ImVec2(pos.x + size.x + pad, pos.y + size.y + pad);
     };
@@ -5404,8 +5621,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         const float dx = place.x - anchor.x, dy = place.y - anchor.y;
         const float length = std::hypot(dx, dy);
         if (length > 1e-6f) arrowHead(dl, anchor, -dx / length, -dy / length, asz, lineCol);
-        labelChip(dl, tp, ImVec2(tp.x + size.x, tp.y + size.y));
-        dl->AddText(tp, textCol, text.c_str()); recText(tp, size);
+        paintText(tp, size, text);
         return;
     }
 
@@ -5443,9 +5659,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
             if (c.driven) wl = "(" + wl + ")";
             ImVec2 wts = ImGui::CalcTextSize(wl.c_str());
             ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - wts.y * 0.5f);
-            labelChip(dl, tp, ImVec2(tp.x + wts.x, tp.y + wts.y));
-            dl->AddText(tp, textCol, wl.c_str());
-            recText(tp, wts);
+            paintText(tp, wts, wl);
             return;
         }
     }
@@ -5473,9 +5687,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         arrowHead(dl, rim, rimDir.x, rimDir.y, asz, lineCol);
         recSeg(rim, place);
         ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - ts.y * 0.5f);
-        labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-        dl->AddText(tp, textCol, lbl.c_str());
-        recText(tp, ts);
+        paintText(tp, ts, lbl);
         return;
     }
 
@@ -5499,9 +5711,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         dl->PathArcTo(vtx, r, ang0, ang1, circleSegs(r) / 2);
         dl->PathStroke(lineCol, 0, th);
         ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - ts.y * 0.5f);
-        labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-        dl->AddText(tp, textCol, lbl.c_str());
-        recText(tp, ts);
+        paintText(tp, ts, lbl);
         // Approximate the arc's pickable span by its chord (start->end rim points).
         recSeg(ImVec2(vtx.x + std::cos(ang0) * r, vtx.y + std::sin(ang0) * r),
                ImVec2(vtx.x + std::cos(ang1) * r, vtx.y + std::sin(ang1) * r));
@@ -5599,38 +5809,28 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
     arrowHead(dl, dA, -ux, -uy, asz, lineCol);
     arrowHead(dl, dB, ux, uy, asz, lineCol);
     recSeg(dA, dB);
-    // text centered on the dim line, nudged to the placement side
+    // Offset the entire measured rectangle onto the outside of the dimension
+    // line, including long values beside vertical and oblique dimensions.
     ImVec2 mid((dA.x + dB.x) * 0.5f, (dA.y + dB.y) * 0.5f);
-    ImVec2 tp(mid.x - ts.x * 0.5f + nx * 8.0f * ui::uiScale,
-              mid.y - ts.y * 0.5f + ny * 8.0f * ui::uiScale);
-    labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-    dl->AddText(tp, textCol, lbl.c_str());
-    recText(tp, ts);
+    const float extent = (std::abs(nx) * ts.x + std::abs(ny) * ts.y) * 0.5f;
+    const float distance = std::copysign(extent + ui::metrics::px(5), off);
+    ImVec2 tp(mid.x - ts.x * 0.5f + nx * distance,
+              mid.y - ts.y * 0.5f + ny * distance);
+    paintText(tp, ts, lbl);
 }
 
-// Smart Dimension pick: points (endpoints/centers) by priority within ~8px, then whole entities.
+// Smart Dimension pick: points (endpoints/centers) by priority, then whole entities.
 bool SketchMode::dimHitTest(const ImVec2& s, DimPick& out) const {
     // 1) points
-    const float pr = 8.0f * ui::uiScale;   // pick radius tracks DPI
-    float best = pr * pr; bool got = false;
-    auto consider = [&](const std::string& h, float u, float v) {
+    float best = 1e30f; bool got = false;
+    auto consider = [&](const std::string& h, float u, float v, float reach) {
         ImVec2 p = uvToScreen(u, v);
         float d2 = (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y);
-        if (d2 < best) { best = d2; out.handle = h; out.isPoint = true; out.entIdx = -1; out.entId.clear(); out.u = u; out.v = v; got = true; }
+        if (d2 < best && d2 < reach * reach) { best = d2; out.handle = h; out.isPoint = true; out.entIdx = -1; out.entId.clear(); out.u = u; out.v = v; got = true; }
     };
-    consider("origin", 0.0f, 0.0f);   // sketch origin: dimension FROM the origin marker
-    for (const auto& e : ents_) {
-        if (e.type == "line" || e.type == "slot") {
-            consider(e.id + ".p1", e.p1[0], e.p1[1]);
-            consider(e.id + ".p2", e.p2[0], e.p2[1]);
-        } else if (e.type == "circle" || e.type == "arc" || e.type == "arc_slot") {
-            consider(e.id + ".center", e.center[0], e.center[1]);
-        } else if (e.type == "point") {
-            consider(e.id + ".p", e.p1[0], e.p1[1]);
-        } else if (!e.pts.empty()) {
-            curveHandles(e, consider);
-        }
-    }
+    // sketch origin: dimension FROM the origin marker
+    consider("origin", 0.0f, 0.0f, kHandlePx * ui::uiScale);
+    forEachPointTarget(false, consider);
     if (got) return true;
     // 2) whole entity — C38 (S1): record the id (stable) alongside the per-frame index.
     int ei = hitTestEntity(s, 12.0f);
@@ -7726,7 +7926,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     char relationsName[96];
     std::snprintf(relationsName, sizeof(relationsName), "Display/Delete Relations###sketch_relations_%p",
                   static_cast<void*>(&relationsPanel_));
-    const ImGuiWindow* relationsWindow = relationsPanel_.open ? ImGui::FindWindowByName(relationsName) : nullptr;
+    const ImGuiWindow* relationsWindow = !relationsPanel_.open ? nullptr :
+        ImGui::FindWindowByName(leftToolDocked(LeftTool::RelationList) ? "FeatureManager##LeftPane"
+                                                                       : relationsName);
     if (relationsWindow && relationsWindow->Rect().Contains(io.MousePos)) imgHovered = false;
     const bool relationsOwnKeyboard = relationsWindow && GImGui->NavWindow &&
         GImGui->NavWindow->RootWindow == relationsWindow->RootWindow;
@@ -7945,11 +8147,10 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     }
 
     // ---- C-bug2: relation badges (geometric / non-dimensional constraints) ----
-    // Drawn HERE, BENEATH the entity lines, so geometry stays crisp on top (the user complaint was
-    // badges sitting on the lines). Three phases: (1) collect each badge's initial chip center plus
-    // the geometry point it annotates, (2) relax overlapping chips apart, (3) draw a hairline leader
-    // from the geometry to any displaced chip, then the chip. Dimension annotations still render
-    // AFTER the entity loop (they read better on top of geometry).
+    // Placed clear of the sketch's curves, axes, origin marker and dimensions (sketch_badge_layout),
+    // so a badge never hides or intercepts the geometry under it. A badge without a clean spot is
+    // left out until the view is zoomed in. Plain corner joins stay out of the way until the cursor
+    // is at the corner; problems, selected relations and hovered ones always show.
     {
         const float bs = 16.0f * ui::uiScale;                 // chip side
         const ImU32 relBg        = col(pal.sketchRelBg);
@@ -7964,137 +8165,35 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             return std::find(conflicting_.begin(), conflicting_.end(), cid) != conflicting_.end()
                 || std::find(redundant_.begin(),  redundant_.end(),  cid) != redundant_.end();
         };
-        auto baseId = [](const std::string& h) { return h.substr(0, h.find('.')); };
-        // Screen point a ref handle resolves to ("e3" entity, "e3.p2" point handle, or "origin").
-        auto refScreen = [&](const std::string& h, ImVec2& s) -> bool {
-            float u, v;
-            if (!relationPointUV(h, u, v)) return false;
-            s = uvToScreen(u, v);
-            return true;
-        };
-        // Geometry point a badge POINTS AT: entity midpoint / the point / arc rim mid-sweep.
-        auto refAttach = [&](const std::string& h, ImVec2& s) -> bool {
-            if (h.find('.') != std::string::npos || baseId(h) == "origin") return refScreen(h, s);
-            const SketchEntity* e = entById(baseId(h));
-            if (!e) return false;
-            if (e->type == "line" || e->type == "slot") {
-                ImVec2 a = uvToScreen(e->p1[0], e->p1[1]), b = uvToScreen(e->p2[0], e->p2[1]);
-                s = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-                return true;
-            }
-            if (e->type == "circle" || e->type == "arc" || e->type == "arc_slot") {
-                float aMid = 45.0f;
-                if (e->type != "circle") {
-                    float a0 = e->start, a1 = e->end; if (a1 < a0) a1 += 360.0f;
-                    aMid = (a0 + a1) * 0.5f;
-                }
-                float ar = aMid * 3.14159265f / 180.0f;
-                s = uvToScreen(e->center[0] + e->radius * std::cos(ar),
-                               e->center[1] + e->radius * std::sin(ar));
-                return true;
-            }
-            return refScreen(h, s);
-        };
-        // Initial chip center: the attachment point pushed clear of the geometry line.
-        auto badgeAnchor = [&](const std::string& h, ImVec2& out) -> bool {
-            const float off = 10.0f * ui::uiScale + bs * 0.5f;
-            if (h.find('.') != std::string::npos || baseId(h) == "origin") {
-                ImVec2 s; if (!refScreen(h, s)) return false;
-                out = ImVec2(s.x + off * 0.8f, s.y - off * 0.8f);
-                return true;
-            }
-            const SketchEntity* e = entById(baseId(h));
-            if (!e) return false;
-            if (e->type == "line" || e->type == "slot") {
-                ImVec2 a = uvToScreen(e->p1[0], e->p1[1]), b = uvToScreen(e->p2[0], e->p2[1]);
-                ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-                float dx = b.x - a.x, dy = b.y - a.y; float L = std::hypot(dx, dy);
-                float nx = L > 1e-3f ? -dy / L : 0.0f, ny = L > 1e-3f ? dx / L : -1.0f;
-                out = ImVec2(m.x + nx * off, m.y + ny * off);
-                return true;
-            }
-            if (e->type == "circle" || e->type == "arc" || e->type == "arc_slot") {
-                float aMid = 45.0f;
-                if (e->type != "circle") {
-                    float a0 = e->start, a1 = e->end; if (a1 < a0) a1 += 360.0f;
-                    aMid = (a0 + a1) * 0.5f;
-                }
-                float ar = aMid * 3.14159265f / 180.0f;
-                ImVec2 cc = uvToScreen(e->center[0], e->center[1]);
-                ImVec2 rim = uvToScreen(e->center[0] + e->radius * std::cos(ar),
-                                        e->center[1] + e->radius * std::sin(ar));
-                float dx = rim.x - cc.x, dy = rim.y - cc.y; float L = std::hypot(dx, dy);
-                if (L > 1e-3f) out = ImVec2(rim.x + dx / L * off, rim.y + dy / L * off);
-                else           out = ImVec2(cc.x + off, cc.y - off);
-                return true;
-            }
-            ImVec2 s; if (!refScreen(h, s)) return false;
-            out = ImVec2(s.x + off * 0.8f, s.y - off * 0.8f);
-            return true;
-        };
         // Hover/selection/status only affect paint, not geometry-and-camera badge layout.
-        const std::array<float, 7> camera = {originS_.x, originS_.y, uAxisS_.x, uAxisS_.y,
-                                            vAxisS_.x, vAxisS_.y, ui::uiScale};
+        const std::array<float, 11> camera = {originS_.x, originS_.y, uAxisS_.x, uAxisS_.y,
+                                             vAxisS_.x, vAxisS_.y, ui::uiScale,
+                                             skClipMin.x, skClipMin.y, skClipMax.x, skClipMax.y};
         if (badgesRevision_ != entitiesRevision_ || badgesCamera_ != camera) {
-            relationBadges_.clear();
-            auto pushBadge = [&](const SketchConstraint& c, const std::string& h) {
-                ImVec2 pos, anchor;
-                if (!badgeAnchor(h, pos)) return;
-                if (!refAttach(h, anchor)) anchor = pos;
-                std::string type = c.type;
-                if (type == "coincident")
-                    for (const auto& ref : c.refs)
-                        if (const auto* e = entById(skBaseId(ref)); e && e->externalPierce)
-                            type = "pierce";
-                relationBadges_.push_back({c.id, std::move(type), pos, anchor, c.automatic});
-            };
-            for (const auto& c : cons_) {
-                if (c.isDimensional() || c.refs.empty()) continue;
-                const bool pair = c.type == "parallel" || c.type == "perpendicular" ||
-                    c.type == "equal" || c.type == "tangent" || c.type == "concentric" ||
-                    c.type == "collinear" || c.type == "coradial" || c.type == "symmetric" ||
-                    c.type == "smooth" || c.type == "equal_curve_length";
-                if (pair) { for (const auto& h : c.refs) pushBadge(c, h); }
-                else pushBadge(c, c.refs.front());
-            }
-            // Spatial occupancy with path-compressed next-free rows avoids all-pairs scans.
-            const float cell = bs + 2.0f * ui::uiScale;
-            std::unordered_map<uint64_t, int> next;
-            next.reserve(relationBadges_.size());
-            auto key = [](int x, int y) {
-                return (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
-            };
-            for (auto& b : relationBadges_) {
-                const int x = (int)std::floor(b.pos.x / cell);
-                const int start = (int)std::floor(b.pos.y / cell);
-                int y = start;
-                for (;;) {
-                    const auto it = next.find(key(x, y));
-                    if (it == next.end()) break;
-                    y = it->second;
-                }
-                for (int row = start; row != y;) {
-                    auto& jump = next[key(x, row)];
-                    const int old = jump; jump = y + 1; row = old;
-                }
-                next[key(x, y)] = y + 1;
-                b.pos = ImVec2((x + 0.5f) * cell, (y + 0.5f) * cell);
-            }
+            layoutRelationBadges(st, imgMin, vw, vh, skClipMin, skClipMax);
             badgesRevision_ = entitiesRevision_;
             badgesCamera_ = camera;
         }
-        // (3) Draw: hairline leader (only when the chip drifted off its anchor) + chip + hit-rect.
+        auto cursorAt = [&](const sketchbadge::Badge& b) {
+            if (!imgHovered || tool_ != SketchTool::None) return false;
+            const float vx = b.pos.x - b.anchor.x, vy = b.pos.y - b.anchor.y;
+            const float wx = io.MousePos.x - b.anchor.x, wy = io.MousePos.y - b.anchor.y;
+            const float t = std::clamp((vx * wx + vy * wy) / std::fmax(1e-6f, vx * vx + vy * vy), 0.0f, 1.0f);
+            return std::hypot(wx - vx * t, wy - vy * t) < bs;
+        };
         relHits_.clear();
-        for (const auto& b : relationBadges_) {
-            const ImVec2 gp = b.pos;
-            if (std::hypot(gp.x - b.anchor.x, gp.y - b.anchor.y) > bs)
-                dl->AddLine(b.anchor, gp, leaderCol, 0.8f * ui::uiScale);
-            ImVec2 c0(gp.x - bs * 0.5f, gp.y - bs * 0.5f), c1(gp.x + bs * 0.5f, gp.y + bs * 0.5f);
+        for (size_t i = 0; i < relationBadges_.size(); ++i) {
+            const auto& b = relationBadges_[i];
+            const auto& spot = badgeSpots_[i];
             const bool hot = isRelSelected(b.cid) || hoverRelCid_ == b.cid || panelHoverRel_ == b.cid;
             const bool conflict = isConflict(b.cid);
             const auto skipped = skipped_.find(b.cid);
-            const ImU32 problem = conflict ? dimErrCol : col(pal.statusWarn);
             const bool flagged = conflict || skipped != skipped_.end();
+            if (!flagged && !hot && (!spot.clear || (spot.quiet && !cursorAt(spot)))) continue;
+            const ImVec2 gp = spot.pos;
+            if (spot.leader) dl->AddLine(spot.anchor, gp, leaderCol, 0.8f * ui::uiScale);
+            ImVec2 c0(gp.x - bs * 0.5f, gp.y - bs * 0.5f), c1(gp.x + bs * 0.5f, gp.y + bs * 0.5f);
+            const ImU32 problem = conflict ? dimErrCol : col(pal.statusWarn);
             dl->AddRectFilled(c0, c1, hot ? relSelBg : relBg, 3.5f * ui::uiScale);
             dl->AddRect(c0, c1, flagged ? problem : (hot ? relSelBorder : relBorder),
                         3.5f * ui::uiScale, 0, ((flagged || hot) ? 1.8f : 1.2f) * ui::uiScale);
@@ -8114,7 +8213,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     auto statusCol = [&](const SketchEntity& e) -> ImU32 {
         if (e.status == "over") return col(pal.statusErr);
         // External-ref (Convert Entities) provenance beats the solved-ink color —
-        // violet when live, warning amber when the source no longer resolves (stale).
+        // pink or violet when live, warning amber when the source no longer resolves (stale).
         if (e.externalStale) return col(pal.sketchExternalStale);
         if (e.external) return col(pal.sketchExternal);
         if (e.status == "full") return col(pal.sketchInk);
@@ -8127,6 +8226,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // addSeg accumulates points into a local vector so the polyline dash phase is continuous.
     // DPI-scaled marker sizes shared by the entity loop (endpoint/center dots, point crosses).
     const float dotR = 3.0f * ui::uiScale, ctrR = 2.5f * ui::uiScale;
+    if (darkCanvas())
+        for (const auto& e : ents_)
+            strokeEntityOutline(dl, e, col(pal.viewportMid, 0.75f), 5.0f * ui::uiScale);
     auto& pts = projectedScratch_;
     for (const auto& e0 : ents_) {
         const auto& e = e0;
@@ -8330,13 +8432,13 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     }
 
     // ---- C37-D: dimension annotations (always rendered, ON TOP of entity lines) ----
+    std::vector<DimHit> dimLabels;
     {
         const ImU32 dimLineCol = col(pal.sketchDimLine, 0.85f);
         const ImU32 dimTextCol = col(pal.sketchInk);
-        // Driven (reference) dims: dimmed CANVAS ink — consoleDim is a panel role and is light
-        // grey in the dark theme, which washed out on the always-light canvas.
+        // Driven (reference) dims: dimmed CANVAS ink, not a panel role.
         const ImU32 dimDrivenCol = col(pal.sketchInk, 0.55f);
-        const ImU32 dimHoverCol = canvasAccent();           // dark enough on the light canvas
+        const ImU32 dimHoverCol = canvasAccent();
         const ImU32 dimErrCol = col(pal.statusErr);         // C50f: conflicting dims/badges in red
         // C50f: is this constraint id one the solver flagged as conflicting? Conflicting dims/badges
         // render in the error color (SolidWorks paints fighting relations red), matching the entity
@@ -8358,7 +8460,39 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         struct DimDrawn { const SketchConstraint* c; float pu, pv; bool conflict; DimHit hit; };
         std::vector<DimDrawn> drawn;
         drawn.reserve(cons_.size());
-        for (const auto& c : cons_) {
+        LabelLayout labels{{skClipMin, skClipMax}, {}};
+        LabelBox outline{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
+        if (std::any_of(cons_.begin(), cons_.end(), [](const auto& c) { return c.isDimensional(); })) {
+            labels.beginStrokes(ui::metrics::px(4));
+            for (const auto& rel : relHits_) labels.occupied.push_back({rel.lo, rel.hi});
+            for (const auto& e : ents_) {
+                bool closed = false;
+                entityBoundaryUV(e, boundaryScratch_, closed);
+                if (boundaryScratch_.empty()) continue;
+                auto screen = [&](ImVec2 p) {
+                    const auto q = uvToScreen(p.x, p.y);
+                    if (!e.construction) {
+                        outline.min.x = std::min(outline.min.x, q.x);
+                        outline.min.y = std::min(outline.min.y, q.y);
+                        outline.max.x = std::max(outline.max.x, q.x);
+                        outline.max.y = std::max(outline.max.y, q.y);
+                    }
+                    return q;
+                };
+                const ImVec2 first = screen(boundaryScratch_.front());
+                if (boundaryScratch_.size() == 1) labels.reserveStroke(first, first, ui::metrics::px(5));
+                ImVec2 prev = first;
+                for (size_t i = 1; i < boundaryScratch_.size(); ++i) {
+                    const ImVec2 next = screen(boundaryScratch_[i]);
+                    labels.reserveStroke(prev, next, ui::metrics::px(2));
+                    prev = next;
+                }
+                if (closed) labels.reserveStroke(prev, first, ui::metrics::px(2));
+            }
+        }
+        // Reserve edited dimensions first, regardless of constraint creation order.
+        for (bool fixed : {true, false}) for (const auto& c : cons_) {
+            if ((c.hasPlacement || (dimDragging_ && dimDragCid_ == c.id)) != fixed) continue;
             if (!c.isDimensional()) continue;
             // placement: stored -> autoPlace_ cache -> default (persist into the cache lazily).
             float pu, pv;
@@ -8370,6 +8504,34 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 if (it != autoPlace_.end()) { pu = it->second.x; pv = it->second.y; }
                 else if (defaultPlacement(c, pu, pv)) autoPlace_[c.id] = ImVec2(pu, pv);
                 else continue;
+                // Keep overall dimensions outside the profile as it is edited.
+                // Leave interior measurements and intentionally dragged lines alone.
+                if ((c.type == "distance" || c.type == "length") && !c.refs.empty()) {
+                    ImVec2 a, b;
+                    const bool endpoints = c.refs.size() == 1 ? relationLineUV(c.refs[0], a, b) :
+                        relationPointUV(c.refs[0], a.x, a.y) && relationPointUV(c.refs[1], b.x, b.y);
+                    if (endpoints) {
+                        a = uvToScreen(a.x, a.y);
+                        b = uvToScreen(b.x, b.y);
+                        ImVec2 mid{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
+                        const ImVec2 size = ImGui::CalcTextSize(dimLabel(c).c_str());
+                        auto outside = [&](float& p, float lo, float hi, float left, float right, float extent) {
+                            const float margin = extent + ui::metrics::px(12);
+                            const float space = std::abs(p - lo) < 1 ? lo - left : right - hi;
+                            const float gap = std::min(ui::metrics::px(46), space - margin);
+                            if (gap < ui::metrics::px(32)) return false;
+                            if (std::abs(p - lo) < 1) p = lo - gap;
+                            else if (std::abs(p - hi) < 1) p = hi + gap;
+                            else return false;
+                            return true;
+                        };
+                        if ((std::abs(a.y-b.y) < 1 && outside(mid.y, outline.min.y, outline.max.y,
+                                                             skClipMin.y, skClipMax.y, size.y)) ||
+                            (std::abs(a.x-b.x) < 1 && outside(mid.x, outline.min.x, outline.max.x,
+                                                             skClipMin.x, skClipMax.x, size.x)))
+                            screenToUV(mid, pu, pv);
+                    }
+                }
             }
             bool conflict = isConflict(c.id);
             const bool skipped = skipped_.find(c.id) != skipped_.end();
@@ -8378,8 +8540,14 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             ImU32 tc = conflict ? dimErrCol : skipped ? col(pal.statusWarn) :
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
-            drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
-            drawn.push_back({&c, pu, pv, conflict, hit});
+            drawDimension(dl, c, lc, tc, false, pu, pv, &hit, &labels);
+            if (darkCanvas()) {   // the outline needs the segments the first draw reports
+                for (int s = 0; s < hit.nSeg; ++s)
+                    dl->AddLine(hit.seg[s][0], hit.seg[s][1], col(pal.viewportMid, 0.75f),
+                                4.0f * ui::uiScale);
+                drawDimension(dl, c, lc, tc, false, pu, pv, &hit, nullptr, hit.textShift);
+            }
+            drawn.push_back({&c, pu, pv, conflict, std::move(hit)});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
         // equals, nearest wins (text: distance to box center; line: perpendicular distance).
@@ -8414,21 +8582,54 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     bestLine2 = ld2; newHover = h.cid;
                 }
             }
+            // A dimension's line gives way to sketch geometry it runs along or crosses; its text
+            // is always there to grab it by.
+            std::string handle; float hu, hv;
+            if (!haveText && !newHover.empty() &&
+                (hitTestHandle(m, handle, hu, hv) > 0 || hitTestEntity(m, 6.0f) >= 0))
+                newHover.clear();
+        }
+        // Relation badges keep clear of the dimensions; re-place them when one moved.
+        sketchbadge::Obstacles dims;
+        for (const auto& d : drawn) {
+            dims.boxes.push_back(d.hit.textMin);
+            dims.boxes.push_back(d.hit.textMax);
+            for (int k = 0; k < d.hit.nSeg; ++k) {
+                dims.segments.push_back(d.hit.seg[k][0]);
+                dims.segments.push_back(d.hit.seg[k][1]);
+            }
+        }
+        const auto same = [](const std::vector<ImVec2>& a, const std::vector<ImVec2>& b) {
+            return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                              [](const ImVec2& p, const ImVec2& q) { return p.x == q.x && p.y == q.y; });
+        };
+        if (!same(dims.boxes, dimObstacles_.boxes) || !same(dims.segments, dimObstacles_.segments)) {
+            dimObstacles_ = std::move(dims);
+            badgesRevision_ = size_t(-1);
         }
         // Re-draw the hovered dim on top in the hover color (exact overlap with its first pass).
         if (!newHover.empty()) {
             for (const auto& d : drawn) {
                 if (d.c->id != newHover) continue;
-                drawDimension(dl, *d.c, dimHoverCol, dimHoverCol, true, d.pu, d.pv);
+                DimHit hovered;
+                drawDimension(dl, *d.c, dimHoverCol, dimHoverCol, true, d.pu, d.pv,
+                              &hovered, nullptr, d.hit.textShift);
                 break;
             }
         }
         dimHoverCid_ = newHover;
+        for (auto& d : drawn) {
+            if (d.hit.text.empty()) continue;
+            if (d.hit.cid == newHover) d.hit.textColor = dimHoverCol;
+            dimLabels.push_back(std::move(d.hit));
+        }
     }
 
-    if (!panelHoverRel_.empty()) {
+    // Show what a relation ties together while its row or its badge is hovered.
+    if (const std::string& relation = panelHoverRel_.empty() ? hoverRelCid_ : panelHoverRel_;
+        !relation.empty()) {
         for (const auto& c : cons_) {
-            if (c.id != panelHoverRel_) continue;
+            if (c.id != relation) continue;
             for (const auto& h : c.refs) {
                 const auto* e = entById(skBaseId(h));
                 if (h == "axis.h" || h == "axis.v") {
@@ -8579,9 +8780,10 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             else { selIds_.clear(); selRelIds_.clear(); selRelIds_.push_back(cid); }
         };
 
-        // ---- C51: hover target (what a click will grab). Priority handle > relation badge >
-        // entity (or its dwelled loop) > region interior > datum axis. Computed once and reused
-        // for the pre-highlight AND the press, so the cursor's affordance and its action always agree.
+        // ---- C51: hover target (what a click will grab). Priority relation badge
+        // (never drawn over geometry) > point handle > entity (or its dwelled loop) > datum axis >
+        // region interior: the smaller target wins, so a large one never hides it. Computed once and
+        // reused for the pre-highlight AND the press, so the affordance and the action always agree.
         bool idleHover = imgHovered && !dragging_ && !boxSelecting_ && !groupDragging_ &&
                          !dragArmed_ && !groupDragArmed_ && !dimDragging_ && dimHoverCid_.empty();
         std::string hovHandle; float hovHu = 0, hovHv = 0;
@@ -8589,32 +8791,32 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         ImVec2 hovAxisA, hovAxisB;
         int hovRegion = -1;
         if (idleHover) {
-            if (hitTestHandle(io.MousePos, hovHandle, hovHu, hovHv) > 0) {
+            if (const int rb = hitTestRelationBadge(io.MousePos); rb >= 0) {
+                hovRel = relHits_[rb].cid;
+            } else if (hitTestHandle(io.MousePos, hovHandle, hovHu, hovHv) > 0) {
                 // point handle wins
+            } else if (const int ei = hitTestEntity(io.MousePos); ei >= 0) {
+                hovEnt = ents_[ei].id;
+                // Dragging a circle's or arc's edge resizes it; a click still selects it.
+                if (ents_[ei].type == "circle" || ents_[ei].type == "arc") hovHandle = hovEnt + ".rim";
             } else {
-                int rb = hitTestRelationBadge(io.MousePos);
-                if (rb >= 0) hovRel = relHits_[rb].cid;
-                else {
-                    int ei = hitTestEntity(io.MousePos);
-                    if (ei >= 0) hovEnt = ents_[ei].id;
-                    else {
-                        int r = hitTestRegion(io.MousePos);
-                        if (regionValid(r)) hovRegion = r;
-                        else {
-                            // No sketch geometry under the cursor — allow selecting a drawn
-                            // datum axis (X/Y/Z + injected auto axes) as a sketch reference,
-                            // same idea as the virtual "origin" handle. Uses the shared
-                            // hitTestDatumAxis (renderer refDatums Kind::Axis).
-                            std::string axFid, axName;
-                            ImVec2 aa, ab;
-                            if (hitTestDatumAxis(st, io.MousePos, imgMin, vw, vh,
-                                                 aa, ab, axFid, axName)) {
-                                hovAxis = axFid;
-                                hovAxisA = aa; hovAxisB = ab;
-                            }
-                        }
+                const int r = hitTestRegion(io.MousePos);
+                // A drawn datum axis (X/Y/Z + injected auto axes) as a sketch reference, same idea
+                // as the virtual "origin" handle. Over a profile it takes a closer hit, so the
+                // profile stays easy to grab.
+                std::string axFid, axName;
+                ImVec2 aa, ab;
+                if (hitTestDatumAxis(st, io.MousePos, imgMin, vw, vh, aa, ab, axFid, axName)) {
+                    const float len = std::hypot(ab.x - aa.x, ab.y - aa.y);
+                    const float off = std::fabs((ab.x - aa.x) * (io.MousePos.y - aa.y) -
+                                                (ab.y - aa.y) * (io.MousePos.x - aa.x)) /
+                                      std::fmax(1e-3f, len);
+                    if (!regionValid(r) || off < 5.0f * ui::uiScale) {
+                        hovAxis = axFid;
+                        hovAxisA = aa; hovAxisB = ab;
                     }
                 }
+                if (hovAxis.empty() && regionValid(r)) hovRegion = r;
             }
         }
         hoverRelCid_ = hovRel;   // feeds the badge tint on the next frame's render pass
@@ -8636,13 +8838,16 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
 
         // The loop a click would grab: a hovered interior immediately, else a dwelled edge's loop.
         int effRegion = hovRegion >= 0 ? hovRegion : entityLoopRegion_;
+        const bool hovRim = !hovEnt.empty() && !hovHandle.empty();
+        if (hovRim && effRegion >= 0) hovHandle.clear();   // the dwelled loop takes the click
 
         // ---- C51: pre-highlight — outline exactly what a click will select, drawn on top. ----
         const ImU32 hiCol = canvasAccent();
         const float hiTh = 2.6f * ui::uiScale;
-        if (!hovHandle.empty()) {
-            dl->AddCircle(uvToScreen(hovHu, hovHv), 6.0f * ui::uiScale, col(pal.hoverHighlight),
-                          0, 2.0f * ui::uiScale);
+        if (!hovHandle.empty() && !hovRim) {
+            const ImVec2 p = uvToScreen(hovHu, hovHv);
+            dl->AddCircleFilled(p, 4.0f * ui::uiScale, hiCol);
+            dl->AddCircle(p, 8.0f * ui::uiScale, hiCol, 0, 2.0f * ui::uiScale);
             st.requestCursor(ui::CursorKind::Hand);
         } else if (effRegion >= 0) {
             for (const auto& id : regions_[effRegion].ids)
@@ -11154,10 +11359,19 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         }
     }
 
+    // Paint after every extension line, leader and entity highlight. Even in a
+    // fully occupied neighborhood no stroke can run through a dimension value.
+    for (const DimHit& h : dimLabels) {
+        const float pad = ui::metrics::px(4);
+        const ImVec2 pos{h.textMin.x + pad, h.textMin.y + pad};
+        labelChip(dl, pos, {h.textMax.x - pad, h.textMax.y - pad});
+        dl->AddText(pos, h.textColor, h.text.c_str());
+    }
+
     // ---- per-tool cursor badge ----
     // The armed tool's ribbon icon rides below-right of the OS crosshair (the SolidWorks
     // pencil-glyph affordance) so the active tool is always visible at the cursor. SDF draw
-    // with a light canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
+    // with a canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
     // Drawn last (still clipped to the image) so no sketch ink paints over it.
     if (tool_ != SketchTool::None && imgHovered && !pastePlacing_) {
         const char* cmd = activeToolCmd();

@@ -86,6 +86,8 @@
       "mesh_quality",
       "mesh_sector",
       "mesher_advanced",
+      "mesher_contact",
+      "mesher_thin_parts",
       "modal",
       "overlay_surface",
       "structural",
@@ -108,6 +110,7 @@
       "topopt_elastic",
       "topopt_flow",
       "topopt_model",
+      "topopt_multiphysics",
       "topopt_optimizer",
       "topopt_run",
       "topopt_spectral",
@@ -220,6 +223,12 @@
     "ipc_transport_windows": [
       "test_ipc_transport_win"
     ],
+    "mesher_contact": [
+      "test_mesher_advanced"
+    ],
+    "mesher_thin_parts": [
+      "test_mesher_advanced"
+    ],
     "probe": [
       "chudware_probe"
     ],
@@ -231,6 +240,7 @@
   },
   "host": {
     "sketch": [
+      "test_sketch_badge_layout",
       "test_sketch_consumers",
       "test_sketch_model_snap"
     ],
@@ -246,6 +256,8 @@
       "test_re_points",
       "test_ref_datum_geom",
       "test_splat_renderer",
+      "test_label_layout",
+      "test_pipe_geom",
       "test_scalar_probe",
       "test_tess_catchup"
     ],
@@ -295,6 +307,7 @@
       "test_background_read",
       "test_clipboard_image",
       "test_command_capability",
+      "test_command_match",
       "test_idle_wait",
       "test_latest_file_write",
       "test_model_probe_schedule",
@@ -448,6 +461,7 @@
       "services/mcp/test_cam_tools.py",
       "services/mcp/test_dfm_reinforce.py",
       "services/mcp/test_dfm_rows_additive.py",
+      "services/mcp/test_dfm_rows_dmls.py",
       "services/mcp/test_dfm_rows_machining.py",
       "services/mcp/test_dfm_rows_molding.py",
       "services/mcp/test_dfm_rows_sheetmetal.py",
@@ -516,6 +530,7 @@
       "services/mcp/test_cad_render_tools_bc.py",
       "services/mcp/test_closeup_camera.py",
       "services/mcp/test_inspect_tools.py",
+      "services/mcp/test_measure_view.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
       "services/mcp/test_render_resources.py",
@@ -567,7 +582,8 @@
       "services/test_worker_activity.py",
       "services/test_worker_ping.py",
       "services/test_worker_stream.py",
-      "web"
+      "web",
+      "testdata/samples"
     ],
     "gui": [
       "assets",

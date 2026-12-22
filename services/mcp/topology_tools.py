@@ -191,16 +191,22 @@ def _run(study, doc_id, study_id, name, background, notes: list) -> dict:
     topo.require_topology_settings(canonical, combo)
     physics = settings["physics"]
     topo.require_run_inputs(canonical, physics)
-    material = topo.run_material(canonical.get("material"), physics, _named_material, notes)
-    try:
-        check_material_units(material)
-    except ValueError as exc:
-        raise topo.TopologyInputError("invalid_input", str(exc), "study.material") from None
+    sims = topo.simulations_of(canonical)
+    material = topo.run_material(canonical.get("material"), physics, _named_material, notes,
+                                 elastic=any(s["physics"] in topo.STRUCTURAL_PHYSICS
+                                             for s in sims) if sims else None)
+    sim_materials = topo.simulation_materials(canonical, material, _named_material, notes)
+    for where, props in [("study.material", material)] + [
+            (f"simulations[{i}].material", m) for i, m in enumerate(sim_materials)]:
+        try:
+            check_material_units(props)
+        except ValueError as exc:
+            raise topo.TopologyInputError("invalid_input", str(exc), where) from None
     # Every selector resolves against the live document HERE, before anything is written:
     # the child shares no document table and a bad pick must fail this call, not the job.
     envelope = topo.build_envelope(canonical, settings=settings, material=material,
                                    resolve=_resolver(d), step_path="", result_dir="",
-                                   notes=notes)
+                                   notes=notes, simulation_materials=sim_materials)
 
     run_id = topo.new_run_id()
     run_dir = topo.allocate_run_dir(canonical["name"], run_id,
@@ -221,6 +227,7 @@ def _run(study, doc_id, study_id, name, background, notes: list) -> dict:
         "run_id": run_id, "doc_id": d, "submitted_utc": started, "study": snapshot,
         "settings": settings, "capability": combo, "material": material, "notes": notes})
     label = (f"{settings['method']} {physics}"
+             + (f" ({len(sims)} simulations)" if sims else "")
              + (f" vf={settings['volume_fraction']:g}"
                 if isinstance(settings.get("volume_fraction"), (int, float)) else ""))
     canonical["last_job"] = {"run_id": run_id, "state": "submitting",
@@ -461,6 +468,8 @@ def _collect(st: dict, raw: Optional[dict], state: str) -> dict:
            "feasible": oc["feasible"], "termination": oc["termination"],
            "print_ready": compact["manufacturing"]["print_ready"] is True,
            "artifact_dir": run_dir, "paths": list(evidence["paths"]), "result": compact}
+    if compact.get("simulations"):
+        out["simulations"] = topo.simulations_digest(compact)
     if state == simjobs.DONE and "print_handoff" in compact:
         out["print_handoff"] = compact["print_handoff"]
     if state != simjobs.DONE:
@@ -510,7 +519,10 @@ def register_topology_tools(mcp: FastMCP) -> None:
         material; "fluid" budgets channels for flow/cht — rho=1 is always solid),
         `objectives` (first = default), `limits` (optional response-limit keys) and
         `parameters` (accepted topology{} keys) plus solver `defaults`. Only listed,
-        supported pairs can run; nothing else is offered. `boundaries` lists which study
+        supported pairs can run; nothing else is offered. `capabilities.multiphysics` is the
+        same for one design driven by several simulations: its `combinations`, the
+        objectives and limits each simulation may carry, and the `coupling` rules
+        (temperature_from, pressure_from). `boundaries` lists which study
         sections each physics consumes, including build_plate. `print_processes` lists
         shared print presets (id, label, process, description, topology). When the engine
         build has no topology solver this returns ok:false, code
@@ -531,6 +543,7 @@ def register_topology_tools(mcp: FastMCP) -> None:
                  *(["flow"] if p in topo.FLOW_PHYSICS else []),
                  "preserve", "exclude", "build_plate"])
             for p in topo.PHYSICS}
+        boundaries[topo.MULTIPHYSICS] = ["simulations", "preserve", "exclude", "build_plate"]
         return _dumps({"ok": True, "available": True, "capabilities": caps,
                        "supported_pairs": pairs, "boundaries": boundaries,
                        "print_processes": [
@@ -595,6 +608,8 @@ def register_topology_tools(mcp: FastMCP) -> None:
                            dissipation; volume_fraction budgets FLUID
           cht              flow{... fluid_k_w_mk, fluid_cp_j_kgk} AND thermal{loads};
                            mean_temperature; volume_fraction budgets FLUID
+          multiphysics     simulations:[...], each with its own sections above; one design
+                           meets every limit of every simulation at once (simp/ramp)
           fixtures: [{faces:[sel], dofs?:[0,1,2]}]   (dofs omitted = all; [2] = Z only)
           loads: [{faces:[sel], type:"force", vec:[fx,fy,fz]} | {faces, type:"pressure",
                   magnitude: MPa inward}]
@@ -605,6 +620,51 @@ def register_topology_tools(mcp: FastMCP) -> None:
           flow: {viscosity_pa_s, density_kg_m3, inlets:[{faces, velocity_m_s:[3],
                  temperature_c?}], outlets:[{faces, pressure_pa}], walls?:[{faces}],
                  fluid_k_w_mk?, fluid_cp_j_kgk?, brinkman_max?, reference_length_mm?}
+
+        Several simulations of one part (topology.physics "multiphysics")
+          simulations: [{name, physics (any of the seven), objective?, weight? (>=0, default
+            1; 0 = limits only), limits?: {stress_limit_mpa, max_displacement_mm,
+            max_temperature_c, min_frequency_hz, min_buckling_factor, max_pressure_drop_pa
+            as that physics offers}, material?: {only what differs, e.g. hot E_mpa},
+            temperature_from?, pressure_from?, fixtures?, loads?, load_cases?, thermal?,
+            flow?}]. Limits and boundaries go in the simulations; topology{} keeps the
+            shared design settings, and volume_fraction budgets solid.
+          objective: mass (lightest part within every limit; needs a limit), weighted_sum
+            (default; weights times each objective relative to the start) or worst_case.
+          Coupling: a thermomechanical simulation takes its temperature from a thermal or cht
+            simulation (temperature_from) and its fluid pressure from a flow or cht one
+            (pressure_from), by name; it then needs only thermal.reference_temperature_c.
+          The finished job's `simulations` object gives, per simulation name, its objective
+            at the start and end and every limit, for the optimized design and re-solved on
+            the reconstructed part. Quote summary.mass_reconstructed_g as the part's mass;
+            mass_final_g counts partly dense elements.
+          Engine coolant and combustion gas are far above the flow/cht range (Re <= 1):
+            model them as thermal convection loads with film coefficients from a heat-
+            transfer correlation, and gas pressure as pressure loads.
+
+        Rocket chamber example (axis Z; pick the faces on the actual part)
+          run_topology_optimization(study={"name": "Chamber jacket",
+            "material": {"E_mpa": 128000, "nu": 0.33, "density_g_cm3": 8.9, "k_w_mk": 320,
+                         "alpha_per_k": 1.7e-5}, "mesh_target_mm": 2,
+            "topology": {"physics": "multiphysics", "method": "simp", "objective": "mass",
+                         "volume_fraction": 1.0, "max_iterations": 120},
+            "preserve": [{"faces": ["<hot wall>"], "thickness_mm": 1.5}],
+            "simulations": [
+              {"name": "heat", "physics": "thermal", "limits": {"max_temperature_c": 500},
+               "thermal": {"loads": [
+                 {"faces": ["<hot wall>"], "type": "flux", "magnitude_w_m2": 4e6},
+                 {"faces": ["<jacket wall>"], "type": "convection", "h_w_m2k": 40000,
+                  "ambient_c": 60}]}},
+              {"name": "hot fire", "physics": "thermomechanical", "temperature_from": "heat",
+               "material": {"E_mpa": 95000}, "limits": {"stress_limit_mpa": 180},
+               "fixtures": [{"faces": ["top"]}],
+               "loads": [{"faces": ["<hot wall>"], "type": "pressure", "magnitude": 3}],
+               "thermal": {"reference_temperature_c": 20}},
+              {"name": "proof", "physics": "structural", "limits": {"stress_limit_mpa": 250},
+               "fixtures": [{"faces": ["top"]}],
+               "loads": [{"faces": ["<hot wall>"], "type": "pressure", "magnitude": 4.5}]},
+              {"name": "vibration", "physics": "modal", "limits": {"min_frequency_hz": 400},
+               "fixtures": [{"faces": ["top"]}]}]})
 
         Structural example
           run_topology_optimization(study={"name": "Bracket topology",

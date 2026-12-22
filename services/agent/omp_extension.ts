@@ -270,8 +270,35 @@ const REQUEST_TIMEOUT_MS = 5000;
 // finished call's state, so the re-sent poll would lose the result.
 const POLL_TIMEOUT_MS = 60_000;
 
+// On a loaded machine every pipe can be busy for a moment, and Windows then refuses the connection
+// at once. The check before each model call used to end the whole turn on one such refusal.
+// A request that never connected was not delivered, so any action may be sent again. These may
+// also be sent again after the server timed out or was busy: repeating them changes nothing.
+const REPEATABLE = new Set(["bootstrap", "tool_ack", "model_policy"]);
+const REPEATABLE_RETRY_MS = 30_000;
+const UNDELIVERED_RETRY_MS = 2000;
+
+class BridgeFailure extends Error {
+  constructor(message: string, readonly kind: "undelivered" | "transient") { super(message); }
+}
+
 async function request<T>(action: string, params: object = {},
     wait: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+  const repeatable = REPEATABLE.has(action);
+  const deadline = Date.now() + (repeatable ? REPEATABLE_RETRY_MS : UNDELIVERED_RETRY_MS);
+  while (true) {
+    try {
+      return await requestOnce<T>(action, params, wait);
+    } catch (error) {
+      if (!(error instanceof BridgeFailure) || (error.kind === "transient" && !repeatable) ||
+          wait.signal?.aborted || Date.now() >= deadline) throw error;
+      await sleep(100);
+    }
+  }
+}
+
+async function requestOnce<T>(action: string, params: object,
+    wait: { timeoutMs?: number; signal?: AbortSignal }): Promise<T> {
   if (!endpoint || !token || !["unix", "named_pipe"].includes(transport || "")) throw new Error("bridge unavailable");
   const payload = JSON.stringify({ token, action, params }) + "\n";
   if (Buffer.byteLength(payload) > MAX_FRAME) throw new Error("bridge frame too large");
@@ -280,6 +307,7 @@ async function request<T>(action: string, params: object = {},
   const chunks: Buffer[] = [];
   let length = 0;
   let settled = false;
+  let connected = false;
   const abort = () => finish(new Error("bridge request aborted"));
   const finish = (error?: Error, value?: T) => {
     if (settled) return;
@@ -289,9 +317,10 @@ async function request<T>(action: string, params: object = {},
     if (error) reject(error);
     else resolve(value as T);
   };
-  socket.setTimeout(wait.timeoutMs ?? REQUEST_TIMEOUT_MS, () => finish(new Error("bridge timeout")));
-  socket.on("error", () => finish(new Error("bridge unavailable")));
-  socket.on("connect", () => socket.write(payload));
+  socket.setTimeout(wait.timeoutMs ?? REQUEST_TIMEOUT_MS, () =>
+    finish(new BridgeFailure("bridge timeout", connected ? "transient" : "undelivered")));
+  socket.on("error", () => finish(new BridgeFailure("bridge unavailable", connected ? "transient" : "undelivered")));
+  socket.on("connect", () => { connected = true; socket.write(payload); });
   socket.on("data", (chunk: Buffer) => {
     length += chunk.length;
     if (length > MAX_FRAME) return finish(new Error("bridge frame too large"));
@@ -302,12 +331,15 @@ async function request<T>(action: string, params: object = {},
     try {
       // The peer is the authenticated per-runtime ControlServer; each caller
       // checks the fields it needs before using a response.
-      const envelope = JSON.parse(all.subarray(0, end).toString("utf8")) as { ok: boolean; result?: T };
+      const envelope = JSON.parse(all.subarray(0, end).toString("utf8")) as { ok: boolean; result?: T; error?: { code?: string } };
+      if (!envelope.ok && ["busy", "timeout"].includes(envelope.error?.code ?? "")) {
+        return finish(new BridgeFailure(`bridge rejected request: ${envelope.error!.code}`, "transient"));
+      }
       if (!envelope.ok || !envelope.result) return finish(new Error("bridge rejected request"));
       finish(undefined, envelope.result);
     } catch { finish(new Error("invalid bridge response")); }
   });
-  socket.on("end", () => finish(new Error("bridge closed")));
+  socket.on("end", () => finish(new BridgeFailure("bridge closed", "transient")));
   if (wait.signal?.aborted) abort();
   else wait.signal?.addEventListener("abort", abort, { once: true });
   return promise;
@@ -884,6 +916,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
       const description = item.description.replace(/^Session tool names: [^\n]*$/m,
         "Enabled session tools are available via `await tool.<name>(args)`, which returns {text, details}; " +
         "run `<name> --help` in bash for a tool's arguments. " +
+        "A Python forwarding helper needs a positional-only selector, `async def cad(tool_name, /, **args)`: many CAD tools take `name=`. " +
         "tool.X failing with 'registered but not available' means call enable_tools(tools=[...]) first. " +
         "A refused CAD call returns details {ok:false, error, ...}: check ok first; oversized results are at details._truncated.full_result.");
       if (description === item.description) return tool;

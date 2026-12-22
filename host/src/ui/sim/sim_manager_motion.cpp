@@ -12,6 +12,7 @@
 #include "../../renderer.h"
 #include "../anim.h"
 #include "../asm_panels.h"
+#include "../feature_tree.h"
 
 namespace ui {
 
@@ -1102,6 +1103,302 @@ void SimManager::tickMotion(AppState &st) {
   applyMotionFrame(st, s, s.motionFrame);
 }
 
+// ---------- drawMotionForces (joint reactions: masses, loads, damping)
+// ----------------
+
+void SimManager::drawMotionForces(AppState &st, Study &s, const std::string &clicked,
+                                  bool &changed) {
+  const nlohmann::json *stored = motionDynamics(s);
+  const auto store = [&](nlohmann::json value) {
+    // The typed fields stay authoritative; this native member lives beside them.
+    if (!s.definition.is_object())
+      s.typedBaseline = s.definition = studyToJson(s);
+    auto &motion = s.definition["motion"];
+    if (!motion.is_object())
+      motion = s.typedBaseline.value("motion", nlohmann::json::object());
+    motion["dynamics"] = std::move(value);
+    changed = true;
+  };
+  if (!kit::cardBegin("joint_forces", "Joint forces", "load_force")) {
+    kit::cardEnd();
+    return;
+  }
+  bool on = stored != nullptr;
+  if (kit::fieldCheckbox("forces_on", "Calculate joint forces", &on,
+                         kit::FieldOpts().withTip(
+                             "Also solve the force and moment every joint carries through the sweep, "
+                             "from masses, gravity, loads and damping."))) {
+    auto &kept = motionForcesOff_[s.id];
+    if (on) {
+      store(kept.is_object() ? kept : nlohmann::json{{"duration_s", 1.0}, {"gravity", {0.0, 0.0, -9.81}}});
+    } else {
+      kept = *stored;
+      s.definition["motion"].erase("dynamics");
+      changed = true;
+      if (motionTool_ != MotionTool::Drive)
+        motionTool_ = MotionTool::None;
+    }
+    kit::cardEnd();
+    return;
+  }
+  if (!on) {
+    kit::dimText("Off: this study checks motion and interference only.");
+    kit::cardEnd();
+    return;
+  }
+
+  nlohmann::json dyn = *stored;
+  bool edited = false;
+  const bool us = unitSys(st).us;
+  const auto vec = [](const nlohmann::json &v, double out[3]) {
+    for (int k = 0; k < 3; ++k)
+      out[k] = v.is_array() && v.size() == 3 && v[k].is_number() ? v[k].get<double>() : 0.0;
+  };
+  {
+    kit::FieldGroup group("forces_fields", "Default density");
+    double duration = sim::jnum(dyn, "duration_s", 1.0);
+    if (kit::fieldNumber("duration", "Sweep time", &duration,
+                         kit::FieldOpts().withUnit(kit::Unit::s).withMin(0.001).withTip(
+                             "Real time from the first sample to the last. Inertia forces grow with "
+                             "the square of the speed this sets."))) {
+      dyn["duration_s"] = duration;
+      edited = true;
+    }
+    double gravity[3] = {0.0, 0.0, -9.81};
+    if (dyn.contains("gravity"))
+      vec(dyn["gravity"], gravity);
+    if (kit::fieldVec3("gravity", "Gravity", gravity,
+                       kit::FieldOpts().withUnit(kit::Unit::m_s2).withGroupCommit().withTip(
+                           "In assembly axes."))) {
+      dyn["gravity"] = {gravity[0], gravity[1], gravity[2]};
+      edited = true;
+    }
+    // The engine refuses a component it cannot weigh and names it; show that where it is fixed.
+    const bool needsDensity = s.summary.find("default_density_g_cm3") != std::string::npos;
+    bool haveDensity = sim::jhas(dyn, "default_density_g_cm3");
+    double density = sim::jnum(dyn, "default_density_g_cm3", 0.0);
+    if (kit::fieldNumber("default_density", "Default density", &density,
+                         kit::FieldOpts().withUnit(kit::Unit::g_cm3).withMin(0.0).withPresent(&haveDensity)
+                             .withHint("Component materials")
+                             .withIssue(needsDensity ? "A component has no material. Enter a density, or give "
+                                                       "it a mass below." : nullptr)
+                             .withTip("Used only for components that have no material of their own."))) {
+      if (haveDensity && density > 0.0)
+        dyn["default_density_g_cm3"] = density;
+      else
+        dyn.erase("default_density_g_cm3");
+      edited = true;
+    }
+    const auto damping = dyn.value("damping", nlohmann::json::object());
+    double linear = sim::jnum(damping, "linear_ns_per_m", 0.0);
+    double angular = sim::jnum(damping, "angular_nms_per_rad", 0.0);
+    if (kit::fieldNumber("damp_lin", "Linear damping", &linear,
+                         kit::FieldOpts().withUnit("N\xC2\xB7s/m").withMin(0.0))) {
+      dyn["damping"]["linear_ns_per_m"] = linear;
+      edited = true;
+    }
+    if (kit::fieldNumber("damp_ang", "Angular damping", &angular,
+                         kit::FieldOpts().withUnit("N\xC2\xB7m\xC2\xB7s/rad").withMin(0.0))) {
+      dyn["damping"]["angular_nms_per_rad"] = angular;
+      edited = true;
+    }
+  }
+
+  // One tool applies one value to every component clicked.
+  const auto &tree = st.docMirror.tree();
+  const auto component = [&](const std::string &id) -> const nlohmann::json * {
+    for (const auto &c : sim::jarr(tree, "components"))
+      if (sim::jstr(c, "id") == id && !simJsonBool(c, "suppressed", false))
+        return &c;
+    return nullptr;
+  };
+  const auto nameOf = [&](const std::string &id) {
+    const auto *c = component(id);
+    return c ? sim::jstr(*c, "name", id) : id + " (missing)";
+  };
+  const auto apply = [&](const std::string &id) {
+    const auto *c = component(id);
+    if (!c)
+      return;
+    if (motionTool_ == MotionTool::Load) {
+      if (simJsonBool(*c, "fixed", false)) {
+        st.toast(ui::ToastLevel::Info, nameOf(id) + " is fixed: a load on it reaches no joint.");
+        return;
+      }
+      auto &loads = dyn["loads"];
+      if (!loads.is_array())
+        loads = nlohmann::json::array();
+      nlohmann::json *load = nullptr;
+      for (auto &l : loads)
+        if (sim::jstr(l, "component") == id)
+          load = &l;
+      if (!load) {
+        loads.push_back({{"component", id}});
+        load = &loads.back();
+      }
+      (*load)["force_n"] = {motionToolForce_[0], motionToolForce_[1], motionToolForce_[2]};
+    } else {
+      const bool mass = motionTool_ == MotionTool::Mass;
+      dyn[mass ? "masses" : "densities"][id] = mass ? motionToolMass_ : motionToolDensity_;
+      if (dyn.contains(mass ? "densities" : "masses"))   // the solver reads one of the two
+        dyn[mass ? "densities" : "masses"].erase(id);
+    }
+    edited = true;
+    // A 3D click can land while the list and the assigned values are scrolled away.
+    st.toast(ui::ToastLevel::Success, std::string(motionTool_ == MotionTool::Load   ? "Load"
+                                                  : motionTool_ == MotionTool::Mass ? "Mass" : "Density") +
+                                          " applied to " + nameOf(id) + ".");
+  };
+
+  kit::gapRow();
+  kit::sectionHeader("Components");
+  struct ToolButton { MotionTool tool; const char *label, *tip; };
+  static const ToolButton kTools[] = {
+      {MotionTool::Load, "Load###tool_load", "Then click components: a force at the center of mass."},
+      {MotionTool::Mass, "Mass###tool_mass", "Then click components: replaces the mass from their material."},
+      {MotionTool::Density, "Density###tool_density", "Then click components: replaces their material's density."}};
+  std::string target = clicked;
+  for (const auto &tool : kTools) {
+    if (&tool != kTools)
+      ImGui::SameLine();
+    const bool active = motionTool_ == tool.tool;
+    if (active ? kit::primaryButton(tool.label) : kit::secondaryButton(tool.label)) {
+      motionTool_ = active ? MotionTool::None : tool.tool;
+      if (!active)
+        target = std::exchange(motionComponent_, std::string());   // selected first, tool second
+    }
+    kit::itemTooltip(active ? "Click again to stop." : tool.tip);
+  }
+  const bool assigning = motionTool_ == MotionTool::Load || motionTool_ == MotionTool::Mass ||
+                         motionTool_ == MotionTool::Density;
+  if (assigning) {
+    kit::FieldGroup group("tool_fields", "Density");
+    if (motionTool_ == MotionTool::Load)
+      kit::fieldVec3("tool_force", "Force", motionToolForce_,
+                     sim::fieldU("N", us).withTip("In assembly axes, applied to each component you click."));
+    else if (motionTool_ == MotionTool::Mass)
+      kit::fieldNumber("tool_mass", "Mass", &motionToolMass_,
+                       sim::fieldU("kg", us).withMin(1e-9).withTip("Applied to each component you click."));
+    else
+      kit::fieldNumber("tool_density", "Density", &motionToolDensity_,
+                       kit::FieldOpts().withUnit(kit::Unit::g_cm3).withMin(1e-6).withTip(
+                           "Applied to each component you click."));
+  }
+  kit::dimText(assigning ? "Click components in the list or the 3D view. Esc stops."
+                         : "Pick a tool, then click components in the list or the 3D view.");
+
+  const auto &masses = sim::jobj(dyn, "masses"), &densities = sim::jobj(dyn, "densities");
+  std::string rowClicked;
+  for (const auto &c : sim::jarr(tree, "components")) {
+    if (!c.is_object() || simJsonBool(c, "suppressed", false))
+      continue;
+    const std::string id = sim::jstr(c, "id"), name = sim::jstr(c, "name", id);
+    const bool fixed = simJsonBool(c, "fixed", false);
+    const std::string meta = sim::jhas(masses, id.c_str()) ? sim::qtyU(masses, id.c_str(), "kg", us)
+                             : sim::jhas(densities, id.c_str())
+                                 ? kit::fmtQuantity(sim::jnum(densities, id.c_str()), kit::unitText(kit::Unit::g_cm3))
+                                 : std::string("Material");
+    kit::RowStyle style;
+    style.icon = "insert_component";
+    style.secondary = fixed ? "Fixed" : nullptr;
+    style.meta = meta.c_str();
+    style.selected = !assigning && motionComponent_ == id;
+    style.disabled = fixed && motionTool_ == MotionTool::Load;
+    style.tooltip = style.disabled ? "A load on a fixed component reaches no joint."
+                    : assigning ? "Click to apply here." : "Click to select, then pick a tool.";
+    ImGui::PushID(id.c_str());
+    if (kit::row("force_component", name.c_str(), style))
+      rowClicked = id;
+    ImGui::PopID();
+  }
+  if (!rowClicked.empty()) {
+    if (assigning)
+      target = rowClicked;
+    else {
+      st.selection.clear();   // the list and the 3D view pick the same one component
+      motionComponent_ = motionComponent_ == rowClicked ? std::string() : rowClicked;
+    }
+  }
+  if (assigning && !target.empty())
+    apply(target);
+  kit::cardEnd();
+
+  // What has been assigned, each editable and removable in place.
+  for (const char *key : {"masses", "densities"}) {
+    const bool mass = key[0] == 'm';
+    const auto values = sim::jobj(dyn, key);
+    for (auto it = values.begin(); it != values.end(); ++it) {
+      ImGui::PushID(key);
+      ImGui::PushID(it.key().c_str());
+      bool removed = false;
+      const std::string title = (mass ? "Mass \xC2\xB7 " : "Density \xC2\xB7 ") + nameOf(it.key());
+      if (kit::removableCard("assigned", title.c_str(), "insert_component", nullptr, "Remove this value", &removed)) {
+        kit::FieldGroup group("fields", "Density");
+        double value = it.value().is_number() ? it.value().get<double>() : 0.0;
+        if (kit::fieldNumber("value", mass ? "Mass" : "Density", &value,
+                             (mass ? sim::fieldU("kg", us) : kit::FieldOpts().withUnit(kit::Unit::g_cm3))
+                                 .withMin(mass ? 1e-9 : 1e-6)
+                                 .withIssue(component(it.key()) ? nullptr
+                                                                : "This component is gone. Remove this value."))) {
+          dyn[key][it.key()] = value;
+          edited = true;
+        }
+      }
+      kit::cardEnd();
+      ImGui::PopID();
+      ImGui::PopID();
+      if (removed) {
+        dyn[key].erase(it.key());
+        edited = true;
+      }
+    }
+    if (dyn.contains(key) && dyn[key].empty())
+      dyn.erase(key);
+  }
+  int removeLoad = -1;
+  for (int i = 0; i < static_cast<int>(sim::jarr(dyn, "loads").size()); ++i) {
+    auto &load = dyn["loads"][i];
+    const std::string id = sim::jstr(load, "component");
+    ImGui::PushID("load");
+    ImGui::PushID(i);
+    bool removed = false;
+    if (kit::removableCard("assigned", ("Load \xC2\xB7 " + nameOf(id)).c_str(), "load_force", nullptr,
+                           "Remove this load", &removed)) {
+      kit::FieldGroup group("fields", "Torque");
+      double force[3], torque[3];
+      vec(load.value("force_n", nlohmann::json()), force);
+      vec(load.value("torque_nm", nlohmann::json()), torque);
+      const auto *c = component(id);
+      if (kit::fieldVec3("force", "Force", force,
+                         sim::fieldU("N", us)
+                             .withIssue(!c ? "This component is gone. Remove this load."
+                                        : simJsonBool(*c, "fixed", false)
+                                            ? "This component is fixed. Remove this load."
+                                            : nullptr)
+                             .withTip("At the center of mass, in assembly axes."))) {
+        load["force_n"] = {force[0], force[1], force[2]};
+        edited = true;
+      }
+      if (kit::fieldVec3("torque", "Torque", torque,
+                         sim::fieldU("N m", us).withTip("In assembly axes."))) {
+        load["torque_nm"] = {torque[0], torque[1], torque[2]};
+        edited = true;
+      }
+    }
+    kit::cardEnd();
+    ImGui::PopID();
+    ImGui::PopID();
+    if (removed)
+      removeLoad = i;
+  }
+  if (removeLoad >= 0) {
+    dyn["loads"].erase(removeLoad);
+    edited = true;
+  }
+  if (edited)
+    store(std::move(dyn));
+}
+
 // ---------- drawMotionForm (setup pane)
 // ------------------------------------------------
 
@@ -1158,9 +1455,54 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
     changed = save = true;
   };
 
+  // A component clicked in the 3D view is this form's click target: with a tool active it is
+  // consumed by the tool, otherwise it is remembered so the next tool applies to it.
+  if (motionToolStudyId_ != s.id) {
+    motionToolStudyId_ = s.id;
+    motionTool_ = MotionTool::None;
+    motionComponent_.clear();
+  }
+  if (locked || (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() &&
+                 !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)))
+    motionTool_ = MotionTool::None;
+  std::string clicked;
+  if (!locked && !st.selection.empty())
+    if (const auto *component =
+            featureTreeAssemblyComponent(st.docMirror.tree(), st.selection.items().back().hit.body_id)) {
+      clicked = sim::jstr(*component, "id");
+      motionComponent_ = clicked;
+      if (motionTool_ != MotionTool::None) {
+        motionComponent_.clear();
+        st.selection.clear();
+      }
+    }
+  const auto driveComponent = [&](const std::string &id) {
+    for (const auto &joint : joints)
+      if ((joint.components[0] == id || joint.components[1] == id) &&
+          std::none_of(s.motionDrivers.begin(), s.motionDrivers.end(),
+                       [&](const MotionDriver &d) { return d.mateId == joint.id; })) {
+        addJoint(joint.id, s.motionDrivers.size());
+        st.toast(ui::ToastLevel::Info, "Driving " + motionJointBase(joint, true) + ".");
+        return;
+      }
+    st.toast(ui::ToastLevel::Info, "That component has no undriven Angle or Distance joint.");
+  };
+
   takeFocus("drivers");
   if (kit::cardBegin("available_joints", "Available joints", "mate")) {
-    kit::dimText("Click a joint to add a driver, or drag it into the driver list.");
+    const bool picking = motionTool_ == MotionTool::Drive;
+    if (picking ? kit::primaryButton("Picking\xE2\x80\xA6###pick_joint")
+                : kit::secondaryButton("Pick in 3D view###pick_joint")) {
+      motionTool_ = picking ? MotionTool::None : MotionTool::Drive;
+      if (!picking && !motionComponent_.empty())
+        driveComponent(std::exchange(motionComponent_, std::string()));
+    }
+    kit::itemTooltip(picking ? "Click again to stop."
+                             : "Then click moving components: each click drives one of their joints.");
+    if (picking && !clicked.empty())
+      driveComponent(clicked);
+    kit::dimText(picking ? "Click a component to drive its joint. Esc stops."
+                         : "Click a joint to add a driver, or drag it into the driver list.");
     for (size_t j = 0; j < joints.size(); ++j) {
       const auto &joint = joints[j];
       const bool driven = std::any_of(s.motionDrivers.begin(), s.motionDrivers.end(),
@@ -1171,6 +1513,8 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
       style.secondary = driven ? "Already in this study" : "Click or drag to add";
       style.meta = current.c_str();
       style.disabled = driven || locked;
+      style.selected = !driven && !motionComponent_.empty() &&
+                       (joint.components[0] == motionComponent_ || joint.components[1] == motionComponent_);
       style.tooltip = joint.label.c_str();
       ImGui::PushID(joint.id.c_str());
       const bool clicked = kit::row("available_joint", jointLabels[j].c_str(), style);
@@ -1349,7 +1693,9 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
     kit::FieldGroup group("fields", "Minimum clearance");
     if (kit::fieldInt("samples_exact", "Samples", &s.motionSteps,
                       kit::FieldOpts().withRange(2.0, 120.0).withTip(
-                          "Exact number of poses, including both endpoints.")))
+                          "Exact number of poses, including both endpoints.")
+                          .withIssue(motionDynamics(s) && s.motionSteps < 3
+                                         ? "Joint forces need at least 3 samples." : nullptr)))
       changed = save = true;
     double steps = s.motionSteps;
     const bool released = kit::fieldSlider(
@@ -1375,11 +1721,14 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
                              .withDisabled(!s.motionCheckInterference,
                                            "Turn on Check interference to set a clearance.")))
       changed = save = true;
-    kit::dimText("To calculate joint forces and moments, add inverse dynamics in Advanced "
-                 "parameters. Set the sweep duration, gravity, component masses, applied loads "
-                 "and damping there. Without inverse dynamics, this study checks motion only.");
   }
   kit::cardEnd();
+  kit::gapRow();
+
+  bool forces = false;
+  drawMotionForces(st, s, motionTool_ == MotionTool::Drive ? std::string() : clicked, forces);
+  if (forces)
+    changed = save = true;
   kit::gapRow();
 
   // Playback presentation changes persist, but do not change the solved samples.

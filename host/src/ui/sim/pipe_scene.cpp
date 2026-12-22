@@ -29,7 +29,7 @@ PipingPanel* openPanel(AppState& st) {
 }
 bool active(AppState& st) {
     auto* p=openPanel(st);
-    return p && (p->network().is_object() || p->tool()!=PipingPanel::Tool::None);
+    return p && (p->network().is_object() || p->tool()!=PipingPanel::Tool::None || p->showsRunEnds());
 }
 void collect(AppState& st,simscene::Scene& out) {
     auto* panel=openPanel(st); if(!panel) return;
@@ -40,7 +40,10 @@ void collect(AppState& st,simscene::Scene& out) {
     if(panel->tool()!=PipingPanel::Tool::None) s.sketch.collect(out);
 }
 bool toolArmed(AppState& st) {
-    auto* p=openPanel(st); return p && p->tool()!=PipingPanel::Tool::None;
+    // A CFD port may also be picked on a model face, so the viewport keeps its selection then.
+    auto* p=openPanel(st);
+    return p && (p->tool()!=PipingPanel::Tool::None ||
+                 (p->endTool()!=PipingPanel::EndTool::None && !p->wantsFacePick()));
 }
 bool handleViewport(AppState& st,const simscene::ViewportCtx& vp,ImDrawList* dl) {
     auto* panel=openPanel(st); if(!panel) return false;

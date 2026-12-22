@@ -345,7 +345,7 @@
       "process": "lost_wax"
     },
     "result": {
-      "error": "Unknown process 'lost_wax'. Known processes: ['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf'].",
+      "error": "Unknown process 'lost_wax'. Known processes: ['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf', 'dmls'].",
       "ok": false
     }
   },
@@ -365,7 +365,8 @@
         "cast",
         "sla",
         "sls",
-        "mjf"
+        "mjf",
+        "dmls"
       ]
     }
   },
@@ -425,7 +426,7 @@
       "process": "lost_wax"
     },
     "result": {
-      "error": "Unknown process 'lost_wax'. Known: ['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf'].",
+      "error": "Unknown process 'lost_wax'. Known: ['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf', 'dmls'].",
       "ok": false
     }
   },
@@ -517,10 +518,11 @@
         "assumptions": [],
         "chosen": "fdm",
         "clarification": {
-          "ask": "You asked to 3D-print this, but named a metal material. FDM cannot print metal. Switch to a metal process (CNC mill / sheet metal), or keep FDM with a plastic?",
+          "ask": "You asked to 3D-print this, but named a metal material. FDM cannot print metal. Switch to a metal process (CNC mill / sheet metal / DMLS metal printing), or keep FDM with a plastic?",
           "options": [
             "cnc_mill",
             "sheet_metal",
+            "dmls",
             "fdm"
           ],
           "suggested": "cnc_mill"

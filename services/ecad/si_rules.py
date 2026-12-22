@@ -2,7 +2,7 @@
 
 Advisory SI verification in the same spirit as :mod:`services.ecad.drc`: pure functions,
 never mutate the board, deterministic sorted output, violations in the PCB-contract shape
-(``{"rule", "severity", "locs", "items", "message"}``). Reuses the validated IPC-2141A closed
+(``{"rule", "severity", "locs", "items", "message"}``). Reuses the closed
 forms in :mod:`services.ecad.impedance` for via-stub delay.
 
 HONESTY (stated in tool output too — see :data:`LIMITATIONS`): these are closed-form and

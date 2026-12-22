@@ -171,6 +171,14 @@ def print_params(*, process: str = "fdm", resolved=None, dfm: Optional[dict] = N
         value = _num(rules.get(key))
         if value is not None and value > 0:
             kw[field] = value
+    if process == "dmls":
+        for key, field in (("min_gap_mm", "min_gap_mm"), ("min_escape_hole_mm", "escape_hole_mm"),
+                           ("wall_risk_mm", "wall_risk_mm"), ("max_wall_aspect_ratio", "max_wall_aspect"),
+                           ("max_unsupported_hole_mm", "teardrop_hole_mm"), ("min_hole_mm", "small_hole_warn_mm")):
+            if _num(rules.get(key)):
+                kw[field] = _num(rules.get(key))
+        if rules.get("envelope_mm"):
+            kw["bed_size_mm"] = tuple(float(v) for v in rules["envelope_mm"])
     perimeters = _num(rules.get("perimeters"))
     if perimeters is not None and perimeters >= 1 and perimeters.is_integer():
         kw["walls"] = int(perimeters)

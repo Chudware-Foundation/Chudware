@@ -13,7 +13,12 @@ struct State {
     // Shared with the panel: the ribbon's Connect command arms repeat port-to-port connection.
     // Completing a connection keeps this mode armed; Esc or toggling the tool stops it.
     bool connectArmed = false;
+    // Simulate form: each directional valve clicked gets a schedule step at stepPosition (ScheduleRow::pos).
+    // Stays on for further valves; Esc or toggling the tool stops it.
+    bool stepArmed = false;
+    int stepPosition = 0;
     // Click-to-place captures the same document/study/revision-scoped payload as palette dragging.
+    // Stays on for further placements; Esc or picking the same tile again stops it.
     nlohmann::json placement;
     bool focused = false;
     bool portPressed = false;

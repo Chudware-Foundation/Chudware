@@ -2078,7 +2078,7 @@
   },
   {
    "id": "peck_drill",
-   "name": "Peck drill (pass the drill's tool number)",
+   "name": "Peck drill",
    "operation": {
     "type": "drill",
     "cycle": "peck",
@@ -2095,7 +2095,7 @@
   },
   {
    "id": "chip_break_drill",
-   "name": "Chip-break drill (pass the drill's tool number)",
+   "name": "Chip-break drill",
    "operation": {
     "type": "drill",
     "cycle": "chipbreak",
@@ -2113,7 +2113,7 @@
   },
   {
    "id": "rigid_tap",
-   "name": "Rigid tap (pass the tap's tool number)",
+   "name": "Rigid tap",
    "operation": {
     "type": "drill",
     "cycle": "rigidtap"

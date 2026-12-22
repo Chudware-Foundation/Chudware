@@ -72,7 +72,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Mutating (writes study, jobs, artifacts). Query topology_capabilities first, then "
             "run the same persisted UI study: run_topology_optimization(study=..., doc_id=..., "
-            "background=True). Poll with get_job/wait_job; stop with sim_cancel. Report "
+            "background=True). Poll with get_job/wait_job; stop with sim_cancel. "
+            "For a part that must satisfy several load conditions or physics at once, make one "
+            "study with topology.physics 'multiphysics' and simulations=[...], not one run per "
+            "condition. Report "
             "computation, convergence and feasibility separately — a finished run is not a "
             "converged or feasible one. Inspect the density fields, thresholded surface, "
             "actual-domain reanalysis and manufacturing checks; the source CAD stays editable. "
