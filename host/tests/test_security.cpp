@@ -12,24 +12,27 @@ namespace fs = std::filesystem;
 using namespace chudware::security;
 static void require(bool v,const char*m){if(!v){std::cerr<<"FAILED: "<<m<<'\n';std::exit(1);}}
 static void put(const fs::path&p,std::string_view s){fs::create_directories(p.parent_path());std::ofstream(p,std::ios::binary).write(s.data(),s.size());}
-#if defined(_WIN32) && defined(CHUDWARE_DEVELOPER_BUILD)
+#if defined(CHUDWARE_DEVELOPER_BUILD)
 #include <cstring>
 #include <vector>
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 #include <nlohmann/json.hpp>
 extern "C" {
 #include "util/tweetnacl.h"
 }
-// A canonical payload manifest over (path, kind, bytes) rows, signed with the
-// developer-only dev-test-v1 key (seed 00..1f), written as manifest/signature.
-static void signedManifest(const fs::path& manifest,const fs::path& signature,
-                           const std::vector<std::array<std::string,3>>& rows){
+// The canonical payload manifest over (path, kind, bytes) rows.
+static std::string manifestBytes(const std::vector<std::array<std::string,3>>& rows){
     nlohmann::json files=nlohmann::json::array();
     for(const auto& r:rows)files.push_back({{"path",r[0]},{"kind",r[1]},{"size",r[2].size()},
                                            {"sha256",payloadSha256Hex(r[2],true)},{"mode",0u}});
-    const std::string bytes=nlohmann::json{{"schema","chudware-payload-v1"},{"product","Chudware"},
+    return nlohmann::json{{"schema","chudware-payload-v1"},{"product","Chudware"},
         {"version","0.0.0"},{"platform","windows"},{"arch","x86_64"},
         {"created_at","2026-12-10T00:00:00Z"},{"key_id","dev-test-v1"},{"files",files}}.dump();
+}
+// The signature file for `bytes` by the developer-only dev-test-v1 key (seed 00..1f).
+static std::string devSignature(const std::string& bytes){
     unsigned char sk[64];for(int i=0;i<32;++i)sk[i]=static_cast<unsigned char>(i);
     std::memcpy(sk+32,release::findKey("dev-test-v1")->publicKey.data(),32);
     std::string pre="chudware-payload-v1";pre.push_back('\0');pre+="dev-test-v1";pre.push_back('\0');pre+=bytes;
@@ -38,7 +41,44 @@ static void signedManifest(const fs::path& manifest,const fs::path& signature,
     static const char* k="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string b64;for(int i=0;i<64;i+=3){const unsigned v=(sm[i]<<16)|((i+1<64?sm[i+1]:0)<<8)|(i+2<64?sm[i+2]:0);
         b64+=k[(v>>18)&63];b64+=k[(v>>12)&63];b64+=i+1<64?k[(v>>6)&63]:'=';b64+=i+2<64?k[v&63]:'=';}
-    put(manifest,bytes);put(signature,b64+"\n");
+    return b64+"\n";
+}
+// The canonical layout is read by a scanner of its own and every other layout by the JSON
+// parser. Whichever reads it, the verdict on a correctly signed manifest must be the same.
+static void manifestLayouts(const fs::path& root){
+    const auto check=[&](const std::string& bytes){return verifyPayloadManifestBytes(root,bytes,devSignature(bytes),VerifyMode::Full);};
+    const auto edited=[](std::string bytes,std::string_view from,std::string_view to){
+        const auto at=bytes.find(from);require(at!=bytes.npos,"edited text is in the manifest");return bytes.replace(at,from.size(),to);};
+    const std::vector<std::array<std::string,3>> rows={{"a.dll","library","LIBRARY"},{"res/b.txt","resource","TEXT"},{"res/c.txt","resource",""}};
+    auto accented=rows;accented.push_back({"res/\xc3\xa9.txt","resource","ACCENT"});
+    for(const auto& r:rows)put(root/r[0],r[2]);
+    const std::string plain=manifestBytes(rows);
+    const auto ok=check(plain);require(ok.ok&&ok.files.size()==3&&ok.files[2].path=="res/c.txt","canonical manifest accepted");
+    require(check(manifestBytes({})).ok,"canonical manifest without files accepted");
+    // A name outside ASCII is still canonical: the parser reads it and reaches the file check.
+    const auto parsed=check(manifestBytes(accented));
+    require(parsed.files.size()==4&&parsed.files[2].ok,"canonical manifest with a non-ASCII path is read");
+    require(verifyPayloadManifestBytes(root,plain,devSignature(plain+" "),VerifyMode::Full).reason==IntegrityReason::InvalidSignature,"signature over other bytes rejected");
+    struct Case{const char* from;const char* to;IntegrityReason reason;};
+    static const Case kCases[]={
+        {"{\"arch\"","{ \"arch\"",IntegrityReason::NonCanonicalManifest},{"\"mode\":0","\"mode\":00",IntegrityReason::InvalidJson},
+        {"\"mode\":0","\"mode\":-1",IntegrityReason::InvalidSchema},{"\"mode\":0","\"mode\":0.5",IntegrityReason::InvalidSchema},
+        {"\"mode\":0","\"mode\":\"0\"",IntegrityReason::InvalidSchema},{"\"mode\":0,","",IntegrityReason::InvalidSchema},
+        {"\"size\":7}","\"size\":7,\"z\":1}",IntegrityReason::InvalidSchema},{"\"size\":7","\"size\":8",IntegrityReason::SizeMismatch},
+        {"\"size\":7","\"size\":18446744073709551615",IntegrityReason::SizeMismatch},{"\"library\"","\"other\"",IntegrityReason::InvalidSchema},
+        {"a.dll","../a.dll",IntegrityReason::UnsafePath},{"a.dll","./a.dll",IntegrityReason::UnsafePath},{"a.dll","/a.dll",IntegrityReason::UnsafePath},
+        {"a.dll","a\\\\b.dll",IntegrityReason::UnsafePath},{"a.dll","z.dll",IntegrityReason::UnsafePath},{"res/b.txt","res/c.txt",IntegrityReason::UnsafePath},
+        {"dev-test-v1","dev-test-v2",IntegrityReason::UnknownKey},{"\"Chudware\"","\"Other\"",IntegrityReason::InvalidSchema},
+        {"\"x86_64\"","1",IntegrityReason::Ok},{"\"0.0.0\"}","\"0.0.0\"",IntegrityReason::InvalidJson},{"\"0.0.0\"}","\"0.0.0\"}\n",IntegrityReason::NonCanonicalManifest}};
+    for(const auto& c:kCases){const auto got=check(edited(plain,c.from,c.to));
+        if(got.reason!=c.reason)std::cerr<<c.from<<" -> "<<c.to<<": "<<integrityReasonName(got.reason)<<'\n';
+        require(got.reason==c.reason,"edited manifest verdict");}
+}
+#if defined(_WIN32)
+// manifestBytes(rows) and its signature, written as manifest/signature.
+static void signedManifest(const fs::path& manifest,const fs::path& signature,
+                           const std::vector<std::array<std::string,3>>& rows){
+    const std::string bytes=manifestBytes(rows);put(manifest,bytes);put(signature,devSignature(bytes));
 }
 static bool writeOpenRefused(const fs::path& p){
     const HANDLE h=CreateFileW(p.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
@@ -90,6 +130,7 @@ static void pinnedPayload(const fs::path& root){
     spawn=verifyPayloadManifest(root,root/"other.json",root/"other.sig",VerifyMode::ProtectedOperation,exe);
     require(!spawn.ok&&spawn.reason==IntegrityReason::HashMismatch,"pin never vouches for a different manifest digest");
 }
+#endif
 #endif
 // Flushed stage markers so a hang or crash names the section it stopped in.
 static void stage(const char*name){std::cerr<<"stage: "<<name<<std::endl;}
@@ -145,6 +186,9 @@ require(installedPayloadRoot("/tmp/AppDir/usr/bin/chudware")==fs::path("/tmp/App
 require(installedPayloadRoot(root/"chudware")==root,"executable parent root");
 #endif
 put(root/"manifest.json","{\"product\":\"Chudware\"}\n");put(root/"manifest.sig","AAAA\n");require(verifyPayloadManifest(root,root/"manifest.json",root/"manifest.sig",VerifyMode::Full).reason==IntegrityReason::NonCanonicalManifest,"noncanonical manifest rejected");
+#if defined(CHUDWARE_DEVELOPER_BUILD)
+stage("manifest-layouts");manifestLayouts(root/"layouts");
+#endif
 #if defined(_WIN32) && defined(CHUDWARE_DEVELOPER_BUILD)
 stage("pinned-payload");pinnedPayload(root/"pinned");
 #endif

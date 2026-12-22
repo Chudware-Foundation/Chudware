@@ -51,7 +51,24 @@ bool readFile(const fs::path& p,std::string& out,std::size_t cap){std::ifstream 
 int b64(unsigned char c){if(c>='A'&&c<='Z')return c-'A';if(c>='a'&&c<='z')return c-'a'+26;if(c>='0'&&c<='9')return c-'0'+52;if(c=='+')return 62;if(c=='/')return 63;return-1;}
 bool decode64(std::string_view in,std::vector<unsigned char>& out){while(!in.empty()&&(in.back()=='\n'||in.back()=='\r'))in.remove_suffix(1);if(in.empty()||in.size()%4)return false;out.clear();unsigned acc=0;int bits=0;for(std::size_t i=0;i<in.size();++i){unsigned char c=in[i];if(c=='='){if(i+2<in.size())return false;continue;}int v=b64(c);if(v<0)return false;acc=(acc<<6)|static_cast<unsigned>(v);bits+=6;if(bits>=8){bits-=8;out.push_back(static_cast<unsigned char>((acc>>bits)&255));}}return out.size()==64;}
 bool exact(const json&o,std::initializer_list<const char*> ks){if(!o.is_object()||o.size()!=ks.size())return false;for(auto k:ks)if(!o.contains(k))return false;return true;}
-bool safePath(std::string_view s){if(s.empty()||s.size()>4096||s.front()=='/'||s.front()=='\\'||s.find('\\')!=s.npos||s.find('\0')!=s.npos)return false;fs::path p{std::string(s)};if(p.is_absolute()||p.has_root_name())return false;for(const auto&c:p)if(c=="."||c==".."||c.empty())return false;return p.generic_string()==s;}
+// Whether `s` is plainly safe: printable ASCII, no ':' or backslash, and every '/'-separated
+// component non-empty and neither "." nor "..". Anything else is left to the fs::path rules in
+// safePath; building one path object per manifest row took ~0.2 s for 36k rows on Windows.
+bool plainSafePath(std::string_view s) {
+    if (s.empty() || s.size() > 4096) return false;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == '/') {
+            const std::string_view part = s.substr(start, i - start);
+            if (part.empty() || part == "." || part == "..") return false;
+            start = i + 1;
+        } else if (s[i] < 0x20 || s[i] > 0x7e || s[i] == ':' || s[i] == '\\') {
+            return false;
+        }
+    }
+    return true;
+}
+bool safePath(std::string_view s){if(plainSafePath(s))return true;if(s.empty()||s.size()>4096||s.front()=='/'||s.front()=='\\'||s.find('\\')!=s.npos||s.find('\0')!=s.npos)return false;fs::path p{std::string(s)};if(p.is_absolute()||p.has_root_name())return false;for(const auto&c:p)if(c=="."||c==".."||c.empty())return false;return p.generic_string()==s;}
 
 #ifdef CHUDWARE_SHA256_NI
 // Intel SHA extensions: compress `blocks` 64-byte blocks into the standard
@@ -325,6 +342,163 @@ struct PendingRow {
     std::uint32_t mode = 0;
 };
 
+// The manifest fields verification reads, before any of them is trusted.
+struct ManifestFields {
+    std::string schema, product, keyId;
+    std::vector<PendingRow> rows;
+};
+
+// Reads a manifest laid out exactly as the release builder writes it: compact JSON, keys in
+// sorted order, plain ASCII strings without escapes, plain decimal numbers. Bytes accepted here
+// are valid JSON, canonical (parsing and dumping them gives the same bytes back) and carry
+// exactly the schema's keys and types, because no other byte sequence matches. Returns false for
+// anything else, which says nothing about validity: the caller then takes the JSON parser's
+// verdict. Parsing and re-dumping the 7.6 MB, 36k-row manifest took ~0.5 s per check.
+class CanonicalScanner {
+public:
+    explicit CanonicalScanner(std::string_view bytes) : p_(bytes.data()), end_(p_ + bytes.size()) {}
+
+    bool manifest(ManifestFields& out) {
+        std::string_view skipped, schema, product, keyId;
+        if (!(lit("{\"arch\":") && text(skipped) && lit(",\"created_at\":") && text(skipped) &&
+              lit(",\"files\":[")))
+            return false;
+        if (!lit("]")) {
+            do {
+                if (!row(out.rows)) return false;
+            } while (lit(","));
+            if (!lit("]")) return false;
+        }
+        if (!(lit(",\"key_id\":") && text(keyId) && lit(",\"platform\":") && text(skipped) &&
+              lit(",\"product\":") && text(product) && lit(",\"schema\":") && text(schema) &&
+              lit(",\"version\":") && text(skipped) && lit("}") && p_ == end_))
+            return false;
+        out.schema = schema;
+        out.product = product;
+        out.keyId = keyId;
+        return true;
+    }
+
+private:
+    bool lit(std::string_view want) {
+        if (static_cast<std::size_t>(end_ - p_) < want.size() ||
+            std::memcmp(p_, want.data(), want.size()) != 0)
+            return false;
+        p_ += want.size();
+        return true;
+    }
+    bool text(std::string_view& out) {
+        if (p_ == end_ || *p_ != '"') return false;
+        const char* start = ++p_;
+        while (p_ != end_ && *p_ >= 0x20 && *p_ <= 0x7e && *p_ != '"' && *p_ != '\\') ++p_;
+        if (p_ == end_ || *p_ != '"') return false;
+        out = std::string_view(start, static_cast<std::size_t>(p_ - start));
+        ++p_;
+        return true;
+    }
+    // At most 18 digits, so the value always fits; no leading zero, sign, fraction or exponent.
+    bool number(std::uint64_t& out) {
+        const char* start = p_;
+        out = 0;
+        while (p_ != end_ && *p_ >= '0' && *p_ <= '9' && p_ - start < 18)
+            out = out * 10 + static_cast<std::uint64_t>(*p_++ - '0');
+        return p_ != start && (*start != '0' || p_ - start == 1);
+    }
+    bool row(std::vector<PendingRow>& rows) {
+        std::string_view kind, path, sha256;
+        std::uint64_t mode = 0, size = 0;
+        if (!(lit("{\"kind\":") && text(kind) && lit(",\"mode\":") && number(mode) &&
+              lit(",\"path\":") && text(path) && lit(",\"sha256\":") && text(sha256) &&
+              lit(",\"size\":") && number(size) && lit("}")) ||
+            mode > 0xffffffffu)
+            return false;
+        rows.push_back({std::string(path), std::string(kind), size, std::string(sha256),
+                        static_cast<std::uint32_t>(mode)});
+        return true;
+    }
+
+    const char* p_;
+    const char* end_;
+};
+
+bool signedBy(const release::Key& key, const std::string& keyId, std::string_view bytes,
+              const std::vector<unsigned char>& signature) {
+    std::string signedText(kSchema);
+    signedText.push_back('\0');
+    signedText += keyId;
+    signedText.push_back('\0');
+    signedText += bytes;
+    std::vector<unsigned char> message(64 + signedText.size()), opened(message.size());
+    std::memcpy(message.data(), signature.data(), 64);
+    std::memcpy(message.data() + 64, signedText.data(), signedText.size());
+    unsigned long long size = 0;
+    return crypto_sign_open(opened.data(), &size, message.data(), message.size(),
+                            key.publicKey.data()) == 0 &&
+           size == signedText.size() &&
+           std::memcmp(opened.data(), signedText.data(), signedText.size()) == 0;
+}
+
+// Checks everything about a manifest except the files it lists: canonical bytes, schema, trusted
+// key, signature, and safe, sorted, unique rows. `rows` gets every row, in manifest order.
+IntegrityResult authenticateManifest(const fs::path& root, std::string_view bytes,
+                                     std::string_view signatureText, std::vector<PendingRow>& rows) {
+    if (root.empty()) return fail(IntegrityReason::RootNotFound, "payload root unavailable");
+    ManifestFields fields;
+    json j;
+    const bool scanned = CanonicalScanner(bytes).manifest(fields);
+    if (!scanned) {
+        fields = {};
+        j = json::parse(bytes, nullptr, false);
+        if (j.is_discarded()) return fail(IntegrityReason::InvalidJson, "manifest is not JSON", root);
+        if (j.dump(-1, ' ', false, json::error_handler_t::strict) != bytes)
+            return fail(IntegrityReason::NonCanonicalManifest, "manifest bytes are not canonical", root);
+        if (!exact(j, {"schema", "product", "version", "platform", "arch", "created_at", "key_id",
+                       "files"}) ||
+            !j["schema"].is_string() || !j["product"].is_string() || !j["key_id"].is_string() ||
+            !j["files"].is_array())
+            return fail(IntegrityReason::InvalidSchema, "manifest schema invalid", root);
+        fields.schema = j["schema"].get<std::string>();
+        fields.product = j["product"].get<std::string>();
+        fields.keyId = j["key_id"].get<std::string>();
+    }
+    if (fields.schema != kSchema || fields.product != "Chudware")
+        return fail(IntegrityReason::InvalidSchema, "manifest schema invalid", root);
+    const auto key = release::findKey(fields.keyId);
+    if (!key) return fail(IntegrityReason::UnknownKey, "release key untrusted", root);
+    std::vector<unsigned char> signature;
+    if (!decode64(signatureText, signature))
+        return fail(IntegrityReason::InvalidSignature, "signature encoding invalid", root);
+    if (!signedBy(*key, fields.keyId, bytes, signature))
+        return fail(IntegrityReason::InvalidSignature, "manifest signature invalid", root);
+
+    bool wellFormed = true;
+    if (!scanned) {
+        for (const auto& e : j["files"]) {
+            if (!exact(e, {"path", "size", "sha256", "mode", "kind"}) || !e["path"].is_string() ||
+                !e["size"].is_number_unsigned() || !e["sha256"].is_string() ||
+                !e["mode"].is_number_unsigned() || !e["kind"].is_string()) {
+                wellFormed = false;  // reported below, after the rows in front of it
+                break;
+            }
+            fields.rows.push_back({e["path"].get<std::string>(), e["kind"].get<std::string>(),
+                                   e["size"].get<std::uintmax_t>(), e["sha256"].get<std::string>(),
+                                   e["mode"].get<std::uint32_t>()});
+        }
+    }
+    const std::string* previous = nullptr;
+    for (const auto& row : fields.rows) {
+        if (!safePath(row.path) || (previous && row.path <= *previous))
+            return fail(IntegrityReason::UnsafePath, "paths unsafe, duplicated, or unsorted", root);
+        previous = &row.path;
+        if (row.kind != "executable" && row.kind != "library" && row.kind != "worker" &&
+            row.kind != "policy" && row.kind != "resource")
+            return fail(IntegrityReason::InvalidSchema, "unknown kind", root);
+    }
+    if (!wellFormed) return fail(IntegrityReason::InvalidSchema, "file entry invalid", root);
+    rows = std::move(fields.rows);
+    return {true, IntegrityReason::Ok, root, {}, {}};
+}
+
 // Hash the selected manifest rows across cores. Verdicts are written by index, so
 // the caller still reports the FIRST failure in manifest order no matter how the
 // threads interleave. Startup mode covers ~800 MB on a packaged install; hashing it
@@ -422,18 +596,16 @@ bool findAuthenticatedRow(const fs::path& executable, std::string_view relativeP
     std::lock_guard<std::mutex> lock(cache->mutex);
     if (cache->rows.empty() || cache->root != root || cache->bytes != bytes ||
         cache->signature != signature) {
-        const auto authenticated = verifyPayloadManifestBytes(root, bytes, signature,
-                                                               VerifyMode::ManifestOnly, executable);
+        std::vector<PendingRow> listed;
+        const auto authenticated = authenticateManifest(root, bytes, signature, listed);
         if (!authenticated.ok) {
             out.reason = authenticated.reason; out.detail = authenticated.detail; return false;
         }
         // Authentication rejected unsorted or duplicate paths, so each path is one row.
-        const json manifest = json::parse(bytes);
         std::map<std::string, ManifestRow, std::less<>> rows;
-        for (const auto& row : manifest["files"])
-            rows.emplace(row["path"].get<std::string>(),
-                         ManifestRow{row["kind"].get<std::string>(), row["sha256"].get<std::string>(),
-                                     row["size"].get<std::uintmax_t>(), row["mode"].get<std::uint32_t>()});
+        for (auto& row : listed)
+            rows.emplace_hint(rows.end(), std::move(row.path),
+                              ManifestRow{std::move(row.kind), std::move(row.sha256), row.size, row.mode});
         cache->root = root;
         cache->bytes = std::move(bytes);
         cache->signature = std::move(signature);
@@ -607,16 +779,42 @@ void publishPins(const fs::path& root, const std::vector<PendingRow>& rows,
 }
 #endif
 
-IntegrityResult verifyBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes(manifestBytes),sigText(signatureBytes);if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");json j=json::parse(bytes,nullptr,false);if(j.is_discarded())return fail(IntegrityReason::InvalidJson,"manifest is not JSON",root);if(j.dump(-1,' ',false,json::error_handler_t::strict)!=bytes)return fail(IntegrityReason::NonCanonicalManifest,"manifest bytes are not canonical",root);if(!exact(j,{"schema","product","version","platform","arch","created_at","key_id","files"})||!j["schema"].is_string()||j["schema"].get<std::string_view>()!=kSchema||!j["product"].is_string()||j["product"].get<std::string_view>()!="Chudware"||!j["key_id"].is_string()||!j["files"].is_array())return fail(IntegrityReason::InvalidSchema,"manifest schema invalid",root);std::string keyId=j["key_id"];auto key=release::findKey(keyId);if(!key)return fail(IntegrityReason::UnknownKey,"release key untrusted",root);std::vector<unsigned char> sig;if(!decode64(sigText,sig))return fail(IntegrityReason::InvalidSignature,"signature encoding invalid",root);std::string pre(kSchema);pre.push_back('\0');pre+=keyId;pre.push_back('\0');pre+=bytes;std::vector<unsigned char> sm(64+pre.size()),opened(sm.size());std::memcpy(sm.data(),sig.data(),64);std::memcpy(sm.data()+64,pre.data(),pre.size());unsigned long long n=0;if(crypto_sign_open(opened.data(),&n,sm.data(),sm.size(),key->publicKey.data())||n!=pre.size()||std::memcmp(opened.data(),pre.data(),pre.size()))return fail(IntegrityReason::InvalidSignature,"manifest signature invalid",root);IntegrityResult result{true,IntegrityReason::Ok,root,{},{} };std::string previous;std::size_t ri=0;std::vector<PendingRow> rows;for(const auto&e:j["files"]){if(!exact(e,{"path","size","sha256","mode","kind"})||!e["path"].is_string()||!e["size"].is_number_unsigned()||!e["sha256"].is_string()||!e["mode"].is_number_unsigned()||!e["kind"].is_string())return fail(IntegrityReason::InvalidSchema,"file entry invalid",root);std::string p=e["path"],kind=e["kind"];if(!safePath(p)||(!previous.empty()&&p<=previous))return fail(IntegrityReason::UnsafePath,"paths unsafe, duplicated, or unsorted",root);previous=p;if(kind!="executable"&&kind!="library"&&kind!="worker"&&kind!="policy"&&kind!="resource")return fail(IntegrityReason::InvalidSchema,"unknown kind",root);auto i=ri;if(kind=="resource")++ri;if(!selected(kind,mode,p,executable,i))continue;rows.push_back({p,kind,e["size"].get<std::uintmax_t>(),e["sha256"].get<std::string>(),e["mode"].get<std::uint32_t>()});}// Schema/order validation above stays strictly sequential; only the hashing fans out.
+IntegrityResult verifyBytes(const fs::path& root, std::string_view manifestBytes,
+                            std::string_view signatureBytes, VerifyMode mode,
+                            const fs::path& executable, bool pin) {
+    std::vector<PendingRow> all, rows;
+    IntegrityResult result = authenticateManifest(root, manifestBytes, signatureBytes, all);
+    if (!result.ok) return result;
+    std::size_t resources = 0;
+    for (auto& row : all) {
+        const std::size_t index = resources;
+        if (row.kind == "resource") ++resources;
+        if (selected(row.kind, mode, row.path, executable, index)) rows.push_back(std::move(row));
+    }
 #if defined(_WIN32)
-if((mode==VerifyMode::Startup||mode==VerifyMode::ProtectedOperation)&&!rows.empty()&&insideOwnPackage(root)){rows.clear();result.detail="files verified by Windows package content enforcement";}
+    if ((mode == VerifyMode::Startup || mode == VerifyMode::ProtectedOperation) && !rows.empty() &&
+        insideOwnPackage(root)) {
+        rows.clear();
+        result.detail = "files verified by Windows package content enforcement";
+    }
 #endif
-// Only a ProtectedOperation check may reuse pins: Full and Startup always re-read.
-std::vector<void*> held;for(const auto&v:hashRows(root,rows,mode==VerifyMode::ProtectedOperation,pin?&held:nullptr)){result.files.push_back(v);if(!v.ok){result.ok=false;result.reason=v.reason;result.detail=v.path+": "+v.detail;break;}}
+    // Only a ProtectedOperation check may reuse pins: Full and Startup always re-read.
+    std::vector<void*> held;
+    for (const auto& v : hashRows(root, rows, mode == VerifyMode::ProtectedOperation,
+                                  pin ? &held : nullptr)) {
+        result.files.push_back(v);
+        if (!v.ok) {
+            result.ok = false;
+            result.reason = v.reason;
+            result.detail = v.path + ": " + v.detail;
+            break;
+        }
+    }
 #if defined(_WIN32)
-if(pin)publishPins(root,rows,held,result.ok);
+    if (pin) publishPins(root, rows, held, result.ok);
 #endif
-return result;}
+    return result;
+}
 IntegrityResult verifyFiles(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes,sigText;if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");if(!readFile(manifest,bytes,16*1024*1024))return fail(IntegrityReason::ManifestMissing,"manifest unreadable",root);if(!readFile(signature,sigText,256))return fail(IntegrityReason::SignatureMissing,"signature unreadable",root);return verifyBytes(root,bytes,sigText,mode,executable,pin);}
 }
 IntegrityResult verifyPayloadManifestBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable){return verifyBytes(root,manifestBytes,signatureBytes,mode,executable,false);}
