@@ -25,6 +25,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 256 * 1024
 CLIENT_TIMEOUT_SECONDS = 2.0
 MAX_CONNECTIONS = 4
+_SHORT_TEMP_DIR = "/tmp"  # TMPDIR can be too long for a socket path
 MAX_AUTH_FAILURES = 8
 AUTH_FAILURE_WINDOW_SECONDS = 60.0
 
@@ -119,8 +120,9 @@ class ControlServer:
                 # Match the native client's portable sockaddr_un limit, in bytes.
                 # TMPDIR itself may be too long; use a private short directory.
                 if len(os.fsencode(path)) > 103:
+                    self._remove_stale_temporary_dirs()
                     self._temporary_socket_dir = Path(
-                        tempfile.mkdtemp(prefix="cwctl-", dir="/tmp")
+                        tempfile.mkdtemp(prefix="cwctl-", dir=_SHORT_TEMP_DIR)
                     )
                     path = self._temporary_socket_dir / path.name
                 self._remove_stale_siblings(ppid, path)
@@ -225,6 +227,27 @@ class ControlServer:
                 except ProcessLookupError:
                     path.unlink(missing_ok=True)
             except (ValueError, OSError):
+                continue
+
+    def _remove_stale_temporary_dirs(self) -> None:
+        """Remove the short directories of workers that were killed before stop()."""
+        for directory in Path(_SHORT_TEMP_DIR).glob("cwctl-*"):
+            try:
+                info = directory.lstat()
+                # An empty one may belong to a worker that is about to bind.
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                        or time.time() - info.st_mtime < 60):
+                    continue
+                for path in directory.glob("omp-worker-*.sock"):
+                    # Ask the socket, not the pid: another container can share /tmp.
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                        probe.settimeout(0.2)
+                        try:
+                            probe.connect(str(path))
+                        except ConnectionRefusedError:
+                            path.unlink()
+                directory.rmdir()  # fails while anything is left in it
+            except OSError:
                 continue
 
     def _remove_stale_socket(self, path: Path) -> None:

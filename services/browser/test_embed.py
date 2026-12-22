@@ -816,3 +816,28 @@ def test_apply_pending_cookies_sync_injects_and_consumes(tmp_profiles):
     assert ctx.added and ctx.added[0]["name"] == "sid"
     # consumed: a second context gets nothing (cookies now live in the profile)
     assert embed.apply_pending_cookies_sync(_Ctx(), "grabcad") == 0
+
+
+@pytest.mark.parametrize("call", [
+    lambda mgr, sid: mgr.navigate(sid, "https://example.test/next"),
+    lambda mgr, sid: mgr.input(sid, [{"type": "key", "key": "Enter"}]),
+    lambda mgr, sid: mgr.start(url="https://example.test/other"),
+])
+def test_offline_mode_closes_an_open_page_instead_of_using_it(tmp_profiles, monkeypatch, call):
+    mgr, made = _make_manager()
+    sid = mgr.start(url="https://example.test/")["id"]
+    monkeypatch.setattr(embed.egress, "locked", lambda: True)
+    refused = call(mgr, sid)
+    assert refused["ok"] is False and refused["reason"] == "offline"
+    page, _cdp, context = made[0]
+    assert context.closed and not page.keyboard.calls and len(made) == 1
+    assert mgr.frame(sid)["reason"] == "no_such_session"
+
+
+def test_offline_mode_closes_an_open_page_nobody_touches(tmp_profiles, monkeypatch):
+    mgr, made = _make_manager()
+    sid = mgr.start(url="https://example.test/")["id"]
+    assert mgr._reap_idle() == []
+    monkeypatch.setattr(embed.egress, "locked", lambda: True)
+    assert mgr._reap_idle() == [sid]
+    assert made[0][2].closed

@@ -125,9 +125,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "bearing_life": {
         "prompt_note": (
-            "Standalone hand-calc — no document needed. Set X/Y when Fa "
-            "matters (defaults zero the axial term); C must come from a "
-            "datasheet."
+            "Standalone hand-calc — no document needed. With an axial load Fa "
+            "give X and Y, or C0 of a deep-groove ball bearing; otherwise no "
+            "life is returned. C must come from a datasheet."
         ),
     },
     "run_fea_composite": {
@@ -659,16 +659,17 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "struct_analyze": {
         "prompt_note": (
-            "struct_check already runs this same analysis plus D/C ratios "
+            "struct_check already runs this same analysis plus the member screen "
             "— use struct_analyze only when you want raw member forces, "
             "no pass/fail."
         ),
     },
     "struct_check": {
         "prompt_note": (
-            "The go/no-go member check (AISC LRFD steel / NDS ASD wood); "
-            "dc_ratio<=1 passes. Input is an aicad.structure/1 JSON file "
-            "on disk."
+            "A screen that can fail a member, not a go/no-go check. Report a pass "
+            "only when passed is true; status not_checked is not a pass, and "
+            "missing_checks says why (every beam in bending and every wood member). "
+            "Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
         ),
     },
     "struct_estimate": {

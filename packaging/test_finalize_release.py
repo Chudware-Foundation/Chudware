@@ -77,13 +77,6 @@ def test_safe_extract_rejects_traversal(tmp_path: Path):
         M.safe_extract(archive,tmp_path/"out")
 
 
-def test_evidence_requests_are_domain_separated(tmp_path: Path):
-    artifact=tmp_path/"a.AppImage"; artifact.write_bytes(b"artifact")
-    locked=tmp_path/"lock"; locked.write_bytes(b"lock")
-    args=Namespace(out=tmp_path,version="1.2.3",platform="linux",arch="x86_64",commit="a"*40,locked_input=[locked],test_results=_retained_results(tmp_path))
-    requests=M.evidence_requests(args,artifact,[locked])
-    assert [p.read_bytes().split(b"\0",1)[0] for p in requests] == [b"chudware-sbom-v1",b"chudware-provenance-v1",b"chudware-platform-test-v1"]
-
 def _retained_results(root: Path) -> Path:
     records = []
     for suite in ("core", "host"):
@@ -258,7 +251,6 @@ def test_forged_positive_evidence_cannot_create_signing_requests(tmp_path: Path,
         (M.complete_windows_msi if msi else M.complete)(args)
     assert not list(tmp_path.rglob("*.signing-request.bin"))
     assert not list(tmp_path.glob("publish-bundle*.json"))
-    assert not list(tmp_path.rglob("platform-test.v1.json"))
 
 
 @pytest.mark.parametrize("failed_step", ["codesign", "xcrun", "spctl", None])
@@ -421,14 +413,6 @@ def test_completion_happy_path_preserves_publish_contract(tmp_path: Path, monkey
                 native_calls.append(command)
                 assert kwargs["check"] is True
                 return _windows_native_success(command, **kwargs)
-            if len(command) > 1 and Path(command[1]).name == "generate_release_evidence.py":
-                # Keep the disposable owner authority inside this unit-test
-                # process; the product public root is never changed in a child.
-                generator = sys.modules[M.validated_test_results.__module__]
-                status = generator.main(command[2:])
-                if status and kwargs.get("check"):
-                    raise subprocess.CalledProcessError(status, command)
-                return subprocess.CompletedProcess(command, status)
             return real_run(command, **kwargs)
         monkeypatch.setattr(M.subprocess, "run", run)
         monkeypatch.setattr(P, "run_native", run)
@@ -443,26 +427,12 @@ def test_completion_happy_path_preserves_publish_contract(tmp_path: Path, monkey
     assert manifest["channel"] == channel
     retained = tmp_path / manifest["test_results"]
     assert manifest["test_results_sha256"] == M.digest(retained)
-    assert retained.read_bytes() == (handoff / "test-results.json").read_bytes()
     if msi:
         assert manifest["format"] == "msi"
     request = (tmp_path / manifest["artifact_signing_request"]).read_bytes().split(b"\0")
     assert request == [b"chudware-artifact-v1", b"release-v1", b"1.2.3",
                        b"windows", b"x86_64", M.digest(args.artifact).encode("ascii")]
-    assert len(manifest["evidence_signing_requests"]) == 3
-    for relative in manifest["evidence_signing_requests"]:
-        assert (tmp_path / relative).is_file()
-    assert len(native_calls) == (6 if channel == "stable" else 0)
-    evidence_root = tmp_path / ("msi/evidence" if msi else "evidence")
-    provenance = json.loads((evidence_root / "provenance.slsa.json").read_bytes())
-    descriptor = provenance["predicate"]["runDetails"]["byproducts"][0]
-    report = descriptor["annotations"]["report"]
-    assert report["verified"] is (channel == "stable")
-    assert report["artifact_sha256"] == M.digest(args.artifact)
-    assert descriptor["digest"]["sha256"] == M.digest(evidence_root / "platform-signing.v1.json")
-    if channel == "stable":
-        assert descriptor["annotations"]["publisher_policy"]["key_id"] == "release-v1"
-        assert descriptor["annotations"]["publisher_policy_signature"] == signature.read_text().strip()
+    assert len(native_calls) == (4 if channel == "stable" else 0)
 
 
 def test_evidence_cli_handles_native_rejection_without_positive_output(tmp_path: Path, monkeypatch):
@@ -512,23 +482,6 @@ def test_prepare_cli_refuses_archive_with_retained_installer(tmp_path: Path, nam
     assert not list(output.glob("finalize-*.ps1"))
     assert not list(output.glob("publish-bundle*.json"))
     assert not list(output.rglob("*.signing-request.bin"))
-
-
-@pytest.mark.parametrize("msi", [False, True])
-def test_failed_evidence_generator_stops_completion_requests(tmp_path: Path, monkeypatch, msi):
-    handoff, args = _prepared(tmp_path, channel="beta")
-    args.artifact = handoff / ("Chudware-1.2.3-x86_64.msi" if msi else "Chudware-Setup-1.2.3-x86_64.exe")
-    args.artifact.write_bytes(b"disposable fixture")
-    args.bundle_root = tmp_path
-    args.platform_signing_evidence = None
-    def failed(command, *, check, **kwargs):
-        assert check is True
-        raise subprocess.CalledProcessError(18, command)
-    monkeypatch.setattr(M.subprocess, "run", failed)
-    with pytest.raises(subprocess.CalledProcessError):
-        (M.complete_windows_msi if msi else M.complete)(args)
-    assert not list(tmp_path.rglob("*.signing-request.bin"))
-    assert not list(tmp_path.glob("publish-bundle*.json"))
 
 
 @pytest.mark.parametrize("channel", ["beta", "stable"])

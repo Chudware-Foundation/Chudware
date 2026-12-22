@@ -74,8 +74,9 @@ SKIDS, PIPE RACKS, SUPPORTS — structural frames:
   geometry: sketch member centrelines, then add_features with a weld_member op
   (real stock profile, miter/butt/cope; cad_skill('weldment-frame')).
   analysis: build an aicad.structure/1 doc (part_place(domain='section') for
-  AISC sections) carrying the pipe/vessel operating loads, then
-  struct_check(doc_path) for AISC LRFD D/C ratios and struct_analyze for raw
+  AISC sections) carrying the pipe/vessel operating loads and self weight, then
+  struct_check(doc_path) to find members that fail (it cannot pass a beam: see
+  cad_guide('structural')) and struct_analyze for raw
   member forces; struct_estimate for a rate-table budget. Pipe support spacing
   comes from piping_spec_check support_span_m — place supports at or inside it.
 

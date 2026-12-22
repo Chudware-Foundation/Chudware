@@ -7,10 +7,10 @@
 |---------------------|---------|-------------|----------------------|
 | Free running        | H8/f7   | clearance   | +0.020..+0.074 mm    |
 | Sliding / locating  | H7/g6   | clearance   | +0.007..+0.041 mm    |
-| Close sliding       | H7/h6   | clearance   | 0..+0.021 mm         |
-| Transition          | H7/k6   | transition  | −0.006..+0.021 mm    |
-| Light press         | H7/p6   | press       | −0.042..−0.017 mm    |
-| Medium press        | H7/s6   | press       | −0.060..−0.035 mm    |
+| Close sliding       | H7/h6   | clearance   | 0..+0.034 mm         |
+| Transition          | H7/k6   | transition  | −0.015..+0.019 mm    |
+| Light press         | H7/p6   | press       | −0.035..−0.001 mm    |
+| Medium press        | H7/s6   | press       | −0.048..−0.014 mm    |
 
 Values from fit_calc(); verify with `fit_calc(nominal, "H7/g6")`.
 

@@ -187,17 +187,21 @@ struct ContactCandidateSet {
     std::string error;
 };
 
-// Ties a node to the point of ANOTHER body it sits at, not to that body's nearest
+// Joins a node to the point of ANOTHER body it sits at, not to that body's nearest
 // node. Two nodes a lateral distance d apart turn a tie of stiffness k into a
 // rotational spring k*d^2 to ground, because their relative motion under a rigid
 // rotation is not zero: the joint then swallows the moment it should pass on, while
 // the forces still balance. The point's motion is interpolated from the partner's
 // elements, with weights that reproduce the point's position exactly, so a rigid motion
-// stretches nothing and both force and moment cross the joint.
+// stretches nothing and both force and moment cross the joint. A contact pair uses the
+// same point, along its normal only.
 class BondTies {
 public:
     BondTies(const std::vector<double>& points, const std::vector<int>& elements,
              int nodes_per_elem);
+    // That point's motion as weights on the nodes of the body of `partner`, the node nearest
+    // to `node`. They sum to one.
+    std::vector<std::pair<int, double>> weights(int node, int partner) const;
     // Appends the springs that hold `node` to the body of `partner`, its nearest node.
     void add(int node, int partner, double k, std::vector<BondSpring>& out) const;
 

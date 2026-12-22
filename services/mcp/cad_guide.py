@@ -93,6 +93,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  A mesh_shape warning means the mesh cuts off or fills a corner, edge or face of the part;
+  it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
+  deflection and stress there belong to a different shape: re-solve finer and compare, and
+  say so when you quote the result.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -273,7 +277,7 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
+  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
@@ -3749,8 +3753,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  geometry: sketch member centrelines, then add_features with a weld_member op\n"
             "  (real stock profile, miter/butt/cope; cad_skill('weldment-frame')).\n"
             "  analysis: build an aicad.structure/1 doc (part_place(domain='section') for\n"
-            "  AISC sections) carrying the pipe/vessel operating loads, then\n"
-            "  struct_check(doc_path) for AISC LRFD D/C ratios and struct_analyze for raw\n"
+            "  AISC sections) carrying the pipe/vessel operating loads and self weight, then\n"
+            "  struct_check(doc_path) to find members that fail (it cannot pass a beam: see\n"
+            "  cad_guide('structural')) and struct_analyze for raw\n"
             "  member forces; struct_estimate for a rate-table budget. Pipe support spacing\n"
             "  comes from piping_spec_check support_span_m — place supports at or inside it.\n\n"
             "PERSISTENCE: doc_id + name on vessel_size / duct_size persist a `vessel` /\n"
@@ -3977,17 +3982,28 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("structural", "structure", "struct", "struct_analyze", "struct_check",
                  "struct_estimate", "beam", "frame", "truss", "steel_design"):
         return (
-            "STRUCTURAL — member forces & deflections for aicad.structure/1 docs (PyNite)\n\n"
+            "STRUCTURAL — member forces, deflections and a failure screen for aicad.structure/1 docs\n\n"
             "Tools: struct_analyze / struct_check / struct_estimate\n\n"
             "WORKFLOW:\n"
             "  Build structure doc via part_place(domain='section') for beams/columns.\n"
-            "  struct_analyze(doc_path, load_combo)  Member forces, deflections, reactions.\n"
-            "                                        load_combo: 'DEAD_LIVE' (default),\n"
-            "                                        'DEAD_LIVE_WIND', 'DEAD_LIVE_SEISMIC'.\n"
-            "  struct_check(doc_path, load_combo)    Code check (AISC 360 / NDS) — PASS/FAIL\n"
-            "                                        per member with UC ratios.\n"
-            "  struct_estimate(doc_path)             Quick material + fabrication cost estimate.\n\n"
-            "BIAS: struct_check after struct_analyze — the check references the analysis results.\n"
+            "  struct_analyze(doc_path, load_combo)  Member forces, deflections, reactions\n"
+            "                                        (first-order elastic).\n"
+            "                                        load_combo: 'DEAD_LIVE' (default, 1.2D+1.6L),\n"
+            "                                        'DEAD_ONLY' (1.4D), 'DEAD_LIVE_WIND' (+0.5W).\n"
+            "  struct_check(doc_path, load_combo)    Finds members that fail. It runs the\n"
+            "                                        analysis itself.\n"
+            "  struct_estimate(doc_path)             Quick material + installation cost estimate.\n\n"
+            "WHAT struct_check CHECKS: steel (AISC 360-16 LRFD) yield, column buckling with pinned\n"
+            "  ends (K=1), web shear of rolled W/S shapes; wood reference stresses and the Euler\n"
+            "  load; total-load deflection L/240.\n"
+            "NOT CHECKED: lateral-torsional and local buckling, sidesway and second-order effects,\n"
+            "  torsion, wood stability/shear/grade values, connections, foundations, snow,\n"
+            "  seismic, and combinations in which wind governs. Self weight is not added: put it\n"
+            "  in a dead load case.\n"
+            "READING IT: status 'not_checked' is NOT a pass. Tell the user what missing_checks\n"
+            "  names. Only passed=true with complete=true is a pass, and today only braced steel\n"
+            "  columns and tension members can reach it. loads_not_included names loads that no\n"
+            "  combination used.\n"
             "  Use part_search('W8x31') + part_place for AISC sections; standard-before-custom."
         )
     if topic in ("regen", "regen_diagnose", "rebuild", "repair", "fix_ops"):
@@ -4008,17 +4024,17 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("code_compliance", "code_check", "building_code", "compliance",
                  "ibc", "asce", "nfpa"):
         return (
-            "CODE COMPLIANCE — deterministic rule engine + agentic RAG for building-code checks\n\n"
-            "Tool: code_check(doc_path, codes?, jurisdiction?)\n\n"
-            "  code_check(doc_path)                  Run compliance checks against applicable\n"
-            "                                        building codes (IBC, ASCE 7, NFPA, etc.).\n"
-            "                                        Returns PASS/WARN/FAIL per clause with\n"
-            "                                        code citation and remediation hint.\n"
-            "  code_check(doc_path, codes=['IBC2021'], jurisdiction='CA')\n"
-            "                                        Scope to specific code edition + jurisdiction.\n\n"
-            "BIAS: run code_check after struct_check for anything that will be permitted.\n"
-            "  RAG citations are sourced from the research tools (research_fetch_page) —\n"
-            "  the model never recalls code text from training."
+            "CODE COMPLIANCE — a few deterministic code rules + citations from the user's PDFs\n\n"
+            "Tool: code_check(doc_path?, jurisdiction?, load_combo?, rag_query?, post_size?,\n"
+            "                 post_load_kn?, connection_type?)\n\n"
+            "  Rules: member deflection L/360 (needs a document with a live load), crushing of a\n"
+            "  lumber post, and a typical fastener by connection name. The post and fastener rules\n"
+            "  can fail or return status 'not_checked'; they never pass, because buckling, grade\n"
+            "  and the real fasteners are not known. 'not_checked' is NOT a pass.\n"
+            "  It does not show that a design complies with a building code. Strength of members\n"
+            "  is in struct_check (cad_guide('structural')).\n\n"
+            "  rag_query returns citations from the user's own licensed PDFs only; never state a\n"
+            "  clause from memory."
         )
     if topic in ("tolerance_stackup", "stackup", "stackup_analyze", "tolerance_stack"):
         return (
@@ -4032,7 +4048,10 @@ def cad_guide_text(topic: str = "") -> str:
             "  dims format (list of dicts):\n"
             "    { name, nominal, tol, direction (+1/-1), ref?, assumed? }\n"
             "    tol = half-tolerance (± value, >= 0).\n"
-            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts).\n"
+            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts); its size\n"
+            "    is the sensitivity (0.5 for a diameter that acts as a radius).\n"
+            "    Unequal limits: enter the middle size as nominal and half the band as tol.\n"
+            "    rss assumes independent, centred parts with tol at 3 sigma: see notes[].\n"
             "    assumed = true if tol was defaulted (honest-degrade: reported separately).\n\n"
             "  mode: 'worst_case' | 'rss' | 'both' (default).\n\n"
             "HONEST DEGRADE: if the CAD doc lacks tolerance data on a dimension, pass\n"
@@ -4204,6 +4223,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)\n"
             "    ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.\n"
             "    C = dynamic load rating (N) — supply from manufacturer datasheet.\n"
+            "    With an axial load Fa give X and Y from the datasheet, or C0 (static rating, N) of a\n"
+            "    deep-groove ball bearing to have them computed. Without either no life is returned.\n"
+            "    load_basis in the answer says how Fa was counted.\n"
             "    The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.\n"
             "    Never fabricate C; if unknown, ask the user or mark the field TBD.\n"
             "    bearing_type: 'ball' (p=3) or 'roller' (p=10/3).\n\n"

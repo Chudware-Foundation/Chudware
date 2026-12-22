@@ -479,6 +479,65 @@ TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel
     CHECK(geom::faces_near(block, away).IsNull());
 }
 
+// Flat faces with very many holes are checked in parts and triangulated by a sweep.
+TEST_CASE("a plate with many holes is checked and meshed like any other") {
+    const auto ring = [](double x, double y, double r) {
+        const gp_Ax2 axis(gp_Pnt(x, y, 0), gp::DZ());
+        return TopoDS::Wire(BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(gp_Circ(axis, r)).Edge()).Wire().Reversed());
+    };
+    // 100 holes in a 100 x 100 x 5 plate, tilted, and perhaps one more
+    const auto plate = [&](const TopoDS_Wire& extra) {
+        BRepBuilderAPI_MakePolygon outline(gp_Pnt(0, 0, 0), gp_Pnt(100, 0, 0), gp_Pnt(100, 100, 0),
+                                           gp_Pnt(0, 100, 0), Standard_True);
+        BRepBuilderAPI_MakeFace face(gp_Pln(gp::XOY()), outline.Wire());
+        for (int i = 0; i < 100; ++i) face.Add(ring(5 + 10 * (i % 10), 5 + 10 * (i / 10), 3));
+        if (!extra.IsNull()) face.Add(extra);
+        const TopoDS_Shape solid = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 5)).Shape();
+        gp_Trsf tilt;
+        tilt.SetRotation(gp_Ax1(gp_Pnt(3, 4, 5), gp_Dir(1, 2, 3)), 0.7);
+        return BRepBuilderAPI_Transform(solid, tilt, Standard_True).Shape();
+    };
+    TopoDS_Compound none;
+    BRep_Builder().MakeCompound(none);
+
+    const TopoDS_Shape good = plate({});
+    REQUIRE(BRepCheck_Analyzer(good).IsValid());
+    CHECK(geom::valid_except_shared_faces(good, none));
+    CHECK(geom::brep_valid(good));
+    CHECK(geom::brep_valid(plate(ring(10, 10, 0.5))));
+    // holes that cross, lie one in the other, cross the outline or lie outside it
+    for (const TopoDS_Wire& extra :
+         {ring(8, 5, 2), ring(5, 5, 1), ring(100, 10, 0.5), ring(150, 10, 3)}) {
+        const TopoDS_Shape bad = plate(extra);
+        REQUIRE_FALSE(BRepCheck_Analyzer(bad).IsValid());
+        CHECK_FALSE(geom::valid_except_shared_faces(bad, none));
+        CHECK_FALSE(geom::brep_valid(bad));
+    }
+
+    geom::mesh_body(good, 0.01, 0.1);
+    int flat = 0;
+    for (TopExp_Explorer ex(good, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        if (face.NbChildren() < 100) continue;
+        ++flat;
+        TopLoc_Location at;
+        const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, at);
+        REQUIRE_FALSE(mesh.IsNull());
+        // every node is on the boundary: n - 2 + 2 * holes triangles
+        CHECK(mesh->NbTriangles() == mesh->NbNodes() - 2 + 200);
+        double area = 0.0;
+        for (int i = 1; i <= mesh->NbTriangles(); ++i) {
+            int a, b, c;
+            mesh->Triangle(i).Get(a, b, c);
+            area += 0.5 * gp_Vec(mesh->Node(a), mesh->Node(b))
+                              .Crossed(gp_Vec(mesh->Node(a), mesh->Node(c))).Magnitude();
+        }
+        CHECK(area == doctest::Approx(10000.0 - 900.0 * M_PI).epsilon(5e-3));
+    }
+    CHECK(flat == 2);
+}
+
 // With a set of known valid bodies only the faces a step touched are checked. A body in the set
 // must pass the full check, and the result must be the one the full check leads to.
 TEST_CASE("a chain of merging steps keeps track of its valid bodies") {

@@ -118,7 +118,7 @@ def helper_provider(
         return runtime(role, cancel=cancel, timeout=timeout)
 
     cfg = dict(agent_config.load_config() or {})
-    if agent_config.local_only_enabled(cfg):
+    if agent_config.local_only_enabled(cfg) or agent_config.compliance_mode(cfg) == "redact":
         provider = agent_config.get_provider(cfg=cfg, role=role)
         if not agent_config.provider_offline_safe(provider):
             raise agent_config.OfflineModeError(

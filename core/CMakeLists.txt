@@ -326,7 +326,7 @@ set_property(TARGET chudware_prof PROPERTY
 
 # --- libchudware solver ---------------------------------------------------------
 add_library(chudware_solver STATIC
-  solver/nsolve.cpp)
+  solver/nsolve.cpp solver/row_space.cpp)
 target_include_directories(chudware_solver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_solver PUBLIC Eigen3::Eigen)
 
@@ -692,8 +692,8 @@ add_test(NAME drc_geometry COMMAND test_drc_geometry)
 # the direct-stiffness 3D frame solver (PyNite-equivalent subset: global-
 # direction point/distributed member loads, fully-fixed supports, ASCE 7
 # combos, beam-segmentation member-force/deflection extraction), the AISC +
-# lumber section libraries (embedded curated tables), the AISC-LRFD / NDS-ASD
-# D/C checks, the ENR-rate cost takeoff, and the struct_* RPC dispatch
+# lumber section libraries (embedded curated tables), the member
+# failure screen, the ENR-rate cost takeoff, and the struct_* RPC dispatch
 # (structural/structural_rpc.cpp). Pure Eigen + JSON like chudware_sim; OCCT-free.
 add_library(chudware_structural STATIC
   structural/model.cpp
@@ -977,6 +977,7 @@ target_include_directories(chudware_aicm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # CRT to match chudware_miniz / the DLL heap.
 add_library(chudware_agent STATIC
   agent/http.cpp
+  agent/egress.cpp
   agent/auth.cpp
   agent/providers.cpp
   agent/paths.cpp
@@ -1024,6 +1025,15 @@ target_link_libraries(test_agent_http PRIVATE chudware_agent)
 set_target_properties(test_agent_http PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_http COMMAND test_agent_http)
+
+# Network lockdown (agent/egress.cpp) and the requests it refuses: no outside network.
+add_executable(test_agent_egress
+  tests/test_agent_egress.cpp)
+target_include_directories(test_agent_egress PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_agent_egress PRIVATE chudware_agent)
+set_target_properties(test_agent_egress PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME agent_egress COMMAND test_agent_egress)
 
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths
@@ -1390,6 +1400,7 @@ if(CHUDWARE_WITH_OCCT)
 
     add_library(chudware_mesh STATIC
       sim/mesher.cpp
+      sim/mesh_departure.cpp
       sim/mesh_quality.cpp
       sim/mesh_size_band.cpp
       sim/fea_run.cpp
@@ -1444,6 +1455,7 @@ if(CHUDWARE_WITH_OCCT)
   # planar faces (lifted via chudware_geom's SketchPlane), so this lib now also links
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
+    geom/sweep_triangulate.cpp
     geom/tessellate.cpp
     geom/optimal_box.cpp
     geom/geometry_analysis.cpp
@@ -1569,6 +1581,17 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME mesh_quality COMMAND test_mesh_quality)
     set_tests_properties(mesh_quality PROPERTIES
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    add_executable(test_mesh_shape tests/test_mesh_shape.cpp)
+    target_include_directories(test_mesh_shape PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_mesh_shape PRIVATE
+      chudware_mesh chudware_geom_occt polymesh::geom)
+    set_target_properties(test_mesh_shape PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME mesh_shape COMMAND test_mesh_shape)
+    set_tests_properties(mesh_shape PROPERTIES
+      PROCESSORS 2 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     add_executable(test_mesher_advanced tests/test_mesher_advanced.cpp)
     target_include_directories(test_mesher_advanced PRIVATE ${OpenCASCADE_INCLUDE_DIR})
@@ -2502,6 +2525,8 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
+    agent/egress.cpp                  # network lockdown for the programs hostd starts
+    agent/paths.cpp
     hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)

@@ -324,7 +324,7 @@ REQUIREMENTS / AVAILABILITY — LANE B ONLY
     COLMAP_BIN     sparse SfM (COLMAP). Also found as `colmap` on PATH. Without it: no sparse,
                    therefore no dense and no splat.
     OPENMVS_BIN    dense point cloud + mesh (OpenMVS, AGPL-3.0, run as a subprocess). Installed by
-                   `python scripts/provision_reveng.py`; the env var / PATH override the managed copy.
+                   Chudware's setup or `reveng_install_tools`; the env var / PATH override the managed copy.
     BRUSH_BIN      3D Gaussian Splatting trainer (Brush); visual PLY only, not a mesh exporter.
     MESHROOM_BIN   an existing Meshroom install, used by the legacy photogrammetry path.
     VGGT_WEIGHTS   feed-forward pose/geometry fallback for hard image sets.

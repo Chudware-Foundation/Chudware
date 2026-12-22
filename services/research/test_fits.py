@@ -374,6 +374,28 @@ class TestFitCalc:
         assert result["source"]["kind"] == "table"
 
 
+class TestAgentSheets:
+    """The fit tables the copilot reads must be the ones fit_calc gives."""
+
+    def test_clearance_tables(self):
+        import re
+        from pathlib import Path
+        agent = Path(__file__).parents[1] / "agent"
+        seen = 0
+        for name, sizes in (("prompts/shared/cheatsheets/fits.md", (5, 8, 15, 25, 35)),
+                            ("advisor/context_packs/tolerance_fits.md", (20,))):
+            for line in (agent / name).read_text(encoding="utf-8").splitlines():
+                fit = re.search(r"\| (H\d+/[a-z]\d+) ", line)
+                ranges = re.findall(r"([+−]?[\d.]+?)(?:…|\.\.)([+−]?[\d.]+)", line)
+                if not fit or len(ranges) != len(sizes):
+                    continue
+                for size, pair in zip(sizes, ranges):
+                    want = [float(v.replace("−", "-")) for v in pair]
+                    assert fit_calc(size, fit[1])["answer"]["clearance"] == pytest.approx(want, abs=1e-9), (name, line)
+                    seen += 1
+        assert seen == 36
+
+
 # ──────────────────────────────────────────────────── recommend_fit tests ─────
 
 class TestRecommendFit:

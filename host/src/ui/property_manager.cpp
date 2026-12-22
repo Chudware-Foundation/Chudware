@@ -148,10 +148,6 @@ bool PropertyManager::openForCommand(AppState& st, const std::string& cmdId) {
     previewError_.clear();
     focusedOnOpen_ = false;
     wantFocusFirstField_ = true;  // C37-F: focus first field on next draw
-    aiBusy_ = false;
-    aiMessage_.clear();
-    aiHighlights_.clear();
-    ++aiRequestSeq_;
 
     takeOpenHold(st);
 
@@ -376,10 +372,6 @@ bool PropertyManager::openForEdit(AppState& st, const std::string& featureId) {
     previewError_.clear();
     focusedOnOpen_ = false;
     wantFocusFirstField_ = true;  // C37-F: focus first field on next draw
-    aiBusy_ = false;
-    aiMessage_.clear();
-    aiHighlights_.clear();
-    ++aiRequestSeq_;
 
     takeOpenHold(st);
 
@@ -702,13 +694,9 @@ void PropertyManager::close() {
     previewError_.clear();    // C37-F
     previewWarning_.clear();
     committing_ = false;
-    aiBusy_ = false;
-    aiMessage_.clear();
-    aiHighlights_.clear();
     suppressWellAutoArm_ = false;   // a dismissed well belongs to the form that just closed
     facesOnly_ = threadStyleExplicit_ = false;
     hoverPick_ = hoverShape_ = -1;
-    ++aiRequestSeq_;
 }
 
 
@@ -1284,259 +1272,6 @@ std::vector<std::string> PropertyManager::regionCandidateSketches(AppState& st) 
     return out;
 }
 
-nlohmann::json PropertyManager::buildAiAssistPayload(AppState& st) const {
-    nlohmann::json schema = {
-        {"type", form_ ? form_->type : ""},
-        {"title", title_},
-        {"mode", mode_},
-        {"fields", nlohmann::json::array()},
-    };
-    nlohmann::json current = {{"fields", nlohmann::json::object()}};
-
-    for (const auto& f : fields_) {
-        const bool visible = fieldVisible(*f.def, fields_);
-        const bool enabled = fieldEnabled(*f.def, fields_);
-        nlohmann::json sf = {
-            {"key", f.def->key},
-            {"label", f.def->label},
-            {"group", f.def->group},
-            {"kind", aiKindName(f.def->kind)},
-            {"visible", visible},
-            {"enabled", enabled},
-        };
-        if (f.def->kind == PMFieldKind::Combo || f.def->kind == PMFieldKind::DatumRef)
-            sf["options"] = comboOptionsList(*f.def);
-        if (f.def->kind == PMFieldKind::SelectorWell) {
-            sf["multi"] = f.def->selMulti;
-            sf["accepts"] = {
-                {"face", f.def->selKinds.face}, {"edge", f.def->selKinds.edge},
-                {"vertex", f.def->selKinds.vertex}, {"body", f.def->selKinds.body},
-                {"plane", f.def->selKinds.plane},
-            };
-        }
-        schema["fields"].push_back(sf);
-
-        nlohmann::json cf = {
-            {"kind", aiKindName(f.def->kind)},
-            {"visible", visible},
-            {"enabled", enabled},
-        };
-        switch (f.def->kind) {
-            case PMFieldKind::Dim:
-                cf["value"] = f.dimValue;
-                cf["text"] = std::string(f.dimBuf.data());
-                cf["error"] = f.dimError;
-                break;
-            case PMFieldKind::Combo:
-            case PMFieldKind::DatumRef:
-                cf["value"] = comboValue(fields_, f.def->key);
-                break;
-            case PMFieldKind::Check:
-                cf["value"] = f.checkValue;
-                break;
-            case PMFieldKind::Int:
-                cf["value"] = f.intValue;
-                break;
-            case PMFieldKind::SelectorWell:
-            case PMFieldKind::FeatureWell:
-                cf["count"] = (int)f.picks.size();
-                break;
-        }
-        current["fields"][f.def->key] = cf;
-    }
-
-    nlohmann::json selected = nlohmann::json::array();
-    for (const auto& item : st.selection.items()) {
-        if (item.selector.empty()) continue;
-        try {
-            selected.push_back(nlohmann::json::parse(item.selector));
-        } catch (...) {
-            selected.push_back(item.selector);
-        }
-    }
-
-    std::string intent = "Fill the active " + title_ +
-                         " PropertyManager. Prefer safe visible field patches, and activate a "
-                         "selector well when a real reference pick is needed.";
-    return {
-        {"doc_id", st.docMirror.docId()},
-        {"intent", intent},
-        {"form_schema", schema},
-        {"current", current},
-        {"selected_refs", selected},
-    };
-}
-
-void PropertyManager::requestAiAssist(AppState& st) {
-    if (!active_ || aiBusy_) return;
-    if (!st.workerStarted) {
-        st.toast(ui::ToastLevel::Warn, "Start the runtime before using Select with AI");
-        return;
-    }
-    aiBusy_ = true;
-    aiMessage_ = "AI is checking the visible options...";
-    aiHighlights_.clear();
-    const int seq = ++aiRequestSeq_;
-    nlohmann::json params = buildAiAssistPayload(st);
-    // Multi-document: this PropertyManager is now owned by its document's DocSession, but its result
-    // patches fields via st (the ACTIVE doc). Bind the request to its doc so a tab switch before the
-    // result drains can't apply this (backgrounded) form's AI suggestions against the foreground doc.
-    const std::string assistDocId = st.docMirror.docId();
-    st.rpc.call("agent_pm_assist_v1", params, [this, &st, seq, assistDocId](const core::RpcResult& r) {
-        if (!active_ || seq != aiRequestSeq_) return;
-        if (st.docMirror.docId() != assistDocId) { aiBusy_ = false; return; }  // active doc changed
-        aiBusy_ = false;
-        if (!r.ok) {
-            aiMessage_ = "AI assist failed: " + r.err;
-            if (st.isActiveMirrorDoc()) st.toast(ui::ToastLevel::Error, aiMessage_);
-            return;
-        }
-        if (r.result.is_object() && r.result.contains("code")) {
-            aiMessage_ = "AI assist failed: " + r.result.value("message", std::string("worker error"));
-            if (st.isActiveMirrorDoc()) st.toast(ui::ToastLevel::Error, aiMessage_);
-            return;
-        }
-        applyAiAssistResult(st, r.result, seq);
-    }, 120000);
-}
-
-void PropertyManager::applyAiAssistResult(AppState& st, const nlohmann::json& result, int requestSeq) {
-    if (!active_ || requestSeq != aiRequestSeq_ || !result.is_object()) return;
-    int patched = 0;
-    auto findVisible = [&](const std::string& key) -> PMField* {
-        for (auto& f : fields_)
-            if (key == f.def->key && fieldVisible(*f.def, fields_) &&
-                fieldEnabled(*f.def, fields_)) return &f;
-        return nullptr;
-    };
-
-    auto patches = result.find("patches");
-    if (patches != result.end() && patches->is_array()) {
-        for (const auto& p : *patches) {
-            if (!p.is_object() || !p.contains("value")) continue;
-            std::string key = p.value("key", std::string());
-            PMField* f = findVisible(key);
-            if (!f) continue;
-            const auto& val = p["value"];
-            bool changed = false;
-            switch (f->def->kind) {
-                case PMFieldKind::Dim:
-                    changed = applyAiDimPatch(*f, val, ips_);
-                    break;
-                case PMFieldKind::Combo:
-                case PMFieldKind::DatumRef: {
-                    if (!val.is_string()) break;
-                    std::string want = val.get<std::string>();
-                    auto opts = comboOptionsList(*f->def);
-                    for (int i = 0; i < (int)opts.size(); ++i) {
-                        if (opts[i] == want) {
-                            if (f->comboIndex != i) {
-                                f->comboIndex = i;
-                                f->comboUnsupported.clear();
-                                changed = true;
-                            }
-                            if (legacyFillet_ && f->def->kind == PMFieldKind::Combo &&
-                                std::strcmp(f->def->key, "type") == 0) {
-                                legacyFillet_ = legacyFilletModeKnown_ = false;
-                                changed = true;
-                            }
-                            if (f->def->kind == PMFieldKind::DatumRef) {
-                                for (auto& well : fields_)
-                                    if (well.def->kind == PMFieldKind::SelectorWell &&
-                                        std::strcmp(well.def->key, f->def->key) == 0 &&
-                                        !well.picks.empty()) {
-                                        well.picks.clear();
-                                        changed = true;
-                                    }
-                            }
-                            break;
-                        }
-                    }
-                    break;
-                }
-                case PMFieldKind::Check:
-                    if (val.is_boolean() && f->checkValue != val.get<bool>()) {
-                        f->checkValue = val.get<bool>();
-                        changed = true;
-                    }
-                    break;
-                case PMFieldKind::Int:
-                    if (val.is_number_integer() && f->intValue != val.get<int>()) {
-                        f->intValue = std::min(std::max(val.get<int>(), f->def->intMin),
-                                               f->def->intMax);
-                        changed = true;
-                    }
-                    break;
-                case PMFieldKind::SelectorWell:
-                case PMFieldKind::FeatureWell:
-                    break;  // AI never patches refs; it can only activate a well.
-            }
-            if (changed) ++patched;
-        }
-    }
-
-    aiHighlights_.clear();
-    auto hi = result.find("highlights");
-    if (hi != result.end() && hi->is_array()) {
-        for (const auto& h : *hi)
-            if (h.is_string()) aiHighlights_.push_back(h.get<std::string>());
-    }
-
-    bool activated = false;
-    std::string activate = result.value("activate_well", std::string());
-    if (!activate.empty()) {
-        PMField* w = findVisible(activate);
-        if (w && (w->def->kind == PMFieldKind::SelectorWell ||
-                  w->def->kind == PMFieldKind::FeatureWell)) {
-            for (auto& of : fields_)
-                if (of.def->kind == PMFieldKind::SelectorWell ||
-                    of.def->kind == PMFieldKind::FeatureWell)
-                    of.wellActive = false;
-            w->wellActive = true;
-            activated = true;
-            if (!hasString(aiHighlights_, w->def->key)) aiHighlights_.push_back(w->def->key);
-        }
-    }
-    if (!activated && patched > 0) {
-        for (auto& w : fields_) {
-            if (w.def->kind != PMFieldKind::SelectorWell) continue;
-            if (!fieldVisible(*w.def, fields_) || !w.picks.empty()) continue;
-            for (auto& of : fields_)
-                if (of.def->kind == PMFieldKind::SelectorWell ||
-                    of.def->kind == PMFieldKind::FeatureWell)
-                    of.wellActive = false;
-            w.wellActive = true;
-            activated = true;
-            if (!hasString(aiHighlights_, w.def->key)) aiHighlights_.push_back(w.def->key);
-            break;
-        }
-    }
-
-    aiMessage_ = result.value("answer", std::string());
-    auto qs = result.find("questions");
-    if (qs != result.end() && qs->is_array() && !qs->empty()) {
-        aiMessage_ += "\n";
-        int n = 1;
-        for (const auto& q : *qs) {
-            if (!q.is_object()) continue;
-            aiMessage_ += "\n" + std::to_string(n++) + ". " +
-                          q.value("prompt", std::string());
-        }
-    }
-    if (aiMessage_.empty()) {
-        if (patched || activated) aiMessage_ = "AI applied safe form guidance.";
-        else aiMessage_ = "AI did not find a safe automatic change.";
-    }
-    if (patched > 0) {
-        dirty_ = true;
-        lastEditTime_ = ImGui::GetTime();
-    }
-    if (st.isActiveMirrorDoc())
-        st.toast(ui::ToastLevel::Info,
-                 activated ? "AI selected the next reference well" :
-                 patched > 0 ? "AI filled safe visible fields" : "AI guidance ready");
-}
-
 // ---- preview / commit / cancel --------------------------------------------
 
 bool PropertyManager::formSourceCurrent(AppState& st) {
@@ -1587,10 +1322,6 @@ bool PropertyManager::formSourceCurrent(AppState& st) {
     formSourceRevision_ = st.docMirror.revision();
     dirty_ = false;
     freshEditRequired_ = true;
-    ++aiRequestSeq_;
-    aiBusy_ = false;
-    aiMessage_.clear();
-    aiHighlights_.clear();
     previewWarning_.clear();
     previewError_ = "The part changed while editing. Fields were reloaded; make a fresh edit.";
     if (st.isActiveMirrorDoc()) st.toast(ui::ToastLevel::Warn, previewError_);
@@ -2247,51 +1978,42 @@ void PropertyManager::drawEdgeList(PMField& well) {
     }
 }
 
+// Icon, title and an optional description, set directly on the pane.
 void pmDrawFormHeader(const char* icon, const char* title, const char* description) {
-    const auto& pal = ui::palette;
     const ui::AdaptiveSurface& surf = pmSurf();
     const float S = ui::uiScale;
     const float glyphSz = 26.0f * S;
-    const float hdrPadV = 7.0f * S;
-    const float hdrPadH = 10.0f * S;
-    const float accentBarW = 4.0f * S;
-    const float rowAvail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float hdrH = glyphSz + hdrPadV * 2.0f;
+    const float lineH = ImGui::GetTextLineHeight();
+    const bool described = description && description[0];
 
-    ImVec2 hdrMin = ImGui::GetCursorScreenPos();
-    ImVec2 hdrMax(hdrMin.x + rowAvail, hdrMin.y + hdrH);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ui::glassBackground(dl, hdrMin, hdrMax, 6.0f);
-    {
-        const float bi = 4.0f * S;
-        dl->AddRectFilled(ImVec2(hdrMin.x,             hdrMin.y + bi),
-                          ImVec2(hdrMin.x + accentBarW, hdrMax.y - bi),
-                          Palette::toU32(pal.accent), 2.0f * S);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(hdrMin.x + accentBarW + hdrPadH, hdrMin.y + hdrPadV));
-    float afterGlyphX = hdrMin.x + accentBarW + hdrPadH;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float top = origin.y + 6.0f * S;
+    float textX = origin.x;
     if (icon && icon[0]) {
         IconUV ic = getIcon(icon, 32);
         if (ic.valid) {
+            ImGui::SetCursorScreenPos(ImVec2(origin.x, top));
             ImGui::Image(ic.texId, ImVec2(glyphSz, glyphSz), ic.uv0, ic.uv1);
-            afterGlyphX += glyphSz + 8.0f * S;
+            textX += glyphSz + 9.0f * S;
         }
     }
-    float titleY = hdrMin.y + (hdrH - ImGui::GetTextLineHeight()) * 0.5f;
-    ImGui::SetCursorScreenPos(ImVec2(afterGlyphX, titleY));
-    pushTextColor(pal.accent);
+    ImGui::SetCursorScreenPos(ImVec2(textX, top + (glyphSz - lineH) * 0.5f));
+    pushTextColorV(surf.textPrimary);
     ImGui::TextUnformatted(title ? title : "");
     ImGui::PopStyleColor();
-    ImGui::SetCursorScreenPos(ImVec2(hdrMin.x, hdrMax.y + 4.0f * S));
-    if (description && description[0]) {
+    float bottom = top + glyphSz;
+    if (described) {
+        // The description hangs under the title, so the icon keeps its own column.
+        ImGui::SetCursorScreenPos(ImVec2(textX, bottom));
         pushTextColorV(surf.textSecondary);
-        float wrapW = ImGui::GetContentRegionAvail().x;
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapW);
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(description);
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
-        ImGui::Dummy(ImVec2(0, 2.0f * S));
+        bottom = ImGui::GetItemRectMax().y;
     }
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * S));
 }
 
 void PropertyManager::openGuest(AppState& st, const char* title, const char* icon,
@@ -2408,6 +2130,9 @@ static bool pmSectionHeader(const char* label, const Palette& pal, bool startOpe
     const float S = ui::uiScale;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * S, 4.0f * S));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * S);
+    // CollapsingHeader outlines a rect wider than the row; the pill below is the visible edge and
+    // lines up with the group card under it.
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 
     // Liquid glass v2: the section header is a hoverable row, so give it a translucent glass PILL
     // (glassRowBackground) consistent with the rest of the app (FeatureManager rows / the collapse
@@ -2439,142 +2164,75 @@ static bool pmSectionHeader(const char* label, const Palette& pal, bool startOpe
     const bool open = ImGui::CollapsingHeader(label);
 
     ImGui::PopStyleColor(4);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     return open;
 }
 
-// OK / Cancel command buttons, relocated ABOVE the PM into the left-pane top row (between
-// the Configurations tab and the collapse chevron). Rendered by layout.cpp from that
-// row while a form is active. Wider than the old 26dp squares, with regenerated ok_check / cancel_x
-// glyphs. The cluster is right-aligned to END at `rightX`, vertically centered on `centerY`. Clicking
-// OK commits (commit() still guards form readiness + toasts on failure); Cancel reverts every preview
-// batch. Returns the cluster's pixel width (0 when inactive) so the caller can reserve space.
-float PropertyManager::drawChromeButtons(AppState& st, float rightX, float centerY) {
-    if (!active()) return 0.0f;
-    if (active_ && !guestActive_ && !form_) return 0.0f;
+// OK / Cancel for the open form. layout.cpp draws them in the left pane's top row, centred
+// between the tabs and the collapse chevron. OK commits (commit() still guards form readiness and
+// toasts on failure); Cancel reverts every preview batch.
+void PropertyManager::drawChromeButtons(AppState& st, float leftX, float rightX, float centerY) {
+    if (!active()) return;
+    if (active_ && !guestActive_ && !form_) return;
     const float S   = ui::uiScale;
     const auto& pal = ui::palette;
-    // TASK C: larger, SQUARE, easy-to-hit targets. The old cluster was a 40x26 non-square pair using
-    // atlas sprites; these are generous 34dp squares — the biggest square that still fits inside the
-    // ~42dp left-pane header band (rowPad 6 + btn 30 + rowPad 6) without spilling into the tabs or the
-    // separator below. Square + bigger = an obvious click target, per the brief.
-    const float btn      = 34.0f * S;    // square edge
-    const float gap      = 8.0f * S;
-    const float clusterW = btn * 2.0f + gap;
-    const float x0       = rightX - clusterW;
-    const float y0       = centerY - btn * 0.5f;
+    const float btn = 30.0f * S;    // the same square as the tab buttons beside them
+    const float gap = 8.0f * S;
+    const float x0  = std::floor((leftX + rightX - btn * 2.0f - gap) * 0.5f);
+    const float y0  = std::floor(centerY - btn * 0.5f);
 
     // Draw at absolute screen positions but leave the caller's layout cursor untouched.
     const ImVec2 savedCur = ImGui::GetCursorScreenPos();
     ImGui::PushID("pm_chrome_okcancel");
-    bool ok = false, cancel = false;
-
-    // TASK B: crisp, programmatic glyphs drawn straight onto the button rect via ImDrawList — no more
-    // muddy atlas sprite, and no atlas/POST_BUILD staging hazard. A clean two-segment check and a
-    // two-stroke X, both centred, thickness scaled with the button so they read at any DPI.
-    auto drawCheck = [&](ImDrawList* dl, const ImVec2& c, float half, ImU32 col, float th) {
-        // Classic checkmark: short down-stroke from upper-left to a low pivot, long up-stroke to the
-        // upper-right. Proportions tuned to look balanced inside a square.
-        ImVec2 p0(c.x - half * 0.72f, c.y + half * 0.05f);
-        ImVec2 p1(c.x - half * 0.18f, c.y + half * 0.58f);
-        ImVec2 p2(c.x + half * 0.74f, c.y - half * 0.55f);
-        dl->PathLineTo(p0); dl->PathLineTo(p1); dl->PathLineTo(p2);
-        dl->PathStroke(col, ImDrawFlags_None, th);
-        // Round the corners/ends so the crook reads clean, not chiselled.
-        dl->AddCircleFilled(p0, th * 0.5f, col);
-        dl->AddCircleFilled(p1, th * 0.5f, col);
-        dl->AddCircleFilled(p2, th * 0.5f, col);
-    };
-    auto drawX = [&](ImDrawList* dl, const ImVec2& c, float half, ImU32 col, float th) {
-        float r = half * 0.62f;
-        dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, th);
-        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y + r), col, th);
-    };
-
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // Confirm (OK) + Cancel: neutral rest fill always. Hover/active is a status-tinted glowing
-    // edge (layered outer rings + crisp border + faint inner wash) — never a solid status block.
-    // Matches the soft-halo language of drawManipArrow / doc_tabs AI pulse, statusOk for check
-    // and statusErr for X so the pair reads as a matched set.
-    auto drawChromeHoverGlow = [&](const ImVec2& mn, const ImVec2& mx, const float status[4],
-                                   bool hovered, bool active) {
-        if (!hovered && !active) return;
-        const float rnd = ImGui::GetStyle().FrameRounding;
-        // Faint status wash inside the face (low alpha so the neutral fill still dominates).
-        {
-            float wash[4];
-            Palette::withAlpha(status, wash, active ? 0.16f : 0.09f);
-            dl->AddRectFilled(mn, mx, Palette::toU32(wash), rnd);
+    // Filled with the status colour at rest; hover darkens the fill and adds a ring outside it.
+    auto button = [&](const char* id, float x, const float status[4], bool check) {
+        auto shade = [&](float k) { return ImVec4(status[0] * k, status[1] * k, status[2] * k, 1.0f); };
+        ImGui::SetCursorScreenPos(ImVec2(x, y0));
+        ImGui::PushStyleColor(ImGuiCol_Button,        shade(1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, shade(0.76f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  shade(0.64f));
+        const bool clicked = ImGui::Button(id, ImVec2(btn, btn));
+        ImGui::PopStyleColor(3);
+
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        if (ImGui::IsItemHovered()) {
+            const float grow = 2.5f * S;
+            dl->AddRect(ImVec2(mn.x - grow, mn.y - grow), ImVec2(mx.x + grow, mx.y + grow),
+                        ImGui::GetColorU32(shade(1.0f)), ImGui::GetStyle().FrameRounding + grow, 0,
+                        2.0f * S);
         }
-        // Soft outer glow: layered AddRect rings stepping outward with decreasing alpha
-        // (same layered-halo idea as doc_tabs AI pulse / drawManipArrow under-stroke).
-        const float baseA = active ? 0.30f : 0.20f;
-        for (int k = 3; k >= 1; --k) {
-            const float grow = (float)k * 2.0f * S;
-            const float a = baseA * (float)k / 3.0f;
-            float g[4]; Palette::withAlpha(status, g, a);
-            dl->AddRect(ImVec2(mn.x - grow, mn.y - grow),
-                        ImVec2(mx.x + grow, mx.y + grow),
-                        Palette::toU32(g), rnd + grow, 0, 2.0f * S);
+        // The status colours are pale in the dark theme and deep in the light one.
+        const float luma = 0.299f * status[0] + 0.587f * status[1] + 0.114f * status[2];
+        const ImU32 ink = ImGui::GetColorU32(luma > 0.5f ? ImVec4(0.05f, 0.07f, 0.06f, 1.0f)
+                                                         : ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+        const float half = btn * 0.5f, stroke = 2.6f * S;
+        if (check) {
+            const ImVec2 points[] = {{c.x - half * 0.56f, c.y + half * 0.04f},
+                                     {c.x - half * 0.14f, c.y + half * 0.44f},
+                                     {c.x + half * 0.58f, c.y - half * 0.42f}};
+            dl->AddPolyline(points, 3, ink, ImDrawFlags_None, stroke);
+        } else {
+            const float r = half * 0.46f;
+            dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ink, stroke);
+            dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y + r), ink, stroke);
         }
-        // Crisp status-tinted border ring; pressed deepens it.
-        {
-            float edge[4];
-            Palette::withAlpha(status, edge, active ? 1.0f : 0.90f);
-            dl->AddRect(mn, mx, Palette::toU32(edge), rnd, 0,
-                        (active ? 2.2f : 1.6f) * S);
-        }
+        return clicked;
     };
 
-    // Neutral face for both buttons (rest fill stays put on hover — glow carries the state).
-    const ImVec4 faceRest(
-        pal.button[0], pal.button[1], pal.button[2], 0.92f);
-    const ImVec4 faceHover(
-        pal.buttonHovered[0], pal.buttonHovered[1], pal.buttonHovered[2], 0.92f);
-    const ImVec4 faceActive(
-        pal.buttonActive[0], pal.buttonActive[1], pal.buttonActive[2], 0.95f);
-    // Glyph on the neutral face: palette text role is light-on-dark / dark-on-light.
-    const ImU32 glyphCol = Palette::toU32(pal.text);
-
-    // Confirm (OK) — statusOk glow on hover/active.
-    ImGui::SetCursorScreenPos(ImVec2(x0, y0));
-    ImGui::PushStyleColor(ImGuiCol_Button,        faceRest);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, faceHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  faceActive);
     const char* selectionHint = nullptr;
     readyForPreview(form_, fields_, &selectionHint, &st.docMirror.refDatums());
     const bool failed = failedPreviewUnchanged() || selectionHint;
     ImGui::BeginDisabled(failed);
-    ok = ImGui::Button("##pm_ok", ImVec2(btn, btn));
+    const bool ok = button("##pm_ok", x0, pal.statusOk, /*check=*/true);
+    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", selectionHint ? selectionHint :
                           failed ? "Correct the failed preview before accepting." : "OK (Enter)");
-    {
-        ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
-        drawChromeHoverGlow(mn, mx, pal.statusOk,
-                            ImGui::IsItemHovered(), ImGui::IsItemActive());
-        drawCheck(dl, c, btn * 0.5f, failed ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : glyphCol, 3.0f * S);
-    }
-    ImGui::EndDisabled();
-    ImGui::PopStyleColor(3);
-
-    // Cancel — statusErr glow on hover/active (no solid red face).
-    ImGui::SetCursorScreenPos(ImVec2(x0 + btn + gap, y0));
-    ImGui::PushStyleColor(ImGuiCol_Button,        faceRest);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, faceHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  faceActive);
-    cancel = ImGui::Button("##pm_cancel", ImVec2(btn, btn));
+    const bool cancel = button("##pm_cancel", x0 + btn + gap, pal.statusErr, /*check=*/false);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cancel (Esc)");
-    {
-        ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
-        drawChromeHoverGlow(mn, mx, pal.statusErr,
-                            ImGui::IsItemHovered(), ImGui::IsItemActive());
-        drawX(dl, c, btn * 0.5f, glyphCol, 3.0f * S);
-    }
-    ImGui::PopStyleColor(3);
 
     ImGui::PopID();
     ImGui::SetCursorScreenPos(savedCur);   // restore the caller's layout flow
@@ -2588,7 +2246,6 @@ float PropertyManager::drawChromeButtons(AppState& st, float rightX, float cente
         if (ok) acceptRequested_ = true;
         else if (cancel) { acceptRequested_ = false; cancelEditsAsync(st); }
     }
-    return clusterW;
 }
 
 // Wave 1D: standalone wrapper — owns the FeatureManager-slot Begin/End plus the C37-F floating
@@ -2686,7 +2343,6 @@ void PropertyManager::drawBody(AppState& st) {
         }
 
         pmDrawFormHeader(guestIcon_.c_str(), guestTitle_.c_str(), nullptr);
-        ImGui::Separator();
         if (guestBody_) guestBody_(st);
 
         ImGui::PopStyleColor(4);
@@ -2797,16 +2453,8 @@ void PropertyManager::drawBody(AppState& st) {
         }
     }
 
-    // ---- header: polished glass command strip ----------------------------------
+    // ---- header ----------------------------------------------------------------
     {
-        const float S         = ui::uiScale;
-        const float glyphSz   = 26.0f * S;
-        const float hdrPadV   = 7.0f * S;
-        const float hdrPadH   = 10.0f * S;
-        const float accentBarW = 4.0f * S;
-        const float rowAvail  = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-        const float hdrH      = glyphSz + hdrPadV * 2.0f;
-
         // The Boolean mode can change after opening the form.
         const char* hdrIcon = form_->icon;
         const char* hdrTitle = title_.c_str();
@@ -2824,78 +2472,7 @@ void PropertyManager::drawBody(AppState& st) {
             }
         }
 
-        // Draw glass background + left accent bar before advancing the cursor.
-        ImVec2 hdrMin = ImGui::GetCursorScreenPos();
-        ImVec2 hdrMax(hdrMin.x + rowAvail, hdrMin.y + hdrH);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ui::glassBackground(dl, hdrMin, hdrMax, 6.0f);
-        {
-            const float bi = 4.0f * S;
-            dl->AddRectFilled(ImVec2(hdrMin.x,             hdrMin.y + bi),
-                              ImVec2(hdrMin.x + accentBarW, hdrMax.y - bi),
-                              Palette::toU32(pal.accent), 2.0f * S);
-        }
-
-        // Feature glyph (26 dp; use @32 atlas cell for sharpness).
-        ImGui::SetCursorScreenPos(ImVec2(hdrMin.x + accentBarW + hdrPadH, hdrMin.y + hdrPadV));
-        float afterGlyphX = hdrMin.x + accentBarW + hdrPadH;
-        IconUV ic = getIcon(hdrIcon, 32);
-        if (ic.valid) {
-            ImGui::Image(ic.texId, ImVec2(glyphSz, glyphSz), ic.uv0, ic.uv1);
-            afterGlyphX += glyphSz + 8.0f * S;
-        }
-
-        // Title — vertically centred, in accent color.
-        float titleY = hdrMin.y + (hdrH - ImGui::GetTextLineHeight()) * 0.5f;
-        ImGui::SetCursorScreenPos(ImVec2(afterGlyphX, titleY));
-        pushTextColor(pal.accent);
-        ImGui::TextUnformatted(hdrTitle);
-        ImGui::PopStyleColor();
-
-        // OK / Cancel buttons no longer live in this in-PM header strip. They were
-        // relocated ABOVE the PM — into the left-pane top row, between the
-        // Configurations tab and the collapse chevron — and are rendered by drawChromeButtons(),
-        // which layout.cpp calls from that row while a form is active. The keyboard Enter/Esc commit
-        // path (below) is unchanged and still drives commit()/cancelEdits() directly.
-
-        // Resume layout below the glass header strip.
-        ImGui::SetCursorScreenPos(ImVec2(hdrMin.x, hdrMax.y + 4.0f * S));
-
-        // Optional form description.
-        const char* desc = formDescription(form_->type);
-        if (desc && desc[0]) {
-            pushTextColorV(surf.textSecondary);
-            float wrapW = ImGui::GetContentRegionAvail().x;
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapW);
-            ImGui::TextUnformatted(desc);
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-        }
-
-        // Tight gap under the description / header — Spacing() was too loose above the AI button.
-        ImGui::Dummy(ImVec2(0, 2.0f * S));
-        if (aiBusy_) ImGui::BeginDisabled();
-        ImGui::PushStyleColor(ImGuiCol_Button,
-            ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.20f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-            ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.35f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-            ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.50f));
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-        if (ImGui::Button(aiBusy_ ? "AI is selecting..." : "Select with AI", ImVec2(-1, 0))) {
-            requestAiAssist(st);
-        }
-        ImGui::PopStyleColor(4);
-        if (aiBusy_) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered())
-            pmTooltip("Ask AI to fill safe visible fields or activate the next reference well");
-        if (!aiMessage_.empty()) {
-            pushTextColor(aiBusy_ ? pal.textDim : pal.accent);
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
-            ImGui::TextUnformatted(aiMessage_.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-        }
+        pmDrawFormHeader(hdrIcon, hdrTitle, formDescription(form_->type));
 
         // C37-F: Enter commits ONLY when the PM window is focused/hovered or a PM widget was
         // active this frame. This prevents Enter-in-chat from accidentally committing the form.
@@ -2910,8 +2487,6 @@ void PropertyManager::drawBody(AppState& st) {
             (pmWindowFocused || pmWindowHovered || pmWidgetWasActive)) {
             ok = true;
         }
-
-        ImGui::Separator();
 
         // Wave 1D: drawBody() does NOT own the window — early-out is a plain return; the caller
         // (draw() or the LeftPane container) closes its own Begin/child.
@@ -3021,11 +2596,6 @@ void PropertyManager::drawBody(AppState& st) {
         if (!enabled) ImGui::BeginDisabled();
 
         ImGui::PushID((int)i);
-        if (hasString(aiHighlights_, f.def->key)) {
-            pushTextColor(pal.accent);
-            ImGui::TextUnformatted("AI suggestion");
-            ImGui::PopStyleColor();
-        }
         switch (f.def->kind) {
             case PMFieldKind::Dim: {
                 const bool isAngle  = pmFieldIsAngle(f.def);

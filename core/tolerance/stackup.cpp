@@ -16,6 +16,10 @@ const char* const kDisclaimer =
 
 namespace {
 
+const char* const kRssNote =
+    "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on "
+    "its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case.";
+
 // Python round(x, ndigits): round-half-EVEN on the scaled value (std::round is
 // half-away). Same idiom as core/sourcing/cost.cpp::round6.
 double pyround(double v, int ndigits) {
@@ -109,11 +113,17 @@ json stackup_analyze(const json& dims) {
             throw StackupError("Dimension " + py_repr(name) + ": 'tol' must be ≥ 0, got " +
                                py_float_str(tol));
 
+        // Sign and sensitivity: how far the gap moves for each mm of this dimension. A value that
+        // cannot be read must not turn into +1: that would add a part that should be taken away.
         double direction = 1.0;
         const auto dit = dj.find("direction");
-        if (dit != dj.end() && dit->is_number()) direction = dit->get<double>();
-        if (direction != 1.0 && direction != -1.0)
-            direction = direction != 0.0 ? std::copysign(1.0, direction) : 1.0;
+        if (dit != dj.end() && !dit->is_null() &&
+            (!py_float(dj, "direction", direction) || direction == 0.0))
+            throw StackupError("Dimension " + py_repr(name) +
+                               ": 'direction' must be 1 (adds to the gap), -1 (takes away) or another number "
+                               "that is not 0, got " + dit->dump());
+        if (!std::isfinite(nominal) || !std::isfinite(tol) || !std::isfinite(direction))
+            throw StackupError("Dimension " + py_repr(name) + ": values must be finite numbers");
 
         Contrib c;
         c.name = name;
@@ -183,6 +193,7 @@ json stackup_analyze(const json& dims) {
           {"gap_min", pyround(nominal_gap - total_tol_rss, 8)}}},
         {"contributors", std::move(contributors)},
         {"assumed_dims", assumed_dims},
+        {"notes", json::array({kRssNote})},
         {"disclaimer", kDisclaimer},
     };
 }
@@ -219,7 +230,7 @@ bool call(const std::string& method, const json& params, json& result, std::stri
     }
 
     if (mode == "worst_case")
-        out.erase("rss");
+        out.erase("rss"), out.erase("notes");
     else if (mode == "rss")
         out.erase("worst_case");
     result = std::move(out);

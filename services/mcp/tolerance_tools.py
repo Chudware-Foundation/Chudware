@@ -39,10 +39,13 @@ def register_tolerance_tools(mcp: FastMCP) -> None:
             dims: Ordered list of dimension dicts.  Each dict requires:
                   - ``name``     (str)   : label for the dimension / feature
                   - ``nominal``  (float) : nominal value in mm (or any consistent unit)
-                  - ``tol``      (float) : half-tolerance, the ± value, ≥ 0
+                  - ``tol``      (float) : half-tolerance, the ± value, ≥ 0. For unequal limits
+                    (+0.2/−0.0) enter the middle size as nominal and half the band as tol
                   Optional keys:
                   - ``direction`` (float, default +1) : sign in the 1D chain
-                    (+1 = adds to the gap, −1 = subtracts from the gap)
+                    (+1 = adds to the gap, −1 = subtracts from the gap). Its size is the
+                    sensitivity: 0.5 for a diameter that acts as a radius. 0 or text that
+                    is not a number is an error.
                   - ``ref``      (str)   : source feature ID or document ref
                   - ``assumed``  (bool)  : True if tol was defaulted/assumed because
                     the CAD doc lacked explicit tolerance data — always set this to True
@@ -85,6 +88,7 @@ def register_tolerance_tools(mcp: FastMCP) -> None:
                 ...
               ],
               "assumed_dims": [],
+              "notes": ["The rss range holds about 99.7 % ..."],
               "disclaimer": "Preliminary stack-up..."
             }
             ```

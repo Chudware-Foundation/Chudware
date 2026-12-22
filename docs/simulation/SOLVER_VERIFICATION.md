@@ -452,10 +452,13 @@ about whether the mesh is fine enough.
    counting support reactions as loads: loads + reactions = 0 **on every mesh**, coarse or fine. ∎
 
 So a tiny `equilibrium_error_pct` shows that the equations were solved and no load was lost. It
-is **not** evidence of an accurate stress. Only refinement is (P18).
+is **not** evidence of an accurate stress. Only refinement is (P18). The percentage is measured
+against the sum of all the load, not the net force, so it still means something when the loads
+cancel, as in a pressurised bore.
 
 **Checked by.** [C++] `elasticity: distorted patches reproduce every constant strain exactly`
 (agreement to 10 digits bounds the rounding error directly)
+[C++] `elasticity: the equilibrium error stays small when the loads cancel`
 
 ### P18. How to put an error bar on your own result
 

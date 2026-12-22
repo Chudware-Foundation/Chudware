@@ -75,6 +75,25 @@ def test_check_audit_reports_unowned_files(tmp_path, monkeypatch, capsys):
     assert 'tools/test_unowned.py' in capsys.readouterr().out
 
 
+def test_check_audit_reports_unowned_native_tests(tmp_path, monkeypatch, capsys):
+    put(tmp_path, 'core/CMakeLists.txt', '''
+add_test(NAME auth COMMAND test_auth)
+add_test(
+  NAME egress COMMAND test_egress)
+# add_test(NAME removed COMMAND test_removed)
+add_test(NAME ${_each} COMMAND test_${_each})
+''')
+    write_manifest(tmp_path, core={'agent': ['auth']})
+    manifest = test_suites.load(tmp_path)
+    unowned = test_suites.unowned_native_tests(manifest, tmp_path)
+    assert unowned == ['core: egress']
+    monkeypatch.setattr(check.test_suites, 'load', lambda: manifest)
+    monkeypatch.setattr(check.test_suites, 'test_files', lambda: [])
+    monkeypatch.setattr(check.test_suites, 'unowned_native_tests', lambda manifest: unowned)
+    assert check.audit_test_suites() == 1
+    assert 'core: egress' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('field', ['core', 'host', 'pytest'])
 def test_load_rejects_unknown_suite(tmp_path, field):
     write_manifest(tmp_path, **{field: {'missing': []}})

@@ -32,6 +32,13 @@ double factor(const json& r, const std::string& key) {
     return 0.0;
 }
 
+double capacity(const json& r, const std::string& key) {
+    for (const auto& x : r["checks"])
+        if (x["key"] == key) return x["capacity"].get<double>();
+    FAIL("no check ", key);
+    return 0.0;
+}
+
 double step(const json& r, const std::string& title) {
     for (const auto& s : r["steps"])
         if (s["title"] == title) return s["value"].get<double>();
@@ -40,6 +47,13 @@ double step(const json& r, const std::string& title) {
 }
 
 }  // namespace
+
+TEST_CASE("light ball bearings take less load along the shaft") {
+    // 6206 (C0 11.2 kN) takes half of C0 along the shaft, 6006 (8.3 kN) only a quarter.
+    const json thrust = run("bearing_select", {{"radial_n", 100}, {"axial_n", 2500}, {"bore_mm", 30}, {"life_hours", 10}, {"shock_factor", 1}});
+    REQUIRE(thrust["data"]["options"].size() == 1);
+    CHECK(thrust["data"]["options"][0]["bearing"] == "6206");
+}
 
 TEST_CASE("threads: stress areas match the standards' tables") {
     CHECK(find_thread("M6").tensile_area() == Approx(20.1).epsilon(0.003));
@@ -192,6 +206,20 @@ TEST_CASE("weld, press fit, key, spring, bearing, screw") {
                                             {"bore_mm", 25}, {"shock_factor", 1}});
     CHECK(result(brg, "rating_needed_n") == Approx(1000 * std::cbrt(3000.0)));
     CHECK(result(brg, "life_hours") == Approx(std::pow(14.8, 3) * 1e6 / 60000));
+    // 2000 N at a crawl: the life is easy, but the 608 (C0 = 1370 N) and the 6000 (1960 N) would be dented.
+    // 0.6 Fr alone (1200 N) hides that. P0 is never less than Fr (NACHI catalogue, ISO 76).
+    const json slow = run("bearing_select", {{"radial_n", 2000}, {"speed_rpm", 10}, {"life_hours", 100}, {"shock_factor", 1}});
+    CHECK(result(slow, "static_load_n") == Approx(2000));
+    CHECK(capacity(slow, "static") >= 2000);
+    for (const auto& o : slow["data"]["options"]) CHECK(o["bearing"] != "608");
+    CHECK(result(run("bearing_select", {{"radial_n", 1000}, {"axial_n", 2000}, {"shock_factor", 1}}), "static_load_n") == Approx(1600));
+    // Stainless 302 wire: least strengths in ASTM A313/A313M-03 Table 5.
+    for (const auto& [d, strength] : {std::pair{0.5, 2070.0}, {2.0, 1695.0}, {5.0, 1295.0}, {8.0, 1070.0}, {12.0, 930.0}, {14.0, 895.0}}) {
+        CAPTURE(d);
+        const json s = run("compression_spring", {{"wire", "stainless_302"}, {"wire_diameter_mm", d}, {"outside_diameter_mm", 8 * d},
+                                                  {"active_coils", 8}, {"force_n", d * d}});
+        CHECK(capacity(s, "stress") == Approx(0.35 * strength));
+    }
     // Shigley Ex. 8-1: 32 mm square double thread, pitch 4, f = fc = 0.08, dc = 40, F = 6.4 kN.
     const json jack = run("power_screw", {{"force_n", 6400}, {"diameter_mm", 32}, {"pitch_mm", 4}, {"starts", 2},
                                           {"thread", "square"}, {"friction", 0.08}, {"collar_friction", 0.08},
@@ -267,4 +295,18 @@ TEST_CASE("units typed by people") {
     CHECK(parse_quantity("30 ft-lbf", "torque", "x") == Approx(40.675).epsilon(1e-4));
     CHECK(parse_quantity("2 kip", "force", "x") == Approx(8896.4).epsilon(1e-4));
     CHECK_THROWS_AS(parse_quantity("5 kg", "torque", "x"), MechError);
+    CHECK(parse_quantity("5 \xC2\xB5m", "length", "x") == Approx(0.005));  // micro sign U+00B5
+    CHECK(parse_quantity("5 \xCE\xBCm", "length", "x") == Approx(0.005));  // Greek mu U+03BC
+    CHECK(parse_quantity("5 um", "length", "x") == Approx(0.005));
+    CHECK(parse_quantity("20 N\xC2\xB7m", "torque", "x") == Approx(20));
+    CHECK(parse_quantity("20 N\xE2\x8B\x85m", "torque", "x") == Approx(20));
+    CHECK(parse_quantity("90 N/mm\xC2\xB2", "stress", "x") == Approx(90));
+    CHECK(parse_quantity("40 \xC2\xB0" "C", "temp_delta", "x") == Approx(40));
+    CHECK(parse_quantity("1/4\xE2\x80\xB3", "length", "x") == Approx(6.35));
+    CHECK(parse_quantity("5\xC2\xA0mm", "length", "x") == Approx(5));
+    // Signs that used to be passed over: 1½ in, 5′, 5 m², 5 Ωm, 5 -, 5 ±.
+    for (const char* text : {"1\xC2\xBD in", "5\xE2\x80\xB2", "5 m\xC2\xB2", "5 \xCE\xA9m", "5 -", "5 \xC2\xB1"}) {
+        CAPTURE(text);
+        CHECK_THROWS_AS(parse_quantity(text, "length", "x"), MechError);
+    }
 }
