@@ -313,6 +313,10 @@ struct Session {
     // redo/config switches can never be served stale geometry. Accessed only under
     // the per-doc mutex (DocLock).
     std::shared_ptr<chudware::doc::CompileCache> compile_cache = chudware::doc::make_compile_cache();
+    // The compile_cache whose checkpoints were rebuilt or verified here. A failed feature makes
+    // the session "unverified", but the checkpoints before it stay good for the next edit; a
+    // cache put in its place (read from a file) does not match and is not trusted.
+    std::weak_ptr<chudware::doc::CompileCache> rebuilt_cache;
     ExternalProjectionCache external_projection_cache;
     // Reuse the previous file's verified cache.ckpt while the document hash
     // and cache stamp are unchanged. Retain its digest, not the full history.

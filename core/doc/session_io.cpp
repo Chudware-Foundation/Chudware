@@ -171,6 +171,7 @@ void session_detail::seed_cached_scratch(Session& scratch, const Session& live) 
     }
     scratch.asm_warm = live.asm_warm;
     scratch.compile_cache = copy_compile_cache(*live.compile_cache);
+    if (live.rebuilt_cache.lock() == live.compile_cache) scratch.rebuilt_cache = scratch.compile_cache;
     // A current read-cache compile is a frozen payload too: sharing it means a preserve_path
     // snapshot save (hostd autosave) or a dry run never recompiles the live revision.
     if (live.compiled && live.compiled_rev == live.revision) {
@@ -2786,6 +2787,10 @@ static PartCacheOpen open_part_from_caches(Session& s,
         }
         if (!done) {
             CompileResult r = compile_session(s, /*restoring_cache=*/true);
+            // Nothing came from the file's checkpoints, so these are all built here.
+            if (!out.diag.contains("checkpoints") ||
+                !out.diag["checkpoints"].value("restored", false))
+                s.rebuilt_cache = s.compile_cache;
             const int executed = r.features_executed;
             if (!r.ok) {
                 if (original_before_correction) {
@@ -3256,6 +3261,7 @@ void schedule_cache_verification(Session& live) {
                     s.unverified_source_doc.reset();
                     s.unverified_materialized_hash.clear();
                     s.compile_cache = scratch->compile_cache;
+                    s.rebuilt_cache = s.compile_cache;
                     s.compiled = scratch->compiled;
                     s.compiled_rev = s.revision;
                     s.compiled_partial = false;

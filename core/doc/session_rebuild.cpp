@@ -292,9 +292,14 @@ static void discard_incomplete_geometry(CompileResult& r) {
 }
 
 CompileResult compile_session(Session& s, bool restoring_cache) {
-    if (s.cache_trust == "unverified" && !restoring_cache && !native_policy::recomputing_cache) {
-        s.compile_cache = make_compile_cache();
-        s.ckpt_memo = {};
+    if (restoring_cache) {
+        s.rebuilt_cache.reset();
+    } else if (!native_policy::recomputing_cache) {
+        if (s.cache_trust == "unverified" && s.rebuilt_cache.lock() != s.compile_cache) {
+            s.compile_cache = make_compile_cache();
+            s.ckpt_memo = {};
+        }
+        s.rebuilt_cache = s.compile_cache;
     }
     auto compile = [&]() {
         return compile_document(s.doc, env_from_doc(s.doc),
