@@ -476,6 +476,31 @@ TEST_CASE("DWG drawing text keeps a usable width and polylines stay closed") {
     fs::remove(back);
 }
 
+TEST_CASE("DXF arc angles outside one turn are reduced and non-finite ones refused") {
+    const fs::path path = tmp("arc_angles.dxf");
+    const auto arc = [](const char* start, const char* end) {
+        return std::string("0\nARC\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n50\n") + start + "\n51\n" + end + "\n";
+    };
+    const auto read = [&](const std::string& entities, std::vector<std::string>& warnings) {
+        std::ofstream(path) << "0\nSECTION\n2\nENTITIES\n" << entities << "0\nENDSEC\n0\nEOF\n";
+        return chudware::doc::import_bodies(path.string(), "dxf", &warnings);
+    };
+    std::vector<std::string> warnings;
+    auto bodies = read(arc("3600", "-630"), warnings);  // 0 to 90 degrees
+    REQUIRE(bodies.size() == 1);
+    CHECK(warnings.empty());
+    double x0, y0, z0, x1, y1, z1;
+    bounds(bodies[0].second).Get(x0, y0, z0, x1, y1, z1);
+    CHECK(x0 == doctest::Approx(0.0).epsilon(1e-6));
+    CHECK(y1 == doctest::Approx(1.0).epsilon(1e-6));
+    bodies = read(arc("1e300", "0") + arc("0", "-1e300") + arc("0", "90"), warnings);
+    CHECK(bodies.size() == 1);
+    warnings.clear();
+    bodies = read(arc("inf", "0") + arc("0", "nan") + arc("0", "90"), warnings);
+    CHECK(bodies.size() == 1);
+    fs::remove(path);
+}
+
 TEST_CASE("DXF import places INSERT blocks, honours OCS and keeps 3D meshes") {
     const fs::path path = tmp("blocks_ocs.dxf");
     {
@@ -1266,6 +1291,50 @@ TEST_CASE("glTF reader converts metres to mm and writer converts mm to metres") 
             fs::remove(bin.replace_extension(".bin"));
         }
 }
+}
+
+TEST_CASE("a 3MF that expands past its limits is refused before it is read") {
+    const fs::path path = tmp("limits.3mf");
+    const auto write = [&](const std::vector<std::pair<std::string, std::string>>& entries) {
+        fs::remove(path);
+        mz_zip_archive zip{};
+        REQUIRE(mz_zip_writer_init_file(&zip, path.string().c_str(), 0));
+        for (const auto& [name, data] : entries)
+            REQUIRE(mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(), MZ_BEST_COMPRESSION));
+        REQUIRE(mz_zip_writer_finalize_archive(&zip));
+        REQUIRE(mz_zip_writer_end(&zip));
+    };
+    const auto refused = [&] {
+        try {
+            chudware::doc::read_mesh_raw(path.string(), "3mf");
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const std::string blanks(4 << 20, ' ');
+    write({{"3D/3dmodel.model", blanks}});
+    CHECK(refused().find("compression ratio limit") != std::string::npos);
+
+    write(std::vector<std::pair<std::string, std::string>>(4097, {"a", ""}));
+    CHECK(refused().find("entry count limit") != std::string::npos);
+
+    // The same bomb stating a small size, in both of its headers.
+    write({{"3D/3dmodel.model", blanks}});
+    std::string raw(static_cast<std::size_t>(fs::file_size(path)), '\0');
+    std::ifstream(path, std::ios::binary).read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    for (const auto& [signature, offset] :
+         {std::pair<std::string, std::size_t>{"PK\x03\x04", 22}, {"PK\x01\x02", 24}}) {
+        const std::size_t at = raw.find(signature);
+        REQUIRE(at != std::string::npos);
+        raw.replace(at + offset, 4, std::string("\x00\x10\x00\x00", 4));
+    }
+    std::ofstream(path, std::ios::binary).write(raw.data(), static_cast<std::streamsize>(raw.size()));
+    CHECK(refused().find("damaged entry") != std::string::npos);
+
+    std::ofstream(path, std::ios::binary) << "not a zip";
+    CHECK(refused().find("not a valid 3MF") != std::string::npos);
+    fs::remove(path);
 }
 
 #ifdef CHUDWARE_WITH_LIB3MF
