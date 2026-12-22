@@ -242,7 +242,8 @@ def build_cht_case(case_dir: str, stl_path: Optional[str] = None,
         _write_g(case, g, loc)
     _write_control_dict(case, iters)
     _write_fv_schemes_thermal(case, "system/fluid")
-    _write_fv_solution_thermal(case, "system/fluid")
+    # Damping the energy equation slows the solids' approach to their final temperature most.
+    _write_fv_solution_thermal(case, "system/fluid", h_relax=0.98)
     _write_fields_thermal(
         case / "0" / "fluid", "0/fluid", U, k0, om0, Tin, pressure, '"fluid_to_.*"',
         _coupled(Tin, "fluidThermo"))
@@ -315,6 +316,20 @@ def _write_cht_surface_features(case: Path, names: List[str]) -> None:
     _w(case / "system" / "surfaceFeatureExtractDict", body)
 
 
+def _layer_controls(patches: str, quality: str = "meshQualityDict") -> str:
+    """Prism-layer and quality sections of a snappyHexMeshDict."""
+    return (
+        "addLayersControls\n{\n    relativeSizes true;\n    layers\n    {\n" + f"        {patches}\n" + "    }\n"
+        f"    expansionRatio {_LAYER_GROWTH};\n    finalLayerThickness {_LAYER_FINAL};\n"
+        "\n    minThickness 0.05;\n    nGrow 0;\n    featureAngle 100;\n"
+        "    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n"
+        "    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedialAxisAngle 90;\n"
+        "    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n"
+        f"meshQualityControls\n{{\n    #include \"{quality}\"\n}}\n\n"
+        "writeFlags ( scalarLevels );\nmergeTolerance 1e-6;\n"
+    )
+
+
 def _write_cht_snappy(case: Path, plan: MeshPlan, solid_levels: List[int], names: List[str],
                       seeds_m: List[Tuple[str, Tuple[float, float, float]]]) -> None:
     fx, fy, fz = plan.seed
@@ -329,13 +344,9 @@ def _write_cht_snappy(case: Path, plan: MeshPlan, solid_levels: List[int], names
                   f"            faceZone {n};\n            cellZone {n};\n"
                   "            cellZoneInside insidePoint;\n"
                   f"            insidePoint ({sx:.6g} {sy:.6g} {sz:.6g});\n        }}\n")
-    # snappyHexMesh calls one side of each interface "<name>" and the other "<name>_slave";
-    # which of them faces the fluid depends on the mesh, so both get layers.
-    layers = "".join(f"        {n}{side} {{ nSurfaceLayers {plan.layers}; }}\n"
-                     for n in names for side in ("", "_slave"))
     multi = "true" if len(names) > 1 else "false"
     body = _header("dictionary", "snappyHexMeshDict", "system") + (
-        "castellatedMesh true;\nsnap true;\naddLayers true;\n\n"
+        "castellatedMesh true;\nsnap true;\naddLayers false;\n\n"
         "geometry\n{\n" + geom + "}\n\n"
         "castellatedMeshControls\n{\n    maxLocalCells 3000000;\n    maxGlobalCells 8000000;\n"
         "    minRefinementCells 10;\n    maxLoadUnbalance 0.10;\n    nCellsBetweenLevels 3;\n"
@@ -347,16 +358,23 @@ def _write_cht_snappy(case: Path, plan: MeshPlan, solid_levels: List[int], names
         "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 50;\n"
         "    nRelaxIter 5;\n    nFeatureSnapIter 10;\n    implicitFeatureSnap false;\n"
         f"    explicitFeatureSnap true;\n    multiRegionFeatureSnap {multi};\n}}\n\n"
-        "addLayersControls\n{\n    relativeSizes true;\n    layers\n    {\n" + layers + "    }\n"
-        f"    expansionRatio {_LAYER_GROWTH};\n    finalLayerThickness {_LAYER_FINAL};\n"
-        "\n    minThickness 0.05;\n    nGrow 0;\n    featureAngle 100;\n"
-        "    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n"
-        "    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedialAxisAngle 90;\n"
-        "    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n"
-        "meshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
-        "writeFlags ( scalarLevels );\nmergeTolerance 1e-6;\n"
+        + _layer_controls("")
     )
     _w(case / "system" / "snappyHexMeshDict", body)
+
+    # Boundary layers go into the fluid region once it has been split off: solids then keep
+    # their own even cells, which the solid-to-solid contacts need to conduct properly.
+    _w(case / "system" / "fluid" / "snappyHexMeshDict",
+       _header("dictionary", "snappyHexMeshDict", "system/fluid") +
+       "castellatedMesh false;\nsnap false;\naddLayers true;\n\ngeometry { }\n"
+       "castellatedMeshControls\n{\n    maxLocalCells 3000000;\n    maxGlobalCells 8000000;\n"
+       "    minRefinementCells 10;\n    nCellsBetweenLevels 3;\n    features ( );\n"
+       "    refinementSurfaces { }\n    resolveFeatureAngle 30;\n    refinementRegions { }\n"
+       f"    locationInMesh ( {fx:.10g} {fy:.10g} {fz:.10g} );\n"
+       "    allowFreeStandingZoneFaces false;\n}\n\n"
+       "snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 50; nRelaxIter 5; }\n\n" +
+       _layer_controls(f'"fluid_to_.*" {{ nSurfaceLayers {plan.layers}; }}',
+                       "../meshQualityDict"))
 
 
 # --------------------------------------------------------------------------- constant/

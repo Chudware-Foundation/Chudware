@@ -114,6 +114,21 @@ def test_thin_board_gets_cells_across_its_thickness():
     assert 1.6e-3 / cell >= 2.0, cell
 
 
+def test_boundary_layers_grow_only_in_the_fluid():
+    """Layers on the solid side of an interface leave the air with none. They read the film
+    coefficient of a sphere 20 % high, and slivers between touching solids stalled the heat."""
+    case = Path(tempfile.mkdtemp())
+    info = foam_cht.build_cht_case(str(case), _box_stl((40, 40, 10), (0, 0, 0), "part"),
+                                   speed_mps=3.0, power_w=5.0)
+    assert "addLayers false;" in (case / "system/snappyHexMeshDict").read_text()
+    fluid = (case / "system/fluid/snappyHexMeshDict").read_text()
+    assert "addLayers true;" in fluid and "castellatedMesh false;" in fluid
+    patch, layers = re.search(r'"([^"]+)" \{ nSurfaceLayers (\d+); \}', fluid).groups()
+    assert re.fullmatch(patch, info.interface_fluid) and int(layers) >= 3
+    quality = re.search(r'#include "([^"]+)"', fluid).group(1)
+    assert (case / "system/fluid" / quality).resolve().is_file()
+
+
 def test_solid_validation_errors():
     with pytest.raises(ValueError):
         foam_cht.build_cht_case(tempfile.mkdtemp())          # neither stl nor solids

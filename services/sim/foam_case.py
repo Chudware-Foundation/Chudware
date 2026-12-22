@@ -744,7 +744,7 @@ def _write_fv_schemes_thermal(case: Path, loc: str = "system") -> None:
         "wallDist        { method meshWave; }\n"))
 
 
-def _write_fv_solution_thermal(case: Path, loc: str = "system") -> None:
+def _write_fv_solution_thermal(case: Path, loc: str = "system", h_relax: float = 0.9) -> None:
     _w(case / loc / "fvSolution", _header("dictionary", "fvSolution", loc) + (
         "solvers\n{\n"
         "    p_rgh\n    {\n        solver GAMG;\n        smoother GaussSeidel;\n"
@@ -754,7 +754,8 @@ def _write_fv_solution_thermal(case: Path, loc: str = "system") -> None:
         "SIMPLE\n{\n    momentumPredictor yes;\n    nNonOrthogonalCorrectors 0;\n"
         "    pRefCell 0;\n    pRefValue 0;\n}\n\n"
         "relaxationFactors\n{\n    fields\n    {\n        rho 1.0;\n        p_rgh 0.5;\n    }\n"
-        "    equations\n    {\n        U 0.5;\n        h 0.9;\n        \"(k|omega)\" 0.7;\n    }\n}\n"))
+        f"    equations\n    {{\n        U 0.5;\n        h {h_relax};\n"
+        "        \"(k|omega)\" 0.7;\n    }\n}\n"))
 
 
 def _write_fields_thermal(z: Path, loc: str, u: float, k0: float, omega0: float, t_in: float,
