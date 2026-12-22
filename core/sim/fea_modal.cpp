@@ -387,7 +387,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
                                int nodes_per_elem, const SimCancelToken& cancel_token,
-                               const std::vector<FeaAttachedMass>& attached) {
+                               const std::vector<FeaAttachedMass>& attached,
+                               const FeaMaterials& materials,
+                               const std::vector<BondSpring>& ties) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -418,11 +420,43 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.error = "fea_modal: n_modes must be > 0";
         return res;
     }
-    if (!std::isfinite(E_mpa) || E_mpa <= 0.0 || !std::isfinite(nu) || nu <= -1.0 ||
-        nu >= 0.5 || !std::isfinite(density_g_cm3) || density_g_cm3 <= 0.0) {
-        res.error = "fea_modal: material requires finite E>0, -1<nu<0.5 and density>0";
+    const bool mixed = !materials.materials.empty();
+    if (materials.elem_material.size() !=
+        (mixed ? tets.size() / static_cast<size_t>(nodes_per_elem) : 0)) {
+        res.error = "fea_modal: material index map must match the element count";
         return res;
     }
+    struct Constants {
+        Eigen::Matrix<double, 6, 6> C;
+        double density;  // g/mm^3
+    };
+    std::vector<Constants> constants;
+    for (const FeaMaterial& m : mixed ? materials.materials
+                                      : std::vector<FeaMaterial>{{E_mpa, nu, 0.0, density_g_cm3}}) {
+        if (!std::isfinite(m.E_mpa) || m.E_mpa <= 0.0 || !std::isfinite(m.nu) || m.nu <= -1.0 ||
+            m.nu >= 0.5 || !std::isfinite(m.density_g_cm3) || m.density_g_cm3 <= 0.0) {
+            res.error = "fea_modal: material requires finite E>0, -1<nu<0.5 and density>0";
+            return res;
+        }
+        double lam, mu;
+        lame(m.E_mpa, m.nu, lam, mu);
+        constants.push_back({elasticity(lam, mu), m.density_g_cm3 * 1e-3});
+        if (!constants.back().C.allFinite()) {
+            res.error = "fea_modal: material constants overflowed";
+            return res;
+        }
+    }
+    for (uint16_t index : materials.elem_material)
+        if (index >= constants.size()) {
+            res.error = "fea_modal: element material index out of range";
+            return res;
+        }
+    for (const BondSpring& tie : ties)
+        if (tie.a < 0 || tie.a >= n_nodes || tie.b < 0 || tie.b >= n_nodes ||
+            !std::isfinite(tie.k) || tie.k == 0.0) {
+            res.error = "fea_modal: invalid bonded tie";
+            return res;
+        }
     for (double x : points) {
         if (!std::isfinite(x)) {
             res.error = "fea_modal: mesh coordinates must be finite";
@@ -442,15 +476,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     }
 
-    double lam, mu;
-    lame(E_mpa, nu, lam, mu);
-    const Eigen::Matrix<double, 6, 6> C = elasticity(lam, mu);
-    if (!C.allFinite()) {
-        res.error = "fea_modal: material constants overflowed";
-        return res;
-    }
-    const double density = density_g_cm3 * 1e-3;  // g/cm^3 -> g/mm^3
-
+    auto constants_of = [&](int e) -> const Constants& {
+        return constants[mixed ? materials.elem_material[static_cast<size_t>(e)] : 0];
+    };
     auto node_pt = [&](int nid) {
         return Eigen::Vector3d(points[nid * 3], points[nid * 3 + 1], points[nid * 3 + 2]);
     };
@@ -484,6 +512,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     mtrips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 300 : 48));
     if (npe == 4) {
         for (int e = 0; e < n_tets; ++e) {
+            const auto& [C, density] = constants_of(e);
             std::array<Eigen::Vector3d, 4> ep;
             std::array<int, 4> tn;
             for (int j = 0; j < 4; ++j) { tn[j] = tets[e * 4 + j]; ep[j] = node_pt(tn[j]); }
@@ -526,6 +555,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     } else {  // tet10
         const TetGauss4 gauss;
         for (int e = 0; e < n_tets; ++e) {
+            const auto& [C, density] = constants_of(e);
             std::array<Eigen::Vector3d, 10> ep;
             std::array<int, 10> tn;
             for (int j = 0; j < 10; ++j) { tn[j] = tets[e * 10 + j]; ep[j] = node_pt(tn[j]); }
@@ -595,6 +625,16 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             if ((e & 255) == 0 && cancelled()) return cancel_result();
         }
     }
+    for (const BondSpring& tie : ties)
+        for (int k = 0; k < 3; ++k) {
+            const int a = reduced[tie.a * 3 + k], b = reduced[tie.b * 3 + k];
+            if (a >= 0) trips.emplace_back(a, a, tie.k);
+            if (b >= 0) trips.emplace_back(b, b, tie.k);
+            if (a >= 0 && b >= 0) {
+                trips.emplace_back(a, b, -tie.k);
+                trips.emplace_back(b, a, -tie.k);
+            }
+        }
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
     for (const FeaAttachedMass& mass : attached) {
         std::vector<Eigen::Matrix3d> follow;
@@ -636,8 +676,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // beam can hand an exactly-zero shift a non-positive LDLT pivot and fail). Any sigma < 0
     // still targets the smallest-positive eigenvalues (they remain the ones closest to it),
     // and Spectra returns the TRUE generalized eigenvalues, so frequencies are unbiased. We
-    // scale |sigma| to the spectrum via the average K/M diagonal ratio (~ the eigenvalue
-    // scale) with a tiny coefficient — enough to dominate roundoff, far below the 1st mode.
+    // scale |sigma| to the average K/M diagonal ratio, which follows the SMALLEST elements:
+    // a soft part's first mode can sit 1e-8 below it. The shift has to stay under that
+    // mode, or 1/(lambda - sigma) is nearly the same for every mode and Lanczos stalls.
     int k_req = std::min(n_modes, n_free - 2);
     if (k_req < 1) k_req = 1;
 
@@ -657,7 +698,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     double kdiag = 0.0, mdiag = 0.0;
     for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.coeff(i, i); }
     const double evscale = (mdiag > 0.0) ? kdiag / mdiag : 1.0;
-    const double sigma = -1e-5 * evscale;
+    // A held body has no rigid modes, so its shift only has to clear roundoff. A free one
+    // keeps the wide shift that resolves the six-fold zero.
+    double sigma = (free_free ? -1e-5 : -1e-12) * evscale;
     if (!std::isfinite(kdiag) || !std::isfinite(mdiag) || !(kdiag > 0.0) ||
         !(mdiag > 0.0) || !std::isfinite(evscale) || !(evscale > 0.0)) {
         res.error = "fea_modal: assembled stiffness/mass is non-finite or degenerate";
@@ -676,7 +719,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             if (std::abs(evals(i)) <= rigid_eigenvalue_tol) ++n;
         return n;
     };
-    if (!eigensolve(k_solve)) {
+    bool solved = eigensolve(k_solve);
+    if (!solved && !free_free && !cancelled()) {  // fixtures that leave a rigid motion
+        sigma = -1e-5 * evscale;
+        solved = eigensolve(k_solve);
+    }
+    if (!solved) {
+        if (cancelled()) return cancel_result();
         res.error = "fea_modal: eigensolve did not converge";
         return res;
     }

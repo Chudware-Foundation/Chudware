@@ -102,3 +102,25 @@ TEST_CASE("error cases throw ExprError") {
     CHECK_THROWS_AS(evaluate("(1 + 2", {}), ExprError);      // unbalanced paren
     CHECK_THROWS_AS(evaluate("sqrt(-1)", {}), ExprError);    // domain error
 }
+
+TEST_CASE("nesting and length are bounded with a normal error") {
+    const auto nested = [](const std::string& open, const std::string& close, int n) {
+        std::string text;
+        for (int i = 0; i < n; ++i) text += open;
+        text += "1";
+        for (int i = 0; i < n; ++i) text += close;
+        return text;
+    };
+    CHECK(evaluate(nested("(", ")", 100), {}) == doctest::Approx(1.0));
+    CHECK(evaluate(nested("-", "", 100), {}) == doctest::Approx(1.0));
+    CHECK_THROWS_AS(evaluate(nested("(", ")", 50000 / 2), {}), ExprError);
+    CHECK_THROWS_AS(evaluate(nested("-", "", 50000), {}), ExprError);
+    CHECK_THROWS_AS(evaluate(nested("1^", "", 20000), {}), ExprError);
+    CHECK_THROWS_AS(evaluate(nested("abs(", ")", 10000), {}), ExprError);
+    CHECK_THROWS_AS(evaluate(std::string(2000000, '1'), {}), ExprError);
+    CHECK_THROWS_AS(chudware::util::evaluate_curve(nested("(", ")", 20000), "t", {0.0}), ExprError);
+    // A long flat sum does not nest.
+    std::string sum = "0";
+    for (int i = 0; i < 10000; ++i) sum += "+1";
+    CHECK(evaluate(sum, {}) == doctest::Approx(10000.0));
+}

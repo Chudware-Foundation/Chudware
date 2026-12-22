@@ -273,3 +273,35 @@ def test_partial_orifice_flow_is_continuous_at_midpoint_and_crown():
         below = h.outlet_flow(orifice, boundary - 1e-6)["flow_m3s"]
         above = h.outlet_flow(orifice, boundary + 1e-6)["flow_m3s"]
         assert above == pytest.approx(below, rel=2e-5)
+
+
+def test_tr55_worked_examples_runoff_and_time_of_concentration():
+    # TR-55 (June 1986) example 2-1: P = 6.0 in, CN 70 -> Q = 2.81 in (table interpolation).
+    assert h.scs_runoff_depth(6.0 * 25.4, 70)["runoff_mm"] / 25.4 == pytest.approx(2.81, abs=0.01)
+    # Example 3-1: 0.30 h sheet + 0.24 h shallow + 0.99 h channel = 1.53 h.
+    ft = 0.3048
+    result = h.time_of_concentration([
+        {"type": "sheet", "length_m": 100 * ft, "slope": 0.01, "n": 0.24, "p2_mm": 3.6 * 25.4},
+        {"type": "shallow", "length_m": 1400 * ft, "slope": 0.01},
+        {"type": "channel", "length_m": 7300 * ft, "slope": 0.005, "n": 0.05,
+         "area_m2": 27 * ft ** 2, "wetted_perimeter_m": 28.2 * ft}])
+    assert [s["travel_time_s"] / 3600 for s in result["segments"]] == pytest.approx(
+        [0.30, 0.24, 0.99], abs=0.006)
+    assert result["tc_s"] / 3600 == pytest.approx(1.53, abs=0.005)
+
+
+def test_neh630_example_16_1_composite_flood_hydrograph():
+    # NRCS NEH Part 630 chapter 16 (March 2007), example 16-1: 4.6 mi2, Tc 2.3 h, CN 85, 6 h
+    # gauged storm in 0.3 h steps -> peak 2,356 ft3/s at 6.3 h, volume 10,022.7 ft3/s h.
+    accumulated = [0, .37, .87, 1.40, 1.89, 2.24, 2.48, 2.63, 2.70, 2.70, 2.70, 2.71, 2.77, 2.91,
+                   3.20, 3.62, 4.08, 4.43, 4.70, 4.90, 5.00]
+    dt = 0.3 * 3600
+    storm = {"t_s": [i * dt for i in range(21)], "depth_mm": (np.diff(accumulated) * 25.4).tolist()}
+    result = h.runoff_hydrograph({"area_m2": 4.6 * 2589988.110336, "cn": 85, "tc_s": 2.3 * 3600},
+                                 storm, dt)
+    q = np.array(result["q_m3s"]) / 0.028316846592
+    assert result["runoff_depth_mm"] / 25.4 == pytest.approx(3.37, abs=0.005)
+    assert q[2:12] == pytest.approx([17, 90, 275, 590, 978, 1334, 1566, 1629, 1528, 1310], abs=8)
+    assert q.max() == pytest.approx(2356, rel=0.005)
+    assert result["peak_time_s"] == pytest.approx(6.3 * 3600)
+    assert np.trapezoid(q, result["t_s"]) / 3600 == pytest.approx(10022.7, rel=0.005)

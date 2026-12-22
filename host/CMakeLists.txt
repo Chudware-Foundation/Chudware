@@ -226,6 +226,7 @@ set(CHUDWARE_CORE_SOURCES
   src/render/re_points.cpp          # RE-21: sparse point-cloud + camera-frusta overlay (GL)
   src/render/re_points_fixture.cpp  # RE-21: GL-free fixture builder (also linked by ctest)
   src/render/ref_datum_geom.cpp     # GL-free batched datum overlay geometry (also linked by ctest)
+  src/render/face_samples.cpp       # GL-free points and normals on a face (also linked by ctest)
   src/core/selection.cpp
   # --- end C15 ---
   # --- C16: feature tree + doc mirror ---
@@ -307,6 +308,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- end C20b ---
   # --- Equations / Global Variables editor ---
   src/ui/equations_dialog.cpp
+  src/ui/design_calc_panel.cpp   # bolts, welds, shafts, gears and other machine elements
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
@@ -478,6 +480,7 @@ else()
     src/ui/scenarios_selection.cpp
     src/ui/scenarios_ribbon.cpp
     src/ui/scenarios_left_column.cpp
+    src/ui/scenarios_design_calc.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
@@ -967,6 +970,17 @@ add_test(NAME test_ref_datum_geom
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end datum batch ---
 
+# Where boundary-condition glyphs stand on a face, and which way each one points.
+add_executable(test_face_samples
+  src/render/face_samples.cpp
+  tests/test_face_samples.cpp)
+target_include_directories(test_face_samples PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_face_samples PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_face_samples COMMAND test_face_samples
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # The viewport's bounded reference-page assembly is GL-free and shared with this test.
 add_executable(test_mesh_reference_data tests/test_mesh_reference_data.cpp)
 target_include_directories(test_mesh_reference_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -1018,6 +1032,16 @@ set_target_properties(test_mcp_clients PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_mcp_clients
   COMMAND test_mcp_clients
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Where the GUI finds the data files a package ships (src/core/runtime_data.h).
+add_executable(test_runtime_data tests/test_runtime_data.cpp)
+target_include_directories(test_runtime_data PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_runtime_data PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_runtime_data
+  COMMAND test_runtime_data
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default

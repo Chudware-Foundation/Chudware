@@ -41,6 +41,8 @@ import tempfile
 import time
 from typing import Any, Optional
 
+from services.portable_ref import network_refused, network_share
+
 # Analyses this backend can hand to ngspice; anything else stays on MNA.
 SUPPORTED_ANALYSES = {"op", "dc", "tran", "ac", "tf"}
 
@@ -162,6 +164,38 @@ def resolve_backend(requested: str, circuit: dict, study: dict) -> tuple[str, st
     return "ngspice", ""
 
 
+# --------------------------------------------------------------------------- untrusted text
+
+# ngspice does not ignore every comment: some start commands. None is kept, whichever mark
+# starts it.
+_COMMENT = ("*", ";", "$", "#", "//")
+# XSPICE models that run a program or load a library named in the model card.
+_EXTERNAL_MODEL = re.compile(r"d_(?:process|cosim)", re.IGNORECASE)
+# A file name on another computer in a model card ("//" outside quotes starts a comment).
+_NETWORK_FILE = re.compile(r"""["'][\\/]{2}|(?:^|[\s=(\[,])(?:\\[\\/]|/\\)""")
+
+
+def _data_lines(text: str) -> list[tuple[str, str]]:
+    """The circuit lines of a netlist or model library someone else wrote, as (line, stripped
+    line): blank and comment lines dropped, so nothing in a comment reaches ngspice."""
+    out: list[tuple[str, str]] = []
+    for line in text.replace("\ufeff", "").splitlines():
+        stripped = line.strip()
+        if "\x00" in line:
+            raise ValueError("NUL in SPICE text")
+        if not stripped or stripped.startswith(_COMMENT):
+            continue
+        if not (stripped[0] in ".+" or (stripped[0].isascii() and stripped[0].isalpha())):
+            raise ValueError(f"not a SPICE line: {stripped[:60]}")
+        if _EXTERNAL_MODEL.search(stripped):
+            raise ValueError("SPICE model that runs an external program is not permitted")
+        include = stripped.lower().startswith((".inc", ".lib"))  # its reader checks the path
+        if not include and _NETWORK_FILE.search(stripped):
+            raise ValueError("network path in SPICE text is not permitted")
+        out.append((line, stripped))
+    return out
+
+
 # --------------------------------------------------------------------------- deck emission
 
 def emit_deck(circuit: dict, study: dict) -> str:
@@ -184,21 +218,19 @@ def _emit_deck_tokens(circuit: dict, study: dict) -> str:
     for inc in circuit.get("includes", []) or []:
         if not isinstance(inc, str) or not inc or any(ord(c) < 32 for c in inc):
             raise ValueError("invalid vendor library path")
+        if network_share(inc):  # opening it signs in to the server it names
+            raise ValueError(f"vendor library on a network path is not opened: {inc}")
         with open(inc, "r", encoding="utf-8") as library:
             text = library.read(8 * 1024 * 1024 + 1)
         if len(text) > 8 * 1024 * 1024:
             raise ValueError("vendor library exceeds 8 MiB")
-        for line in text.splitlines():
-            stripped = line.lstrip()
-            if not stripped or stripped.startswith("*"):
-                continue
+        library_lines = _data_lines(text)
+        for _line, stripped in library_lines:
             if stripped.startswith("."):
                 directive = stripped.split(None, 1)[0].lower()
                 if directive not in {".subckt", ".ends", ".model", ".param", ".func", ".global"}:
                     raise ValueError(f"vendor library directive not permitted: {directive}")
-            if "\x00" in line:
-                raise ValueError("invalid vendor library data")
-        lines.extend(text.splitlines())
+        lines.extend(line for line, _stripped in library_lines)
     for xd in circuit.get("xdevices", []) or []:
         name = spice_identifier(xd["name"])
         if not name.upper().startswith("X"):
@@ -420,13 +452,16 @@ def prepare_kicad_netlist(text: str, project_dir: str) -> str:
         total += len(source.encode("utf-8"))
         if total > 8 * 1024 * 1024 or len(stack) > 16:
             raise NgspiceError("KiCad SPICE netlist and includes exceed the safety limit")
-        lines = source.splitlines()
+        try:
+            lines = _data_lines(source)
+        except ValueError as exc:
+            raise NgspiceError(str(exc)) from exc
         if section:
-            selected: list[str] = []
+            selected: list[tuple[str, str]] = []
             inside = False
             found = False
-            for line in lines:
-                words = line.strip().split()
+            for line, stripped in lines:
+                words = stripped.split()
                 directive = words[0].lower() if words else ""
                 if directive == ".lib" and len(words) == 2:
                     inside = words[1].strip("'\"").lower() == section.lower()
@@ -436,18 +471,18 @@ def prepare_kicad_netlist(text: str, project_dir: str) -> str:
                     inside = False
                     continue
                 if inside:
-                    selected.append(line)
+                    selected.append((line, stripped))
             if not found:
                 raise NgspiceError(f"SPICE library section {section!r} not found")
             lines = selected
         out: list[str] = []
-        for line in lines:
-            stripped = line.strip()
-            if "\x00" in line:
-                raise NgspiceError("NUL in KiCad SPICE netlist")
-            if not stripped or stripped.startswith(("*", "+")):
-                out.append(line)
+        kept = False  # whether the card a "+" line continues was kept
+        for line, stripped in lines:
+            if stripped.startswith("+"):
+                if kept:
+                    out.append(line)
                 continue
+            kept = True
             if not stripped.startswith("."):
                 out.append(line)
                 continue
@@ -459,7 +494,10 @@ def prepare_kicad_netlist(text: str, project_dir: str) -> str:
                     raise NgspiceError(f"invalid SPICE include: {exc}") from exc
                 if len(words) < 2 or len(words) > (3 if directive == ".lib" else 2):
                     raise NgspiceError(f"invalid SPICE include: {line}")
+                kept = False
                 filename = words[1].replace("${KIPRJMOD}", project_dir)
+                if network_refused(filename, project_dir):
+                    raise NgspiceError(f"SPICE library on a network path is not opened: {filename}")
                 filename = os.path.realpath(os.path.join(base, os.path.expanduser(filename)))
                 if filename in stack:
                     raise NgspiceError(f"recursive SPICE library include: {filename}")
@@ -471,7 +509,7 @@ def prepare_kicad_netlist(text: str, project_dir: str) -> str:
                 out.extend(expand(contents, os.path.dirname(filename), stack + (filename,),
                                   words[2] if len(words) == 3 else ""))
             elif directive in discarded:
-                continue
+                kept = False
             elif directive in allowed:
                 out.append(line)
             else:

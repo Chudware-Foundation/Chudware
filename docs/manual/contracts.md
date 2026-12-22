@@ -1,6 +1,6 @@
 # Contracts Summary
 
-57 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
+58 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
 
 - `README.md` — contracts/ — frozen interface seams
 - `advisor.md` — contracts/advisor.md — Advisory Layer contracts (aicad.advisor/1.7)
@@ -15,6 +15,7 @@
 - `copilot_modes.md` — Copilot modes — Agent|Plan|Swarm|Edit|Ask tool gating (aicad.copilot_modes/1)
 - `dag_schema.md` — Contract: DAG Orchestrator Schema — `aicad.dag/1`
 - `deliverables.md` — Contract: Deliverables — `deliverables/1`
+- `design_calc.md` — Machine-design calculators v1
 - `design_pipeline.md` — contracts/design_pipeline.md — Design pipeline contract (`aicad.designpipe/1`)
 - `doc_ops.md` — Contract: Document Ops — v1.2 (v2 amendments below)
 - `doc_schema.md` — Contract: Document Schema — `aicad.part/1` · `aicad.asm/1` · `aicad.drawing/1`

@@ -23,6 +23,7 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp import core_bridge as cb
+from services.mcp.cad_common import coerce_json_or_repr
 from services.mcp.cad_tools import _doc, _dumps, _err
 # fit_report's ad-hoc pair is the SAME engine as fit_calc — one dialect, one maths.
 # _Extra is the var-keyword annotation FastMCP needs (a bare **kwargs becomes a
@@ -565,7 +566,7 @@ def _dfm_thread_strategy(features: list[dict], process: str, profile_thread: dic
 
 
 def _dfm_build_direction(value: Optional[list[float]]) -> list[float]:
-    vector = [0, 0, 1] if value is None else value
+    vector = [0, 0, 1] if value is None else coerce_json_or_repr(value)
     if not isinstance(vector, (list, tuple)) or len(vector) != 3:
         raise ValueError("build_dir must be a finite, nonzero [x, y, z] vector")
     if any(isinstance(x, bool) for x in vector):

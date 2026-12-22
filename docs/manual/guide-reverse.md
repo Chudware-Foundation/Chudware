@@ -40,6 +40,12 @@ THE ONE-CALL PATH
     traced from the face's boundary wires; corner arcs that match a detected fillet radius are
     un-rounded, and cap edges pulled in by an edge blend are pushed back onto their wall, so
     the blend stays a SEPARATE editable feature instead of being baked in.
+  * stock + level cuts — when pocket walls keep the lateral test under 80%, the base is the
+    STOCK: the outline of the cap with the biggest outline, over the part's whole extent.
+    Pockets and steps then come in as cut extrudes, ONE per floor level and side (every floor
+    at that level in one sketch, islands kept), cut through everything on the open side; inner
+    loops of the caps that no floor closes are through openings. A part with more than 12
+    floor levels (ribs, lettering) gets no cuts.
   * shell — a constant-wall hollow of an axis-aligned box (inner walls = the outer faces offset
     by one thickness t, the faces without an inner wall are the openings) rebuilds as the sharp
     prism + a `shell` {thickness=t, remove=openings}.
@@ -48,7 +54,9 @@ THE ONE-CALL PATH
     sectioning, no tessellation. Coaxial bores are the profile's inner edge (a tube is one
     revolve of an annulus).
   * holes — bore-concavity cylinders become real `hole` features {d=2r, blind depth | through},
-    entered from the planar cap the bore opens onto.
+    entered from the planar cap the bore opens onto, placed by `world_points`. A cone closing
+    a blind bore is its drill point (`tip_angle`); a 45° cone between the bore and its cap is a
+    rim chamfer, applied with the other chamfers.
   * patterns — same-radius hole groups at uniform angular spacing become ONE seed hole + a
     circular_pattern (collinear equal spacing → linear_pattern). The ring centre is fitted
     exactly, so a pattern about an axis off the origin uses an explicit axis line. Editing the
@@ -58,6 +66,10 @@ THE ONE-CALL PATH
     not regress; otherwise they are returned under `candidates` for you to apply by hand.
     Same-size blends go in as ONE feature over all their edges (`edge_count`), so corner
     spheres/triangles come out as the source had them; per-edge is only the fallback.
+
+  * NX parts — an NX .prt imported natively carries NX's own face records
+    (`nx_source.feature_hints`): Recon takes NX's chamfer setbacks and names the rebuilt
+    features after NX's feature types ("Extrude 1", "Simple Hole 2", "Chamfer 1").
 
 READING THE RESULT
   match_pct     common_volume / max(volume) of the two solids. 100 ≈ identical. null means the

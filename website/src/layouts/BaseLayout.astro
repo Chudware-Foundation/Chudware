@@ -47,6 +47,7 @@ const structuredData = path === '/' ? JSON.stringify([
     publisher: { '@id': `${Astro.site}#organization` },
   },
 ]) : null;
+const STORE = 'https://apps.microsoft.com/detail/9P8G3S42SP5W';
 const nav = [
   { href: '/product/', label: 'Features' },
   { href: '/gallery/', label: 'Gallery' },
@@ -120,7 +121,7 @@ const active = (href: string) => href === '/' ? path === '/' : path.startsWith(h
         </nav>
         <nav aria-label="Explore links">
           <strong>Explore</strong>
-          <a class="tap" href="/product/">Overview</a><a class="tap" href="/gallery/">Gallery</a><a class="tap" href="/download/">Download</a><a class="tap" href="/docs/">Docs</a><a class="tap" href="/faq/">FAQ</a><a class="tap" href="/changelog/">Changelog</a>
+          <a class="tap" href="/product/">Overview</a><a class="tap" href="/gallery/">Gallery</a><a class="tap" href="/download/">Download</a><a class="tap" href={STORE}>Microsoft Store</a><a class="tap" href="/docs/">Docs</a><a class="tap" href="/faq/">FAQ</a><a class="tap" href="/changelog/">Changelog</a>
         </nav>
         <nav aria-label="Project links">
           <strong>Project</strong>

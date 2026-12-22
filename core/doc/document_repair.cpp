@@ -1029,7 +1029,7 @@ void DocumentCompiler::build_refine(const json& feat, const std::string& id, Fea
                     auto descendant = descendants.find(target);
                     if (descendant != descendants.end()) {
                         Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-                        if (auto t = opt_vec3(later, "translate")) translation = *t;
+                        if (auto t = opt_vec3(later, "translate", env)) translation = *t;
                         const json rotation = later.value("rotate", json());
                         const double angle = rotation.is_object() && rotation.contains("angle")
                             ? num_or_expr(rotation.at("angle"), env)

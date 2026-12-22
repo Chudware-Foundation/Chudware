@@ -175,5 +175,45 @@ def test_static_solve_across_explicit_bonded_interface(two_body, tmp_path):
     assert 0.0 < vm < 1000.0, summ
 
 
+def test_modal_study_gives_each_joined_body_its_own_material(tmp_path):
+    """A held block carrying a second one: joined where they touch, refused where they don't."""
+    alu = {"E_mpa": 70000.0, "nu": 0.33, "density_g_cm3": 2.7}
+    heavy = {**alu, "density_g_cm3": 10.8}
+
+    def study(offset: float, material: dict, **extra) -> dict:
+        doc = cb.call("doc_new", {"name": f"modal_two_boxes_{offset}"})["doc_id"]
+        size = {k: {"value": 20} for k in ("length", "width", "height")}
+        assert cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            {"op": "add_feature", "feature": {"type": "box", "name": "A", "params": size}},
+            {"op": "add_feature", "feature": {"type": "transform", "name": "B", "params": {
+                "translate": [offset, 0.0, 0.0], "copy": True}}},
+        ]}).get("revision") is not None
+        step = str(tmp_path / f"modal_{offset}.step")
+        cb.call("doc_export_step", {"doc_id": doc, "path": step})
+        face = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "side": "left"}})
+        held = cb.call("doc_face_points", {"doc_id": doc, "selector": face["matches"][0]})
+        return cb.call("sim_run_modal", {"n_modes": 1, "study": {
+            "step_path": step, "material": material, "fixtures": [held],
+            "mesh_order": 2, "target_size_mm": 5.0, **extra}})
+
+    bonded = {"interfaces": {"default": "bonded"}}
+    solid = study(20.0, alu)
+    joined = study(20.0, {"per_body": {}, "default": alu}, **bonded)
+    assert solid.get("ok") and joined.get("ok"), (solid.get("error"), joined.get("error"))
+    assert joined["freqs_hz"][0] == pytest.approx(solid["freqs_hz"][0], rel=0.05)
+    assert [(p["a"], p["b"]) for p in joined["interfaces"]["bonded"]] == [(1, 2)]
+
+    loaded = study(20.0, {"per_body": {"2": heavy}, "default": alu}, **bonded)
+    assert loaded.get("ok"), loaded.get("error")
+    # Four times the mass at the free end: between half the frequency and all of it.
+    assert 0.5 < loaded["freqs_hz"][0] / joined["freqs_hz"][0] < 0.75
+    assert loaded["material"]["per_body"]["2"]["density_g_cm3"] == 10.8
+
+    apart = study(25.0, {"per_body": {"2": heavy}, "default": alu}, **bonded)
+    assert not apart.get("ok") and apart["unjoined_bodies"] == [2], apart
+    contact = study(20.0, alu, interfaces={"contact": [[1, 2]]})
+    assert not contact.get("ok") and "bonded or free" in contact["error"], contact
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

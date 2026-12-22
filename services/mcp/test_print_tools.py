@@ -119,6 +119,17 @@ def test_part_larger_than_the_bed_is_refused_before_slicing(tmp_path):
     assert not list(tmp_path.glob("*.gcode"))
 
 
+def test_solid_infill_replaces_a_pattern_that_cannot_be_solid(tmp_path):
+    # goal "material" asks for adaptive cubic infill, which PrusaSlicer refuses at 100% density.
+    doc = _part([cb.feat("box", "Block", {
+        "length": cb.dim(20), "width": cb.dim(20), "height": cb.dim(5)})])
+    result = _call("slice_part", doc_id=doc, printer="ender 3", output_dir=str(tmp_path),
+                   goal="material", infill_percent=100)
+    assert result["ok"], result
+    assert result["settings"]["fill_density"] == "100%"
+    assert result["settings"]["fill_pattern"] == "rectilinear"
+
+
 def test_unknown_slicer_override_is_refused_with_a_close_match(tmp_path):
     doc = _part([cb.feat("box", "Block", {
         "length": cb.dim(20), "width": cb.dim(20), "height": cb.dim(10)})])

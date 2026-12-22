@@ -688,6 +688,7 @@ void SimManager::drawStudyRow(AppState &st, int i) {
         if (newArm >= 0 && newArm != armedWell_)
           st.selection.clear();
         armedWell_ = newArm;
+        toolFaces_.clear();
         const char *focus = nullptr;
         switch (n) {
         case SimNode::Material:

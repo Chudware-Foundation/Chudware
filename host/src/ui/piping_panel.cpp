@@ -252,6 +252,13 @@ std::string humanToken(std::string s) {
 
 const char* const kValveKeys[] = {"gate", "globe", "angle", "ball", "plug", "butterfly", "check_swing", "check_lift"};
 const char* const kValveLabels[] = {"Gate", "Globe", "Angle", "Ball", "Plug", "Butterfly", "Swing check", "Lift check"};
+bool isCheckValve(int valve) { return std::strncmp(kValveKeys[valve], "check_", 6) == 0; }
+// Which way a check valve lets flow through, along its pipe; without it the solver cannot shut it.
+const char* const kFlowWayKeys[] = {"", "a_to_b", "b_to_a"};
+const char* const kFlowWayLabels[] = {"Not set", "Pipe start to end", "Pipe end to start"};
+const char* const kFlowWayTip = "The way the check valve opens. Until it is set, the solve treats the "
+                                "valve as open both ways and does not stop reverse flow.";
+json flowWay(int way) { return way > 0 ? json(kFlowWayKeys[way]) : json(nullptr); }
 const char* const kFittingTypes[] = {"elbow", "tee", "valve", "reducer", "orifice", "flange", "custom"};
 // What can be placed on a pipe by hand. Elbows and tees are not here: drawing makes them.
 enum PaletteItem { kPaletteValve, kPaletteReducer, kPaletteOrifice, kPaletteFlange, kPaletteCustom };
@@ -304,6 +311,16 @@ bool fieldPipeSize(const char* id, const char* label, double* nps, const char* t
         selected < 0 || selected >= (int)std::size(kPipeSizes)) return false;
     *nps = kPipeSizes[selected];
     return true;
+}
+
+// Wall roughness of one pipe; empty (*set false) is the clean wall of its material.
+bool fieldRoughness(const char* id, double* mm, bool* set, bool us) {
+    const bool changed = kit::fieldNumber(id, "Roughness", mm,
+        fieldQ(Q::Len, us).withMin(0.0).withPresent(set).withHint("New pipe")
+            .withTip("Absolute wall roughness used for friction. Empty is new pipe of the material (steel "
+                     "0.046 mm). Rusted or scaled pipe is far rougher: enter what applies."));
+    if (changed && !*set) *mm = 0.0;
+    return changed;
 }
 
 // Liquid speed above which the results flag a run: the usual upper design limit.
@@ -388,6 +405,22 @@ const char* recordIcon(const std::string& type) {
     return "duct";
 }
 
+// Joint factor 1.0 used to be the default and called welded pipe as strong as seamless. Saved
+// without joint_factor_set it may be no choice at all, so it reads as "by material", never less safe.
+bool jointFactorChosen(const json& specIn) {
+    return jhas(specIn, "joint_factor") &&
+           (jbool(specIn, "joint_factor_set", false) || jnum(specIn, "joint_factor") != 1.0);
+}
+// A B31.3 check saved with that default. A106 is seamless, so for it 1.0 was right.
+bool specCheckOutdated(const json& params) {
+    const json& specIn = jobj(params, "spec_inputs");
+    if (!jhas(specIn, "joint_factor") || jointFactorChosen(specIn)) return false;
+    const json& piping = jobj(params, "piping");
+    for (const auto& run : jarr(piping, "runs"))
+        if (jstr(run, "material", jstr(piping, "material", "A106-B")) != "A106-B") return true;
+    return false;
+}
+
 std::string recordSummary(const json& rec, bool us) {
     const std::string type = jstr(rec, "type");
     const json& params = jobj(rec, "params");
@@ -399,7 +432,8 @@ std::string recordSummary(const json& rec, bool us) {
         std::string s = countNoun((long long)runs.size(), "run") + " \xc2\xb7 " + fmtQ(lenMm, Q::Len, us, 3);
         if (results.contains("solve")) s += " \xc2\xb7 solved";
         if (results.contains("spec_check"))
-            s += jbool(jobj(results, "spec_check"), "all_pass", false) ? " \xc2\xb7 B31.3 pass"
+            s += specCheckOutdated(params) ? " \xc2\xb7 B31.3 to run again"
+                 : jbool(jobj(results, "spec_check"), "all_pass", false) ? " \xc2\xb7 B31.3 pass"
                                                                          : " \xc2\xb7 B31.3 fail";
         if (results.contains("bom")) s += " \xc2\xb7 BOM";
         if (!jobj(results, "pump_drive").empty()) s += " \xc2\xb7 pump drive";
@@ -534,14 +568,16 @@ void PipingPanel::adoptNetwork(AppState& st, const nlohmann::json& rec) {
     const json& specIn = jobj(p, "spec_inputs");
     corrosionMm_ = jnum(specIn, "corrosion_allowance_mm", corrosionMm_);
     millTol_ = jnum(specIn, "mill_tolerance_frac", millTol_);
-    jointFactor_ = jnum(specIn, "joint_factor", jointFactor_);
+    jointFactorSet_ = jointFactorChosen(specIn);
+    jointWasOldDefault_ = specCheckOutdated(p);   // the check made with it is dropped below
+    jointFactor_ = jointFactorSet_ ? jnum(specIn, "joint_factor") : 1.0;
     fluidDensity_ = jnum(specIn, "fluid_density_kgm3", fluidDensity_);
     insulationKgm_ = jnum(specIn, "insulation_kgm", insulationKgm_);
     maxSpoolMm_ = jnum(p, "max_spool_length_mm", maxSpoolMm_);
     const json& res = jobj(rec, "results");
     route_ = res.contains("route") ? res["route"] : json();
     solve_ = res.contains("solve") ? res["solve"] : json();
-    spec_ = res.contains("spec_check") ? res["spec_check"] : json();
+    spec_ = res.contains("spec_check") && !jointWasOldDefault_ ? res["spec_check"] : json();
     bom_ = res.contains("bom") ? res["bom"] : json();
     pumpDrive_ = jobj(res, "pump_drive");
     selectRun(st, oldRun);
@@ -713,7 +749,9 @@ nlohmann::json PipingPanel::networkRecord() const {
     params["fluid"] = fluidJson();
     params["network_type"] = jstr(networkParams_, "network_type", "liquid");
     params["spec_inputs"].update({{"corrosion_allowance_mm", corrosionMm_},
-                                {"mill_tolerance_frac", millTol_}, {"joint_factor", jointFactor_},
+                                {"mill_tolerance_frac", millTol_},
+                                {"joint_factor", jointFactorSet_ ? json(jointFactor_) : json(nullptr)},
+                                {"joint_factor_set", jointFactorSet_},
                                 {"fluid_density_kgm3", fluidDensity_}, {"insulation_kgm", insulationKgm_}});
     params["max_spool_length_mm"] = maxSpoolMm_;
     params["route_inputs"] = routeEndpoints();
@@ -914,6 +952,7 @@ void PipingPanel::newNetwork(AppState& st) {
     netSlot_ = Slot{};
     route_ = solve_ = spec_ = bom_ = json();
     pumpDrive_ = json::object();
+    jointFactor_ = 1.0; jointFactorSet_ = jointWasOldDefault_ = false;
     fluidOverride_ = json();
     networkParams_ = json::object();
     endpointFace_[0] = endpointFace_[1] = json();
@@ -1075,6 +1114,7 @@ bool PipingPanel::runRoute(AppState& st) {
     if (!params.contains("obstacles")) params["obstacles"] = json::array();
     if (gridMm_ > 0.0) params["grid_mm"] = gridMm_;
     if (!runName_.empty()) params["name"] = runName_;
+    if (roughnessSet_) params["roughness_mm"] = roughnessMm_;
     if (network_.is_object()) params["piping"] = network_;
     const std::string docId = st.docMirror.hasDoc() ? st.docMirror.docId() : std::string();
     if (!docId.empty()) params["doc_id"] = docId;
@@ -1333,7 +1373,7 @@ bool PipingPanel::runSpecCheck(AppState& st) {
              {"design_temp_c", designTempC_},
              {"corrosion_allowance_mm", corrosionMm_},
              {"mill_tolerance_frac", millTol_},
-             {"joint_factor", jointFactor_},
+             {"joint_factor", jointFactorSet_ ? json(jointFactor_) : json(nullptr)},
              {"fluid_density_kgm3", fluidDensity_},
              {"insulation_kgm", insulationKgm_}},
             "Checking against ASME B31.3\xe2\x80\xa6", &PipingPanel::onSpec, 60000);
@@ -1347,6 +1387,7 @@ void PipingPanel::onSpec(AppState& st, bool ok, const nlohmann::json& r, const s
     }
     spec_ = r;
     spec_.erase("next_actions");
+    jointWasOldDefault_ = false;
     persistNetwork(st);
     page_[(int)Form::Spec] = pagesOf(Form::Spec).results;
     if (jbool(r, "all_pass", false)) {
@@ -1999,6 +2040,7 @@ void PipingPanel::setTool(AppState& st, Tool t) {
 nlohmann::json PipingPanel::newRunSpec() const {
     json p = {{"nps", nps_}, {"schedule", kSchedules[scheduleIdx_]},
               {"material", kPipeMaterials[materialIdx_]}, {"bend_radius", bendRadius_ == 0 ? "LR" : "SR"}};
+    p["roughness_mm"] = roughnessSet_ ? json(roughnessMm_) : json(nullptr);
     if (!runName_.empty()) p["name"] = runName_;
     return p;
 }
@@ -2114,6 +2156,7 @@ void PipingPanel::loadFittingDraft() {
     fittingAngle_ = jnum(p, "angle", 90); fittingBeta_ = jnum(p, "beta", 0.5);
     fittingNps2_ = jnum(fittingDraft_, "nps2", jnum(p, "nps2", 1));
     fittingValve_ = std::max(0, indexOf(kValveKeys, countOf(kValveKeys), jstr(p, "valve_type", "gate")));
+    fittingFlow_ = std::max(0, indexOf(kFlowWayKeys, countOf(kFlowWayKeys), jstr(p, "flow_direction")));
     fittingLabel_ = jstr(p, "label");
     const auto& k = jobj(p, "k_model");
     const auto kind = jstr(k, "kind");
@@ -2142,7 +2185,10 @@ void PipingPanel::loadFittingDraft() {
 nlohmann::json PipingPanel::fittingDefinition() const {
     json f = fittingDraft_, p = jobj(fittingDraft_, "params");
     const auto type = jstr(f, "type");
-    if (type == "valve") p["valve_type"] = kValveKeys[fittingValve_];
+    if (type == "valve") {
+        p["valve_type"] = kValveKeys[fittingValve_];
+        p["flow_direction"] = flowWay(isCheckValve(fittingValve_) ? fittingFlow_ : 0);
+    }
     if (type == "elbow") {
         p["angle"] = fittingAngle_; p["radius"] = fittingRadius_ == 0 ? "LR" : "SR";
     }
@@ -2339,6 +2385,10 @@ void PipingPanel::drawFittingsForm(AppState& st) {
         bool paletteChanged = kit::fieldEnum("type", "Fitting", &fittingPalette_, kPaletteLabels, countOf(kPaletteLabels));
         if (fittingPalette_ == kPaletteValve)
             paletteChanged |= kit::fieldEnum("valve_type", "Valve type", &paletteValve_, kValveLabels, countOf(kValveLabels));
+        const bool paletteCheck = fittingPalette_ == kPaletteValve && isCheckValve(paletteValve_);
+        if (paletteCheck)
+            paletteChanged |= kit::fieldEnum("flow_way", "Opens", &paletteFlow_, kFlowWayLabels,
+                                             countOf(kFlowWayLabels), kit::FieldOpts().withTip(kFlowWayTip));
         if (fittingPalette_ == kPaletteReducer)
             paletteChanged |= fieldPipeSize("nps2", "Outlet size", &paletteNps2_,
                                             "The pipe after the reducer takes this size.");
@@ -2351,6 +2401,7 @@ void PipingPanel::drawFittingsForm(AppState& st) {
             draw_.insertType = kPaletteTypes[fittingPalette_];
             draw_.insertParams = json::object();
             if (fittingPalette_ == kPaletteValve) draw_.insertParams["valve_type"] = kValveKeys[paletteValve_];
+            if (paletteCheck && paletteFlow_ > 0) draw_.insertParams["flow_direction"] = flowWay(paletteFlow_);
             if (fittingPalette_ == kPaletteReducer) draw_.insertParams["nps2"] = paletteNps2_;
             if (fittingPalette_ == kPaletteOrifice) draw_.insertParams["beta"] = paletteBeta_;
             if (fittingPalette_ == kPaletteCustom) draw_.insertParams["k_model"] = {{"kind", "constant"}, {"K", paletteK_}};
@@ -2421,6 +2472,9 @@ void PipingPanel::drawFittingsForm(AppState& st) {
             changed |= kit::fieldEnum("face", "Flange face", &fittingFlangeFace_, faces, 3);
         }
         if (type == "valve") changed |= kit::fieldEnum("valve", "Valve type", &fittingValve_, kValveLabels, countOf(kValveLabels));
+        if (type == "valve" && isCheckValve(fittingValve_))
+            changed |= kit::fieldEnum("flow_way", "Opens", &fittingFlow_, kFlowWayLabels, countOf(kFlowWayLabels),
+                                      kit::FieldOpts().withTip(kFlowWayTip));
         if (type == "orifice") changed |= kit::fieldNumber("beta", "Bore / pipe ratio", &fittingBeta_,
             kit::FieldOpts().withMin(0.01).withMax(0.99));
         if (type == "reducer") changed |= fieldPipeSize("outlet_nps", "Outlet size", &fittingNps2_,
@@ -3237,6 +3291,30 @@ void PipingPanel::drawFooter(AppState& st) {
 // drawing — forms
 // ============================================================================================
 
+// The friction setting of the pipe picked in the run list.
+void PipingPanel::drawSelectedRun(AppState& st) {
+    const json& runs = jarr(network_, "runs");
+    if (selectedRun_ < 0 || selectedRun_ >= (int)runs.size() || !selectedFitting_.empty()) return;
+    const std::string id = jstr(runs[selectedRun_], "id");
+    double rough = jnum(runs[selectedRun_], "roughness_mm", 0.0);
+    bool present = jhas(runs[selectedRun_], "roughness_mm");
+    if (kit::cardBegin("selected_run", "Selected run", "line")) {
+        kit::FieldGroup g("selected_run_fields", "Design temperature");
+        if (fieldRoughness("run_roughness", &rough, &present, us_))
+            submitEdit(st, json::array({{{"op", "set_run"}, {"id", id},
+                {"roughness_mm", present ? json(rough) : json(nullptr)}}}), "Wall roughness updated.");
+    }
+    kit::cardEnd();
+}
+
+// Shown until the check runs again or a factor is typed.
+void PipingPanel::drawJointFactorNotice() const {
+    if (!jointWasOldDefault_) return;
+    kit::inlineStatus("This network was saved with joint factor 1.0, which used to be filled in for you. "
+                      "It now goes by material: 0.80 to 0.85 for grades sold welded. Run the B31.3 check "
+                      "again; type 1.0 only for seamless pipe.", kit::Tone::Warn);
+}
+
 void PipingPanel::drawNetworkForm(AppState& st) {
     if (!network_.is_object()) {
         // The footer's "New network" is the one action (no second button in the body).
@@ -3246,6 +3324,7 @@ void PipingPanel::drawNetworkForm(AppState& st) {
         return;
     }
     const bool busy = store_.inflight() > 0;
+    drawJointFactorNotice();
     // The header already shows the name and whether it is saved; New Network is the ribbon's and
     // Delete is the header's. This card holds what the network is designed for, with the name
     // field last (the header title is its readout).
@@ -3284,6 +3363,7 @@ void PipingPanel::drawNetworkForm(AppState& st) {
         if (kit::row("run", r.label.c_str(), rs)) selectRun(st, r.id);
         ImGui::PopID();
     }
+    drawSelectedRun(st);
     if (!runRows_.empty()) {
         const bool haveSel = selectedRun_ >= 0 && selectedRun_ < (int)runRows_.size();
         if (kit::dangerButton("Remove selected run###rm_run", haveSel && !busy,
@@ -3383,6 +3463,7 @@ void PipingPanel::drawRouteForm(AppState& st) {
         if (routeMode_ == 0)
             setupEdited_ |= kit::fieldEnum("bend", "Bend radius", &bendRadius_, bends, 2);
         else kit::fieldReadout("bend", "Bend radius", "Long radius");
+        setupEdited_ |= fieldRoughness("roughness", &roughnessMm_, &roughnessSet_, us_);
         if (routeMode_ != 0) {
         setupEdited_ |= kit::fieldNumber("clearance", "Clearance", &clearanceMm_,
                          kit::FieldOpts(len).withMin(0.0).withHint(hintQ(50.0, Q::Len, us_).c_str())
@@ -3791,6 +3872,7 @@ void PipingPanel::drawSpecForm(AppState& st) {
         }
     } else {
         // Plain settings icon: the spec_check art carries a badge that reads as a notification here.
+        drawJointFactorNotice();
         if (kit::cardBegin("basis", "Design basis (ASME B31.3)", "settings")) {
             kit::FieldGroup g("basis_fields", "Corrosion allowance");
             bool edited = false;
@@ -3804,9 +3886,15 @@ void PipingPanel::drawSpecForm(AppState& st) {
                                        kit::FieldOpts().withScale(100.0).withUnit(kit::Unit::Percent)
                                            .withRange(0.0, 0.5).withHint("12.5")
                                            .withTip("Undertolerance on the nominal wall."));
-            edited |= kit::fieldNumber("joint", "Joint factor E", &jointFactor_,
-                                       kit::FieldOpts().withRange(0.0, 1.0).withHint("1.0")
-                                           .withTip("Longitudinal weld joint quality factor (1.0 seamless)."));
+            if (kit::fieldNumber("joint", "Joint factor E", &jointFactor_,
+                                 kit::FieldOpts().withRange(0.0, 1.0).withPresent(&jointFactorSet_)
+                                     .withHint("Material")
+                                     .withTip("Longitudinal weld joint factor (B31.3 Table A-1B). Empty takes the "
+                                              "welded value of each run's material: A106 1.0 (seamless only), "
+                                              "A53 and A333 0.85, A312 0.80. Type 1.0 only for seamless pipe."))) {
+                jointWasOldDefault_ = false;
+                edited = true;
+            }
             edited |= kit::fieldNumber("density", "Fluid density", &fluidDensity_,
                                        fieldQ(Q::Dens, us_).withMin(0.0)
                                            .withTip("Contents weight for the support-span check."));
@@ -4792,6 +4880,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
                     return reject("Run paths must contain XYZ points without zero-length segments.");
             for (const char* key : {"bend_radius", "bore_mm"})
                 if (!number(r, key, 0, false)) return reject(std::string(key) + " must be positive or null.");
+            if (!number(r, "roughness_mm", 0, true)) return reject("roughness_mm must be nonnegative or null.");
             ids.push_back(id);
         }
         if (p.contains("boundary") && !p["boundary"].is_array()) return reject("boundary must be an array.");
@@ -4833,7 +4922,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         const std::string previousSelection = selectedRun_ >= 0 && selectedRun_ < (int)oldRuns.size()
             ? jstr(oldRuns[selectedRun_], "id") : std::string();
         designPressureKpa_ = 1000.0; designTempC_ = 40.0; fluidTempC_ = 20.0;
-        corrosionMm_ = 1.5; millTol_ = 0.125; jointFactor_ = 1.0;
+        corrosionMm_ = 1.5; millTol_ = 0.125; jointFactor_ = 1.0; jointFactorSet_ = false;
         fluidDensity_ = 1000.0; insulationKgm_ = 0.0; maxSpoolMm_ = 12000.0;
         adoptNetwork(st, {{"id", netSlot_.id}, {"params", p}});
         route_ = json();

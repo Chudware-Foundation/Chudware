@@ -67,6 +67,13 @@ void runAction(AppState& st, const PartsItem& item, Action action) {
     }
 }
 
+// The address comes with the part record: a web page or a document on this computer, nothing else.
+bool openPartDocument(const std::string& address) {
+    if (address.rfind("http://", 0) == 0 || address.rfind("https://", 0) == 0)
+        return ui::openExternalHttpUrl(address);
+    return ui::localDocumentFile(address) && ui::openExternalFile(address);
+}
+
 std::string formatPrice(double price, const std::string& currency) {
     if (price <= 0.0) return kMissing;
     char value[64];
@@ -516,8 +523,7 @@ void drawPartDetails(AppState& st) {
     if (part.domain == "reference") {
         detailField("Reference", part.designation);
         if (!part.datasheet.empty() && ImGui::Button("Open reference", ImVec2(-1, 0))) {
-            const bool remote = part.datasheet.rfind("https://", 0) == 0;
-            if (!(remote ? ui::openExternalHttpUrl(part.datasheet) : ui::openExternalFile(part.datasheet)))
+            if (!openPartDocument(part.datasheet))
                 st.toast(ui::ToastLevel::Warn, "Could not open reference");
         }
         ImGui::TextWrapped("Check the required revision and publication status before use.");
@@ -582,8 +588,7 @@ void drawPartDetails(AppState& st) {
             st.toast(ui::ToastLevel::Warn, "Could not open product page");
     }
     if (!part.datasheet.empty() && ImGui::Button("Open datasheet")) {
-        const bool web = part.datasheet.rfind("http://", 0) == 0 || part.datasheet.rfind("https://", 0) == 0;
-        if (!(web ? ui::openExternalHttpUrl(part.datasheet) : ui::openExternalFile(part.datasheet)))
+        if (!openPartDocument(part.datasheet))
             st.toast(ui::ToastLevel::Warn, "Could not open datasheet");
     }
     ImGui::PopID();

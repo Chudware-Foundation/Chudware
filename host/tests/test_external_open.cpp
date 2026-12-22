@@ -107,6 +107,23 @@ static std::string uri(const std::string& path) {
 #endif
 #endif
 
+#ifndef __EMSCRIPTEN__
+static void testLocalDocuments(const fs::path& root) {
+    for (const char* name : {"sheet.PDF", "photo.png", "run.exe", "run.lnk", "page.html", "sheet.pdf.bat"})
+        std::ofstream(root / name) << "test";
+    require(ui::localDocumentFile((root / "sheet.PDF").u8string()), "a document on this computer");
+    require(ui::localDocumentFile((root / "photo.png").u8string()), "a picture on this computer");
+    for (const char* name : {"run.exe", "run.lnk", "page.html", "sheet.pdf.bat", "missing.pdf", ""})
+        require(!ui::localDocumentFile((root / name).u8string()), "only existing documents");
+    for (const char* text : {"", "sheet.pdf", "//server/share/a.pdf", "\\\\server\\share\\a.pdf",
+                             "/\\server/share/a.pdf", "\\\\?\\C:\\a.pdf", "file:///C:/a.pdf",
+                             "https://example.com/a.pdf", "ms-settings:a.pdf"})
+        require(!ui::localDocumentFile(text), "only a full local path");
+    for (const char* name : {"sheet.PDF", "photo.png", "run.exe", "run.lnk", "page.html", "sheet.pdf.bat"})
+        fs::remove(root / name);
+}
+#endif
+
 int main(int argc, char** argv) {
 #if defined(__EMSCRIPTEN__)
     std::cout << "SKIP: this PATH-recorder fixture cannot intercept WASM window.open\n";
@@ -125,6 +142,7 @@ int main(int argc, char** argv) {
         const auto command = exe + L" \"" + file.wstring() + L"\"";
         require(platform::windowsDocumentArg(exe.c_str()).empty(), "plain launch");
         require(platform::windowsDocumentArg(command.c_str()).empty(), "missing document");
+        testLocalDocuments(root);
         std::ofstream(file) << "test";
         require(platform::windowsDocumentArg(command.c_str()) == file.u8string(),
                 "non-ANSI Explorer path reaches the UTF-8 open queue");

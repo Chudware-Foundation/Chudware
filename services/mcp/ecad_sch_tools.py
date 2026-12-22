@@ -418,6 +418,17 @@ def _place_specs(libid: Any, x: Any, y: Any, ref: Any, value: Any, angle: Any,
 #     is actionable rather than a dead end.
 _SUBSTITUTABLE_MAX_PINS = 3
 
+# Ordering codes for how a part is packed or plated. They never change its pins.
+_PACKING_SUFFIX = re.compile(
+    r"(?<=[A-Z0-9])[-/#+]?(?:RL7?|REEL7?|TRPBF|TRG4|RG4|TG4|TR|T/R|PBF|G4|E4|R)$")
+
+
+def _without_packing_suffix(part: str) -> str:
+    """LMR33630ADDAR -> LMR33630ADDA; '' when there is no such code to drop."""
+    part = part.strip().upper()
+    base = _PACKING_SUFFIX.sub("", part)
+    return base if base != part and len(base) >= 5 and re.search(r"[A-Z]+\d", base) else ""
+
 _INLINE_TEXT_LIMIT = 65536
 
 
@@ -783,6 +794,14 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(e.message, reason=e.code, detail=e.detail,
                         hint="The KiCad symbol and footprint catalogs must be available.")
+        warnings: list[str] = []
+        base = "" if hits else _without_packing_suffix(q)
+        if base:
+            hits = [h for h in lib_search(base, strict=True) or []
+                    if h.get("kind") == "symbol" and str(h.get("name", "")).upper() == base]
+            if hits:
+                warnings.append(f"{q!r} is {hits[0]['name']} with a packing code (reel or "
+                                f"plating): the pins are the same. Keep value={q!r} for ordering.")
         if cat:
             hits = [h for h in hits
                     if (h.get("libid") or h.get("fpid") or "").split(":", 1)[0].lower()
@@ -900,7 +919,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
               else f"use fpid '{first.get('fpid')}' on the board")
         return _dumps({
             "ok": True, "query": q, "count": len(out_hits), "hits": out_hits,
-            "substituted": False, "exact_match": True, "warnings": [],
+            "substituted": False, "exact_match": True, "warnings": warnings,
             "hint": f"Best match: {first_id} ({first.get('description') or first.get('name')}). "
                     "Place it with its EXACT libid/fpid — do not invent ids.",
             "next_actions": [ex],
@@ -2488,6 +2507,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
             if e.code == "kicad_unavailable":
+                from services.installer.tool_setup import not_ready
+
                 compiled = _compile_of(session)
                 violations = [v for v in (compiled.get("erc") or []) if isinstance(v, dict)]
                 summary = _erc_summary(violations)
@@ -2502,8 +2523,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                     "violations": violations, "violation_lines": lines,
                     "by_rule": summary["groups"],
                     "counts": {"error": errors, "warning": warnings}, "verdict": verdict,
-                    "hint": verdict + " KiCad 10 is not installed, so this is Chudware's native "
-                                      "ERC; install KiCad to cross-check with KiCad's own.",
+                    "hint": verdict + " KiCad 10 is not installed, so this is Chudware's native ERC. "
+                                    + not_ready("KiCad", "Install KiCad to cross-check with KiCad's own."),
                     "next_actions": ([f"Address {first.get('message', 'the ERC error')}"]
                                      if first else ["ecad_simulate('op')"]),
                 })

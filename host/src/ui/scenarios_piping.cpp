@@ -38,9 +38,10 @@ namespace scenario_detail {
 // entry points. The network must come back from sim_study_list as a piping_network study holding
 // all three results (so it saves with the .step+), then Internal CFD solves inside the pipe. Each
 // panel state is captured to scratch/piping_shots with a JSON report; a failure exits non-zero.
+// CHUDWARE_SHOT=pipingforms leaves out the CFD solve, the slow part.
 // State is file-local because the scenario drives only public SimManager / PipingPanel entry points.
 struct PipingShot {
-    bool init = false, want = false, done = false, failed = false;
+    bool init = false, want = false, done = false, failed = false, specSetupShot = false, formsOnly = false;
     int step = 0, settle = 0, captureWait = 0, idleFrames = 0;
     std::string dir, capture, queued;
     nlohmann::json report;
@@ -64,7 +65,8 @@ void pipingShotTick(AppState& st) {
     if (!P.init) {
         P.init = true;
         const char* mode = std::getenv("CHUDWARE_SHOT");
-        P.want = st.shot && mode && std::strcmp(mode, "piping") == 0;
+        P.formsOnly = mode && std::strcmp(mode, "pipingforms") == 0;
+        P.want = st.shot && mode && (P.formsOnly || std::strcmp(mode, "piping") == 0);
         if (P.want) {
             const char* repo = std::getenv("CHUDWARE_REPO");
             P.dir = std::string(repo ? repo : ".") + "/scratch/piping_shots";
@@ -206,6 +208,12 @@ void pipingShotTick(AppState& st) {
             return;
         }
         case 6:
+            if (!P.specSetupShot) {
+                P.specSetupShot = true;
+                sm->handleCommand(st, "sim_piping_spec");
+                shoot("piping_03_spec_setup.png");
+                return;
+            }
             launch("sim_piping_spec", &ui::PipingPanel::runSpecCheck, "spec");
             return;
         case 7: {
@@ -264,7 +272,7 @@ void pipingShotTick(AppState& st) {
             P.report["study_id"] = id;
             std::printf("piping: study %s persisted with solve + spec_check + bom\n", id.c_str());
             std::fflush(stdout);
-            ++P.step;
+            P.step = P.formsOnly ? 13 : 11;
             return;
         }
         case 11: {  // Internal CFD in the bore of the routed pipe, coarse so the check stays short
@@ -292,11 +300,73 @@ void pipingShotTick(AppState& st) {
             P.report["flow"] = f;
             // Coarse bends read high (bend_loss_band); only a wrong bore or port is this far out.
             if (!(dp > 0) || !(ratio > 0.5 && ratio < 4)) { pipingFail("flow_result", f.dump()); return; }
-            P.report["ok"] = true;
-            P.done = true;
-            P.capture = P.dir + "/piping_05_final.png";
+            shoot("piping_05_final.png");
+            ++P.step;
             return;
         }
+        case 13:    // a check valve in the line, selected, then the network's runs
+            sm->handleCommand(st, "sim_piping_fitting");
+            sm->piping().setTool(st, ui::PipingPanel::Tool::None);
+            if (!sm->piping().submitEdit(st, nlohmann::json::array({{{"op", "add_fitting"}, {"type", "valve"},
+                    {"at", {-350, 0, 0}}, {"params", {{"valve_type", "check_swing"}}}}}), "Check valve added")) {
+                pipingFail("check_valve", sm->piping().lastError());
+                return;
+            }
+            P.waitStart = pipingNow();
+            ++P.step;
+            return;
+        case 14: {
+            if (sm->piping().editPending() || waiting("check_valve")) return;
+            if (refused("check_valve")) return;
+            for (const auto& f : sm->piping().network().value("fittings", nlohmann::json::array()))
+                if (f.value("type", std::string()) == "valve")
+                    sm->piping().selectFitting(st, f.value("id", std::string()));
+            shoot("piping_06_check_valve.png");
+            ++P.step;
+            return;
+        }
+        case 15:
+            if (!sm->piping().openStudyNamed(st, sm->piping().network().value("name", std::string()))) {
+                pipingFail("reopen", "the saved network is not in the study list");
+                return;
+            }
+            sm->piping().selectRun(st, "r1");
+            shoot("piping_07_network.png");
+            ++P.step;
+            return;
+        case 16: {  // the same network as saved when the joint factor defaulted to 1.0, with its old pass
+            auto params = sm->piping().setupDefinition(ui::PipingPanel::Form::Network);
+            params["spec_inputs"].erase("joint_factor_set");
+            params["spec_inputs"]["joint_factor"] = 1.0;
+            for (auto& run : params["piping"]["runs"]) run["material"] = "A53-B";
+            st.rpc.call("sim_study_add",
+                        {{"doc_id", st.docMirror.docId()},
+                         {"study", {{"type", "piping_network"}, {"name", "Old network"}, {"params", params},
+                                    {"results", {{"spec_check", {{"ok", true}, {"all_pass", true}}}}}}}},
+                        [sm, &st](const core::RpcResult&) { sm->refresh(st); }, 15000);
+            P.waitStart = pipingNow();
+            ++P.step;
+            return;
+        }
+        case 17: {
+            if (!sm->piping().openStudyNamed(st, "Old network")) {
+                if (pipingNow() - P.waitStart > kTimeoutS)
+                    pipingFail("old_document_timeout", "the saved study never reached the study list");
+                return;
+            }
+            const auto opened = sm->piping().setupDefinition(ui::PipingPanel::Form::Network);
+            if (!opened["spec_inputs"]["joint_factor"].is_null() || !sm->piping().specResult().is_null()) {
+                pipingFail("old_joint_factor", opened["spec_inputs"].dump());
+                return;
+            }
+            shoot("piping_08_old_document.png");
+            ++P.step;
+            return;
+        }
+        case 18:
+            P.report["ok"] = true;
+            P.done = true;
+            return;
         default:
             return;
     }
@@ -722,6 +792,7 @@ void hydraulicsShotTick(AppState& st) {
                 if (id(c.name).empty()) { hydFail("component_missing", c.name); return; }
             std::printf("hydraulics: %zu components added\n", comps.size());
             std::fflush(stdout);
+            sm->hydraulic().selectComponent3d(id("Relief"));
             shoot("hydraulics_01_components.png");
             H.sub = 0;
             ++H.step;

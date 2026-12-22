@@ -70,6 +70,8 @@
 #include "doc/dwg.h"
 #include "doc/formats.h"
 #include "doc/session.h"
+#include "doc/sldprt_native.h"
+#include "environment_test_support.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/mesher.h"
 #endif
@@ -351,6 +353,64 @@ TEST_CASE("DWG part export round-trips solids as ACIS") {
     check_cube_and_disc_round_trip("dwg");
 }
 
+TEST_CASE("the installed DWG converter comes before one on PATH") {
+    const fs::path root = tmp("dwg_lookup");
+    fs::remove_all(root);
+#ifdef _WIN32
+    const char* const exe = "dwg2dxf.exe";
+#else
+    const char* const exe = "dwg2dxf";
+#endif
+    const fs::path other = root / "other", managed = root / "Chudware" / "tools" / "libredwg" / "bin";
+    for (const fs::path& dir : {other, managed}) {
+        fs::create_directories(dir);
+        std::ofstream(dir / exe) << "x";
+        fs::permissions(dir / exe, fs::perms::owner_all);
+    }
+    struct Restore {
+        const char* name;
+        std::string old;
+        Restore(const char* n, const std::string& value) : name(n) {
+            if (const char* v = std::getenv(n)) old = v;
+            chudware::test::setEnvironment(name, value.c_str());
+        }
+        ~Restore() { chudware::test::setEnvironment(name, old.c_str()); }
+    } path_env("PATH", other.string()), data_env(chudware::test::appDataEnvironmentVariable(), root.string());
+    CHECK(fs::equivalent(chudware::doc::libredwg_tool("dwg2dxf"), managed / exe));
+    fs::remove(managed / exe);
+    CHECK(fs::equivalent(chudware::doc::libredwg_tool("dwg2dxf"), other / exe));
+    fs::remove_all(root);
+}
+
+TEST_CASE("the SolidWorks converter starts in its own folder, not the file's") {
+    const fs::path root = tmp("converter_cwd");
+    fs::remove_all(root);
+    fs::create_directories(root / "driver");
+    // Reports the folder it runs in as its failure.
+    std::ofstream(root / "driver" / "chudware_driver.js")
+        << "console.log(JSON.stringify({ok: false, error: 'cwd=' + process.cwd()}));\n";
+    std::ofstream(root / "a.sldprt") << "x";
+    chudware::test::setEnvironment("CHUDWARE_SLDPRT_ROOT", (root / "driver").string().c_str());
+    const bool available = chudware::doc::sldprt_native_unavailable_reason().empty();
+    std::string said;
+    if (available) {
+        try {
+            chudware::doc::sldprt_native_export_step((root / "a.sldprt").string());
+        } catch (const std::exception& e) {
+            said = e.what();
+        }
+    }
+    chudware::test::unsetEnvironment("CHUDWARE_SLDPRT_ROOT");
+    if (available) {
+        const std::size_t at = said.find("cwd=");
+        REQUIRE_MESSAGE(at != std::string::npos, said);
+        CHECK(fs::equivalent(said.substr(at + 4), root / "driver"));
+    } else {
+        MESSAGE("no JavaScript runtime; skipped");
+    }
+    fs::remove_all(root);
+}
+
 TEST_CASE("Inch export writes inch coordinates that re-import at the same size") {
     using namespace chudware::doc;
     const fs::path path = tmp("cube_inch.sat");
@@ -414,6 +474,31 @@ TEST_CASE("DWG drawing text keeps a usable width and polylines stay closed") {
     CHECK(seen["LWPOLYLINE"][8] == "VISIBLE");
     fs::remove(dwg);
     fs::remove(back);
+}
+
+TEST_CASE("DXF arc angles outside one turn are reduced and non-finite ones refused") {
+    const fs::path path = tmp("arc_angles.dxf");
+    const auto arc = [](const char* start, const char* end) {
+        return std::string("0\nARC\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n50\n") + start + "\n51\n" + end + "\n";
+    };
+    const auto read = [&](const std::string& entities, std::vector<std::string>& warnings) {
+        std::ofstream(path) << "0\nSECTION\n2\nENTITIES\n" << entities << "0\nENDSEC\n0\nEOF\n";
+        return chudware::doc::import_bodies(path.string(), "dxf", &warnings);
+    };
+    std::vector<std::string> warnings;
+    auto bodies = read(arc("3600", "-630"), warnings);  // 0 to 90 degrees
+    REQUIRE(bodies.size() == 1);
+    CHECK(warnings.empty());
+    double x0, y0, z0, x1, y1, z1;
+    bounds(bodies[0].second).Get(x0, y0, z0, x1, y1, z1);
+    CHECK(x0 == doctest::Approx(0.0).epsilon(1e-6));
+    CHECK(y1 == doctest::Approx(1.0).epsilon(1e-6));
+    bodies = read(arc("1e300", "0") + arc("0", "-1e300") + arc("0", "90"), warnings);
+    CHECK(bodies.size() == 1);
+    warnings.clear();
+    bodies = read(arc("inf", "0") + arc("0", "nan") + arc("0", "90"), warnings);
+    CHECK(bodies.size() == 1);
+    fs::remove(path);
 }
 
 TEST_CASE("DXF import places INSERT blocks, honours OCS and keeps 3D meshes") {
@@ -1206,6 +1291,50 @@ TEST_CASE("glTF reader converts metres to mm and writer converts mm to metres") 
             fs::remove(bin.replace_extension(".bin"));
         }
 }
+}
+
+TEST_CASE("a 3MF that expands past its limits is refused before it is read") {
+    const fs::path path = tmp("limits.3mf");
+    const auto write = [&](const std::vector<std::pair<std::string, std::string>>& entries) {
+        fs::remove(path);
+        mz_zip_archive zip{};
+        REQUIRE(mz_zip_writer_init_file(&zip, path.string().c_str(), 0));
+        for (const auto& [name, data] : entries)
+            REQUIRE(mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(), MZ_BEST_COMPRESSION));
+        REQUIRE(mz_zip_writer_finalize_archive(&zip));
+        REQUIRE(mz_zip_writer_end(&zip));
+    };
+    const auto refused = [&] {
+        try {
+            chudware::doc::read_mesh_raw(path.string(), "3mf");
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const std::string blanks(4 << 20, ' ');
+    write({{"3D/3dmodel.model", blanks}});
+    CHECK(refused().find("compression ratio limit") != std::string::npos);
+
+    write(std::vector<std::pair<std::string, std::string>>(4097, {"a", ""}));
+    CHECK(refused().find("entry count limit") != std::string::npos);
+
+    // The same bomb stating a small size, in both of its headers.
+    write({{"3D/3dmodel.model", blanks}});
+    std::string raw(static_cast<std::size_t>(fs::file_size(path)), '\0');
+    std::ifstream(path, std::ios::binary).read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    for (const auto& [signature, offset] :
+         {std::pair<std::string, std::size_t>{"PK\x03\x04", 22}, {"PK\x01\x02", 24}}) {
+        const std::size_t at = raw.find(signature);
+        REQUIRE(at != std::string::npos);
+        raw.replace(at + offset, 4, std::string("\x00\x10\x00\x00", 4));
+    }
+    std::ofstream(path, std::ios::binary).write(raw.data(), static_cast<std::streamsize>(raw.size()));
+    CHECK(refused().find("damaged entry") != std::string::npos);
+
+    std::ofstream(path, std::ios::binary) << "not a zip";
+    CHECK(refused().find("not a valid 3MF") != std::string::npos);
+    fs::remove(path);
 }
 
 #ifdef CHUDWARE_WITH_LIB3MF

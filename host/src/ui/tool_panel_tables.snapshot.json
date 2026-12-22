@@ -577,6 +577,7 @@
   ],
   "sim": [
    "bearing_life",
+   "bolt_select",
    "civil_alignment",
    "civil_alignment_analyze",
    "civil_buried_pipe_check",
@@ -627,6 +628,7 @@
    "hydraulic_templates",
    "hydraulic_verify_fea",
    "hydraulic_verify_piping",
+   "machine_calc",
    "motion_fea_handoff",
    "motion_fea_handoff_sweep",
    "piping_bom",
@@ -724,6 +726,7 @@
   "audit_drawing": "Audit manufacturing coverage and deterministic drawing-standard compliance.",
   "bearing_life": "ISO 281 rolling-element bearing L10 fatigue life estimate.",
   "board_from_schematic": "ONE-CALL schematic -> preliminary PCB: sync footprints, place (connectivity-aware), autoroute, then (by default) optimize traces (arc …",
+  "bolt_select": "Which bolts to buy, how many, how long, and the torque to tighten them to.",
   "bom_consistency_check": "Compare live native BOM rows, placed component/pattern quantities and source identity; screen geometric bore patterns against finite screw …",
   "bom_price": "Roll up the BOM for `doc_path` AND resolve bought-line prices via the provider chain.",
   "bom_rollup": "Roll an assembly (+ any linked ECAD board) up into a unified made/bought BOM.",
@@ -1031,6 +1034,7 @@
   "list_tool_categories": "List areas or search their tools with descriptions and pagination.",
   "list_world_bodies": "List a doc's bodies with their WORLD-placed bounding boxes.",
   "look_around": "Multi-angle close-ups of ONE target, tiled — 'walk around' the feature.",
+  "machine_calc": "Machine-design calculators with every equation shown: bolts, welds, shafts, gears, springs.",
   "machining_ref_get": "Return one bundled machining-reference row by its stable record id.",
   "machining_ref_index_pdf": "Index a user-owned PDF by page in the project's local `.plm/references` FTS5.",
   "machining_ref_search": "Search the bundled, standards-cited machining reference.",
@@ -1235,7 +1239,7 @@
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
   "run_fea_composite": "Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.",
-  "run_fea_contact": "Frictionless unilateral CONTACT FEA on the real meshed bodies of this document.",
+  "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.",
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
   "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation.",
@@ -1358,7 +1362,7 @@
    "prompt_note": "Add one base/projected view to a make_drawing doc; x/y are sheet mm. Set show_hidden deliberately and use orientation controls only when the canonical directions do not expose the specified feature."
   },
   "add_features": {
-   "prompt_note": "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. Requery topology after changes. Pass expect_revision from the prior read, especially for retries. On revision_mismatch reread the part. For costly edits use background=True and call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent body). Booleans take a target a and one or more tools b. Transform copies need no merge. Blind cuts follow the sketch normal unless flipped. Author relations and critical dimensions before auto_define fills residual freedom. Check profiles with check_sketch before extruding."
+   "prompt_note": "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. Requery topology after changes. Pass expect_revision from the prior read, especially for retries. On revision_mismatch reread the part. For costly edits use background=True and call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the part. Inspect its result before retrying. Check assumptions, warnings, cut_warnings, effective fillet radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent body). Booleans take a target a and one or more tools b. Transform copies need no merge. Blind cuts follow the sketch normal unless flipped. Author relations and critical dimensions before auto_define fills residual freedom. Check profiles with check_sketch before extruding."
   },
   "add_gdt": {
    "prompt_note": "Declare add_datum/add_datum_target references first; row2 creates a composite frame and datum/material modifiers must match the ledger. Re-check placement with review_drawing and coverage with audit_drawing."
@@ -1417,6 +1421,9 @@
   "board_from_schematic": {
    "prompt_note": "One-call layout on the wired schematic. By default creates a sibling board file; if it already exists, ecad_open it and use ecad_update_from_sch instead. pcb_name or pcb_path selects a separate board without overwrite. Pass ERC first and inspect DRC.",
    "timeout_s": 300
+  },
+  "bolt_select": {
+   "prompt_note": "Use this instead of recalling a bolt size or torque from memory. Loads are for the whole joint. Give the user the headline, the shopping list, the torque and the assumptions."
   },
   "bom_consistency_check": {
    "prompt_note": "Compare the assembly BOM with components, patterns, source metadata and detected hardware coverage. Undetected fasteners and repeated source lines are not proof of missing hardware or duplicate placements; inspect not_evaluated and source evidence."
@@ -1795,7 +1802,7 @@
    "prompt_note": "Read live assembly item/name/quantity/source rows before add_balloon or a BOM table; preserve item-number linkage instead of retyping a prose list."
   },
   "duct_size": {
-   "prompt_note": "Equal-friction duct sizing over a parent-linked segment tree (airflow_m3s, length_m, k_fittings); returns standard round or rect sizes, velocity, pressure drops, the critical path and fan_static_pa. A velocity warning means lower friction_pa_per_m (bigger duct) or split the branch, not ignore it."
+   "prompt_note": "Equal-friction duct sizing over a parent-linked segment tree (airflow_m3s, length_m, k_fittings); returns standard round or rect sizes, velocity, pressure drops, the critical path and fan_static_pa. A velocity warning means lower friction_pa_per_m (bigger duct) or split the branch, not ignore it. Above about 300 m pass altitude_m."
   },
   "ecad_add_power": {
    "prompt_note": "Drop on a pin's world xy (from ecad_place_symbol's pin list) to bond it to the rail wire-free; undriven-power ERC clears only via a port."
@@ -2395,6 +2402,9 @@
   "look_around": {
    "prompt_note": "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when a targeted close-up leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp."
   },
+  "machine_calc": {
+   "prompt_note": "Call with only the calculator name to see its inputs, then run it. Use it instead of doing machine-design arithmetic by hand; steps holds the equations."
+  },
   "machining_ref_get": {
    "prompt_note": "Fetch one curated record by stable record_id for its full conditions, units and source citation. Lookup facts are advisory; a delegate_tool record points to the canonical calculator/tool instead of duplicating its values."
   },
@@ -2839,7 +2849,7 @@
    "prompt_note": "add_features batches already append a compact auto-readback — read that first; pair this with sketch_health for the final verify loop."
   },
   "render_study_setup": {
-   "prompt_note": "The fixture/load FIGURE an FEA report needs beside its stress plot: fixtures painted magenta, load faces violet, rest desaturated, plus ONE ARROW PER LOAD ENTRY (tip on that entry's face centroid, along its own force vector, scaled to its magnitude) and the resultant burned into a band at the bottom, so two cases on the same faces are different figures. fixtures/load are EXACTLY run_fea_static's dialect and are resolved by the same gates, so pass the identical arguments and draw this BEFORE the solve — a refusal here is the setup error the solver would have raised. Omit view to let the shot planner pick the camera that shows the most of those faces; save_path also writes the embeddable PNG."
+   "prompt_note": "The fixture/load FIGURE an FEA report needs beside its stress plot: fixtures painted magenta, load faces violet, rest desaturated, plus ONE ARROW PER LOAD ENTRY (tip on that entry's face centroid, along its own force vector, scaled to its magnitude) and the resultant burned into a band at the bottom, so two cases on the same faces are different figures. Pressure on a curved face is drawn as arrows spread over the wall. The caption lists setup warnings. fixtures/load are EXACTLY run_fea_static's dialect and are resolved by the same gates, so pass the identical arguments and draw this BEFORE the solve — a refusal here is the setup error the solver would have raised. Omit view to let the shot planner pick the camera that shows the most of those faces; save_path also writes the embeddable PNG."
   },
   "render_views": {
    "prompt_note": "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) — heavier than render_part(view='grid'); only when four views leave a face unseen."
@@ -3046,7 +3056,7 @@
    "timeout_s": 420
   },
   "run_fea_contact": {
-   "prompt_note": "REAL frictionless unilateral contact on the document's own meshed bodies: surface pairs facing across <=max_gap_mm carry compression only, solved by an active-set loop. Same fixtures/load dialect as run_fea_static, plus max_gap_mm just above the measured clearance. Read contact.active_pairs (0 = nothing touched), contact.converged, contact.pairs[].contact_force_n / max_contact_pressure_mpa, and reactions.equilibrium_error_pct. No friction, no large sliding, no preload — apply a clamp load as a face load instead. A load that pulls the parts apart is refused as a mechanism. Model press fits as bonded and running clearances as contact in the same study with interfaces={\"bonded\":[[1,2]],\"contact\":[[2,3]],\"default\":\"free\"} (one-based STEP solid ordinals or body names; explicit pairs override the default, which is contact on contact runs and free on ordinary static runs). bond_gap_mm can constrain the bonded search when interfaces is supplied; otherwise bonded pairs use their measured gap within max_gap_mm. For active-set chatter, tune the positive finite penalty_scale (default 1.0) and max_iterations (default 25), then check convergence and penetration. Read contact.interfaces.bonded/contact pair counts and area_mm2, unmatched declared pairs, and the echoed contact.penalty_scale/max_iterations. For mixed bodies pass material={\"per_body\":{\"1\":\"steel\",\"2\":{\"E_mpa\":110000,\"nu\":0.34,\"yield_mpa\":125}},\"default\":\"steel\"} (one-based STEP solid ordinals); each body's own yield governs its FoS. When mean_contact_pressure_mpa comes back well above yield the ELASTIC answer is the artefact, not the part: re-run with plasticity={\"hardening_mpa\": 1200} so the seat yields and the patch spreads (the active-set loop runs inside each load increment), then quote the plastic contact_area_mm2 / mean pressure and the plasticity block. min_size_mm=<mm> lowers the element-size band floor when the run is refused for needing an element smaller than that floor to resolve a feature away from the interface; it costs elements and memory, so pair it with a coarse mesh_size_mm.",
+   "prompt_note": "REAL frictionless unilateral contact on the document's own meshed bodies: surface pairs facing across <=max_gap_mm carry compression only, solved by an active-set loop. Same fixtures/load dialect as run_fea_static, plus max_gap_mm just above the measured clearance. Read contact.active_pairs (0 = nothing touched), contact.converged, contact.pairs[].contact_force_n / max_contact_pressure_mpa, and reactions.equilibrium_error_pct. No friction, no large sliding. For bolted joints pass bolts=[{head, nut, size, grade}] with points on the bolt axis; the preload is applied first and bolts.verdict says whether the joint holds. Without bolts, a load that pulls the parts apart is refused as a mechanism. Model press fits as bonded and running clearances as contact in the same study with interfaces={\"bonded\":[[1,2]],\"contact\":[[2,3]],\"default\":\"free\"} (one-based STEP solid ordinals or body names; explicit pairs override the default, which is contact on contact runs and free on ordinary static runs). bond_gap_mm can constrain the bonded search when interfaces is supplied; otherwise bonded pairs use their measured gap within max_gap_mm. For active-set chatter, tune the positive finite penalty_scale (default 1.0) and max_iterations (default 25), then check convergence and penetration. Read contact.interfaces.bonded/contact pair counts and area_mm2, unmatched declared pairs, and the echoed contact.penalty_scale/max_iterations. For mixed bodies pass material={\"per_body\":{\"1\":\"steel\",\"2\":{\"E_mpa\":110000,\"nu\":0.34,\"yield_mpa\":125}},\"default\":\"steel\"} (one-based STEP solid ordinals); each body's own yield governs its FoS. When mean_contact_pressure_mpa comes back well above yield the ELASTIC answer is the artefact, not the part: re-run with plasticity={\"hardening_mpa\": 1200} so the seat yields and the patch spreads (the active-set loop runs inside each load increment), then quote the plastic contact_area_mm2 / mean pressure and the plasticity block. min_size_mm=<mm> lowers the element-size band floor when the run is refused for needing an element smaller than that floor to resolve a feature away from the interface; it costs elements and memory, so pair it with a coarse mesh_size_mm.",
    "timeout_s": 420
   },
   "run_fea_convergence": {
@@ -3062,7 +3072,7 @@
    "timeout_s": 420
   },
   "run_fea_modal": {
-   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another.",
+   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another. A whole mixed-material head solves in one study: material={\"per_body\":{\"1\":\"petg\",\"2\":\"6061-T6\"},\"default\":\"steel\"} by one-based STEP solid ordinal, bodies that touch are bonded, and masses= adds what it carries. Check interfaces.bonded.",
    "timeout_s": 420
   },
   "run_fea_static": {

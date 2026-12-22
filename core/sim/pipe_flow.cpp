@@ -1482,7 +1482,10 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 warnings.push_back("one_d_unavailable");
                 caveats.push_back("No 1-D estimate: " + one_d.value("hint", std::string()));
                 one_d = nullptr;
-            } else if (one_d.value("material_roughness_mm", 0.0) >
+            }
+            for (const auto& w : one_d.is_object() ? one_d.value("warnings", json::array()) : json::array())
+                caveats.push_back("one_d_estimate_pa: " + w.get<std::string>());
+            if (one_d.is_object() && one_d.value("material_roughness_mm", 0.0) >
                        one_d.value("roughness_mm", 0.0) + 1e-9) {
                 caveats.push_back(
                     "one_d_estimate_pa uses roughness_mm " +

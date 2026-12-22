@@ -12,7 +12,7 @@
 #include <fstream>
 #include <thread>
 
-#include "../../bootstrap.h" // appDir — services/sim/topology_print_processes.json
+#include "../../core/runtime_data.h" // services/sim/topology_print_processes.json
 #include "../../core/sim_client.h"
 #include "../file_dialog.h" // saveFileDialog / afterFileWritten — topology artifact export
 #include "util/portable_ref.h" // run files of a moved or other-OS project
@@ -35,7 +35,7 @@ struct TopologyPrintProcesses {
 const TopologyPrintProcesses &topologyPrintProcesses() {
   static const TopologyPrintProcesses data = [] {
     TopologyPrintProcesses out;
-    std::ifstream file(appDir() + "/services/sim/topology_print_processes.json");
+    std::ifstream file(runtimeDataFile("services/sim/topology_print_processes.json"));
     if (!file)
       return out;
     const auto root = nlohmann::json::parse(file, nullptr, false);
