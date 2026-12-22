@@ -1032,6 +1032,16 @@ add_test(NAME test_mcp_clients
   COMMAND test_mcp_clients
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# --- Where the GUI finds the data files a package ships (src/core/runtime_data.h).
+add_executable(test_runtime_data tests/test_runtime_data.cpp)
+target_include_directories(test_runtime_data PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_runtime_data PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_runtime_data
+  COMMAND test_runtime_data
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default
 # prefill, the RAW answer JSON per kind sent with the `answer` control action, required gating,
 # agent.answer folding and the session-file round trip.
