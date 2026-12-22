@@ -8407,12 +8407,6 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
             drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
-            if (darkCanvas()) {   // the outline needs the segments the first draw reports
-                for (int s = 0; s < hit.nSeg; ++s)
-                    dl->AddLine(hit.seg[s][0], hit.seg[s][1], col(pal.viewportMid, 0.75f),
-                                4.0f * ui::uiScale);
-                drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
-            }
             drawn.push_back({&c, pu, pv, conflict, hit});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
