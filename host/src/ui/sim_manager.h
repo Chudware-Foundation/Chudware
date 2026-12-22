@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -794,6 +795,8 @@ private:
     mutable std::unordered_map<uint64_t, render::FaceSamples> glyphPoints_;
     std::weak_ptr<render::DocMesh> pickMesh_;
     uint64_t pickMeshGen_ = 0;
+    // Answers for this mesh by selector text; {0, 0} is a face that is gone, null still asked.
+    std::unordered_map<std::string, std::optional<std::pair<uint32_t, uint32_t>>> pickIds_;
     // Shared Run gate behind run() and runBlocker().
     std::string runBlockerFor(AppState& st, const Study& s) const;
     // AppState the manager last ticked/drew with (runUi()/runBlocker() read it; AppState
