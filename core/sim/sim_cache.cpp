@@ -23,6 +23,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#  include <cerrno>
+#  include <csignal>
 #  include <unistd.h>
 #else
 #  include <process.h>
@@ -110,6 +112,7 @@ struct MemStore {
     std::list<std::string> lru;  // most-recent front
     Stats stats;
     std::string sidecar;
+    fs::path cleaned_base;  // temp folder already cleared of ended processes' results
 };
 MemStore& store_state() {
     static MemStore s;
@@ -156,6 +159,38 @@ long long process_id() {
 #endif
 }
 
+constexpr const char* kProcessDirPrefix = "chudware-sim-cache-";
+
+bool process_ended(long long pid) {
+#if defined(_WIN32)
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
+    const bool ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+    CloseHandle(process);
+    return ended;
+#else
+    return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#endif
+}
+
+// Nothing reads a process's own folder after it ends, so the next process to store a result
+// deletes it. Left alone they pile up in the user's temp folder for good.
+void remove_ended_process_dirs(const fs::path& base) {
+    std::error_code ec;
+    const std::string prefix = kProcessDirPrefix;
+    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = doc::native_policy::path_utf8(it->path().filename());
+        if (name.rfind(prefix, 0) != 0) continue;
+        const std::string pid = name.substr(prefix.size());
+        if (pid.empty() || pid.size() > 9 || pid.find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        std::error_code entry_ec;
+        if (!fs::is_directory(it->symlink_status(entry_ec)) || !process_ended(std::stoll(pid)))
+            continue;
+        fs::remove_all(it->path(), entry_ec);
+    }
+}
+
 std::string default_sidecar_dir() {
     auto directory = [](const char* name) -> fs::path {
 #ifdef _WIN32
@@ -172,7 +207,7 @@ std::string default_sidecar_dir() {
     if (base.empty()) base = directory("TEMP");
     if (base.empty()) base = "/tmp";
     return doc::native_policy::path_utf8(
-        base / ("chudware-sim-cache-" + std::to_string(process_id())));
+        base / (kProcessDirPrefix + std::to_string(process_id())));
 }
 
 // STEP content fingerprint. Failure returns empty so callers disable cache reuse
@@ -478,6 +513,13 @@ bool store(Kind kind, const std::string& input_hash, const json& result) {
         std::lock_guard<std::mutex> lk(st.mtx);
         const std::string& dir = st.sidecar.empty() ? fallback_dir : st.sidecar;
         try {
+            const fs::path folder = fs::u8path(dir);
+            if (doc::native_policy::path_utf8(folder.filename()) ==
+                    kProcessDirPrefix + std::to_string(process_id()) &&
+                st.cleaned_base != folder.parent_path()) {
+                st.cleaned_base = folder.parent_path();
+                remove_ended_process_dirs(st.cleaned_base);
+            }
             write_sidecar(dir, kind, input_hash, result, dumped);  // best-effort
         } catch (...) {
             // Memory publication remains valid; persistence is optional.

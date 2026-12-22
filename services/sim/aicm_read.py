@@ -17,6 +17,11 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # AICM parser — tolerant of unknown fourccs
 # ---------------------------------------------------------------------------
+# Bytes the placed copies of prototype meshes may take together: an instance record is far
+# smaller than the mesh it repeats, so the file's own size bounds nothing.
+MAX_INSTANCED_BYTES = 4 << 30
+
+
 def read_aicm(data: bytes) -> dict:
     """Parse AICM binary, returning a structured dict.
 
@@ -101,6 +106,7 @@ def read_aicm(data: bytes) -> dict:
     prototypes: dict[int, dict] = {}
     prototype_id: Optional[int] = None
     prototype_chunks = 0
+    instanced_bytes = 0
     chunks_left = chunk_count
 
     while chunks_left > 0:
@@ -123,6 +129,10 @@ def read_aicm(data: bytes) -> dict:
             metallic = _f32()
             roughness = _f32()
             source = prototypes[_u32()]
+            instanced_bytes += (source["pos"].nbytes + source["nrm"].nbytes
+                                + source["edge_pts"].nbytes + 64 * len(source["verts"]))
+            if instanced_bytes > MAX_INSTANCED_BYTES:
+                raise ValueError("AICM instances exceed the mesh size limit")
             m = np.frombuffer(_read(96), dtype="<f8").reshape(3, 4)
             rot, shift = m[:, :3], m[:, 3]
 

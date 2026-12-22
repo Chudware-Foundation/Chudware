@@ -42,6 +42,7 @@ int main() {
         {"corner rectangle", "sk_rect_corner"}, {"trim entities", "sk_trim"},
         {"exit sketch", "sketch_exit"},         {"interference detection", "eval_interference"},
         {"flat pattern", "sm_flat_pattern"},    {"offset surface", "surf_offset"},
+        {"bolt torque", "eval_calculators"},    {"calculator", "eval_calculators"},
     };
     for (const auto& w : wanted) {
         const std::string got = best(w.query);

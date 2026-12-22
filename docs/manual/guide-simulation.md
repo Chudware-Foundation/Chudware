@@ -130,8 +130,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
-  No friction, no large sliding, no preload (apply the clamp force as a face load). A load
-  that pulls the parts apart is refused as a mechanism. In-house engine, no ccx. Bonded
+  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
+  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,

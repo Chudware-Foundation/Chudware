@@ -25,6 +25,29 @@ def is_absolute(text: str) -> bool:
     return t.startswith("/") or bool(_DRIVE.match(t))
 
 
+def network_share(text: str) -> str:
+    """The "server/share" a path names, lower case; "?" for a device path; "" for any other."""
+    t = portable(text).lower()
+    if t.startswith("/??/"):
+        t = "//?/" + t[4:]
+    if not t.startswith("//"):
+        return ""
+    names = [p for p in t.split("/") if p]
+    if names[:1] in (["?"], ["."]):
+        if names[1:2] != ["unc"]:
+            return "?"
+        names = names[2:]
+    return "/".join((names + ["", ""])[:2])
+
+
+def network_refused(stored: str, base_dir: str) -> bool:
+    """True for a reference, stored in a file of ``base_dir``, that must not be looked at:
+    opening a network path makes Windows sign in to the server it names, so only the share
+    the referring file is on is followed."""
+    share = network_share(stored)
+    return bool(share) and (share == "?" or share != network_share(base_dir))
+
+
 def _parts(text: str) -> list[str]:
     t = portable(text)
     if t.startswith("//"):
@@ -84,7 +107,7 @@ def resolve(stored: str, base_dir: str) -> str | None:
         hit = _join_ignoring_case(base_dir, parts)
         if hit and os.path.isfile(hit):
             return hit
-    elif os.path.isfile(stored):
+    elif not network_refused(stored, base_dir) and os.path.isfile(stored):
         return stored
     # Moved with its project: the stored path's tails against base_dir and its ancestors.
     tail = [p for p in parts if p != ".."]

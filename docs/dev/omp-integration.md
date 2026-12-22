@@ -259,6 +259,15 @@ call the legacy tools explicitly with either setting.
 
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
 
+### Python in the shell
+
+A conversation's PATH starts with `<app data>/agent-python/bin`, whose `python` and `pip`
+start Chudware's own interpreter (`services/agent/agent_python.py`): the worker sidecar with
+`--module python` in a release, `sys.executable` from source. Scripts import everything in
+`requirements.txt`. `pip install` writes to `agent-python/packages-<version>`, never into the
+installation, and takes wheels only. The Python eval backend finds the
+same program on the PATH. Hosted cells keep the Python of their image.
+
 ### Context budget
 
 On a direct copilot `measure_between` call, the model receives the readings,

@@ -2507,6 +2507,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
             if e.code == "kicad_unavailable":
+                from services.installer.tool_setup import not_ready
+
                 compiled = _compile_of(session)
                 violations = [v for v in (compiled.get("erc") or []) if isinstance(v, dict)]
                 summary = _erc_summary(violations)
@@ -2521,8 +2523,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                     "violations": violations, "violation_lines": lines,
                     "by_rule": summary["groups"],
                     "counts": {"error": errors, "warning": warnings}, "verdict": verdict,
-                    "hint": verdict + " KiCad 10 is not installed, so this is Chudware's native "
-                                      "ERC; install KiCad to cross-check with KiCad's own.",
+                    "hint": verdict + " KiCad 10 is not installed, so this is Chudware's native ERC. "
+                                    + not_ready("KiCad", "Install KiCad to cross-check with KiCad's own."),
                     "next_actions": ([f"Address {first.get('message', 'the ERC error')}"]
                                      if first else ["ecad_simulate('op')"]),
                 })

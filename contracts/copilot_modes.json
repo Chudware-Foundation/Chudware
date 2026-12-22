@@ -207,6 +207,8 @@
       "fit_calc",
       "fit_report",
       "composite_layup",
+      "bolt_select",
+      "machine_calc",
       "gear_check",
       "get_job",
       "get_part",

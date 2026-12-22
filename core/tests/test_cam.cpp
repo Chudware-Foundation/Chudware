@@ -845,6 +845,30 @@ TEST_CASE("post: Fanuc emits O-number, N-lines, %, and a peck cycle G83") {
     CHECK(r.tool_changes >= 2);
 }
 
+TEST_CASE("post: a name cannot end the comment it is written into") {
+    Built b = build_mill_job();
+    b.setup.name = "S) G0 Z-770 (\nG0 Z-771\r\nG0 Z-772";
+    PostOptions options;
+    options.program_name = "P)\nM3 S9999";
+    for (const char* dialect : {"grbl", "fanuc", "marlin", "siemens"}) {
+        PostResult r = post_setup(b.setup, b.tools, dialect, b.tps, options);
+        REQUIRE(r.ok);
+        std::istringstream lines(r.gcode);
+        for (std::string line; std::getline(lines, line);) {
+            std::string code;
+            bool inside = false;
+            for (char ch : line) {
+                if (ch == ';') break;
+                if (ch == '(') inside = true;
+                if (!inside) code += ch;
+                if (ch == ')') inside = false;
+            }
+            CHECK_MESSAGE(code.find("Z-77") == std::string::npos, line);
+            CHECK_MESSAGE(code.find("S9999") == std::string::npos, line);
+        }
+    }
+}
+
 TEST_CASE("post: arcs emit IJK; tool change between two tools") {
     Built b = build_mill_job();
     // make the contour use an arc lead so an arc move exists
