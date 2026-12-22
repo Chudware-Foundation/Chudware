@@ -77,19 +77,13 @@ class TestAnalyticImpedances(unittest.TestCase):
         with self.assertRaises(ValueError):
             analytic.parallel_plate_z0(0.0, d, er)
 
-    def test_microstrip_z0_vs_ipc2141_oracle(self):
-        # Differential oracle: our Hammerstad form (Pozar 3.195-3.196) vs the
-        # independent IPC-2141A implementation in engine_oracle/ecad/impedance.py,
-        # inside the IPC validity band 0.1 < w/h < 2.0, 1 < er < 15, t = 0.
-        # The two published closed forms agree to ~10% there.
-        from ...ecad.impedance import microstrip_z0 as ipc_z0
+    def test_microstrip_z0_vs_hammerstad_jensen(self):
+        # Pozar 3.195-3.196 against the later Hammerstad-Jensen fit the board tools use, t = 0.
+        from ...ecad.impedance import microstrip_z0 as jensen
         for er in (2.2, 4.4, 6.15):
-            for u in (0.5, 1.0, 1.5, 2.0):
-                h = 0.2
-                ours = analytic.microstrip_z0(u * h, h, er)["z0"]
-                ipc = ipc_z0(u * h, h, 0.0, er)["z0"]
-                self.assertLess(abs(ours - ipc) / ipc, 0.10,
-                                msg=f"er={er} w/h={u}: {ours:.2f} vs IPC {ipc:.2f}")
+            for u in (0.2, 0.5, 1.0, 2.0, 5.0):
+                self.assertAlmostEqual(analytic.microstrip_z0(u, 1.0, er)["z0"]
+                                       / jensen(u, 1.0, 0.0, er)["z0"], 1.0, delta=0.02)
 
     def test_microstrip_eps_eff_bounds_and_monotonicity(self):
         # 1 < eps_eff < er (half the field in air), Z0 monotone decreasing in w/h.

@@ -9,7 +9,7 @@ built by inverse FFT.  It serves three roles:
 2. the validation oracle for the numerical solvers (FDFD eigenmode, openEMS FDTD);
 3. the standard-waveguide (WR-xx) dimension table shared by every adapter.
 
-No external solver, no GPL code — pure numpy.
+No external solver, no GPL code — numpy, and scipy for the Bessel roots.
 """
 
 from __future__ import annotations
@@ -77,22 +77,6 @@ def lookup_standard(name: str) -> Tuple[float, float]:
 
 # ---------------------------------------------------------------- cutoff frequencies
 
-# First bessel-derivative roots (TE modes, circular guide) p'_nm and bessel roots
-# (TM modes) p_nm, indexed [n][m-1]. Enough for the first ~10 circular modes.
-_BESSEL_DERIV_ROOTS = {
-    0: [3.8317, 7.0156, 10.1735],
-    1: [1.8412, 5.3314, 8.5363],
-    2: [3.0542, 6.7061, 9.9695],
-    3: [4.2012, 8.0152, 11.3459],
-}
-_BESSEL_ROOTS = {
-    0: [2.4048, 5.5201, 8.6537],
-    1: [3.8317, 7.0156, 10.1735],
-    2: [5.1356, 8.4172, 11.6198],
-    3: [6.3802, 9.7610, 13.0152],
-}
-
-
 def rect_cutoff_hz(a_m: float, b_m: float, m: int, n: int, eps_r: float = 1.0) -> float:
     """Cutoff of TE/TM mn in a hollow rectangular guide (a = broad wall, metres)."""
     a_m = _positive_finite(a_m, "a_m")
@@ -114,8 +98,9 @@ def rect_mode_table(a_m: float, b_m: float, n_modes: int = 6,
     """First ``n_modes`` TE+TM modes of a rectangular guide, sorted by cutoff."""
     n_modes = _positive_int(n_modes, "n_modes", 40)
     modes: List[dict] = []
-    for m in range(0, 7):
-        for n in range(0, 7):
+    # TEm0 alone fills the table by m = n_modes, so no mode past that index can belong in it.
+    for m in range(n_modes + 1):
+        for n in range(n_modes + 1):
             if m == 0 and n == 0:
                 continue
             fc = rect_cutoff_hz(a_m, b_m, m, n, eps_r)
@@ -134,19 +119,17 @@ def circ_mode_table(radius_m: float, n_modes: int = 6, eps_r: float = 1.0) -> Li
     radius_m = _positive_finite(radius_m, "radius_m")
     eps_r = _positive_finite(eps_r, "eps_r")
     n_modes = _positive_int(n_modes, "n_modes", 24)
+    from scipy.special import jn_zeros, jnp_zeros
+    # Each family's first root exceeds its order n and its m-th exceeds 3(m-1): roots up to 16 are
+    # all here, and more than 24 modes lie below 16.
     modes: List[dict] = []
-    for n, roots in _BESSEL_DERIV_ROOTS.items():
-        for m, p in enumerate(roots, start=1):
-            kc = p / radius_m
-            modes.append({"type": "TE", "m": n, "n": m, "name": f"TE{n}{m}",
-                          "fc_hz": C0 / math.sqrt(eps_r) * kc / (2 * math.pi),
-                          "kc_per_m": kc})
-    for n, roots in _BESSEL_ROOTS.items():
-        for m, p in enumerate(roots, start=1):
-            kc = p / radius_m
-            modes.append({"type": "TM", "m": n, "n": m, "name": f"TM{n}{m}",
-                          "fc_hz": C0 / math.sqrt(eps_r) * kc / (2 * math.pi),
-                          "kc_per_m": kc})
+    for n in range(17):
+        for kind, roots in (("TE", jnp_zeros(n, 6)), ("TM", jn_zeros(n, 6))):
+            for m, p in enumerate(roots, start=1):
+                kc = float(p) / radius_m
+                modes.append({"type": kind, "m": n, "n": m, "name": f"{kind}{n}{m}",
+                              "fc_hz": C0 / math.sqrt(eps_r) * kc / (2 * math.pi),
+                              "kc_per_m": kc})
     modes.sort(key=lambda md: (md["fc_hz"], md["type"]))
     return modes[:n_modes]
 
@@ -270,10 +253,20 @@ def gaussian_pulse(t_s: np.ndarray, f0_hz: float, fc_bw_hz: float) -> np.ndarray
     return pulse
 
 
+# Pulse record: this many times the light-speed delay of the guide, after the pulse itself. Only
+# content within 0.5 % of cutoff travels slower than a tenth of light speed.
+_RECORD_DELAYS = 10.0
+_MAX_SAMPLES = 1 << 18
+
+
 def timedomain_response(fc_hz: float, length_m: float, f0_hz: float, bw_hz: float,
-                        n_samples: int = 4096, eps_r: float = 1.0,
+                        n_samples: Optional[int] = None, eps_r: float = 1.0,
                         ) -> Dict[str, np.ndarray]:
     """Broadband pulse through a dispersive uniform guide, via FFT/IFFT.
+
+    An inverse FFT repeats itself with the length of the record, so whatever arrives after the end
+    comes back in at the start. The record is therefore sized to the guide's delay; one that would
+    need more than ``_MAX_SAMPLES``, or an ``n_samples`` that is too few, is refused.
 
     Returns dict with t_s, v_in (excitation), v_out (transmitted waveform).
     """
@@ -283,15 +276,22 @@ def timedomain_response(fc_hz: float, length_m: float, f0_hz: float, bw_hz: floa
     f0_hz = _positive_finite(f0_hz, "f0_hz")
     bw_hz = _positive_finite(bw_hz, "bw_hz")
     eps_r = _positive_finite(eps_r, "eps_r")
-    n_samples = _positive_int(n_samples, "n_samples", 1_000_000)
-    if n_samples < 8:
-        raise ValueError("n_samples must be at least 8")
     f_max = f0_hz + 4.0 * bw_hz
     if not math.isfinite(f_max):
         raise ValueError("time-domain frequency span is outside the supported numeric range")
     dt = 1.0 / (8.0 * f_max)
     if not math.isfinite(dt) or dt <= 0.0:
         raise ValueError("time-domain sample interval is degenerate")
+    record = (18.0 / (2.0 * math.pi * bw_hz)
+              + _RECORD_DELAYS * length_m * math.sqrt(eps_r) / C0) / dt
+    if n_samples is None:
+        if record > _MAX_SAMPLES:
+            raise ValueError("the guide is too long for this pulse: its delay needs more than "
+                             f"{_MAX_SAMPLES} samples; shorten it or lower f0_hz and bw_hz")
+        n_samples = max(4096, 1 << math.ceil(math.log2(record)))
+    n_samples = _positive_int(n_samples, "n_samples", _MAX_SAMPLES)
+    if n_samples < record:
+        raise ValueError(f"n_samples must be at least {math.ceil(record)} for this guide and pulse")
     t = np.arange(n_samples) * dt
     v_in = gaussian_pulse(t, f0_hz, bw_hz)
     spec = np.fft.rfft(v_in)
