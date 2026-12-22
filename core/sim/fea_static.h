@@ -178,6 +178,10 @@ struct FeaStaticResult {
     std::array<double, 3> applied_moment_nmm{0.0, 0.0, 0.0};
     std::array<double, 3> reaction_moment_nmm{0.0, 0.0, 0.0};
     double equilibrium_error_pct = 0.0;
+    // The same balance for moments: |M_R + M_F| over the applied moment about the
+    // supports' centre (or over 1% of force x model size when the load passes through
+    // it). Joints between bodies can lose moment while the forces balance exactly.
+    double moment_error_pct = 0.0;
     bool ok = false;
     std::string error;  // non-empty when ok==false
 
@@ -260,6 +264,8 @@ void fea_factor_cache_clear();
 // to a FIXED node ground the free side (correct penalty behaviour). Used by fea_run to
 // bond disconnected mesh components (an imported assembly whose parts have design
 // clearances) so the load path crosses the joints instead of the system going singular.
+// A tie to a point INSIDE an element is a set of these springs, some with k < 0
+// (BondTies in fea_contact.h); the set as a whole is positive semi-definite.
 struct BondSpring {
     int a = 0;
     int b = 0;

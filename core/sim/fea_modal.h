@@ -44,7 +44,7 @@ struct FeaAttachedMass {
 // pin all 3 DOFs). Empty fixed_nodes => free-free analysis. `nodes_per_elem` selects the
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
 // `materials`, when not empty, gives every element its own E, nu and density in place of the
-// scalar ones. `ties` bond separate bodies node to node. Never throws.
+// scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,

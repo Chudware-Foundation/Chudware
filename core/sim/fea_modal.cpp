@@ -453,7 +453,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     for (const BondSpring& tie : ties)
         if (tie.a < 0 || tie.a >= n_nodes || tie.b < 0 || tie.b >= n_nodes ||
-            !std::isfinite(tie.k) || tie.k <= 0.0) {
+            !std::isfinite(tie.k) || tie.k == 0.0) {
             res.error = "fea_modal: invalid bonded tie";
             return res;
         }

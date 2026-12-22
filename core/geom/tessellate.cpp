@@ -7,8 +7,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -16,18 +14,7 @@
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
-#include <BRepMesh_Context.hxx>
-#include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
-#include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
-#include <BRepMesh_DelabellaMeshAlgoFactory.hxx>
-#include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
-#include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
-#include <BRepMesh_ExtrusionRangeSplitter.hxx>
-#include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
-#include <BRepMesh_MeshAlgoFactory.hxx>
-#include <BRepMesh_NURBSRangeSplitter.hxx>
-#include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -518,156 +505,6 @@ void attach_planar_face(const PlanarFace& pf, double lin) {
     }
 }
 
-// BRepMesh triangulates a face in its (u, v) plane, scaled so that a unit is a unit of length
-// both ways, and splits a triangle while its normals differ too much. On a wing skin that is
-// tightly curved around the nose and straight along the span this never pays off: a triangle
-// short enough around the nose is also short along the span, and two skins took 390,000
-// triangles where 5,000 are closer to the surface. So measure how long a step each direction
-// allows and shrink the direction that allows the longer one.
-
-// How fast the surface bends along its u (or v) lines: the most its normal turns per unit of
-// length, and the longest line. False where one scale per direction cannot describe the
-// surface: its lines meet at a flat angle or run together, as on a fillet's corner patch.
-struct Bend {
-    double most = 0.0, length = 0.0;
-};
-bool measure_bend(const BRepAdaptor_Surface& surface, bool along_u, const double (&along)[2],
-                  const double (&across)[2], Bend& bend) {
-    constexpr int kLines = 9;
-    constexpr double kMinSine = 0.5, kMinSpacing = 0.2;
-    const int spans = along_u ? surface.NbUIntervals(GeomAbs_CN) : surface.NbVIntervals(GeomAbs_CN);
-    const int samples = std::clamp(4 * spans, 16, 400);
-    for (int line = 0; line < kLines; ++line) {
-        const double fixed = across[0] + (across[1] - across[0]) * (line + 0.5) / kLines;
-        double narrowest = Precision::Infinite(), widest = 0.0, length = 0.0;
-        gp_Pnt last_point;
-        gp_Vec last_normal;
-        for (int i = 0; i <= samples; ++i) {
-            const double t = along[0] + (along[1] - along[0]) * i / samples;
-            gp_Pnt point;
-            gp_Vec du, dv;
-            surface.D1(along_u ? t : fixed, along_u ? fixed : t, point, du, dv);
-            gp_Vec normal = du ^ dv;
-            if (normal.Magnitude() <= kMinSine * du.Magnitude() * dv.Magnitude()) return false;
-            normal.Normalize();
-            const double spacing = (along_u ? dv : du).Magnitude();
-            narrowest = std::min(narrowest, spacing);
-            widest = std::max(widest, spacing);
-            const double moved = i ? point.Distance(last_point) : 0.0;
-            length += moved;
-            if (moved > 1.0e-6) bend.most = std::max(bend.most, normal.Angle(last_normal) / moved);
-            last_point = point;
-            last_normal = normal;
-        }
-        if (narrowest < kMinSpacing * widest) return false;
-        bend.length = std::max(bend.length, length);
-    }
-    return true;
-}
-
-// What to multiply the length of a (u, v) unit by, each way; {1, 1} leaves the face alone.
-std::pair<double, double> stretch(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& params) {
-    // Triangles stay this many times shorter than the longest the surface allows, which keeps
-    // them well shaped and leaves mildly uneven surfaces as they were.
-    constexpr double kMargin = 1.5, kMaxStretch = 200.0;
-    double u[2], v[2];
-    BRepTools::UVBounds(face->GetFace(), u[0], u[1], v[0], v[1]);
-    Bend bend_u, bend_v;
-    const BRepAdaptor_Surface& surface = *face->GetSurface();
-    if (!measure_bend(surface, true, u, v, bend_u) || !measure_bend(surface, false, v, u, bend_v))
-        return {1.0, 1.0};
-    // The longest step that keeps both the angular and the chord tolerance.
-    const auto step = [&](const Bend& bend) {
-        if (bend.most < 1.0e-12) return bend.length;
-        return std::min({bend.length, 2.0 * params.Angle / bend.most,
-                         std::sqrt(8.0 * params.Deflection / bend.most)});
-    };
-    const double ratio = step(bend_v) / step(bend_u);
-    if (ratio > kMargin) return {1.0, std::min(kMaxStretch, ratio / kMargin)};
-    if (ratio * kMargin < 1.0) return {std::min(kMaxStretch, 1.0 / (ratio * kMargin)), 1.0};
-    return {1.0, 1.0};
-}
-
-template <class Base>
-class StretchedSplitter : public Base {
-public:
-    // Set by the owning algorithm, which only sees its splitter as const.
-    mutable std::pair<double, double> by{1.0, 1.0};
-
-protected:
-    void computeDelta(const Standard_Real length_u, const Standard_Real length_v) override {
-        Base::computeDelta(length_u, length_v);
-        this->myDelta.first *= by.first;
-        this->myDelta.second *= by.second;
-    }
-};
-
-template <class Splitter, class Mesher>
-class DirectionalMeshAlgo
-    : public BRepMesh_DelaunayDeflectionControlMeshAlgo<StretchedSplitter<Splitter>, Mesher> {
-    using Base = BRepMesh_DelaunayDeflectionControlMeshAlgo<StretchedSplitter<Splitter>, Mesher>;
-
-public:
-    void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& params,
-                 const Message_ProgressRange& range) override {
-        IMeshTools_Parameters own = params;
-        const auto by = stretch(face, params);
-        this->getRangeSplitter().by = by;
-        // OCCT lets the inside of a face turn twice as far per triangle as its edges. The excess
-        // triangles used to hide that; without them a swept tube would be measurably thinner
-        // than a cylinder, so follow the edges. The count grows with the square of the angle, so
-        // tighten it no further than the triangles saved: a coil spring saves only a few.
-        own.AngleInterior = std::max(params.Angle,
-                                     params.AngleInterior / std::sqrt(by.first * by.second));
-        Base::Perform(face, own, range);
-    }
-};
-
-// OCCT's own factory, `Factory`, for every surface but splines and their extrusions.
-template <class Factory, class Mesher>
-class DisplayMeshFactory : public Factory {
-public:
-    Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type,
-                                        const IMeshTools_Parameters& params) const override {
-        switch (type) {
-            case GeomAbs_BSplineSurface:
-            case GeomAbs_BezierSurface:
-                return algo<BRepMesh_NURBSRangeSplitter>();
-            // OCCT 7.9.3's Delabella factory hands these the splitter above. It asks for the
-            // surface's own bounds, which are infinite along the extrusion, finds no nodes and
-            // leaves the face without a triangle: a hole in the picture.
-            case GeomAbs_SurfaceOfExtrusion:
-                return algo<BRepMesh_ExtrusionRangeSplitter>();
-            default:
-                return Factory::GetAlgo(type, params);
-        }
-    }
-
-private:
-    template <class Splitter>
-    static Handle(IMeshTools_MeshAlgo) algo() {
-        auto* made = new DirectionalMeshAlgo<Splitter, Mesher>;
-        if constexpr (std::is_same_v<Factory, BRepMesh_DelabellaMeshAlgoFactory>)
-            made->SetPreProcessSurfaceNodes(Standard_True);
-        return made;
-    }
-};
-
-void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
-    Handle(IMeshTools_MeshAlgoFactory) factory;
-    if (params.MeshAlgo == IMeshTools_MeshAlgoType_Delabella)
-        factory = new DisplayMeshFactory<BRepMesh_DelabellaMeshAlgoFactory,
-                                         BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>;
-    else
-        factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo>;
-    Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
-    context->SetFaceDiscret(new BRepMesh_FaceDiscret(factory));
-    BRepMesh_IncrementalMesh mesher;
-    mesher.SetShape(shape);
-    mesher.ChangeParameters() = params;
-    mesher.Perform(context);
-}
-
 // Mesh `shape` for display, doing work only for the faces that need it. BRepMesh keeps
 // a triangulation that already matches, but still rebuilds its model of every face and
 // edge to find that out; on a body with hundreds of faces that walk alone costs as much
@@ -699,7 +536,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
         if (params.InParallel && all_planar && rest.size() <= 6 &&
             chudware::pool::shared().in_worker())
             params.InParallel = Standard_False;
-        run_mesher(shape, params);
+        BRepMesh_IncrementalMesh mesher(shape, params);
         return;
     }
 
@@ -729,7 +566,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
             builder.Add(part, ex.Current());
             any = true;
         }
-        if (any) run_mesher(part, params);
+        if (any) BRepMesh_IncrementalMesh mesher(part, params);
     };
     // The other faces first: they fix the nodes of the edges the planar faces share.
     brepmesh(rest, true);
@@ -892,7 +729,7 @@ int remesh_unwritten_nodes(const TopoDS_Shape& shape, IMeshTools_Parameters para
         builder.Add(part, face);
     }
     params.MeshAlgo = IMeshTools_MeshAlgoType_Watson;
-    run_mesher(part, params);
+    BRepMesh_IncrementalMesh mesher(part, params);
     return static_cast<int>(bad.size());
 }
 }  // namespace

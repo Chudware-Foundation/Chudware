@@ -1528,43 +1528,6 @@ static int bake_import_features(json& doc) {
     return baked;
 }
 
-namespace {
-// `display_mesh` in cache.json. Builds that wrote none drew extruded spline walls as holes
-// (faces without triangles), so their saved mesh is used only if every face has some.
-constexpr int kDisplayMesh = 2;
-
-// Whether the chunks in [pos, end) hold a face without triangles, or are malformed.
-bool aicm_has_empty_face(const std::string& blob, std::size_t pos, std::size_t end) {
-    auto le = [&](std::size_t at, int bytes) -> uint64_t {
-        uint64_t v = 0;
-        for (int i = 0; i < bytes; ++i)
-            v |= static_cast<uint64_t>(static_cast<unsigned char>(blob[at + i])) << (8 * i);
-        return v;
-    };
-    while (end - pos >= 12) {
-        const uint64_t len = le(pos + 4, 8);
-        const std::size_t payload = pos + 12;
-        if (len > end - payload) return true;
-        const std::size_t next = payload + static_cast<std::size_t>(len);
-        if (blob.compare(pos, 4, "PROT") == 0) {  // a shared part mesh: id, then its own chunks
-            if (len < 4 || aicm_has_empty_face(blob, payload + 4, next)) return true;
-        } else if (blob.compare(pos, 4, "FACE") == 0) {
-            constexpr std::size_t kRow = 13, kTriCount = 8;
-            if (len < 4 || le(payload, 4) > (len - 4) / kRow) return true;
-            for (std::size_t row = payload + 4, n = le(payload, 4); n > 0; --n, row += kRow)
-                if (le(row + kTriCount, 4) == 0) return true;
-        }
-        pos = next;
-    }
-    return false;
-}
-
-bool saved_mesh_complete(const json& header, const std::string& aicm) {
-    return header.value("display_mesh", 1) >= kDisplayMesh ||
-           (aicm.size() >= 12 && !aicm_has_empty_face(aicm, 12, aicm.size()));
-}
-}  // namespace
-
 // Regenerate derived build state only for a complete solve. A failed part is
 // rejected before touching the prior entries; neither an explicit save nor an
 // open-time writeback may replace the last recoverable full state with a prefix.
@@ -1645,7 +1608,6 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                // is part of its validity (contracts/doc_ops.md §7).
                                {"display_quality",
                                 ::geom::display_quality_name(s.display_quality)},
-                               {"display_mesh", kDisplayMesh},
                                {"response", std::move(cached)}};
                 if (has_scad_feature(s.doc)) header["scad_runtime"] = s.scad_cache_identity;
                 s.extra_entries["cache.json"] = header.dump();
@@ -1781,7 +1743,6 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                {"assembly_appearance", 2},
                                {"display_quality",
                                 ::geom::display_quality_name(s.display_quality)},
-                               {"display_mesh", kDisplayMesh},
                                {"components", rebase_assembly_fingerprints(
                                    s.asm_sources, component_source_base(s), base_dir, true)},
                                {"response", cached}};
@@ -2565,7 +2526,7 @@ struct PartCacheOpen {
     json resp;
     bool hit = false;            // display served from cache.json + cache.aicm
     bool warm = false;           // compiled is current and no feature executed during open
-    std::string miss_reason;     // absent|engine_key|doc_hash|unsolved|display_quality|mesh_incomplete|budget|decode_error
+    std::string miss_reason;     // absent|engine_key|doc_hash|unsolved|display_quality|budget|decode_error
     json diag = json::object();  // per-entry status, checkpoint restore report, hydration
 };
 
@@ -2638,8 +2599,6 @@ static PartCacheOpen open_part_from_caches(Session& s,
     if (miss.empty() && header.value("display_quality", std::string()) !=
                             ::geom::display_quality_name(s.display_quality))
         miss = "display_quality";
-    const bool mesh_ok = !ca || !geometry_ok || saved_mesh_complete(header, *ca);
-    if (miss.empty() && !mesh_ok) miss = "mesh_incomplete";
     if (miss.empty() && !ca)
         miss = header.value("aicm", std::string()) == "budget" ? std::string("budget")
                                                                : missing("cache.aicm");
@@ -2656,7 +2615,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
     } else {
         json rep;
         restored = compile_cache_decode(*ck, s.doc, env_from_doc(s.doc), s.display_quality,
-                                        engine, mesh_ok ? ca : nullptr, rep);
+                                        engine, ca, rep);
         if (restored) {
             s.compile_cache = restored;
             // The loaded bytes ARE the encoding of this exact cache: a re-save of the
@@ -2764,8 +2723,8 @@ static PartCacheOpen open_part_from_caches(Session& s,
     } else {
         out.miss_reason = miss;
         bool done = false;
-        // The saved mesh is another tier or incomplete: the saved bodies are still this
-        // document's exact geometry, so only the display mesh is rebuilt.
+        // A tier mismatch on a file without usable checkpoints: the saved bodies are still
+        // this document's exact geometry, so only the display mesh is rebuilt.
         if (geometry_ok && cb && (ca || header["response"].contains("cache_body_names"))) {
             try {
                 auto c = hydrate_from_display_cache(s, header["response"], *cb,
@@ -3566,8 +3525,6 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                 else if (header.value("display_quality", std::string()) !=
                          ::geom::display_quality_name(stored.display_quality))
                     miss_reason = "display_quality";
-                else if (!saved_mesh_complete(header, ca->second))
-                    miss_reason = "mesh_incomplete";
                 else if (!asm_live_fingerprints_match(stored.doc, base_dir, components))
                     miss_reason = "components_changed";
                 if (miss_reason.empty()) {
