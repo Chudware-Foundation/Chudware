@@ -2777,6 +2777,22 @@ def cad_guide_text(topic: str = "") -> str:
             "formboard as required. Formboard drawing-sheet integration is unsupported. "
             "Use cad_skill('harness') for the workflow."
         )
+    if topic in ("antenna", "phased_array", "ecad_antenna_design", "ecad_antenna_analyze"):
+        return (
+            "PCB ANTENNAS AND LINEAR ARRAYS\n"
+            "Preview ecad_antenna_design(kind='patch', freq_hz=2.45e9, array_count=4, "
+            "steer_deg=30, origin_x=40, origin_y=40). Also supports monopole, ifa and pifa. "
+            "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
+            "against free board space. For independent feeds along +X, spacing_mm=0 means "
+            "half a free-space wavelength. Drive net1..netN (default ANT1..ANTN) with the "
+            "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
+            "doc_id and base_revision to add copper. No feed network is synthesized. "
+            "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
+            "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
+            "ecad_antenna_analyze takes the same design parameters without placement fields. "
+            "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
+            "single elements can run openEMS here. Null S11 means no simulated match result."
+        )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
                  "autoroute", "ecad_autoroute", "routing", "freerouting", "dsn",
@@ -2784,6 +2800,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
+            "For RF feeds, PCB antennas and linear arrays see cad_guide('antenna').\n"
             "KiCad project, schematic and board files are the documents of record. "
             "Humans edit them in KiCad; agent ecad_* operations save accepted edits "
             "to their bound KiCad files. Open an existing project or file with "
