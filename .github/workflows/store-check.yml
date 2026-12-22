@@ -15,6 +15,11 @@ on:
         description: The release run that built the package
         required: true
         type: string
+      update-from:
+        description: Instead of the full check, update from the package of this earlier release run
+        required: false
+        default: ''
+        type: string
 
 permissions:
   actions: read
@@ -22,6 +27,7 @@ permissions:
 
 jobs:
   check:
+    if: ${{ !inputs.update-from }}
     name: Install, start and certify
     # Trusting a test certificate needs an administrator, so never a self-hosted machine.
     runs-on: windows-2025
@@ -51,5 +57,45 @@ jobs:
         if: always()
         with:
           name: store-check-report
+          path: ${{ runner.temp }}/report
+          retention-days: 30
+
+  update:
+    if: ${{ inputs.update-from }}
+    name: Update from an earlier package
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/from
+          run-id: ${{ inputs.update-from }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/to
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install a software OpenGL driver
+        uses: ./.github/actions/software-opengl
+
+      - name: Update the package in place
+        run: packaging\windows\check_store_update.ps1 -From (Join-Path $env:RUNNER_TEMP 'from') -To (Join-Path $env:RUNNER_TEMP 'to') -Out (Join-Path $env:RUNNER_TEMP 'report')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: store-update-report
           path: ${{ runner.temp }}/report
           retention-days: 30
