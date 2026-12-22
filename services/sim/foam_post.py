@@ -132,6 +132,14 @@ def _read_case(case_dir: str, expected_time: Optional[float] = None, parallel: b
     if expected_time is not None and latest + 1e-9 < float(expected_time):
         raise ValueError(
             f"OpenFOAM fields are stale (latest {latest}, solver reached {expected_time})")
+    # The readers switch on by default only what the undivided mesh had at time 0. In a run on
+    # several processes that is the bare box: the part exists only in the processor folders.
+    # Groups stay off, they repeat faces of the patches.
+    for name in reader.patch_array_names:
+        if name.startswith("group/"):
+            reader.disable_patch_array(name)
+        else:
+            reader.enable_patch_array(name)
     reader.set_active_time_value(latest)
     reader.cell_to_point_creation = True
     ds = reader.read()
@@ -414,6 +422,14 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
             "At this Reynolds number a clean, smooth surface keeps part of its boundary layer "
             "laminar. That transition is not predicted: friction is computed as (nearly) fully "
             "turbulent, and the sudden drag drop of smooth round shapes above Re 2e5 is missed.")
+    if abs(run["cl"]) > 3.0 * abs(run["cd"]):
+        # benchmarks/openfoam/naca0012.py (against NASA's CFL3D), and a 100 x 600 mm wing against
+        # the drag of its section with the same model plus lifting-line induced drag.
+        notes.append(
+            "Drag of a lifting body reads high on practical meshes. Measured with this set-up: a "
+            "NACA 0012 section 5 to 15 % high at 10 degrees and 25 % high at 15 degrees; a wing of "
+            "aspect ratio 6 at 4 degrees 20 to 35 % high on the coarse and medium presets, with "
+            "lift 9 % low to 8 % high. Stall was not checked for wings.")
     if info.mesh.capped:
         notes.append("The part is long or intricate for this preset: surface cells were enlarged "
                      "to stay within its size budget. A finer preset resolves it better.")

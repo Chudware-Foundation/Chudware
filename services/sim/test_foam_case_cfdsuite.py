@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -160,6 +161,17 @@ def test_drag_error_includes_the_lift_that_still_moves():
     assert exact > 0.003
 
 
+def test_a_lifting_result_says_that_its_drag_reads_high():
+    from types import SimpleNamespace
+    from services.sim.foam_post import accuracy_notes
+
+    info = SimpleNamespace(reynolds=1e7, mesh=SimpleNamespace(capped=False))
+    wing, brick = (accuracy_notes(info, {"cd": cd, "cl": cl, "layer_coverage": 95.0}, None, {})
+                   for cd, cl in ((0.021, 0.29), (1.05, 0.29)))
+    assert any("lifting body reads high" in note for note in wing)
+    assert brick == []
+
+
 def test_a_run_that_was_stopped_as_settled_stays_settled():
     """The solver does a few more iterations after it is told to stop. A borderline value could
     then flip the verdict: "forces did not settle (drag swings 0 % peak to peak)"."""
@@ -286,6 +298,33 @@ def test_solver_starts_from_a_moving_stream(tmp_path):
     field = (tmp_path / "0" / "U").read_text().split("internalField")[1].split("boundaryField")[0]
     speeds = [float(v) for v in re.findall(r"^\((\S+) ", field, re.M)]
     assert sorted(speeds)[len(speeds) // 2] == pytest.approx(1.0, abs=0.02)
+
+
+def test_result_of_a_run_on_two_processes_has_the_part(tmp_path):
+    """The part is meshed inside the processor folders, so the undivided mesh never has it. The
+    reader then left it out, and every finished run on two or more processes failed."""
+    from benchmarks.openfoam.flat_plate import write_plate
+    from services.sim.foam_post import _read_case
+
+    r = get_runner()
+    if r is None or not r.available():
+        pytest.skip("OpenFOAM is not installed")
+    write_plate(tmp_path, 1e4, 1.0, iters=3)
+    foam_case._write_decompose(tmp_path, 2)
+    r.run(str(tmp_path), "blockMesh")
+    r.run(str(tmp_path), "simpleFoam")
+    whole, patches = _read_case(str(tmp_path), expected_time=3.0)
+    expected = patches["part"].n_cells, whole.n_cells, set(patches)
+
+    r.run(str(tmp_path), "decomposePar", ["-latestTime"])
+    shutil.rmtree(tmp_path / "3")
+    mesh = tmp_path / "system" / "blockMeshDict"        # the bare box, as the tunnel leaves it
+    mesh.write_text(mesh.read_text().replace("part { type wall;", "floor { type patch;"))
+    r.run(str(tmp_path), "blockMesh")
+    split, patches = _read_case(str(tmp_path), expected_time=3.0, parallel=True)
+    assert (patches["part"].n_cells, split.n_cells) == expected[:2]
+    assert "U" in split.point_data and "p" in patches["part"].point_data
+    assert "wall" not in patches                        # the group would repeat the part
 
 
 # ---------------------------------------------------------------------------
