@@ -287,8 +287,16 @@ json doc_eval_geometry_analysis(const std::string& doc_id, const json& options) 
     if (shapes.compiled.shapes.empty())
         throw_no_bodies(doc_id, shapes.compiled, "geometry analysis");
     try {
-        json result = chudware::geom::geometry_analysis(
-            shapes.compiled.shapes, shapes.body_ids, options);
+        // Bodies measured before (doc_bbox, mass) need no second search for their extents.
+        const std::vector<TopoDS_Shape>& bodies = shapes.compiled.shapes;
+        std::vector<Bnd_Box> bounds(bodies.size());
+        if (s.compiled && s.compiled->shapes.size() == bodies.size() &&
+            s.compiled->exact_body_bounds.size() == bodies.size())
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+                if (bodies[i].IsSame(s.compiled->shapes[i]))
+                    bounds[i] = s.compiled->exact_body_bounds[i];
+        fill_exact_bounds(bodies, bounds);
+        json result = chudware::geom::geometry_analysis(bodies, shapes.body_ids, bounds, options);
         result["complete"] = shapes.complete;
         result["source_failures"] = shapes.source_failures;
         result["doc_id"] = doc_id;
