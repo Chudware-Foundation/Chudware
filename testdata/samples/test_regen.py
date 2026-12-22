@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,11 @@ def _load_build_module(sample_id: str):
     spec = importlib.util.spec_from_file_location(f"samples_{sample_id}_build", build_py)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # A test run must not rewrite the tracked sample files.
+    scratch = Path(tempfile.mkdtemp(prefix=f"sample_{sample_id}_"))
+    for name in ("OUTPUT_AICM", "OUTPUT_PNG", "OUTPUT_CAM_JSON"):
+        if hasattr(mod, name):
+            setattr(mod, name, scratch / getattr(mod, name).name)
     return mod
 
 
@@ -163,6 +169,8 @@ class TestCamJobRegen:
         assert result["volume_mm3"] > 0
         assert result.get("cam_ok"), "CAM program must succeed"
         assert result.get("op_count", 0) >= 1, "CAM must have at least one operation"
+        summary = json.loads(mod.OUTPUT_CAM_JSON.read_text())
+        assert summary["hole_count"] == 4, "all four mounting holes must lie inside the plate"
 
     def test_lid_feature_tree_clean(self, cb):
         """No feature errors in the lid rebuild."""

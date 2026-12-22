@@ -569,7 +569,8 @@
       "services/test_worker_activity.py",
       "services/test_worker_ping.py",
       "services/test_worker_stream.py",
-      "web"
+      "web",
+      "testdata/samples"
     ],
     "gui": [
       "assets",
