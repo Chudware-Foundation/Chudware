@@ -227,6 +227,43 @@ void test_file_consumer(const char* fixture) {
     CHECK(!failure);
 #endif
 }
+Bytes prototype(uint32_t id, const Bytes& mesh) {
+    Bytes b; u32(b, id);
+    for (const auto& chunk : {Chunk{"BODY", mesh}, Chunk{"FACE", Bytes(4)}, Chunk{"EDGE", Bytes(8)},
+                              Chunk{"VERT", Bytes(4)}}) {
+        b.insert(b.end(), chunk.name, chunk.name + 4);
+        u64(b, chunk.payload.size());
+        b.insert(b.end(), chunk.payload.begin(), chunk.payload.end());
+    }
+    return b;
+}
+Bytes instance(uint32_t body_id, uint32_t source) {
+    Bytes b; u32(b, body_id); str(b, "copy");
+    for (int i = 0; i < 5; ++i) f32(b, 0.5f);
+    u32(b, source);
+    for (double v : {1., 0., 0., 10., 0., 1., 0., 0., 0., 0., 1., 0.}) {
+        uint64_t bits; std::memcpy(&bits, &v, 8); u64(b, bits);
+    }
+    return b;
+}
+void test_instance_budget() {
+    render::DocMesh mesh; std::string error;
+    Bytes good = file({{"PROT", prototype(7, body())}, {"INST", instance(1, 7)}, {"INST", instance(2, 7)}});
+    CHECK(render::parseAicm(good.data(), good.size(), mesh, error));
+    CHECK(mesh.bodies.size() == 2 && mesh.bodies[1].body_id == 2 && mesh.bodies[1].name == "copy");
+    CHECK(mesh.bodies.size() == 2 && mesh.bodies[1].pos.at(0) == 10.f && mesh.bodies[1].idx.size() == 3);
+    // A 1 MB mesh placed 5000 times: refused before any copy is made.
+    const uint32_t vertices = 1 << 16;
+    Bytes large; u32(large, 1); str(large, "p");
+    for (int i = 0; i < 3; ++i) f32(large, 0.5f);
+    u32(large, vertices); u32(large, 0);
+    large.resize(large.size() + size_t(vertices) * 24);
+    std::vector<Chunk> chunks{{"PROT", prototype(7, large)}};
+    for (uint32_t i = 0; i < 5000; ++i) chunks.push_back({"INST", instance(i + 1, 7)});
+    Bytes many = file(chunks);
+    CHECK(!render::parseAicm(many.data(), many.size(), mesh, error));
+    CHECK(error == "instances exceed the mesh size limit");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -236,6 +273,7 @@ int main(int argc, char** argv) {
     test_geometry_and_materials();
     test_header_and_section_bounds();
     test_wide_counts_and_ranges();
+    test_instance_budget();
     if (argc == 2) test_file_consumer(argv[1]);
     else { std::fprintf(stderr, "expected golden box.aicm fixture path\n"); ++failures; }
     if (failures) { std::fprintf(stderr, "test_aicm_bounds: %d failure(s)\n", failures); return 1; }
