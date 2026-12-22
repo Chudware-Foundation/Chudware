@@ -1470,6 +1470,100 @@ static bool crosses_text(P2 p, P2 q, const std::array<double, 4>& box,
     return true;
 }
 
+using PaperBox = std::array<double, 4>;
+
+static PaperBox text_box(const json& run, P2 p, double w, double h) {
+    const auto a = field_text(run, "align"), v = field_text(run, "valign");
+    const double x = p[0] - (a == "center" ? w * 0.5 : a == "right" ? w : 0.0);
+    const double y = p[1] - (v == "mid" ? h * 0.5 : v == "top" ? h : 0.0);
+    return {x, y, x + w, y + h};
+}
+
+void place_model_leaders(json& views, const std::string& units) {
+    // Wait for all views (including a newly added section) and hatching.
+    // Recompile just the moved labels, keeping the model anchors intact.
+    struct Leader { json* ann; PaperBox bounds; };
+    std::vector<Leader> leaders;
+    for (auto& v : views) {
+        if (!v.contains("bbox") || !v["bbox"].is_array() || v["bbox"].size() != 4 ||
+            !v.contains("annotations")) continue;
+        for (auto& a : v["annotations"])
+            if (a.value("auto_leader", false) && field_text(a, "kind") == "diameter_dim" &&
+                a.contains("center") && a.contains("pos") && !lost_annotation_reference(a))
+                leaders.push_back({&a, v["bbox"].get<PaperBox>()});
+    }
+    if (leaders.empty()) return;
+    std::vector<PaperBox> reserved;
+    std::vector<std::pair<P2, P2>> ink;
+    auto reserve = [&](const json& block) {
+        for (const char* key : {"visible", "hidden", "segments", "thick", "chain",
+                                "chain_thick", "hatch", "dashed", "tris"}) {
+            auto paths = block.find(key);
+            if (paths == block.end()) continue;
+            for (const auto& path : *paths)
+                for (size_t i = 1; i < path.size(); ++i)
+                    ink.emplace_back(path[i-1].get<P2>(), path[i].get<P2>());
+        }
+        auto add_text = [&](const json& t) {
+            const double h = t.at("h");
+            reserved.push_back(text_box(t, t.at("pos").get<P2>(), text_width(field_text(t, "text"), h), h));
+        };
+        if (block.contains("rich_label")) add_text(block["rich_label"]);
+        else if (block.contains("texts")) for (const auto& t : block["texts"]) add_text(t);
+    };
+    for (const auto& view : views) {
+        reserve(view);
+        if (view.contains("draw")) reserve(view["draw"]);
+        if (view.contains("annotations")) for (const auto& a : view["annotations"])
+            if (a.contains("draw") && !a.value("auto_leader", false)) reserve(a["draw"]);
+    }
+    for (auto [ann, bb] : leaders) {
+        const auto c = ann->at("center").get<P2>(), original = ann->at("pos").get<P2>();
+        const double r = std::max(ann->value("radius", 0.), ann->value("rim", 0.));
+        const double w = text_width(field_text(*ann, "text"), TEXT_H);
+        const double side = original[0] < c[0] ? -1 : 1;
+        double best = 1e100;
+        P2 knee = original;
+        auto consider = [&](P2 p, double penalty) {
+            const P2 delta = sub(p, c);
+            const double dist = len(delta);
+            if (dist < r + ARROW_LEN + 1 || std::abs(delta[1]) < 3) return;
+            // Shallow diagonals merge visually with centre lines and shoulders.
+            const double slope = std::abs(delta[1]) / dist;
+            const double score = dist - r + penalty + std::max(0., .55 - slope) * 30;
+            if (score >= best) return;
+            const double dir = delta[0] < 0 ? -1 : 1;
+            const P2 end{p[0] + dir * SHOULDER, p[1]};
+            const P2 tip = add(c, mul(delta, r / dist));
+            const double x = end[0] + dir * TEXT_GAP - (dir < 0 ? w : 0.);
+            constexpr double pad = 1.75;
+            const PaperBox box{x - pad, p[1] - TEXT_H/2 - pad, x + w + pad, p[1] + TEXT_H/2 + pad};
+            for (const auto& b : reserved) {
+                if (box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]) return;
+                if (crosses_text(tip, p, b, nullptr, 0, 0) ||
+                    crosses_text(p, end, b, nullptr, 0, 0)) return;
+            }
+            for (const auto& line : ink)
+                if (crosses_text(line.first, line.second, box, nullptr, 0, 0)) return;
+            best = score;
+            knee = p;
+        };
+        // Share left/right columns and an 8 mm baseline grid. Allow an interior
+        // value for an isolated bore if the edge would need a much longer leader.
+        for (double s : {side, -side}) {
+            const double x = s > 0 ? bb[2] + 3 : bb[0] - 3;
+            const double lane = 2 * TEXT_H + 1;
+            const double y = std::round((c[1] - bb[1]) / lane) * lane + bb[1];
+            for (int i : {1, -1, 2, -2, 3, -3, 4, -4})
+                consider({x, y + i * lane}, (s == side ? 0 : 4) + (i < 0 ? 2 : 0));
+        }
+        consider(original, 15);
+        (*ann)["pos"] = knee;
+        (*ann)["draw"] = compile_annotation(*ann, units);
+        reserve((*ann)["draw"]);
+    }
+}
+
 json sheet_text_clearance(const json& sheet) {
     struct Label {
         std::array<double, 4> box;
@@ -1502,10 +1596,7 @@ json sheet_text_clearance(const json& sheet) {
             if (h <= 0 || text.find_first_not_of(" \t\r\n") == std::string::npos) return;
             const double w = annot_text_width(text, h);
             max_width = std::max(max_width, w);
-            const auto a = field_text(run, "align"), v = field_text(run, "valign");
-            const double x = p[0] - (a == "center" ? w * 0.5 : a == "right" ? w : 0.0);
-            const double y = p[1] - (v == "mid" ? h * 0.5 : v == "top" ? h : 0.0);
-            labels.push_back({{x, y, x + w, y + h}, vid, aid, text, grouped ? &*block : nullptr});
+            labels.push_back({text_box(run, p, w, h), vid, aid, text, grouped ? &*block : nullptr});
         };
         if (auto rich = block->find("rich_label"); rich != block->end())
             add_label(*rich);

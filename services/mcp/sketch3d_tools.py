@@ -1342,6 +1342,7 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
 
         Omit views (or use ["flat"]) for the actual profile in local millimetres,
         including construction geometry, even when a solid hides the sketch.
+        The caption lists crowded IDs that could not fit beside their geometry.
         Explicit views such as ["top", "iso"] show the surrounding solid instead.
         Use sketch_health for constraints and render_part for a planned review
         of the solid. For a 3D path use sketch3d_preview.
@@ -1700,15 +1701,27 @@ def _render_sketch_wireframe(overview: dict, sketch_id: str) -> tuple[bytes, str
             else:
                 draw.line(path, fill=color, width=stroke, joint="curve")
             mask.line(path, fill=255, width=stroke + 6)
-        if name and len(labels) < 48:
-            labels.append((name, path, color))
+        if name:
+            labels.append((bool(construction), name, path, color))
 
-    # Omit crowded labels instead of obscuring the geometry they identify.
-    labeled = sum(_sketch_label(draw, ink, mask, small, *label) for label in labels)
+    # Construction is painted first, but profile IDs get first choice of open space.
+    # A failed placement doesn't consume one of the 48 visible labels.
+    labeled = 0
+    deferred = []
+    for _, name, path, color in sorted(labels, key=lambda item: item[0]):
+        if labeled < 48 and _sketch_label(draw, ink, mask, small, name, path, color):
+            labeled += 1
+        else:
+            deferred.append(name)
     buf = BytesIO()
     canvas.resize((width // 2, height // 2), Raster.Resampling.LANCZOS).save(buf, format="PNG")
     note = (f"Local U right, V up. Grid {step:g} mm. Blue profile, dashed orange construction. "
             f"{len(curves)} entities drawn, {labeled} labeled.")
+    if deferred:
+        ids = ", ".join(deferred[:12])
+        if len(deferred) > 12:
+            ids += f", +{len(deferred)-12} more"
+        note += f" Drawn without labels ({ids}). Use sketch_preview_text for the full roster."
     frame = overview.get("plane_frame") or []
     if len(frame) == 16:
         # Row-major local-to-world transform, as in describe_sketch.

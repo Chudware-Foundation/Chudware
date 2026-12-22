@@ -668,6 +668,32 @@ TEST_CASE("make_drawing keeps diameter callouts off the view outline") {
     CHECK(crossed == 0);
 }
 
+TEST_CASE("Diameter leaders line up outside the plate and avoid existing text and edges") {
+    json view = {{"bbox", {0., 0., 80., 50.}},
+                 {"visible", {{{0.,0.}, {80.,0.}, {80.,50.}, {0.,50.}, {0.,0.}},
+                              {{49.,0.}, {49.,50.}}}}};
+    auto& anns = view["annotations"];
+    anns = json::array({{{"type","note"}, {"pos",{88.,48.}}, {"text","LOCKED"}}});
+    const auto fixed = anns.front();
+    for (double y : {42., 38., 25.})
+        anns.push_back({{"kind","diameter_dim"}, {"auto_leader",true}, {"center",{70., y}}, {"radius",3.3},
+                        {"pos",{77.,y+7.}}, {"text",u8"4× ⌀6.6"}});
+    anns.front()["draw"] = doc::compile_annotation(fixed, "MMGS");
+    json views = json::array({view});
+    doc::place_model_leaders(views, "MMGS");
+    CHECK(views[0]["annotations"][0] == anns.front());
+    for (size_t i = 1; i < anns.size(); ++i) {
+        CHECK(views[0]["annotations"][i]["pos"][0].get<double>() == doctest::Approx(83.));
+    }
+    CHECK(doc::sheet_text_clearance({{"views",views}})["findings"].empty());
+    // A later projection change can bring a section hatch across a previously clear value.
+    const double y = views[0]["annotations"][1]["pos"][1];
+    views.push_back({{"hatch", {{{90., y-4.}, {94., y+4.}}}}});
+    CHECK_FALSE(doc::sheet_text_clearance({{"views",views}})["findings"].empty());
+    doc::place_model_leaders(views, "MMGS");
+    CHECK(doc::sheet_text_clearance({{"views",views}})["findings"].empty());
+}
+
 TEST_CASE("make_drawing does not double-emit hole callouts (D-B1)") {
     const std::string src = make_two_hole_plate();
     REQUIRE_FALSE(src.empty());
