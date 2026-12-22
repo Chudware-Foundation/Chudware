@@ -105,9 +105,6 @@ CHECK THE SETUP: call render_study_setup with the same fixtures and loads before
     refused, because it narrows nothing and would match every face.
   - +pressure on a bore pushes outward into the wall all round. Its net force is about 0,
     so equilibrium_error_pct means nothing there; "equilibrium_note" gives the real residual.
-  - run_fea_contact counts a rim about one element wide around the smaller of two touching
-    faces, so its mean pressure reads low (5 MPa under a 20 mm pad read 3.3 at 1.9 mm). Quote
-    contact force over the true overlap area; the force itself balances.
   - "peak_note" means the reported peak sits in about one element. Do not quote it or its
     factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
   - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.
