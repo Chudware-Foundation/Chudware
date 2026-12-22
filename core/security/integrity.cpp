@@ -8,15 +8,20 @@
 #include <fstream>
 #include <iomanip>
 #include <atomic>
+#include <functional>
 #include <map>
+#include <memory>
+#include <numeric>
 #include <tuple>
 #include <mutex>
 #include <set>
 #include <thread>
 #include <sstream>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 #include "security/release_keys.h"
+#include "security/sha256_lanes.h"
 extern "C" {
 #include "util/tweetnacl.h"
 }
@@ -304,21 +309,146 @@ bool insideOwnPackage(const fs::path& root) {
 }
 #endif
 
-// verifyManifestEntry, plus (Windows) `pin`: when non-null and the verdict is Ok on a
-// pinnable volume, the still-open handle the bytes were hashed through moves to *pin.
-// A pinned open shares delete as well as read, so renames around a running hostd keep
-// working; it never shares write.
-FileVerdict verifyEntry(const fs::path& root,std::string_view rel,std::uintmax_t expectedSize,std::string_view expectedHash,std::uint32_t expectedMode,void** pin){FileVerdict v{false,IntegrityReason::IoError,std::string(rel),{}};if(!safePath(rel)||expectedHash.size()!=64||!std::all_of(expectedHash.begin(),expectedHash.end(),[](unsigned char c){return std::isdigit(c)||(c>='a'&&c<='f');})){v.reason=IntegrityReason::UnsafePath;v.detail="unsafe path or hash";return v;}auto path=root/fs::path(std::string(rel));
+// One manifest-owned file, opened and checked for everything but its bytes. open() reports a
+// refusal in `verdict` and returns false; conclude() compares size and digest and closes.
+class EntryFile {
+public:
+    EntryFile() = default;
+    ~EntryFile() { close(); }
+    EntryFile(const EntryFile&) = delete;
+    EntryFile& operator=(const EntryFile&) = delete;
+
+    FileVerdict verdict;
+
+    bool open(const fs::path& root, std::string_view rel, std::string_view expectedHash,
+              std::uint32_t expectedMode, bool sharePinned) {
+        verdict = {false, IntegrityReason::IoError, std::string(rel), {}};
+        if (!safePath(rel) || expectedHash.size() != 64 ||
+            !std::all_of(expectedHash.begin(), expectedHash.end(), [](unsigned char c) {
+                return std::isdigit(c) || (c >= 'a' && c <= 'f');
+            }))
+            return refuse(IntegrityReason::UnsafePath, "unsafe path or hash");
+        const auto path = root / fs::path(std::string(rel));
 #if defined(_WIN32)
-struct Held{HANDLE h;~Held(){if(h)CloseHandle(h);}};HANDLE fd=CreateFileW(path.c_str(),GENERIC_READ,pin?FILE_SHARE_READ|FILE_SHARE_DELETE:FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(fd==INVALID_HANDLE_VALUE){v.reason=IntegrityReason::MissingFile;v.detail="open failed";return v;}Held held{fd};BY_HANDLE_FILE_INFORMATION st{};if(!GetFileInformationByHandle(fd,&st)||(st.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))){v.reason=IntegrityReason::SymlinkRejected;v.detail="not regular non-reparse file";return v;}std::uintmax_t size=(static_cast<std::uintmax_t>(st.nFileSizeHigh)<<32)|st.nFileSizeLow;PayloadSha256 sha;unsigned char buf[65536];DWORD n=0;while(ReadFile(fd,buf,sizeof buf,&n,nullptr)&&n)sha.add(buf,n);std::array<unsigned char,32> d{};const std::string digest=sha.finish(d)?hex(d):std::string();
+        (void)expectedMode;
+        // A pinned open shares delete as well as read, so renames around a running hostd
+        // keep working; it never shares write.
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ,
+                              sharePinned ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ,
+                              nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            handle_ = nullptr;
+            return refuse(IntegrityReason::MissingFile, "open failed");
+        }
+        BY_HANDLE_FILE_INFORMATION st{};
+        if (!GetFileInformationByHandle(handle_, &st) ||
+            (st.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+            return refuse(IntegrityReason::SymlinkRejected, "not regular non-reparse file");
+        size_ = (static_cast<std::uintmax_t>(st.nFileSizeHigh) << 32) | st.nFileSizeLow;
 #else
-(void)pin;int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0){v.reason=errno==ELOOP?IntegrityReason::SymlinkRejected:IntegrityReason::MissingFile;v.detail=std::strerror(errno);return v;}struct stat st{};if(::fstat(fd,&st)||!S_ISREG(st.st_mode)){::close(fd);v.reason=IntegrityReason::NotRegularFile;v.detail="not regular";return v;}std::uintmax_t size=st.st_size;if(expectedMode&&(static_cast<std::uint32_t>(st.st_mode)&0777)!=expectedMode){::close(fd);v.reason=IntegrityReason::ModeMismatch;v.detail="mode mismatch";return v;}Sha256 sha;unsigned char buf[65536];for(;;){ssize_t n=::read(fd,buf,sizeof buf);if(n>0)sha.add(buf,n);else if(n==0)break;else if(errno!=EINTR){::close(fd);v.reason=IntegrityReason::IoError;v.detail=std::strerror(errno);return v;}}::close(fd);const std::string digest=hex(sha.finish());
+        (void)sharePinned;
+        fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd_ < 0)
+            return refuse(errno == ELOOP ? IntegrityReason::SymlinkRejected
+                                         : IntegrityReason::MissingFile, std::strerror(errno));
+        struct stat st{};
+        if (::fstat(fd_, &st) || !S_ISREG(st.st_mode))
+            return refuse(IntegrityReason::NotRegularFile, "not regular");
+        size_ = st.st_size;
+        if (expectedMode && (static_cast<std::uint32_t>(st.st_mode) & 0777) != expectedMode)
+            return refuse(IntegrityReason::ModeMismatch, "mode mismatch");
 #endif
-if(size!=expectedSize){v.reason=IntegrityReason::SizeMismatch;v.detail="size mismatch";return v;}if(digest.empty()){v.reason=IntegrityReason::IoError;v.detail="sha256 backend failed";return v;}if(digest!=expectedHash){v.reason=IntegrityReason::HashMismatch;v.detail="sha256 mismatch";return v;}v.ok=true;v.reason=IntegrityReason::Ok;
+        return true;
+    }
+
+    // The next bytes, 0 at the end of the file, or -1 after a read error (reported in `verdict`).
+    std::ptrdiff_t read(unsigned char* buffer, std::size_t capacity) {
 #if defined(_WIN32)
-if(pin&&pinnableVolume(fd)){*pin=fd;held.h=nullptr;}
+        DWORD n = 0;
+        if (ReadFile(handle_, buffer, static_cast<DWORD>(capacity), &n, nullptr)) return n;
+        refuse(IntegrityReason::IoError, "read failed");
+        return -1;
+#else
+        for (;;) {
+            const ssize_t n = ::read(fd_, buffer, capacity);
+            if (n >= 0) return n;
+            if (errno == EINTR) continue;
+            refuse(IntegrityReason::IoError, std::strerror(errno));
+            return -1;
+        }
 #endif
-return v;}
+    }
+
+    // `digest` is empty when the hash backend failed. When `pin` is non-null and the verdict is
+    // Ok on a pinnable volume (Windows), the handle the bytes came through moves to *pin.
+    void conclude(const std::string& digest, std::uintmax_t expectedSize,
+                  std::string_view expectedHash, void** pin) {
+        if (size_ != expectedSize) refuse(IntegrityReason::SizeMismatch, "size mismatch");
+        else if (digest.empty()) refuse(IntegrityReason::IoError, "sha256 backend failed");
+        else if (digest != expectedHash) refuse(IntegrityReason::HashMismatch, "sha256 mismatch");
+        else {
+            verdict.ok = true;
+            verdict.reason = IntegrityReason::Ok;
+#if defined(_WIN32)
+            if (pin && pinnableVolume(handle_)) {
+                *pin = handle_;
+                handle_ = nullptr;
+            }
+#endif
+        }
+        (void)pin;
+        close();
+    }
+
+private:
+    bool refuse(IntegrityReason reason, std::string detail) {
+        verdict.reason = reason;
+        verdict.detail = std::move(detail);
+        close();
+        return false;
+    }
+    void close() {
+#if defined(_WIN32)
+        if (handle_) CloseHandle(handle_);
+        handle_ = nullptr;
+#else
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = -1;
+#endif
+    }
+    std::uintmax_t size_ = 0;
+#if defined(_WIN32)
+    HANDLE handle_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
+
+#if defined(_WIN32)
+using FileSha256 = PayloadSha256;
+#else
+struct FileSha256 : Sha256 {
+    bool finish(std::array<unsigned char, 32>& out) { out = Sha256::finish(); return true; }
+};
+#endif
+
+FileVerdict verifyEntry(const fs::path& root, std::string_view rel, std::uintmax_t expectedSize,
+                        std::string_view expectedHash, std::uint32_t expectedMode, void** pin) {
+    EntryFile file;
+    if (!file.open(root, rel, expectedHash, expectedMode, pin != nullptr)) return file.verdict;
+    FileSha256 sha;
+    unsigned char buffer[65536];
+    for (;;) {
+        const auto n = file.read(buffer, sizeof buffer);
+        if (n < 0) return file.verdict;
+        if (n == 0) break;
+        sha.add(buffer, static_cast<std::size_t>(n));
+    }
+    std::array<unsigned char, 32> digest{};
+    file.conclude(sha.finish(digest) ? hex(digest) : std::string(), expectedSize, expectedHash, pin);
+    return file.verdict;
+}
 
 bool selected(std::string_view kind, VerifyMode mode, std::string_view path,
               const fs::path& executable, std::size_t resourceIndex) {
@@ -499,50 +629,188 @@ IntegrityResult authenticateManifest(const fs::path& root, std::string_view byte
     return {true, IntegrityReason::Ok, root, {}, {}};
 }
 
-// Hash the selected manifest rows across cores. Verdicts are written by index, so
-// the caller still reports the FIRST failure in manifest order no matter how the
-// threads interleave. Startup mode covers ~800 MB on a packaged install; hashing it
-// on one thread cost ~2.7 s before hostd bound its socket or drew its tray icon.
-// `reusePins` lets a row still pinned by this process skip its hash; `pins`, when
-// non-null, collects the pinned handle of every verified non-resource row (else nullptr).
-std::vector<FileVerdict> hashRows(const fs::path& root, const std::vector<PendingRow>& rows,
-                                  bool reusePins, std::vector<void*>* pins) {
-    std::vector<FileVerdict> out(rows.size());
-    if (pins) pins->assign(rows.size(), nullptr);
-    const auto hashOne = [&](std::size_t i) {
-        const PendingRow& row = rows[i];
+// Files this long are hashed as one stream each. A lane moves a single file at a fraction of the
+// one-stream speed, so a long file in a lane would still be running when all else is done.
+constexpr std::uintmax_t kOneStreamBytes = 64u << 20;
+
+#ifdef CHUDWARE_SHA256_LANES
+// Hash rows eight at a time. next() hands out the next row index, or SIZE_MAX when none is left;
+// done(index, verdict) takes each verdict. A lane that finishes its file starts the next one.
+class LaneHasher {
+public:
+    LaneHasher(const fs::path& root, const std::vector<PendingRow>& rows, std::vector<void*>* pins,
+               const std::function<std::size_t()>& next,
+               const std::function<void(std::size_t, FileVerdict)>& done)
+        : root_(root), rows_(rows), pins_(pins), next_(next), done_(done) {}
+
+    void run() {
+        const unsigned char* data[sha256_lanes::kLanes];
+        for (;;) {
+            std::size_t blocks = SIZE_MAX;
+            for (std::size_t i = 0; i < sha256_lanes::kLanes; ++i)
+                if (ready(i)) blocks = std::min(blocks, (lanes_[i].end - lanes_[i].begin) / 64);
+            if (blocks == SIZE_MAX) return;
+            for (std::size_t i = 0; i < sha256_lanes::kLanes; ++i) {
+                Lane& lane = lanes_[i];
+                // An idle lane hashes whatever its buffer holds; its state is reset before use.
+                data[i] = lane.row == SIZE_MAX ? lane.buffer.data() : lane.buffer.data() + lane.begin;
+                if (lane.row != SIZE_MAX) lane.begin += blocks * 64;
+            }
+            sha256_lanes::compress(state_, data, blocks);
+        }
+    }
+
+private:
+    static constexpr std::size_t kBuffer = 65536;
+    struct Lane {
+        std::size_t row = SIZE_MAX;  // SIZE_MAX: idle
+        EntryFile file;
+        std::vector<unsigned char> buffer = std::vector<unsigned char>(kBuffer + 128);
+        std::size_t begin = 0, end = 0;
+        std::uint64_t total = 0;
+        bool padded = false;
+    };
+
+    // Leaves lane i holding at least one whole block of its current or a next file.
+    bool ready(std::size_t i) {
+        Lane& lane = lanes_[i];
+        for (;;) {
+            if (lane.row == SIZE_MAX && !start(i)) return false;
+            if (lane.end - lane.begin >= 64) return true;
+            if (lane.padded) {
+                finish(i);
+                continue;
+            }
+            if (!fill(lane)) {  // read error: the verdict is already in the file
+                done_(lane.row, lane.file.verdict);
+                lane.row = SIZE_MAX;
+            }
+        }
+    }
+
+    bool start(std::size_t i) {
+        Lane& lane = lanes_[i];
+        while ((lane.row = next_()) != SIZE_MAX) {
+            const PendingRow& row = rows_[lane.row];
+            if (!lane.file.open(root_, row.path, row.sha256, row.mode, pins_ && row.kind != "resource")) {
+                done_(lane.row, lane.file.verdict);
+                continue;
+            }
+            static const std::uint32_t kInitial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                                      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+            for (int word = 0; word < 8; ++word) state_[word][i] = kInitial[word];
+            lane.begin = lane.end = 0;
+            lane.total = 0;
+            lane.padded = false;
+            return true;
+        }
+        return false;
+    }
+
+    // Keeps the partial block, reads until the buffer is full or the file ends, then pads.
+    static bool fill(Lane& lane) {
+        std::memmove(lane.buffer.data(), lane.buffer.data() + lane.begin, lane.end - lane.begin);
+        lane.end -= lane.begin;
+        lane.begin = 0;
+        while (lane.end < kBuffer) {
+            const auto n = lane.file.read(lane.buffer.data() + lane.end, kBuffer - lane.end);
+            if (n < 0) return false;
+            if (n == 0) {
+                const std::uint64_t bits = lane.total * 8;
+                lane.buffer[lane.end++] = 0x80;
+                while (lane.end % 64 != 56) lane.buffer[lane.end++] = 0;
+                for (int shift = 56; shift >= 0; shift -= 8)
+                    lane.buffer[lane.end++] = static_cast<unsigned char>(bits >> shift);
+                lane.padded = true;
+                return true;
+            }
+            lane.end += static_cast<std::size_t>(n);
+            lane.total += static_cast<std::uint64_t>(n);
+        }
+        return true;
+    }
+
+    void finish(std::size_t i) {
+        Lane& lane = lanes_[i];
+        std::array<unsigned char, 32> digest{};
+        for (int word = 0; word < 8; ++word)
+            for (int byte = 0; byte < 4; ++byte)
+                digest[word * 4 + byte] = static_cast<unsigned char>(state_[word][i] >> (24 - byte * 8));
+        const PendingRow& row = rows_[lane.row];
+        lane.file.conclude(hex(digest), row.size, row.sha256,
+                           pins_ && row.kind != "resource" ? &(*pins_)[lane.row] : nullptr);
+        done_(lane.row, lane.file.verdict);
+        lane.row = SIZE_MAX;
+    }
+
+    const fs::path& root_;
+    const std::vector<PendingRow>& rows_;
+    std::vector<void*>* const pins_;
+    const std::function<std::size_t()>& next_;
+    const std::function<void(std::size_t, FileVerdict)>& done_;
+    Lane lanes_[sha256_lanes::kLanes];
+    std::uint32_t state_[8][sha256_lanes::kLanes] = {};
+};
+#endif
+
+// Hash the manifest rows listed in `which` across cores, writing each verdict to out[row], so
+// the caller still reports the FIRST failure in manifest order however the threads interleave.
+// Startup mode covers ~1.5 GB on a packaged install. The largest files start first: one long
+// file picked up last would leave the other cores idle until it is done.
+// `reusePins` lets a row still pinned by this process skip its hash; `pins`, when non-null,
+// collects the pinned handle of every verified non-resource row.
+void hashRows(const fs::path& root, const std::vector<PendingRow>& rows,
+              std::vector<std::size_t> which, bool reusePins, std::vector<void*>* pins,
+              std::vector<FileVerdict>& out) {
+    std::stable_sort(which.begin(), which.end(),
+                     [&](std::size_t a, std::size_t b) { return rows[a].size > rows[b].size; });
+    std::atomic<std::size_t> taken{0};
+    const std::function<std::size_t()> next = [&] {
+        for (;;) {
+            const std::size_t at = taken.fetch_add(1, std::memory_order_relaxed);
+            if (at >= which.size()) return SIZE_MAX;
+            const std::size_t i = which[at];
 #if defined(_WIN32)
-        if (reusePins && unchangedSincePinned(root, row.path, row.size, row.sha256)) {
-            out[i] = {true, IntegrityReason::Ok, row.path, "unchanged since pinned"};
+            const PendingRow& row = rows[i];
+            if (reusePins && unchangedSincePinned(root, row.path, row.size, row.sha256)) {
+                out[i] = {true, IntegrityReason::Ok, row.path, "unchanged since pinned"};
+                continue;
+            }
+#else
+            (void)reusePins;
+#endif
+            return i;
+        }
+    };
+    const std::function<void(std::size_t, FileVerdict)> done =
+        [&](std::size_t i, FileVerdict v) { out[i] = std::move(v); };
+    const auto drain = [&] {
+        const auto one = [&](std::size_t i) {
+            const PendingRow& row = rows[i];
+            out[i] = verifyEntry(root, row.path, row.size, row.sha256, row.mode,
+                                 pins && row.kind != "resource" ? &(*pins)[i] : nullptr);
+        };
+#ifdef CHUDWARE_SHA256_LANES
+        if (sha256_lanes::usable()) {
+            // Rows come largest first, so only the first ones handed out can be long.
+            std::size_t held = next();
+            for (; held != SIZE_MAX && rows[held].size >= kOneStreamBytes; held = next()) one(held);
+            if (held == SIZE_MAX) return;
+            const std::function<std::size_t()> resumed = [&] {
+                return held != SIZE_MAX ? std::exchange(held, SIZE_MAX) : next();
+            };
+            std::make_unique<LaneHasher>(root, rows, pins, resumed, done)->run();
             return;
         }
-#else
-        (void)reusePins;
 #endif
-        out[i] = verifyEntry(root, row.path, row.size, row.sha256, row.mode,
-                             pins && row.kind != "resource" ? &(*pins)[i] : nullptr);
+        for (std::size_t i = next(); i != SIZE_MAX; i = next()) one(i);
     };
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 1;
-    const std::size_t workers = std::min<std::size_t>(rows.size(), std::min(hw, 8u));
-    if (workers <= 1) {
-        for (std::size_t i = 0; i < rows.size(); ++i) hashOne(i);
-        return out;
-    }
-    std::atomic<std::size_t> next{0};
-    const auto drain = [&] {
-        for (;;) {
-            const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= rows.size()) return;
-            hashOne(i);
-        }
-    };
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const std::size_t workers = std::min<std::size_t>(which.size(), std::min(hw, 8u));
     std::vector<std::thread> pool;
-    pool.reserve(workers - 1);
     for (std::size_t t = 1; t < workers; ++t) pool.emplace_back(drain);
     drain();
     for (auto& t : pool) t.join();
-    return out;
 }
 }
 
@@ -781,7 +1049,8 @@ void publishPins(const fs::path& root, const std::vector<PendingRow>& rows,
 
 IntegrityResult verifyBytes(const fs::path& root, std::string_view manifestBytes,
                             std::string_view signatureBytes, VerifyMode mode,
-                            const fs::path& executable, bool pin) {
+                            const fs::path& executable, bool pin,
+                            const std::function<void()>& rootFilesVerified = {}) {
     std::vector<PendingRow> all, rows;
     IntegrityResult result = authenticateManifest(root, manifestBytes, signatureBytes, all);
     if (!result.ok) return result;
@@ -799,9 +1068,24 @@ IntegrityResult verifyBytes(const fs::path& root, std::string_view manifestBytes
     }
 #endif
     // Only a ProtectedOperation check may reuse pins: Full and Startup always re-read.
-    std::vector<void*> held;
-    for (const auto& v : hashRows(root, rows, mode == VerifyMode::ProtectedOperation,
-                                  pin ? &held : nullptr)) {
+    std::vector<void*> held(pin ? rows.size() : 0);
+    std::vector<FileVerdict> verdicts(rows.size());
+    std::vector<std::size_t> which(rows.size());
+    std::iota(which.begin(), which.end(), std::size_t{0});
+    const bool reusePins = mode == VerifyMode::ProtectedOperation;
+    if (rootFilesVerified) {
+        const auto rest = std::stable_partition(which.begin(), which.end(), [&](std::size_t i) {
+            return rows[i].kind != "resource" && rows[i].path.find('/') == std::string::npos &&
+                   rows[i].size < kOneStreamBytes;
+        });
+        const std::vector<std::size_t> first(which.begin(), rest);
+        which.erase(which.begin(), rest);
+        hashRows(root, rows, first, reusePins, pin ? &held : nullptr, verdicts);
+        if (std::all_of(first.begin(), first.end(), [&](std::size_t i) { return verdicts[i].ok; }))
+            rootFilesVerified();
+    }
+    hashRows(root, rows, std::move(which), reusePins, pin ? &held : nullptr, verdicts);
+    for (const auto& v : verdicts) {
         result.files.push_back(v);
         if (!v.ok) {
             result.ok = false;
@@ -815,7 +1099,7 @@ IntegrityResult verifyBytes(const fs::path& root, std::string_view manifestBytes
 #endif
     return result;
 }
-IntegrityResult verifyFiles(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes,sigText;if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");if(!readFile(manifest,bytes,16*1024*1024))return fail(IntegrityReason::ManifestMissing,"manifest unreadable",root);if(!readFile(signature,sigText,256))return fail(IntegrityReason::SignatureMissing,"signature unreadable",root);return verifyBytes(root,bytes,sigText,mode,executable,pin);}
+IntegrityResult verifyFiles(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable,bool pin,const std::function<void()>& rootFilesVerified={}){std::string bytes,sigText;if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");if(!readFile(manifest,bytes,16*1024*1024))return fail(IntegrityReason::ManifestMissing,"manifest unreadable",root);if(!readFile(signature,sigText,256))return fail(IntegrityReason::SignatureMissing,"signature unreadable",root);return verifyBytes(root,bytes,sigText,mode,executable,pin,rootFilesVerified);}
 }
 IntegrityResult verifyPayloadManifestBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable){return verifyBytes(root,manifestBytes,signatureBytes,mode,executable,false);}
 IntegrityResult verifyPayloadManifest(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable){return verifyFiles(root,manifest,signature,mode,executable,false);}
@@ -827,12 +1111,13 @@ auto root=installedPayloadRoot(exe);return verifyPayloadManifest(root,root/"payl
 #endif
 }
 #if defined(_WIN32)
-IntegrityResult verifyPayloadManifestPinned(const fs::path& root,const fs::path& manifest,const fs::path& signature,const fs::path& executable){return verifyFiles(root,manifest,signature,VerifyMode::Startup,executable,true);}
-IntegrityResult verifyInstalledPayloadPinned(const fs::path& exe){
+IntegrityResult verifyPayloadManifestPinned(const fs::path& root,const fs::path& manifest,const fs::path& signature,const fs::path& executable,const std::function<void()>& rootFilesVerified){return verifyFiles(root,manifest,signature,VerifyMode::Startup,executable,true,rootFilesVerified);}
+IntegrityResult verifyInstalledPayloadPinned(const fs::path& exe,const std::function<void()>& rootFilesVerified){
 #ifdef CHUDWARE_DEVELOPER_BUILD
+if(rootFilesVerified)rootFilesVerified();
 return {true,IntegrityReason::DeveloperBuild,installedPayloadRoot(exe),"developer build",{}};
 #else
-auto root=installedPayloadRoot(exe);return verifyPayloadManifestPinned(root,root/"payload-manifest.v1.json",root/"payload-manifest.v1.sig",exe);
+auto root=installedPayloadRoot(exe);return verifyPayloadManifestPinned(root,root/"payload-manifest.v1.json",root/"payload-manifest.v1.sig",exe,rootFilesVerified);
 #endif
 }
 #endif
