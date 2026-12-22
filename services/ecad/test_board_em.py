@@ -1,6 +1,8 @@
 """Field solver, routed-board impedance, return path, crosstalk and fab limits."""
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from services.ecad import board_em, fab_check, schema, si_rules, stackup
@@ -55,9 +57,47 @@ def test_coupling_and_loss_behave():
     assert close["kb"] > 4 * far["kb"] > 0 and close["kf"] < 0
     stripline = solve((0.2, 0.2), 0.2, 0.0, PREPREG, PREPREG)
     assert abs(stripline["kf"]) < 1e-3           # no far-end noise in one dielectric
-    low, high = (loss_db_per_mm(50, 0.3, 6.0, 0.02, f, 2.0) for f in (1.0, 4.0))
+    low, high = (loss_db_per_mm((0.3,), 0.0, 0.035, PREPREG, freq_ghz=f, roughness_um=2.0)
+                 for f in (1.0, 4.0))
     assert high["dielectric_db_per_mm"] == pytest.approx(4 * low["dielectric_db_per_mm"])
     assert high["conductor_db_per_mm"] > 2 * low["conductor_db_per_mm"]
+
+
+def test_crosstalk_matches_the_even_and_odd_modes():
+    """Near-end noise of a long pair, each end terminated in the pair's own impedance, is exactly
+    Ze/(Ze+Z) - Zo/(Zo+Z); far-end noise is half the difference of the two modes' delays, over one
+    trace's delay. The solver's weak-coupling sums read up to 10 % low at the tightest gap."""
+    def slowness(ohm, section, key):
+        air = tuple(tuple((h, 1.0, 0.0) for h, _, _ in side) for side in section)
+        return solve((0.2, 0.2), gap, 0.035, *air)[key] / ohm
+
+    for above in ((), PREPREG):
+        for gap in (0.1, 0.2, 0.4, 0.8):
+            r = solve((0.2, 0.2), gap, 0.035, PREPREG, above)
+            even, odd = r["z0_even"], r["z0_odd"]
+            z = math.sqrt(even * odd)
+            assert r["kb"] == pytest.approx(even / (even + z) - odd / (odd + z), rel=0.03, abs=2e-4)
+            even_slow = slowness(even, (PREPREG, above), "z0_even")
+            odd_slow = slowness(odd, (PREPREG, above), "z0_odd")
+            assert r["kf"] == pytest.approx((odd_slow - even_slow) / (odd_slow + even_slow),
+                                            rel=0.10, abs=2e-4)
+
+
+# Resistance in ohm per metre from the diffusion of current inside the copper itself, meshed at a
+# 14th of a skin depth: a separate method that needs neither the surface rule nor its limits.
+@pytest.mark.parametrize("ghz, w, t, h, h2, ohm_per_m", [
+    (1.0, 0.12, 0.035, 0.10, 0.0, 46.35), (1.0, 0.30, 0.035, 0.16, 0.0, 24.40),
+    (1.0, 3.00, 0.035, 1.60, 0.0, 3.207), (1.0, 0.60, 0.070, 0.16, 0.0, 14.08),
+    (1.0, 0.12, 0.017, 0.20, 0.2, 49.29), (1.0, 0.30, 0.035, 0.30, 0.3, 21.21),
+    (1.0, 1.00, 0.035, 0.30, 0.3, 7.864), (1.0, 0.10, 0.035, 0.10, 0.1, 49.14),
+    (10.0, 0.30, 0.035, 0.16, 0.0, 77.27), (10.0, 0.12, 0.017, 0.20, 0.2, 154.4),
+    (0.1, 0.12, 0.017, 0.20, 0.2, 16.42), (0.02, 0.30, 0.035, 0.16, 0.0, 3.600),
+    (0.005, 0.12, 0.035, 0.10, 0.0, 5.030)])
+def test_copper_loss_matches_the_current_inside_the_copper(ghz, w, t, h, h2, ohm_per_m):
+    section = (w,), 0.0, t, ((h, 4.2, 0.0),), ((h2, 4.2, 0.0),) if h2 else ()
+    nepers = loss_db_per_mm(*section, freq_ghz=ghz)["conductor_db_per_mm"] * math.log(10) / 20
+    ohm = nepers * 2 * solve(*section)["z0"] * 1e3
+    assert ohm == pytest.approx(ohm_per_m, rel=0.075 if ghz >= 1 else 0.12)
 
 
 # ------------------------------------------------------------------ boards

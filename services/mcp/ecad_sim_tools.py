@@ -1132,7 +1132,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         loss = (board_em.net_loss(result, freq_ghz, float(rules.get("roughness_um") or 0.0))
                 if freq_ghz else None)
         rows = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in g.items()
-                 if k not in ("model", "loss_tangent")} for g in result["segments"]]
+                 if k not in ("model", "loss_tangent", "cut")} for g in result["segments"]]
         status = "within tolerance" if within else "OUT OF TOLERANCE"
         reading = (f"{label}: Z0={result['z0']:.1f} ohm over most of its length, "
                    f"{result['z0_min']:.1f}-{result['z0_max']:.1f} overall "
