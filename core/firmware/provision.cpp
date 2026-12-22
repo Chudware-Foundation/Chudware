@@ -1,6 +1,10 @@
 #include "firmware/provision.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <future>
+#include <map>
+#include <mutex>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -145,6 +149,31 @@ nlohmann::json probe_version(const std::string& path, const std::vector<std::str
     return first.substr(0, 80);
 }
 
+// probe_version, remembered until the program file changes: the Firmware workspace asks every
+// 15 s, and some tools take seconds to start. A probe that got no answer is tried again.
+nlohmann::json cached_version(const std::string& path, const std::vector<std::string>& args) {
+    struct Entry {
+        std::filesystem::file_time_type modified;
+        nlohmann::json version;
+    };
+    static std::mutex mutex;
+    static std::map<std::string, Entry> cache;
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+    if (ec) return probe_version(path, args);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = cache.find(path);
+        if (it != cache.end() && it->second.modified == modified) return it->second.version;
+    }
+    nlohmann::json version = probe_version(path, args);
+    if (!version.is_null()) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache[path] = {modified, version};
+    }
+    return version;
+}
+
 // What families.rp2 adds to the tool rollup: the SDK, which is a source tree rather than
 // a program on PATH, and the boards fw_new_project scaffolds.
 void add_rp2_status(nlohmann::json& rp2) {
@@ -181,20 +210,25 @@ void add_rp2_status(nlohmann::json& rp2) {
 
 }  // namespace
 
-nlohmann::json fw_status() {
+nlohmann::json fw_status(bool versions) {
     nlohmann::json tools = nlohmann::json::object();
+    // All at once: one after another, a few slow starts add up past the caller's timeout.
+    std::map<std::string, std::future<nlohmann::json>> probes;
     for (const auto& [name, d] : kToolDescriptors) {
         std::string path = which_tool(name);
+        if (versions && !path.empty())
+            probes[name] = std::async(std::launch::async, cached_version, path, d.version_args);
         tools[name] = {
             {"found", !path.empty()},
             {"path", path.empty() ? nlohmann::json(nullptr) : nlohmann::json(path)},
-            {"version", path.empty() ? nlohmann::json(nullptr) : probe_version(path, d.version_args)},
+            {"version", nullptr},
             {"install_hint", !path.empty()          ? std::string()
                              : setUpByChudware(name) ? chudware::platform::toolNotReady(name, d.install_hint)
                                                      : d.install_hint},
             {"unlocks", d.unlocks},
         };
     }
+    for (auto& [name, probe] : probes) tools[name]["version"] = probe.get();
 
     auto found = [&tools](const std::string& n) {
         return tools.contains(n) && tools[n].value("found", false);

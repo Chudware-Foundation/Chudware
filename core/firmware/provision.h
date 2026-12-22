@@ -12,6 +12,8 @@ namespace chudware::firmware {
 
 // {ok, tools, families, platforms, banners, missing} — see
 // engine_oracle/firmware/provision.py module docstring for the frozen shape.
-nlohmann::json fw_status();
+// versions=false only looks the tools up on PATH and starts none of them; every
+// tools[*].version is then null.
+nlohmann::json fw_status(bool versions = true);
 
 }  // namespace chudware::firmware

@@ -2694,7 +2694,9 @@ void SimManager::probeFwStatus(AppState &st) {
     return;
   fwProbeInflight_ = true;
   st.rpc.call(
-      "fw_status", nlohmann::json::object(),
+      // Only whether an emulator is installed matters here. Asking for versions starts every
+      // firmware tool, which can outlast the timeout.
+      "fw_status", nlohmann::json{{"versions", false}},
       [this](const core::RpcResult &r) {
         fwProbeInflight_ = false;
         if (!r.ok || !r.result.is_object() || r.result.contains("code") ||
