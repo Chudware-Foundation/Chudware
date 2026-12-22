@@ -591,6 +591,17 @@ void windowsRollbackTests(const fs::path& root) {
             "Windows rollback must accept a file that is still its own snapshot");
     require(readFile(install / "linked.exe") == "original",
             "Windows rollback must keep the bytes of an untouched file");
+
+    // The helper saves files under their row number; see snapshot().
+    fs::create_directories(install / "sidecars");
+    writeFile(install / "sidecars" / "numbered.pyc", "changed");
+    writeFile(rollback / "7", "original");
+    writeFile(state, R"({"files":[{"path":"sidecars/numbered.pyc","existed":true,"saved":"7"}]})");
+    require(chudware::update::testing::restoreWindowsSnapshotForTest(
+                install, rollback, state, &error),
+            "Windows rollback must restore a numbered snapshot");
+    require(readFile(install / "sidecars" / "numbered.pyc") == "original",
+            "Windows rollback must restore a numbered file to its own path");
 }
 
 #ifdef CHUDWARE_DEVELOPER_BUILD

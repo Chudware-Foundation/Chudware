@@ -97,7 +97,7 @@ void show(const std::wstring& version, HANDLE close) {
     // The helper has no manifest, so without this Windows would scale a blurry bitmap.
     SetProcessDPIAware();
     Content c;
-    c.detail = L"Installing version " + version + L". Chudware reopens when it is done.";
+    c.detail = L"Installing version " + version + L". It will reopen when done.";
     if (HDC screen = GetDC(nullptr)) {
         c.dpi = GetDeviceCaps(screen, LOGPIXELSX);
         ReleaseDC(nullptr, screen);

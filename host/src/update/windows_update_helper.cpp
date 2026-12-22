@@ -258,10 +258,13 @@ json existenceRows(const std::vector<fs::path>& owned, const json& snapshotRows)
             throw std::runtime_error("pending recovery row is malformed");
         rows.push_back({{"path", owned[i].generic_u8string()},
                         {"existed", snapshotRows.at(i).at("existed").get<bool>()}});
+        if (snapshotRows.at(i).contains("saved")) rows.back()["saved"] = std::to_string(i);
     }
     return rows;
 }
 
+// Saves each file as rollback\<its row number>. Its own path under the session directory can
+// pass MAX_PATH: a payload path of 151 characters does for a 13-character user name.
 bool snapshot(const fs::path& install, const fs::path& rollback,
               const std::vector<fs::path>& owned, json& files, std::string* error) {
     if (!fs::create_directories(rollback) && !realDirectory(rollback)) { if (error) *error = "could not create rollback directory"; return false; }
@@ -270,14 +273,14 @@ bool snapshot(const fs::path& install, const fs::path& rollback,
         if (!checkedParent(install, relative, false, source)) { if (error) *error = "reparse point in installed payload path"; return false; }
         if (!fs::exists(source)) { files.push_back({{"path", relative.generic_u8string()}, {"existed", false}}); continue; }
         if (!realFile(source)) { if (error) *error = "manifest-owned path is not a regular file"; return false; }
-        fs::path destination;
-        if (!checkedParent(rollback, relative, true, destination)) { if (error) *error = "unsafe rollback path"; return false; }
+        const std::string saved = std::to_string(files.size());
+        const fs::path destination = rollback / saved;
         // A hard link is instant and takes no space, where a copy of the payload is ~2 GB. Setup
         // writes each file under a temporary name and renames it into place, so the linked
         // old file keeps its bytes. Another volume or file system gets a real copy.
         if (!CreateHardLinkW(destination.c_str(), source.c_str(), nullptr) &&
             !CopyFileW(source.c_str(), destination.c_str(), TRUE)) { if (error) *error = "could not snapshot installed payload"; return false; }
-        files.push_back({{"path", relative.generic_u8string()}, {"existed", true}});
+        files.push_back({{"path", relative.generic_u8string()}, {"existed", true}, {"saved", saved}});
     }
     return true;
 }
@@ -309,8 +312,10 @@ bool restore(const fs::path& install, const fs::path& rollback, const json& file
                 }
             }
         } else {
-            fs::path source;
-            if (!checkedParent(rollback, relative, false, source)) { if (error) *error = "rollback snapshot is incomplete"; return false; }
+            // 0.3.9 and earlier saved files under their own paths, without "saved".
+            fs::path saved = relative, source;
+            if ((row.contains("saved") && !safeRelative(row.at("saved").get<std::string>(), saved)) ||
+                !checkedParent(rollback, saved, false, source)) { if (error) *error = "rollback snapshot is incomplete"; return false; }
             auto sourceHandle = openPlain(source, GENERIC_READ, FILE_SHARE_READ, false);
             auto rollbackCheck = openPlain(rollback, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, true);
             if (!sourceHandle || !rollbackCheck || !sameIdentity(rollbackHandle.get(), rollbackCheck.get())) { if (error) *error = "rollback source identity changed"; return false; }
