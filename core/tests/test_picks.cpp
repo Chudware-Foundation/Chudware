@@ -42,6 +42,7 @@
 #include <GeomAbs_CurveType.hxx>
 #include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -1740,4 +1741,33 @@ TEST_CASE("query shapes match by placement value and body order") {
     CHECK_FALSE(chudware::doc::same_query_shape(pair, both(placed(box, 1.0), placed(other, 30.0))));
     CHECK_FALSE(chudware::doc::same_query_shape(
         pair, both(placed(box, 1.0), placed(box, 30.0).Reversed())));
+}
+
+TEST_CASE("an owner compile names the same owners as a display compile and meshes nothing") {
+    const json doc{{"features", json::array({
+        json{{"id", "f1"}, {"type", "box"}, {"length", 20.0}, {"width", 20.0}, {"height", 10.0}},
+        json{{"id", "f2"}, {"type", "cylinder"}, {"radius", 3.0}, {"height", 30.0},
+             {"mode", "cut"}}})}};
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const auto shown = compile_document(doc, json::object());
+    REQUIRE(shown.ok);
+    for (const bool display_checkpoints : {false, true}) {
+        const auto r = compile_document(doc, json::object(), nullptr, quality,
+                                        display_checkpoints, true);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 1);
+        REQUIRE(r.shape_face_owners.size() == 1);
+        for (TopExp_Explorer it(r.shapes[0], TopAbs_FACE); it.More(); it.Next()) {
+            TopLoc_Location at;
+            CHECK(BRep_Tool::Triangulation(TopoDS::Face(it.Current()), at).IsNull());
+        }
+        std::size_t faces = 0;
+        for (const auto& [fid, owned] : shown.owner_map.items())
+            for (const auto& face : owned.at("faces")) {
+                ++faces;
+                CHECK(r.shape_face_owners[0].at(face.at(1).get<int>()) == fid);
+            }
+        CHECK(faces == r.shape_face_owners[0].size());
+        CHECK(faces == 7);
+    }
 }
