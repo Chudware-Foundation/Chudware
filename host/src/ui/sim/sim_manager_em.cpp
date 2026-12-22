@@ -33,6 +33,7 @@ enum EmFocus {
   kEmFocusStl
 };
 int gEmFocus = kEmFocusNone;
+bool gEmProbeUnanswered = false;   // em_status failed, which says nothing about what is installed
 // Where the reason emRunBlocker() last returned is fixed.
 int gEmBlockerFocus = kEmFocusNone;
 int gEmFlashTarget = kEmFocusNone;
@@ -117,8 +118,9 @@ void SimManager::probeEmStatus(AppState &st) {
             }
         }
         emStatus_ = available ? 1 : -1;
+        gEmProbeUnanswered = !r.ok;
       },
-      5000);
+      30000);   // the first request also starts the Python services
 }
 
 bool SimManager::handleEmCommand(AppState &st, const std::string &cmdId) {
@@ -717,7 +719,8 @@ const char *SimManager::emRunBlocker() const {
   if (emForm_ != EmForm::Eigenmode && em_.stlPath[0] && !emStlPathExists_)
     return at(kEmFocusStl, "Pick an existing .stl file or clear it.");
   if (emStatus_ < 0)
-    return "Install an EM backend before running; setup remains editable.";
+    return gEmProbeUnanswered ? "The electromagnetics solver did not answer. Check again above."
+                              : "Install an EM backend before running; setup remains editable.";
   if (emStatus_ == 0)
     return "Wait for the electromagnetics backend capability check.";
   const int fi = static_cast<int>(emForm_);
@@ -1431,11 +1434,13 @@ void SimManager::drawEmPanel(AppState &st) {
   const int page = solverUp ? gEmPage[fi] : kEmSetup;
 
   kit::panelBodyBegin(kPages[fi][page]);
-  if (emStatus_ < 0) {
-    kit::blockedState("Electromagnetics solver not installed",
-                      "No electromagnetics solver is available on this machine.",
-                      "Install an EM solver, then restart the simulation service.");
-  }
+  if (emStatus_ < 0 &&
+      kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
+                                           : "Electromagnetics solver not installed",
+                        gEmProbeUnanswered ? "The simulation services may still be starting."
+                                           : "No electromagnetics solver is available on this machine.",
+                        nullptr, "Check again"))
+    emStatus_ = 0;   // the manager's update asks again
   if (emStatus_ == 0)
     kit::spinner("Checking for the electromagnetics solver\xe2\x80\xa6");
   if (page == kEmSetup) {
