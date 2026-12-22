@@ -215,7 +215,7 @@ edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, th
 | `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
 | `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it. Runs only when the installers changed since the last published release (`packaging/windows`, `services/installer`, the sidecar runtime pins, the check itself), or always/never with the repository variable `RELEASE_INSTALLER_CHECKS` (`auto` by default) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
-| `publish` | `ubuntu-24.04`; waits for `linux-gate` and `windows-gate` on the commit | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
+| `publish` | `ubuntu-24.04`; waits for `linux-gate` and `windows-gate` on the commit | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS`, `SHA256SUMS.sig` |
 
 Package versions for prereleases follow each format's rules; `packaging/artifact_names.py`
 is the single source of those names. Each platform job:
@@ -299,6 +299,9 @@ manifests. Updates are not a license check or support deadline.
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+[SIGNING.md](SIGNING.md#linux) has the OpenSSL command that checks `SHA256SUMS` itself against
+`SHA256SUMS.sig`.
 
 To exercise the real update path against a published release from a host
 build tree, use a published manifest URL, an older current version, and a

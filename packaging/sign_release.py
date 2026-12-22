@@ -13,6 +13,7 @@ import base64
 import binascii
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +39,11 @@ DOMAINS = {
     "provenance": b"chudware-provenance-v1\0",
     "platform-test": b"chudware-platform-test-v1\0",
     "platform-publishers": POLICY_DOMAIN,
+    # SHA256SUMS is signed as published, so that plain OpenSSL can verify it. It needs no
+    # prefix: every other request starts with "chudware-", this one with a hex digest.
+    "checksums": b"",
 }
+_CHECKSUM_LINE = re.compile(rb"[0-9a-f]{64}  ([0-9A-Za-z][0-9A-Za-z._+-]*)")
 
 class SigningError(RuntimeError):
     pass
@@ -108,6 +113,11 @@ def validate_request(kind: str, request: bytes) -> None:
             raise SigningError("artifact digest is not lowercase SHA-256")
         if any(ch in "\r\n" for ch in identity):
             raise SigningError("artifact request identity contains a line break")
+    elif kind == "checksums":
+        lines = request.split(b"\n")
+        names = [match[1] for match in map(_CHECKSUM_LINE.fullmatch, lines[:-1]) if match]
+        if lines[-1] or len(names) != len(lines) - 1 or len(set(names)) != len(names):
+            raise SigningError("checksums request must be sha256sum lines, one per file name")
     elif kind == "platform-publishers":
         try:
             validate_policy_document(request[len(domain):])

@@ -1176,6 +1176,17 @@ jobs:
           mv "${RUNNER_TEMP}/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
 
+      # The signature covers the exact bytes of SHA256SUMS. install.sh checks it before it
+      # trusts a .deb or .rpm; docs/reference/SIGNING.md has the OpenSSL command.
+      - name: Sign SHA256SUMS
+        env:
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
+        run: |
+          set -euo pipefail
+          python packaging/ci_sign.py --expect-public-key "${CHUDWARE_RELEASE_PUBLIC_KEY}" \
+            sign checksums dist/SHA256SUMS | base64 --decode > "${RUNNER_TEMP}/SHA256SUMS.sig"
+          mv "${RUNNER_TEMP}/SHA256SUMS.sig" dist/SHA256SUMS.sig
+
       - name: Write release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1219,7 +1230,7 @@ jobs:
 
           - **Windows:** ${windows_note}
           - **macOS:** ${macos_note}
-          - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`.
+          - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`, which \`SHA256SUMS.sig\` signs.
 
           See the [code signing policy](https://chudware.com/legal/code-signing/) and the [privacy policy](https://chudware.com/legal/privacy/).
 
