@@ -1616,6 +1616,13 @@ void refresh_liquid_tees(NetCtx& ctx) {
     refresh_tees(ctx, [](const Link&) { return 1.0; }, [](const Link&) { return 1.0 / kG; });
 }
 
+// From benchmarks/piping/network_verification.py: measured_friction, fittings, tee_sources.
+constexpr const char* kLossSpread =
+    "friction is within about 5 % of measured pipe when the roughness is right (the steel default, "
+    "0.046 mm, reads 7 to 10 % high on new pipe); published fitting losses differ by 10 to 40 % for "
+    "bends and valves and by more for reducers, tees and butterfly valves, so allow for it where "
+    "fittings make up most of the loss";
+
 // Newton's method on link flows and node potentials together. The nodal solve above cannot carry
 // a loss that depends on several flows at once, as a tee's does, and a pipe whose loss hardly
 // changes with its flow makes it swing; here continuity is linear and holds after one step.
@@ -2007,7 +2014,7 @@ ojson assemble_result(const NetCtx& ctx, const std::vector<Node>& nodes,
          "pipe's dynamic_pressure_kpa)",
          "pipe entrances, exits and equipment lose nothing unless a fitting with a k_model says "
          "so (sharp entrance K=0.5, exit K=1)",
-         "clean pipe roughness by material; allow for ageing"});
+         "clean pipe roughness by material; allow for ageing", kLossSpread});
     out["hint"] = hint;
     out["next_actions"] = next_actions;
     return out;
@@ -2936,7 +2943,7 @@ ojson assemble_gas_result(const NetCtx& ctx, const std::vector<double>& phi,
         {"steady and isothermal at the given temperature",
          gas.name.empty() ? "ideal gas (Z=1), constant viscosity"
                           : "real gas: Z from the Lee-Kesler equation at each pipe's mean pressure",
-         "gas acceleration, height and choking included; fitting losses spread along the pipe"});
+         "gas acceleration, height and choking included; fitting losses spread along the pipe", kLossSpread});
     out["nodes"] = std::move(node_out);
     out["links"] = std::move(link_out);
     out["warnings"] = std::move(warnings);

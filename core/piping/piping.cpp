@@ -102,7 +102,7 @@ ojson verify_envelope(const ojson& result) {
             {ojson::object({{"name", "velocity_limit"}, {"detail", vlim}})});
     }
     return sh::build_verify("piping_to_cfd", sh::study_ref("piping", "piping_solve"),
-                            sh::study_ref("cfd", "run_cfd_flow"), checks,
+                            sh::study_ref("cfd", "run_pipe_flow"), checks,
                             result.value("verdict", std::string()), nullptr, advisories,
                             pyutil::py_truthy(result.value("warnings", ojson::array()))
                                 ? result["warnings"]
@@ -236,7 +236,7 @@ ojson m_piping_verify_cfd(const ojson& params) {
     }
     if (cr.is_null()) {
         return jerr("cfd_result is required",
-                    "pass the result from run_cfd_flow or piping_cfd_handoff['cfd']");
+                    "pass the result from run_pipe_flow or piping_cfd_handoff['cfd']");
     }
     ojson result = verify_pressure_drop(sr, cr, tol, get(params, "run_id"));
     if (result.value("ok", false)) {

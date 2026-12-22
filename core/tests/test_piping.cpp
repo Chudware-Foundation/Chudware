@@ -862,31 +862,42 @@ TEST_CASE("cfd: verify 1D vs 3D pressure drop + velocity advisory") {
     const ojson res = solve(doc, ojson::parse(
                                      R"([{"node":"n0","pressure":300},{"node":"n1","pressure":100}])"));
     const double dp = res["links"][0]["dp_kpa"].get<double>();
-    // A CFD result whose drag-derived dP matches the 1D drop within tolerance.
-    const double area_mm2 = M_PI / 4.0 * std::pow(res["links"][0]["id_mm"].get<double>(), 2);
-    ojson cfd = ojson::object();
-    cfd["ok"] = true;
-    cfd["drag_n"] = dp * 1000.0 * (area_mm2 * 1e-6);
-    cfd["frontal_area_mm2"] = area_mm2;
+    ojson cfd = {{"ok", true}, {"total_loss_pa", dp * 1000 * 1.1}, {"converged", true},
+                 {"accuracy", {{"rating", "verified"}}}, {"one_d_breakdown", {{"run_id", "r1"}}}};
     ojson v = verify_pressure_drop(res, cfd, 20.0);
     REQUIRE(v["ok"] == true);
     CHECK(v["pass"] == true);
-    CHECK(v["deviation_pct"].get<double>() < 20.0);
+    CHECK(v["deviation_pct"].get<double>() == doctest::Approx(10).epsilon(0.001));
     CHECK(v["velocity_limits"]["checked"] == true);
-    // 50% off -> FAIL with the deviation verdict
-    cfd["drag_n"] = cfd["drag_n"].get<double>() * 1.5;
+    cfd["total_loss_pa"] = dp * 1000 * 1.5;
     v = verify_pressure_drop(res, cfd, 20.0);
     CHECK(v["pass"] == false);
     CHECK(v["verdict"].get<std::string>().rfind("FAIL:", 0) == 0);
-    // Cd fallback when no drag/area
-    ojson cfd2 = ojson::object(
-        {{"ok", true}, {"cd", 0.5}, {"velocity_ms", 2.0}});
-    v = verify_pressure_drop(res, cfd2, 20.0);
-    CHECK(v["ok"] == true);
-    CHECK(!v["warnings"].empty());
-    // run_id-scoped comparison + unknown run
     CHECK(verify_pressure_drop(res, cfd, 20.0, "rZZ")["ok"] == false);
-    CHECK(verify_pressure_drop(res, cfd, 20.0, "r1")["ok"] == true);
+
+    // The CFD's own run is the one compared, not the sum over the network.
+    ojson two = res;
+    two["links"].push_back(two["links"][0]);
+    two["links"][1]["id"] = "r2";
+    cfd["total_loss_pa"] = dp * 1000;
+    CHECK(verify_pressure_drop(two, cfd, 20.0)["dp_1d_kpa"].get<double>() ==
+          doctest::Approx(dp).epsilon(0.001));
+
+    // Agreement means nothing from a CFD result that is not rated verified or not converged.
+    for (const char* change : {R"({"accuracy":{"rating":"approximate"}})", R"({"accuracy":null})",
+                               R"({"converged":false})"}) {
+        ojson weak = cfd;
+        weak.update(ojson::parse(change));
+        v = verify_pressure_drop(res, weak, 20.0);
+        CHECK(v["pass"] == false);
+        CHECK(v["verdict"].get<std::string>().rfind("INCONCLUSIVE:", 0) == 0);
+    }
+    // Wind-tunnel drag that used to be turned into exactly the 1D drop is refused.
+    const double area_mm2 = M_PI / 4.0 * std::pow(res["links"][0]["id_mm"].get<double>(), 2);
+    v = verify_pressure_drop(res, {{"ok", true}, {"drag_n", dp * 1e-3 * area_mm2}, {"cd", 0.5},
+                                   {"velocity_ms", 2.0}, {"frontal_area_mm2", area_mm2}}, 20.0);
+    CHECK(v["ok"] == false);
+    CHECK(v["reason"].get<std::string>().find("total_loss_pa") != std::string::npos);
 }
 
 // ── dispatch envelopes ───────────────────────────────────────────────────────
@@ -2258,7 +2269,8 @@ TEST_CASE("bom: valves are valves, suppressed pipe takes its elbow with it, redu
 }
 
 TEST_CASE("cfd: verification compares loss sizes whichever way the run was drawn") {
-    const auto cfd = ojson::parse(R"({"ok":true,"drag_n":0.357,"frontal_area_mm2":1000.0})");
+    const auto cfd = ojson::parse(R"({"ok":true,"total_loss_pa":357.0,"converged":true,
+                                      "accuracy":{"rating":"verified"}})");
     for (double dp : {0.357, -0.357}) {
         const ojson solved = {{"ok", true}, {"links", ojson::array({ojson{{"id", "r1"}, {"dp_kpa", dp}}})}};
         const auto r = verify_pressure_drop(solved, cfd, 20.0, "r1");
@@ -2450,4 +2462,17 @@ TEST_CASE("solve: smooth-pipe friction against the Princeton superpipe") {
         REQUIRE(r["ok"] == true);
         CHECK(r["links"][0]["friction_factor"].get<double>() == doctest::Approx(x[1]).epsilon(x[2]));
     }
+}
+
+TEST_CASE("edit and route keep the wall roughness given for a new pipe") {
+    const ojson drawn = rpc("piping_edit", ojson::parse(R"({"ops":[{"op":"add_run",
+        "path":[[0,0,0],[500,0,0]],"roughness_mm":0.26}]})"));
+    CHECK(drawn["piping"]["runs"][0]["roughness_mm"] == 0.26);
+    const ojson routed = rpc("piping_route", ojson::parse(R"({"start":{"point":[0,0,0]},
+        "end":{"point":[1000,0,0]},"nps":2,"roughness_mm":0.26})"));
+    CHECK(routed["piping"]["runs"][0]["roughness_mm"] == 0.26);
+    ojson bad;
+    CHECK(call("piping_route", ojson::parse(R"({"start":{"point":[0,0,0]},
+        "end":{"point":[1000,0,0]},"nps":2,"roughness_mm":-1})"), bad));
+    CHECK(bad["ok"] == false);
 }
