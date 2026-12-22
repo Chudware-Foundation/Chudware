@@ -944,7 +944,7 @@ void uxQualityTick(AppState& st) {
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
                 {"parked_mutation", 5100}, {"parked_mechanical", 5200},
                 {"piping_footer", 5300}, {"boolean_editor", 5400},
-                {"hole_thread", 1159}, {"commands", 199}
+                {"cam", 6000}, {"hole_thread", 1159}, {"commands", 199}
             };
             for (const auto& entry : cases)
                 if (s.regressionCase == entry.first) s.step = entry.second;

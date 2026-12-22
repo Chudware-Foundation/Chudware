@@ -163,6 +163,9 @@ image and GitHub publication. It builds with LTO on the same machine as a normal
 release, then `store-check.yml` installs a signed copy on a clean hosted machine, starts
 it, uninstalls it and runs the Windows App Certification Kit. The `store-check-report`
 artifact holds the results; run the workflow by hand to check an earlier run's package.
+To check that installed copies update, run it by hand with `update-from` set to the release run
+of the version that is live in the Store: it installs that package, starts it, updates it in
+place and checks that the new version starts and keeps the user's data (`store-update-report`).
 The suffix numbers attempts before submission.
 Use a new patch version after uploading a package to Partner Center.
 

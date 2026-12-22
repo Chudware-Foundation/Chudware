@@ -295,6 +295,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/pipe_scene.cpp        # Piping producer: shaded network, picking, draw/insert tools
   src/ui/sim/pipe_sketch.cpp       # 3D pipe line tool: working plane, snapping, rubber band
   src/ui/sim/pipe_mesh.cpp         # pipe/fitting tube tessellation (cached per network revision)
+  src/ui/sim/pipe_geom.cpp         # pipe, bend and fitting geometry and how run ends join
   src/ui/sim/hydraulic_scene.cpp   # Hydraulics producer: 3D components + hoses, placement tool
   src/ui/sim_topology.cpp
   src/ui/sim_topology_bc.cpp
@@ -319,6 +320,8 @@ set(CHUDWARE_CORE_SOURCES
   # --- CAM (computer-aided machining) workspace: toolpaths / post / sim ---
   src/ui/cam/cam_mirror.cpp
   src/ui/cam/cam_panel.cpp
+  src/ui/cam/cam_inspector.cpp
+  src/ui/cam/cam_dialogs.cpp
   # --- end CAM ---
   # --- Manufacture: device / run / approval operator surfaces (mfg_* lane mirror) ---
   src/ui/manufacture/mfg_mirror.cpp
@@ -461,6 +464,7 @@ else()
   set(CHUDWARE_SCENARIO_SOURCES
     src/ui/scenarios.cpp
     src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_cam.cpp
     src/ui/scenarios_ux_commands.cpp
     src/ui/scenarios_ux_properties.cpp
     src/ui/scenarios_ux_recovery.cpp
@@ -1592,6 +1596,11 @@ add_test(NAME test_cam_mirror
 add_executable(test_label_layout tests/test_label_layout.cpp)
 target_include_directories(test_label_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${imgui_SOURCE_DIR})
 add_test(NAME test_label_layout COMMAND test_label_layout)
+
+add_executable(test_pipe_geom src/ui/sim/pipe_geom.cpp tests/test_pipe_geom.cpp)
+target_include_directories(test_pipe_geom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_pipe_geom PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME test_pipe_geom COMMAND test_pipe_geom)
 
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

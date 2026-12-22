@@ -71,6 +71,21 @@ def test_repeated_fills_are_numbered_not_reset(registry, capsys):
     capsys.readouterr()
 
 
+def test_cell_counts_are_labelled_as_one_pass(registry, capsys):
+    """sim-1473bc51be22 was cancelled in its last pass: 146 of 17224 read as 1% done."""
+    job_id = "sim-pass"
+    _running_job(job_id)
+    progress = job_worker._Progress(J.job_dir(job_id), job_id, clock=lambda: 0.0,
+                                    cpu_clock=lambda: 0.0)
+    event = _probe("projection_pass 5/5", 186484)
+    event["probe"].update(cells_done=146, cells_total=17224)
+    progress.emit(event)
+    summary = J.partial(job_id)["summary"]
+    assert "projection_pass 5/5 (146 of 17224 in this pass)" in summary
+    assert "neither is the share of the job done" in summary
+    capsys.readouterr()
+
+
 def test_solid_label_rides_on_native_events(registry, capsys):
     job_id = "sim-solids"
     _running_job(job_id)

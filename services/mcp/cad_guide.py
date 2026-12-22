@@ -1424,6 +1424,14 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
   preview controlling feature/sketch edits. Each verified proposal is rebuilt and
   remeasured on an internal clone, with before/after thickness and side effects.
   No edit is applied automatically; review fit, geometry and loading before applying.
+  METAL 3D PRINTING (DMLS/SLM), before paying an online supplier:
+    set_process(process="dmls", supplier="protolabs|xometry|materialise|jlc3dp|pcbway",
+    material="316L"), then dfm_check(critical_dims=[{name, nominal_mm, tol_mm or fit:"H7",
+    feature:"hole"|"shaft", ra_um?, machined?}]). List every size that must fit; [] when none
+    does. A size the supplier cannot hold as printed fails until you mark it machined:true
+    (then leave stock on that face and tell the supplier). Without supplier, limits are the
+    strictest published and tolerance rows name who can hold each size. Limits are the
+    suppliers' published guidance, not a quote; the supplier's own review still decides.
   For molding specify pull_dir=[x,y,z] to evaluate release in the intended direction.
   DFM evaluates available feature sizes and reports unsupported evidence as not_evaluated,
   not a pass. Open concave fillet patches are not complete holes; split cylindrical bore
@@ -1528,11 +1536,13 @@ MULTI-AXIS (mill4 / mill5 setups)
   5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
     out of the material); heights are measured along each hole axis from its point.
   rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
-    extra.wrap_radius); heights radial from that surface.
+    extra.wrap_radius); heights radial from that surface. cam_extract(kind='wrap') reads both
+    off the part's largest cylinder about X.
   rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
     extra.pattern lines|spiral; stepover sets the angular step.
   swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
-    comp_side left|right of travel; explicit stepdown splits tall walls.
+    comp_side left|right of travel; explicit stepdown splits tall walls. cam_extract(kind='walls')
+    gives the rails of a part's slanted walls (cut them with comp_side='left').
   multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
     fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
     toward +Z; unreachable points are skipped and reported.
@@ -3575,7 +3585,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  three_k, cv, table). A tee's loss is per path: update_fitting(id=<tee>,\n"
             "  params={'k_model_run':{'kind':'constant','K':kr},\n"
             "          'k_model_branch':{'kind':'constant','K':kb}}) -- straight-through K on\n"
-            "  run_ids[1], branch K on branch_run, each on that pipe's velocity. Never add a\n"
+            "  each run_ids leg carrying flow away, branch K on branch_run, each on that\n"
+            "  pipe's velocity. Never add a\n"
             "  custom fitting as a stand-in for a tee or bend loss: every fitting is a\n"
             "  piping_bom item. Unknown params keys refuse unknown_param and list the accepted\n"
             "  keys. piping_fitting_k previews K (tees return paths.run / paths.branch).\n\n"
@@ -4445,4 +4456,23 @@ def cad_guide_text(topic: str = "") -> str:
     sheet = _read_prompt(f"shared/cheatsheets/{topic}.md")
     if sheet:
         return sheet
-    return f"No guide for {topic[:80]!r}. Call cad_guide() for the available topic index."
+    if topic.endswith("_pattern"):
+        return _read_prompt("shared/cheatsheets/pattern.md")
+    if topic.startswith("surf_"):
+        return _read_prompt("shared/cheatsheets/surfacing.md")
+    return (_feature_keys(topic)
+            or f"No guide for {topic[:80]!r}. Call cad_guide() for the available topic index.")
+
+
+def _feature_keys(ftype: str) -> str:
+    """The engine's parameter keys for a feature type without a sheet of its own, else ""."""
+    from . import op_vocab  # noqa: PLC0415
+    try:
+        keys = op_vocab.feature_params().get(ftype)
+    except op_vocab.OpVocabUnavailable:
+        return ""
+    if keys is None:
+        return ""
+    return (f"{ftype}: params keys {', '.join(keys) or '(none)'}. Any other key is refused with "
+            "this list. No sheet of its own: cad_guide('ops_features') has the per-feature "
+            "examples and ref slots, and preflight_ops checks a batch without applying it.\n")

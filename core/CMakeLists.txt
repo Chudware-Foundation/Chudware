@@ -470,6 +470,7 @@ endif()
 # unit-tested headless (test_cam). A separate OCCT extraction adapter (geom layer)
 # feeds live-part geometry into operations for the product. See contracts/cam.md.
 add_library(chudware_cam STATIC
+  cam/auto_op.cpp
   cam/model.cpp
   cam/geometry.cpp
   cam/feeds.cpp
@@ -805,7 +806,8 @@ add_executable(test_cam
   tests/test_cam_library.cpp
   tests/test_cam_machines.cpp
   tests/test_cam_ocl.cpp
-  tests/test_cam_editors.cpp)
+  tests/test_cam_editors.cpp
+  tests/test_cam_auto_op.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -3112,7 +3114,7 @@ chudware_apply_test_suites(core)
 # the daemon and the geometry worker. release.yml builds only this target, because in
 # an LTO build every test program is a link-time code generation link of its own
 # (about 45 minutes on the release runner) and the Windows gate runs those tests.
-set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl polymesh)
 add_custom_target(chudware_release_programs)
 foreach(_chudware_shipped ${_chudware_shipped_targets})
   if(TARGET ${_chudware_shipped})

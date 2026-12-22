@@ -39,6 +39,15 @@ std::vector<std::string> validate_run(const ojson& run, const std::string& loc =
 std::vector<std::string> validate_fitting(const ojson& ft,
                                           const std::string& loc = "fitting");
 std::vector<std::string> validate_piping(const ojson& doc);
+// Flow deflection (degrees) at `at`: a path vertex of an active run, or the joint of exactly
+// two active run ends. -1 where neither is within `tol`.
+double turn_angle_deg(const ojson& doc, const ojson& at, double tol);
+// False for a suppressed fitting and for one whose pipe is suppressed: its owner run, or
+// either leg of an elbow that joins two runs.
+bool fitting_active(const ojson& doc, const ojson& ft, double tol);
+// Joints where the pipe size changes with no reducer to change it.
+std::vector<std::string> joint_warnings(const ojson& doc, double tol);
+
 inline std::vector<std::string> validate(const ojson& doc) { return validate_piping(doc); }
 
 }  // namespace chudware::piping

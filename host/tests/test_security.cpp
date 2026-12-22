@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 #include <chrono>
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -164,6 +165,19 @@ static void pinnedPayload(const fs::path& root){
     auto changed=rows;changed[1][2]="CORE-LIBRARX";signedManifest(root/"other.json",root/"other.sig",changed);
     spawn=verifyPayloadManifest(root,root/"other.json",root/"other.sig",VerifyMode::ProtectedOperation,exe);
     require(!spawn.ok&&spawn.reason==IntegrityReason::HashMismatch,"pin never vouches for a different manifest digest");
+    // Size never defers a root library: one too long for the hash lanes is still checked before the
+    // callback. Only the files named in integrity.cpp are left for afterwards. Last here, because a passing payload replaces the pins.
+    const std::string big((64u<<20)+1,'L');std::string bigTampered=big;bigTampered.back()='X';
+    const auto longFile=[&](const char* name,const std::string& onDisk){
+        const fs::path dir=root/"long"/name,lm=dir/"payload-manifest.v1.json",ls=dir/"payload-manifest.v1.sig";
+        put(dir/"chudware-hostd.exe","HOSTD");put(dir/name,onDisk);
+        std::vector<std::array<std::string,3>> listed={{"chudware-hostd.exe","executable","HOSTD"},{name,"library",big}};
+        std::sort(listed.begin(),listed.end());signedManifest(lm,ls,listed);
+        int calls=0;const bool ok=verifyPayloadManifestPinned(dir,lm,ls,dir/"chudware-hostd.exe",[&]{++calls;}).ok;
+        return std::pair<bool,int>(ok,calls);};
+    require(longFile("engine.dll",big)==std::pair<bool,int>(true,1),"an intact long root library passes");
+    require(longFile("engine2.dll",bigTampered)==std::pair<bool,int>(false,0),"no callback after a tampered long root library");
+    require(longFile("libcef.dll",bigTampered)==std::pair<bool,int>(false,1),"libcef is checked after the callback and still fails the payload");
 }
 #endif
 #endif

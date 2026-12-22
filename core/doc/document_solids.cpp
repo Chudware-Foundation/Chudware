@@ -206,10 +206,10 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         if (tool_bounded && ::geom::enclosing_box(body, body_box) && tool_box.IsOut(body_box))
             continue;
         // Contact is decided by the faces near the tool; a body can have hundreds of others.
-        const TopoDS_Shape near = tool_bounded ? ::geom::faces_near(body, tool_box) : body;
+        const TopoDS_Shape nearby = tool_bounded ? ::geom::faces_near(body, tool_box) : body;
         bool touching = false;
-        if (!near.IsNull()) {
-            BRepExtrema_DistShapeShape distance(near, tool);
+        if (!nearby.IsNull()) {
+            BRepExtrema_DistShapeShape distance(nearby, tool);
             if (!distance.IsDone())
                 throw std::runtime_error("add: could not determine contact with body '" + id +
                                          "'");

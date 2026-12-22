@@ -1,6 +1,6 @@
 # Commands Reference
 
-Every ribbon command (506 total), grouped by tab and ribbon group.
+Every ribbon command (551 total), grouped by tab and ribbon group.
 
 ## Annotation
 
@@ -73,6 +73,16 @@ _Available from the Annotation ▸ Tables ribbon group._
 _Available from the Annotation ▸ Tables ribbon group._
 
 ## Appearance
+
+### Appearance
+
+#### Clear
+
+_Available from the Appearance ▸ Appearance ribbon group._
+
+#### Edit Color
+
+_Available from the Appearance ▸ Appearance ribbon group._
 
 ### Display
 
@@ -796,7 +806,19 @@ _Available from the Manufacture ▸ 2.5D ribbon group._
 
 _Available from the Manufacture ▸ 2.5D ribbon group._
 
+#### Trace
+
+_Available from the Manufacture ▸ 2.5D ribbon group._
+
+#### V-Carve
+
+_Available from the Manufacture ▸ 2.5D ribbon group._
+
 ### 3D
+
+#### 3D Adaptive
+
+_Available from the Manufacture ▸ 3D ribbon group._
 
 #### 3D Pocket
 
@@ -806,7 +828,19 @@ _Available from the Manufacture ▸ 3D ribbon group._
 
 _Available from the Manufacture ▸ 3D ribbon group._
 
+#### Pencil
+
+_Available from the Manufacture ▸ 3D ribbon group._
+
+#### Radial
+
+_Available from the Manufacture ▸ 3D ribbon group._
+
 #### Scallop
+
+_Available from the Manufacture ▸ 3D ribbon group._
+
+#### Spiral
 
 _Available from the Manufacture ▸ 3D ribbon group._
 
@@ -816,7 +850,11 @@ _Available from the Manufacture ▸ 3D ribbon group._
 
 ### Cutting
 
-#### Laser/Plasma
+#### Laser
+
+_Available from the Manufacture ▸ Cutting ribbon group._
+
+#### Plasma
 
 _Available from the Manufacture ▸ Cutting ribbon group._
 
@@ -824,7 +862,15 @@ _Available from the Manufacture ▸ Cutting ribbon group._
 
 _Available from the Manufacture ▸ Cutting ribbon group._
 
+#### Waterjet
+
+_Available from the Manufacture ▸ Cutting ribbon group._
+
 ### Holes
+
+#### Bore
+
+_Available from the Manufacture ▸ Holes ribbon group._
 
 #### Drill
 
@@ -836,11 +882,31 @@ _Available from the Manufacture ▸ Holes ribbon group._
 
 ### Job
 
+#### Auto Program
+
+_Available from the Manufacture ▸ Job ribbon group._
+
 #### From Part
 
 _Available from the Manufacture ▸ Job ribbon group._
 
 #### New Job
+
+_Available from the Manufacture ▸ Job ribbon group._
+
+#### Open Job
+
+_Available from the Manufacture ▸ Job ribbon group._
+
+#### Redo
+
+_Available from the Manufacture ▸ Job ribbon group._
+
+#### Save Job
+
+_Available from the Manufacture ▸ Job ribbon group._
+
+#### Save Job As
 
 _Available from the Manufacture ▸ Job ribbon group._
 
@@ -856,6 +922,28 @@ _Available from the Manufacture ▸ Job ribbon group._
 
 _Available from the Manufacture ▸ Job ribbon group._
 
+#### Undo
+
+_Available from the Manufacture ▸ Job ribbon group._
+
+### Multi-axis
+
+#### 5-Axis Finish
+
+_Available from the Manufacture ▸ Multi-axis ribbon group._
+
+#### Rotary
+
+_Available from the Manufacture ▸ Multi-axis ribbon group._
+
+#### Swarf
+
+_Available from the Manufacture ▸ Multi-axis ribbon group._
+
+#### Wrap
+
+_Available from the Manufacture ▸ Multi-axis ribbon group._
+
 ### Output
 
 #### Flavor
@@ -867,6 +955,10 @@ _Available from the Manufacture ▸ Output ribbon group._
 _Available from the Manufacture ▸ Output ribbon group._
 
 #### Post G-code
+
+_Available from the Manufacture ▸ Output ribbon group._
+
+#### Setup Sheet
 
 _Available from the Manufacture ▸ Output ribbon group._
 
@@ -896,7 +988,25 @@ _Available from the Manufacture ▸ Reference ribbon group._
 
 _Available from the Manufacture ▸ Reference ribbon group._
 
+### Sheet
+
+#### Bend Plan
+
+CAM / MACHINING GUIDE — generate real CNC toolpaths + G-code from the part.
+
+#### Flat Blank
+
+_Available from the Manufacture ▸ Sheet ribbon group._
+
+#### Nest
+
+_Available from the Manufacture ▸ Sheet ribbon group._
+
 ### Turning
+
+#### Drill
+
+_Available from the Manufacture ▸ Turning ribbon group._
 
 #### Face
 
@@ -906,11 +1016,19 @@ _Available from the Manufacture ▸ Turning ribbon group._
 
 _Available from the Manufacture ▸ Turning ribbon group._
 
+#### Groove
+
+_Available from the Manufacture ▸ Turning ribbon group._
+
 #### Part Off
 
 _Available from the Manufacture ▸ Turning ribbon group._
 
 #### Rough
+
+_Available from the Manufacture ▸ Turning ribbon group._
+
+#### Thread
 
 _Available from the Manufacture ▸ Turning ribbon group._
 
@@ -1392,19 +1510,19 @@ _Available from the Schematic ▸ Project ribbon group._
 
 #### Base Flange
 
-_Available from the Sheet Metal ▸ Create ribbon group._
+SHEET METAL (sm_*) — model a constant-thickness folded-metal part the right way: a flat BASE
 
 #### Edge Flange
 
-_Available from the Sheet Metal ▸ Create ribbon group._
+SHEET METAL (sm_*) — model a constant-thickness folded-metal part the right way: a flat BASE
 
 #### Hem
 
-_Available from the Sheet Metal ▸ Create ribbon group._
+SHEET METAL (sm_*) — model a constant-thickness folded-metal part the right way: a flat BASE
 
 #### Jog
 
-_Available from the Sheet Metal ▸ Create ribbon group._
+SHEET METAL (sm_*) — model a constant-thickness folded-metal part the right way: a flat BASE
 
 ### Flat Pattern
 
@@ -1414,7 +1532,7 @@ _Available from the Sheet Metal ▸ Flat Pattern ribbon group._
 
 #### Flatten
 
-_Available from the Sheet Metal ▸ Flat Pattern ribbon group._
+SHEET METAL (sm_*) — model a constant-thickness folded-metal part the right way: a flat BASE
 
 ## Simulation
 
@@ -1559,6 +1677,10 @@ _Available from the Simulation ▸ Study ribbon group._
 ### Dimension
 
 #### Smart Dim.
+
+_Available from the Sketch ▸ Dimension ribbon group._
+
+#### Smart Dimension
 
 _Available from the Sketch ▸ Dimension ribbon group._
 
@@ -1712,9 +1834,65 @@ _Available from the Sketch ▸ Draw ribbon group._
 
 _Available from the Sketch ▸ Draw ribbon group._
 
+### Modify
+
+#### Chamfer
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Construction
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Convert Entities
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Extend
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Fillet
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Offset Entities
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+#### Trim Entities
+
+_Available from the Sketch ▸ Modify ribbon group._
+
+### Pattern
+
+#### Circular Pattern
+
+_Available from the Sketch ▸ Pattern ribbon group._
+
+#### Linear Pattern
+
+_Available from the Sketch ▸ Pattern ribbon group._
+
+#### Mirror Entities
+
+_Available from the Sketch ▸ Pattern ribbon group._
+
 ### Relations
 
+#### Add Relations
+
+_Available from the Sketch ▸ Relations ribbon group._
+
+#### Display/Delete
+
+_Available from the Sketch ▸ Relations ribbon group._
+
 #### Fix
+
+_Available from the Sketch ▸ Relations ribbon group._
+
+#### Fully Define
 
 _Available from the Sketch ▸ Relations ribbon group._
 
@@ -1785,6 +1963,20 @@ _Available from the Sketch ▸ Sketch Tools ribbon group._
 #### Trim
 
 _Available from the Sketch ▸ Sketch Tools ribbon group._
+
+### Transform
+
+#### Move Entities
+
+_Available from the Sketch ▸ Transform ribbon group._
+
+#### Point to Point
+
+_Available from the Sketch ▸ Transform ribbon group._
+
+#### Rotate Entities
+
+_Available from the Sketch ▸ Transform ribbon group._
 
 ## Sketch3D
 

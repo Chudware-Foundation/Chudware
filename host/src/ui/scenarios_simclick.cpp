@@ -285,6 +285,16 @@ static void simClickBuild(SimClickShot& C) {
 
     // ---- internal CFD ports on the same run ----
     step("cfd_form", [](AppState& st) { st.simManager->handleCommand(st, "sim_piping_flow"); return true; });
+    // A drawn run brings its own ports, so pick them for a modelled solid, starting from swapped ones.
+    step("cfd_solid", [=](AppState& st) {
+        auto setup = pipe(st).setupDefinition(Piping::Form::Flow);
+        setup.erase("fluid_source");
+        setup["inlet"]["point"] = {c[0], c[1], c[2]};
+        setup["outlet"]["point"] = {a[0], a[1], a[2]};
+        std::string err;
+        if (!pipe(st).configureSetup(st, Piping::Form::Flow, setup, err)) { simClickFail(err); return false; }
+        return true;
+    });
     press("inlet_tool", "Pick Inlet");
     world("inlet_on_start", a);
     press("outlet_tool", "Pick Outlet");

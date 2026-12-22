@@ -82,6 +82,7 @@ nominal clearance-hole Ø from §1.
 | FDM 3D print | ±0.3…0.5, ±0.2/mm shrink | — | +0.3…0.5 (holes shrink) | Model vertical holes oversize; bridges sag. |
 | SLA / resin | ±0.1…0.2 | — | +0.1…0.2 | Cure shrink; thin features curl. |
 | SLS nylon | ±0.2…0.3 | — | +0.3 | Powder in blind holes; vent them. |
+| DMLS metal | ±0.15…0.3, grows with size | — | per `dfm_check(process="dmls")` | Machine fits, threads and seals; holes print small. |
 | Injection mould | ±0.05…0.1 + 0.4–2% shrink | — | per shrink | Add draft (§7); avoid thick sections (sink). |
 | Sheet-metal bend | ±0.2 over a bend | — | — | Hole ≥ 1.5×t from a bend or it deforms. |
 

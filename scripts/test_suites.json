@@ -258,6 +258,7 @@
       "test_ref_datum_geom",
       "test_splat_renderer",
       "test_label_layout",
+      "test_pipe_geom",
       "test_scalar_probe",
       "test_tess_catchup"
     ],
@@ -460,6 +461,7 @@
       "services/mcp/test_cam_tools.py",
       "services/mcp/test_dfm_reinforce.py",
       "services/mcp/test_dfm_rows_additive.py",
+      "services/mcp/test_dfm_rows_dmls.py",
       "services/mcp/test_dfm_rows_machining.py",
       "services/mcp/test_dfm_rows_molding.py",
       "services/mcp/test_dfm_rows_sheetmetal.py",
