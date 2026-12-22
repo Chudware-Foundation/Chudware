@@ -132,6 +132,8 @@ does not know what a dependency is.
   setup by itself at the first launch, in the background and with no clicks: the copilot
   runtime and every helper program, about 3 GB to download and 11.4 GB on disk. The status bar
   shows it and can pause it (checked by `packaging/windows/check_store_package.ps1`).
+- The Linux packages do the same at the first launch, without root: about 1.4 GB to download and
+  8 GB on disk.
 - A change that makes the app use a new outside program adds it to the lock file in the same
   change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
   Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent

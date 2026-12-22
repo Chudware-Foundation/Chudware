@@ -56,7 +56,7 @@ class TestNotProvisioned:
         assert result["reason"] == "dense_backend_unavailable"
         assert result["fallback"] == "splat_to_mesh"
         assert result["backend"] == "openmvs"
-        assert "OPENMVS_BIN" in result["hint"]
+        assert "Chudware sets it up by itself" in result["hint"]
 
     def test_run_openmvs_not_provisioned(self, monkeypatch):
         _clear_bins(monkeypatch)

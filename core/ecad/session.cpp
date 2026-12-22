@@ -56,6 +56,7 @@ namespace fs = std::filesystem;
 #include "sim/netlist.h"
 #include "sim/sim_cancel.h"
 #include "sim/spice.h"
+#include "util/managed_tools.h"
 
 namespace chudware::ecad {
 
@@ -2110,8 +2111,8 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     if (native_for_kicad)
         warnings.push_back("KiCad CLI is not installed, so Chudware's native filler poured these "
                            "KiCad zones (clearances, priorities and thermal reliefs). KiCad's island "
-                           "removal and per-pad connection overrides may pour slightly differently; "
-                           "install KiCad 10 to fill with KiCad itself.");
+                           "removal and per-pad connection overrides may pour slightly differently. " +
+                           chudware::platform::toolNotReady("KiCad", "Install KiCad 10 to fill with KiCad itself."));
     if (filled_board.contains("zones") && filled_board["zones"].is_array()) {
         zones = (int)filled_board["zones"].size();
         for (const json& z : filled_board["zones"]) {
