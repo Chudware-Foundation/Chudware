@@ -2684,11 +2684,12 @@ void simInteractiveTick(AppState& st) {
                               (I.source.y + I.target.y) * 0.5f);
         // Port wiring tracks a held pointer, not an ImGui drag/drop payload.
         // Consume each input frame and hold over the target before releasing.
+        // A focused window also reports the desktop cursor every frame, so resend the held
+        // position each time or a press or release lands wherever the real mouse is.
+        io.AddMousePosEvent(I.phase < 2 ? I.source.x : I.phase == 2 ? midpoint.x : I.target.x,
+                            I.phase < 2 ? I.source.y : I.phase == 2 ? midpoint.y : I.target.y);
         if (I.phase == 0) {
-            if (!at(I.source)) {
-                io.AddMousePosEvent(I.source.x, I.source.y);
-                return;
-            }
+            if (!at(I.source)) return;
             io.AddMouseButtonEvent(0, true);
             I.phase = 1;
         } else if (I.phase == 1) {

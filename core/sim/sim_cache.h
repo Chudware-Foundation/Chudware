@@ -9,7 +9,6 @@
 
 #include <map>
 #include <cstdint>
-#include <filesystem>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -62,10 +61,6 @@ bool store(Kind kind, const std::string& input_hash, const nlohmann::json& resul
 // process without a .step+ container. Disabled when low_memory_now().
 void set_sidecar_dir(const std::string& dir);
 std::string sidecar_dir();
-
-// Removes the default sidecar directories under `base` whose process has ended. Each is named
-// for one process, so nothing can reuse it. Runs once before the first default directory is used.
-void remove_dead_default_dirs(const std::filesystem::path& base);
 
 // Test / diagnostics.
 void clear();

@@ -218,4 +218,9 @@ struct SavedBuildMember {
     std::string read_matching(const std::string& path, const char* name) const;
 };
 
+// Refuse a zip container someone else wrote (3MF) before a library that sets no limits reads
+// it: too many entries, more than 1 GiB inflated, a compression ratio no model reaches, or an
+// entry that inflates to another size than it states. Throws OpError.
+void check_zip_archive_limits(const std::string& path, const std::string& format_name);
+
 }  // namespace chudware::doc

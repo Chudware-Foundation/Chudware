@@ -27,6 +27,11 @@ constexpr double kPi = 3.14159265358979323846;        // == math.pi
 double radians(double d) { return d * (kPi / 180.0); }
 double degrees(double r) { return r * (180.0 / kPi); }
 
+// Expressions come from files, so both the text and the nesting (parentheses, signs, calls and
+// chained powers) are bounded: the parser recurses once per level.
+constexpr std::size_t kMaxLength = 64 * 1024;
+constexpr int kMaxDepth = 128;
+
 // --- tokenizer ---------------------------------------------------------------
 
 enum class Tok { Num, Name, Op, LParen, RParen, Comma, End };
@@ -117,6 +122,7 @@ class Parser {
 
     double parse() {
         i_ = 0;
+        depth_ = 0;
         double v = parse_add();
         if (cur().kind != Tok::End) {
             throw ExprError("syntax error in '" + orig_ + "': trailing tokens");
@@ -167,7 +173,17 @@ class Parser {
         return v;
     }
 
+    // Every recursion of the grammar passes here.
     double parse_unary() {
+        if (++depth_ > kMaxDepth)
+            throw ExprError("expression is nested more than " + std::to_string(kMaxDepth) +
+                            " levels deep");
+        const double v = parse_signed();
+        --depth_;
+        return v;
+    }
+
+    double parse_signed() {
         if (is_op("-")) { advance(); return -parse_unary(); }
         if (is_op("+")) { advance(); return parse_unary(); }
         return parse_power();
@@ -301,10 +317,13 @@ class Parser {
     const std::string& orig_;
     bool curve_;
     size_t i_ = 0;
+    int depth_ = 0;
 };
 
 // Normalize '^' to '**' textually, exactly like equations._normalize.
 std::string normalize(const std::string& expr) {
+    if (expr.size() > kMaxLength)
+        throw ExprError("expression is longer than " + std::to_string(kMaxLength) + " characters");
     std::string out;
     out.reserve(expr.size() + 8);
     for (char c : expr) {

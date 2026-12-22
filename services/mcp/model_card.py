@@ -102,6 +102,20 @@ def _file_key(p: Path, st) -> str:
 # --------------------------------------------------------------------------- native
 
 
+def read_member(zf: zipfile.ZipFile, name: str, limit: int = _MAX_DOCUMENT_BYTES) -> bytes:
+    """One archive entry, never inflating more than ``limit`` whatever size the entry claims."""
+    out = bytearray()
+    if zf.getinfo(name).file_size <= limit:
+        with zf.open(name) as member:
+            while chunk := member.read(min(1 << 20, limit - len(out) + 1)):
+                out += chunk
+                if len(out) > limit:
+                    break
+            else:
+                return bytes(out)
+    raise ValueError(f"{name} is larger than {limit >> 20} MB")
+
+
 def _native(p: Path, card: dict[str, Any]) -> None:
     with file_lock.open_shared(p) as stream, zipfile.ZipFile(stream) as zf:
         names = set(zf.namelist())
@@ -109,7 +123,7 @@ def _native(p: Path, card: dict[str, Any]) -> None:
         card["kind"] = meta.get("kind") or {"draw+": "drawing", "cam+": "cam"}.get(card["format"])
         card["name"] = meta.get("name")
         if "document.json" in names and zf.getinfo("document.json").file_size <= _MAX_DOCUMENT_BYTES:
-            raw = zf.read("document.json")
+            raw = read_member(zf, "document.json")
             card["content_key"] = hashlib.blake2b(raw, digest_size=8).hexdigest()
             try:
                 doc = json.loads(raw)
@@ -121,7 +135,7 @@ def _native(p: Path, card: dict[str, Any]) -> None:
         if isinstance(cache, dict):
             _cache_fields(cache, card)
         if "cache.aicm" in names and zf.getinfo("cache.aicm").file_size <= _MAX_MESH_BYTES:
-            _aicm_bbox(zf.read("cache.aicm"), card)
+            _aicm_bbox(read_member(zf, "cache.aicm", _MAX_MESH_BYTES), card)
         elif card.get("kind") in ("part", "assembly"):
             card["geometry"] = "no cached mesh in the file (import_part to measure it)"
 
@@ -130,7 +144,7 @@ def _zip_json(zf: zipfile.ZipFile, name: str, names: set[str]) -> Any:
     if name not in names:
         return None
     try:
-        return json.loads(zf.read(name))
+        return json.loads(read_member(zf, name))
     except ValueError:
         return None
 

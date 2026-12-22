@@ -522,3 +522,15 @@ def test_face_sketch_uses_the_engine_frame_and_flips_a_blind_extrude():
     s3 = next(s for s in plan.steps if s.get("id") == "f2")
     assert s3["op"] == "sketch3" and s3["plane"]["origin"] == pytest.approx([3, -5, -4])
     assert next(s for s in plan.steps if s.get("id") == "f3")["plane_flip"] is True
+
+
+def test_text_from_the_file_stays_on_its_macro_line(tmp_path):
+    evil = 'x"\nINJECTED\r\nINJECTED\x0bINJECTED\x85INJECTED'
+    plan = build_plan([dict(_rect("f1", "plane.top", 0, 0, 10, 10), name=evil),
+                       dict(_extrude("f2", "f1", 2), name=evil)], name=evil).as_dict()
+    paths = [write_macro(plan, str(tmp_path / "a.swb"), fallback_step=evil),
+             write_body_macro(evil, evil, str(tmp_path / "b.swb"), reason=evil)]
+    for path in paths:
+        text = open(path, encoding="cp1252").read()
+        assert "INJECTED" in text
+        assert not any(ln.lstrip().startswith("INJECTED") for ln in text.splitlines())

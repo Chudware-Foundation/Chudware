@@ -112,6 +112,7 @@ struct MemStore {
     std::list<std::string> lru;  // most-recent front
     Stats stats;
     std::string sidecar;
+    fs::path cleaned_base;  // temp folder already cleared of ended processes' results
 };
 MemStore& store_state() {
     static MemStore s;
@@ -158,19 +159,36 @@ long long process_id() {
 #endif
 }
 
-constexpr char kDefaultDirPrefix[] = "chudware-sim-cache-";
+constexpr const char* kProcessDirPrefix = "chudware-sim-cache-";
 
-bool process_is_gone(long long pid) {
+bool process_ended(long long pid) {
 #if defined(_WIN32)
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
     if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
-    DWORD code = STILL_ACTIVE;
-    GetExitCodeProcess(process, &code);
+    const bool ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
     CloseHandle(process);
-    return code != STILL_ACTIVE;
+    return ended;
 #else
     return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
 #endif
+}
+
+// Nothing reads a process's own folder after it ends, so the next process to store a result
+// deletes it. Left alone they pile up in the user's temp folder for good.
+void remove_ended_process_dirs(const fs::path& base) {
+    std::error_code ec;
+    const std::string prefix = kProcessDirPrefix;
+    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = doc::native_policy::path_utf8(it->path().filename());
+        if (name.rfind(prefix, 0) != 0) continue;
+        const std::string pid = name.substr(prefix.size());
+        if (pid.empty() || pid.size() > 9 || pid.find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        std::error_code entry_ec;
+        if (!fs::is_directory(it->symlink_status(entry_ec)) || !process_ended(std::stoll(pid)))
+            continue;
+        fs::remove_all(it->path(), entry_ec);
+    }
 }
 
 std::string default_sidecar_dir() {
@@ -188,10 +206,8 @@ std::string default_sidecar_dir() {
     fs::path base = directory("TMPDIR");
     if (base.empty()) base = directory("TEMP");
     if (base.empty()) base = "/tmp";
-    static std::once_flag swept;
-    std::call_once(swept, [&] { remove_dead_default_dirs(base); });
     return doc::native_policy::path_utf8(
-        base / (kDefaultDirPrefix + std::to_string(process_id())));
+        base / (kProcessDirPrefix + std::to_string(process_id())));
 }
 
 // STEP content fingerprint. Failure returns empty so callers disable cache reuse
@@ -497,6 +513,13 @@ bool store(Kind kind, const std::string& input_hash, const json& result) {
         std::lock_guard<std::mutex> lk(st.mtx);
         const std::string& dir = st.sidecar.empty() ? fallback_dir : st.sidecar;
         try {
+            const fs::path folder = fs::u8path(dir);
+            if (doc::native_policy::path_utf8(folder.filename()) ==
+                    kProcessDirPrefix + std::to_string(process_id()) &&
+                st.cleaned_base != folder.parent_path()) {
+                st.cleaned_base = folder.parent_path();
+                remove_ended_process_dirs(st.cleaned_base);
+            }
             write_sidecar(dir, kind, input_hash, result, dumped);  // best-effort
         } catch (...) {
             // Memory publication remains valid; persistence is optional.
@@ -513,23 +536,6 @@ void set_sidecar_dir(const std::string& dir) {
     auto& st = store_state();
     std::lock_guard<std::mutex> lk(st.mtx);
     st.sidecar = dir;
-}
-
-void remove_dead_default_dirs(const fs::path& base) {
-    std::error_code ec;
-    std::vector<fs::path> dead;
-    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = doc::native_policy::path_utf8(it->path().filename());
-        if (name.rfind(kDefaultDirPrefix, 0) != 0) continue;
-        const std::string pid = name.substr(sizeof(kDefaultDirPrefix) - 1);
-        if (pid.empty() || pid.size() > 9 || pid.find_first_not_of("0123456789") != std::string::npos)
-            continue;
-        std::error_code type_ec;
-        if (it->symlink_status(type_ec).type() == fs::file_type::directory &&
-            process_is_gone(std::stoll(pid)))
-            dead.push_back(it->path());
-    }
-    for (const fs::path& path : dead) fs::remove_all(path, ec);
 }
 
 std::string sidecar_dir() {

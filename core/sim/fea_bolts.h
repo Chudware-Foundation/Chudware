@@ -1,0 +1,58 @@
+// core/sim/fea_bolts.h — preloaded bolts in a contact study (study.bolts, contracts/design_calc.md).
+//
+// The bolt is not meshed. Its head and nut seats are coupled to the clamped parts and joined
+// by a spring with the real stiffness of that bolt, from the same thread and grade tables the
+// hand calculators use (mechanical/fasteners.h). Two solves follow the two things that happen
+// to a real joint: it is tightened to the preload with no other load, then the working loads
+// act while the bolt keeps the length it had. So the bolt picks up only its share of a pull,
+// the parts lose clamp, and an overloaded joint opens, none of it assumed.
+//
+// Clamped faces grip instead of sliding freely; the friction that takes is reported against
+// what the clamp can supply, which is the test of whether the grip was real.
+#pragma once
+
+#include <functional>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include <Eigen/Dense>
+#include <nlohmann/json.hpp>
+
+#include "sim/fea_static.h"
+
+namespace chudware::sim {
+
+struct BoltSpec {
+    std::string name, size, grade;
+    Eigen::Vector3d head = Eigen::Vector3d::Zero();  // on the bolt axis, on the face under the head
+    Eigen::Vector3d nut = Eigen::Vector3d::Zero();   // the same under the nut, or where the thread starts
+    bool tapped = false;
+    double d = 0.0, seat_radius = 0.0, engagement = 0.0;  // mm
+    double preload = 0.0, area = 0.0, proof = 0.0;        // N, mm^2, MPa
+    double k_axial = 0.0, k_side = 0.0;                   // N/mm
+};
+
+// {"head", "nut", "size", "grade"?, "preload_n"? | "torque_nm"? + "nut_factor"?, "tapped"?,
+//  "engagement_mm"?, "washers"?, "name"?}. False with a reason a user can act on.
+bool parse_bolts(const nlohmann::json& bolts, std::vector<BoltSpec>& out, std::string& error);
+
+// Area each node carries on the exterior faces lying wholly inside a node set (n values).
+using FaceWeights = std::function<std::vector<double>(const std::unordered_set<int>&)>;
+
+// Ties the bolt to its two seats, ready for the tightening solve.
+bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights,
+               FeaBolt& out, std::string& error);
+
+// Tighten, then load. `report` gets the result's "bolts" block; `tightened` the contact state
+// before the working loads. With no working load the tightened state is the answer.
+FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa,
+                             double nu, double yield_mpa, const std::vector<int>& fixed_nodes,
+                             const std::vector<double>& nodal_forces, int nodes_per_elem,
+                             const std::vector<BondSpring>& bond_springs,
+                             const std::vector<ContactSpring>& contact_springs, FeaContactOptions options,
+                             const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
+                             FeaContactReport& tightened, FeaContactReport& loaded, nlohmann::json& report,
+                             const SimCancelToken& cancel_token = {}, const FeaMaterials& materials = {});
+
+}  // namespace chudware::sim

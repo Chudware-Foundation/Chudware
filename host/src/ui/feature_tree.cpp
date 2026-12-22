@@ -1833,6 +1833,8 @@ static RowResult featureRow(RowCtx& c, AppState& st) {
                                 chudware::util::projectRootFor(nullptr, base));
                             if (found.found)
                                 importSrcPath = chudware::util::nativeUtf8(found.path);
+                            else if (chudware::util::networkRefRefused(importSrcPath, base))
+                                importSrcPath.clear();
                         }
                     }
                     break;

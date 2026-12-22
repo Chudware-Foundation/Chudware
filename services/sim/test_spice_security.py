@@ -164,3 +164,78 @@ def test_encoded_eda_labels_restore_original_probe_results():
     result = simulate_ngspice(data, {"analyses": [{"type": "op"}],
                                    "probes": ["V(/VCC)", "V(N$2)", "I(V$source)"]})
     assert result["op"] == pytest.approx({"V(/VCC)": 5, "V(N$2)": 2.5, "I(V$source)": -0.0025})
+
+
+HIDDEN = ["*#echo CW_RAN", "  *# echo CW_RAN", "*\n+ #echo CW_RAN", ";#echo CW_RAN", "$ #echo CW_RAN",
+          "#echo CW_RAN", "//#echo CW_RAN", "\ufeff*#echo CW_RAN", "\u00a0*#echo CW_RAN"]
+
+
+def _library_deck(tmp_path, text):
+    library = tmp_path / "vendor.lib"
+    library.write_text(".subckt DEMO n g\nRin n g 1k\n.ends DEMO\n" + text + "\n", encoding="utf-8")
+    data = circuit()
+    data["includes"] = [str(library)]
+    data["xdevices"] = [{"name": "X1", "nodes": ["n", "0"], "subckt": "DEMO"}]
+    return emit_deck(data, {"analyses": [{"type": "op"}]})
+
+
+def _kicad_deck(tmp_path, text):
+    from services.installer.ngspice_backend import prepare_kicad_netlist
+    (tmp_path / "vendor.lib").write_text(".model DM D(IS=1e-12)\n" + text + "\n", encoding="utf-8")
+    return (prepare_kicad_netlist('.include "vendor.lib"\nV1 in 0 1\nR1 in 0 1k\n' + text + "\n",
+                                  str(tmp_path)) + ".op\n.end\n")
+
+
+@pytest.mark.parametrize("text", HIDDEN)
+def test_comments_of_untrusted_text_never_reach_the_solver(tmp_path, text):
+    from services.installer import ngspice_backend as ng
+    for deck in (_library_deck(tmp_path, text), _kicad_deck(tmp_path, text)):
+        assert "CW_RAN" not in deck or text.startswith("*\n+")
+        assert not any(ln.lstrip().startswith(("*#", ";", "$", "#", "//")) for ln in deck.splitlines())
+        if ng.ngspice_available():
+            try:
+                _raw, output = ng._run_ngspice(deck, want_raw=True)
+            except ng.NgspiceError as exc:
+                output = str(exc)
+            assert not any(ln.strip().lower() == "cw_ran" for ln in output.splitlines())
+
+
+@pytest.mark.parametrize("text", [
+    ".model p d_process(process_file=x)", ".model p D_COSIM(simulation=x)", ".model p\n+ d_cosim(simulation=x)",
+    '.model f filesource(file="//host/share/x")', ".model f filesource(file=\\\\host\\share\\x)",
+    "\ufeff.control", "!shell", "V1\x00 a 0 1"])
+def test_untrusted_text_cannot_name_programs_or_other_computers(tmp_path, text):
+    from services.installer.ngspice_backend import NgspiceError
+    with pytest.raises(ValueError):
+        _library_deck(tmp_path, text)
+    with pytest.raises(NgspiceError):
+        _kicad_deck(tmp_path, text)
+
+
+def test_includes_on_other_computers_are_not_opened(tmp_path, monkeypatch):
+    import builtins
+    from services.installer import ngspice_backend as ng
+
+    def no_open(path, *args, **kwargs):
+        raise AssertionError(f"opened {path}")
+
+    data = circuit()
+    data["includes"] = [r"\\host\share\vendor.lib"]
+    monkeypatch.setattr(builtins, "open", no_open)
+    with pytest.raises(ValueError, match="network path"):
+        emit_deck(data, {"analyses": [{"type": "op"}]})
+    for path in ("//host/share/x.lib", r"\\\\host\\share\\x.lib", r"/\\host/share/x.lib"):
+        with pytest.raises(ng.NgspiceError, match="network path"):
+            ng.prepare_kicad_netlist(f'.include "{path}"\n', str(tmp_path))
+    # A project opened from a share keeps its libraries on that share.
+    with pytest.raises(AssertionError, match="opened"):
+        monkeypatch.setattr(ng.os.path, "realpath", lambda path: path)
+        ng.prepare_kicad_netlist('.include "//nas/work/lib/x.lib"\n', "//NAS/work/board")
+
+
+def test_continuations_follow_the_card_they_belong_to(tmp_path):
+    from services.installer.ngspice_backend import prepare_kicad_netlist
+    deck = prepare_kicad_netlist(
+        "V1 in 0 1\n.tran 1u 1m\n+ uic\n.model DM D(\n* note\n+ IS=1e-12)\n", str(tmp_path))
+    assert "uic" not in deck
+    assert ".model DM D(\n+ IS=1e-12)" in deck

@@ -217,7 +217,9 @@ A sub-sheet's `Sheet` gains a `kicad` object with the same keys as the root `kic
 revision v2 (`uuid`, `version`, `generator`, `generator_version`, `extra`, `lib_symbols`) for
 its own file. A sheet whose file is not read (missing on disk, or inline text) carries
 `"kicad_missing": true`, stays empty, and the import adds the warning
-`kicad_missing_sheet: <path>`; a file that includes itself adds `kicad_sheet_cycle: <path>`.
+`kicad_missing_sheet: <path>`; a file that includes itself adds `kicad_sheet_cycle: <path>`;
+one on a network share the root sheet is not on is not opened and adds
+`kicad_network_sheet_refused: <path>`.
 
 **Shared sheet files.** KiCad can show one file through several sheet symbols. Each instance
 is its own `Sheet` with a full copy of the file's objects, so the netlist, ERC and board sync

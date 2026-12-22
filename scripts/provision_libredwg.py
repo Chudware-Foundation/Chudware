@@ -10,7 +10,7 @@ fetches the SHA256-pinned upstream release onto the user's own machine:
 * Windows: unpacks the upstream win64 binary zip.
 
 The result lands in ``<appdata>/Chudware/tools/libredwg/bin``, which both the C++ core and
-the Python helpers search after ``PATH``. A distro/Homebrew ``libredwg`` on PATH needs no
+the Python helpers search before ``PATH``. A distro/Homebrew ``libredwg`` on PATH needs no
 provisioning.
 """
 from __future__ import annotations

@@ -52,6 +52,10 @@ void afterFileWritten(const std::string& path);
 // empty/invalid paths and in the browser build (workspace paths are server-side).
 void revealInFileManager(const std::string& path);
 
+// Whether `path` is an existing document on this computer: an absolute path, never a network
+// one, of a type its viewer only shows. For paths that came with a part record or a file.
+bool localDocumentFile(const std::string& path);
+
 // Open a local file/directory with the OS default handler, never through a shell.
 // Relative paths resolve against cwd, not as opener options or URL schemes. Returns
 // false on invalid input or launch failure; unavailable in the browser build.
