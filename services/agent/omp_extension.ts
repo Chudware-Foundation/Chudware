@@ -838,8 +838,9 @@ export default async function cadExtension(pi: ExtensionAPI) {
         .slice(0, 3).map(item => item.candidate);
       return close.length ? `\`${name}\` is not a CAD tool. Closest: ${close.join(", ")}. Use list_tool_categories to discover tools.` : undefined;
     }
-    if (session.getMountedToolCommandNames().includes(name) || session.agent.state.tools.some((tool: any) => tool.name === name))
-      return undefined;
+    if (session.getMountedToolCommandNames().includes(name)) return undefined;
+    if (session.agent.state.tools.some((tool: any) => tool.name === name))
+      return `\`${name}\` is on, but it is not a shell command. Call it directly as a tool, or as \`await tool.${name}({...})\` in Eval.`;
     try {
       const enable = session.getToolByName("enable_tools");
       if (!enable) throw new Error("CAD tool activation unavailable");
