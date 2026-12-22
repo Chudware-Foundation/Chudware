@@ -346,6 +346,18 @@ void addElementsChip(std::vector<OutcomeChip> &chips, const Study &s) {
                      kit::Tone::Neutral, "Elements in the solved mesh."});
 }
 
+void drawEngineWarnings(const Study &s) {
+  for (const auto &w : s.warnings) {
+    // "mesh_shape: the mesh ..." carries a code for agents; people read the sentence.
+    std::size_t start = w.find_first_not_of("abcdefghijklmnopqrstuvwxyz_");
+    start = start != std::string::npos && start > 0 && w.compare(start, 2, ": ") == 0 ? start + 2 : 0;
+    std::string text = w.substr(start);
+    if (start > 0 && !text.empty())
+      text[0] = (char)std::toupper((unsigned char)text[0]);
+    kit::inlineStatus(text.c_str(), kit::Tone::Warn);
+  }
+}
+
 // Collapsed "Mesh & solver" disclosure: what the solver actually ran (transparency).
 void drawMeshSolverCard(const Study &s) {
   if (s.nNodes <= 0 && s.nElems <= 0 && s.nDof <= 0 && s.solverNotes.empty())
@@ -911,15 +923,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                       "Compare peak stress on finer meshes before relying on "
                       "the safety factor.",
                       kit::Tone::Neutral);
-  for (const auto &w : s.warnings) {
-    // "mesh_shape: the mesh ..." carries a code for agents; people read the sentence.
-    std::size_t start = w.find_first_not_of("abcdefghijklmnopqrstuvwxyz_");
-    start = start != std::string::npos && start > 0 && w.compare(start, 2, ": ") == 0 ? start + 2 : 0;
-    std::string text = w.substr(start);
-    if (start > 0 && !text.empty())
-      text[0] = (char)std::toupper((unsigned char)text[0]);
-    kit::inlineStatus(text.c_str(), kit::Tone::Warn);
-  }
+  drawEngineWarnings(s);
   if (!s.banner.empty())
     kit::inlineStatus(("Qualitative result: " + s.banner).c_str(),
                       kit::Tone::Warn);
@@ -1295,6 +1299,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     addElementsChip(chips, s);
     drawOutcomeCard(status, chips, verdict);
   }
+  drawEngineWarnings(s);
 
   drawResultAnalysis(st, s);
   if (s.type == StudyType::Buckling && haveRes) {
