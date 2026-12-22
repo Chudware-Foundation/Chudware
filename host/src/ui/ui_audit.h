@@ -26,6 +26,12 @@
 //    by a narrower clip rect the code pushed itself (tab bars, canvases), ImGui's own span-to-edge
 //    widgets (Selectable/CollapsingHeader end at WorkRect + half the item spacing).
 //    Findings need two recorded frames (auto-resize lag).
+//  * Cut text — the hooks never see plain text (its item ID is 0) or text a widget draws itself, so
+//    the glyphs in each covered window's draw list are matched back to the font by atlas UV, joined
+//    into lines and compared with the clip rectangle they were drawn under. A line the clip slices
+//    or drops is a finding; text that wraps or ends in "..." is not. Not checked: text scrolled out
+//    of view, windows that scroll sideways, the text field being typed in, tooltips.
+//  * Overlapping text — two different lines of one window drawn over each other.
 // Each finding gets its ID-stack path from ImGui's ID Stack Tool machinery (DebugHookIdInfo), driven
 // here one stack level per frame for the finding's ID, so no pointer movement is involved.
 //
@@ -47,7 +53,7 @@ namespace ui::audit {
 
 // Window classes an audit reports on (bit flags; root windows are classified by name/flags).
 enum Region : unsigned {
-    RegionLeftPane = 1u << 0,  // FeatureManager##LeftPane: Simulation Manager + every study form
+    RegionLeftPane = 1u << 0,  // the left column: FeatureManager, Simulation Manager + every study form
     RegionRibbon   = 1u << 1,  // ##RibbonBar
     RegionViewport = 1u << 2,  // the central Viewport window (3D HUD/legend, Hydraulics canvas)
     RegionFloating = 1u << 3,  // popups, modals and every other floating window (dialogs, HUDs)
@@ -73,6 +79,8 @@ bool active();
 // {name, conflicts:[{window, root_window, id, count, label, item_label, id_path, frames,
 //                    items:[{window, rect, label}]}],
 //  overflows:[{window, root_window, id, rect, clip_x, overflow_px, label, item_label, id_path, frames}],
+//  cut_text:[{window, root_window, text, rect, clip, px}], text_overlaps:[{..., over}],
+//  shortened_text:[lines ending in "...", information only],
 //  frames, seconds, items_seen, windows_seen, windows:[root window names], truncated}
 const nlohmann::json& lastResult();
 

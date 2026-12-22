@@ -26,6 +26,7 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -42,12 +43,16 @@ namespace scenario_detail {
 // panel and the Results nodes, the EM, Topology, Piping and Hydraulics panels (every form and
 // the central Schematic / Plots / 3D views) and the Evaluate dialogs. Per state: wait until the
 // engine and panels are idle, settle, run a ui::audit pass (ImGui test-engine item hooks see every
-// item of every window: ID conflicts + horizontally clipped items, no pointer involved), capture
+// item of every window: ID conflicts + horizontally clipped items, plus rendered text that is cut off
+// or drawn over other text; no pointer involved), capture
 // scratch/simaudit/<nn>_<state>.png and rewrite scratch/simaudit/report.json {states:[{name,
 // conflicts, overflows, items_seen, ...}], skipped, totals}. One "simaudit: <state> conflicts=N"
-// line per state; the process exits non-zero when any ID conflict was found (or setup failed).
+// line per state; the process exits non-zero when anything was found (or setup failed).
 // CHUDWARE_SIMAUDIT_FRAMES: frames recorded per state (default 4); CHUDWARE_SIMAUDIT_MAX_FRAMES:
 // per-state cap including ID-stack path resolution (default 240, 0 = unlimited).
+// CHUDWARE_SIMAUDIT_ONLY: comma-separated parts of state names to audit (the others are still
+// entered, since later states build on them). CHUDWARE_SIMAUDIT_PANE=min: audit with the Simulation
+// Manager column at its narrowest.
 enum class SaEnter { Done, Again, Skip };
 struct SimAuditShot;
 using SaEnterFn = std::function<SaEnter(AppState&, ui::SimManager&, SimAuditShot&)>;
@@ -65,6 +70,9 @@ struct SimAuditShot {
     bool init = false, want = false, done = false, failed = false, motionOk = false;
     int setup = 0, stage = 0, settle = 0, sub = 0, captureWait = 0, idleFrames = 0, shotNo = 0;
     int lastRibbonTab = -1, auditFrames = 4, maxFrames = 240, totalConflicts = 0, totalOverflows = 0;
+    int totalCut = 0, totalOverlaps = 0;
+    bool narrowPane = false;
+    std::vector<std::string> only;
     int studyBefore = 0;
     double waitStart = 0.0, subStart = 0.0, t0 = 0.0;
     size_t idx = 0;
@@ -87,6 +95,8 @@ constexpr double kSaIdleTimeoutS = 20.0;
 static void saWriteReport(SimAuditShot& A) {
     A.report["total_conflicts"] = A.totalConflicts;
     A.report["total_overflows"] = A.totalOverflows;
+    A.report["total_cut_text"] = A.totalCut;
+    A.report["total_text_overlaps"] = A.totalOverlaps;
     std::error_code ec;
     std::filesystem::create_directories(A.dir, ec);
     std::ofstream out(A.dir + "/report.json", std::ios::trunc);
@@ -1056,12 +1066,20 @@ void simAuditTick(AppState& st) {
             std::filesystem::create_directories(A.dir, ec);
             if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_FRAMES")) A.auditFrames = std::max(1, std::atoi(f));
             if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_MAX_FRAMES")) A.maxFrames = std::max(0, std::atoi(f));
+            if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_PANE")) A.narrowPane = std::strcmp(f, "min") == 0;
+            if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_ONLY")) {
+                std::stringstream names(f);
+                for (std::string n; std::getline(names, n, ',');)
+                    if (!n.empty()) A.only.push_back(n);
+            }
             A.t0 = pipingNow();
             A.report = {{"scenario", "simaudit"},
                         {"ok", false},
                         {"audit", {{"detector", "imgui_test_engine_item_hooks"},
                                    {"frames", A.auditFrames},
-                                   {"max_frames", A.maxFrames}}},
+                                   {"max_frames", A.maxFrames},
+                                   {"scale", ui::uiScale},
+                                   {"narrow_pane", A.narrowPane}}},
                         {"states", nlohmann::json::array()},
                         {"skipped", nlohmann::json::array()},
                         {"total_conflicts", 0},
@@ -1094,7 +1112,7 @@ void simAuditTick(AppState& st) {
     }
     if (A.idx >= A.steps.size()) {
         if (st.simManager) st.simManager->shotForcePicker = false;
-        A.report["ok"] = A.totalConflicts == 0 && A.totalOverflows == 0;
+        A.report["ok"] = A.totalConflicts == 0 && A.totalOverflows == 0 && A.totalCut == 0 && A.totalOverlaps == 0;
         A.report["seconds"] = std::round((pipingNow() - A.t0) * 10.0) / 10.0;
         A.done = true;
         return;
@@ -1106,6 +1124,9 @@ void simAuditTick(AppState& st) {
     A.idleFrames = 0;
     ui::SimManager& sm = *st.simManager;
     const SaStep& step = A.steps[A.idx];
+    // One pixel wide: the column's own minimum width decides.
+    if (const ImGuiWindow* pane = A.narrowPane ? ImGui::FindWindowByName("SimulationManager##LeftPane") : nullptr)
+        ImGui::SetWindowSize(pane->Name, ImVec2(1.0f, pane->SizeFull.y));
 
     switch (A.stage) {
         case 0:  // the engine and panels go idle first (newStudy refuses while an RPC is in flight)
@@ -1150,6 +1171,13 @@ void simAuditTick(AppState& st) {
             return;
         }
         case 3: {  // audit
+            if (!A.only.empty() && std::none_of(A.only.begin(), A.only.end(), [&](const std::string& n) {
+                    return step.name.find(n) != std::string::npos; })) {
+                ++A.idx;
+                A.stage = 0;
+                A.waitStart = 0.0;
+                return;
+            }
             ui::audit::AuditOptions o;
             o.regions = ui::audit::RegionLeftPane | ui::audit::RegionFloating | step.regions;
             if (st.ribbonTab != A.lastRibbonTab) {  // each ribbon tab is reported once
@@ -1171,9 +1199,14 @@ void simAuditTick(AppState& st) {
             if (!A.note.empty()) res["note"] = A.note;
             const int nc = (int)res.value("conflicts", nlohmann::json::array()).size();
             const int no = (int)res.value("overflows", nlohmann::json::array()).size();
+            const int ncut = (int)res.value("cut_text", nlohmann::json::array()).size();
+            const int nover = (int)res.value("text_overlaps", nlohmann::json::array()).size();
             A.totalConflicts += nc;
             A.totalOverflows += no;
-            std::printf("simaudit: %s conflicts=%d overflows=%d items_seen=%d%s%s%s\n", step.name.c_str(), nc, no,
+            A.totalCut += ncut;
+            A.totalOverlaps += nover;
+            std::printf("simaudit: %s conflicts=%d overflows=%d cut_text=%d text_overlaps=%d items_seen=%d%s%s%s\n",
+                        step.name.c_str(), nc, no, ncut, nover,
                         res.value("items_seen", 0), res.value("truncated", false) ? " (capped)" : "",
                         A.note.empty() ? "" : " note: ", A.note.c_str());
             std::fflush(stdout);
@@ -1209,12 +1242,14 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
     if (A.done && A.capture.empty() && A.queued.empty()) {
         if (A.failed) A.report["ok"] = false;
         saWriteReport(A);
-        std::printf("simaudit: total_conflicts=%d total_overflows=%d states=%zu skipped=%zu report=%s/report.json\n",
-                    A.totalConflicts, A.totalOverflows, A.report["states"].size(), A.report["skipped"].size(),
+        std::printf("simaudit: total_conflicts=%d total_overflows=%d total_cut_text=%d total_text_overlaps=%d "
+                    "states=%zu skipped=%zu report=%s/report.json\n",
+                    A.totalConflicts, A.totalOverflows, A.totalCut, A.totalOverlaps, A.report["states"].size(), A.report["skipped"].size(),
                     A.dir.c_str());
         std::fflush(stdout);
         const int idConflicts = ui::audit::idAuditFinish();  // CHUDWARE_IDAUDIT summary (0 when off)
-        if (A.failed || A.totalConflicts > 0 || A.totalOverflows > 0 || idConflicts > 0) {
+        if (A.failed || A.totalConflicts > 0 || A.totalOverflows > 0 || A.totalCut > 0 || A.totalOverlaps > 0 ||
+            idConflicts > 0) {
             std::fflush(nullptr);
             core::framestats::flushReport();
             std::_Exit(EXIT_FAILURE);
