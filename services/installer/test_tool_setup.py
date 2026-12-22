@@ -143,6 +143,10 @@ def test_the_users_own_copy_is_used_instead(world, tmp_path, monkeypatch):
     assert entries == [str(own), str(tool_setup.tools_root() / "alpha" / "bin")]
     assert shutil.which("alpha") and Path(shutil.which("alpha")).parent == own
 
+    # OpenFOAM: the app may refuse the user's build, so ours is installed all the same.
+    tool_setup.catalogue()[0]["always"] = True
+    assert tool_setup.run()["installed"] == 1
+
 
 def test_pausing_stops_and_a_time_limit_leaves_the_rest_for_the_app(world):
     world.add("alpha")

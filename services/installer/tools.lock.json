@@ -745,6 +745,7 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "windows-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later AND LicenseRef-Microsoft-MPI",
@@ -1049,6 +1050,7 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "linux-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later; its libraries: Open MPI, hwloc, libevent, PMIx and bzip2 (BSD-style), Scotch (CeCILL-C), libnuma (LGPL-2.1), MUNGE (LGPL-3.0 and GPL-3.0)",

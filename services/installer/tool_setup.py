@@ -108,7 +108,11 @@ def installed_copy(tool: dict[str, Any]) -> str | None:
 
 
 def user_copy(tool: dict[str, Any]) -> bool:
-    """Whether the user already has this program, on PATH or where :func:`expose` adds it."""
+    """Whether the user already has this program, on PATH or where :func:`expose` adds it.
+
+    Never for an ``always`` tool: the app tests which build is right and may refuse theirs."""
+    if tool.get("always"):
+        return False
     if any(shutil.which(name, path=_outside_path()) for name in tool.get("commands", ())):
         return True
     return installed_copy(tool) is not None

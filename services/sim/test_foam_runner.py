@@ -250,10 +250,41 @@ def test_parallel_runs_use_the_unpacked_mpi(tmp_path, monkeypatch):
     _stub_install(tmp_path / "tools/openfoam" / fr._MANAGED_PROJECT)
     launcher = tmp_path / "tools/openfoam/usr/bin/mpirun.openmpi"
     launcher.parent.mkdir(parents=True)
-    launcher.write_text('#!/bin/sh\necho "$OPAL_PREFIX|$OMPI_MCA_mca_base_component_path|$*"\n')
+    launcher.write_text('#!/bin/sh\necho "$OPAL_PREFIX|$OMPI_MCA_mca_base_component_path|'
+                        '$OMPI_MCA_btl_vader_backing_directory|$*"\n')
     launcher.chmod(0o755)
     lines: list[str] = []
     fr.LinuxRunner().run(str(tmp_path), "simpleFoam", np=2, on_line=lines.append)
     usr = tmp_path / "tools/openfoam/usr"
     assert lines == [f"{usr}|{usr}/lib/x86_64-linux-gnu/openmpi/lib/openmpi3|"
-                     "-np 2 simpleFoam -parallel"]
+                     f"{tmp_path}|-np 2 simpleFoam -parallel"]
+
+
+def test_windows_falls_back_to_the_build_setup_installed(tmp_path, monkeypatch):
+    """The same check runs on Windows; run here with its file layout, not with its programs."""
+    def native(root: Path) -> Path:
+        project = root / "OpenFOAM-v2412"
+        (project / "platforms/win64/bin").mkdir(parents=True)
+        (project / "platforms/win64/bin/simpleFoam.exe").touch()
+        return project
+
+    own, ours = native(tmp_path / "own"), native(tmp_path / "tools/openfoam")
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(tmp_path / "own"))
+    monkeypatch.setattr(fr.NativeRunner, "available", lambda self: self._checked or self._discover())
+    monkeypatch.setattr("services.paths.appdata_root", lambda: tmp_path / "data")
+    good = {str(ours)}
+
+    def check_build(run):
+        if run.__self__._proj_dir not in good:
+            raise fr.FoamError("simpleFoam", -1, "channel flow is wrong")
+
+    monkeypatch.setitem(sys.modules, "services.sim.foam_check",
+                        types.SimpleNamespace(check_build=check_build))
+    runner = fr.NativeRunner()
+    runner.require_sound()
+    assert (runner._proj_dir, list(runner._refused)) == (str(ours), [str(own)])
+
+    good.clear()                                    # nothing left to offer: say so plainly
+    with pytest.raises(fr.FoamError, match="wrong .*own fails too|own OpenFOAM fails too"):
+        fr.NativeRunner().require_sound()
