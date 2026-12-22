@@ -635,6 +635,16 @@ def _missing() -> list[dict[str, Any]]:
     return [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)]
 
 
+def _copilot_missing() -> bool:
+    """Whether setup will download the copilot runtime."""
+    from services.agent import omp_runtime
+
+    try:
+        return omp_runtime.locate() is None
+    except omp_runtime.OmpRuntimeError:  # CHUDWARE_OMP_BIN names no program: nothing to download
+        return False
+
+
 def run(*, deadline: float | None = None,
         announce: Callable[[str], None] = lambda _text: None,
         copilot: Callable[[], dict[str, Any]] | None = None,
@@ -714,12 +724,14 @@ def start_background() -> threading.Thread | None:
     before the process starts other threads: on Windows it loads the tool registry on the calling
     thread when there is something to set up."""
     global _stacks
-    from services.agent import omp_runtime, request_context
+    from services.agent import request_context
 
     if request_context.in_cell() or switched_off() or not _claim_setup():
         return None
 
     def work() -> None:
+        from services.agent import omp_runtime
+
         try:
             while paused():
                 time.sleep(2)
@@ -755,7 +767,7 @@ def start_background() -> threading.Thread | None:
     # reply about 0.9 s at every app start, so the warm-up's thread loads it there. So it does
     # on Windows once everything is installed: the setup thread then loads no library, and the
     # import held back the first reply of every start (20 s in the Store version).
-    if PRELOAD_REGISTRY and (omp_runtime.locate() is None or _missing()):
+    if PRELOAD_REGISTRY and (_copilot_missing() or _missing()):
         import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)

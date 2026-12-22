@@ -384,6 +384,14 @@ def test_setup_loads_the_tool_registry_before_its_thread_starts(
     assert tool_setup.status()["state"] == ("ready" if missing == "tool" else "idle")
 
 
+def test_a_wrong_copilot_override_does_not_stop_the_worker(world, prepared, monkeypatch, tmp_path):
+    """The worker calls start_background() before it serves: an error there ends the worker."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", True)
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(tmp_path / "missing"))
+    _background()
+    assert prepared == [True]
+
+
 @pytest.mark.parametrize("second", ["ready", "failed"])
 def test_setup_is_not_ready_while_the_copilot_is_missing(world, monkeypatch, second):
     """A copilot install that fails beside the tools is tried again after them, and setup
