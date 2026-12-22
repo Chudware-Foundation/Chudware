@@ -3,6 +3,7 @@
 #include "cam/ocl_bridge.h"
 
 #include "cam/geometry.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +11,6 @@
 
 #ifdef CHUDWARE_WITH_OCL
 #include "ballcutter.hpp"
-#include "batchdropcutter.hpp"
 #include "bullcutter.hpp"
 #include "ccpoint.hpp"
 #include "clpoint.hpp"
@@ -88,6 +88,85 @@ double clamp_threads() {
     return n > 1 ? n - 1 : 1;
 }
 
+// The triangles a cutter of radius `reach` can touch from each cell of an XY grid, highest
+// first, so a drop can stop at the first triangle that lies below the cutter.
+//
+// OpenCAMLib's BatchDropCutter copies a list of the nearby triangles for every point, drops
+// against all of them, and wakes a thread per core for every batch. A draped path is many
+// small batches, and over nine tenths of its CPU time went into threads waiting for each other.
+class DropGrid {
+public:
+    DropGrid(const ocl::STLSurf& surf, double reach) {
+        for (const ocl::Triangle& t : surf.tris) tris_.push_back(&t);
+        std::stable_sort(tris_.begin(), tris_.end(), [](const auto* a, const auto* b) {
+            return a->bb.maxpt.z > b->bb.maxpt.z;
+        });
+        double hi_x = -1e300, hi_y = -1e300;
+        for (const ocl::Triangle* t : tris_) {
+            x0_ = std::min(x0_, t->bb.minpt.x - reach);
+            y0_ = std::min(y0_, t->bb.minpt.y - reach);
+            hi_x = std::max(hi_x, t->bb.maxpt.x + reach);
+            hi_y = std::max(hi_y, t->bb.maxpt.y + reach);
+        }
+        constexpr double kMaxCells = 256.0;  // along one side
+        cell_ = std::max({reach * 0.5, (hi_x - x0_) / kMaxCells, (hi_y - y0_) / kMaxCells});
+        // Coarser cells until the lists stay in proportion to the mesh.
+        for (;; cell_ *= 2.0) {
+            nx_ = static_cast<int>((hi_x - x0_) / cell_) + 1;
+            ny_ = static_cast<int>((hi_y - y0_) / cell_) + 1;
+            std::size_t entries = 0;
+            for (const ocl::Triangle* t : tris_) {
+                const Cells c = cells(*t, reach);
+                entries += static_cast<std::size_t>(c.i1 - c.i0 + 1) * (c.j1 - c.j0 + 1);
+            }
+            if (entries <= 32 * tris_.size() + 65536 || nx_ * ny_ == 1) break;
+        }
+        start_.assign(static_cast<std::size_t>(nx_) * ny_ + 1, 0);
+        const auto each_cell = [&](auto&& visit) {
+            for (std::size_t k = 0; k < tris_.size(); ++k) {
+                const Cells c = cells(*tris_[k], reach);
+                for (int j = c.j0; j <= c.j1; ++j)
+                    for (int i = c.i0; i <= c.i1; ++i)
+                        visit(static_cast<std::size_t>(j) * nx_ + i, k);
+            }
+        };
+        each_cell([&](std::size_t cell, std::size_t) { ++start_[cell + 1]; });
+        for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
+        items_.resize(start_.back());
+        std::vector<std::size_t> next(start_.begin(), start_.end() - 1);
+        each_cell([&](std::size_t cell, std::size_t k) { items_[next[cell]++] = tris_[k]; });
+    }
+
+    // The tip height of `cutter` dropped at (x, y) from below: `floor` where it touches nothing.
+    double drop(const ocl::MillingCutter& cutter, double x, double y, double floor) const {
+        const int i = index(x, x0_), j = index(y, y0_);
+        if (i < 0 || j < 0 || i >= nx_ || j >= ny_) return floor;
+        const std::size_t cell = static_cast<std::size_t>(j) * nx_ + i;
+        ocl::CLPoint cl(x, y, floor);
+        for (std::size_t k = start_[cell]; k < start_[cell + 1] && cl.below(*items_[k]); ++k)
+            if (cutter.overlaps(cl, *items_[k])) cutter.dropCutter(cl, *items_[k]);
+        return cl.z;
+    }
+
+private:
+    struct Cells { int i0, i1, j0, j1; };
+    int index(double v, double origin) const {
+        // Clamped before the cast: a pattern point can be far outside the part.
+        return static_cast<int>(std::floor(std::clamp((v - origin) / cell_, -1.0, 1e6)));
+    }
+    Cells cells(const ocl::Triangle& t, double reach) const {
+        return {std::max(0, index(t.bb.minpt.x - reach, x0_)),
+                std::min(nx_ - 1, index(t.bb.maxpt.x + reach, x0_)),
+                std::max(0, index(t.bb.minpt.y - reach, y0_)),
+                std::min(ny_ - 1, index(t.bb.maxpt.y + reach, y0_))};
+    }
+
+    std::vector<const ocl::Triangle*> tris_, items_;  // items_: the cells' lists, one after another
+    std::vector<std::size_t> start_;                  // where each cell's list starts
+    double x0_ = 1e300, y0_ = 1e300, cell_ = 1.0;
+    int nx_ = 1, ny_ = 1;
+};
+
 }  // namespace
 
 struct OclSurface::Impl {
@@ -97,7 +176,7 @@ struct OclSurface::Impl {
     std::vector<std::unique_ptr<ocl::MillingCutter>> parts;
     const ocl::MillingCutter* cutter = nullptr;
     double lift = 0.0;  // the grown cutter's tip sits this far below the real tool's tip
-    std::unique_ptr<ocl::BatchDropCutter> batch;
+    std::unique_ptr<DropGrid> grid;
     std::unique_ptr<ocl::Waterline> water;  // built on first use: its two k-d trees cost
 
     template <class C, class... A>
@@ -179,11 +258,7 @@ std::unique_ptr<OclSurface> OclSurface::make(const TriMesh& mesh, const Tool& to
                                              ocl::Point(w.x, w.y, w.z)));
     }
     if (impl->surf.size() == 0) return nullptr;
-    const unsigned threads = (unsigned)clamp_threads();
-    impl->batch = std::make_unique<ocl::BatchDropCutter>();
-    impl->batch->setCutter(impl->cutter);
-    impl->batch->setSTL(impl->surf);
-    impl->batch->setThreads(threads);
+    impl->grid = std::make_unique<DropGrid>(impl->surf, impl->cutter->getRadius());
     return std::unique_ptr<OclSurface>(new OclSurface(std::move(impl)));
 }
 
@@ -192,17 +267,18 @@ OclSurface::~OclSurface() = default;
 
 std::vector<double> OclSurface::drop(const std::vector<Vec2>& xy, double floor_z) const {
     std::vector<double> out(xy.size(), floor_z);
-    if (xy.empty()) return out;
     const double start = floor_z - impl_->lift;
-    for (const Vec2& p : xy) {
-        ocl::CLPoint cl(p.x, p.y, start);
-        impl_->batch->appendPoint(cl);
-    }
-    impl_->batch->run();
-    const std::vector<ocl::CLPoint> cls = impl_->batch->getCLPoints();
-    impl_->batch->clearCLPoints();
-    for (size_t i = 0; i < cls.size() && i < out.size(); ++i)
-        out[i] = std::max(floor_z, cls[i].z + impl_->lift);
+    // Chunks big enough to be worth a thread; a short row runs right here.
+    constexpr std::size_t kChunk = 256;
+    const auto chunk = [&](int c) {
+        const std::size_t first = c * kChunk, last = std::min(xy.size(), first + kChunk);
+        for (std::size_t i = first; i < last; ++i)
+            out[i] = std::max(floor_z, impl_->grid->drop(*impl_->cutter, xy[i].x, xy[i].y, start) +
+                                           impl_->lift);
+    };
+    const int chunks = static_cast<int>((xy.size() + kChunk - 1) / kChunk);
+    if (chunks == 1) chunk(0);
+    else if (chunks > 1) pool::shared().parallel_for(chunks, chunk);
     return out;
 }
 
