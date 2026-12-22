@@ -1899,6 +1899,7 @@ void ScenarioRunner::tick(AppState& st) {
     settingsRouteTick(st);
     selectionActionsTick(st);
     ribbonChoicesTick(st);
+    leftColumnTick(st);
     modelSettingsTick(st);
 
     // ---------- live document editing lock / keep-exit / takeover (CHUDWARE_SHOT=agentlock) ----------
@@ -2303,6 +2304,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool ribbonChoicesBreak = false;
     if (ribbonChoicesEndFrame(st, dw, dh, screenshotPath, ribbonChoicesBreak))
         return ribbonChoicesBreak ? FrameAction::Break : FrameAction::Continue;
+    bool leftColumnBreak = false;
+    if (leftColumnEndFrame(st, dw, dh, screenshotPath, leftColumnBreak))
+        return leftColumnBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool settingsRouteBreak = false;
     if (settingsRouteEndFrame(st, dw, dh, screenshotPath, settingsRouteBreak))

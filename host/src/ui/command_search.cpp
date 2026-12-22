@@ -138,10 +138,10 @@ const Action kActions[] = {
      [](AppState& st) { st.showDesignTablePanel = true; }},
     {"cut_list", "Cut List", "bom", "File > View", "", "", hasModel, kNeedModel,
      [](AppState& st) { st.showCutListPanel = true; }},
-    {"configurations", "Configurations", "settings", "File > View", "", "Configuration Manager",
-     always, "", [](AppState& st) {
-         st.openSettings = true;
-         st.openSettingsTab = SettingsGeneral;
+    {"configurations", "Configurations", "parts_all", "File > View", "", "Configuration Manager",
+     hasModel, kNeedModel, [](AppState& st) {
+         st.showFeatureTree = true;
+         st.leftPaneTab = AppState::LP_Configurations;
      }},
     {"reset_layout", "Reset Layout", "refresh", "File > View", "", "Restore Panels", always, "",
      [](AppState& st) { st.resetLayout = true; }},

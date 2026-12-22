@@ -154,11 +154,11 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
   group Today / Yesterday / Earlier when more than one group is present; only on-screen rows are
   submitted, and rows holding an open card, rename, delete prompt or menu are always submitted.
 - **Overlay band:** a screen-space rectangle between the ribbon and the status bar, published
-  every frame; floating dialogs (Measure, BOM, ...) anchor inside it.
+  every frame; floating dialogs (Mass Properties, BOM, ...) anchor inside it.
 - `setNextCommandDialogPlacement(windowName, preferredSizePx, minimumSizePx)` takes
   already-scaled pixels and is called immediately before the matching `Begin`. It preserves
   user placement and size and recovers off-screen bounds after viewport or DPI changes.
-  Analysis windows (Measure, Mass/Section Properties, BOM, Cut List, Design Table) are normal
+  Analysis windows (Mass/Section Properties, BOM, Cut List, Design Table) are normal
   resizable windows: no `AlwaysAutoResize`, no double scaling.
 - "Reset layout" calls `resetOverlayColumns()` to restore default widths.
 - Frame-loop draw order lives in `run_gui()` in `host/src/app.cpp`: title bar, left pane tabs,

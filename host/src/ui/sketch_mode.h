@@ -130,6 +130,17 @@ class SketchMode {
 public:
     bool active() const { return active_; }
     const std::string& sketchId() const { return fid_; }
+    // Add Relations and Display/Delete Relations, which the left column hosts (LeftTool).
+    bool relationsOpen() const { return active_ && (relPopupOpen_ || relModelPicking_); }
+    void drawRelationsBody(AppState& st);
+    void closeRelations();
+    bool relationListOpen() const { return active_ && relationsPanel_.open; }
+    void drawRelationListBody(AppState& st);
+    void closeRelationList() { relationsPanel_.open = false; }
+    // The select tool holds entities that can take a relation, and the user has not closed the offer.
+    bool offersRelations() const {
+        return active_ && tool_ == SketchTool::None && !stripOffers_.empty() && !relationsDismissed_;
+    }
     // Global sketch defaults (Settings::sketchShowGrid / sketchAutoRelations). Applied once when a
     // document's SketchMode is created; from then on each document keeps its own live value, and a
     // toggle in the sketch context menu writes the new default back to Settings.
@@ -713,6 +724,7 @@ private:
         bool canPierce = false;
     };
     std::vector<RelationModelRef> relModelRefs_;
+    bool relationsDismissed_ = false;   // the offer was closed for the current selection
     std::string relModelKey_;
     std::string relModelInputScratch_;
     void beginRelations(AppState& st);
@@ -746,6 +758,9 @@ private:
     void fullyDefine(AppState& st);
     RelationsPanelState relationsPanel_;
     std::string panelHoverRel_;
+    std::string dockedHoverRel_;   // row hovered in the left column, drawn before the viewport
+    std::vector<RelationRow> relationRows() const;
+    void applyRelationList(AppState& st, RelationsPanelResult result);
     void drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& hi);
 
     // drag state

@@ -57,6 +57,9 @@ SketchRelationsStripResult takeSketchRelationsStripResult();
 
 // Width the ribbon reserves at the right of its body for the strip (DPI scaled).
 float sketchRelationsStripWidth();
+
+// True when the ribbon drew the strip this frame or the last one.
+bool sketchRelationsStripShown();
 // Draws the strip as a ribbon group pill spanning [min, max] (screen space) inside the ribbon body
 // window. `contentH` is the ribbon's button zone height; the caption sits below it.
 void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float contentH);

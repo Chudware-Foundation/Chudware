@@ -81,8 +81,19 @@ last choice of each split button and the hidden optional tabs (`kOptionalTabs`) 
 `view_prefs` in `config.json`. `CHUDWARE_SHOT=ribbon_choices` checks both with real clicks.
 
 **Add Relations** works before or after picking entities. Ctrl-click changes the selection
-while the panel stays open. **Display/Delete** manages existing relations. When space permits,
-the selection group also offers shortcuts for valid relations.
+while the panel stays open. **Display/Delete** manages existing relations. Both open in the left
+column. When space permits, the ribbon also offers shortcuts for valid relations; when it does not,
+selecting entities shows them in the left column until the offer is closed.
+
+## Left column
+
+The tabs are Explorer, Feature Manager, Configurations and Changes. The Feature Manager tab shows,
+in this order, an open feature form, the last opened tool (`kLeftTools` in `layout.cpp`: Add
+Relations, Display/Delete Relations, Measure, Equations) or the feature tree. A covered tool waits
+and comes back. A tool's window code returns early while `leftToolDocked()` is true and floats
+otherwise: with the column hidden, in a workspace without the Feature Manager, or when it is opened
+during a form. Equations can also be popped out; `view_prefs.equations_float` remembers it.
+`CHUDWARE_SHOT=left_column` checks all of this with real clicks.
 
 ## AI / Activity and Copilot chat
 

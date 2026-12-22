@@ -119,10 +119,13 @@ ColumnResizeResult columnResizeEdge(const char* strId, bool rightEdge, float cur
 void drawLeftPane(AppState& st,
                   const std::function<void(const std::string& featureId)>& editCallback = {});
 
-// Configurations tab body (no Begin/End). The engine has no per-part config schema concept beyond
-// the implicit default, so this renders the active "Default [Active]" config + a short note. Reuses
-// nothing from ConfigPanel (that dockable window stays for the right task pane).
-void drawConfigurationsBody(AppState& st);
+// Tools that open in the FeatureManager tab's body, where feature forms open. A form comes first;
+// among tools, the last one opened is shown and the others wait. leftToolDocked() is true while
+// the column holds the tool this frame, so its owner draws a floating window only when it is false:
+// in a workspace without the FeatureManager, with the column hidden, or when it was opened during a
+// form.
+enum class LeftTool { None, Relations, RelationList, Measure, Equations };
+bool leftToolDocked(LeftTool tool);
 
 // Floating command dialogs keep user geometry; callers provide metric-scaled pixel sizes.
 // Call immediately before Begin() with its exact window name. Constraints and recovery clamp

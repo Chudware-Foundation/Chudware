@@ -471,6 +471,7 @@ else()
     src/ui/scenarios_settings.cpp
     src/ui/scenarios_selection.cpp
     src/ui/scenarios_ribbon.cpp
+    src/ui/scenarios_left_column.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}

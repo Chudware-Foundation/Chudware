@@ -105,7 +105,8 @@ change the pending color. Use **Apply** to commit it or **Cancel** to discard it
 
 | Task | Where to go |
 | --- | --- |
-| Change units, display quality or configurations | Settings → Document |
+| Change units or display quality | Settings → Document |
+| Switch, add or delete configurations | The Configurations tab of the left column |
 | Choose the workspace folder | Settings → Workspace |
 | Manage Box sync | Settings → Integrations |
 | Check the CAD engine connection, repair the local runtime or open the profiler | Settings → Diagnostics |

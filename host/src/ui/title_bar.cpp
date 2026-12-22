@@ -38,7 +38,8 @@
 #include "tesseract.h"         // ui::drawTesseract (vector brand mark in the title bar)
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
-#include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings Document)
+#include "settings_modal.h"    // SettingsRoute deep links
+#include "workspace_home.h"     // ui::workspaceHomeActive
 #include "tour.h"               // guided-tour anchors + File > Guided tour
 
 #include <algorithm>
@@ -655,11 +656,8 @@ struct FilMenuDrawer {
             leftPaneEntry("FeatureManager",     AppState::LP_FeatureManager);
             leftPaneEntry("PropertyManager",    AppState::LP_PropertyManager,
                           st.propertyManager && st.propertyManager->active());
-            if (ImGui::MenuItem("ConfigurationManager", nullptr,
-                                st.openSettings && st.openSettingsTab == SettingsGeneral)) {
-                st.openSettings = true;
-                st.openSettingsTab = SettingsGeneral;  // Settings → Document → Configurations
-            }
+            leftPaneEntry("ConfigurationManager", AppState::LP_Configurations,
+                          !ui::workspaceHomeActive(st));
             leftPaneEntry("Explorer",           AppState::LP_Explorer);
             ImGui::MenuItem("Design Table",     nullptr, &st.showDesignTablePanel);
             ImGui::MenuItem("Cut List",         nullptr, &st.showCutListPanel);

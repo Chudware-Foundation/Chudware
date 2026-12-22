@@ -77,51 +77,10 @@ bool includes(const std::vector<std::string>& ids, const std::string& id) {
 
 }  // namespace
 
-RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
-                                        const std::vector<RelationRow>& rows,
-                                        const std::vector<std::string>& selected,
-                                        const ImVec2& viewportMin, const ImVec2& viewportMax) {
+RelationsPanelResult drawRelationsBody(RelationsPanelState& state,
+                                       const std::vector<RelationRow>& rows,
+                                       const std::vector<std::string>& selected) {
     RelationsPanelResult result;
-    if (!state.open) return result;
-
-    const ImVec2 extent(std::max(1.0f, viewportMax.x - viewportMin.x),
-                        std::max(1.0f, viewportMax.y - viewportMin.y));
-    const float inset = std::min(metrics::U(3), std::min(extent.x, extent.y) * 0.05f);
-    const ImVec2 minPos(viewportMin.x + inset, viewportMin.y + inset);
-    const ImVec2 maxSize(std::max(1.0f, extent.x - inset * 2),
-                         std::max(1.0f, extent.y - inset * 2));
-    const ImVec2 initialSize(std::min(metrics::px(440), maxSize.x),
-                             std::min(metrics::px(560), maxSize.y));
-    char windowName[96];
-    std::snprintf(windowName, sizeof(windowName),
-                  "Display/Delete Relations###sketch_relations_%p", static_cast<void*>(&state));
-    ImGui::SetNextWindowSize(initialSize, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(
-        ImVec2(std::min(metrics::px(340), maxSize.x), std::min(metrics::px(300), maxSize.y)),
-        maxSize);
-    if (const ImGuiWindow* previous = ImGui::FindWindowByName(windowName)) {
-        const ImVec2 size(std::min(previous->Size.x, maxSize.x),
-                          std::min(previous->Size.y, maxSize.y));
-        const ImVec2 pos(std::clamp(previous->Pos.x, minPos.x, minPos.x + maxSize.x - size.x),
-                         std::clamp(previous->Pos.y, minPos.y, minPos.y + maxSize.y - size.y));
-        if (pos.x != previous->Pos.x || pos.y != previous->Pos.y)
-            ImGui::SetNextWindowPos(pos);
-    } else {
-        ImGui::SetNextWindowPos(ImVec2(minPos.x + maxSize.x - initialSize.x, minPos.y),
-                                ImGuiCond_FirstUseEver);
-    }
-
-    pushGlassWindowStyle();
-    const bool visible = ImGui::Begin(windowName, &state.open,
-        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoScrollWithMouse);
-    if (!visible) {
-        ImGui::End();
-        popGlassWindowStyle();
-        return result;
-    }
-    kit::pushDensity(kit::Density::Cozy);
-
     static const char* filters[] = {"All", "Relations", "Dimensions", "Problems", "External", "Selected"};
     static const char* tips[] = {
         "All geometric relations and dimensions", "Geometric relations only", "Dimensions only",
@@ -153,7 +112,7 @@ RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
     kit::gapRow();
 
     const float footerHeight = ImGui::GetFrameHeight() * 2 + ImGui::GetTextLineHeight() +
-                               kit::rowGap() * 3 + kit::headGap();
+                               kit::rowGap() * 3 + kit::headGap() + ImGui::GetStyle().ItemSpacing.y * 3;
     const float listHeight = std::max(metrics::U(1), ImGui::GetContentRegionAvail().y - footerHeight);
     const bool listVisible = ImGui::BeginChild("##relations_list", ImVec2(0, listHeight),
         ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
@@ -303,9 +262,9 @@ RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
     const ImVec2 panelSize = ImGui::GetWindowSize();
     ImGui::SetNextWindowPos(ImVec2(panelPos.x + panelSize.x * 0.5f, panelPos.y + panelSize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), maxSize);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImGui::GetMainViewport()->WorkSize);
     if (ImGui::BeginPopupModal("Delete filtered constraints?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(metrics::px(340), maxSize.x - kit::gutter() * 2));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(metrics::px(340), ImGui::GetMainViewport()->WorkSize.x - kit::gutter() * 2));
         ImGui::Text("Delete all %zu constraints in the current filter?", filtered.size());
         kit::dimText("This removes their design intent from the sketch. You can undo the deletion.");
         ImGui::PopTextWrapPos();
@@ -319,7 +278,54 @@ RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
         if (kit::secondaryButton("Cancel##cancel")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+    return result;
+}
 
+RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
+                                        const std::vector<RelationRow>& rows,
+                                        const std::vector<std::string>& selected,
+                                        const ImVec2& viewportMin, const ImVec2& viewportMax) {
+    RelationsPanelResult result;
+    if (!state.open) return result;
+
+    const ImVec2 extent(std::max(1.0f, viewportMax.x - viewportMin.x),
+                        std::max(1.0f, viewportMax.y - viewportMin.y));
+    const float inset = std::min(metrics::U(3), std::min(extent.x, extent.y) * 0.05f);
+    const ImVec2 minPos(viewportMin.x + inset, viewportMin.y + inset);
+    const ImVec2 maxSize(std::max(1.0f, extent.x - inset * 2),
+                         std::max(1.0f, extent.y - inset * 2));
+    const ImVec2 initialSize(std::min(metrics::px(440), maxSize.x),
+                             std::min(metrics::px(560), maxSize.y));
+    char windowName[96];
+    std::snprintf(windowName, sizeof(windowName),
+                  "Display/Delete Relations###sketch_relations_%p", static_cast<void*>(&state));
+    ImGui::SetNextWindowSize(initialSize, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(std::min(metrics::px(340), maxSize.x), std::min(metrics::px(300), maxSize.y)),
+        maxSize);
+    if (const ImGuiWindow* previous = ImGui::FindWindowByName(windowName)) {
+        const ImVec2 size(std::min(previous->Size.x, maxSize.x),
+                          std::min(previous->Size.y, maxSize.y));
+        const ImVec2 pos(std::clamp(previous->Pos.x, minPos.x, minPos.x + maxSize.x - size.x),
+                         std::clamp(previous->Pos.y, minPos.y, minPos.y + maxSize.y - size.y));
+        if (pos.x != previous->Pos.x || pos.y != previous->Pos.y)
+            ImGui::SetNextWindowPos(pos);
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(minPos.x + maxSize.x - initialSize.x, minPos.y),
+                                ImGuiCond_FirstUseEver);
+    }
+
+    pushGlassWindowStyle();
+    const bool visible = ImGui::Begin(windowName, &state.open,
+        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse);
+    if (!visible) {
+        ImGui::End();
+        popGlassWindowStyle();
+        return result;
+    }
+    kit::pushDensity(kit::Density::Cozy);
+    result = drawRelationsBody(state, rows, selected);
     kit::popDensity();
     ImGui::End();
     popGlassWindowStyle();
