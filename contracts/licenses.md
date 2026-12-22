@@ -226,8 +226,9 @@ The licenses below are those published by each upstream project.
 
 These eight programs have no official Linux build that setup can install without administrator
 rights, so Chudware compiles them from the projects' own sources
-([how](../docs/dev/linux-helper-builds.md)). **Status: planned; none is published or installed by
-setup yet.** The posture is **subprocess**, as in the table above: each is a separate executable
+([how](../docs/dev/linux-helper-builds.md)). **Status: LibreDWG, CalculiX, ngspice,
+Git, OpenOCD and QEMU are published in the `linux-tools-1` release; OpenFOAM and PrusaSlicer are
+planned.** The posture is **subprocess**, as in the table above: each is a separate executable
 that Chudware starts, never linked, imported or put inside a Chudware artifact. What differs is who
 hands it out, so these rules come with it:
 
@@ -242,7 +243,7 @@ hands it out, so these rules come with it:
 |---|---|---|---|
 | LibreDWG 0.14 | GPL-3.0-or-later | reads DWG files | nothing else |
 | CalculiX 2.24 | GPL-2.0-only | thermal and contact FEA | SPOOLES 2.2 (LicenseRef-PublicDomain, public domain); OpenBLAS 0.3.34 (BSD-3-Clause); ARPACK-NG 3.9.1 (BSD-3-Clause) |
-| ngspice 47 | BSD-3-Clause AND LGPL-2.1-or-later | vendor `.SUBCKT` models | nothing else |
+| ngspice 47 | BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-or-later AND MPL-2.0 | vendor `.SUBCKT` models | nothing else |
 | Git 2.56.1 | GPL-2.0-only | PLM vault `gc`/`repack` | curl 8.24.0 (curl); Mbed TLS 3.6.8 (Apache-2.0 OR GPL-2.0-or-later); zlib 1.4 (Zlib) |
 | OpenOCD 0.12.0 | GPL-2.0-or-later | firmware debugging | libusb 1.0.30 (LGPL-2.1-or-later); HIDAPI 0.16.0 (GPL-3.0-only OR BSD-3-Clause OR LicenseRef-HIDAPI) |
 | QEMU (`qemu-system-arm`) 11.1.0 | GPL-2.0-only | Arm firmware emulation | GLib 2.90.3 (LGPL-2.1-or-later); PCRE2 10.50 (BSD-3-Clause); libffi 3.8.3 (MIT); zlib 1.4 (Zlib); libfdt from dtc 1.8.1 (GPL-2.0-or-later OR BSD-2-Clause) |

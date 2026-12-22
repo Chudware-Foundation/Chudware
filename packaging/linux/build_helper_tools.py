@@ -372,6 +372,8 @@ def build_openfoam(b: Build) -> None:
     setup = (f'. "{foam}/etc/bashrc" || true\nset -e\nexport WM_NCOMPPROCS={b.jobs}\n'
              f'export FOAM_EXTRA_CXXFLAGS="-I{b.deps}/include"\n'
              f'export FOAM_EXTRA_LDFLAGS="-L{b.deps}/lib"\n')
+    # Scotch is C from before C23, and takes no flags from outside.
+    write_script(b.root / "bin/gcc", 'exec /usr/bin/gcc -std=gnu17 "$@"\n')
     clean = {"CC": "gcc", "CXX": "g++", "CFLAGS": "-O2 -std=gnu17", "LDFLAGS": "", "CPPFLAGS": ""}
 
     def foam_run(script: str) -> None:
@@ -401,6 +403,7 @@ def build_prusa_slicer(b: Build) -> None:
     src, prefix = b.src["prusa-slicer"], b.root / "prusa-deps"
     replace_text(src / "deps/CMakeLists.txt", "list(APPEND SYSTEM_PROVIDED_PACKAGES ZLIB)",
                  "# ZLIB is built here too")
+    replace_text(src / "deps/+PNG/PNG.cmake", "if (MSVC OR APPLE)", "if (TRUE)")  # and so is PNG
     # The project pins its libraries itself, each with a SHA-256. Without the window only these
     # few are not needed.
     b.run("cmake", "-S", src / "deps", "-B", b.root / "deps-build", "-DCMAKE_BUILD_TYPE=Release",
@@ -409,7 +412,8 @@ def build_prusa_slicer(b: Build) -> None:
           "-DPrusaSlicer_deps_PACKAGE_EXCLUDES=wxWidgets|OpenCSG|z3|Catch2", cwd=b.root)
     b.run("cmake", "--build", b.root / "deps-build", "--parallel", "1", cwd=b.root,
           # -k: one run shows every library that does not build.
-          env={"CMAKE_BUILD_PARALLEL_LEVEL": str(b.jobs), "MAKEFLAGS": f"-k -j{b.jobs}"})
+          env={"CMAKE_BUILD_PARALLEL_LEVEL": str(b.jobs), "MAKEFLAGS": f"-k -j{b.jobs}",
+               "MAKEINFO": "true"})  # no manuals
     out = b.root / "slicer-build"
     b.run("cmake", "-S", src, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
           "-DSLIC3R_GUI=OFF", "-DSLIC3R_STATIC=ON", "-DSLIC3R_PCH=OFF", "-DSLIC3R_FHS=OFF",

@@ -49,7 +49,7 @@
       "version": "47",
       "url": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/47/ngspice-47.tar.gz",
       "sha256": "894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f",
-      "license": "BSD-3-Clause AND LGPL-2.1-or-later",
+      "license": "BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-or-later AND MPL-2.0",
       "license_files": [
         "COPYING"
       ]
@@ -238,7 +238,10 @@
       "host": [
         "bison",
         "flex"
-      ]
+      ],
+      "license_text": {
+        "GPL-2.0.txt": "git/COPYING"
+      }
     },
     "git": {
       "sources": [

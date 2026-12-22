@@ -86,7 +86,7 @@ has not been built yet.
 | OpenOCD 0.12.0 | 1.5 min | Not tried with a real probe |
 | Git 2.56.1 | 2.5 min | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
 | CalculiX 2.24 | 10 min | Most of that is OpenBLAS. Its bending, vibration, buckling and heat results match the formulas |
-| QEMU 11.1.0 | medium | Arm only, no optional parts |
+| QEMU 11.1.0 | 5 min | Arm only, no optional parts |
 | PrusaSlicer 2.9.6 | large | Command line only. Its pinned libraries (Boost 1.83, OCCT 7.6.1) are older than the compiler. The least certain of the eight |
 | OpenFOAM v2412 | largest | Only the programs `services/sim/foam_runner.py` needs, with its own OpenMPI. Uses the system's C++ library |
 
@@ -102,6 +102,9 @@ program built by us also has to hand out its exact source and the scripts that b
   The updater, `install.sh` and the website read the latest full release, and `release.yml` the
   newest one that is not a pre-release, so none of them can pick it up. A tag without `v` in front
   starts no release build.
+- Put the tag on a commit of its own that holds the build scripts and is **not in `master`'s
+  history**. The build takes Chudware's version from `git describe --tags`, which uses the nearest
+  tag in the history whatever its name is.
 - Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-2`.
   Never delete one of these releases while a version of the app still downloads from it.
 - The release text says that these are unofficial builds made for Chudware, and links each
