@@ -181,3 +181,40 @@ def test_a_local_model_is_judged_by_where_the_runtime_sends_it(monkeypatch, prov
         monkeypatch.setenv(name, value)
     # The runtime never sees this address, so it cannot make "openai" local.
     assert runtime_provider_is_local(provider, {"base_url": "http://127.0.0.1:8080"}) is expected
+
+
+@pytest.mark.parametrize("value, expected", [
+    (None, None), ("19.8.8", "19.8.8"), (" 19.8.8 ", "19.8.8"),
+    ("latest", ValueError), ("", ValueError), (19, ValueError), (OSError("denied"), ValueError)])
+def test_the_approved_copilot_version(monkeypatch, value, expected):
+    def policy(setting):
+        assert setting == ("CopilotRuntimeVersion", "copilot_runtime_version")
+        if isinstance(value, OSError):
+            raise value
+        return value
+
+    monkeypatch.setattr(egress, "_policy_value", policy)
+    if expected is ValueError:
+        with pytest.raises(ValueError):
+            egress.copilot_runtime_version()
+    else:
+        assert egress.copilot_runtime_version() == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the registry")
+def test_policies_are_read_from_the_registry(monkeypatch):
+    import winreg
+
+    key = r"Software\ChudwareTest\Policies-%d" % os.getpid()
+    monkeypatch.setattr(egress, "POLICY_KEY", key)
+    monkeypatch.setattr(winreg, "HKEY_LOCAL_MACHINE", winreg.HKEY_CURRENT_USER)
+    assert egress.copilot_runtime_version() is None and not egress.machine_locked()
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0,
+                                winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as handle:
+            winreg.SetValueEx(handle, "CopilotRuntimeVersion", 0, winreg.REG_SZ, "19.8.8")
+            winreg.SetValueEx(handle, "NetworkLockdown", 0, winreg.REG_DWORD, 1)
+        assert egress.copilot_runtime_version() == "19.8.8" and egress.machine_locked()
+    finally:
+        winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, key, winreg.KEY_WOW64_64KEY)
+        winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, r"Software\ChudwareTest", winreg.KEY_WOW64_64KEY)
