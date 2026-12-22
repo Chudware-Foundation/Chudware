@@ -88,6 +88,15 @@ def test_probe_interpolates_actual_vtu_and_rejects_outside(tmp_path, monkeypatch
     assert result["fields"]["factor_of_safety"] == pytest.approx(4)
     with pytest.raises(ValueError, match="outside"):
         fea_probe.probe_vtu(str(path), [3, 3, 3])
+    points = [[0.1, 0.2, 0.3], [0, 0, 0], [0.5, 0.25, 0]]
+    reads = []
+    read = pv.read
+    monkeypatch.setattr(pv, "read", lambda p: reads.append(p) or read(p))
+    together = fea_probe.probe_vtu_points(str(path), points)
+    assert len(reads) == 1
+    assert together == [fea_probe.probe_vtu(str(path), p) for p in points]
+    with pytest.raises(ValueError, match=r"\[3\.0, 3\.0, 3\.0\] is outside"):
+        fea_probe.probe_vtu_points(str(path), [points[0], [3, 3, 3]])
     region = fea_probe.probe_region(str(path), region={"min_mm": [-0.1, -0.1, -0.1],
                                                        "max_mm": [1.1, 1.1, 0.1]})
     assert region["n_nodes"] == 3
@@ -132,11 +141,11 @@ def test_convergence_evidence_attaches_to_finest_study(monkeypatch):
     monkeypatch.setattr(sim, "_persist_study", lambda doc, rec: saved.append(rec.copy()) or "s1")
     rows = [{"study_id": "s1", "n_dof": 100, "n_elems": 10, "monitored_value": 100,
              "delta_pct_vs_prev": None},
-            {"study_id": "s1", "n_dof": 200, "n_elems": 20, "monitored_value": 102,
-             "delta_pct_vs_prev": 2}]
+            {"study_id": "s1", "n_dof": 600, "n_elems": 80, "monitored_value": 101,
+             "delta_pct_vs_prev": 1}]
     result = sim._convergence_envelope("d", "max_von_mises_mpa", 5, rows, [])
     assert result["converged"] and result["saved_to_study"]
-    assert saved[-1]["mesh_convergence"]["values"] == [100, 102]
+    assert saved[-1]["mesh_convergence"]["values"] == [100, 101]
     sim._convergence_envelope("d", "local_von_mises_mpa", 5, rows, [])
     assert "mesh_convergence" not in saved[-1]
     assert saved[-1]["convergence_evidence"]["monitor"] == "local_von_mises_mpa"
@@ -175,8 +184,9 @@ def test_probe_selects_stored_study_and_multiple_points(monkeypatch):
     monkeypatch.setattr(fea_probe, "_doc", lambda doc: doc or "d")
     monkeypatch.setattr(fea_probe.cb, "call", lambda *args: {
         "studies": [{"id": "study-1", "name": "one", "vtu_path": "/tmp/result.vtu"}]})
-    monkeypatch.setattr(fea_probe, "probe_vtu", lambda path, point: {
-        "ok": True, "vtu_path": path, "point_mm": point, "fields": {"von_mises_mpa": 5}})
+    monkeypatch.setattr(fea_probe, "probe_vtu_points", lambda path, points: [{
+        "ok": True, "vtu_path": path, "point_mm": point, "fields": {"von_mises_mpa": 5}}
+        for point in points])
     out = json.loads(registrar.fea_probe(study="one", points=[[0, 0, 0], [1, 0, 0]]))
     assert out["study_id"] == "study-1" and len(out["samples"]) == 2
     error = json.loads(registrar.fea_probe(study="missing", point_mm=[0, 0, 0]))

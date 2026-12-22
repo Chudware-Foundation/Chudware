@@ -559,6 +559,7 @@ on the next line. File open, and undo/redo from the keyboard and the FeatureMana
 | File | Role |
 |---|---|
 | `host/src/ui/sketch_mode.cpp/.h` | The 2D sketcher: tool state machine, gestures, entity drawing, relation glyphs, smart dimensions, trim/extend/offset/convert/mirror/pattern |
+| `host/src/ui/sketch_badge_layout.cpp/.h` | Where relation badges go: clear of curves, axes, dimensions and each other |
 | `host/src/ui/sketch3d_mode.cpp/.h` | 3D sketcher: free-space curves in world coordinates |
 | `host/src/ui/sketch_relations_panel.cpp/.h` | Display/Delete Relations panel over a plain `RelationRow` model |
 | [`contracts/interaction.md`](../../contracts/interaction.md) | The gesture language (click/drag/hover semantics) |
@@ -573,6 +574,13 @@ on the next line. File open, and undo/redo from the keyboard and the FeatureMana
   Finish and Cancel unfreeze model framing before the next mesh upload. Exercise
   these paths with `CHUDWARE_SHOT=uxquality` and `CHU_UXQUALITY_CASE` set to
   `sketch_framing` or `sketch2d_cancel`.
+- Picking prefers the smaller target: relation badge, then point, entity, datum axis and profile
+  interior. A point's reach shrinks with its curve, so a short line or small circle can still be
+  picked itself, and of two entities on top of each other the shorter one wins.
+- Relation badges never cover geometry. One with no clear spot is left out until the view is
+  zoomed in, and a plain corner join shows its badge only while the cursor is at the corner.
+  Problems and selected relations always show. Check picking and badges with
+  `CHU_UXQUALITY_CASE=sketch_picking`.
 - Each tool is a state-machine branch keyed by its ribbon command id; the tool set mirrors the
   Sketch sections of `contracts/icons.md`. New gestures need an appended entry in
   `contracts/interaction.md`.

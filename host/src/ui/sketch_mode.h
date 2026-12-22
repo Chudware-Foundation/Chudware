@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "sketch_badge_layout.h"
 #include "imgui.h"
 #include "../vec_math.h"
 #include "sketch_model_snap.h"
@@ -297,6 +298,11 @@ public:
     // unknown entity ids are dropped. Used by scripted scenarios to drive selection-based
     // commands (Add Relation, Fully Define on a subset) without synthetic viewport clicks.
     void selectEntities(const std::vector<std::string>& handles);
+    const std::vector<std::string>& selectedEntities() const { return selIds_; }
+    const std::vector<std::string>& selectedRelations() const { return selRelIds_; }
+    // Screen rect of each relation badge drawn last frame, with the relation it stands for.
+    struct RelHit { std::string cid; ImVec2 lo, hi; };
+    const std::vector<RelHit>& relationBadgeRects() const { return relHits_; }
 
     // The plane-normal camera angles (so the caller can hard-lock the orbit while active).
     bool cameraLock(float& yaw, float& pitch) const;
@@ -424,6 +430,9 @@ private:
     // the hover loop can do a rect test + segment-distance test. Up to two segments (the diameter
     // leader straddles the circle as two collinear pieces; radius/distance use one).
     struct DimHit {
+        ImVec2 textShift{0, 0};
+        std::string text;
+        ImU32 textColor = 0;
         std::string cid;
         ImVec2 textMin{0, 0}, textMax{0, 0};   // rendered label bounding rect (already padded)
         ImVec2 seg[2][2];                       // up to nSeg dimension-line segments (endpoints)
@@ -432,7 +441,8 @@ private:
     // Render one dimension annotation (extension/dim lines, arrows, text). placement in (u,v).
     // hitOut (optional) receives the text rect + dim-line segments for SolidWorks-style picking.
     void drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 lineCol, ImU32 textCol,
-                       bool hovered, float pu, float pv, DimHit* hitOut = nullptr) const;
+                       bool hovered, float pu, float pv, DimHit* hitOut = nullptr,
+                       struct LabelLayout* layout = nullptr, ImVec2 shift = {}) const;
     // Compute a sensible default placement (u,v) for a constraint that has none yet.
     bool defaultPlacement(const SketchConstraint& c, float& pu, float& pv) const;
     const SketchEntity* entById(const std::string& id) const;
@@ -493,6 +503,9 @@ private:
     // Nearest WHOLE entity under the screen point (line segment / circle rim / arc rim distance);
     // returns the index into ents_ or -1. Used by Trim / Extend / Offset hover + pick (C29-B).
     int hitTestEntity(const ImVec2& s, float maxPx = 12.0f) const;
+    float entityScreenLength(const SketchEntity& e) const;
+    // fn(handle, u, v, reachPx) for every end, centre and control point.
+    template <class Fn> void forEachPointTarget(bool arcEnds, Fn&& fn) const;
 
     // Trim preview: the exact span of ents_[idx] that a trim click at sketch point (mu,mv) would
     // remove, as a (u,v) polyline. Mirrors engine sketch_geom.split_entity (cut at every in-range
@@ -895,17 +908,19 @@ private:
     // selected relation renders in the accent color and Delete removes it (sketch_delete_constraint).
     // relHits_ is refilled every frame as the badges are drawn (screen rects + constraint id), then
     // hit-tested by the interaction pass; hoverRelCid_ carries one frame of hover for the tint.
-    struct RelHit { std::string cid; ImVec2 lo, hi; };
     std::vector<RelHit> relHits_;
     std::string hoverRelCid_;
     struct RelationBadge {
         std::string cid, type;
-        ImVec2 pos, anchor;
         bool automatic = false;
     };
     std::vector<RelationBadge> relationBadges_;
+    std::vector<sketchbadge::Badge> badgeSpots_;   // where each of relationBadges_ goes
+    sketchbadge::Obstacles dimObstacles_;          // the dimensions drawn last frame
+    void layoutRelationBadges(AppState& st, const ImVec2& imgMin, int vw, int vh,
+                              const ImVec2& viewMin, const ImVec2& viewMax);
     size_t badgesRevision_ = size_t(-1);
-    std::array<float, 7> badgesCamera_{};
+    std::array<float, 11> badgesCamera_{};
     // GUI-picking overhaul: set each frame by drawOverlay's hover pass; see inSketchEntityHot().
     // Defaults true so a stale/pre-first-frame read never opens the model-pick fallback by mistake.
     bool entityHoverHot_ = true;

@@ -7,10 +7,13 @@ Run::
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import tempfile
 import time
 
+
+import pytest
 
 from services.ecad import drc, schema, trace_opt
 from services.ecad.drc import run_drc
@@ -337,3 +340,75 @@ if __name__ == "__main__":
     test_arc_survives_gerber_export()
     test_pure_no_mutate_and_signature()
     print("ALL PASS")
+
+@pytest.mark.parametrize("angle", [45, -45, 60, -95, 120])
+def test_organic_tangency_and_preserved_endpoints(angle):
+    board = schema.new_board("bend")
+    theta = math.radians(angle)
+    end = [10 + 8 * math.cos(theta), 10 + 8 * math.sin(theta)]
+    board["tracks"] = [_seg("t1", [10, 10], [2, 10], "RF"),
+                       _seg("t2", end, [10, 10], "RF")]
+    result = optimize_traces(board, {"organic": True})
+    assert result["report"]["corners_rounded"] == 1
+    assert result["report"]["shortened_mm"]["RF"] > 0
+    assert result["report"]["teardrops"] == 0
+    a, b, arc = result["doc"]["tracks"]
+    assert a["p2"] == [2, 10] and b["p1"] == end
+    assert arc["p1"] == a["p1"] and arc["p2"] == b["p2"]
+    assert arc["a1"] - arc["a0"] == pytest.approx(angle)
+    for key, line in (("p1", a), ("p2", b)):
+        point = arc[key]
+        assert math.dist(point, arc["center"]) == pytest.approx(arc["radius"])
+        assert sum((point[i] - arc["center"][i]) * (line["p1"][i] - line["p2"][i])
+                   for i in range(2)) == pytest.approx(0, abs=1e-9)
+    assert optimize_traces(result["doc"], {"organic": True})["doc"] == result["doc"]
+    if abs(angle) == 45:
+        assert not optimize_traces(board)["report"]["corners_rounded"]
+
+
+def test_organic_shared_leg_and_limits():
+    board = schema.new_board("dogleg")
+    board["tracks"] = [_seg("t1", [1, 5], [5, 5], "RF"),
+                       _seg("t2", [5, 5], [5.4, 5.4], "RF"),
+                       _seg("t3", [5.4, 5.4], [10, 5.4], "RF")]
+    result = optimize_traces(board, {"organic": True})
+    assert result["report"]["corners_rounded"] == 2
+    mid = result["doc"]["tracks"][1]
+    assert mid["p1"][0] < mid["p2"][0]
+    for bad in ({}, {"RF": -1}, {"RF": float("nan")}, {"absent": 50}):
+        with pytest.raises(ValueError):
+            optimize_traces(board, {"organic": True, "targets": bad})
+
+
+def test_organic_preserves_constrained_and_blocked_bends():
+    board = _board_with_corner_and_z0()
+    opts = {"organic": True, "skip_impedance": True}
+    original = board["tracks"]
+    board["net_classes"]["rf50"]["match_tolerance_mm"] = 0.05
+    assert optimize_traces(board, opts)["doc"]["tracks"] == original
+    del board["net_classes"]["rf50"]["match_tolerance_mm"]
+    board["tracks"][0]["locked"] = True
+    assert optimize_traces(board, opts)["doc"]["tracks"] == original
+    del board["tracks"][0]["locked"]
+    for net, pos in (("SIG", [20, 15]), ("SIG2", [19.56, 14.56])):
+        board["vias"] = [{"id": "v1", "net": net, "at": pos, "diameter": 0.45, "drill": 0.2,
+                          "layers": ["F.Cu", "B.Cu"]}]
+        result = optimize_traces(board, {**opts, "corner_radius": 1.5})
+        assert result["report"]["reverted"] == 1
+        assert result["doc"]["tracks"] == original
+        json.dumps(result)
+    board["vias"] = []
+    board["tracks"].append(_seg("t4", [19.9, 15], [19.9, 19], "SIG"))
+    assert not optimize_traces(board, opts)["report"]["corners_rounded"]
+
+
+def test_organic_does_not_change_differential_pair_or_unselected_nets():
+    board = _board_with_corner_and_z0()
+    board["tracks"].extend([_seg("t4", [10, 20], [15, 20], "USB_P"),
+                            _seg("t5", [15, 20], [20, 25], "USB_P"),
+                            _seg("t6", [10, 22], [15, 22], "USB_N")])
+    out = optimize_traces(board, {"organic": True, "skip_impedance": True})
+    assert out["report"]["corners_rounded"] == 1
+    assert out["doc"]["tracks"][3:6] == board["tracks"][3:]
+    out = optimize_traces(board, {"organic": True, "targets": {"SIG2": 50}})
+    assert out["doc"]["tracks"][:2] == board["tracks"][:2]

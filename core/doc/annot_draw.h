@@ -71,6 +71,9 @@ nlohmann::json compile_view_decorations(const nlohmann::json& view);
 // stroked dimension symbols at their glyph widths) — the same estimate the compiler lays out by.
 double annot_text_width(const std::string& text, double h);
 
+// Reflow generated leaders on the final sheet. Hand-positioned annotations stay fixed.
+void place_model_leaders(nlohmann::json& views, const std::string& units);
+
 // Check compiled labels on one projected sheet. Findings identify both runs and
 // their paper-space rectangles, including the stroked symbols in dimension values.
 nlohmann::json sheet_text_clearance(const nlohmann::json& sheet);

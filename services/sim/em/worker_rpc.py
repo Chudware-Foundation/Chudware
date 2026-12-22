@@ -103,7 +103,14 @@ def _timedomain(params: dict, _emit: Optional[Callable] = None) -> dict:
     return _run("timedomain", params)
 
 
+def _pcb_rf(params: dict, _emit: Optional[Callable] = None) -> dict:
+    """PCB Manager actions. Only a live, revision-matched board can be modified."""
+    from services.ecad.rf_panel import run_action
+    return run_action(params)
+
+
 WORKER_METHODS = {
+    "em_pcb_rf": _pcb_rf,
     "em_status": _status,
     "em_eigenmode": _eigenmode,
     "em_driven": _driven,

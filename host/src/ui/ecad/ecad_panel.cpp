@@ -37,6 +37,18 @@ static void ecadDockStripDraw(AppState& st) {
     if (ui::docTabStripHeight(st) > 0.0f) ui::drawDocTabs(st, ImGui::GetContentRegionAvail().x);
 }
 
+struct RfPanel {
+    int mode = 0, impedance = 0, kind = 0, elements = 1, turns = 3;
+    double frequency = 2.45, target = 50, tolerance = 10;
+    double er = 4.4, height = 1.6, copper = 0.035, feed = 50;
+    double x = 0, y = 0, spacing = 0, steer = 0;
+    std::string net, mate;
+    bool organic = false, fullwave = false, pending = false;
+    int sourceRevision = -1;
+    std::string action;
+    nlohmann::json options, result;
+};
+
 // Per-document preview and KiCad state. The opaque type is owned by each ECAD DocTab.
 struct EcadEditorState {
     EcadMirror mirror;
@@ -58,6 +70,7 @@ struct EcadEditorState {
     nlohmann::json lastSimResults;
     int lastAnalysis = 0;
     int managerView = 0;
+    RfPanel rf;
     char managerSearch[96] = "";
     char checksSearch[96] = "";
     int checksSeverity = 0;
@@ -684,6 +697,259 @@ void drawChecksView(AppState& st, EcadEditorState& es, const CommandContext& con
                                             : "No violations match these filters.");
 }
 
+void runRfAction(AppState& st, EcadEditorState& es, const char* action,
+                 const nlohmann::json& options) {
+    auto& rf = es.rf;
+    const auto id = es.mirror.docId();
+    rf.pending = true;
+    rf.sourceRevision = es.mirror.revision();
+    rf.action = action;
+    rf.options = options;
+    rf.result = nullptr;
+    st.rpc.call("em_pcb_rf", {{"action", action}, {"options", options},
+                              {"doc_id", id}, {"base_revision", rf.sourceRevision}},
+                [id](const core::RpcResult& r) {
+        // A solve can outlive a tab switch or a closed document.
+        auto* current = stateForDoc(id);
+        if (!current || !current->rf.pending) return;
+        auto& panel = current->rf;
+        panel.pending = false;
+        if (!r.ok || !r.result.is_object()) {
+            panel.result = {{"ok", false}, {"error", r.err.empty() ? "RF analysis failed." : r.err}};
+            return;
+        }
+        panel.result = r.result;
+        // ECAD's normal revision poll refreshes the board, including edits in another tab.
+    }, 600000);
+}
+
+void rfValue(const nlohmann::json& obj, const char* field, const char* name, const char* unit) {
+    const auto item = obj.find(field);
+    if (item == obj.end() || !item->is_number()) return;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.5g %s", item->get<double>(), unit);
+    kit::keyValueRow(name, buf);
+}
+
+void drawRfGeometry(const nlohmann::json& geometry) {
+    const auto bbox = geometry.find("bbox_mm");
+    if (bbox == geometry.end() || !bbox->is_array() || bbox->size() != 4) return;
+    const auto& b = *bbox;
+    const float left = b[0].get<float>(), top = b[3].get<float>();
+    const float w = b[2].get<float>() - left, h = top - b[1].get<float>();
+    if (w <= 0 || h <= 0) return;
+    const ImVec2 a = ImGui::GetCursorScreenPos();
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, metrics::px(140));
+    const float pad = metrics::px(8);
+    const float scale = std::min((size.x - 2*pad) / w, (size.y - 2*pad) / h);
+    if (scale <= 0) return;
+    const ImVec2 origin(a.x + (size.x - scale*w)*0.5f, a.y + (size.y - scale*h)*0.5f);
+    auto pt = [&](const nlohmann::json& point) {
+        return ImVec2(origin.x + (point[0].get<float>() - left)*scale,
+                      origin.y + (top - point[1].get<float>())*scale);
+    };
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec2 end(a.x + size.x, a.y + size.y);
+    dl->PushClipRect(a, end, true);
+    dl->AddRectFilled(a, end, Palette::toU32(palette.viewportBottom), metrics::px(4));
+    const auto trace = Palette::toU32(palette.accent);
+    const auto ground = Palette::toU32(palette.sketchDimLine);
+    if (geometry.contains("zones")) for (const auto& z : geometry["zones"]) {
+        if (!z.contains("polygon")) continue;
+        std::vector<ImVec2> path;
+        for (const auto& p : z["polygon"]) path.push_back(pt(p));
+        if (path.size() >= 3)
+            dl->AddPolyline(path.data(), (int)path.size(), z.value("net", "") == "GND" ? ground : trace,
+                            ImDrawFlags_Closed, metrics::stroke(1.5f));
+    }
+    if (geometry.contains("tracks")) for (const auto& t : geometry["tracks"]) {
+        dl->AddLine(pt(t["p1"]), pt(t["p2"]), trace,
+                    std::max(metrics::stroke(1.0f), scale * t.value("width", 0.0f)));
+    }
+    if (geometry.contains("pads")) for (const auto& p : geometry["pads"]) {
+        const ImVec2 c = pt(p["pos"]);
+        const float dx = scale * p["size"][0].get<float>() * 0.5f;
+        const float dy = scale * p["size"][1].get<float>() * 0.5f;
+        dl->AddRectFilled({c.x - dx, c.y - dy}, {c.x + dx, c.y + dy}, trace);
+    }
+    if (geometry.contains("vias")) for (const auto& v : geometry["vias"]) {
+        dl->AddCircleFilled(pt(v["at"]), std::max(metrics::px(1.5f), scale * v.value("diameter", 0.0f) * 0.5f),
+                            Palette::toU32(palette.sketchInk));
+    }
+    dl->PopClipRect();
+    ImGui::Dummy(size);
+    ImGui::Text("Copper bounds   %.2f x %.2f mm", w, h);
+}
+
+void drawRfResult(const RfPanel& rf) {
+    const auto& result = rf.result;
+    if (rf.pending) {
+        kit::dimText("Working...");
+        return;
+    }
+    if (!result.is_object()) return;
+    if (!result.value("ok", false)) {
+        kit::inlineStatus(result.value("error", result.value("message", "RF request failed")).c_str(),
+                          kit::Tone::Err);
+        if (result.contains("hint")) ImGui::TextWrapped("%s", result.value("hint", "").c_str());
+        return;
+    }
+    if (rf.action == "line" || rf.action == "pair") {
+        const bool complete = result.value("complete", false);
+        const bool passed = result.value("pass", false);
+        kit::inlineStatus(!complete ? "Incomplete reference plane or stackup" :
+                          passed ? "Within tolerance" : "Outside tolerance",
+                          passed ? kit::Tone::Ok : kit::Tone::Warn);
+        rfValue(result, "z0", "Impedance", "ohm");
+        rfValue(result, "z0_min", "Minimum", "ohm");
+        rfValue(result, "z0_max", "Maximum", "ohm");
+        rfValue(result, "off_target_mm", "Off target", "mm");
+        rfValue(result, "delay_ps", "Delay", "ps");
+        rfValue(result, "skew_mm", "Skew", "mm");
+        if (result.contains("loss")) rfValue(result["loss"], "total_db", "Insertion loss", "dB");
+        ImGui::TextWrapped("2D field estimate. Bends, vias and connectors are excluded.");
+    } else if (rf.action == "polish") {
+        rfValue(result, "corners_rounded", "Corners rounded", "");
+        rfValue(result, "nets_tuned", "Nets tuned", "");
+        rfValue(result, "drc_errors", "Residual DRC errors", "");
+        kit::inlineStatus("Check impedance again and run DRC before fabrication.", kit::Tone::Warn);
+    } else {
+        if (result.contains("geometry")) drawRfGeometry(result["geometry"]);
+        if (rf.action == "place") kit::inlineStatus("Antenna placed. Run DRC.", kit::Tone::Ok);
+        if (result.contains("array")) {
+            const auto& array = result["array"];
+            rfValue(array, "spacing_mm", "Pitch", "mm");
+            rfValue(array, "span_mm", "Array span", "mm");
+            rfValue(array, "phase_step_deg", "Phase step", "deg");
+            if (array.contains("grating_lobes_deg") && !array["grating_lobes_deg"].empty())
+                kit::inlineStatus("Grating lobes predicted.", kit::Tone::Warn);
+            if (array.contains("pattern_db") && !array["pattern_db"].empty()) {
+                const auto pattern = array["pattern_db"].get<std::vector<float>>();
+                ImGui::PlotLines("##arrayFactor", pattern.data(), (int)pattern.size(), 0, nullptr,
+                                 -40, 0, ImVec2(ImGui::GetContentRegionAvail().x, metrics::px(90)));
+                ImGui::TextWrapped("Ideal array factor, -90 to +90 deg, -40 to 0 dB. Coupling excluded.");
+            }
+        }
+        if (rf.action == "analyze") {
+            rfValue(result, "f_res_ghz", "Resonance", "GHz");
+            if (result.contains("fullwave") && result["fullwave"].value("ok", false))
+                rfValue(result["fullwave"], "s11_min_db", "Minimum S11", "dB");
+            ImGui::TextWrapped("%s", result.value("hint", "").c_str());
+        }
+    }
+    if (result.contains("warnings")) for (const auto& warning : result["warnings"])
+        if (warning.is_string()) ImGui::TextWrapped("%s", warning.get_ref<const std::string&>().c_str());
+}
+
+void drawRfView(AppState& st, EcadEditorState& es) {
+    using nlohmann::json;
+    auto& rf = es.rf;
+    const ImVec2 full(-1, 0);
+    const bool writable = !es.kicadLocked && !es.fileChanged;
+    const char* locked = "Resolve the KiCad lock or file conflict first.";
+    const auto positive = kit::FieldOpts().withMin(0.000001);
+    static const char* modes[] = {"Impedance", "Traces", "Antenna"};
+    ImGui::BeginDisabled(rf.pending);
+    kit::segmented("##rfMode", modes, 3, &rf.mode, ImGui::GetContentRegionAvail().x);
+    json options = json::object();
+    if (rf.mode < 2) {
+        std::set<std::string> routed;
+        for (const auto& t : es.mirror.tracks()) if (!t.net.empty()) routed.insert(t.net);
+        if (routed.empty()) {
+            kit::dimText("Route a net first.");
+            ImGui::EndDisabled();
+            return;
+        }
+        std::vector<std::string> nets(routed.begin(), routed.end());
+        const bool tuning = rf.mode == 1;
+        if (tuning) {
+            kit::sectionHeader("Post-processing");
+            kit::fieldCheckbox("organic", "Organic bends", &rf.organic);
+            ImGui::TextWrapped("%s", rf.organic ? "Fit tangent arcs to eligible bends. Check impedance after routing."
+                                               : "Round right angles and add teardrops.");
+            nets.insert(nets.begin(), "Whole board");
+        } else {
+            static const char* kinds[] = {"Single", "Differential"};
+            if (kit::fieldEnum("signal", "Signal", &rf.impedance, kinds, 2))
+                rf.target = rf.impedance ? 100 : 50;
+        }
+        auto select = [&](const char* id, const char* label, std::string& net) {
+            auto found = std::find(nets.begin(), nets.end(), net);
+            int index = found == nets.end() ? 0 : int(found - nets.begin());
+            kit::fieldCombo(id, label, &index, nets);
+            net = tuning && !index ? "" : nets[index];
+        };
+        const bool pair = !tuning && rf.impedance;
+        select("net", pair ? "Positive" : "Net", rf.net);
+        if (pair) select("mate", "Negative", rf.mate);
+        if (!rf.net.empty()) kit::fieldNumber("target", "Target (ohm)", &rf.target, positive);
+        if (tuning) {
+            options = {{"organic", rf.organic}, {"net", rf.net}, {"target", rf.target}};
+            ImGui::TextWrapped("%s", rf.net.empty() ? "Use declared impedance targets." :
+                                "Tune the selected net to the single-ended target.");
+            if (kit::primaryButton("Apply and save traces", writable, locked, full))
+                runRfAction(st, es, "polish", options);
+        } else {
+            kit::fieldNumber("tol", "Tolerance (%)", &rf.tolerance, positive);
+            kit::fieldNumber("freq", "Frequency (GHz)", &rf.frequency, positive);
+            options = {{"target", rf.target}, {"freq_ghz", rf.frequency}, {"tolerance_pct", rf.tolerance}};
+            if (pair) { options["net_p"] = rf.net; options["net_n"] = rf.mate; }
+            else options["net_or_ref"] = rf.net;
+            if (kit::primaryButton("Check impedance", !pair || rf.net != rf.mate,
+                                   "Choose two different nets.", full))
+                runRfAction(st, es, pair ? "pair" : "line", options);
+        }
+    } else {
+        static const char* types[] = {"Patch", "Monopole", "IFA", "PIFA"};
+        static const char* codes[] = {"patch", "monopole", "ifa", "pifa"};
+        kit::fieldEnum("type", "Element", &rf.kind, types, 4);
+        kit::fieldNumber("freq", "Frequency (GHz)", &rf.frequency, positive);
+        kit::fieldNumber("er", "Relative permittivity", &rf.er, kit::FieldOpts().withMin(1));
+        kit::fieldNumber("height", "Dielectric (mm)", &rf.height, positive);
+        kit::fieldNumber("copper", "Copper (mm)", &rf.copper, positive);
+        kit::fieldNumber("feed", "Feed (ohm)", &rf.feed, positive);
+        if (rf.kind >= 2) kit::fieldInt("turns", "Meander turns", &rf.turns, kit::FieldOpts().withMin(1));
+        kit::fieldInt("elements", "Elements", &rf.elements, kit::FieldOpts().withMin(1).withMax(64));
+        options = {{"kind", codes[rf.kind]}, {"freq_hz", rf.frequency * 1e9}, {"substrate_er", rf.er},
+                   {"substrate_h_mm", rf.height}, {"copper_t_mm", rf.copper}, {"feed_z0", rf.feed},
+                   {"meander_turns", rf.turns}, {"array_count", rf.elements}};
+        if (rf.elements > 1) {
+            kit::fieldNumber("spacing", "Pitch (mm)", &rf.spacing, kit::FieldOpts().withMin(0));
+            kit::dimText("0 uses half a free-space wavelength.");
+            kit::fieldNumber("steer", "Steer (deg)", &rf.steer, kit::FieldOpts().withMin(-90).withMax(90));
+            options["spacing_mm"] = rf.spacing;
+            options["steer_deg"] = rf.steer;
+        } else {
+            kit::fieldCheckbox("fullwave", "Request full-wave S11", &rf.fullwave);
+        }
+        kit::fieldNumber("x", "Origin X (mm)", &rf.x);
+        kit::fieldNumber("y", "Origin Y (mm)", &rf.y);
+        ImGui::TextWrapped("Use the actual board stackup. Analysis models the antenna in isolation.");
+        json design = options;
+        design["origin_x"] = rf.x;
+        design["origin_y"] = rf.y;
+        if (kit::primaryButton("Preview antenna", true, nullptr, full))
+            runRfAction(st, es, "design", design);
+        options["want_fullwave"] = rf.elements == 1 && rf.fullwave;
+        if (kit::secondaryButton("Analyze antenna", true, nullptr, full))
+            runRfAction(st, es, "analyze", options);
+        if (rf.action != "analyze") options = design;
+    }
+    ImGui::EndDisabled();
+    if (rf.pending) { kit::dimText("Working..."); return; }
+    if (rf.options != options) return;
+    if (rf.sourceRevision != es.mirror.revision() && rf.action != "place" && rf.action != "polish") {
+        kit::dimText("Board changed. Run again.");
+        return;
+    }
+    drawRfResult(rf);
+    if (rf.action == "design" && rf.result.is_object() && rf.result.value("ok", false)) {
+        ImGui::TextWrapped("Adds antenna copper and saves this board, including other pending edits.");
+        if (kit::secondaryButton("Place and save antenna", writable, locked, full))
+            runRfAction(st, es, "place", options);
+    }
+}
+
 void drawEcadManagerBodyImpl(AppState& st, const ui::AdaptiveSurface& surf, ImU32 halo) {
     (void)halo;
     EcadEditorState& es = state();
@@ -697,8 +963,8 @@ void drawEcadManagerBodyImpl(AppState& st, const ui::AdaptiveSurface& surf, ImU3
         return;
     }
     drawConflict(st, es, context);
-    static const char* views[] = {"Project", "Inspect", "Checks"};
-    ui::kit::segmented("##ecadManagerView", views, 3, &es.managerView,
+    static const char* views[] = {"Project", "Inspect", "Checks", "RF"};
+    ui::kit::segmented("##ecadManagerView", views, es.mirror.isPcb() ? 4 : 3, &es.managerView,
                        ImGui::GetContentRegionAvail().x);
     const float bodyTopY = ImGui::GetCursorScreenPos().y;
     float bodyH = ImGui::GetContentRegionAvail().y;
@@ -717,6 +983,7 @@ void drawEcadManagerBodyImpl(AppState& st, const ui::AdaptiveSurface& surf, ImU3
     ImGui::Indent(-laneW);
     if (es.managerView == 0) drawProjectView(st, es, context);
     else if (es.managerView == 1) drawInspectView(es);
+    else if (es.managerView == 3 && es.mirror.isPcb()) drawRfView(st, es);
     else drawChecksView(st, es, context);
     ImGui::Indent(laneW);
     ui::drawWindowPillScrollbarV(surf);
@@ -1151,6 +1418,7 @@ void ecadSetFileState(const std::string& docId, const std::string& path,
 }
 
 void ecadEditorShowChecks() { state().managerView = 2; }
+void ecadEditorShowRf() { state().managerView = 3; }
 
 void ecadEditorSelect(const std::string& sel) {
     EcadEditorState& es = state();
@@ -1295,7 +1563,7 @@ void drawEcadEditor(AppState& st) {
         const float tolerance = 9.0f / std::max(0.01f, es.canvas.zoom());
         applyPick(es, resolvePick(st, es, io.worldMouse, tolerance),
                   io.ctrl || ImGui::GetIO().KeySuper, io.shift);
-        es.managerView = 1;
+        if (es.managerView != 3) es.managerView = 1;
     }
     // Surface the world cursor in the corner.
     if (io.hasWorldMouse) {

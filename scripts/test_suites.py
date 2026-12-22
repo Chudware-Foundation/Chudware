@@ -16,7 +16,7 @@ __test__ = False
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTEST_ROOTS = (
-    'services', 'tools', 'scripts', 'assets', 'packaging',
+    'services', 'tools', 'scripts', 'assets', 'packaging', 'testdata/samples',
     'benchmarks/artifact_validity', 'web',
 )
 

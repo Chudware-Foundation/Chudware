@@ -625,3 +625,49 @@ def test_sync_carries_every_symbol_field_and_pcb_set_field_edits_one() -> None:
     bad = apply_ascii_edits("pcb", [{"op": "set_field", "ref": "R2", "field": "LCSC"}],
                             doc_id=pcb_id)
     assert not bad.get("ok")
+
+
+def test_organic_tool_checks_and_persists_arcs(tmp_path):
+    from services.ecad.test_trace_opt import _board_with_corner_and_z0
+    from services.mcp.ecad_common import ecad_session
+
+    session = ecad_session.open_session(_board_with_corner_and_z0())
+    try:
+        tools = _tools()
+        rev = session.revision
+        bad = _call(tools, "ecad_optimize_traces", doc_id=session.doc_id,
+                    organic=True, targets={"SIG": -5})
+        assert not bad["ok"] and session.revision == rev
+        result = _call(tools, "ecad_optimize_traces", doc_id=session.doc_id,
+                       organic=True, targets={"SIG": 50})
+        assert result["ok"] and result["corners_rounded"] == 1, result
+        assert result["report"]["organic"] and not result["teardrops"]
+        assert result["report"]["shortened_mm"]["SIG"] > 0
+        assert result["report"]["z0"]["SIG"]["target"] == 50
+        assert session.revision == rev + 1
+        path = tmp_path / "fillet.kicad_pcb"
+        ecad_session.save(session, str(path))
+        source = path.read_text(encoding="utf-8")
+        assert "(arc" in source and "(mid" in source
+    finally:
+        ecad_session.close_session(session.doc_id)
+
+
+def test_native_preflight_rejects_new_clearance_error_without_swap(monkeypatch):
+    from services.ecad.test_trace_opt import _board_with_corner_and_z0
+    from services.mcp import board_flow as bf
+    from services.mcp.ecad_common import ecad_session, OpError
+    from copy import deepcopy
+
+    session = ecad_session.open_session(_board_with_corner_and_z0())
+    try:
+        rev = session.revision
+        trial = deepcopy(session.doc)
+        trial["tracks"][2]["p2"] = [15, 20]
+        monkeypatch.setattr(bf.trace_opt_mod, "optimize_traces", lambda *_: {"doc": trial})
+        with pytest.raises(OpError, match="native checks"):
+            bf.optimize_board_traces(session, {"organic": True})
+        assert session.revision == rev
+        assert session.doc["tracks"][2]["p2"] == [8, 5]
+    finally:
+        ecad_session.close_session(session.doc_id)

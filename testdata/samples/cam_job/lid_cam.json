@@ -9,12 +9,12 @@
   "warnings": [],
   "sim": [
     {
-      "setup_id": "setup7",
+      "setup_id": "setup2",
       "ok": true,
-      "cycle_time_s": 70.8,
-      "machined_fraction": 0.489,
+      "cycle_time_s": 72.3,
+      "machined_fraction": 0.425,
       "gouges": 0
     }
   ],
-  "gcode_lines": 175
+  "gcode_lines": 142
 }

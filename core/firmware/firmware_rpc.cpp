@@ -816,7 +816,9 @@ bool call(const std::string& method, const nlohmann::json& params, nlohmann::jso
         } else if (method == "fw_serial_close") {
             result = rpc_serial_close(params);
         } else if (method == "fw_status") {
-            result = fw_status();
+            const auto versions = params.find("versions");
+            result = fw_status(versions == params.end() || !versions->is_boolean() ||
+                               versions->get<bool>());
         } else if (method == "fw_projects") {
             result = rpc_projects();
         } else {

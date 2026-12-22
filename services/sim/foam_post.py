@@ -568,6 +568,9 @@ def postprocess(case_dir: str, stl_path: str, info: CaseInfo, converged: bool,
     notes.append(
         f"OpenFOAM RANS converged after {actual_steps} SIMPLE iterations "
         f"(cap {info.iters}; k-omega SST).")
+    notes.append(
+        "Steady RANS on an automatic mesh: on blunt shapes Cd has measured 45% low to 12% "
+        "high (sphere) and 61-66% high (cube) against experiment. Compare presets, and confirm with test data.")
     re_note = (f"OpenFOAM RANS - Re {info.reynolds:,.0f}; "
                f"Cd {cd:.3f}, Cl {cl:.3f} on Aref {info.ref_area_mm2:.0f} mm2.")
     return FlowResult(

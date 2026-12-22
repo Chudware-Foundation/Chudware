@@ -5237,6 +5237,10 @@ static nlohmann::json fea_run_static_impl(
             "can understate peaks at holes, fillets and notches even when displacement "
             "has converged. Check local stress across mesh refinements and compare "
             "with quadratic elements (tet10) before using the peak or safety factor.");
+    if (nodes_per_elem == 4 && nu >= 0.45)
+        notes.push_back(
+            "Linear tetrahedra lock in nearly incompressible material (Poisson ratio 0.45 "
+            "or more): the part reads far too stiff. Solve with mesh_order 2 (tet10).");
     // Which factorization actually ran, and whether this solve queued behind another
     // one — both come from the kernel, so a packet never has to be guessed at from
     // build flags or wall time.
@@ -5887,6 +5891,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     json out = {{"ok", true},
                 {"freqs_hz", r.freqs_hz},
                 {"mode_shapes", r.mode_shapes},
+                {"participation", r.participation},
                 {"n_modes", r.n_modes},
                 {"n_nodes", r.n_nodes},
                 {"n_dof", r.n_dof},

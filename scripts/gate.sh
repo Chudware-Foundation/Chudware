@@ -10,6 +10,7 @@
 #   host build         — cmake -S host -B host/build-linux + ninja (GUI + host test binaries).
 #   wasm build         — ./build.sh wasm into a scratch dir (CHUDWARE_WEB_APP override); the
 #                        same host/ tree compiled by Emscripten. FATAL when emsdk is provisioned.
+#                        CHUDWARE_GATE_WASM=0 leaves it to linux-gate.yml's wasm job.
 #   ctest              — core ctest per named suite, plus an unlabelled-test check,
 #                        only after a successful core build.
 #   hostd smoke        — daemon lifecycle/race/stop/recovery/orphaned turn (scripts/hostd_smoke.py).
@@ -292,6 +293,10 @@ stage_host_build() {
 # (host/build-wasm/app) is never clobbered.
 stage_wasm_smoke() {
     echo "=== WASM web-client build smoke ==="
+    if [ "${CHUDWARE_GATE_WASM:-1}" = "0" ]; then
+        skip_stage optin "wasm build" "CHUDWARE_GATE_WASM=0: built separately (linux-gate.yml's wasm job)" "CHUDWARE_GATE_WASM=0"
+        return 0
+    fi
     local emsdk_dir="${EMSDK:-$HOME/.emsdk}"
     if [ ! -f "$emsdk_dir/emsdk_env.sh" ]; then
         skip_stage env "wasm build" "emsdk not found at $emsdk_dir" "emsdk not provisioned ($emsdk_dir)"

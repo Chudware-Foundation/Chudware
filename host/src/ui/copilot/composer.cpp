@@ -3528,7 +3528,6 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
     std::string modelDetail = (s.ompProvider.empty() ? std::string("Provider unavailable") : s.ompProvider) +
                               " \xc2\xb7 " + (s.model[0] ? s.model : "default");
     if (followsRoles) {
-        // Same resolution as the status bar (chatModelSummary), so both name the model that runs.
         const ChatModelSummary sum = chatModelSummary(st);
         modelText = sum.model;
         if (!assignment.valid) {

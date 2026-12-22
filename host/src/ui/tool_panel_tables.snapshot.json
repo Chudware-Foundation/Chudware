@@ -878,7 +878,7 @@
   "ecad_no_connect": "Mark the pin at exact world ``(x, y)`` intentionally unconnected.",
   "ecad_note": "Add non-electrical schematic text at ``(x,y)`` in mm.",
   "ecad_open": "Open a KiCad project or electronics file and make its documents active.",
-  "ecad_optimize_traces": "Post-route polish on the active board (E2): round ~90° corners to arcs, add teardrops at pad/via junctions, and retune track widths toward …",
+  "ecad_optimize_traces": "Round routed bends and tune single-ended widths. Set organic=True for tangent arcs including 45-degree bends.",
   "ecad_place_symbol": "Place a symbol on the active schematic and return its assigned REF plus its full PIN LIST (name/number/type/world-xy) and the count of pins …",
   "ecad_plot": "Plot the schematic to vector SVG or PDF and return confirmed artifact path(s).",
   "ecad_route_diff_pair": "Route ONE differential pair without disturbing the rest of an already-routed board.",
@@ -1228,7 +1228,7 @@
   "reverse_engineer": "Rebuild an imported solid (STEP/IGES/BREP/STL/...) as an EDITABLE parametric feature tree, verified against the source by boolean …",
   "reverse_engineer_product": "Reverse-engineer hand-off (contracts/sourcing.md §2b): when match_model finds NO confident repo match (fallback.how == \"reverse_engineer\") …",
   "review_drawing": "Render and inspect a drawing as pixels plus exact sheet-mm metadata.",
-  "run_cfd_accurate": "HIGH-FIDELITY external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).",
+  "run_cfd_accurate": "Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).",
   "run_cfd_flow": "Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds.",
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
@@ -1807,11 +1807,11 @@
    "prompt_note": "Use after placement or before BOM/export. Exact dialect: ecad_annotate(scope='all'|'sheet', mode='keep'|'reset', sheet='<sheet-id>'|None, doc_id=''). 'keep' fills unresolved refs; 'reset' renumbers the selected scope. Next: ecad_status to read the assigned refs."
   },
   "ecad_antenna_analyze": {
-   "prompt_note": "Always returns a closed-form resonance estimate. want_fullwave=True additionally uses openEMS only when installed; otherwise fullwave.skipped is evidence of no full-wave result, not PASS. Frequencies are Hz. Refine n_freq/max_timesteps and check the full-wave block before trusting S11.",
+   "prompt_note": "Use the design inputs in Hz and mm. Arrays return an ideal array factor and isolated resonance. Only simplified single elements can use openEMS here. A null S11 means no simulated match result.",
    "timeout_s": 600
   },
   "ecad_antenna_design": {
-   "prompt_note": "Design first, then validate via ecad_antenna_analyze with the same params. meander_turns only affects ifa/pifa, velocity_factor only monopole; include_geometry=False returns dims only."
+   "prompt_note": "Preview the copper and check board fit first. For a linear array set the count, spacing in mm and steering angle in degrees. To place, supply the board ID, current revision and place=True. Fill zones and run DRC afterward."
   },
   "ecad_autoplace": {
    "prompt_note": "Run after ecad_update_from_sch and before routing; deterministic at seed 0. board_from_schematic already includes this step."
@@ -1905,7 +1905,7 @@
    "prompt_note": "Open a KiCad project, schematic, or board with ecad_open(path). Agent edits are saved to the bound KiCad files; resolve lock or external-change errors rather than overwriting another editor."
   },
   "ecad_optimize_traces": {
-   "prompt_note": "Post-route polish: run after autoroute, before fill/DRC. Pass targets={net: ohms} to retune widths; idempotent and DRC-guarded, safe to re-run.",
+   "prompt_note": "Run after autoroute. Use organic=True for tangent bends, targets={net: ohms} to restrict organic changes and tune single-ended widths. Refill and check DRC, lengths and impedance.",
    "timeout_s": 180
   },
   "ecad_place_symbol": {

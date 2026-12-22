@@ -118,7 +118,9 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --parallel 2 --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: |
+          $jobs = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
+          ctest --parallel $jobs --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -131,9 +133,8 @@ jobs:
       # Keep testing after a GUI or CTest failure when the core is usable.
       - name: Run Windows suites
         if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.core.outcome == 'success' }}
-        env:
-          CTEST_PARALLEL_LEVEL: '2'
         run: |
+          $env:CTEST_PARALLEL_LEVEL = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
           .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -165,9 +166,8 @@ jobs:
         uses: ./.github/actions/windows-core-build
 
       - name: Run Windows suites
-        env:
-          CTEST_PARALLEL_LEVEL: '2'
         run: |
+          $env:CTEST_PARALLEL_LEVEL = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
           .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

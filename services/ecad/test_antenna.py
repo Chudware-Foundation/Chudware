@@ -199,6 +199,44 @@ class TestGeometryCopper(unittest.TestCase):
         print(f"  monopole/ifa/pifa geometry ok  [{_ms(t0):.2f} ms]")
 
 
+class TestArray(unittest.TestCase):
+    def test_half_wave_array(self):
+        design = ant.design_antenna("patch", 2.45e9)
+        array = ant.linear_array(design, 4, steer_deg=30)
+        self.assertAlmostEqual(array["spacing_mm"], ant.C0_MM_S / 4.9e9)
+        self.assertEqual(array["phases_deg"], [0, 270, 180, 90])
+        self.assertEqual(len(array["pattern_db"]), 181)
+        self.assertEqual(array["pattern_db"][120], 0)
+        self.assertEqual(array["pattern_db"][90], -80)
+        self.assertEqual(array["grating_lobes_deg"], [])
+        geom = ant.design_geometry(design, array, (15, 20))
+        self.assertEqual([p["net"] for p in geom["pads"]], ["ANT1", "ANT2", "ANT3", "ANT4"])
+        self.assertAlmostEqual(geom["pads"][-1]["pos"][0], 15 + array["span_mm"], places=3)
+        self.assertEqual(len(set(z["id"] for z in geom["zones"])), 8)
+        board = schema.new_board("array")
+        ant.place_geometry(board, geom)
+        self.assertEqual(schema.validate_board(board), [])
+        self.assertEqual(len(board["footprints"]), 4)
+        self.assertEqual(len({fp["ref"] for fp in board["footprints"]}), 4)
+
+    def test_grating_lobes_and_invalid_spacing(self):
+        design = ant.design_antenna("monopole", 2.45e9)
+        array = ant.linear_array(design, 8, ant.C0_MM_S / 2.45e9, 30)
+        self.assertEqual(array["grating_lobes_deg"], [-30])
+        self.assertEqual(array["pattern_db"][60], 0)
+        for args in ((65, 0, 0), (4, 1, 0), (4, 0, 91), (1, 0, 15), (2, math.inf, 0)):
+            with self.assertRaises(ValueError):
+                ant.linear_array(design, *args)
+
+    def test_actual_ifa_path_equals_design_length(self):
+        for turns in (0, 1, 3, 5):
+            design = ant.design_antenna("ifa", 2.45e9, meander_turns=turns)
+            tracks = design["geometry"]()["tracks"]
+            # Last two tracks feed the arm and are outside the short-to-tip path.
+            length = sum(math.dist(t["p1"], t["p2"]) for t in tracks[:-2])
+            self.assertAlmostEqual(length, design["dimensions"]["total_length_mm"], delta=0.002)
+
+
 class TestDispatch(unittest.TestCase):
     def test_unknown_kind(self):
         with self.assertRaises(ValueError):

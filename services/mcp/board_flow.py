@@ -22,6 +22,7 @@ result in the standard compact ``ok/hint/next_actions`` envelope.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from typing import Any, Optional, Union
 
 # session/schema/drc/sync/autoroute are C++-dispatched — consumed here via the
@@ -585,7 +586,7 @@ def board_from_schematic(
         if opts.get("targets") is not None:
             opt_opts["targets"] = opts["targets"]
         try:
-            opt_result = trace_opt_mod.optimize_traces(pcb.doc, opt_opts)
+            opt_result = _checked_optimization(pcb, opt_opts)
             opt_doc = opt_result["doc"]
             opt_rep = dict(opt_result.get("report") or {})
             opt_rep["skipped"] = False
@@ -720,6 +721,36 @@ def autoplace_board(pcb_session_or_doc: Any, opts: Optional[dict] = None) -> dic
     }
 
 
+def _checked_optimization(session, opts):
+    """Preflight curved copper, keepouts and connectivity before touching a bound file."""
+    result = trace_opt_mod.optimize_traces(session.doc, opts)
+    if not opts.get("organic") or result["doc"] == session.doc:
+        return result
+
+    # The Python optimizer screens individual bends, but only the kernel has
+    # the full board rule set. Compile in an unbound session with no save path.
+    trial = ecad_session.open_session(result["doc"])
+    try:
+        before, after = session.last_compile, trial.last_compile
+
+        def errors(compiled):
+            return Counter((v.get("rule"), tuple(v.get("items") or []), v.get("message"))
+                           for v in compiled["drc"] if v.get("severity") == "error")
+
+        def opens(compiled):
+            return Counter(air["net"] for air in compiled["ratsnest"])
+
+        added = errors(after) - errors(before)
+        disconnected = opens(after) - opens(before)
+        if added or disconnected:
+            reason = next(iter(added))[2] if added else f"new airwires on {', '.join(disconnected)}"
+            raise OpError("invalid_op", f"Organic trace changes rejected by native checks: {reason}",
+                          {"applied": False, "errors": sum(added.values()), "airwires": dict(disconnected)})
+    finally:
+        ecad_session.close_session(trial.doc_id)
+    return result
+
+
 def optimize_board_traces(
     pcb_session_or_doc: Any,
     opts: Optional[dict] = None,
@@ -744,23 +775,31 @@ def optimize_board_traces(
         raise OpError("invalid_op", "optimize_board_traces requires a pcb document",
                       {"reason": "wrong doc kind", "doc_id": session.doc_id})
 
-    result = trace_opt_mod.optimize_traces(session.doc, opts)
+    revision = session.revision
+    result = _checked_optimization(session, opts)
     new_doc = result["doc"]
     opt_rep = dict(result.get("report") or {})
-    swap = ecad_session.swap_doc(
-        session, new_doc, base_revision=session.revision,
-        warnings=[
-            f"optimize_traces: corners={opt_rep.get('corners_rounded', 0)}, "
-            f"teardrops={opt_rep.get('teardrops', 0)}, "
-            f"nets_tuned={opt_rep.get('nets_tuned', 0)}"
-        ],
-    )
+    warnings = []
+    if new_doc != session.doc:
+        swap = ecad_session.swap_doc(
+            session, new_doc, base_revision=revision,
+            warnings=[
+                f"optimize_traces: corners={opt_rep.get('corners_rounded', 0)}, "
+                f"teardrops={opt_rep.get('teardrops', 0)}, "
+                f"nets_tuned={opt_rep.get('nets_tuned', 0)}"
+            ],
+        )
+        warnings = list(swap.get("warnings") or [])
+    if opts.get("organic"):
+        warnings.append("Bends shorten paths. Check length, reference planes and impedance after refill.")
+        if any(not v.get("complete") for v in opt_rep.get("z0", {}).values()):
+            warnings.append("Unverified reference or unsolved section. Impedance is an estimate only.")
     residual = _drc_residuals(session)
     n_err = sum(1 for v in residual if v.get("severity") == "error")
     return {
         "ok": True,
         "board_doc_id": session.doc_id,
-        "revision": session.revision if swap is None else session.revision,
+        "revision": session.revision,
         "report": opt_rep,
         "corners_rounded": int(opt_rep.get("corners_rounded") or 0),
         "teardrops": int(opt_rep.get("teardrops") or 0),
@@ -768,5 +807,5 @@ def optimize_board_traces(
         "residual_drc": residual,
         "drc_errors": n_err,
         "routing": _routing_snapshot(session.doc),
-        "warnings": list(swap.get("warnings") or []) if isinstance(swap, dict) else [],
+        "warnings": warnings,
     }

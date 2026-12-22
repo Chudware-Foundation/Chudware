@@ -91,6 +91,7 @@
       "structural",
       "supernodal_llt",
       "tet10",
+      "fea_verification",
       "tet10_thin_wall",
       "thermal"
     ],
@@ -230,6 +231,7 @@
   },
   "host": {
     "sketch": [
+      "test_sketch_badge_layout",
       "test_sketch_consumers",
       "test_sketch_model_snap"
     ],
@@ -245,6 +247,7 @@
       "test_re_points",
       "test_ref_datum_geom",
       "test_splat_renderer",
+      "test_label_layout",
       "test_scalar_probe",
       "test_tess_catchup"
     ],
@@ -408,6 +411,8 @@
       "services/mcp/test_fea_thermal_live.py",
       "services/mcp/test_mesh_size_delivery.py",
       "services/mcp/test_vibration_tool.py",
+      "services/sim/test_independent_references.py",
+      "services/sim/test_solver_proofs.py",
       "services/sim/test_thermal_transient.py",
       "services/sim/test_thermal_transient_anchors.py",
       "services/sim/test_vibration.py",
@@ -513,6 +518,7 @@
       "services/mcp/test_cad_render_tools_bc.py",
       "services/mcp/test_closeup_camera.py",
       "services/mcp/test_inspect_tools.py",
+      "services/mcp/test_measure_view.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
       "services/mcp/test_render_resources.py",
@@ -564,7 +570,8 @@
       "services/test_worker_activity.py",
       "services/test_worker_ping.py",
       "services/test_worker_stream.py",
-      "web"
+      "web",
+      "testdata/samples"
     ],
     "gui": [
       "assets",
