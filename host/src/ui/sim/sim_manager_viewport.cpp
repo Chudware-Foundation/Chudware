@@ -10,53 +10,15 @@
 
 namespace ui {
 
-// ---------------------------------------------------------------- pick capture
-
-void SimManager::captureSelectionInto(AppState &st, SimWell &well) {
-  for (const auto &it : st.selection.items()) {
-    if (it.selector.empty())
-      continue;
-    try {
-      auto sel = nlohmann::json::parse(it.selector);
-      if (sel.value("kind", std::string()) != "face")
-        continue;
-      // An ordinary selection keeps the component's own frame; the solver reads the placed face.
-      std::string error;
-      const std::string placed = st.docMirror.resolvePick(st.worker, it.hit.body_id, "face",
-                                                          it.hit.topo_id, error, true);
-      if (placed.empty()) {
-        st.toast(ui::ToastLevel::Warn, error);
-        continue;
-      }
-      sel = nlohmann::json::parse(placed);
-      // Stash the viewport identity so the face stays highlightable after
-      // save/reopen.
-      sel["_pick"] = {{"body", it.hit.body_id}, {"topo", it.hit.topo_id}};
-      SimSel ss;
-      ss.selector = sel;
-      ss.pickBody = it.hit.body_id;
-      ss.pickTopo = it.hit.topo_id;
-      // De-dup by (body,topo).
-      bool dup = false;
-      for (const auto &p : well.picks)
-        if (p.pickBody == ss.pickBody && p.pickTopo == ss.pickTopo) {
-          dup = true;
-          break;
-        }
-      if (!dup)
-        well.picks.push_back(std::move(ss));
-    } catch (...) {
-    }
-  }
-}
-
 // ---------------------------------------------------------------- viewport
 // pick mux
 
 bool SimManager::wantsViewportFacePick(AppState &st) const {
   if (st.leftPaneTab != AppState::LP_Simulation)
     return false;
-  if (st.rpc.interactionBusy() || runUi().running || motionRun_ || prepInFlight_ || meshPreviewPending_)
+  // Engine work in flight does not end a pick (saving the previous face is such work): the click
+  // is held until the queue is idle, like a form's.
+  if (runUi().running || motionRun_ || prepInFlight_ || meshPreviewPending_)
     return false;
   if (st.propertyManager && st.propertyManager->active())
     return false; // PM owns picks first
@@ -64,8 +26,8 @@ bool SimManager::wantsViewportFacePick(AppState &st) const {
     return false; // the Hydraulics panel owns the pane and takes no viewport picks
   if (piping_.isOpen())
     return piping_.wantsFacePick(); // the Piping panel owns the pane (and its picks)
-  if (armedWell_ < 0)
-    return false;
+  if (armedWell_ < 0 || !panelOpen_)
+    return false; // the panel showing the active tool must be open
   if (armedWell_ == kArmFlowDirection)
     return sel_ >= 0 && sel_ < (int)studies_.size() &&
            isFlowFamily(studies_[sel_].type) && node_ == SimNode::Boundaries;
@@ -96,14 +58,15 @@ bool SimManager::routeFacePick(AppState &st, const nlohmann::json &selector,
       return true;
     }
     const double length = std::sqrt(length2);
+    // The stream runs into the inlet face, against its outward normal.
     for (int k = 0; k < 3; ++k)
-      s.flowFaceDirection[k] = static_cast<float>(normal->second[k] / length);
+      s.flowFaceDirection[k] = static_cast<float>(0.0 - normal->second[k] / length);
     s.flowUseFaceDirection = true;
     s.flowAoA = 0.0f;
     s.flowSideslip = 0.0f;
     armedWell_ = -1;
     persist(st, s);
-    st.toast(ui::ToastLevel::Info, "Flow direction set along the face normal.");
+    st.toast(ui::ToastLevel::Info, "The flow now runs straight into this face.");
     return true;
   }
   if (s.type == StudyType::Topology) {
@@ -125,46 +88,378 @@ bool SimManager::routeFacePick(AppState &st, const nlohmann::json &selector,
                  std::to_string(count) + " in this selection)");
     return true;
   }
-  nlohmann::json sel = selector;
-  sel["_pick"] = {{"body", body}, {"topo", topo}};
-  SimSel ss;
-  ss.selector = sel;
-  ss.pickBody = body;
-  ss.pickTopo = topo;
-  SimWell *well = nullptr;
-  std::string wlabel = "selection";
-  if (armedWell_ == 0) {
-    well = &s.fixtures;
-    wlabel = "fixture";
-  } else if (armedWell_ - 1 < (int)s.loads.size()) {
-    well = &s.loads[armedWell_ - 1].faces;
-    wlabel = s.loads[armedWell_ - 1].pressure ? "pressure load" : "force load";
-  }
-  if (!well)
+  if (armedTool(s).empty())
     return false;
-  for (const auto &p : well->picks)
-    if (p.pickBody == body &&
-        p.pickTopo == topo) { // already present — toggle it OFF (deselect)
-      well->picks.erase(std::remove_if(well->picks.begin(), well->picks.end(),
-                                       [&](const SimSel &q) {
-                                         return q.pickBody == body &&
-                                                q.pickTopo == topo;
-                                       }),
-                        well->picks.end());
-      persist(st, s);
-      st.toast(ui::ToastLevel::Info,
-               "Removed face from " + wlabel + " (" +
-                   std::to_string((int)well->picks.size()) + " left)");
-      return true;
-    }
-  well->picks.push_back(std::move(ss));
-  persist(st, s);
-  // Feedback so the user knows the click landed — fixture/load selection was
-  // silent before.
-  st.toast(ui::ToastLevel::Info, "Added face to " + wlabel + " (" +
-                                     std::to_string((int)well->picks.size()) +
-                                     " total)");
+  applyToolFace(st, s, selector, body, topo, true);
   return true;
+}
+
+// ---------------------------------------------------------------- setup tools
+
+namespace {
+struct TopologyTool {
+  const char *token;
+  topology::EntryKind kind;
+};
+constexpr TopologyTool kTopologyTools[] = {
+    {"fixture", topology::EntryKind::Fixture},
+    {"force", topology::EntryKind::ForceLoad},
+    {"pressure", topology::EntryKind::PressureLoad},
+    {"temperature", topology::EntryKind::ThermalFixture},
+    {"flux", topology::EntryKind::ThermalFlux},
+    {"power", topology::EntryKind::ThermalPower},
+    {"convection", topology::EntryKind::ThermalConvection},
+    {"inlet", topology::EntryKind::FlowInlet},
+    {"outlet", topology::EntryKind::FlowOutlet},
+    {"wall", topology::EntryKind::FlowWall},
+    {"preserve", topology::EntryKind::PreserveFaces},
+    {"exclude", topology::EntryKind::ExcludeFaces}};
+
+// The entry owning a faces array ("/loads/0/faces" -> "/loads/0").
+std::string entryPointer(const std::string &faces) {
+  const auto cut = faces.rfind('/');
+  return cut == std::string::npos ? std::string() : faces.substr(0, cut);
+}
+
+std::string topologyToolAt(const nlohmann::json &study, const std::string &faces) {
+  const auto has = [&](const char *part) { return faces.find(part) != std::string::npos; };
+  if (has("/preserve/")) return "preserve";
+  if (has("/exclude/")) return "exclude";
+  if (has("/flow/inlets/")) return "inlet";
+  if (has("/flow/outlets/")) return "outlet";
+  if (has("/flow/walls/")) return "wall";
+  if (has("/thermal/fixtures/")) return "temperature";
+  if (has("/fixtures/")) return "fixture";
+  if (!has("/loads/")) return {};
+  const nlohmann::json::json_pointer entry(entryPointer(faces));
+  if (!study.contains(entry) || !study[entry].is_object()) return {};
+  return study[entry].value("type", std::string());
+}
+
+// Drop an entry a tool created that never got a face or a value.
+bool dropUntouchedEntry(nlohmann::json &study, const std::string &faces) {
+  const std::string entry = entryPointer(faces);
+  if (entry.empty()) return false;
+  const nlohmann::json::json_pointer pointer(entry);
+  if (!study.contains(pointer) || !study[pointer].is_object()) return false;
+  for (const auto &field : study[pointer].items())
+    if (field.key() != "type" && !(field.key() == "faces" && field.value().empty())) return false;
+  auto &list = study[pointer.parent_pointer()];
+  if (!list.is_array()) return false;
+  list.erase(static_cast<std::size_t>(std::stoul(pointer.back())));
+  return true;
+}
+
+const char *loadToken(const Study &s, const SimLoad &load) {
+  if (s.type == StudyType::ThermalFea)
+    return load.thermalKind == 1 ? "convection" : "flux";
+  return load.pressure ? "pressure" : "force";
+}
+
+bool sameValues(const Study &s, const SimLoad &a, const SimLoad &b) {
+  if (s.type == StudyType::ThermalFea)
+    return a.thermalKind == 1 ? a.hWm2k == b.hWm2k && a.tAmbC == b.tAmbC : a.fluxWm2 == b.fluxWm2;
+  return a.pressure ? a.pressureMpa == b.pressureMpa
+                    : std::equal(std::begin(a.vec), std::end(a.vec), std::begin(b.vec));
+}
+
+std::string faceCount(std::size_t n) {
+  return std::to_string(n) + (n == 1 ? " face" : " faces");
+}
+} // namespace
+
+std::string SimManager::armedTool(const Study &s) const {
+  if (armedWell_ == kArmTopology)
+    return s.type == StudyType::Topology ? topologyToolAt(s.topo, topoBcView_.armedPointer)
+                                         : std::string();
+  if (armedWell_ == 0) return s.type == StudyType::ThermalFea ? "temperature" : "fixture";
+  if (armedWell_ == kArmRoller) return "roller";
+  if (armedWell_ == kArmTool) return loadToken(s, toolLoad_);
+  if (armedWell_ > 0 && armedWell_ <= (int)s.loads.size())
+    return loadToken(s, s.loads[armedWell_ - 1]);
+  return {};
+}
+
+SimLoad *SimManager::armedLoad(Study &s) {
+  if (armedWell_ == kArmTool) return &toolLoad_;
+  return armedWell_ > 0 && armedWell_ <= (int)s.loads.size() ? &s.loads[armedWell_ - 1] : nullptr;
+}
+
+std::string SimManager::pickHint(AppState &st) const {
+  if (piping_.isOpen() || !wantsViewportFacePick(st)) return {};
+  if (armedWell_ == kArmFlowDirection)
+    return "Click the face the flow runs into. Esc to cancel.";
+  const Study &s = studies_[sel_];
+  const std::string token = armedTool(s);
+  for (const SetupTool &tool : setupTools(s, node_))
+    if (token == tool.token)
+      return std::string(tool.label) + ": click faces to add or remove them. Esc to finish.";
+  return "Click faces to add or remove them. Esc to finish.";
+}
+
+SimLoad SimManager::newToolLoad(AppState &st, const Study &s, const std::string &token) const {
+  SimLoad load;
+  if (unitSys(st).us) {
+    load.vec[2] = -222.411f;      // 50 lbf
+    load.pressureMpa = 0.689476f; // 100 psi
+  }
+  load.pressure = token == "pressure";
+  load.thermalKind = token == "convection" ? 1 : 0;
+  // Start from the values last used in this study.
+  for (auto it = s.loads.rbegin(); it != s.loads.rend(); ++it)
+    if (!nativeFacesetLoad(*it) && token == loadToken(s, *it)) {
+      std::copy(std::begin(it->vec), std::end(it->vec), std::begin(load.vec));
+      load.pressureMpa = it->pressureMpa;
+      load.fluxWm2 = it->fluxWm2;
+      load.hWm2k = it->hWm2k;
+      load.tAmbC = it->tAmbC;
+      break;
+    }
+  return load;
+}
+
+void SimManager::removeLoad(Study &s, int index) {
+  const int count = (int)s.loads.size();
+  s.loads.erase(s.loads.begin() + index);
+  if (armedWell_ == index + 1)
+    armedWell_ = -1;
+  else if (armedWell_ > index + 1 && armedWell_ <= count)
+    --armedWell_;
+  if (loadIdx_ == index)
+    loadIdx_ = -1;
+  else if (loadIdx_ > index)
+    --loadIdx_;
+}
+
+void SimManager::unbindEmptyLoad(Study &s) {
+  if (armedWell_ < 1 || armedWell_ > (int)s.loads.size()) return;
+  const int index = armedWell_ - 1;
+  if (!s.loads[index].faces.empty()) return;
+  toolLoad_ = s.loads[index];
+  removeLoad(s, index);
+  armedWell_ = kArmTool;
+}
+
+bool SimManager::stampFixture(AppState &st, Study &s, nlohmann::json &selector, uint32_t body,
+                              uint32_t topo, bool roller) {
+  if (s.type == StudyType::ThermalFea) {
+    // Faces saved without their own temperature keep the one they were solved with.
+    for (auto &pick : s.fixtures.picks)
+      if (pick.selector.is_object() && !pick.selector.contains("temp_c"))
+        pick.selector["temp_c"] = s.thermFixTempC;
+    selector["temp_c"] = s.thermFixTempC;
+    return true;
+  }
+  selector.erase("dofs");
+  if (!roller)
+    return true;
+  const auto normal = st.faceNormalCache.find((static_cast<uint64_t>(body) << 32) | topo);
+  if (selector.value("surf", nlohmann::json()) == "plane" && normal != st.faceNormalCache.end())
+    for (int axis = 0; axis < 3; ++axis)
+      if (std::fabs(normal->second[axis]) > 0.9999f) {
+        selector["dofs"] = nlohmann::json::array({axis});
+        return true;
+      }
+  st.toast(ui::ToastLevel::Warn,
+           "A roller needs a flat face square to X, Y or Z. Use a fixture on this face.");
+  return false;
+}
+
+void SimManager::applyToolFace(AppState &st, Study &s, nlohmann::json selector, uint32_t body,
+                               uint32_t topo, bool toggle) {
+  selector["_pick"] = {{"body", body}, {"topo", topo}};
+  const auto findIn = [&](SimWell &well) {
+    return std::find_if(well.picks.begin(), well.picks.end(), [&](const SimSel &pick) {
+      return sameFace(pick, selector, body, topo);
+    });
+  };
+  std::string message;
+  if (armedWell_ == 0 || armedWell_ == kArmRoller) {
+    const bool thermal = s.type == StudyType::ThermalFea;
+    const std::string what = thermal ? "fixed temperature"
+                             : armedWell_ == kArmRoller ? "roller" : "fixture";
+    if (!stampFixture(st, s, selector, body, topo, armedWell_ == kArmRoller))
+      return;
+    const char *key = thermal ? "temp_c" : "dofs";
+    const auto setting = [&](const nlohmann::json &pick) {
+      return pick.is_object() ? pick.value(key, nlohmann::json()) : nlohmann::json();
+    };
+    auto &picks = s.fixtures.picks;
+    const auto found = findIn(s.fixtures);
+    const std::pair<uint32_t, uint32_t> id(body, topo);
+    toolFaces_.erase(std::remove(toolFaces_.begin(), toolFaces_.end(), id), toolFaces_.end());
+    if (found != picks.end() && setting(found->selector) == setting(selector)) {
+      if (!toggle) return;
+      picks.erase(found);
+      message = "Removed face from " + what;
+    } else {
+      const bool added = found == picks.end();
+      if (!added)
+        found->selector.erase(key);
+      if (!added && selector.contains(key))
+        found->selector[key] = selector[key];
+      if (added)
+        picks.push_back({selector, body, topo});
+      toolFaces_.push_back(id);
+      message = (added ? "Added face to " : "Changed face to ") + what;
+    }
+    message += " (" + faceCount(picks.size()) + " held)";
+  } else {
+    const SimLoad *active = armedLoad(s);
+    if (!active) return;
+    const SimLoad values = *active;
+    const std::string what = loadToken(s, values);
+    int index = armedWell_ == kArmTool ? -1 : armedWell_ - 1;
+    if (index >= 0 && findIn(s.loads[index].faces) != s.loads[index].faces.picks.end()) {
+      if (!toggle) return;
+      s.loads[index].faces.picks.erase(findIn(s.loads[index].faces));
+      message = "Removed face from " + what + " (" + faceCount(s.loads[index].faces.picks.size()) +
+                " left)";
+      unbindEmptyLoad(s);
+    } else {
+      // The face may already carry this kind of load: the same values mean "take it off", other
+      // values replace it. Two different forces on one face add up, so those stay.
+      bool removed = false, replaced = false;
+      for (int i = (int)s.loads.size() - 1; i >= 0; --i) {
+        SimLoad &other = s.loads[i];
+        if (i == index || nativeFacesetLoad(other) || what != loadToken(s, other)) continue;
+        const auto found = findIn(other.faces);
+        if (found == other.faces.picks.end()) continue;
+        const bool same = sameValues(s, other, values);
+        if (same && !toggle) return;
+        if (!same && what == "force") continue;
+        other.faces.picks.erase(found);
+        (same ? removed : replaced) = true;
+        if (other.faces.empty()) {
+          removeLoad(s, i);
+          if (index > i) --index;
+        }
+      }
+      if (removed) {
+        message = "Removed face from " + what;
+      } else {
+        if (index < 0) {
+          s.loads.push_back(values);
+          index = (int)s.loads.size() - 1;
+          armedWell_ = index + 1;
+        }
+        s.loads[index].faces.picks.push_back({selector, body, topo});
+        loadIdx_ = index;
+        message = (replaced ? "Replaced the " + what + " on this face"
+                            : "Added face to " + what) +
+                  " (" + faceCount(s.loads[index].faces.picks.size()) + ")";
+      }
+    }
+  }
+  persist(st, s);
+  st.toast(ui::ToastLevel::Info, message);
+}
+
+void SimManager::takeSelection(AppState &st) {
+  Study &s = studies_[sel_];
+  std::vector<core::SelItem> waiting;
+  std::vector<nlohmann::json> topologyFaces;
+  bool other = false;
+  const auto selected = st.selection.items();
+  for (const auto &item : selected) {
+    if (item.hit.kind != render::PickKind::Face) {
+      other = true;
+      continue;
+    }
+    if (item.pending_resolve) { // still resolving: the pick router delivers it to the armed well
+      waiting.push_back(item);
+      waiting.back().resolve_request = 0;
+      continue;
+    }
+    // An ordinary selection keeps the component's own frame; the solver reads the placed face.
+    std::string error;
+    const std::string placed = st.docMirror.resolvePick(st.worker, item.hit.body_id, "face",
+                                                        item.hit.topo_id, error, true);
+    if (placed.empty()) {
+      st.toast(ui::ToastLevel::Warn, error);
+      continue;
+    }
+    auto selector = nlohmann::json::parse(placed, nullptr, false);
+    if (!sim::validFace(selector, item.hit.body_id, item.hit.topo_id)) continue;
+    if (armedWell_ == kArmFlowDirection) {
+      if (routeFacePick(st, selector, item.hit.body_id, item.hit.topo_id)) break; // takes one face
+    } else if (armedWell_ == kArmTopology) {
+      selector["_pick"] = {{"body", item.hit.body_id}, {"topo", item.hit.topo_id}};
+      topologyFaces.push_back(std::move(selector));
+    } else {
+      applyToolFace(st, s, selector, item.hit.body_id, item.hit.topo_id, false);
+    }
+  }
+  if (!topologyFaces.empty() &&
+      topology::appendFaces(s.topo, topoBcView_.armedPointer, topologyFaces) > 0)
+    persist(st, s);
+  if (other)
+    st.toast(ui::ToastLevel::Info, "Setup tools take faces; the selected edges and points "
+                                   "were left out.");
+  if (waiting.empty())
+    st.selection.clear();
+  else
+    st.selection.mutableItems() = std::move(waiting);
+}
+
+void SimManager::disarmTool(AppState &st) {
+  if (armedWell_ == kArmTopology && sel_ >= 0 && sel_ < (int)studies_.size()) {
+    Study &s = studies_[sel_];
+    if (dropUntouchedEntry(s.topo, topoBcView_.armedPointer))
+      persist(st, s);
+    topoBcView_.armedPointer.clear();
+  }
+  armedWell_ = -1;
+}
+
+void SimManager::activateTool(AppState &st, const std::string &token) {
+  Study &s = studies_[sel_];
+  disarmTool(st);
+  st.leftPaneTab = AppState::LP_Simulation;
+  st.revealSimManager = true;
+  runPage_ = RunPageView{};
+  panelOpen_ = true;
+  toolFaces_.clear();
+  requestFocus("setup_tools");
+  if (s.type == StudyType::Topology) {
+    syncTopologyViews(s);
+    const auto tool = std::find_if(std::begin(kTopologyTools), std::end(kTopologyTools),
+                                   [&](const TopologyTool &t) { return token == t.token; });
+    if (tool == std::end(kTopologyTools)) return;
+    const bool region = token == "preserve" || token == "exclude";
+    // Supports and regions carry no value of their own, so more faces join the entry in place.
+    std::string ptr;
+    if (region || token == "fixture")
+      for (const auto &well : topology::listWells(s.topo))
+        if (well.pointer != "/build_plate/faces" && topologyToolAt(s.topo, well.pointer) == token &&
+            well.pointer.rfind("/load_cases", 0) != 0)
+          ptr = well.pointer;
+    if (ptr.empty()) {
+      // With load cases, a new load lands in the case selected in the editor (else case 1).
+      int loadCase = -1;
+      if ((token == "force" || token == "pressure") && s.topo.contains("load_cases") &&
+          s.topo["load_cases"].is_array() && !s.topo["load_cases"].empty())
+        loadCase = topoBcView_.loadCase >= 0 &&
+                           topoBcView_.loadCase < (int)s.topo["load_cases"].size()
+                       ? topoBcView_.loadCase : 0;
+      ptr = topology::addEntry(s.topo, tool->kind, loadCase);
+      persist(st, s);
+    }
+    node_ = region ? SimNode::Regions : SimNode::Boundaries;
+    topoBcView_.armedPointer = ptr;
+    topoBcView_.focusPointer = ptr;
+    armedWell_ = ptr.empty() ? -1 : kArmTopology;
+  } else if (token == "fixture" || token == "temperature" || token == "roller") {
+    node_ = SimNode::Fixtures;
+    loadIdx_ = -1;
+    armedWell_ = token == "roller" ? kArmRoller : 0;
+  } else {
+    node_ = SimNode::Load;
+    loadIdx_ = -1;
+    toolLoad_ = newToolLoad(st, s, token);
+    armedWell_ = kArmTool;
+  }
+  takeSelection(st);
 }
 
 bool SimManager::routeSetupDrop(AppState& st, const std::string& tool,
@@ -177,57 +472,45 @@ bool SimManager::routeSetupDrop(AppState& st, const std::string& tool,
       !sim::validFace(selector, body, topo))
     return false;
   Study& s = studies_[sel_];
-  const bool thermal = s.type == StudyType::ThermalFea;
-  const bool structural = s.type == StudyType::Static || s.type == StudyType::Fatigue ||
-                          s.type == StudyType::Buckling;
-  const bool fixed = structural || s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
-  const bool fixture = (tool == "fixture" && fixed) || (tool == "temperature" && thermal);
-  const bool force = tool == "force" && structural;
-  const bool pressure = tool == "pressure" && structural;
-  const bool flux = tool == "flux" && thermal;
-  const bool convection = tool == "convection" && thermal;
-  if (!fixture && !force && !pressure && !flux && !convection) return false;
-  const auto key = (static_cast<uint64_t>(body) << 32) | topo;
-  if (st.faceNormalCache.find(key) == st.faceNormalCache.end()) return false;
-  auto captured = selector;
-  captured["_pick"] = {{"body", body}, {"topo", topo}};
-  const auto contains = [&](const SimWell& well) {
-    return std::any_of(well.picks.begin(), well.picks.end(), [&](const SimSel& pick) {
-      return (pick.pickBody == body && pick.pickTopo == topo) || pick.selector == captured;
-    });
-  };
-  bool changed = false;
-  if (fixture) {
-    if (!contains(s.fixtures)) {
-      s.fixtures.picks.push_back({captured, body, topo});
-      changed = true;
-    }
+  const auto tools = setupTools(s, node_);
+  if (s.type == StudyType::Topology ||
+      std::none_of(tools.begin(), tools.end(), [&](const SetupTool &t) { return tool == t.token; }))
+    return false;
+  if (st.faceNormalCache.find((static_cast<uint64_t>(body) << 32) | topo) ==
+      st.faceNormalCache.end())
+    return false;
+  if (tool == "fixture" || tool == "temperature" || tool == "roller") {
+    toolFaces_.clear();
+    armedWell_ = tool == "roller" ? kArmRoller : 0;
+    applyToolFace(st, s, selector, body, topo, false);
     node_ = SimNode::Fixtures;
     requestFocus("fixtures");
   } else {
-    const auto compatible = [&](const SimLoad& load) {
-      if (load.definition.is_object() &&
-          ((load.definition.contains("faces") && load.definition["faces"].is_object()) ||
-           load.definition.contains("face")))
-        return false; // Native resolved faceset constraints are edited in Complete parameters.
-      return thermal ? load.thermalKind == (convection ? 1 : 0) : load.pressure == pressure;
+    const auto compatible = [&](const SimLoad &load) {
+      return !nativeFacesetLoad(load) && tool == loadToken(s, load);
     };
     int index = -1;
     // Repeated deliveries to the same face and role are copies, never toggles or new loads.
     for (int i = 0; i < static_cast<int>(s.loads.size()); ++i)
-      if (compatible(s.loads[i]) && contains(s.loads[i].faces)) { index = i; break; }
-    if (index < 0) {
-      if (loadIdx_ >= 0 && loadIdx_ < static_cast<int>(s.loads.size()) && compatible(s.loads[loadIdx_]))
-        index = loadIdx_;
-      else {
-        SimLoad load;
-        load.pressure = pressure;
-        load.thermalKind = convection ? 1 : 0;
-        s.loads.push_back(std::move(load));
-        index = static_cast<int>(s.loads.size()) - 1;
+      if (compatible(s.loads[i]) &&
+          std::any_of(s.loads[i].faces.picks.begin(), s.loads[i].faces.picks.end(),
+                      [&](const SimSel &pick) { return sameFace(pick, selector, body, topo); })) {
+        index = i;
+        break;
       }
-      s.loads[index].faces.picks.push_back({captured, body, topo});
-      changed = true;
+    if (index < 0) {
+      // The active tool's values, else the selected load of this kind, else a new load.
+      if (armedTool(s) != tool) {
+        if (loadIdx_ >= 0 && loadIdx_ < static_cast<int>(s.loads.size()) &&
+            compatible(s.loads[loadIdx_])) {
+          armedWell_ = loadIdx_ + 1;
+        } else {
+          toolLoad_ = newToolLoad(st, s, tool);
+          armedWell_ = kArmTool;
+        }
+      }
+      applyToolFace(st, s, selector, body, topo, false);
+      index = loadIdx_;
     }
     loadIdx_ = index;
     node_ = SimNode::Load;
@@ -237,7 +520,6 @@ bool SimManager::routeSetupDrop(AppState& st, const std::string& tool,
   panelOpen_ = true;
   st.leftPaneTab = AppState::LP_Simulation;
   st.revealSimManager = true;
-  if (changed) persist(st, s);
   return true;
 }
 

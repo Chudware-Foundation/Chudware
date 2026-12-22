@@ -534,8 +534,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
   exact numeric fields and an expandable native-parameter editor. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
-      thermal FEA: drag a model face into a boundary well, or drag a compatible
-      fixture/load/thermal tool onto a face. Boundary chips identify targets;
+      thermal FEA: click a setup tool, then each model face it applies to (click a
+      face again to remove it, Esc to finish), or drag the tool onto a face or a
+      face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; the complete native definition stays editable.

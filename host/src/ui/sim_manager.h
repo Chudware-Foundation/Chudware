@@ -525,6 +525,9 @@ public:
     bool centralViewActive() const { return hydraulic_.ownsCentralView(); }
     void drawCentralView(AppState& st) { hydraulic_.drawCentralView(st); }
     void drawViewportHud(AppState& st) { hydraulic_.drawViewToggleHud(st); }
+    // What the next model-face click does ("" while no setup tool takes picks). The viewport shows
+    // it as a banner, so an active tool is visible where the clicks go.
+    std::string pickHint(AppState& st) const;
 
     // ---- scripted-shot helpers (CHUDWARE_SHOT=fea), preserved from the old SimPanel ----
     void configureActive(AppState& st, float density, const std::string& materialKey);
@@ -628,8 +631,10 @@ private:
         SimNode     node  = SimNode::Study;
         int         status = 0;        // 0 ready, 1 optional / not set, 2 needs attention
         std::string issue;             // first problem of that node ("" when ready)
+        std::string value;             // what is set now ("6 modes", "2 faces"), "" = just ready
     };
     std::vector<SetupStep> setupSteps(AppState& st, const Study& s);
+    void goToSetupStep(AppState& st, const Study& s, const SetupStep& step);
     void drawStudyOptions(AppState& st, Study& s);   // Study-node body per study type
     void drawRunPage(AppState& st, Study& s);        // stepper "Run" page (live progress, traces, last run)
     struct RunPageView { std::string studyId; SimNode node = SimNode::Study; bool sawRunning = false; };
@@ -722,9 +727,6 @@ private:
     void drawMotionResults(AppState& st, Study& s);
     // Advance the playback frame on the main thread (called from tick()).
     void tickMotion(AppState& st);
-
-    // pick capture: append every currently-selected face into `well`.
-    void captureSelectionInto(AppState& st, SimWell& well);
 
     // Piping / internal flow / vessel / duct panel. Its records live in doc["studies"] next to
     // the FEA studies but are kept out of studies_ (refresh hands them over).
@@ -1023,6 +1025,27 @@ private:
     // Armed well for viewport picking: -1 none, 0 = fixtures, >=1 = loads[armId-1]. Tied to sel_.
     int armedWell_ = -1;
     static constexpr int kArmFlowDirection = (1 << 20) + 1;
+    static constexpr int kArmTool = (1 << 20) + 2;     // toolLoad_ waits for its first face
+    static constexpr int kArmRoller = (1 << 20) + 3;   // fixtures, held along the face normal only
+
+    // ---- setup tools: click a tool, then faces (or select faces, then the tool) ----
+    // The active tool IS the armed well, so whatever disarms the well also releases the tool.
+    SimLoad toolLoad_;                                          // values of a load without faces yet
+    std::vector<std::pair<uint32_t, uint32_t>> toolFaces_;      // faces the temperature field edits
+    std::string armedTool(const Study& s) const;                // setupTools() token, "" = none
+    SimLoad* armedLoad(Study& s);                               // load the active tool edits, or null
+    void activateTool(AppState& st, const std::string& token);
+    void disarmTool(AppState& st);
+    void takeSelection(AppState& st);                           // selected faces -> the armed well
+    void applyToolFace(AppState& st, Study& s, nlohmann::json selector, uint32_t body,
+                       uint32_t topo, bool toggle);
+    bool stampFixture(AppState& st, Study& s, nlohmann::json& selector, uint32_t body,
+                      uint32_t topo, bool roller);              // false = this face cannot take it
+    SimLoad newToolLoad(AppState& st, const Study& s, const std::string& token) const;
+    void removeLoad(Study& s, int index);
+    void unbindEmptyLoad(Study& s);                             // armed load lost its last face
+    void drawSetupTools(AppState& st, Study& s, bool locked);
+    bool drawLoadFields(AppState& st, const Study& s, SimLoad& ld);
 
     bool running_ = false;          // a run launched by THIS manager is in flight
     int  runningStudy_ = -1;        // index of the study that launched the in-flight run
