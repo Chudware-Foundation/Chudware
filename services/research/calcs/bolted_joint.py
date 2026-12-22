@@ -31,7 +31,7 @@ from .registry import calc_envelope, calc_fail, register
 # Source: ISO 261 / Shigley Table 8-1 (coarse series)
 _COARSE_PITCH: dict[int, float] = {
     3: 0.5, 4: 0.7, 5: 0.8, 6: 1.0, 8: 1.25, 10: 1.5,
-    12: 1.75, 16: 2.0, 20: 2.5, 24: 3.0, 30: 3.5, 36: 4.0,
+    12: 1.75, 14: 2.0, 16: 2.0, 18: 2.5, 20: 2.5, 22: 2.5, 24: 3.0, 27: 3.0, 30: 3.5, 36: 4.0,
 }
 
 # Grade -> proof strength [MPa]  (Shigley Table 8-9)
@@ -44,6 +44,13 @@ _PROOF_STRENGTH: dict[str, float] = {
     "10.9": 830.0,
     "12.9": 970.0,
 }
+
+
+def proof_strength(grade: str, d_mm: float) -> float:
+    """Proof strength [MPa]. ISO 898-1 lowers class 8.8 to 580 MPa up to M16."""
+    if grade == "8.8" and d_mm <= 16:
+        return 580.0
+    return _PROOF_STRENGTH[grade]
 
 
 def tensile_stress_area(d_mm: float, pitch_mm: float) -> float:
@@ -65,9 +72,9 @@ def recommended_torque(d_mm: float, pitch_mm: float, grade: str,
       F_i = 0.75 · F_p  (75 % preload for reused fasteners)
       T   = K · F_i · d  [N·mm]  → converted to N·m
     """
-    S_p = _PROOF_STRENGTH.get(grade)
-    if S_p is None:
+    if grade not in _PROOF_STRENGTH:
         raise ValueError(f"unsupported grade {grade!r}; known: {sorted(_PROOF_STRENGTH)}.")
+    S_p = proof_strength(grade, d_mm)
     A_t = tensile_stress_area(d_mm, pitch_mm)
     F_p = A_t * S_p            # [N]
     F_i = 0.75 * F_p           # [N]
@@ -134,7 +141,7 @@ def bolted_joint(
     except ValueError as exc:
         return calc_fail("bad_query", str(exc))
 
-    S_p = _PROOF_STRENGTH[grade]
+    S_p = proof_strength(grade, d_mm)
     F_p = A_t * S_p
 
     if T_nm is not None:
@@ -173,6 +180,12 @@ def bolted_joint(
             "utilisation_pct":      75.0,
         }
         notes = []
+    notes.append(
+        f"Preload follows from torque through K = {K:g} only; with a torque wrench expect about 30 % "
+        "either way. This calculator checks the bolt's own tension: twist while tightening, outside "
+        "loads, joint separation, slip and fatigue are not checked (use the bolted_joint calculator "
+        "of machine_calc)."
+    )
 
     return calc_envelope(
         calc="bolted_joint",

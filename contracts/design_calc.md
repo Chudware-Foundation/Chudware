@@ -88,3 +88,7 @@ friction_needed_n, friction_available_n, slip_safety_factor`; null where not app
   check `static` against C0.
 - `compression_spring` takes the strength of `stainless_302` wire from ASTM A313/A313M-03 Table 5
   by diameter instead of one `A / d^m` for every size.
+- Bolted joints: `separation` and `slip` take the whole outside pull off the clamp; heating that
+  tightens the bolt counts in every bolt check; fatigue strength is also limited by thread size;
+  `strip` uses the softer of bolt and part. `max_torque_nm` is the torque at which an average bolt
+  yields, not a target.
