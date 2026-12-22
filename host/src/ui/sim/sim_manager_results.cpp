@@ -2,6 +2,7 @@
 #include "sim_manager_internal.h"
 #include "sim_scene.h"
 
+#include <cctype>
 #include <filesystem>
 
 #include "../../renderer.h"
@@ -910,6 +911,15 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                       "Compare peak stress on finer meshes before relying on "
                       "the safety factor.",
                       kit::Tone::Neutral);
+  for (const auto &w : s.warnings) {
+    // "mesh_shape: the mesh ..." carries a code for agents; people read the sentence.
+    std::size_t start = w.find_first_not_of("abcdefghijklmnopqrstuvwxyz_");
+    start = start != std::string::npos && start > 0 && w.compare(start, 2, ": ") == 0 ? start + 2 : 0;
+    std::string text = w.substr(start);
+    if (start > 0 && !text.empty())
+      text[0] = (char)std::toupper((unsigned char)text[0]);
+    kit::inlineStatus(text.c_str(), kit::Tone::Warn);
+  }
   if (!s.banner.empty())
     kit::inlineStatus(("Qualitative result: " + s.banner).c_str(),
                       kit::Tone::Warn);
