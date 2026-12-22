@@ -2472,7 +2472,7 @@ def _await_omp_runtime(emit: Callable | None) -> dict | None:
         f"Oh My Pi {state.get('version')} is older than {state.get('required')}."
         if state.get("state") == "outdated" else "Oh My Pi (omp) is not installed.")
     return {"ok": False, "reason": reason, "code": "omp_unavailable",
-            "help": omp_runtime.MANUAL_INSTALL}
+            "help": omp_runtime.manual_help()}
 
 
 def _omp_login(params: dict, emit: Callable) -> dict:
@@ -2572,7 +2572,7 @@ def _omp_runtime_status(params: dict, _emit: Callable) -> dict:
 
     state = omp_runtime.start_setup() if params.get("setup") else omp_runtime.status()
     if state.get("state") == "failed":
-        state.setdefault("help", omp_runtime.MANUAL_INSTALL)
+        state.setdefault("help", omp_runtime.manual_help())
     return {"ok": True, **state}
 
 

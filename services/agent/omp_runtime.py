@@ -11,6 +11,10 @@ auto-update uses, because omp only auto-updates from its own TUI, never in ``--m
 
 ``CHUDWARE_OMP_BIN`` pins an exact binary (tests, CI, web cells): Chudware then never
 installs or updates anything and only checks the version.
+
+An administrator can hold every user of the machine at one approved version
+(``services.net.egress.copilot_runtime_version``). Chudware then installs exactly that version,
+never runs ``omp update``, and starts no other version wherever it was found.
 """
 from __future__ import annotations
 
@@ -56,6 +60,40 @@ MANUAL_INSTALL = (
 
 class OmpRuntimeError(RuntimeError):
     """omp is missing, too old, or could not be installed or updated."""
+
+
+def held_version() -> tuple[int, ...] | None:
+    """The only omp version the administrator allows here, or None when any supported one is."""
+    try:
+        held = egress.copilot_runtime_version()
+    except ValueError as exc:
+        raise OmpRuntimeError(f"Your organization's Copilot runtime policy is not valid: {exc}") from exc
+    version = parse_version(held) if held else None
+    if version is not None and version < MIN_VERSION:
+        raise OmpRuntimeError(
+            f"Your organization holds the Copilot runtime (omp) at {held}, and this Chudware needs "
+            f"{_format(MIN_VERSION)} or later. An administrator has to approve a newer version.")
+    return version
+
+
+def manual_help() -> str:
+    """How the user can get omp without Chudware's help."""
+    try:
+        held = held_version()
+    except OmpRuntimeError:
+        return "Ask your administrator."
+    if held:
+        return f"Ask your administrator for omp {_format(held)}, the version your organization approved."
+    return MANUAL_INSTALL
+
+
+def _supported(version: tuple[int, ...] | None, held: tuple[int, ...] | None) -> bool:
+    return version is not None and (version == held if held else version >= MIN_VERSION)
+
+
+def _held_message(version: tuple[int, ...] | None, path: str, held: tuple[int, ...]) -> str:
+    return (f"Your organization approved omp {_format(held)} for the Copilot; "
+            f"{path} is version {_format(version)}.")
 
 
 @dataclass(frozen=True)
@@ -216,6 +254,7 @@ def status() -> dict[str, Any]:
     if current.get("state") == "installing":
         return current
     try:
+        held = held_version()
         found = locate()
     except OmpRuntimeError as exc:
         return {"state": "failed", "error": str(exc)}
@@ -224,10 +263,12 @@ def status() -> dict[str, Any]:
             return current
         return {**current, "state": "failed" if current.get("state") == "failed" else "missing"}
     version = binary_version(found.path)
-    ready = version is not None and version >= MIN_VERSION
+    ready = _supported(version, held)
     result: dict[str, Any] = {
         "state": "ready" if ready else "outdated", "path": found.path, "source": found.source,
-        "version": _format(version), "required": _format(MIN_VERSION)}
+        "version": _format(version), "required": _format(held or MIN_VERSION)}
+    if held and not ready:
+        result["error"] = _held_message(version, found.path, held)
     if current.get("state") == "updating":
         if ready:
             result["updating"] = True
@@ -324,19 +365,23 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={"User-Agent": "Chudware"})
 
 
-def latest_build(target: str | None = None) -> dict[str, Any]:
-    """The build service's latest stable omp for *target*: version, file name, sha256, URL."""
+def published_build(target: str | None = None, version: str | None = None) -> dict[str, Any]:
+    """The build service's omp *version* (default: the latest stable one) for *target*:
+    version, file name, sha256, URL."""
     target = target or host_target()
-    url = f"{BUILD_SERVICE}/api/products/omp/latest/{target}?channel=stable"
+    url = (f"{BUILD_SERVICE}/api/products/omp/versions/{version}/{target}" if version else
+           f"{BUILD_SERVICE}/api/products/omp/latest/{target}?channel=stable")
     try:
         with urllib.request.urlopen(_request(url), timeout=60) as response:
             answer = json.load(response)
     except (OSError, ValueError) as exc:
-        raise OmpRuntimeError(f"Could not reach omp's build service ({exc}). {MANUAL_INSTALL}") from exc
+        raise OmpRuntimeError(f"Could not reach omp's build service ({exc}). {manual_help()}") from exc
     build, file = answer.get("build") or {}, answer.get("file") or {}
     sha256 = str(file.get("sha256") or "").lower()
     if not (build.get("version") and answer.get("download") and re.fullmatch(r"[0-9a-f]{64}", sha256)):
         raise OmpRuntimeError(f"Unexpected answer from omp's build service for {target}")
+    if version and build["version"] != version:
+        raise OmpRuntimeError(f"omp's build service answered {build['version']}, not {version}")
     # The program is run once downloaded: take it over TLS only, never from an http://,
     # file:// or other address the answer might name.
     if urllib.parse.urlsplit(str(answer["download"])).scheme != "https":
@@ -346,12 +391,14 @@ def latest_build(target: str | None = None) -> dict[str, Any]:
 
 
 def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
-    """Install the latest omp at its official location, exactly as omp's installer does.
+    """Install omp at its official location, exactly as omp's installer does: the latest
+    stable version, or the one the administrator holds this machine at.
 
     The download lands beside the destination and only replaces it once its sha256
     matches and it starts, so a bad download never leaves a broken omp behind.
     """
-    build = latest_build()
+    held = held_version()
+    build = published_build(version=_format(held) if held else None)
     destination = official_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Installs run one at a time (_run_exclusive), so any download already here was left
@@ -379,14 +426,17 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
             raise OmpRuntimeError(f"Checksum mismatch for {build['name']}; the download was discarded")
         if os.name != "nt":
             os.chmod(temporary, 0o755)
-        if parse_version(_run_version(temporary, _FIRST_RUN_TIMEOUT_SECONDS)) is None:
+        started = parse_version(_run_version(temporary, _FIRST_RUN_TIMEOUT_SECONDS))
+        if started is None:
             raise OmpRuntimeError(f"The downloaded omp {build['version']} does not start on this machine")
+        if held and started != held:
+            raise OmpRuntimeError(f"The downloaded omp says it is {_format(started)}, not {_format(held)}")
         os.replace(temporary, destination)
         # A fresh install is the latest stable build: running ``omp update`` straight
         # after it only re-downloads, so it counts as this cadence's check.
         _record_update(str(destination), True, f"installed {build['version']}")
     except (OSError, ValueError) as exc:
-        raise OmpRuntimeError(f"Could not install omp ({exc}). {MANUAL_INSTALL}") from exc
+        raise OmpRuntimeError(f"Could not install omp ({exc}). {manual_help()}") from exc
     finally:
         try:
             os.unlink(temporary)
@@ -470,24 +520,35 @@ def _in_cell() -> bool:
 
 
 def ensure(*, install_missing: bool = True) -> str | None:
-    """The omp to run, installed and raised to :data:`MIN_VERSION` when needed.
+    """The omp to run, installed and raised to :data:`MIN_VERSION`, or brought to the version
+    the administrator holds it at, when needed.
 
     Returns None only when omp is missing and *install_missing* is false. A pinned
     (``CHUDWARE_OMP_BIN``) or cell runtime is never installed or updated.
     """
+    held = held_version()
     found = locate()
     managed = not _in_cell()
     if found is None:
         if not install_missing or not managed:
             if install_missing:
-                raise OmpRuntimeError(f"omp is not installed. {MANUAL_INSTALL}")
+                raise OmpRuntimeError(f"omp is not installed. {manual_help()}")
             return None
         _run_exclusive("installing", lambda: install(on_progress=_progress))
         found = locate()
         if found is None:
             raise OmpRuntimeError(f"omp was installed but cannot be found at {official_path()}")
     version = binary_version(found.path)
-    if version is None or version < MIN_VERSION:
+    if held and version != held:
+        if found.pinned or not managed:
+            raise OmpRuntimeError(_held_message(version, found.path, held))
+        # `omp update` only goes to the latest version, so this installs the approved one.
+        _run_exclusive("updating", lambda: _install_held(held))
+        found = locate()
+        version = binary_version(found.path) if found is not None else None
+        if found is None or version != held:
+            raise OmpRuntimeError(_held_message(version, found.path if found else "omp", held))
+    elif version is None or version < MIN_VERSION:
         if found.pinned or not managed:
             fix = (" Unset CHUDWARE_OMP_BIN to use (and keep updated) the official install, "
                    "or point it at a newer omp." if found.pinned else "")
@@ -499,10 +560,18 @@ def ensure(*, install_missing: bool = True) -> str | None:
         if version is None or version < MIN_VERSION:
             raise OmpRuntimeError(
                 f"omp {_format(version)} at {found.path} could not be updated to "
-                f"{_format(MIN_VERSION)} or later; run `omp update` yourself. {MANUAL_INSTALL}")
-    elif managed and not found.pinned:
+                f"{_format(MIN_VERSION)} or later; run `omp update` yourself. {manual_help()}")
+    elif managed and not found.pinned and not held:
         update_in_background(found.path)
     return found.path
+
+
+def _install_held(held: tuple[int, ...]) -> str:
+    # Another process may have finished it while this one waited for the lock.
+    found = locate()
+    if found is not None and binary_version(found.path) == held:
+        return found.path
+    return install(on_progress=_progress)
 
 
 def _update_now(path: str) -> str:

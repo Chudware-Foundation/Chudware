@@ -41,6 +41,8 @@ found. A feature whose program is missing says so; the rest of the app works.
 
 **The Copilot runtime** is a separate program (`omp`) in `%LOCALAPPDATA%\omp`. Copy it the same
 way, or point `CHUDWARE_OMP_BIN` at your approved copy, which Chudware then never updates.
+Unless you set the `CopilotRuntimeVersion` policy below, Chudware installs the newest version
+and updates it by itself.
 
 ### Check a download
 
@@ -101,14 +103,16 @@ If a check fails, do not install the file, and [tell us](#reporting-a-problem).
 
 ## 2. Policies
 
-| | Windows: DWORD in `HKLM\Software\Policies\Chudware` | Linux: `/etc/chudware/policy.json` |
+| | Windows: DWORD, unless noted, in `HKLM\Software\Policies\Chudware` | Linux: `/etc/chudware/policy.json` |
 |---|---|---|
 | Nothing outside this computer | `NetworkLockdown` = 1 | `{"network_lockdown": true}` |
 | No general shell for the Copilot | `DisableAgentShell` = 1 | `{"disable_agent_shell": true}` |
+| One approved Copilot runtime version | `CopilotRuntimeVersion` = `19.8.8` (a string, REG_SZ) | `{"copilot_runtime_version": "19.8.8"}` |
 
 ```powershell
 New-Item "HKLM:\Software\Policies\Chudware" -Force | Out-Null
 Set-ItemProperty "HKLM:\Software\Policies\Chudware" NetworkLockdown 1 -Type DWord
+Set-ItemProperty "HKLM:\Software\Policies\Chudware" CopilotRuntimeVersion "19.8.8" -Type String
 ```
 
 Deploy the value with Group Policy Preferences or your management tool. Make sure only
@@ -127,6 +131,21 @@ that exists but cannot be read counts as on. Restart Chudware after a change.
   connections and an on-site model or Git server.
 
 **`DisableAgentShell`** does only the Copilot part. Use it where the network is allowed.
+
+**`CopilotRuntimeVersion`** holds the Copilot's runtime (`omp`) at the version you approved.
+Without it, Chudware installs the newest version and updates it in the background. With it:
+
+- A machine without the runtime gets exactly that version. Any other version, older or newer, is
+  replaced by it the next time the Copilot starts. Background updates stop.
+- `CHUDWARE_OMP_BIN` and an `omp` found elsewhere must be that version too, or the Copilot does
+  not start.
+- The version is what the program reports about itself, and Chudware checks its download against
+  the SHA-256 published by the runtime's own build service. To approve exact bytes, distribute
+  the file yourself, make it read-only for users and allow it by hash in AppLocker or App Control.
+- Each Chudware release has an oldest runtime it works with. If the approved version is older,
+  the Copilot says so and stays off until you approve a newer one. `omp --version` shows the
+  version of an installed copy.
+- With `NetworkLockdown` on, nothing is downloaded: put the approved version in place yourself.
 
 ## 3. Firewall rules
 

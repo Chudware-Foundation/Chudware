@@ -670,6 +670,8 @@ int main(int argc, char** argv) {
     // update (including recovery from another install) inside a package.
     const bool useDesktopUpdater = !chudware::platform::packagedApp();
     if (useDesktopUpdater) {
+        // Its window is on screen, and it opens the app when it is done.
+        if (chudware::update::windowsUpdateInProgress()) std::_Exit(0);
         std::string recoveryError;
         if (!chudware::update::recoverPendingWindowsUpdate(executable, &recoveryError)) {
             std::fprintf(stderr, "chudware: update recovery failed: %s\n", recoveryError.c_str());
@@ -812,7 +814,7 @@ int main(int argc, char** argv) {
                                  chudware::platform::executablePath());
         // Applying an update runs the update helper: only from a verified install.
         if (desktopUpdater.hasStagedUpdate()) core::payload_gate::require();
-        const auto apply = desktopUpdater.applyStagedBeforeWindow();
+        const auto apply = desktopUpdater.applyStagedBeforeWindow(documentArg(argc, argv));
         if (apply == chudware::update::ApplyResult::Relaunching) {
             // Windows/macOS handoff has started. Linux succeeds by execv and
             // never reaches here. No GUI subsystem has started yet.
@@ -875,6 +877,8 @@ int main(int argc, char** argv) {
         const int rc = run_gui(nullptr, openPath);
         desktopUpdater.stop();  // joins the poll/download worker before hard_exit
         core::payload_gate::require();  // no exit status before the verdict
+        // "Restart to update": the document is saved and the window is gone.
+        if (desktopUpdater.restartRequested()) desktopUpdater.applyStagedAndRestart();
         return rc;
     };
     if (argc >= 2 && argv[1] && argv[1][0] != '-') {

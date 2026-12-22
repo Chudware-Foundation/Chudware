@@ -72,6 +72,7 @@
 #include <gp_Trsf.hxx>
 
 #include "../../extern/mapbox/earcut.hpp"
+#include "geom/sweep_triangulate.h"
 #include "util/thread_pool.h"
 
 namespace geom {
@@ -409,7 +410,49 @@ bool gather_planar_face(const TopoDS_Face& face,
     return !out.loops.empty();
 }
 
-// Ear-clip the gathered boundary. False (no triangulation) when the result does not
+// Give the face these triangles (numbers into ring_node). False when they do not cover the
+// area `expected`, out of an outline of area `scale`, exactly.
+bool fill_planar_face(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
+                      const std::vector<int>& ring_node, const std::vector<uint32_t>& corners,
+                      double expected, double scale, const IMeshTools_Parameters& params) {
+    const std::size_t n = uv.size(), n_tris = corners.size() / 3;
+    Handle(Poly_Triangulation) tri =
+        new Poly_Triangulation(static_cast<int>(n), static_cast<int>(n_tris), Standard_True);
+    double covered = 0.0;
+    for (std::size_t t = 0; t < n_tris; ++t) {
+        const int a = ring_node[corners[3 * t]];
+        int b = ring_node[corners[3 * t + 1]], c = ring_node[corners[3 * t + 2]];
+        const gp_Pnt2d& pa = uv[static_cast<std::size_t>(a)];
+        const gp_Pnt2d& pb = uv[static_cast<std::size_t>(b)];
+        const gp_Pnt2d& pc = uv[static_cast<std::size_t>(c)];
+        const double area2 = (pb.X() - pa.X()) * (pc.Y() - pa.Y()) -
+                             (pc.X() - pa.X()) * (pb.Y() - pa.Y());
+        if (area2 < 0.0) std::swap(b, c);  // counter-clockwise in the surface's (u, v)
+        covered += 0.5 * std::abs(area2);
+        tri->SetTriangle(static_cast<int>(t) + 1, Poly_Triangle(a + 1, b + 1, c + 1));
+    }
+    if (std::abs(covered - expected) > 1.0e-9 * scale) return false;
+
+    // Nodes and normals in the TShape's frame; the normal is the surface's own
+    // (u x v), which extraction flips for a reversed face.
+    const gp_Dir normal = pf.plane.Position().XDirection()
+                              .Crossed(pf.plane.Position().YDirection())
+                              .Transformed(pf.to_local);
+    tri->AddNormals();
+    for (std::size_t i = 0; i < n; ++i) {
+        const int at = static_cast<int>(i) + 1;
+        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
+        tri->SetUVNode(at, uv[i]);
+        tri->SetNormal(at, normal);
+    }
+    tri->Deflection(params.Deflection);
+    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
+                                                     params.MinSize));
+    pf.tri = tri;
+    return true;
+}
+
+// Triangulate the gathered boundary. False (no triangulation) when the result does not
 // cover the face exactly with every node used: BRepMesh then meshes the face.
 bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params) {
     const std::size_t n = pf.nodes.size();
@@ -455,45 +498,19 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
     add_ring(pf.loops[outer]);
     for (std::size_t k = 0; k < pf.loops.size(); ++k)
         if (k != outer) add_ring(pf.loops[k]);
-    const std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
-    const std::size_t n_tris = ears.size() / 3;
     // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n nodes.
-    if (n_tris != n - 2 + 2 * (pf.loops.size() - 1)) return false;
-
-    Handle(Poly_Triangulation) tri =
-        new Poly_Triangulation(static_cast<int>(n), static_cast<int>(n_tris), Standard_True);
-    double covered = 0.0;
-    for (std::size_t t = 0; t < n_tris; ++t) {
-        const int a = ring_node[ears[3 * t]];
-        int b = ring_node[ears[3 * t + 1]], c = ring_node[ears[3 * t + 2]];
-        const gp_Pnt2d& pa = uv[static_cast<std::size_t>(a)];
-        const gp_Pnt2d& pb = uv[static_cast<std::size_t>(b)];
-        const gp_Pnt2d& pc = uv[static_cast<std::size_t>(c)];
-        const double area2 = (pb.X() - pa.X()) * (pc.Y() - pa.Y()) -
-                             (pc.X() - pa.X()) * (pb.Y() - pa.Y());
-        if (area2 < 0.0) std::swap(b, c);  // counter-clockwise in the surface's (u, v)
-        covered += 0.5 * std::abs(area2);
-        tri->SetTriangle(static_cast<int>(t) + 1, Poly_Triangle(a + 1, b + 1, c + 1));
+    const std::size_t n_tris = n - 2 + 2 * (pf.loops.size() - 1);
+    // Ear clipping took seconds on a circuit board's thousand drill holes.
+    constexpr std::size_t kManyLoops = 65;
+    if (pf.loops.size() >= kManyLoops) {
+        const std::vector<uint32_t> swept = sweep_triangulate(rings);
+        if (swept.size() == 3 * n_tris &&
+            fill_planar_face(pf, uv, ring_node, swept, expected, areas[outer], params))
+            return true;
     }
-    if (std::abs(covered - expected) > 1.0e-9 * areas[outer]) return false;
-
-    // Nodes and normals in the TShape's frame; the normal is the surface's own
-    // (u x v), which extraction flips for a reversed face.
-    const gp_Dir normal = pf.plane.Position().XDirection()
-                              .Crossed(pf.plane.Position().YDirection())
-                              .Transformed(pf.to_local);
-    tri->AddNormals();
-    for (std::size_t i = 0; i < n; ++i) {
-        const int at = static_cast<int>(i) + 1;
-        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
-        tri->SetUVNode(at, uv[i]);
-        tri->SetNormal(at, normal);
-    }
-    tri->Deflection(params.Deflection);
-    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
-                                                     params.MinSize));
-    pf.tri = tri;
-    return true;
+    const std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
+    return ears.size() == 3 * n_tris &&
+           fill_planar_face(pf, uv, ring_node, ears, expected, areas[outer], params);
 }
 
 // Replace the face's triangulation and give its edges their polygons on it.

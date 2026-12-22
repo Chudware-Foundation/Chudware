@@ -9,6 +9,8 @@ So does an administrator, for every user of the machine and with no way for them
 
 ``DisableAgentShell`` / ``disable_agent_shell`` in the same places takes only the general
 shell away from the Copilot (:func:`agent_shell_allowed`); lockdown implies it.
+``CopilotRuntimeVersion`` / ``copilot_runtime_version``, a string, holds the Copilot's runtime
+at one approved version (:func:`copilot_runtime_version`).
 
 ``services/__init__`` installs an audit hook in every services process. Under lockdown it
 refuses name lookups, connections and datagrams to anything but loopback, and refuses to
@@ -25,6 +27,7 @@ import errno
 import ipaddress
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -33,6 +36,7 @@ from pathlib import Path
 POLICY_KEY = r"Software\Policies\Chudware"
 NETWORK_LOCKDOWN = ("NetworkLockdown", "network_lockdown")  # registry value, policy.json key
 DISABLE_AGENT_SHELL = ("DisableAgentShell", "disable_agent_shell")
+COPILOT_RUNTIME_VERSION = ("CopilotRuntimeVersion", "copilot_runtime_version")
 POLICY_FILE = "/etc/chudware/policy.json"
 _RECHECK_S = 2.0
 
@@ -66,8 +70,10 @@ class EgressBlocked(PermissionError):
         super().__init__(errno.EACCES, f"network lockdown is on; {target} was not contacted")
 
 
-def _machine_policy(setting: tuple[str, str]) -> bool:
-    """Whether the administrator turned *setting* on. A policy that cannot be read counts as on."""
+def _policy_value(setting: tuple[str, str]) -> object:
+    """The administrator's value for *setting*, or None when there is none.
+
+    Raises OSError or ValueError when a policy exists but cannot be read."""
     value, key_name = setting
     if sys.platform == "win32":
         import winreg
@@ -75,19 +81,41 @@ def _machine_policy(setting: tuple[str, str]) -> bool:
         try:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, POLICY_KEY, 0,
                                 winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-                return bool(winreg.QueryValueEx(key, value)[0])
+                return winreg.QueryValueEx(key, value)[0]
         except FileNotFoundError:
-            return False
-        except OSError:
-            return True
+            return None
     try:
         with open(POLICY_FILE, encoding="utf-8") as stream:
             policy = json.load(stream)
-        return not isinstance(policy, dict) or bool(policy.get(key_name, False))
     except FileNotFoundError:
-        return False
+        return None
+    if not isinstance(policy, dict):
+        raise ValueError(f"{POLICY_FILE} is not a JSON object")
+    return policy.get(key_name)
+
+
+def _machine_policy(setting: tuple[str, str]) -> bool:
+    """Whether the administrator turned *setting* on. A policy that cannot be read counts as on."""
+    try:
+        return bool(_policy_value(setting))
     except (OSError, ValueError):
         return True
+
+
+def copilot_runtime_version() -> str | None:
+    """The one Copilot runtime version the administrator approved, or None for no limit.
+
+    Raises ValueError when the policy exists but names no version: that must stop the Copilot,
+    not lift the limit."""
+    try:
+        value = _policy_value(COPILOT_RUNTIME_VERSION)
+    except OSError as exc:
+        raise ValueError(f"the policy cannot be read ({exc})") from exc
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d+\.\d+\.\d+", value.strip()):
+        raise ValueError(f"{COPILOT_RUNTIME_VERSION[0]} must be a version such as 19.8.8, not {value!r}")
+    return value.strip()
 
 
 def machine_locked() -> bool:

@@ -46,9 +46,10 @@ from the same generated version header.
   user) so the first launch is not where the setup happens: the worker's service modules load, the copilot runtime (omp) is installed at its official location
   (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
   installs every helper program. It starts no new download after 45 minutes and stops after
-  75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
-  the in-app updater uses) passes `--skip-tools`: it stops after 15 minutes and leaves the
-  helper programs to the app, so an update never waits for them.
+  75; the app finishes whatever is left at its next start. A silent install passes
+  `--skip-tools`: it stops after 15 minutes and leaves the helper programs to the app. A
+  silent install over an existing one is the in-app updater: it skips this setup, so the app
+  comes back sooner and finishes it in the background.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
   `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
   `wix extension add --global WixToolset.UI.wixext/5.0.2` and
@@ -232,6 +233,9 @@ results for engineering use.
 - [ ] The Start Menu has "Chudware" and "Uninstall Chudware" entries.
 - [ ] Uninstalling via "Apps & Features" runs `chudware-uninstall-helper.exe`, removes the
       manifest-owned files, and refuses (removing nothing) if the helper was modified.
+- [ ] Uninstalling also removes `%APPDATA%\Chudware\tools`, downloaded updates and update
+      backups (`updates` under `%APPDATA%\Chudware` and `%LOCALAPPDATA%\Chudware`) and
+      `%LOCALAPPDATA%\Chudware\cache`. Settings, chats and projects stay.
 - [ ] Developer path only: `install.ps1` from an unpacked payload provisions
       `%APPDATA%\Chudware\runtime\venv` and `python -m services.installer.provision --check`
       reports `"ready": true`.

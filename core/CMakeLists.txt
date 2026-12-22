@@ -326,7 +326,7 @@ set_property(TARGET chudware_prof PROPERTY
 
 # --- libchudware solver ---------------------------------------------------------
 add_library(chudware_solver STATIC
-  solver/nsolve.cpp)
+  solver/nsolve.cpp solver/row_space.cpp)
 target_include_directories(chudware_solver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_solver PUBLIC Eigen3::Eigen)
 
@@ -1453,6 +1453,7 @@ if(CHUDWARE_WITH_OCCT)
   # planar faces (lifted via chudware_geom's SketchPlane), so this lib now also links
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
+    geom/sweep_triangulate.cpp
     geom/tessellate.cpp
     geom/optimal_box.cpp
     geom/geometry_analysis.cpp

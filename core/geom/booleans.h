@@ -98,6 +98,9 @@ TopoDS_Shape unify_same_domain(const TopoDS_Shape& s, const TopoDS_Shape& target
 // True when UnifySameDomain certainly has nothing to merge in `s`; false means it may.
 bool nothing_to_unify(const TopoDS_Shape& s);
 
+// What BRepCheck_Analyzer(s).IsValid() says, but quick for flat faces with very many holes.
+bool brep_valid(const TopoDS_Shape& s);
+
 // BRepCheck for a boolean's result, skipping the faces it shares with its target: true when
 // the solids, the shells and every face not in `target` pass. A face is checked on its own
 // boundary only, so if this is true and `target` is valid, `result` is valid. False when a

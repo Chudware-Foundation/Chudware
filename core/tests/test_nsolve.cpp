@@ -7,10 +7,15 @@
 #include <doctest/doctest.h>
 
 #include "solver/nsolve.h"
+#include "solver/row_space.h"
+
+#include <Eigen/SVD>
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using chudware::solver::System;
@@ -463,5 +468,115 @@ TEST_CASE("a half-repeated relation is partial, and a relation that says nothing
                              }, "empty");
         nothing.set_interactive(interactive);
         CHECK(nothing.analyze(nothing.init_vector()).redundant_tags == std::vector<std::string>{"empty"});
+    }
+}
+
+// Large sparse systems get their rank, dependent rows and free variables from RowSpace. It
+// must say what the singular values say, or nothing.
+TEST_CASE("sparse row analysis agrees with singular values") {
+    std::mt19937 gen(3);
+    std::uniform_real_distribution<double> value(-1.0, 1.0);
+    const auto below = [&](int n) { return static_cast<int>(gen() % static_cast<unsigned>(n)); };
+    int answered = 0;
+    for (int trial = 0; trial < 60; ++trial) {
+        const int n = 130 + below(60);
+        std::vector<Eigen::VectorXd> rows;
+        std::vector<int> dependent;
+        const int wanted = n / 2 + below(n);
+        while (static_cast<int>(rows.size()) < wanted) {
+            Eigen::VectorXd row = Eigen::VectorXd::Zero(n);
+            if (!rows.empty() && below(4) == 0) {  // follows from rows before it
+                for (int k = 0; k < 1 + below(3); ++k) row += value(gen) * rows[below(rows.size())];
+                if (trial % 3 == 1) row(below(n)) += 1e-9 * value(gen);
+                if (trial % 3 == 2 && below(20) == 0) row(below(n)) += 1e-6 * value(gen);
+            } else {
+                const int first = below(n);
+                for (int k = 0; k < 2 + below(3); ++k) row((first + below(6)) % n) = value(gen);
+            }
+            rows.push_back(row);
+        }
+        Eigen::MatrixXd J(wanted, n);
+        for (int k = 0; k < wanted; ++k) J.row(k) = rows[k].transpose();
+        const auto space = chudware::solver::RowSpace::of(J, 1e-7);
+        if (!space) continue;
+        ++answered;
+        Eigen::JacobiSVD<Eigen::MatrixXd> svd(J, Eigen::ComputeFullV);
+        const int rank = static_cast<int>((svd.singularValues().array() > 1e-7).count());
+        REQUIRE(space->rank() == rank);
+        REQUIRE(space->rank() + static_cast<int>(space->dependent().size()) == wanted);
+        const Eigen::VectorXd freedom = space->freedom();
+        for (int i = 0; i < n; ++i)
+            CHECK(freedom(i) == doctest::Approx(svd.matrixV().row(i).tail(n - rank).norm())
+                                    .epsilon(1e-5).scale(1.0));
+        // A dependent row is made of independent rows that come before it.
+        for (const int r : space->dependent()) {
+            const auto parts = space->combination(J.row(r).transpose());
+            if (!parts) continue;  // 1e-9 off
+            Eigen::VectorXd sum = Eigen::VectorXd::Zero(n);
+            for (int k = 0; k < rank; ++k) {
+                sum += (*parts)(k) * J.row(space->independent()[k]).transpose();
+                if (space->independent()[k] > r) CHECK(std::abs((*parts)(k)) < 1e-6);
+            }
+            CHECK((sum - J.row(r).transpose()).norm() < 1e-9);
+        }
+    }
+    CHECK(answered >= 10);  // the rest have rows too near the tolerance to tell
+}
+
+// A closed outline of 80 lines: joined ends, with every line's first point fixed.
+TEST_CASE("a large outline is analyzed and dragged") {
+    const int lines = 80;
+    const double turn = 2 * std::acos(-1.0) / lines;
+    const auto build = [&](chudware::solver::System& sys, bool fix) {
+        std::vector<double> at;
+        for (int i = 0; i < lines; ++i)
+            for (const int k : {i, i + 1}) {
+                at.push_back(50 * std::cos(turn * k));
+                at.push_back(50 * std::sin(turn * k));
+            }
+        sys.add_vars(4 * lines, at);
+        const Eigen::MatrixXd same = (Eigen::MatrixXd(2, 4) << 1, 0, -1, 0, 0, 1, 0, -1).finished();
+        const auto join = [&](int i, const std::string& tag) {
+            const int a = 4 * i + 2, b = 4 * ((i + 1) % lines);
+            sys.add_residual([same](const Eigen::VectorXd& x) -> Eigen::VectorXd { return same * x; },
+                             {a, a + 1, b, b + 1},
+                             [same](const Eigen::VectorXd&) { return same; }, tag);
+        };
+        for (int i = 0; i < lines; ++i) join(i, "join" + std::to_string(i));
+        if (fix)
+            for (int i = 0; i < 4 * lines; ++i)
+                sys.add_residual([v = at[i]](const Eigen::VectorXd& x) -> Eigen::VectorXd {
+                                     return x.array() - v; }, {i},
+                                 [](const Eigen::VectorXd&) -> Eigen::MatrixXd {
+                                     return Eigen::MatrixXd::Ones(1, 1); }, "fix" + std::to_string(i));
+        join(7, "again");
+        return at;
+    };
+    for (const bool interactive : {false, true}) {
+        chudware::solver::System loose;
+        loose.set_interactive(interactive);
+        auto at = build(loose, false);
+        const auto free = loose.analyze(loose.solve().x);
+        CHECK(free.dof == 2 * lines);
+        CHECK(free.redundant_tags == std::vector<std::string>{"again"});
+        CHECK(free.conflicting_tags.empty());
+        loose.soft_target(4 * 20 + 2, at[4 * 20 + 2] + 3.0);
+        loose.soft_target(4 * 20 + 3, at[4 * 20 + 3] - 2.0);
+        const auto moved = loose.solve(std::nullopt, 1e-10, 40);
+        CHECK(moved.converged);
+        for (int i = 0; i < 4 * lines; ++i) {
+            const bool x = i == 4 * 20 + 2 || i == 4 * 21, y = i == 4 * 20 + 3 || i == 4 * 21 + 1;
+            CHECK(moved.x(i) == doctest::Approx(at[i] + (x ? 3.0 : y ? -2.0 : 0.0)).epsilon(1e-7));
+        }
+
+        chudware::solver::System pinned;
+        pinned.set_interactive(interactive);
+        at = build(pinned, true);
+        const auto full = pinned.analyze(pinned.solve().x);
+        CHECK(full.dof == 0);
+        CHECK(full.redundant_tags.size() == 2 * lines + 1);  // every joint repeats two fixes
+        CHECK(full.redundant_tags.front() == "fix4");
+        pinned.soft_target(5, at[5] + 1.0);
+        CHECK(pinned.solve(std::nullopt, 1e-10, 40).x(5) == doctest::Approx(at[5]).epsilon(1e-9));
     }
 }

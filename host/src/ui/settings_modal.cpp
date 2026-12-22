@@ -10091,11 +10091,12 @@ void drawSettingsModal(AppState& st, bool busy) {
             if (update.state == chudware::update::State::Available ||
                 update.state == chudware::update::State::ManualDownload ||
                 update.state == chudware::update::State::Staged) {
-                const std::string updateLine =
-                    update.state == chudware::update::State::Staged
-                        ? "Update " + update.version + " is verified; restart to install"
-                        : update.message;
-                ImGui::TextWrapped("%s", updateLine.c_str());
+                ImGui::TextWrapped("%s", update.message.c_str());
+                if (update.state == chudware::update::State::Staged &&
+                    ImGui::SmallButton("Restart to update")) {
+                    st.wantRestartToUpdate = true;
+                    ImGui::CloseCurrentPopup();
+                }
                 if (!update.downloadUrl.empty() &&
                     ImGui::SmallButton("Open update download"))
                     ui::openExternalHttpUrl(update.downloadUrl);

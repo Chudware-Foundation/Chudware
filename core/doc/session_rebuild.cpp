@@ -8,6 +8,7 @@
 #include "doc/scad_projection.h"
 #include "doc/validate.h"
 #include "geom/aicm.h"
+#include "geom/booleans.h"
 #include "geom/exact_volume.h"
 #include "geom/optimal_box.h"
 #include "util/aicm_handoff.h"
@@ -1586,7 +1587,7 @@ const json& exact_geometry_stats(const CompileResult& r,
                 if (v.shape->IsSame(shape)) { valid = v.valid; cached = true; break; }
         if (!cached) {
             try {
-                valid = BRepCheck_Analyzer(shape).IsValid();
+                valid = ::geom::brep_valid(shape);
             } catch (const Standard_Failure&) {
                 valid = false;
             }
