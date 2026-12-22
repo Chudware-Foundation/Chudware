@@ -51,7 +51,7 @@ _TURB_INTENSITY = 0.005
 _NUT_RATIO = 1.0
 
 # Domain. The walls of the computational box act like wind-tunnel walls: a face-on cube in a
-# box three sides wide (11 % blockage) reads 1.62 against 1.05 measured in free air.
+# box three sides wide (11 % blockage) reads 1.59 against 1.05 measured in free air.
 _LATERAL_PAD = 6.0          # box side clearance in sqrt(frontal area)
 _UPSTREAM_PAD = 6.0
 _DOWNSTREAM_PAD = 12.0
