@@ -2072,6 +2072,10 @@ struct AppState {
     // Quit-without-saving so the next close request falls straight through to the real exit.
     bool wantQuitConfirm = false;     // raise the "unsaved changes on exit" modal next frame
     bool quitConfirmed   = false;     // user approved the quit (after saving or discarding)
+    // "Restart to update": quits through the same guards, then installs the staged update and
+    // comes back. Cancelling either quit prompt cancels it.
+    bool restartToUpdate = false;
+    bool wantRestartToUpdate = false;  // the click; the main loop turns it into that quit
     // Agent-work quit guard: raised by the same close intercept when a copilot run is in flight.
     // The modal offers "Continue in background" (the run is daemon-side and survives the GUI) or
     // "Stop agent & quit" (agent_cancel). This prompt comes FIRST; the dirty-doc prompt above

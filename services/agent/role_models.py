@@ -26,10 +26,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 import re
 from typing import Any, Mapping
 from urllib.parse import urlparse
+
+from services.net.egress import is_loopback
 
 log = logging.getLogger(__name__)
 
@@ -1528,14 +1531,34 @@ def resolve_role_model(
         if provider and model and mode != "auto":
             if restricted:
                 assert_redaction_loopback(provider, cfg=cfg)
-            elif local_only and not _auto_local_provider(provider, cfg):
-                raise LocalOnlyRoleModelError("This computer only requires a loopback model. Configure a local model in Accounts.")
+            elif local_only and not runtime_provider_is_local(provider, cfg):
+                raise LocalOnlyRoleModelError("Offline and redaction modes allow only a model on this computer. Configure a local model in Accounts.")
             return RoleModelAssignment(role, provider, model, "fixed", source=source,
                                        reason=f"Using the configured {role} model.")
     raise RoleModelError(
         f"Previous ranked Auto selection for {role} needs a new assignment; "
         "choose a model or follow the chat model."
     )
+
+
+#: Where the agent runtime looks for a local model server unless its own config names one.
+_RUNTIME_SERVER_VARIABLES = {
+    "ollama": ("OLLAMA_BASE_URL", "OLLAMA_HOST"),
+    "llamacpp": ("LLAMA_CPP_BASE_URL",),
+    "lmstudio": ("LM_STUDIO_BASE_URL",),
+}
+
+
+def runtime_provider_is_local(provider, cfg) -> bool:
+    """Whether an online turn with *provider* stays on this computer. The agent runtime gets
+    only the provider's name and finds the server itself, so ``openai`` always means OpenAI
+    there, whatever ``base_url`` Chudware's own config has."""
+    name = str(provider).lower()
+    if name == "openai" or not _auto_local_provider(provider, cfg):
+        return False
+    return all(is_loopback(urlparse(value if "://" in value else f"http://{value}").hostname)
+               for value in (os.environ.get(key, "").strip()
+                             for key in _RUNTIME_SERVER_VARIABLES.get(name, ())) if value)
 
 
 def _auto_local_provider(provider, cfg, base_url=None):

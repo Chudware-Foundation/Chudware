@@ -19,7 +19,7 @@ at the end of PATH, after those of the copies the user already has.
 
 Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The file
 ``tools/setup-off`` pauses setup; the GUI creates and removes it. ``CHUDWARE_NO_AUTO_SETUP=1``
-turns all of it off.
+turns all of it off, and with it the Copilot runtime's background updates.
 """
 from __future__ import annotations
 
@@ -42,6 +42,8 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
+
+from services.net import egress
 
 _LOG = logging.getLogger(__name__)
 COPILOT_TITLE = "AI copilot (Oh My Pi)"
@@ -781,7 +783,7 @@ def start_background() -> threading.Thread | None:
     global _stacks
     from services.agent import request_context
 
-    if request_context.in_cell() or switched_off() or not _claim_setup():
+    if request_context.in_cell() or switched_off() or egress.locked() or not _claim_setup():
         return None
 
     def work() -> None:

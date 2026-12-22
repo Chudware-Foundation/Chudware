@@ -1402,7 +1402,9 @@ OFFLINE_SETTING = "offline_mode"
 
 def offline_enabled(cfg: dict | None = None) -> bool:
     cfg = cfg if cfg is not None else load_config()
-    return bool(cfg.get(OFFLINE_SETTING, False))
+    from services.net import egress
+
+    return bool(cfg.get(OFFLINE_SETTING, False)) or egress.machine_locked()
 
 
 # --------------------------------------------------------------------------- compliance mode (WS3)
@@ -1449,7 +1451,7 @@ def consent_tier(cfg: dict) -> str:
     Offline mode hard-overrides to "off" regardless of any configured value.
     Unknown values default to "off" (external-default, safe).
     """
-    if cfg.get(OFFLINE_SETTING):
+    if local_only_enabled(cfg):
         return "off"
     tier = cfg.get("telemetry_consent", "off")
     return tier if tier in _VALID_CONSENT_TIERS else "off"

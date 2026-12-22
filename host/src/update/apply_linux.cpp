@@ -68,15 +68,28 @@ bool copyDurable(const std::filesystem::path& source,
     return ok;
 }
 
+std::filesystem::path installedApp(const std::filesystem::path& executablePath) {
+    const char* appImage = std::getenv("APPIMAGE");
+    return appImage && *appImage ? std::filesystem::path(appImage) : executablePath;
+}
+
 }  // namespace
+
+void relaunchApp(const std::filesystem::path& executablePath,
+                 const std::filesystem::path& document) {
+    const std::filesystem::path installed = installedApp(executablePath);
+    char* const argv[] = {const_cast<char*>(installed.c_str()),
+                          document.empty() ? nullptr : const_cast<char*>(document.c_str()),
+                          nullptr};
+    ::execv(installed.c_str(), argv);
+}
 
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
                                   const std::string&,
+                                  const std::filesystem::path& document,
                                   std::string* error) {
-    const char* appImage = std::getenv("APPIMAGE");
-    const std::filesystem::path installed = appImage && *appImage
-        ? std::filesystem::path(appImage) : executablePath;
+    const std::filesystem::path installed = installedApp(executablePath);
     if (installed.empty()) {
         if (error) *error = "cannot determine the installed AppImage path";
         return ApplyResult::ManualDownload;
@@ -97,8 +110,7 @@ ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
         (void)::fsync(directory);
         ::close(directory);
     }
-    char* const argv[] = {const_cast<char*>(installed.c_str()), nullptr};
-    ::execv(installed.c_str(), argv);
+    relaunchApp(executablePath, document);
     if (error) *error = "updated AppImage installed but relaunch failed: " +
                         std::string(std::strerror(errno));
     return ApplyResult::Failed;
