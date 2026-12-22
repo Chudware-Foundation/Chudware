@@ -86,6 +86,16 @@ struct QueuedPick {
 };
 static QueuedPick s_queuedPick;
 
+// A simulation setup tool dropped on the model, held the same way until the engine is idle.
+struct HeldSetupDrop {
+    std::string tool, docId, studyId;   // empty tool: nothing held
+    int px = 0, py = 0, vw = 0, vh = 0;
+    float yaw = 0, pitch = 0, zoom = 0, pan[3] = {0, 0, 0};
+};
+static HeldSetupDrop s_setupDrop;
+
+bool setupDropPending() { return !s_setupDrop.tool.empty(); }
+
 static bool routedPickActive(AppState& st) {
     return (st.propertyManager && st.propertyManager->active()) ||
            (st.asmPanels && (st.asmPanels->mateFormActive() || st.asmPanels->patternFormActive())) ||
@@ -3770,13 +3780,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         }
         // Capture the actual press face before hover can move into an overlay column. Left-drag
         // on geometry in Simulate copies a face; blank-space left-drag and MMB keep navigation.
-        const bool simGestures = st.activeWorkspace == AppState::Workspace::Simulate &&
+        const bool simGesturesAllowed = st.activeWorkspace == AppState::Workspace::Simulate &&
             st.simManager && picking && !sceneToolArmed && !inSketch && !inSketch3d &&
             !st.sketchPlanePickActive &&
             !(st.propertyManager && st.propertyManager->active()) && !s_zoomAreaArmed &&
             !s_viewSelector.active() && !tabModelLoading(st) && !st.colormapOn &&
-            !st.rpc.interactionBusy() && !st.simManager->runUi().running &&
-            ImGui::GetTopMostPopupModal() == nullptr;
+            !st.simManager->runUi().running && ImGui::GetTopMostPopupModal() == nullptr;
+        const bool simGestures = simGesturesAllowed && !st.rpc.interactionBusy();
         if (!simGestures || s_simFaceDrag.docId != st.docMirror.docId() ||
             s_simFaceDrag.revision != static_cast<long>(st.docMirror.revision()) ||
             (!sceneToolArmed && ImGui::IsKeyPressed(ImGuiKey_Escape)))
@@ -3813,32 +3823,52 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (pl->Data && pl->DataSize > 0)
                     st.requestOpenPath = std::string(static_cast<const char*>(pl->Data));
             }
-            if (simGestures) {
+            if (simGesturesAllowed) {
                 if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(ui::sim::kSetupToolDragPayload)) {
                     if (pl->IsDelivery() && ui::sim::setupToolDragDocument() == st.docMirror.docId() &&
                         pl->Data && pl->DataSize > 1 &&
                         static_cast<const char*>(pl->Data)[pl->DataSize - 1] == '\0' &&
                         io.MousePos.x >= cr0.x && io.MousePos.x < cr1.x &&
                         io.MousePos.y >= cr0.y && io.MousePos.y < cr1.y) {
-                        // Setup tools consume the real triangle face at the exact drop pixel,
-                        // not a coincident edge/vertex painted over it for ordinary selection.
-                        ensurePickFresh(true, true);
-                        const auto face = st.idPass->pickFinal(
-                            static_cast<int>(io.MousePos.x - vr0.x),
-                            static_cast<int>(io.MousePos.y - vr0.y), vw, vh);
-                        if (face.valid() && face.kind == render::PickKind::Face) {
-                            std::string error;
-                            auto selector = nlohmann::json::parse(st.docMirror.resolvePick(
-                                st.worker, face.body_id, "face", face.topo_id, error, true), nullptr, false);
-                            if (ui::sim::validFace(selector, face.body_id, face.topo_id))
-                                st.simManager->routeSetupDrop(st,
-                                    std::string(static_cast<const char*>(pl->Data), pl->DataSize - 1),
-                                    selector, face.body_id, face.topo_id);
-                        }
+                        s_setupDrop = {std::string(static_cast<const char*>(pl->Data), pl->DataSize - 1),
+                                       st.docMirror.docId(), st.simManager->activeStudyId(),
+                                       (int)(io.MousePos.x - vr0.x), (int)(io.MousePos.y - vr0.y),
+                                       vw, vh, st.yaw, st.pitch, st.zoom,
+                                       {st.pan[0], st.pan[1], st.pan[2]}};
                     }
                 }
             }
             ImGui::EndDragDropTarget();
+        }
+        if (setupDropPending()) {
+            const HeldSetupDrop& d = s_setupDrop;
+            const bool sameTarget = st.activeWorkspace == AppState::Workspace::Simulate &&
+                st.simManager && d.docId == st.docMirror.docId() &&
+                d.studyId == st.simManager->activeStudyId() && d.vw == vw && d.vh == vh &&
+                d.yaw == st.yaw && d.pitch == st.pitch && d.zoom == st.zoom &&
+                d.pan[0] == st.pan[0] && d.pan[1] == st.pan[1] && d.pan[2] == st.pan[2];
+            if (!sameTarget) {
+                s_setupDrop = {};
+                st.toast(ToastLevel::Info, "The view or study changed before the drop was applied. Drop it again.");
+            } else if (simGestures && st.committedMeshDocId == st.docMirror.docId() &&
+                       st.committedMeshRevision == st.docMirror.revision()) {
+                const HeldSetupDrop drop = std::move(s_setupDrop);
+                s_setupDrop = {};
+                // Setup tools consume the real triangle face at the exact drop pixel,
+                // not a coincident edge/vertex painted over it for ordinary selection.
+                ensurePickFresh(true, true);
+                const auto face = st.idPass->pickFinal(drop.px, drop.py, vw, vh);
+                if (face.valid() && face.kind == render::PickKind::Face) {
+                    std::string error;
+                    auto selector = nlohmann::json::parse(st.docMirror.resolvePick(
+                        st.worker, face.body_id, "face", face.topo_id, error, true), nullptr, false);
+                    if (!ui::sim::validFace(selector, face.body_id, face.topo_id) ||
+                        !st.simManager->routeSetupDrop(st, drop.tool, selector, face.body_id, face.topo_id))
+                        st.toast(ToastLevel::Warn, "Could not apply the dropped tool to this face. Try again.");
+                }
+            } else {
+                ui::anim::requestFramesAt(60.0f);   // keep looking for the settle
+            }
         }
         if (simGestures && s_simFaceDrag.hit.valid())
             ui::sim::faceDragSource(s_simFaceDrag.docId, s_simFaceDrag.selector,

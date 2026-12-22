@@ -1914,6 +1914,7 @@ void simInteractiveTick(AppState& st) {
     case 40017:
         if (I.fidelityCase == static_cast<int>(std::size(kSiToolShots))) {
             I.fidelityCase = 0;
+            I.study = st.simManager->activeStudyId();
             st.simManager->handleCommand(st, "sim_new_static");
             siGo(30001); break;
         }
@@ -1944,8 +1945,13 @@ void simInteractiveTick(AppState& st) {
         ++I.fidelityCase;
         siGo(40017); break;
     case 30001:
+        // Creating a study is asynchronous and refused while the study list refreshes.
+        if (st.rpc.interactionBusy()) return;
+        if (st.simManager->activeStudyId() == I.study) {
+            st.simManager->handleCommand(st, "sim_new_static");
+            return;
+        }
         I.study = st.simManager->activeStudyId();
-        if (I.study.empty()) { siFail("new_study", st.status); return; }
         st.simManager->configureActive(st, 0.25f, "steel_1018");
         st.selection.clear();
         st.simManager->handleCommand(st, "sim_fixture");
@@ -1956,6 +1962,7 @@ void simInteractiveTick(AppState& st) {
             siGesture(p, p, false, "Stop armed click picking before testing face drop");
             return;
         }
+        if (st.rpc.interactionBusy()) return;   // a press on the model orbits until the edit settles
         if (!siSeek("Drop faces here", q) || !siFacePoint(st)) return;
         siGesture(I.facePoint, q, true, "Drag rendered face to fixture well");
         siNext(); break;
@@ -1990,6 +1997,7 @@ void simInteractiveTick(AppState& st) {
         siGesture(p, I.facePoint, true, "Drag force setup tool onto rendered face");
         siNext(); break;
     case 6: {
+        if (ui::setupDropPending() || st.rpc.interactionBusy()) return;
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         const auto loads = persisted.value("loads", nlohmann::json::array());

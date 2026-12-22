@@ -934,7 +934,11 @@ std::string DocMirror::resolvePick(WorkerClient& w, uint32_t body_id,
     if (!w.call("doc_resolve_pick", params, res, err)) return {};
     if (res.contains("code")) {
         err = jstr(res, "message");
-        if (jstr(res, "code") == "stale_revision") resyncTree(w);
+        if (jstr(res, "code") == "stale_revision") {
+            std::printf("[doc] stale_revision (pick at rev %d) \xe2\x80\x94 resyncing tree\n", revision_);
+            std::fflush(stdout);
+            resyncTree(w);
+        }
         return {};
     }
     if (document && res.contains("document_selector") && res["document_selector"].is_object())

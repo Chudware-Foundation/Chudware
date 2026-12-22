@@ -38,6 +38,8 @@ void claimViewportHoverFace(uint32_t bodyId, uint32_t faceId);
 // the model in it; HUD/overlay owners clip or place viewport-anchored content inside it. Returns
 // false before the viewport has drawn.
 bool viewportClearRect(ImVec2& outMin, ImVec2& outMax);
+// A simulation setup tool dropped on the model is waiting for engine work to finish.
+bool setupDropPending();
 
 // Whether the active model tab needs a loading overlay over its empty viewport.
 bool tabModelLoading(const AppState& st);

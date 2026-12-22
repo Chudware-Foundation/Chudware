@@ -69,6 +69,19 @@ void exportReport(AppState& st, const json& study, const json& result,
 
 // ---- JSON accessors -----------------------------------------------------------------------------
 
+bool adoptStudyRevision(AppState& st, const std::string& docId, const json& reply) {
+    const int current = st.docMirror.revision();
+    if (st.docMirror.docId() != docId || current < 0 || st.rebuildsInFlight > 0 ||
+        !reply.is_object() || jnum(reply, "revision", -1.0) != current + 1)
+        return false;
+    const bool meshCurrent = st.committedMeshDocId == docId && st.committedMeshRevision == current;
+    auto snapshot = st.docMirror.snapshot();
+    snapshot.revision = current + 1;
+    if (!st.docMirror.restoreSnapshot(snapshot)) return false;
+    if (meshCurrent) st.committedMeshRevision = current + 1;
+    return true;
+}
+
 bool jhas(const json& o, const char* k) {
     if (!o.is_object()) return false;
     const auto it = o.find(k);
@@ -292,6 +305,7 @@ void StudyRecordStore::saveRecord(AppState& st, Slot& slot, json record) {
                             return;
                         }
                         st.markHumanEdit(docId, r.result.value("revision", 0));
+                        adoptStudyRevision(st, docId, r.result);
                     },
                     15000);
         return;
@@ -315,6 +329,7 @@ void StudyRecordStore::saveRecord(AppState& st, Slot& slot, json record) {
                     sp->synced = saved.dump();
                     upsertLocal(saved);
                     st.markHumanEdit(docId, r.result.value("revision", 0));
+                    adoptStudyRevision(st, docId, r.result);
                     if (sp->resave) {
                         sp->resave = false;
                         json next = std::move(sp->pending);
@@ -346,6 +361,7 @@ void StudyRecordStore::deleteRecord(AppState& st, Slot& slot) {
                         return;
                     }
                     st.markHumanEdit(docId, r.result.value("revision", 0));
+                    adoptStudyRevision(st, docId, r.result);
                 },
                 15000);
 }
