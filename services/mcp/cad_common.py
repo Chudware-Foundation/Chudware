@@ -6599,7 +6599,8 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
                      background: Optional[Sequence] = None,
                      camera: Optional[dict] = None,
                      section: Optional[dict] = None,
-                     thickness: dict | None = None) -> tuple:
+                     thickness: dict | None = None, supersample: bool = False,
+                     relief_edges: bool = False) -> tuple:
     """One engine render along `view_dir`, optionally FRAMED on a world AABB.
 
     `focus` is a bbox dict ({"min","max"} — what _target_bbox returns). With it the engine fits
@@ -6647,6 +6648,10 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     # The caption and scale plate use the document bounds. A second set of
     # rounded mesh dimensions in the native header can disagree with both.
     view["show_dimensions"] = False
+    if supersample:
+        view["supersample"] = True
+    if relief_edges:
+        view["relief_edges"] = True
     # Principal-side selectors can all pick one curved face in a multibody
     # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
@@ -6665,7 +6670,27 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         frame["orientation_tint"] = bool(annotate) and thickness is None
     if frame is not None and plane is not None:
         frame["section"] = plane
+        if r["frame"].get("section_hatches"):
+            frame["section_hatches"] = r["frame"]["section_hatches"]
     return out_png, frame, r
+
+
+def _matched_topo(topo: dict, kind: str, match: dict) -> Optional[int]:
+    """A component pick is more specific than its short SID.
+
+    Two faces at a contact can share a SID despite opposite normals. Use the
+    fast SID lookup for ordinary picks, then disambiguate within the placed part.
+    """
+    sid = str(match.get("sid") or "")
+    t = topo[kind + "_sid"].get(sid)
+    component, local = match.get("component"), match.get("topo")
+    if t is None or not component or local is None:
+        return t
+    rows = topo[kind]
+    if rows[t - 1].get("component") == component and rows[t - 1].get("topo") == local:
+        return t
+    return next((i for i, m in enumerate(rows, 1) if m.get("sid") == sid
+                 and m.get("component") == component and m.get("topo") == local), None)
 
 
 def _target_mesh_tris(mesh: Optional[dict], doc_id: str, matches: list):
@@ -6681,8 +6706,7 @@ def _target_mesh_tris(mesh: Optional[dict], doc_id: str, matches: list):
     except Exception:  # noqa: BLE001
         return None
     topo = _doc_topo_maps(doc_id)
-    want = {topo["face_sid"][str(m.get("sid"))] for m in (matches or [])
-            if str(m.get("sid") or "") in topo["face_sid"]}
+    want = {t for m in (matches or []) if (t := _matched_topo(topo, "face", m)) is not None}
     if not want:
         return None
     face_by_topo, _e = _mesh_topo_index(mesh)
@@ -6761,7 +6785,7 @@ def _clip_mesh_halfspace(pos, idx, tri_face, point, normal) -> tuple:
     return out_pos, out_idx, out_face
 
 
-def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
+def _mesh_depth_buffer(mesh: dict, frame: dict, *, cap_owner=None) -> Optional[tuple]:
     """Rasterize the mesh into (depth, face_index) buffers matching the engine's render.
 
     Reproduces render_view_to_rgb's barycentric span fill and `depth > zbuf` test exactly,
@@ -6782,7 +6806,8 @@ def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
     A frame carrying a `section` plane (a section render) gets the engine's section rule: the
     tessellation is clipped to the kept half-space, back faces are rasterized too, and a pixel
     whose nearest fragment is a back face is the CAP (FI = -2) — without that the far wall of
-    a bore would show through the solid cut face and be reported visible."""
+    a bore would show through the solid cut face and be reported visible. An optional
+    zeroed cap_owner buffer receives the displayed body ID of each cut pixel."""
     import numpy as np  # noqa: PLC0415
     idx = mesh["idx"]
     if idx.shape[0] > _HLR_TRI_BUDGET:
@@ -6851,6 +6876,14 @@ def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
             triangles = np.asarray(fans, dtype=np.float64)
             _raster_tris(triangles[:, 0], triangles[:, 1], triangles[:, 2],
                          np.asarray(fan_face), np.asarray(fan_key), Z, FI, first, None)
+    if section and cap_owner is not None:
+        # Each group of eight draw keys belongs to one clipped triangle, including
+        # its perspective fan. A section cap hides the back face but keeps its body.
+        y, x = np.nonzero(FI == -2)
+        indices = tri_face[first[y, x] // 8]
+        known = indices >= 0
+        owners = np.asarray([face["body"] for face in mesh["faces"]], dtype=np.uint32)
+        cap_owner[y[known], x[known]] = owners[indices[known]]
     return Z, FI, S
 
 
@@ -7246,7 +7279,7 @@ def _label_route(anchor, bw, bh, forbidden, blocked, faces):
 
 def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
                  W: int, H: int, taken: list, *, forbidden=None, faces=None,
-                 occupied=None) -> Optional[tuple]:
+                 occupied=None, max_leader_px=None) -> Optional[tuple]:
     """Place a chip and reserve its pointer for later chips and leaders.
     No route means no chip. Never force a label onto geometry or earlier ink."""
     from PIL import ImageDraw
@@ -7258,7 +7291,7 @@ def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
     if occupied is None:
         occupied = _occupied_pixels(W, H)
     route = _label_route(anchor, bw, bh, forbidden, _blocked_pixels(occupied, taken), faces)
-    if route is None:
+    if route is None or (max_leader_px is not None and math.dist(anchor, route[1]) > max_leader_px):
         return None
     rect, end = route
     ax, ay = anchor
@@ -7371,7 +7404,10 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     chip in open background off the model (FI's silhouette joins `forbidden`) that overlaps no
     other chip (a tag with no free spot is dropped, not stacked).
     Highlighted SIDs use spec["labels"] (topo -> {"text", "rgb"}) instead of a second chip.
-    Returns [{"sid", "text", "topo", "px", "role", "anchor"}]."""
+    On an assembly, ordinary faces go first to the largest face of each component that has
+    no tag yet, so one big part cannot take every chip; each tag then carries the owning
+    "component" read from the tessellated body, never inferred from a repeated SID.
+    Returns [{"sid", "text", "topo", "px", "role", "anchor"[, "component"]}]."""
     import numpy as np  # noqa: PLC0415
     prio = spec.get("priority") or {}
     labels = spec.get("labels") or {}
@@ -7381,12 +7417,30 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     forbidden = model if forbidden is None else (forbidden | model)
     counts = np.bincount(FI[FI >= 0].ravel(), minlength=len(mesh["faces"]))
     topo_of = {fi: t for t, fi in face_by_topo.items()}
+    owners = mesh.get("body_components") or {}
+
+    def _component(fi: int):
+        return owners.get(mesh["faces"][fi].get("body")) if owners else None
+
     cands = []
     for fi, n in enumerate(counts.tolist()):
         t = topo_of.get(fi)
         if n >= min_px and t is not None:
             cands.append((int(prio.get(t, 3)), -int(n), t, fi))
     cands.sort()
+    if owners:
+        # Role order stays first. Among ordinary faces, one per untagged component leads in
+        # pixel order; the rest follow. Components already tagged by a role face are skipped.
+        roled = {_component(c[3]) for c in cands if c[0] < 3}
+        lead, rest, seen = [], [], set(roled)
+        for c in cands:
+            comp = _component(c[3]) if c[0] == 3 else None
+            if comp is not None and comp not in seen:
+                seen.add(comp)
+                lead.append(c)
+            elif c[0] == 3:
+                rest.append(c)
+        cands = [c for c in cands if c[0] < 3] + lead + rest
     out: list = []
     drawn_sids: set = set()
     if occupied is None:
@@ -7397,7 +7451,10 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
             break
         m = topo["face"][t - 1] if 0 < t <= len(topo["face"]) else {}
         sid = m.get("sid")
-        if not sid or str(sid) in drawn_sids:
+        comp = _component(fi)
+        # One tag per SID, or per (SID, instance) on an assembly where copies share SIDs.
+        key = (str(sid), comp)
+        if not sid or key in drawn_sids:
             continue
         anchor = _largest_cluster_anchor(FI == fi, occupied, FI, taken)
         if anchor is None:
@@ -7409,9 +7466,12 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
         if _place_label(draw, font, (ax, ay), text, rgb, W, H, taken,
                         forbidden=forbidden, faces=FI, occupied=occupied) is None:
             continue
-        drawn_sids.add(str(sid))
-        out.append({"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
-                    "role": roles[rank], "anchor": [ax, ay]})
+        drawn_sids.add(key)
+        tag = {"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
+               "role": roles[rank], "anchor": [ax, ay]}
+        if comp is not None:
+            tag["component"] = str(comp)
+        out.append(tag)
     return out
 
 
@@ -7427,12 +7487,18 @@ def _nice_step(v: float) -> float:
     return base
 
 
+def _section_vector(v) -> str:
+    """Keep small section offsets and suppress signed zero in every caption."""
+    return "[" + ", ".join(f"{float(x) or 0:.6g}" for x in v[:3]) + "]"
+
+
 def _bbox_dimensions_mm(size) -> str:
     """Use one precision for the scale plate and the single-view and grid captions."""
     return " x ".join(f"{float(v):.6g}" for v in size[:3]) + " mm"
 
 
-def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -> dict:
+def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int,
+                      *, assembly: bool = False) -> dict:
     """Where the bottom-right scale plate goes: {"mm", "rect", "bar", "label", "dims"}.
 
     Two rows on one dark plate, both measured with the real font so nothing is clipped at the
@@ -7443,7 +7509,7 @@ def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -
     px = max(24, min(px, W // 2))
     # "part bbox", not "bbox": on a close-up this sits next to a 5 mm scale bar while quoting
     # the WHOLE part's 120 mm, and the unqualified word reads as the size of what is in frame.
-    dims = "part bbox " + _bbox_dimensions_mm(size_mm)
+    dims = ("assembly bbox " if assembly else "part bbox ") + _bbox_dimensions_mm(size_mm)
     # A perspective bar is true only at the look-at depth; say so in the image itself.
     label = f"{mm:.4g} mm" + (" @ target" if frame.get("projection") == "perspective" else "")
 
@@ -7626,14 +7692,57 @@ def _caption_band(im, lines, left=8):
 _TOPO_CACHE: dict = {}            # doc_id -> (aicm_handle, _doc_topo_maps result)
 
 
+# Only the single-component camera and its overlay can use an incomplete roster.
+# Keep it out of the shared revision cache and out of other in-flight tool calls.
+_FOCUSED_TOPO: ContextVar[Optional[tuple]] = ContextVar("focused_topology", default=None)
+
+
+def _component_face_map(mesh: dict, component: str, matches: list) -> Optional[dict]:
+    """Join a complete component query to the visible mesh without reading every other part.
+
+    Hidden components and patterns can leave gaps in world IDs. Match the component
+    key first, then its local TopExp index, retaining scene-wide offsets.
+    """
+    ids = [bid for bid, key in mesh["body_components"].items() if key == component]
+    if len(ids) != 1 or not matches:
+        return None
+    rows = {m.get("topo"): m for m in matches
+            if m.get("component") == component and m.get("kind") == "face" and m.get("sid")}
+    if len(rows) != len(matches) or len({m["sid"] for m in matches}) != len(matches):
+        return None
+    faces = mesh["faces"]
+    by_topo, _ = _mesh_topo_index(mesh)
+    if len(by_topo) != len(faces) or max(by_topo, default=0) != len(faces):
+        return None
+    # The planner scores all triangles but needs selectable names only for the
+    # target. Other faces keep their real mesh normals, occlusion and adjacency.
+    roster = [{}] * len(faces)
+    sids = {}
+    for t, i in by_topo.items():
+        face = faces[i]
+        if face["body"] == ids[0]:
+            m = rows.get(face["face_id"])
+            if m is None:
+                return None
+            roster[t - 1] = m
+            sids[m["sid"]] = t
+    if len(sids) != len(matches):
+        return None
+    return {"face": roster, "edge": [], "face_sid": sids, "edge_sid": {}}
+
+
 def _doc_topo_maps(doc_id: str) -> dict:
     """{"face": [match,...], "edge": [match,...]} in doc_query enumeration order, so index i
     is topo id i+1 — the id the whole document is addressed by. On a multi-body doc that is
     NOT the AICM per-body face_id/edge_id; _mesh_topo_index does that join. Also gives
     sid -> topo lookups. Cached per revision the way _doc_mesh is (the tessellation handle
     carries it): one planner grid asks for these maps once per tile, and the doc_query pair
-    costs ~40 ms on a dense part. Callers must treat the result as read-only."""
+    costs ~40 ms on a dense part. A single component detail may have only that
+    component's face records. Callers must treat the result as read-only."""
     handle, _ = _activate_tess(doc_id)   # "" = no revision to key on: never serve a stale map
+    focused = _FOCUSED_TOPO.get()
+    if focused and focused[:2] == (doc_id, handle):
+        return focused[2]
     selection = _render_selection(doc_id)
     if selection and handle:
         handle = (handle, selection["ids"])
@@ -7734,7 +7843,8 @@ _COMPONENT_PALETTE = (
 )
 
 
-def _color_components(arr, faces, mesh: dict) -> str:
+def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None,
+                      *, visible_ids: Optional[list] = None) -> str:
     """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
     import numpy as np
 
@@ -7762,16 +7872,62 @@ def _color_components(arr, faces, mesh: dict) -> str:
     if visible.min() < 0:
         raise ValueError("missing component or body ownership")
     colors = np.asarray([rgb for _, rgb in _COMPONENT_PALETTE])
-    light = np.clip(arr[hit].mean(axis=1, keepdims=True) / 152, 0.35, 1.1)
-    arr[hit] = colors[visible % len(colors)] * light
-    seen = set(np.unique(visible))
+    # Normalize each visible instance independently so dark finishes retain the legend hue.
+    intensity = arr[hit].mean(axis=1)
+    peak = np.ones(len(indices))
+    np.maximum.at(peak, visible, intensity)
+    light = np.clip(intensity / peak[visible], 0.45, 1)
+    arr[hit] = colors[visible % len(colors)] * light[:, None]
+    counts = np.bincount(visible, minlength=len(indices))
+    seen = np.flatnonzero(counts)
+    repeat = np.bincount(seen % len(colors), minlength=len(colors))
+    if visible_ids is not None:
+        visible_ids.extend(key for key, i in indices.items() if counts[i])
+    if label_masks is not None:
+        # Prioritize ambiguous hues. Work from the winning fragments, so a bore,
+        # a hidden occurrence or a gap between bodies cannot receive an ID.
+        candidates = [i for i in seen if counts[i] >= 120]
+        candidates.sort(key=lambda i: (repeat[i % len(colors)] == 1, -counts[i]))
+        ids = list(indices)
+        # Stay on one face. A combined mask would treat a through-hole's
+        # inner wall as a good place to put a dot on an annular part.
+        areas = np.bincount(faces[hit], minlength=len(face_owner))
+        for i in candidates[:16]:
+            largest = np.argmax(np.where(face_owner == i, areas, 0))
+            label_masks.append((ids[i], faces == largest))
     legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
-              for key, i in indices.items() if i in seen]
-    if len(indices) > len(colors):
+              for key, i in indices.items() if counts[i]]
+    if repeat.max() > 1:
         note += f"Colors repeat after {len(colors)} {item}. Confirm IDs with {verify}. "
-    if len(legend) > len(colors):
-        legend = legend[:len(colors)] + [f"{len(legend) - len(colors)} more visible {item}"]
+    if len(legend) > 20:
+        legend = legend[:20] + [f"{len(legend) - 20} more visible {item}"]
     return note + ", ".join(legend) + "."
+
+
+def _component_anchors(mask, occupied, faces, taken):
+    """Fit the entire pointer dot on one visible face, even beside a diagonal edge or hole."""
+    import numpy as np
+
+    h, w = mask.shape
+    if min(h, w) < 7:
+        return
+    # A radius-three dot needs an unbroken 7x7 patch. Find its possible centres
+    # before ranking regions so a single bad corner cannot suppress the label.
+    clear = mask & ~_blocked_pixels(occupied, taken)
+    rows = np.logical_and.reduce([clear[i:i + h - 6] for i in range(7)])
+    centres = np.zeros_like(clear)
+    centres[3:-3, 3:-3] = np.logical_and.reduce([rows[:, i:i + w - 6] for i in range(7)])
+    anchor = _largest_cluster_anchor(centres, occupied, faces, taken)
+    if anchor is None:
+        return
+    yield anchor
+    # A central anchor can require a leader across the assembly. Try the four
+    # exposed extremes of this face before giving up on a short route.
+    ys, xs = np.nonzero(centres)
+    for k in dict.fromkeys((ys.argmin(), ys.argmax(), xs.argmin(), xs.argmax())):
+        point = int(xs[k]), int(ys[k])
+        if point != anchor:
+            yield point
 
 
 def _depth_palette(mode):
@@ -7811,7 +7967,7 @@ def _section_depth(z, hit, frame):
     return np.maximum(0.0, (np.asarray(plane["point"]) - origin) @ n - delta)
 
 
-def _depth_pair(shaded, z, faces, frame, mode):
+def _depth_pair(shaded, z, faces, frame, mode, *, cap_owner=None):
     """Pair a single render with axial relief from the same visible fragments."""
     import numpy as np
     from PIL import Image as PILImage, ImageDraw
@@ -7839,36 +7995,67 @@ def _depth_pair(shaded, z, faces, frame, mode):
     if section:
         y, x = np.nonzero(faces == -2)
         pixels[y, x] = (204, 204, 204)
-        hatch = (x + y) % 8 < 2
+        styles = frame.get("section_hatches")
+        if cap_owner is not None and styles:
+            # Use the native panel's per-body direction and spacing. IDs can be sparse.
+            pattern = dict(styles)
+            ids, inverse = np.unique(cap_owner[y, x], return_inverse=True)
+            lookup = np.array([pattern.get(i, 0) for i in ids], dtype=np.uint8)
+            style = lookup[inverse]
+            stripe = np.where(style & 1, x - y, x + y)
+            hatch = stripe % np.where(style & 2, 6, 8) < 2
+        else:
+            hatch = (x + y) % 8 < 2
         pixels[y[hatch], x[hatch]] = (102, 102, 102)
+        if cap_owner is not None:
+            # One pixel on the upper or left side of adjacent cut bodies,
+            # matching the shaded panel. The measured depth stays untouched.
+            for axis in (0, 1):
+                ids = np.moveaxis(cap_owner, axis, 0)
+                a, b = ids[:-1], ids[1:]
+                seam = (a != 0) & (b != 0) & (a != b)
+                np.moveaxis(pixels, axis, 0)[:-1][seam] = (40, 40, 40)
     w, h = shaded.size
-    pair = PILImage.new("RGB", (2 * w, h + 36), (24, 29, 38))
+    # Keep both panels at the native scale with pixel columns aligned for comparison.
+    stacked = bool(section) and w >= 640 and w >= 2 * h - 1
+    width, height = (w, 2 * h) if stacked else (2 * w, h)
+    pair = PILImage.new("RGB", (width, height + 36), (24, 29, 38))
     pair.paste(shaded, (0, 0))
-    pair.paste(PILImage.fromarray(pixels), (w, 0))
+    pair.paste(PILImage.fromarray(pixels), (0, h) if stacked else (w, 0))
     draw = ImageDraw.Draw(pair)
     font = _annot_font(14)
-    draw.text((14, h + 9), "Section   /   hatching = cut material" if section else "Shaded view",
-              font=font, fill="white")
-    draw.text((w + 14, h + 9), "From cut plane" if section else "Visible depth",
+    if section:
+        small = _annot_font(12)
+        title = "Hatched section above" if stacked else "Hatched section at left"
+        draw.text((14, height + 2), title, font=small, fill="white")
+        draw.text((14, height + 18), "Pale outline = removed", font=small, fill="white")
+    else:
+        draw.text((14, height + 9), "Shaded view", font=font, fill="white")
+    key = width - 458 if stacked else w + 14
+    draw.text((key, height + 9), "From cut plane" if section else "Visible depth",
               font=font, fill="white")
     if span:
-        draw.text((w + 142, h + 9), "0 mm", font=font, fill="white")
+        draw.text((key + 128, height + 9), "0 mm", font=font, fill="white")
         bar = PILImage.fromarray(palette[None, :, :]).resize((128, 13))
-        pair.paste(bar, (w + 196, h + 12))
-        draw.text((w + 336, h + 9), f"{span:.5g} mm", font=font, fill="white")
+        pair.paste(bar, (key + 182, height + 12))
+        draw.text((key + 322, height + 9), f"{span:.5g} mm", font=font, fill="white")
     else:
-        draw.text((w + 142, h + 9), "At cut plane (0 mm)" if section else "Single plane (0 mm relief)",
-                  font=font, fill="white")
+        flat = "At cut plane (0 mm)" if section else "Single plane (0 mm relief)"
+        draw.text((key + 128, height + 9), flat, font=font, fill="white")
     colors = "white to dark gray" if mode == "gray" else "yellow through teal to violet"
     if not section:
         caption = (f"Left shows the shaded view. Right shows visible mesh depth along the camera "
                    f"axis, {colors} from near to far (span {span:.5g} mm). Black is background. "
                    "Zero is the nearest visible surface. Verify dimensions with measure_between.")
     else:
-        caption = (f"Left shows the section. Right shows perpendicular depth behind the "
+        first, second = ("Top", "Bottom") if stacked else ("Left", "Right")
+        caption = (f"{first} shows the section. {second} shows perpendicular depth behind the "
                    f"cut plane, {colors} from 0 to {span:.5g} mm. Gray hatching marks "
                    "cut material at zero. Black means no retained surface on that ray. "
-                   "The removed half is omitted. Verify dimensions with measure_between.")
+                   "Pale outlines show removed material only in the shaded panel. "
+                   + ("Seams and changes of hatching distinguish cut bodies. "
+                      if frame.get("section_hatches") else "")
+                   + "Verify dimensions with measure_between.")
     return pair, caption
 
 
@@ -7977,9 +8164,18 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             info["bbox_mm"] = tuple(float(x) for x in np.ptp(mesh["pos"], axis=0))
 
+        info["assembly"] = bool(mesh.get("body_components"))
         if frame.get("section"):
             info["section"] = True
-        buf = _mesh_depth_buffer(mesh, frame)
+        cap_owner = None
+        # Mixed solid/surface parts have no component color roster. The native
+        # section still distinguishes every body in the displayed mesh.
+        if (depth and frame.get("section")
+                and len({face["body"] for face in mesh["faces"]}) > 1):
+            cap_owner = np.zeros((H, W), dtype=np.uint32)
+            buf = _mesh_depth_buffer(mesh, frame, cap_owner=cap_owner)
+        else:
+            buf = _mesh_depth_buffer(mesh, frame)
         if buf is None:
             info["note"] = (f"edge outline skipped — mesh over the depth budget "
                             f"({mesh['idx'].shape[0]} triangles > {_HLR_TRI_BUDGET})")
@@ -7987,26 +8183,55 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             Z, FI, _S = buf
             info["hlr"] = True
+
+        def finish(image):
+            if depth and FI is not None:
+                image, info["depth_caption"] = _depth_pair(
+                    image, Z, FI, frame, depth, cap_owner=cap_owner)
+            path = out_png or _tmp(".png")
+            _caption_band(image, banner_lines).save(path, format="PNG")
+            info["available"] = True
+            info["part_name"] = _handoff_doc_name(doc_id) or None
+            return path, info
+
+        # A plain depth or component study needs only the visible mesh fragments.
+        # Skip the face and edge catalogues, hidden ID roster and label layout.
+        if (FI is not None and (depth or component_colors)
+                and not (edges or callouts or scale or hl_specs or tint or emphasis
+                         or face_tags or arrows or banner)):
+            info["clean_study"] = True
+            if component_colors:
+                arr = np.asarray(im, dtype=np.float64)
+                info["component_legend"] = _color_components(arr, FI, mesh)
+                im = PILImage.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+            return finish(im)
+
         # Every chip below sits in open background, never on the part: its leader line is the
         # only thing that reaches the model. Taken from the engine render as it came in.
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
 
         arr = np.asarray(im, dtype=np.float64)
+        component_labels, visible_ids = [], []
         if component_colors and FI is not None:
-            info["component_legend"] = _color_components(arr, FI, mesh)
+            info["component_legend"] = _color_components(
+                arr, FI, mesh, component_labels, visible_ids=visible_ids)
         elif tint and FI is not None:
             info["tinted_px"] = _apply_orientation_tint(arr, FI, mesh)
-        topo = _doc_topo_maps(doc_id)
-        face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
+        # A feature may create several solids. In component mode the visible
+        # body ID is the reference named in the key, even on an editable part.
+        mesh_only = (component_colors or (info["assembly"] and depth)) and not (
+            emphasis or hl_specs or face_tags)
+        if not mesh_only:
+            topo = _doc_topo_maps(doc_id)
+            face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
 
         def _topos_for(matches: list) -> tuple:
             ftop, etop = set(), set()
             for m in matches or []:
-                sid = str(m.get("sid") or "")
-                if sid in topo["face_sid"]:
-                    ftop.add(topo["face_sid"][sid])
-                elif sid in topo["edge_sid"]:
-                    etop.add(topo["edge_sid"][sid])
+                if (t := _matched_topo(topo, "face", m)) is not None:
+                    ftop.add(t)
+                elif (t := _matched_topo(topo, "edge", m)) is not None:
+                    etop.add(t)
             return ftop, etop
 
         # Exact visible masks; an explicit x-ray uses a second target-only depth pass
@@ -8050,8 +8275,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                     else:
                         rec["hidden_sids"].append(sid)
                     per_target.append({"sid": sid, "mask": mask if mask.any() else None,
-                                       "edge_idx": eidx, "rgb": rgb,
-                                       "label": sid})
+                                       "face_topo": next(iter(ftop), None),
+                                       "edge_idx": eidx, "rgb": rgb, "label": sid})
                 emphasis_mask = target_any
                 xray = bool(emphasis.get("xray")) and not frame.get("section")
                 # In x-ray mode draw the occluding shell as a pale, desaturated
@@ -8206,7 +8431,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # Reserve scale after the fixed load vectors and before movable labels.
         bar = None
         if scale and info["bbox_mm"]:
-            layout = _scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H)
+            layout = _scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H,
+                                       assembly=info["assembly"])
             bar = _place_scale_bar(layout, keepout, occupied, taken)
             if bar is not None:
                 taken.append(bar["rect"])
@@ -8217,8 +8443,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # per sid ("Fc51694", "F3bae34") only says something in per_face mode, where each
         # colour needs its key.
         for t in emp_draw:
-            if tag_faces is not None and t["sid"] in topo["face_sid"]:
-                fi = face_by_topo.get(topo["face_sid"][t["sid"]])
+            if tag_faces is not None and t["face_topo"] is not None:
+                fi = face_by_topo.get(t["face_topo"])
                 winning = tag_faces == fi if fi is not None else None
                 t["mask"] = winning if winning is not None and winning.any() else None
         one_label = (emphasis or {}).get("label") if (
@@ -8233,7 +8459,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                               width=1 if (emphasis and emphasis.get("xray")) else 2)
             if emphasis.get("draw_label") is False:
                 continue   # the caller places its own label clear of the target
-            sid_topo = topo["face_sid"].get(t["sid"])
+            sid_topo = t["face_topo"]
             if sid_topo is not None and (face_tags or sid_topo in sid_labels):
                 continue  # SID chips are drawn once; highlighted form takes precedence.
             if one_label and t is not biggest and not (biggest is None and t is emp_draw[0]):
@@ -8300,15 +8526,30 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["tags"] = _draw_face_tags(draw, _annot_font(13), tag_faces, mesh, face_by_topo,
                                            topo, tag_spec, W, H, taken, forbidden, occupied)
 
+        roster = _feature_roster(doc_id) if callouts and FI is not None and not mesh_only else []
+        if callouts and component_colors and FI is not None and not roster:
+            tags = []
+            for key, mask in component_labels:
+                for anchor in _component_anchors(mask, occupied, FI, taken):
+                    if _place_label(draw, font, anchor, key, _CALLOUT_RGB, W, H, taken,
+                                    forbidden=keepout, faces=FI, occupied=occupied,
+                                    max_leader_px=56) is not None:
+                        tags.append({"id": key, "anchor": anchor})
+                        break
+            info["component_tags"] = tags
+            tagged = {tag["id"] for tag in tags}
+            info["visible_components"] = len(visible_ids)
+            info["untagged"] = [key for key in visible_ids if key not in tagged][:6]
+
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------
         # A feature that already carries a highlight chip — or IS the emphasis target — is
         # skipped: two chips naming the same thing in two colours is worse than one.
-        if callouts and FI is not None:
+        if roster:
             labelled = {str(h["label"]) for h in info["highlights"]}
             if info.get("emphasis") and info["emphasis"].get("label"):
                 labelled.add(str(info["emphasis"]["label"]))
             scored = []
-            for f in _feature_roster(doc_id):
+            for f in roster:
                 if f"{f['id']} {f['name']}" in labelled or str(f["id"]) in labelled:
                     continue
                 per_face = []
@@ -8347,7 +8588,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 shown += 1
 
         # ---- what the camera cannot see ------------------------------------------------
-        if FI is not None:
+        if FI is not None and not mesh_only:
             seen = set(np.unique(FI).tolist()) - {-1}
             topo_of_face = {fi: t for t, fi in face_by_topo.items()}
             hidden = []
@@ -8367,13 +8608,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["scale_bar_mm"] = _draw_scale_bar(draw, _annot_font(12), frame,
                                                    info["bbox_mm"], W, H, layout=bar)
 
-        if depth and FI is not None:
-            im, info["depth_caption"] = _depth_pair(im, Z, FI, frame, depth)
-        out_png = out_png or _tmp(".png")
-        _caption_band(im, banner_lines).save(out_png, format="PNG")
-        info["available"] = True
-        info["part_name"] = _handoff_doc_name(doc_id) or None
-        return out_png, info
+        return finish(im)
     except Exception as e:  # noqa: BLE001
         info["note"] = f"overlay failed ({type(e).__name__}: {e})"
         return src_png, info
@@ -8389,8 +8624,10 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
     if info.get("bbox_mm"):
         s = info["bbox_mm"]
         name = info.get("part_name")
-        bits.append(f"Annotated {view_name} view of "
-                    + (f"part {name!r}" if name else "the part")
+        kind = "assembly" if info.get("assembly") else "part"
+        prefix = "" if info.get("clean_study") else "Annotated "
+        bits.append(f"{prefix}{view_name} view of "
+                    + (f"{kind} {name!r}" if name else f"the {kind}")
                     + f", bbox {_bbox_dimensions_mm(s)}"
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
                        if info.get("scale_bar_mm") else "."))
@@ -8420,8 +8657,20 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                     + ", ".join(info["callouts_omitted"]) + ".")
     if info.get("component_legend"):
         bits.append(info["component_legend"])
+        visible = info.get("visible_components", 0)
+        labelled = len(info.get("component_tags") or [])
+        if labelled < visible:
+            noun = "instances" if info.get("assembly") else "bodies"
+            bits.append(f"ID labels mark {labelled} of {visible} visible {noun}.")
+            missing = info.get("untagged") or []
+            if missing:
+                extra = visible - labelled - len(missing)
+                suffix = f" and {extra} more" if extra else ""
+                bits.append(f"No tag for {', '.join(missing)}{suffix}.")
     elif not info.get("emphasis") and (info.get("orientation_tint") or info.get("tinted_px")):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
+    if info.get("clean_study"):
+        return " ".join(bits)
     cannot = []
     if info.get("hidden_features"):
         cannot.append("features with nothing visible here: "
@@ -8443,8 +8692,7 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                       "inspect_section(...) for a cut through internal geometry, or "
                       "describe_part() for the full text roster.")
     else:
-        bits.append("Internal geometry is never visible in a shaded exterior view: use "
-                    "inspect_section(...) or describe_part() to confirm bores and pockets.")
+        bits.append("Use inspect_section(...) to check the interior of a bore or pocket.")
     return " ".join(bits)
 
 

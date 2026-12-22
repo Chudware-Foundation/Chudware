@@ -384,7 +384,7 @@ nlohmann::json harness_route(const nlohmann::json& p, const Scene& scene) {
         for (size_t i = 0; i < threshold.size(); ++i)
             threshold[i] = relax > 0 && exempt[i] ? 1e-8 : std::max(1e-8, threshold[i]);
         const double limit = std::max(1e-8, obstacles.thr_max);
-        const int inside = obstacles.bvh.first_containing_owner(pt, obstacles.owner_count());
+        const int inside = obstacles.containing_owner(pt);
         TriBvh::Nearest hit;
         if (inside < 0) {
             if (!obstacles.bvh.any_within_point(pt, threshold, limit)) return false;
@@ -769,7 +769,10 @@ nlohmann::json harness_route(const nlohmann::json& p, const Scene& scene) {
     for (const V3& v : controls) result["control_points"].push_back(jvec(v));
     for (const Bend& b : bends) result["bends"].push_back({{"at", jvec(b.at)}, {"angle_deg", b.angle * 180 / kPi}, {"radius_mm", b.radius}});
     double nearest = kInf;
-    for (size_t i = 1; i < path.size(); ++i) nearest = std::min(nearest, obstacles.bvh.nearest_segment(path[i - 1], path[i], kInf).dist);
+    for (size_t i = 1; i < path.size(); ++i) {
+        const auto hit = obstacles.bvh.nearest_segment(path[i - 1], path[i], kInf);
+        if (hit.owner >= 0) nearest = std::min(nearest, hit.dist - obstacles.surface_of(hit.owner));
+    }
     result["min_clearance_mm"] = std::isfinite(nearest) ? json(nearest - od / 2) : json(nullptr);
     if (!std::isfinite(nearest)) result["warnings"].push_back("No obstacle triangles: clearance was not evaluated.");
     result["warnings"].push_back("Path points sample circular bends; length and bend radii describe the underlying tangent arcs, not the chord polyline.");

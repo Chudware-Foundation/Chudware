@@ -109,8 +109,9 @@ public:
     Nearest first_within_segment(const V3& a, const V3& b,
                                  const std::vector<double>& thr, double thr_max) const;
     // Owner index of the first body (lowest index) that strictly contains p (ray parity),
-    // or -1. Only meaningful for closed meshes.
-    int first_containing_owner(const V3& p, int n_owners) const;
+    // or -1. Only meaningful for closed meshes: owners with open[owner] set are skipped.
+    int first_containing_owner(const V3& p, int n_owners,
+                               const std::vector<uint8_t>* open = nullptr) const;
 
 private:
     struct Node {

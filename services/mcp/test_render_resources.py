@@ -130,3 +130,81 @@ def test_solid_palette_keeps_hidden_ids_in_order_and_rejects_partial_assembly():
     mesh["body_components"] = {3: "k1"}
     with pytest.raises(ValueError, match="ownership"):
         cc._color_components(img, hits, mesh)
+
+
+def test_component_key_lifts_dark_finishes_and_prioritizes_reused_hues():
+    # Two faces of k1 are visible. The small face represents the inside of a bore.
+    mesh = {"body_components": {i: f"k{i}" for i in range(1, 14)},
+            "faces": [{"body": b} for b in (*range(1, 14), 1)]}
+    faces = np.repeat(np.arange(13)[None, :], 14, axis=1).repeat(16, axis=0)
+    faces[3:10, 3:10] = 13
+    img = np.full((*faces.shape, 3), 152.0)
+    img[faces == 12] = 8
+    img[0, 0] = 76
+    masks = []
+    legend = cc._color_components(img, faces, mesh, masks)
+    assert "slate = k1," in legend and "slate = k13" in legend and "repeat" in legend
+    np.testing.assert_array_equal(img[0, -1], img[1, 0])
+    np.testing.assert_array_equal(img[0, 0] * 2, img[1, 0])
+    assert {key for key, _ in masks[:2]} == {"k1", "k13"}
+    np.testing.assert_array_equal(dict(masks)["k1"], faces == 0)
+
+
+def test_component_pointer_avoids_hole_corners_and_retries_near_an_exit():
+    from PIL import Image, ImageDraw
+
+    mask = np.zeros((80, 140), dtype=bool)
+    mask[30:55, 20:110] = True
+    mask[42, 67] = False  # corner of the original dot, clear along its row and column
+    faces = np.where(mask, 0, -1)
+    occupied = cc._occupied_pixels(140, 80)
+    anchors = list(cc._component_anchors(mask, occupied, faces, []))
+    assert anchors
+    for x, y in anchors:
+        assert mask[y - 3:y + 4, x - 3:x + 4].all()
+    # Only the far right has open space. A failed attempt must leave no ink.
+    forbidden = np.ones_like(mask)
+    forbidden[:, 112:] = False
+    draw = ImageDraw.Draw(Image.new("RGB", (140, 80)))
+    taken = []
+    for i, anchor in enumerate(anchors):
+        rect = cc._place_label(draw, cc._annot_font(13), anchor, "k1", cc._CALLOUT_RGB,
+                               140, 80, taken, forbidden=forbidden, faces=faces,
+                               occupied=occupied, max_leader_px=32)
+        if rect:
+            assert i > 0 and rect[0] >= 112
+            break
+        assert not taken and occupied.getbbox() is None
+    assert len(taken) == 1
+
+
+def test_component_tags_cover_reused_hues_and_count_only_visible_instances(tmp_path, monkeypatch):
+    from PIL import Image
+
+    # The thirteenth instance reuses the first hue. A four-pixel strip has
+    # enough area for consideration but cannot hold a dot. The last is hidden.
+    faces = np.full((300, 480), -1, dtype=np.int32)
+    for i in range(13):
+        x, y = 30 + i % 5 * 92, 35 + i // 5 * 96
+        faces[y:y + 24, x:x + 32] = i
+    faces[225:265, 320:324] = 13
+    mesh = {"body_components": {i: f"k{i}" for i in range(1, 16)},
+            "faces": [{"body": i} for i in range(1, 16)]}
+    monkeypatch.setattr(cc, "_doc_mesh", lambda doc: mesh)
+    monkeypatch.setattr(cc, "_mesh_depth_buffer", lambda *a: (None, faces, None))
+    monkeypatch.setattr(cc, "_handoff_doc_name", lambda doc: "Instances")
+    source = str(tmp_path / "source.png")
+    Image.new("RGB", (480, 300), "white").save(source)
+    _, info = cc._annotate_render(
+        source, "doc", (0, 0, 1), frame={"W": 480, "H": 300}, edges=False, scale=False,
+        component_colors=True, part_bbox={"size": [1, 2, 3]}, out_png=str(tmp_path / "tags.png"))
+    assert info["available"], info
+    tags = info["component_tags"]
+    assert {t["id"] for t in tags} == {f"k{i}" for i in range(1, 14)}
+    for tag in tags:
+        x, y = tag["anchor"]
+        assert np.all(faces[y - 3:y + 4, x - 3:x + 4] == int(tag["id"][1:]) - 1)
+    caption = cc._render_annotation_caption("top", info)
+    assert "13 of 14 visible instances" in caption and "k15" not in caption
+    assert "No tag for k14." in caption
+    assert info["untagged"] == ["k14"]

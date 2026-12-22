@@ -165,7 +165,11 @@ configured maintainer procedure, not a claim that public installers are availabl
    up to two hours while one is still running, stops if neither a run of it passed
    nor one is running, and goes ahead with a warning if the gate was never started.
    If a gate failed for a reason unrelated to the release, re-run that gate and then
-   the `release` run's failed jobs; only `publish` runs again. The publish job then
+   the `release` run's failed jobs; only `publish` runs again. When the builds are good
+   and the release cannot wait for a fix, run `release.yml` by hand with the tag and
+   `skip-checks` ticked (`gh workflow run release.yml -f tag=vX.Y.Z -f skip-checks=true`):
+   it builds again, skips the installer checks and does not wait for the gates. Fix what
+   failed in the next release. The publish job then
    creates the release in one step, with the notes described in [Release notes](#release-notes). If the macOS job fails, the release is published without
    `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
    so, and the run ends red.
@@ -207,8 +211,8 @@ edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, th
 |---|---|---|
 | `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `Chudware.amd64.deb`, `Chudware.x86_64.rpm` |
 | `linux-distros` | `ubuntu-24.04` | none: installs each Linux package on clean Arch, Ubuntu and Fedora containers and builds a part over MCP and in the app window (`packaging/linux/smoke_distros.sh`); `publish` waits for it |
-| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` for Store tags and once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
-| `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it |
+| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
+| `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it. Runs only when the installers changed since the last published release (`packaging/windows`, `services/installer`, the sidecar runtime pins, the check itself), or always/never with the repository variable `RELEASE_INSTALLER_CHECKS` (`auto` by default) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
 | `publish` | `ubuntu-24.04`; waits for `linux-gate` and `windows-gate` on the commit | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
 
@@ -219,7 +223,9 @@ is the single source of those names. Each platform job:
    optimization and `CHUDWARE_VERSION_OVERRIDE=<v>`, against the pinned CEF SDK
    on Linux and Windows (the macOS host has no CEF backend; Store tags build the Windows
    host with [WebView2](../design/webview2.md) instead);
-2. runs the core and host test suites through `scripts/run_release_ctest.py`. The
+2. on Linux and macOS, runs the core and host test suites through
+   `scripts/run_release_ctest.py` (the Windows job builds only the programs it ships, and
+   the Windows gate runs its suites on the tagged commit). The
    tests that build fillets are disabled here: a release build rounds edges only in the
    geometry helper listed in the signed manifest, which a build tree lacks. The gates run
    those tests, and the finished packages must round an edge: Windows with

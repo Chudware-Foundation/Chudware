@@ -334,6 +334,22 @@ def test_whole_part_grid_reveals_a_blind_bore_and_never_repeats_a_section_plane(
             if not any(int(r[0]) in cyl and float(r[1]) > 4 for r in row):
                 blank += 1
         assert blank <= 1
+        # Four pinned cuts fill the grid even when the bore is hidden from
+        # exterior views. A fifth camera would change the sheet to three columns.
+        plane = {"point": [0, 0, 0], "normal": [0, 1, 0]}
+        pins = ct_render._section_pins(plane)
+        for target in (None, "BlindBore"):
+            fixed = sp.plan_shots(d, target=target, k=4, mode="hand", pinned=pins)
+            assert fixed["candidates_scored"] == 4 and fixed["sectioned"]
+            assert [v["section"] for v in fixed["views"]] == [plane] * 4
+            assert [v["dir"] for v in fixed["views"]] == pytest.approx(
+                np.array([p["dir"] for p in pins]))
+        _, info = sp.render_shot_grid(d, fixed)
+        assert "4 fixed perspective views" in info["caption"]
+        assert "Views ranked" not in info["caption"]
+        assert info["caption"].count("SECTION through [0, 0, 0] normal [0, 1, 0]") == 1
+        assert sp.cc._section_vector([0, -0.0, 0.0025]) == "[0, 0, 0.0025]"
+        assert all(r["section"]["normal"] == plane["normal"] for r in info["tiles"])
         target_plan = sp.plan_shots(d, target="BlindBore", k=4, mode="hand")
         target_views = target_plan["views"]
         assert len(target_views) == 4
@@ -439,6 +455,51 @@ def test_detected_mirror_planes_reject_a_reflected_camera_when_other_detail_exis
     assert [p["index"] for p in picks] == [0, 2]
 
 
+def test_symmetry_search_only_runs_when_another_camera_needs_comparison(monkeypatch):
+    metrics = {"faces": faces_from_matches(_box()),
+               "views": [{"dir": _unit(d).tolist()} for d in
+                         [(1, 1, .4), (-1, 1, .4), (1, .3, 1), (1, .7, -.8)]]}
+    calls = []
+    symmetry = sp._symmetry
+
+    def record(metrics, target_faces=None, *, check_mirrors=True):
+        calls.append((target_faces, check_mirrors))
+        return symmetry(metrics, target_faces, check_mirrors=check_mirrors)
+
+    monkeypatch.setattr(sp, "_symmetry", record)
+    target = [5, 4]  # The two opposed X faces, in reverse document order.
+    single = sp.greedy_select(metrics, len, k=1, eligibility_tiers=[1, 0, 0, 0],
+                              target_faces=target)
+    assert [p["index"] for p in single] == [1]
+    pinned = sp.greedy_select(metrics, len, k=2, pinned=[2, 0, 2], target_faces=target)
+    assert [p["index"] for p in pinned] == [2, 0]
+    assert not calls
+    grid = sp.greedy_select(metrics, len, k=2, pinned=[0], target_faces=target)
+    assert [p["index"] for p in grid] == [0, 2]
+    assert calls == [(target, True), (None, False)]
+
+
+def test_mirror_area_tolerance_is_inclusive_and_relative_to_each_source_face():
+    faces = faces_from_matches(_box())
+    faces[4]["area_mm2"] = 100
+    for area, expected in ((102, True), (102.001, False), (98, False)):
+        # 98 falls within 2% of 100, but 100 is outside 2% of 98.
+        faces[5]["area_mm2"] = area
+        _, mirrors = sp._symmetry({"faces": faces}, [5, 4])
+        assert ((1, 0, 0) in mirrors) == expected
+
+
+def test_single_end_cap_still_gets_the_revolved_body_profile_candidate(monkeypatch):
+    faces = _box()[:2] + [_face("Fwall", "right", (0, 0, 0), (1, 0, 0), 2000,
+                              surf="cylinder", axis=[0, 0, 1])]
+    _install(monkeypatch, faces, _BOX_BB)
+    cap = {"kind": "face", "matches": faces[:1],
+           "bbox": {"min": [-15, -15, 10], "max": [15, 15, 10], "size": [30, 30, 0],
+                    "center": [0, 0, 10]}}
+    plan = sp.plan_shots("doc-endcap", target=cap, k=1, mode="hand")
+    assert any(v["label"].startswith("section cap profile") for v in plan["metrics"]["views"])
+
+
 def test_sections_and_xrays_must_show_screen_pixels_and_legible_true_target_area():
     direction = _unit((1, 1, 1)).tolist()
     subject = [(-20, -15, 0), (20, -15, 0), (20, 15, 0), (-20, 15, 0)]
@@ -513,7 +574,9 @@ def test_default_is_one_plain_iso_without_planner_or_overlays(monkeypatch):
     _tool("render_part")(doc_id="doc-box")
     renders = [p for m, p in calls if m == "doc_render_view"]
     assert len(renders) == 1
-    assert renders[0]["view"]["name"] == "ISO" and renders[0]["annotate"] is False
+    assert renders[0]["view"]["name"] == "" and renders[0]["annotate"] is False
+    assert renders[0]["view"]["dir"] == pytest.approx(
+        [v / math.sqrt(2.64) for v in (1.0, 1.0, 0.8)])
     assert renders[0]["view"]["show_dimensions"] is False
     assert not any(m == "doc_view_metrics" for m, _ in calls)
 
@@ -557,6 +620,50 @@ def test_grid_caption_reports_rendered_xray_and_ambiguous_face_ids(monkeypatch):
     assert "Frame" in caption and "X-RAY" in caption and "exterior view" not in caption
     assert "Fsame (2 faces)" in caption and "unique match" in caption
     assert "/local/" not in caption and info["model_note"] == plan["model_note"]
+
+
+@pytest.mark.parametrize("width", [512, 160])
+def test_section_grid_keys_use_rendered_flags_and_preserve_cropped_tiles(monkeypatch, width):
+    from PIL import Image
+
+    _install(monkeypatch, _box(), _BOX_BB)
+    plan = sp.plan_shots("doc-box", k=4)
+    plane = {"point": [0, 0, 0], "normal": [1, 0, 0]}
+    for i, view in enumerate(plan["views"]):
+        view["section"] = plane if i < 2 else None
+    # A crop fills even the letter corner. The last row exposes any resampling
+    # when the key wraps to extra lines on a narrow tile.
+    src = Image.new("RGB", (width, 120), (80, 120, 140))
+    src.putpixel((width - 1, 119), (255, 0, 0))
+    keys = []
+    band = sp.cc._caption_band
+
+    def render(doc, direction, png, *, name, section, **kwargs):
+        src.save(png)
+        echo = {"section": dict(plane, ghost=name.startswith("A"), hatch=True)} if section else {}
+        return png, {"section": section}, echo
+
+    def capture(image, lines):
+        keys.append(lines[0][0])
+        return band(image, lines)
+
+    monkeypatch.setattr(sp.cc, "_render_view_png", render)
+    monkeypatch.setattr(sp.cc, "_caption_band", capture)
+    path, info = sp.render_shot_grid("doc-box", plan, tile=src.size)
+    assert keys == ["A | SECTION | Hatching = cut material | Pale ghost = removed half",
+                    "B | SECTION | Hatching = cut material", "C | EXTERIOR", "D | EXTERIOR"]
+    assert info["caption"].count("removed half ghosted") == 1
+    with Image.open(path) as grid:
+        assert grid.width == 2 * width + 4
+        height = (grid.height - 4) // 2
+        assert height > src.height
+        for x in (0, width + 4):
+            for y in (0, height + 4):
+                assert grid.crop((x, y, x + width, y + src.height)).tobytes() == src.tobytes()
+    keys.clear()
+    path, _ = sp.render_shot_grid("doc-box", plan, tile=src.size, annotate=False)
+    with Image.open(path) as grid:
+        assert not keys and grid.size == (width * 2 + 4, src.height * 2 + 4)
 
 
 @pytest.mark.parametrize("distance", [0, None])
@@ -781,6 +888,31 @@ def test_sid_chips_that_cannot_fit_inside_the_tile_are_omitted():
                              "F123456789", cc._EMPHASIS_GLOW, 32, 24, taken)
     assert placed is None and taken == []
     assert image.tobytes() == before
+
+
+def test_assembly_tags_reach_each_component_and_name_the_instance():
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    W, H = 480, 320
+    winners = np.full((H, W), -1, dtype=np.int32)
+    # One big plate (k1) with six large faces, plus two small copies (k2, k3) sharing a SID.
+    for i in range(6):
+        winners[60:260, 60 + i * 50:110 + i * 50] = i
+    winners[120:150, 380:410] = 6
+    winners[180:210, 380:410] = 7
+    faces = [{"body": 1}] * 6 + [{"body": 2}, {"body": 3}]
+    mesh = {"faces": faces, "body_components": {1: "k1", 2: "k2", 3: "k3"}}
+    topo = {"face": [{"sid": f"P{i}"} for i in range(6)] + [{"sid": "Fcopy"}] * 2}
+    tags = cc._draw_face_tags(
+        ImageDraw.Draw(Image.new("RGB", (W, H))), cc._annot_font(13), winners, mesh,
+        {i + 1: i for i in range(8)}, topo, {"max": 4, "min_px": 50}, W, H, [])
+    by_comp = {t["component"] for t in tags}
+    assert {"k2", "k3"} <= by_comp, tags
+    copies = [t for t in tags if t["sid"] == "Fcopy"]
+    assert sorted(t["component"] for t in copies) == ["k2", "k3"]
+    for t in tags:
+        assert mesh["body_components"][faces[t["topo"] - 1]["body"]] == t["component"]
 
 
 def test_sid_tag_on_tile_boundary_keeps_its_face_winning_anchor():

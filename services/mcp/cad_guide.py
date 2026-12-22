@@ -88,6 +88,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
+  change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
+  quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
@@ -1376,7 +1379,8 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
      first. All of this persists in the .step+ (reopens in-app intact).
   Printed parts: while modelling, run wall_thickness() for the process-minimum RED heat map
   AND dfm_check(). Fix every red region at its named face/feature or explicitly justify it
-  before export/slicing; re-run after edits. See cad_guide('printing') and ('evaluate').
+  before export/slicing and re-run after edits. For repeated parts use slice_part(copies=N).
+  Check plate.objects and print_ready. See cad_guide('printing') and ('evaluate').
   dfm_check(verify_fixes=False) retains findings but skips detached-clone verification
   and omits proposed operations; the default True returns only verified operations.
   For FDM call dfm_reinforce(doc_id?, process?, target_wall_mm?, limit?, cursor?) to
@@ -1442,6 +1446,10 @@ TYPICAL LOOP
                    clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
        bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
                    helical descent, then full circles out to the diameter.
+       vcarve      engrave with a vbit (tip_angle set): extra={"vcarve": 1} carves the closed
+                   geometry.regions along their medial axis, deeper where they are wider;
+                   areas wider than the bit reaches stay at that depth (pocket2d their floors).
+     3D finishing ops touch the mesh exactly (no gouge); stock_to_leave offsets the cutter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.
@@ -1546,6 +1554,48 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
     cam_library_apply("er32_collet_chuck", kind="holder", number=5)
     cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
                       "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  MACHINE PROFILES (kind="machine"): starter machines with real travel, rates and posts —
+  Shapeoko 3 Standard/XL/XXL (belt, Z-Plus, HDZ), Shapeoko Pro/4/5, Nomad 3, X-Carve, X-Carve
+  Pro, Onefinity, LongMill, Avid PRO4848, Genmitsu, Tormach PCNC, Haas VF-2 + HRT210 (4th A),
+  Haas UMC-500/750/1000 (table-table B/C, G234), a head-head gantry, Langmuir CrossFire. Every
+  one says verified=false: starting values, measure before trusting travel or rapids.
+    cam_library_search(kind="machine", query="shapeoko")
+    cam_library_get("shapeoko3_xl_hdz", kind="machine", head="plasma_torch")
+                                                       fitted machine, post_dialect, fit warnings
+    cam_add_setup(machine_profile="shapeoko3_xl_hdz", machine_head="vfd_80mm")
+                                                       setup machine + set_post (+ overrides)
+    cam_library_apply("haas_umc750", kind="machine")   same for an existing job setup
+  STOCKS (kind="stock"): reusable blanks, bars and allowances.
+    cam_library_save({"kind": "stock", "name": "6061 plate 120x80x25", "stock": {"type": "box",
+                      "min": [-60, -40, -25], "max": [60, 40, 0], "material": "aluminum"}})
+    cam_library_save({"kind": "stock", "name": "Router allowance", "stock": {"type": "box_offset",
+                      "off_xy": 5, "off_ztop": 0.5, "material": "wood_soft"}})
+    cam_library_apply("router_allowance", kind="stock", setup_id="s1")
+                                                       an allowance is sized around the setup's
+                                                       part (its current part + allowance stock)
+  Types: box, box_offset (allowance around the part), cylinder (bar: base, radius, height),
+  cylinder_offset. from_solid is per job and is not saved. Job tools and stocks are checked on
+  every add/update: diameter > 0, corner radius 0..d/2, tip angle 0..<180, no negative lengths,
+  flute/shoulder no longer than the tool (invalid_tool); a box needs max > min on every axis, a
+  cylinder radius and height > 0, allowances >= 0 (invalid_stock).
+  Toolheads: heads=[{id, label, type: spindle|router|laser|plasma|waterjet, ...fields it changes
+  (min_rpm, max_rpm, speed_dial, post, kerf, coolant, post_overrides)}], default_head. A laser/
+  plasma head turns the machine into that kind with its cut-head post (grbl_laser, grbl_plasma,
+  firecontrol, ...). A router head with speed_dial=[[dial, rpm], ...] makes the post round the
+  rpm to a dial setting and stop with "set the router speed dial to N" before the spindle starts.
+  Your own machine: cam_library_save({"kind": "machine", "name": "My Shapeoko",
+      "based_on": "shapeoko3_xl_hdz", "max_rpm": 24000, "heads": [{"id": "my_plasma",
+      "type": "plasma", "post": "grbl_plasma", "kerf": 1.5}],
+      "post_overrides": {"ihs": "G38.2 Z-60 F600\\nG92 Z0"}})
+    based_on copies every field you leave out; the save stores the whole machine. post_overrides
+    sets any post setting (cam_post_dialects() lists them: max_line, dwell_seconds, first_line,
+    program_trailer, ihs, thc_on/thc_off, tool_change, coolant_mist, ...); unknown keys are
+    refused. The save is refused when the post cannot drive the machine (lathe/mill, cut head
+    vs spindle, laser post on a plasma) and warns when a 4/5-axis machine has no rotary output.
+  Router controllers: grbl (stock Grbl 1.1: no M6/G43/canned cycles/cutter comp, no M7, 80-char
+  lines), carbide_motion, grblhal, fluidnc, masso (G4 in ms), uccnc, centroid, linuxcnc.
+  Plasma: grbl_plasma (M3/M5 torch), firecontrol (FireControl: (v1.6-af) header, G38.2 IHS,
+  H1/H0 THC, (PS<feed>) trailer), qtplasmac, mach3_plasma.
   cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
   titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
   (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
@@ -1606,8 +1656,9 @@ TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
                on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
-  grbl_laser, qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
+POSTS: grbl, carbide_motion, grblhal, fluidnc, masso, uccnc, linuxcnc, fanuc, haas, mach3,
+  marlin (laser), siemens (840D), centroid/tormach, grbl_laser, grbl_plasma, firecontrol,
+  qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
   haas_lathe — fully data-driven (cam_post_dialects() lists them); per-controller canned
   cycles, arc IJK/R, work offsets, tool changes, coolant, laser power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
@@ -2579,13 +2630,18 @@ def cad_guide_text(topic: str = "") -> str:
         return cleandoc("""\
             Review the current document against the request
 
-            Start with render_part(doc_id=...) for one plain isometric view. The caption
-            and scale bar show bounds in mm before any section cut. Assembly overviews
+            Start with render_part(doc_id=...) for one plain isometric view. Its caption
+            reports bounds in mm. Use view="grid" for visible face IDs. For a single
+            depth or component study without a face roster, pass annotate=False.
+            Bounds and scale refer to the model before the section cut. Assembly overviews
             in render_part, render_views and contact_sheet omit components saved as hidden
             and use the remaining bodies for framing. If all are hidden, show one or
             inspect a component with render_part(target="k2"). Component targets reveal
             just the named hidden components. General queries and highlights use the
             full assembly. Hiding does not affect physical checks.
+            Touching faces can share a short face ID even when their normals oppose.
+            Inspect both sides with separate component targets, then use
+            interface_check to confirm the contact.
             Check proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.
@@ -2601,8 +2657,15 @@ def cad_guide_text(topic: str = "") -> str:
               a separate filename per sheet. Use measure_between for critical checks.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
+              Set annotate=False for a clean axis view. Fine outlines on the lower
+              surface help distinguish abrupt height changes between parallel faces.
+              Use depth="color" to tell which surface is higher.
             * render_part(component_colors=True) shades visible assembly instances or
-              separate solid bodies in a part. Read IDs in the caption legend.
+              separate solid bodies in a part. Tags point to visible surfaces
+              where space permits. Up to 16 tags fit on a view. The caption
+              gives a color key and names up to six visible IDs without tags.
+              On editable parts the tags use body IDs. Omit component_colors
+              for feature callouts. Use annotate=False for colors without tags.
               Use a separate exterior view for colors. Omit component_colors when
               requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
@@ -2629,7 +2692,12 @@ def cad_guide_text(topic: str = "") -> str:
               mark that import explicitly.
             * render_part(view="grid") plans four complementary angles with face IDs.
               Read the coverage caption for unseen faces. Combine with target or section
-              for four views of that feature or cut.
+              for four views of that feature or cut. An explicit section
+              keeps the chosen plane on all four panels. On annotated grids
+              containing cuts, the footer identifies the view on each panel.
+              On assemblies the caption pairs each tagged face ID with its
+              component ("F3d2b59 on k1"). Copies share face IDs, so use that
+              component as the target or query scope.
             * render_part(target="f2") frames a feature. Use inspect_feature for
               additional close-ups. Confirm ambiguous face IDs with query_geometry.
             * render_part(view="top", depth="color") pairs the shaded view with
@@ -2639,12 +2707,16 @@ def cad_guide_text(topic: str = "") -> str:
               steps or recessed holes. Each image has its own scale. Through holes
               may show another surface behind them. This samples the visible mesh.
             * render_part(section={"plane":"right","offset":12}) shows internals.
-              Add depth="color" to compare pocket floors behind the cut. The right
-              panel measures perpendicular distance from the section plane in mm.
-              Gray hatching is cut material at zero. Black means no retained surface
-              on that ray. Look straight into the cut to reduce occlusion.
-              The left view ghosts removed geometry. Use inspect_section
-              for section measurements. Use wall_thickness for thickness.
+              Add depth="color" to compare pocket floors behind the cut. The
+              automatic view looks down the section normal. Choose an explicit
+              angle to see a side wall. The shaded view ghosts removed geometry.
+              Depth appears beside it or below wide sections. It measures
+              perpendicular distance from the section plane in mm. Gray hatching
+              is cut material at zero. Black means no retained surface on that ray.
+              Thin seams and changes in hatch direction or spacing distinguish
+              cut bodies. A pattern can repeat. Verify contacts with interface_check
+              and section dimensions with inspect_section.
+              Use wall_thickness for thickness.
             * render_sketch shows the profile. check_sketch checks constraints.
 
             Confirm critical dimensions with measure_between and volume or mass
@@ -2685,6 +2757,18 @@ def cad_guide_text(topic: str = "") -> str:
             "is refused and lists them. harness_edit also removes wires, segments and "
             "connectors (remove_wire, remove_segment, remove_connector) and deletes a "
             "scratch harness (delete_harness). "
+            "Board connectors: harness_add_connector(footprint={ecad_doc_id (from ecad_open), "
+            "ref, board_to_world (row-major 4x4, board mm to world), height_mm (mated plug "
+            "exit above the board)}) puts the frame on the footprint's numbered pads, row from "
+            "pad 1 to pad N (top-side footprints only). jst_zh is JST ZH (1.5 mm). "
+            "harness_route(bundle_bend_radius_mm=...) uses the cable datasheet radius for the "
+            "bundles it creates instead of the 3.5 x OD estimate, which shortens connector exit "
+            "stubs (2 x radius); bundles of separate cables keep clearance from each other. "
+            "harness_build_geometry draws a jacket per segment (jacket_color, default black; a "
+            "one-wire segment takes the wire's colour), a lead per wire end from its cavity in "
+            "the wire's color (IEC 60757 code like RD/BK/GN/YE, name, #rrggbb or [r,g,b]) over "
+            "breakout_mm, and a nominal housing box per connector with pitch_mm; reply "
+            "body_counts and bodies say which body is which. "
             "harness_route keepouts are {aabb: [[xmin,ymin,zmin],[xmax,ymax,zmax]], name?, "
             "clearance_mm?} boxes or {body: id|name|component, clearance_mm?} overrides; "
             "max_nodes is at most 200000, so an exhausted search at that cap needs a larger grid_mm. "

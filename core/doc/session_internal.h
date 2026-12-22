@@ -525,6 +525,9 @@ bool component_is_fixed(const json& doc, const std::string& cid);
 json transport_carried_poses(Session& s, const json& after, const json& ops);
 void invalidate_warm_for_authored_poses(Session& s, const json& doc_after, const json& ops);
 std::map<std::string, Eigen::Vector3d> session_explode_vectors(Session& s, bool* automatic = nullptr);
+// Filtered views and the full display must mesh nested children at the same deflections.
+std::shared_ptr<const aicm::AicmBody> assembly_local_mesh(
+    const AsmBodyOut& body, ::geom::DisplayQuality quality);
 std::pair<std::string, json> write_aicm_assembly(Session& s,
                                                  std::string* blob_out = nullptr);
 int angle_drive_dof(const json& doc);

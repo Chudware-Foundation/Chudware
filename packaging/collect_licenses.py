@@ -29,7 +29,7 @@ SOURCE_SUFFIXES = {".py", ".pyc", ".c", ".h", ".cpp", ".hpp", ".js", ".ts"}
 # The only members of the OCCT third-party pack the installer ships.
 OCCT_PACK = ("ffmpeg", "freeimage", "freetype", "jemalloc", "openvr", "tbb")
 REQUIRED = ("opencascade", "lib3mf", "onnxruntime", "imgui", "glfw", "eigen", "opennurbs",
-            "python/numpy")
+            "opencamlib", "boost", "python/numpy")
 REQUIRED_WINDOWS = ("freeimage", "freetype", "tbb", "ffmpeg", "jemalloc", "openvr")
 # Upstream's OCCT pack and lib3mf archive leave these texts out, so they are kept here.
 REPO_TEXTS = REPO / "packaging" / "licenses"
@@ -106,6 +106,9 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path | None, out: Pa
         for directory in sorted(root.glob("*")):
             if directory.is_dir():
                 copy_texts(directory, out / dependency_name(directory))
+    # The Boost headers sit one folder down, under the archive's own top folder.
+    for text in sorted((build_dir / "authenticated-source" / "boost").glob("boost-*/LICENSE_1_0.txt")):
+        add_text(text, out / "boost")
     occt = build_dir / "authenticated-sdk" / "occt"
     for directory in sorted([*occt.glob("opencascade-*"), *occt.glob("3rdparty-*/*")]):
         name = dependency_name(directory)

@@ -2,6 +2,7 @@
 #include "harness/obstacles.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -72,6 +73,31 @@ bool point(const json& value, V3& p) {
     return true;
 }
 
+// Two crossed ribbons, kRibbon wide, along every leg: their distance field is the leg's to within
+// kRibbon / 2, and unlike a line they are non-degenerate triangles for the BVH.
+void add_tube_ribbons(std::vector<TriF>& triangles, const std::vector<V3>& path, int owner) {
+    constexpr double kRibbon = 2e-3;
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        const V3 a = path[i], b = path[i + 1], d = unit(b - a);
+        const V3 ref = std::abs(d.x) < 0.9 ? V3(1, 0, 0) : V3(0, 1, 0);
+        const V3 u = unit(cross(d, ref)), v = cross(d, u);
+        for (const V3& w : {u, v}) {
+            const V3 h = w * (kRibbon / 2.0);
+            const V3 quad[4] = {a - h, b - h, b + h, a + h};
+            for (const auto& tri : {std::array<int, 3>{0, 1, 2}, std::array<int, 3>{0, 2, 3}}) {
+                TriF t{};
+                t.owner = owner;
+                for (int k = 0; k < 3; ++k) {
+                    t.v[3 * k] = static_cast<float>(quad[tri[k]].x);
+                    t.v[3 * k + 1] = static_cast<float>(quad[tri[k]].y);
+                    t.v[3 * k + 2] = static_cast<float>(quad[tri[k]].z);
+                }
+                triangles.push_back(t);
+            }
+        }
+    }
+}
+
 void add_box(std::vector<TriF>& triangles, const V3& lo, const V3& hi, int owner) {
     const V3 v[8] = {{lo.x, lo.y, lo.z}, {hi.x, lo.y, lo.z},
                      {hi.x, hi.y, lo.z}, {lo.x, hi.y, lo.z},
@@ -131,6 +157,8 @@ std::string build_obstacles(const json& params, const Scene& scene, double od_mm
 
     struct Box { V3 lo, hi; std::string name; double clearance; };
     std::vector<Box> boxes;
+    struct Tube { TubeKeepout tube; std::string name; double clearance; };
+    std::vector<Tube> tubes;
     if (params.contains("keepouts")) {
         const auto& list = params["keepouts"];
         if (!list.is_array() || list.size() > kMaxOwners)
@@ -141,13 +169,17 @@ std::string build_obstacles(const json& params, const Scene& scene, double od_mm
             if (!item.is_object()) return prefix + " must be an object";
             // Both refusals spell out the accepted forms: callers otherwise guess field names.
             const char* const forms =
-                "; a keepout is {\"aabb\": [[xmin,ymin,zmin],[xmax,ymax,zmax]], \"name\"?, \"clearance_mm\"?} "
+                "; a keepout is {\"aabb\": [[xmin,ymin,zmin],[xmax,ymax,zmax]], \"name\"?, \"clearance_mm\"?}, "
+                "{\"tube\": {\"path\": [[x,y,z],...], \"od_mm\": d}, \"name\"?, \"clearance_mm\"?} "
                 "or {\"body\": id|name|component, \"clearance_mm\"?}";
             for (auto it = item.begin(); it != item.end(); ++it)
-                if (it.key() != "body" && it.key() != "aabb" && it.key() != "clearance_mm" && it.key() != "name")
+                if (it.key() != "body" && it.key() != "aabb" && it.key() != "tube" &&
+                    it.key() != "clearance_mm" && it.key() != "name")
                     return prefix + " has unknown field: " + it.key() + forms;
-            const bool body = item.contains("body"), box = item.contains("aabb");
-            if (body == box) return prefix + " must specify exactly one of body or aabb" + forms;
+            const bool body = item.contains("body"), box = item.contains("aabb"),
+                       tube = item.contains("tube");
+            if (int(body) + int(box) + int(tube) != 1)
+                return prefix + " must specify exactly one of body, aabb or tube" + forms;
             double gap = default_clearance_mm;
             if (item.contains("clearance_mm") &&
                 (!number(item["clearance_mm"], gap) || gap < 0 || gap > kMaxCoordinate))
@@ -166,6 +198,29 @@ std::string build_obstacles(const json& params, const Scene& scene, double od_mm
                     clearance[j] = gap;
                 }
                 if (!found) return prefix + ".body matches no body: " + selector_text(s);
+            } else if (tube) {
+                const auto& t = item["tube"];
+                TubeKeepout k;
+                if (!t.is_object() || !t.contains("path") || !t["path"].is_array() ||
+                    t["path"].size() < 2 || t["path"].size() > 4096)
+                    return prefix + ".tube.path must be 2..4096 points" + forms;
+                for (const auto& q : t["path"]) {
+                    V3 p;
+                    if (!point(q, p)) return prefix + ".tube.path must hold finite [x,y,z] points";
+                    if (k.path.empty() || dist(k.path.back(), p) > 1e-6) k.path.push_back(p);
+                }
+                if (k.path.size() < 2) return prefix + ".tube.path has zero length";
+                if (!t.contains("od_mm") || !number(t["od_mm"], k.od_mm) || !(k.od_mm > 0) ||
+                    k.od_mm > kMaxCoordinate)
+                    return prefix + ".tube.od_mm must be a positive number";
+                std::string name = "tube " + std::to_string(i + 1);
+                if (item.contains("name")) {
+                    if (!item["name"].is_string() || item["name"].get_ref<const std::string&>().empty() ||
+                        item["name"].get_ref<const std::string&>().size() > kMaxName)
+                        return prefix + ".name must be a non-empty string of at most 256 bytes";
+                    name = item["name"].get<std::string>();
+                }
+                tubes.push_back({std::move(k), std::move(name), gap});
             } else {
                 const auto& bounds = item["aabb"];
                 V3 lo, hi;
@@ -191,6 +246,8 @@ std::string build_obstacles(const json& params, const Scene& scene, double od_mm
     auto add_owner = [&](int id, const std::string& name, bool keepout, double gap) {
         result.owners.push_back({id, name, keepout, gap});
         result.thr.push_back(gap + od_mm / 2.0);
+        result.open.push_back(0);
+        result.surface.push_back(0.0);
     };
     for (size_t j = 0; j < scene.bodies.size(); ++j) {
         if (ignored[j]) continue;
@@ -240,6 +297,18 @@ std::string build_obstacles(const json& params, const Scene& scene, double od_mm
         const int owner = static_cast<int>(result.owners.size());
         add_owner(0, box.name, true, box.clearance);
         add_box(triangles, box.lo, box.hi, owner);
+    }
+    for (const auto& t : tubes) {
+        if (result.owners.size() >= kMaxOwners) return "too many obstacle owners (maximum 4096)";
+        if (triangles.size() > kMaxTriangles - 4 * t.tube.path.size())
+            return "obstacle geometry exceeds 1000000 triangles";
+        const int owner = static_cast<int>(result.owners.size());
+        add_owner(0, t.name, true, t.clearance);
+        // Distances are measured to the centreline ribbon, so the tube's radius joins the threshold.
+        result.thr.back() += t.tube.od_mm / 2.0;
+        result.open.back() = 1;
+        result.surface.back() = t.tube.od_mm / 2.0;
+        add_tube_ribbons(triangles, t.tube.path, owner);
     }
     result.triangle_count = triangles.size();
     if (!result.thr.empty()) {

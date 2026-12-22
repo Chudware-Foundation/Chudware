@@ -358,12 +358,25 @@ class TestHeuristics(unittest.TestCase):
                                  ["low", "medium", "high", "xhigh", "max"])
 
 
+class TestClaude56(unittest.TestCase):
+    def test_offline_seed_offers_opus_and_sonnet_56(self):
+        rows = {row["id"]: row for row in mc.discover_anthropic_static()}
+        for model in ("claude-opus-5-6", "claude-sonnet-5-6"):
+            with self.subTest(model=model):
+                row = rows[model]
+                self.assertEqual((row["context"], row["max_output"]), (1000000, 128000))
+                self.assertTrue(row["vision"] and row["tools"])
+                self.assertEqual(row["reasoning_efforts"],
+                                 ["low", "medium", "high", "xhigh", "max"])
+
+
 class TestReasoningEffortLadders(unittest.TestCase):
     """The fallback ladder must not offer a rung that the active family rejects."""
 
     def test_future_flagship_versions_inherit_adaptive_efforts(self):
         expected = ["low", "medium", "high", "xhigh", "max"]
-        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-6",
+        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6",
+                      "claude-sonnet-5-6", "claude-opus-6",
                       "gpt-6-sol", "gpt-7-sol"):
             provider = "anthropic" if model.startswith("claude") else "openai"
             self.assertEqual(mc.reasoning_efforts_for(provider, model), expected)

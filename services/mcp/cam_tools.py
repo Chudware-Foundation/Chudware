@@ -398,7 +398,7 @@ def _materialize_offset_stock(st: dict) -> tuple[dict, Optional[str]]:
     otop = float(st.get("off_ztop") or 0.0)
     obot = float(st.get("off_zbot") or 0.0)
     out = dict(st)
-    out["type"] = "box"
+    out["type"] = "box_offset"   # resolved extent; the allowances stay readable
     out["min"] = [lo[0] - oxy, lo[1] - oxy, lo[2] - obot]
     out["max"] = [hi[0] + oxy, hi[1] + oxy, hi[2] + otop]
     return out, (f"stock '{kind}' resolved against the current part's bbox to "
@@ -729,7 +729,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
                       stock: Optional[dict] = None, wcs: Optional[dict] = None,
                       machine_profile: str = "", kinematics: Optional[dict] = None,
                       has_coolant: Optional[bool] = None,
-                      workholding: Optional[dict] = None) -> str:
+                      workholding: Optional[dict] = None, machine_head: str = "",
+                      set_post: bool = True) -> str:
         """Add a machining setup (a stock + WCS + machine/platform). machine: mill3|mill4|mill5|
         router|lathe|millturn|laser|plasma|waterjet. `material` accepts any engine materials
         registry ID/alias (e.g. "aluminum_6061_t6", "6061", "CFRP plate", "FR4") or a CuttingDB id
@@ -739,10 +740,15 @@ def register_cam_tools(mcp: FastMCP) -> None:
         -> {"type":"box","min":[...],"max":[...]}), defaulting to a box-offset of the model bbox.
         `wcs` {"origin":[x,y,z]} is the point, in part coordinates, that the posted program calls
         zero; it does not move the stock, geometry or heights, which stay in part coordinates.
-        `machine_profile` (optional): id from cam_machines() (e.g. "haas_vf2") — merges the full
-        machine envelope (travel, rapids, rpm/feed clamps, tool_change_s, accel) into the setup
-        machine payload, including a 4/5-axis profile's rotary `kinematics` (vmc_4th_a,
-        trunnion_5ax). `kinematics` (optional) describes the machine's rotaries directly:
+        `machine_profile` (optional): a machine id from the machining library
+        (cam_library_search(kind="machine"): shipped profiles such as "shapeoko3_xl_hdz",
+        "haas_umc750", "langmuir_crossfire_pro", the built-ins "haas_vf2"/"trunnion_5ax", and the
+        user's own) — the setup gets that machine's full envelope (travel, rapids, rpm/feed
+        clamps, coolant, kerf, speed dial, rotary `kinematics`), and unless `set_post=False` the
+        job posts with the machine's controller dialect and its controller settings.
+        `machine_head`: which toolhead of the profile is fitted (e.g. "plasma_torch",
+        "vfd_65mm", "diode_laser"); default = the profile's default head. A laser/plasma head
+        turns the setup into that kind of machine. `kinematics` (optional) describes the machine's rotaries directly:
         {"type":"table_table"|"head_table"|"head_head", "primary":{letter,direction,point,min_deg,
         max_deg,continuous}, "secondary":{...} (omit for a 4th axis), "tcp":bool} — table axis
         points are in program coordinates, head axis points relative to the spindle gauge point.
@@ -765,58 +771,21 @@ def register_cam_tools(mcp: FastMCP) -> None:
             if has_coolant is not None:
                 mach["has_coolant"] = bool(has_coolant)
             mp = str(machine_profile or "").strip()
+            profile: dict = {}
             if mp:
                 try:
-                    mr = cb.call("cam_machines", {})
+                    profile = cb.call("cam_library_get", {"kind": "machine", "id": mp,
+                                                          "head": str(machine_head or "").strip()})
                 except Exception as e:  # noqa: BLE001
                     raise ValueError(
-                        f"machine profile '{mp}' unavailable — cam_machines failed: {e}"
-                    ) from e
-                machines = mr.get("machines") if isinstance(mr, dict) else None
-                if not isinstance(machines, list):
-                    raise ValueError(
-                        f"machine profile '{mp}' unavailable — cam_machines returned no list"
-                    )
-                hit = None
-                for m in machines:
-                    if isinstance(m, dict) and str(m.get("id", "")) == mp:
-                        hit = m
-                        break
-                if hit is None:
-                    ids = sorted(str(m.get("id", "")) for m in machines if isinstance(m, dict))
-                    raise ValueError(
-                        f"unknown machine profile '{mp}'; valid ids: {ids}"
-                    )
-                # Map aicad.machines/1 → core Machine wire keys; drop catalog-only fields.
-                if hit.get("kind"):
-                    mach["kind"] = hit["kind"]
-                if hit.get("label"):
-                    mach["name"] = hit["label"]
-                if "travel_mm" in hit:
-                    mach["travel"] = hit["travel_mm"]
-                elif "travel" in hit:
-                    mach["travel"] = hit["travel"]
-                if "rapid_xy_mm_min" in hit:
-                    mach["rapid_xy"] = hit["rapid_xy_mm_min"]
-                elif "rapid_xy" in hit:
-                    mach["rapid_xy"] = hit["rapid_xy"]
-                if "rapid_z_mm_min" in hit:
-                    mach["rapid_z"] = hit["rapid_z_mm_min"]
-                elif "rapid_z" in hit:
-                    mach["rapid_z"] = hit["rapid_z"]
-                for src, dst in (
-                    ("max_rpm", "max_rpm"),
-                    ("min_rpm", "min_rpm"),
-                    ("max_feed_mm_min", "max_feed"),
-                    ("max_feed", "max_feed"),
-                    ("tool_change_s", "tool_change_s"),
-                    ("accel_mm_s2", "accel"),
-                    ("accel", "accel"),
-                ):
-                    if src in hit and dst not in mach:
-                        mach[dst] = hit[src]
-                if isinstance(hit.get("kinematics"), dict):
-                    mach["kinematics"] = hit["kinematics"]
+                        f"machine profile '{mp}' unavailable: {e} (cam_library_search(kind='machine') "
+                        "lists the profiles)") from e
+                if not isinstance(profile, dict) or not isinstance(profile.get("machine"), dict):
+                    raise ValueError(f"machine profile '{mp}' unavailable: cam_library_get returned no machine")
+                # The profile's Machine with its toolhead fitted; explicit arguments win.
+                mach = dict(profile["machine"])
+                if has_coolant is not None:
+                    mach["has_coolant"] = bool(has_coolant)
             if kinematics:
                 mach["kinematics"] = require_mapping(
                     kinematics, "kinematics",
@@ -830,8 +799,20 @@ def register_cam_tools(mcp: FastMCP) -> None:
             if workholding:
                 setup["workholding"] = require_mapping(
                     workholding, "workholding", "a workholding dict, e.g. {'kind':'three_jaw_chuck'}")
-            r = _apply([{"op": "add_setup", "setup": setup, "ref": "_s"}])
+            ops = [{"op": "add_setup", "setup": setup, "ref": "_s"}]
+            if profile and set_post and profile.get("post_dialect"):
+                ops.append({"op": "set_post", "post": profile["post_dialect"],
+                            "post_options": {"overrides": profile.get("post_overrides") or {}}})
+            r = _apply(ops)
             r["setup_id"] = r.get("id_map", {}).get("_s")
+            if profile:
+                r["machine_profile"] = {"id": mp, "head": profile.get("head") or "",
+                                        "post_dialect": profile.get("post_dialect"),
+                                        "verified": bool(profile.get("verified")),
+                                        "fit_warnings": profile.get("fit") or []}
+                if not profile.get("verified"):
+                    r["machine_note"] = ("profile limits are starting values from public specs; "
+                                         "measure the machine and save a copy with verified=true")
             if note:
                 r["material_note"] = note
             if stock_note:
@@ -890,7 +871,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         length}, or "none"/0/false, or a number = arc radius), ramp ({type:helix|zigzag|plunge,
         angle, diameter}: the helix diameter is clamped to fit the pocket), tab_count/tab_width/
         tab_height. bore2d takes `diameter` (or geometry.holes [{x,y,dia}] from
-        cam_extract(kind="holes")) and helixes out to it. An unknown name is REFUSED with the
+        cam_extract(kind="holes")) and helixes out to it. engrave with a vbit takes
+        extra={"vcarve": 1} to V-carve geometry.regions (depth from the local width). An unknown name is REFUSED with the
         valid ones (plunge_feed -> plunge, helix_radius -> ramp.diameter, ...), never dropped.
         `params.extra` may carry `datum` and `fixture_notes`; cam_setup_sheet prints them beside
         this operation's effective WCS. Feeds/speeds auto-resolve from material+tool unless you
@@ -1517,10 +1499,10 @@ def register_cam_tools(mcp: FastMCP) -> None:
                            diameter: float = 0.0, diameter_min: float = 0.0,
                            diameter_max: float = 0.0, material: str = "", origin: str = "",
                            limit: int = 25) -> str:
-        """Find reusable tools, holders, operation templates and machines in the machining
+        """Find reusable tools, holders, operation templates, machines and stocks in the machining
         library (the shipped starter library plus the user's own). All filters combine:
         query = words that must all appear (name, tags, ISO insert code, ...); kind = tool |
-        holder | template | machine; type = a tool type or operation type; diameter (±0.01)
+        holder | template | machine | stock; type = a tool type or operation type; diameter (±0.01)
         or diameter_min/max in mm; material = a cam_materials() id or group (entries with
         their own cutting data for it; most starter tools have none and take feeds from the
         cutting database, and a warning says when this filter alone emptied the result; an
@@ -1547,12 +1529,18 @@ def register_cam_tools(mcp: FastMCP) -> None:
             return _err(e)
 
     @mcp.tool()
-    def cam_library_get(id: str, kind: str = "tool") -> str:
+    def cam_library_get(id: str, kind: str = "tool", head: str = "") -> str:
         """Full record of one machining-library entry: a tool's geometry, insert/head detail
         and per-material cutting data, a holder envelope, a template's operation preset, or
-        a machine profile. `origin` says whether it is a starter, user or builtin entry."""
+        a machine profile. `origin` says whether it is a starter, user or builtin entry.
+        For a machine, `machine_kind` is its kind, `heads` its swappable toolheads, and
+        `machine`/`post_dialect`/`post_overrides` what a job gets with toolhead `head` (default
+        head when empty) fitted; `fit` lists what the post cannot output for it."""
         try:
-            return _dumps(cb.call("cam_library_get", {"kind": kind, "id": id}))
+            params = {"kind": kind, "id": id}
+            if head:
+                params["head"] = head
+            return _dumps(cb.call("cam_library_get", params))
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -1564,9 +1552,21 @@ def register_cam_tools(mcp: FastMCP) -> None:
         head?}, cutting_data?:{<material id|group|"default">:{vc|sfm, fz, fpr, stepover,
         stepdown, feed}}}; a holder {id?, name, interface, diameter, length}; a template
         {id?, name, tool_id? | tool_type?, operation:{type, ...preset fields}, cutting_data?};
-        a machine an aicad.machines/1 record. The id defaults to a slug of the name. Saving
+        a machine an aicad.machines/1 record; a stock {id?, name, stock:{type: box |
+        box_offset | cylinder | cylinder_offset, min/max (box), off_xy/off_ztop/off_zbot
+        (allowances around the part), base/radius/height (cylinder), material}}. The id defaults to a slug of the name. Saving
         a starter id stores a user copy that overrides it. Invalid data is refused, never
-        silently substituted."""
+        silently substituted.
+        Machines: copy a profile and change only what differs with `based_on`, e.g. a spindle
+        upgrade {"name":"My Shapeoko","based_on":"shapeoko3_xl_hdz","heads":[{"id":"amb_1050",
+        "type":"spindle","min_rpm":5000,"max_rpm":25000}],"default_head":"amb_1050"}; heads merge
+        by id. A head {id, label, type: spindle|router|laser|plasma|waterjet, ...} carries the
+        fields that change when it is fitted (min/max_rpm, speed_dial [[dial,rpm],...] for
+        hand-set routers, kerf, post_dialect, post_overrides). `post_overrides` holds controller
+        settings (e.g. {"dwell_seconds": false}, {"ihs": "G38.2 ..."} for plasma height
+        sensing). A profile whose post cannot drive it (a plasma dialect on a router, a lathe
+        post on a mill) is refused; `warnings` lists what the post cannot output. Set
+        verified=true once the travel and limits are measured on the real machine."""
         try:
             e = dict(require_mapping(entry, "entry", "a library entry dict, e.g. {'name':..., 'tool':{...}}"))
             if str(kind).strip().lower() in ("tool", "tools") and isinstance(e.get("tool"), dict):
@@ -1641,14 +1641,18 @@ def register_cam_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def cam_library_apply(id: str, kind: str = "tool", number: int = 0,
                           setup_id: Optional[str] = None, replace: bool = False,
-                          consumable: str = "", operation: Optional[dict] = None) -> str:
+                          consumable: str = "", operation: Optional[dict] = None,
+                          head: str = "") -> str:
         """Copy a machining-library entry into the current CAM job. tool: adds it (holder
         envelope and per-material cutting data included) as T`number`, or the library's own
         number / the next free one; an identical tool already in the job is reused.
         holder: sets the holder envelope on job tool `number`. machine: sets the setup's
-        machine (and the job post). template: adds the preset operation to the setup, adding
+        machine with toolhead `head` fitted (default head when empty), and the job post with
+        the machine's controller settings. template: adds the preset operation to the setup, adding
         its library tool if needed (or pass `number` of a job tool), with feeds resolved for
-        the setup's material from the template's cutting data; `operation` merges extra
+        the setup's material from the template's cutting data; stock: sets the setup's stock (an
+        allowance stock is sized from the part the setup's current box_offset stock was made
+        from); `operation` merges extra
         fields such as geometry/heights from cam_extract, `consumable` picks a
         laser/plasma/waterjet consumable (kerf, pierce and cut heights)."""
         try:
@@ -1658,6 +1662,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 params["setup_id"] = setup_id
             if consumable:
                 params["consumable"] = consumable
+            if head:
+                params["head"] = head
             if operation:
                 params["operation"] = dict(require_mapping(operation, "operation",
                                                            "operation fields, e.g. {'geometry': {...}}"))

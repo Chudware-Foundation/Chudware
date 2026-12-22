@@ -486,6 +486,14 @@ def case_plate_hole(case_id, order=2, fineness=0.3):
                  extra={"quality": _quality(m)})
 
 
+def _mean_radial_disp(mesh: dict, r: dict, band: list) -> float:
+    """Mean radial displacement about the z axis. Lame's u_r is radial only: the
+    displacement magnitude also carries the axial Poisson motion and read 3 % high."""
+    p, d = mesh["points"], r["displacement"]
+    return sum((d[3 * i] * p[3 * i] + d[3 * i + 1] * p[3 * i + 1])
+               / math.hypot(p[3 * i], p[3 * i + 1]) for i in band) / len(band)
+
+
 def case_annulus_lame(case_id, order=2, fineness=0.25):
     """Thick-wall cylinder under internal pressure (open ends) — Lamé, Timoshenko
     & Goodier 3rd ed. §28. Metric = mean radial displacement of the inner surface
@@ -515,12 +523,12 @@ def case_annulus_lame(case_id, order=2, fineness=0.25):
     solve_s = time.time() - t0
     os.unlink(step)
     close_doc(doc)
-    pts, vm, dm = m["points"], r["von_mises"], r["disp_magnitude"]
+    pts, vm = m["points"], r["von_mises"]
     n = len(pts) // 3
     band = [i for i in range(n)
             if abs(math.hypot(pts[3 * i], pts[3 * i + 1]) - Ri) < 0.5
             and abs(pts[3 * i + 2]) < H / 6]
-    u = sum(dm[i] for i in band) / len(band) if band else None
+    u = _mean_radial_disp(m, r, band) if band else None
     vm_mid = sum(vm[i] for i in band) / len(band) if band else None
     vm_txt = f"{vm_mid:.3f}" if vm_mid is not None else "n/a"
     return _case(case_id, setup_s, mesh_s, solve_s, u, u_ref,
@@ -580,12 +588,12 @@ def case_annulus_lame_native(case_id, order=2, fineness=0.25, target_size_mm=8.0
     solve_s = time.time() - t0
     os.unlink(step)
     close_doc(doc)
-    pts, dm = m["points"], r["disp_magnitude"]
+    pts = m["points"]
     n = len(pts) // 3
     band = [i for i in range(n)
             if abs(math.hypot(pts[3 * i], pts[3 * i + 1]) - Ri) < 0.5
             and abs(pts[3 * i + 2]) < H / 6]
-    u = sum(dm[i] for i in band) / len(band) if band else None
+    u = _mean_radial_disp(m, r, band) if band else None
     c = _case(case_id, setup_s, mesh_s, solve_s, u, u_ref,
               detail=f"u_r(Ri) mm (Lamé) via NATIVE curved-face pressure "
                      f"(surface faceset + oriented fan normals); "
@@ -620,9 +628,7 @@ def case_pressure_native_bar(case_id, order=2, fineness=0.3):
     close_doc(doc)
     got = r["summary"]["max_disp_mm"]
     c = _case(case_id, setup_s, mesh_s, solve_s, got, ref,
-              detail="native pressure axial bar, δ=σL/E (Hooke); KNOWN core bug: "
-                     "unoriented pressure fan normals (core/sim/fea_run.cpp "
-                     "accumulate_face_weights)")
+              detail="native pressure axial bar, δ=σL/E (Hooke)")
     if c["rel_err"] is not None and c["rel_err"] > 0.05:
         c["status"] = "fail"
     return c

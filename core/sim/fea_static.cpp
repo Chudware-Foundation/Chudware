@@ -10,6 +10,7 @@
 
 #include "sim/fea_static.h"
 #include "sim/fea_element.h"
+#include "sim/tet10_jacobian.h"
 #include "sim/supernodal_llt.h"
 
 #include "prof/phases.h"
@@ -1976,19 +1977,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         } else if (tet10) {
             std::array<Eigen::Vector3d, 10> ep;
             for (int j = 0; j < 10; ++j) ep[j] = node_pt(tets[e * 10 + j]);
-            double sign = 0.0;
-            for (int g = 0; g < 4; ++g) {
-                Eigen::Matrix<double, 6, 30> B;
-                Eigen::Matrix<double, 10, 3> dNxyz;
-                double detJ = 0.0;
-                if (!tet10_B_at(ep, gauss.pt[g][0], gauss.pt[g][1], gauss.pt[g][2], B,
-                                detJ, dNxyz) ||
-                    !std::isfinite(detJ) || (sign != 0.0 && detJ * sign <= 0.0)) {
-                    valid = false;
-                    break;
-                }
-                sign = detJ;
-            }
+            // Integration points alone miss folds near edges and corners.
+            const double* nodes[10];
+            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
+            valid = tet10_jacobian_certified(nodes, 0.0);
         } else {
             std::array<Eigen::Vector3d, 4> ep;
             for (int j = 0; j < 4; ++j) ep[j] = node_pt(tets[e * 4 + j]);
@@ -3818,8 +3810,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // full symmetric stress tensor (sx,sy,sz,txy,tyz,txz) per node with the SAME
     // vm_count divisor, so every reported field comes from one consistent average.
     //
-    // tet4 and hex8 contribute ONE state to each of their nodes (tet4's stress really is
-    // constant; hex8 keeps its Gauss-point average). tet10 does NOT, and that was a bug:
+    // tet4 contributes ONE state to each of its nodes, because its stress really is
+    // constant. tet10 and hex8 do NOT, and for tet10 that was a bug:
     // a quadratic element's stress varies over the element, so collapsing its 4 Gauss
     // points to a constant before the nodal average smooths the field twice and clips
     // every peak. Measured on the V&V plate-with-a-hole (Kirsch SCF 3.0, at h_eff
@@ -3829,7 +3821,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // solve's far-field stress was right to 6e-4 and its displacements matched ccx to
     // 1e-7. So the 4 Gauss-point tensors are extrapolated to the corner nodes and each
     // mid-edge node takes the mean of its two corners — the C3D10 recovery, see
-    // TET10_GP_AT_CORNER. tet4/hex8 recovery is unchanged.
+    // TET10_GP_AT_CORNER. hex8 is extrapolated for the same reason: its Gauss average
+    // under-read the extreme-fibre stress of a bar 8 elements deep by 13 %
+    // (test_fea_verification.cpp).
     std::vector<double> vm_accum(n_nodes, 0.0);
     std::vector<int> vm_count(n_nodes, 0);
     std::vector<double> sx_accum(n_nodes, 0.0), sy_accum(n_nodes, 0.0), sz_accum(n_nodes, 0.0);
@@ -3874,21 +3868,27 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             Eigen::Matrix<double, 24, 1> ue;
             for (int j = 0; j < 8; ++j)
                 for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u_full[tn[j] * 3 + k];
-            Eigen::Matrix<double, 6, 1> stress_avg = Eigen::Matrix<double, 6, 1>::Zero();
-            int ngp = 0;
+            Eigen::Matrix<double, 6, 8> gp;
             for (int g = 0; g < 8; ++g) {
                 Eigen::Matrix<double, 6, 24> B;
                 double detJ;
                 if (!hex8_B_at(ep, hg_stress.pt[g][0], hg_stress.pt[g][1], hg_stress.pt[g][2],
                                B, detJ))
-                    continue;
-                stress_avg += plastic_stress(e, g, B * ue);
-                ++ngp;
+                    return out;
+                gp.col(g) = plastic_stress(e, g, B * ue);
             }
-            if (ngp == 0) return out;
-            stress_avg /= static_cast<double>(ngp);
-            const NodeStress st = node_state(stress_avg);
-            for (int j = 0; j < 8; ++j) out.n[j] = st;
+            // Trilinear extrapolation of the 2x2x2 points to the corners, which sit at
+            // sqrt(3) in the coordinates where those points are at +-1.
+            for (int j = 0; j < 8; ++j) {
+                Eigen::Matrix<double, 6, 1> corner = Eigen::Matrix<double, 6, 1>::Zero();
+                for (int g = 0; g < 8; ++g) {
+                    double w = 1.0;
+                    for (int k = 0; k < 3; ++k)
+                        w *= 0.5 * (1.0 + std::sqrt(3.0) * HEX_NAT[j][k] * HEX_NAT[g][k]);
+                    corner += w * gp.col(g);
+                }
+                out.n[j] = node_state(corner);
+            }
         } else if (tet10) {
             std::array<Eigen::Vector3d, 10> ep;
             std::array<int, 10> tn;

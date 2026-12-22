@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 
@@ -302,14 +303,39 @@ WCS WCS::from_json(const json& j) {
 }
 
 // ────────────────────────────────────────────────────────────────── Machine ──
+json speed_dial_to_json(const std::vector<std::pair<double, double>>& dial) {
+    json a = json::array();
+    for (const auto& d : dial) a.push_back(json::array({d.first, d.second}));
+    return a;
+}
+std::vector<std::pair<double, double>> speed_dial_from_json(const json& j) {
+    std::vector<std::pair<double, double>> dial;
+    if (!j.is_array()) return dial;
+    for (const auto& e : j)
+        if (e.is_array() && e.size() >= 2 && e[0].is_number() && e[1].is_number())
+            dial.emplace_back(e[0].get<double>(), e[1].get<double>());
+    std::sort(dial.begin(), dial.end(),
+              [](const auto& a, const auto& b) { return a.second < b.second; });
+    return dial;
+}
+
+const std::pair<double, double>* nearest_speed_dial(const Machine& m, double rpm) {
+    const std::pair<double, double>* best = nullptr;
+    for (const auto& d : m.speed_dial)
+        if (!best || std::fabs(d.second - rpm) < std::fabs(best->second - rpm)) best = &d;
+    return best;
+}
+
 json Machine::to_json() const {
-    return json{{"kind", cam::to_string(kind)}, {"name", name}, {"travel", cam::to_json(travel)},
-                {"rapid_xy", rapid_xy}, {"rapid_z", rapid_z}, {"max_rpm", max_rpm},
-                {"min_rpm", min_rpm}, {"max_feed", max_feed}, {"tool_change_s", tool_change_s},
-                {"accel", accel}, {"has_coolant", has_coolant}, {"has_flood", has_flood},
-                {"has_mist", has_mist}, {"has_through", has_through}, {"kerf", kerf},
-                {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center},
-                {"kinematics", kinematics.to_json()}};
+    json j{{"kind", cam::to_string(kind)}, {"name", name}, {"travel", cam::to_json(travel)},
+           {"rapid_xy", rapid_xy}, {"rapid_z", rapid_z}, {"max_rpm", max_rpm},
+           {"min_rpm", min_rpm}, {"max_feed", max_feed}, {"tool_change_s", tool_change_s},
+           {"accel", accel}, {"has_coolant", has_coolant}, {"has_flood", has_flood},
+           {"has_mist", has_mist}, {"has_through", has_through}, {"kerf", kerf},
+           {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center},
+           {"kinematics", kinematics.to_json()}};
+    if (!speed_dial.empty()) j["speed_dial"] = speed_dial_to_json(speed_dial);
+    return j;
 }
 Machine Machine::from_json(const json& j) {
     Machine m;
@@ -320,6 +346,7 @@ Machine Machine::from_json(const json& j) {
     m.rapid_z = num(j.value("rapid_z", json(m.rapid_z)), m.rapid_z);
     m.max_rpm = num(j.value("max_rpm", json(m.max_rpm)), m.max_rpm);
     m.min_rpm = num(j.value("min_rpm", json(m.min_rpm)), m.min_rpm);
+    if (j.contains("speed_dial")) m.speed_dial = speed_dial_from_json(j["speed_dial"]);
     m.max_feed = num(j.value("max_feed", json(m.max_feed)), m.max_feed);
     m.tool_change_s = num(j.value("tool_change_s", json(m.tool_change_s)), m.tool_change_s);
     m.accel = num(j.value("accel", json(0.0)));
@@ -711,6 +738,57 @@ Job Job::from_json(const json& j) {
     if (j.contains("post_options") && j["post_options"].is_object()) job.post_options = j["post_options"];
     if (j.contains("part") && j["part"].is_object()) job.part = j["part"];
     return job;
+}
+
+std::string stock_problem(const Stock& s) {
+    auto fmt = [](double v) {
+        char b[32];
+        std::snprintf(b, sizeof(b), "%g", v);
+        return std::string(b);
+    };
+    const std::pair<const char*, double> allowances[] = {
+        {"off_xy", s.off_xy}, {"off_ztop", s.off_ztop}, {"off_zbot", s.off_zbot},
+        {"off_radial", s.off_radial}, {"off_axial", s.off_axial}};
+    for (const auto& [name, v] : allowances)
+        if (!std::isfinite(v) || v < 0) return std::string("stock ") + name + " must be >= 0 mm (got " + fmt(v) + ")";
+    if (s.material.empty()) return "stock needs a material (cam_materials lists them)";
+    if (s.type == StockType::Box || s.type == StockType::BoxOffset) {
+        const bool unresolved = s.type == StockType::BoxOffset && s.min.x == 0 && s.min.y == 0 &&
+                                s.min.z == 0 && s.max.x == 0 && s.max.y == 0 && s.max.z == 0;
+        if (unresolved) return "";
+        const char* axis[] = {"X", "Y", "Z"};
+        const double lo[] = {s.min.x, s.min.y, s.min.z}, hi[] = {s.max.x, s.max.y, s.max.z};
+        for (int i = 0; i < 3; ++i)
+            if (!std::isfinite(lo[i]) || !std::isfinite(hi[i]) || !(hi[i] > lo[i]))
+                return std::string("stock box has no size in ") + axis[i] + ": max " + fmt(hi[i]) +
+                       " must be above min " + fmt(lo[i]);
+    } else if (s.type == StockType::Cylinder ||
+               (s.type == StockType::CylinderOffset && (s.radius != 0 || s.height != 0))) {
+        if (!(s.radius > 0) || !std::isfinite(s.radius)) return "stock cylinder radius must be > 0 mm";
+        if (!(s.height > 0) || !std::isfinite(s.height)) return "stock cylinder height must be > 0 mm";
+    }
+    return "";
+}
+
+std::string tool_problem(const Tool& t) {
+    const std::string tn = "T" + std::to_string(t.number) + ": ";
+    if (t.number < 1) return "tool number must be 1 or more (got " + std::to_string(t.number) + ")";
+    if (!(t.diameter > 0) || !std::isfinite(t.diameter)) return tn + "diameter must be > 0 mm";
+    if (t.corner_radius < 0 || t.corner_radius > t.diameter * 0.5 + 1e-9)
+        return tn + "corner radius must be between 0 and half the diameter";
+    if (t.tip_angle < 0 || t.tip_angle >= 180) return tn + "tip angle must be from 0 up to 180 degrees";
+    if (t.flutes < 0) return tn + "flutes must be 0 or more";
+    const std::pair<const char*, double> lengths[] = {
+        {"flute length", t.flute_length}, {"shoulder length", t.shoulder_length},
+        {"overall length", t.overall_length}, {"shank diameter", t.shank_diameter},
+        {"holder diameter", t.holder_diameter}, {"holder length", t.holder_length}};
+    for (const auto& [name, v] : lengths)
+        if (!std::isfinite(v) || v < 0) return tn + name + " must be >= 0 mm";
+    if (t.overall_length > 0 && t.flute_length > t.overall_length + 1e-9)
+        return tn + "flute length is longer than the whole tool";
+    if (t.overall_length > 0 && t.shoulder_length > t.overall_length + 1e-9)
+        return tn + "shoulder length is longer than the whole tool";
+    return "";
 }
 
 }  // namespace cam

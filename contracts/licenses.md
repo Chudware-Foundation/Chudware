@@ -59,7 +59,9 @@ Rules:
 | **Spectra** 1.0.1 | MPL-2.0 | sparse generalized eigensolver (modal, linear buckling) | in-process. Headers fetched at build (pinned commit), unmodified. |
 | **nlohmann/json** 3.11.3 | MIT | JSON in core, host and IPC | in-process. Fetched at build (pinned commit). |
 | **miniz** 3.0.2 | MIT | ZIP read/write (`.step+` containers, archives) | in-process. Fetched at build and compiled as static libraries (`chudware_miniz`, `chudware_host_miniz`). |
-| **Clipper2** 1.5.4 | BSL-1.0 | 2D polygon offset and boolean for the CAM toolpath engine | in-process, static (`chudware_clipper2`; engine, offset and rectclip sources only). G-code post dialects and toolpath algorithms are clean-room from public G-code references; no FreeCAD Path, libarea or opencamlib code. |
+| **Clipper2** 1.5.4 | BSL-1.0 | 2D polygon offset and boolean for the CAM toolpath engine | in-process, static (`chudware_clipper2`; engine, offset and rectclip sources only). G-code post dialects and toolpath algorithms are clean-room from public G-code references; no FreeCAD Path or libarea code. OpenCAMLib is used only as the separate LGPL library in its own row. |
+| **OpenCAMLib** (commit `1a450b7c3d3b669224a2a5d09aab7f319794574c`) | LGPL-2.1-or-later | exact drop-cutter and waterline contact for the 3D finishing toolpaths (`core/cam/ocl_bridge.cpp`) | **dynamic**. Fetched at build at the pinned commit and compiled unmodified, from upstream's own sources, into the shared library `ocl.dll` / `libocl.so` beside the engine (`CHUDWARE_WITH_OCL`, default ON; off for WASM, which keeps the height-field toolpaths). Chudware calls its C++ API and never patches its files; a corrected cone-on-facet contact (upstream issue 187) is a subclass in `ocl_bridge.cpp`. `COPYING` goes to `licenses/opencamlib`; corresponding source is the upstream repository at the pinned commit. |
+| **Boost** 1.93.0 (headers: Polygon, Graph, Math, Foreach and what they include) | BSL-1.0 | Voronoi diagram of polygon edges (V-carve depth, medial axis, largest inscribed circle in `core/cam/medial_axis.cpp`); OpenCAMLib's own headers | in-process, header-only. Upstream release asset `boost-1.93.0-b2-nodocs.tar.xz` (SHA-256 pinned in `core/CMakeLists.txt`), unmodified; only `boost/` and `LICENSE_1_0.txt` are extracted. No compiled Boost library is built or linked. |
 | **doctest** 2.4.11 | MIT | C++ unit-test framework | in-process, test binaries only; not shipped. |
 | **Polyhedral-FEA** (commit `e14c773d3b332bdade0937de4f3b7def0b530e64`) | BSD-3-Clause | STEP/BREP volume mesher, quadratic boundary projection, adaptive refinement, learned mesh advisor | in-process, static. Public sibling project fetched at build into `third_party/polymesh` by `core/cmake/ProvisionPolymesh.cmake` (repository URL recorded there); shares Chudware's Eigen and OCCT targets. Its Geogram-based kernel is not built (`POLYMESH_WITH_GEOGRAM=OFF`). The advisor model package (`model.onnx` plus three JSON sidecars) is staged as `polymesh-advisor` beside the engine. |
 | **ONNX Runtime** 1.28.0 | MIT | inference runtime for the Polyhedral-FEA mesh advisor | **dynamic**. Prebuilt upstream release archive pinned by Polyhedral-FEA (the Linux digest is supplied by `ProvisionPolymesh.cmake`); the shared library is staged beside the engine on Windows x64 and Linux x86-64 only. |
@@ -100,6 +102,7 @@ at run time are listed in the next table.
 | cadquery-ocp-novtk (+ cadquery-ocp-proxy) | Apache-2.0 (bindings); bundled OCCT libraries: LGPL-2.1-only WITH OCCT-exception-1.0 | Python bindings for OCCT | in-process; OCCT inside the wheel is a dynamic library (same posture as the native OCCT row) |
 | ocpsvg | Apache-2.0 (upstream repository; not stated in the package metadata) | SVG import/export over OCP | in-process |
 | numpy / scipy | BSD-3-Clause (numpy wheels also carry 0BSD, MIT, Zlib, CC0-1.0 components and a bundled OpenBLAS/GCC Fortran runtime under their own licenses) | numerics and solvers | in-process |
+| sympy | BSD-3-Clause | test-only symbolic check of the solver proofs (`services/sim/test_solver_proofs.py`); already installed as a build123d dependency | tests only, not shipped code |
 | trimesh | MIT | mesh import/export lane (STL/OBJ/PLY/glTF), voxelization, ray casts | in-process |
 | networkx | BSD-3-Clause | trimesh scene-graph dependency (multi-mesh OBJ/glTF import) | in-process |
 | rhino3dm | MIT | Rhino `.3dm` mesh-level import/export | in-process |
@@ -169,7 +172,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| **Oh My Pi** >= 19.4.9 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
+| **Oh My Pi** >= 19.8.8 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
 
 ## External tools (subprocess only)
 

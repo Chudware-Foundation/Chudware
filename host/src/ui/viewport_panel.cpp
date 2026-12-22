@@ -2845,7 +2845,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (!curDocId.empty() && st.fitPendingDocIds.count(curDocId) &&
                 st.hasDocMesh && renderer.modelRadius() > 0.0f) {
                 st.fitPendingDocIds.erase(curDocId);
-                if (!inSketch) applyViewPreset(st, ViewPreset::ZoomFit);
+                // A view already requested for this document (a preset, an agent's set_view)
+                // is what to show: the automatic fit yields to it instead of re-targeting it.
+                if (!inSketch && !cameraAnimating()) applyViewPreset(st, ViewPreset::ZoomFit);
             }
         }
 

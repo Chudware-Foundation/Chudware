@@ -13,7 +13,10 @@
    supports and the bed off those faces). `slice_part(orientation="auto")` uses the same scorer.
 3. `slice_part(doc_id=…, printer="ender 3", material="PLA", goal=…)` — vendor presets from the
    installed PrusaSlicer, orientation, supports and brim from the analysis, then
-   `verify_gcode`. `copies=N` repeats one part on its plate.
+   `verify_gcode`. Use `copies=N` for repeated parts. For N > 1, check that `plate.objects`
+   has N placements. Split the job if the plate cannot fit. A `plate_coverage` failure
+   means model extrusion is missing at a planned position or crosses between positions.
+   Standalone `verify_gcode` lacks the plan and cannot repeat this check.
    Explicit user preferences win: no brim means `brim=0`; a direct-drive conversion needs
    appropriate retraction overrides instead of blindly retaining Bowden retraction.
    Slice or export print STLs from the native `.step+` part, never from an exported STEP:

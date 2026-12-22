@@ -60,6 +60,7 @@ void CamMirror::loadTree(const nlohmann::json& resp) {
             r.name = jstr(t, "name");
             r.type = jstr(t, "type");
             r.diameter = jnum(t, "diameter");
+            if (t.contains("detail") && t["detail"].is_object()) r.detail = t["detail"];
             tools_.push_back(std::move(r));
         }
     }
@@ -79,6 +80,7 @@ void CamMirror::loadTree(const nlohmann::json& resp) {
             haveRapidRates = true;
         }
         if (s.contains("stock")) row.stock = s["stock"];
+        if (s.contains("wcs")) row.wcs = s["wcs"];
         if (row.stock.is_object() && row.stock.contains("min") && row.stock.contains("max")) {
             const auto& mn = row.stock["min"];
             const auto& mx = row.stock["max"];

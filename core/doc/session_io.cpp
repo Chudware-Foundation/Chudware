@@ -1728,8 +1728,11 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                     cached["tess"].erase("mesh_error");
                 }
                 cached.erase("mesh_error");
-                const std::string base_dir = native_policy::path_utf8(
-                    std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
+                // A detached verification rebuild has no save destination. Use the
+                // existing source base instead of trying to absolutize an empty path.
+                const std::string base_dir = target.empty() ? component_source_base(s)
+                    : native_policy::path_utf8(
+                        std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
                 json header = {{"engine", stepplus_cache_engine_key()},
                                {"doc_hash", persisted_doc_hash ? *persisted_doc_hash
                                                                : stepplus_doc_hash(saved_doc)},
@@ -2979,10 +2982,15 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
     // BRepMesh rewrites each edge's polygon-on-triangulation list in place: on shared
     // TShapes that read raced the mesher and faulted. The copy shares the immutable curves
     // and surfaces and keeps the compile's triangulation, so nothing is re-meshed for it.
-    result.shapes.reserve(part->compiled->shapes.size());
-    for (const TopoDS_Shape& shape : part->compiled->shapes)
-        result.shapes.push_back(shape.IsNull() ? shape
-            : BRepBuilderAPI_Copy(shape, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_True).Shape());
+    if (native_policy::recomputing_cache) {
+        // Verify the same component representation used on a subsequent warm open.
+        result.shapes = brep_cache_decode(brep_cache_encode(part->compiled->shapes));
+    } else {
+        result.shapes.reserve(part->compiled->shapes.size());
+        for (const TopoDS_Shape& shape : part->compiled->shapes)
+            result.shapes.push_back(shape.IsNull() ? shape
+                : BRepBuilderAPI_Copy(shape, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_True).Shape());
+    }
 
     // The caller may own an assembly's document lock (and may itself be a
     // prefetch worker). Serialize and publish in the background, once per file
@@ -3537,9 +3545,15 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                     cache_hit = true;
                     warm = true;
                     stored.cached_assembly_response = resp;
-                    stored.asm_sources = std::move(components);
+                    // Detached desktops resolve component references absolutely. Keep
+                    // their saved fingerprints in the same frame for the first activation;
+                    // a spurious source refresh would discard the digest being verified.
+                    const auto session_base = component_source_base(stored);
+                    stored.asm_sources = detach_path && base_dir != session_base
+                        ? rebase_assembly_fingerprints(std::move(components), base_dir, session_base, false)
+                        : std::move(components);
                     stored.asm_source_versions = AssemblySourceScope::current();
-                    update_assembly_dependencies(stored, stored.asm_sources, base_dir);
+                    update_assembly_dependencies(stored, stored.asm_sources, session_base);
                 }
             } catch (...) {
                 miss_reason = "decode_error";  // stale/corrupt cache -> full rebuild

@@ -474,7 +474,8 @@ TriBvh::Nearest TriBvh::first_within_segment(const V3& a, const V3& b,
     return result;
 }
 
-int TriBvh::first_containing_owner(const V3& p, int n_owners) const {
+int TriBvh::first_containing_owner(const V3& p, int n_owners,
+                                   const std::vector<uint8_t>* open) const {
     if (nodes_.empty() || n_owners <= 0) return -1;
     // A fixed, deliberately skew direction: grid-aligned query points and box meshes
     // rarely meet an edge exactly, which would count one crossing twice.
@@ -498,7 +499,9 @@ int TriBvh::first_containing_owner(const V3& p, int n_owners) const {
         }
     }
     for (int i = 0; i < n_owners; ++i)
-        if (parity[static_cast<size_t>(i)] & 1u) return i;
+        if ((parity[static_cast<size_t>(i)] & 1u) &&
+            !(open && static_cast<size_t>(i) < open->size() && (*open)[static_cast<size_t>(i)]))
+            return i;
     return -1;
 }
 

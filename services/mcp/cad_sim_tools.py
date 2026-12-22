@@ -3780,6 +3780,66 @@ def _released_leg(rows: list) -> Optional[dict]:
     return None
 
 
+def _discretization_uncertainty(rows: list, monitor: str) -> Optional[dict]:
+    """Numerical uncertainty of the finest leg: Roache's Grid Convergence Index (GCI).
+
+    A small change between two meshes proves little when the meshes are nearly the same
+    size, so the change is scaled by how much finer the last mesh is. With error C*h^p and
+    refinement ratio r, the error left on the finest mesh is delta / (r^p - 1). The GCI
+    multiplies that by a safety factor: 1.25 when three monotone legs measure p, else 3
+    with an assumed p (Roache 1994; Celik et al., J. Fluids Eng. 130, 2008).
+
+    p is capped at the element's theoretical order, because a larger measured value would
+    only shrink the estimate, and the assumed p is 1. Returns None when the legs cannot
+    support an estimate. Derivation: docs/simulation/SOLVER_VERIFICATION.md.
+    """
+    legs = [
+        (row["n_elems"] ** (-1.0 / 3.0), float(row["monitored_value"]))
+        for row in rows
+        if isinstance(row.get("n_elems"), (int, float)) and row["n_elems"] > 0
+        and isinstance(row.get("monitored_value"), (int, float))
+        and not row.get("implausible")
+    ][-3:]
+    if len(legs) < 2 or legs[-1][1] == 0.0:
+        return None
+    (h2, f2), (h1, f1) = legs[-2:]
+    r21, e21 = h2 / h1, f2 - f1
+    if r21 <= 1.0:
+        return None
+    # Displacement converges one order faster than stress.
+    formal = (rows[-1].get("mesh_order") or 1) + (monitor == "max_disp_mm")
+    order, factor, basis = 1.0, 3.0, "assumed first order"
+    if len(legs) == 3:
+        h3, f3 = legs[0]
+        r32, e32 = h3 / h2, f3 - f2
+        if r32 > 1.0 and e21 * e32 > 0.0:
+            # e32/e21 = (r21^p)(r32^p - 1)/(r21^p - 1) increases with p: bisect.
+            def ratio(p: float) -> float:
+                return r21**p * (r32**p - 1.0) / (r21**p - 1.0)
+
+            target, low, high = e32 / e21, 1e-3, float(formal)
+            if target >= ratio(high):
+                order, factor, basis = high, 1.25, "measured, capped at the theoretical order"
+            elif target > ratio(0.5):
+                low = 0.5
+                for _ in range(60):
+                    mid = 0.5 * (low + high)
+                    low, high = (mid, high) if ratio(mid) < target else (low, mid)
+                order, factor, basis = low, 1.25, "measured"
+            else:
+                order, basis = 0.5, "not in the asymptotic range; order floored at 0.5"
+        elif e21 * e32 < 0.0:
+            basis = "oscillating legs; assumed first order"
+    gci = 100.0 * factor * abs(e21 / f1) / (r21**order - 1.0)
+    return {
+        "gci_pct": round(gci, 3),
+        "order_used": round(order, 3),
+        "safety_factor": factor,
+        "refinement_ratio": round(r21, 4),
+        "basis": basis,
+    }
+
+
 def _convergence_envelope(
     doc_id, monitor: str, tol_pct: float, rows: list, notes: list
 ) -> dict:
@@ -3790,6 +3850,10 @@ def _convergence_envelope(
     implausible = [i for i, r in enumerate(rows) if r.get("implausible")]
     delivery = _size_delivery(rows)
     last_delta = rows[-1].get("delta_pct_vs_prev") if rows else None
+    uncertainty = (
+        None if failed or skipped or degenerate or implausible
+        else _discretization_uncertainty(rows, monitor)
+    )
     converged = (
         not failed
         and not skipped
@@ -3798,6 +3862,8 @@ def _convergence_envelope(
         and len(rows) >= 2
         and isinstance(last_delta, (int, float))
         and abs(last_delta) < tol_pct
+        and uncertainty is not None
+        and uncertainty["gci_pct"] < tol_pct
     )
     values = [r.get("monitored_value") for r in rows]
     if converged:
@@ -3826,9 +3892,11 @@ def _convergence_envelope(
         # size the caller asked for.
         "size_delivery": delivery,
         "final_delta_pct": last_delta,
+        "discretization_uncertainty": uncertainty,
         "resources": _resources_line(rows),
         "note": (
-            "converged is |delta of the FINEST leg| < tol_pct on the monitored value; "
+            "converged needs both |delta of the FINEST leg| and the estimated mesh error "
+            "(discretization_uncertainty.gci_pct) below tol_pct on the monitored value; "
             "a peak that keeps growing with refinement may indicate a singularity; investigate."
         ),
     }
@@ -3924,7 +3992,7 @@ def _convergence_envelope(
             study["convergence_evidence"] = {
                 "monitor": monitor, "tolerance_pct": tol_pct, "table": rows,
                 "converged": converged, "degenerate_ladder": bool(degenerate),
-                "trend": trend,
+                "trend": trend, "discretization_uncertainty": uncertainty,
             }
             if converged and monitor == "max_von_mises_mpa":
                 study["mesh_convergence"] = {
@@ -4839,8 +4907,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         delivered_size_mm, mesh_order, n_dof,
         n_nodes, n_elems, max_von_mises_mpa, max_disp_mm, min_fos, monitored_value,
         delta_pct_vs_prev, mesh_quality, equilibrium_error_pct, plausibility,
-        implausible, mesh_governor_notes, memory_budget}]}. `converged` is |the FINEST
-        leg's delta| < tol_pct. A failed or skipped leg keeps its row and forces
+        implausible, mesh_governor_notes, memory_budget}], discretization_uncertainty}.
+        `converged` needs both |the FINEST leg's delta| and
+        discretization_uncertainty.gci_pct below tol_pct. gci_pct is the estimated error
+        band on the finest leg (Grid Convergence Index): quote it with the result. Two
+        nearly equal sizes give a large band, so refine by at least 1.3x per leg and use
+        three legs. A failed or skipped leg keeps its row and forces
         ok:false — a table missing its finest mesh would read as "converged at the
         coarse end".
         `released_leg` names the leg a release quotes — the FINEST one that actually

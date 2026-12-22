@@ -2559,7 +2559,7 @@ const KeySet BORE_KEYS = {
 
 const std::map<string, KeySet> FEATURE_PARAM_KEYS = {
     // --- datums: `method` plus that method's own scalars; selectors are ref slots.
-    {"plane", {"method", "offset", "angle", "flip", "origin", "normal", "fraction", "t"}},
+    {"plane", {"method", "offset", "angle", "flip", "origin", "normal", "x_dir", "fraction", "t"}},
     {"axis", {"method"}},
     {"point", {"method", "coordinate", "x", "y", "z", "body", "uv", "t", "fraction", "other"}},
     {"csys", {}},

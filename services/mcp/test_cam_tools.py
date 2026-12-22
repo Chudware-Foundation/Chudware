@@ -1209,7 +1209,8 @@ def test_cam_add_setup_resolves_the_default_offset_stock_against_the_part(monkey
     out = _call_tool(mcp, "cam_add_setup", {"name": "S1"})
     assert out.get("setup_id") == "su1", out
     # off_ztop defaults to 1.0, so the blank sits 1 mm proud of the part's top face.
-    assert seen["stock"]["type"] == "box", seen
+    assert seen["stock"]["type"] == "box_offset", seen
+    assert seen["stock"]["off_ztop"] == 1.0, seen
     assert seen["stock"]["min"] == [-50.0, -30.0, -10.0], seen
     assert seen["stock"]["max"] == [50.0, 30.0, 11.0], seen
     assert "bbox" in out.get("stock_note", ""), out
@@ -1258,8 +1259,10 @@ def test_cam_add_setup_carries_rotary_kinematics(monkeypatch):
         params = dict(params or {})
         if method == "material_cam_id":
             return {"result": "aluminum"}
-        if method == "cam_machines":
-            return profile
+        if method == "cam_library_get":
+            rec = next(m for m in profile["machines"] if m["id"] == params["id"])
+            return {"machine": {"kind": rec["kind"], "kinematics": rec["kinematics"]},
+                    "post_dialect": rec["post_dialect"], "verified": False}
         if method == "cam_apply_ops":
             setup = dict(params["ops"][0]["setup"])
             sent.append(setup)

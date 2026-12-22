@@ -1,5 +1,8 @@
 #!/bin/sh
 # Refuses to push commits that are not authored, committed and signed by the gh account
 # this clone is set up for (scripts/git_identity.py).
-. scripts/hooks/find-python.sh
-exec "$PY" scripts/git_identity.py check-push
+# A branch without the source tree (the orphan pr-media branch of review screenshots) has no
+# scripts/: use the ones beside this hook, so its commits are still identity-checked.
+if [ -f scripts/git_identity.py ]; then SCRIPTS=scripts; else SCRIPTS=$(dirname "$(dirname "$0")"); fi
+. "$SCRIPTS/hooks/find-python.sh"
+exec "$PY" "$SCRIPTS/git_identity.py" check-push
