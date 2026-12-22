@@ -219,6 +219,11 @@ struct TourState {
 
 TourState s_tour;
 
+// Owns the keyboard while the tour is up, so its keys never also reach the app under it.
+ImGuiID keyOwner() { return ImHashStr("##startup_tour_keys"); }
+
+bool keyPressed(ImGuiKey key) { return ImGui::IsKeyPressed(key, ImGuiInputFlags_None, keyOwner()); }
+
 int readCompletedVersion() {
     try {
         const nlohmann::json config = readConfigJson();
@@ -465,6 +470,18 @@ bool startupTourActive() { return s_tour.active; }
 
 int startupTourStepCount() { return kStepCount; }
 
+void holdStartupTourKeyboard() {
+    // A modal over the tour owns input (see drawStartupTour).
+    if (!s_tour.active || ImGui::GetTopMostPopupModal()) return;
+    // Until release, not only this frame: ImGui's own Esc handling runs inside NewFrame, and a key
+    // still held when the tour closes must not reach the app either.
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
+        if (!ImGui::IsMouseKey(static_cast<ImGuiKey>(key)))
+            ImGui::SetKeyOwner(static_cast<ImGuiKey>(key), keyOwner(),
+                               ImGuiInputFlags_LockUntilRelease);
+    ImGui::GetIO().InputQueueCharacters.resize(0);
+}
+
 void drawStartupTour(AppState& st) {
     if (!s_tour.gateRead) {
         s_tour.gateRead = true;
@@ -484,14 +501,14 @@ void drawStartupTour(AppState& st) {
     applyStep(st);
 
     // Keyboard: Right/Enter next, Left back, Esc skip.
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { finish(st); return; }
-    if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+    if (keyPressed(ImGuiKey_Escape)) { finish(st); return; }
+    if (keyPressed(ImGuiKey_RightArrow) || keyPressed(ImGuiKey_Enter) ||
+        keyPressed(ImGuiKey_KeypadEnter)) {
         if (s_tour.step + 1 < kStepCount) goTo(s_tour.step + 1);
         else { finish(st); return; }
         applyStep(st);
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false) && s_tour.step > 0) {
+    if (keyPressed(ImGuiKey_LeftArrow) && s_tour.step > 0) {
         goTo(s_tour.step - 1);
         applyStep(st);
     }

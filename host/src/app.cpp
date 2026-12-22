@@ -7943,6 +7943,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("imgui_new_frame");
       ImGui::NewFrame();
     }
+    ui::holdStartupTourKeyboard();
 #ifndef __EMSCRIPTEN__
     if (io.WantSaveIniSettings) {
       io.WantSaveIniSettings = false;
