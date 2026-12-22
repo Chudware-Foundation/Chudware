@@ -176,10 +176,14 @@ struct DrawingSession {
     mutable std::vector<TopoDS_Shape> shapes_cache;
     mutable std::string topology_key;  // the shapes_key topology_cache was indexed for
     mutable std::vector<SourceTopology> topology_cache;
+    // orientation -> its lines for the source state lines_key. The layout pass and a scale
+    // change draw them again without another hidden-line removal.
+    mutable std::string lines_key;
+    mutable std::map<std::string, std::shared_ptr<const ViewLines>> lines_cache;
     mutable json source_owners;  // owner map for the cached compiled source topology
 };
 
-// Orthographic/pictorial HLR results (at the view origin), keyed by the source state
+// Section results, and orthographic/pictorial ones at the view origin, keyed by the source state
 // (DrawingSession::shapes_key) and orientation/scale/hidden. Shared by every drawing of that
 // source: a part's drawings mostly repeat the same views, and hidden-line removal of each
 // one takes seconds on a filleted part, so a part with six drawings projected each view
@@ -748,56 +752,50 @@ json resolve_section_plane(const json& view, const json& parent_view) {
 }
 
 // ----------------------------------------------------------------- projection cache
-std::string projection_key(const DrawingSession& s, const ViewRequest& v) {
+std::string projection_key(const DrawingSession& s, const std::string& orient, double scale,
+                           bool show_hidden) {
     char view_key[160];
-    std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d", v.orientation.c_str(), v.scale,
-                  v.show_hidden ? 1 : 0);
+    std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d", orient.c_str(), scale,
+                  show_hidden ? 1 : 0);
     return s.shapes_key + view_key;
 }
 
-bool cached_projection(const std::string& key, json& proj) {
+bool projection_cached(const std::string& key) {
     std::lock_guard<std::mutex> lock(g_projection_mtx);
-    auto hit = g_projection_cache.find(key);
-    if (hit == g_projection_cache.end()) return false;
-    proj = hit->second;
-    return true;
+    return g_projection_cache.count(key) > 0;
 }
 
-void cache_projection(const std::string& key, const json& proj) {
-    const json err = proj.value("error", json());
-    if (!err.is_null() && !(err.is_string() && err.get<std::string>().empty())) return;
-    std::lock_guard<std::mutex> lock(g_projection_mtx);
-    if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
-    g_projection_cache[key] = proj;
-}
-
-// Project the views project_one would otherwise work out one after another, together. A view
-// that fails is left for project_one to report.
-void project_ahead(const DrawingSession& s, const std::vector<ViewRequest>& views,
-                   const std::vector<TopoDS_Shape>& src_shapes) {
-    std::vector<ViewRequest> missing;
-    std::set<std::string> keys;
+// The cached projection for `key`, else what `project` returns, kept unless it reports an error.
+template <class Project>
+json cached_projection(const std::string& key, Project project) {
     {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
-        for (const ViewRequest& v : views) {
-            const std::string key = projection_key(s, v);
-            if (!g_projection_cache.count(key) && keys.insert(key).second) missing.push_back(v);
-        }
+        auto hit = g_projection_cache.find(key);
+        if (hit != g_projection_cache.end()) return hit->second;
     }
-    if (missing.size() < 2) return;
-    const std::vector<json> done = project_views(src_shapes, missing, &source_topology(s));
-    for (std::size_t i = 0; i < done.size(); ++i)
-        if (!done[i].is_null()) cache_projection(projection_key(s, missing[i]), done[i]);
+    json proj = project();
+    const json err = proj.value("error", json());
+    if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
+        std::lock_guard<std::mutex> lock(g_projection_mtx);
+        if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
+        g_projection_cache[key] = proj;
+    }
+    return proj;
 }
 
-// The stored views (not sections or details) as projection requests.
-void add_requests(const json& views, std::vector<ViewRequest>& out) {
-    for (const json& v : views) {
-        const std::string type = v.value("type", std::string());
-        if (type != "section" && type != "detail")
-            out.push_back({v.value("orientation", std::string("front")), v.value("scale", 1.0),
-                           v.value("show_hidden", true)});
+// Work out the lines of these orientations together, unless the session has them.
+void find_lines(const DrawingSession& s, const std::set<std::string>& orientations,
+                const std::vector<TopoDS_Shape>& src_shapes) {
+    if (s.lines_key != s.shapes_key) {
+        s.lines_cache.clear();
+        s.lines_key = s.shapes_key;
     }
+    std::vector<std::string> missing;
+    for (const std::string& orient : orientations)
+        if (!s.lines_cache.count(orient)) missing.push_back(orient);
+    if (missing.empty() || src_shapes.empty()) return;
+    auto lines = hide_lines(src_shapes, missing, &source_topology(s));
+    for (std::size_t i = 0; i < missing.size(); ++i) s.lines_cache[missing[i]] = lines[i];
 }
 
 // ----------------------------------------------------------------- _project_one
@@ -834,8 +832,13 @@ json project_one(DrawingSession& s, const json& view,
                                  : nullptr;
         try {
             json plane = resolve_section_plane(view, parent ? *parent : json::object());
-            proj = project_section(src_shapes, plane, scale, pos, show_hidden, vid,
-                                   &source_topology(s));
+            // Every sheet read projects its sections again: cut and hide them once.
+            const std::string key = s.shapes_key + "|section|" + plane.dump() +
+                                    json::array({scale, pos, show_hidden}).dump();
+            proj = cached_projection(key, [&] {
+                return project_section(src_shapes, plane, scale, pos, show_hidden, vid,
+                                       &source_topology(s));
+            });
         } catch (const OpError& e) {
             proj = derived_error("section", e.what());
         } catch (const std::exception& e) {
@@ -866,12 +869,11 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        const std::string key = projection_key(s, {orient, scale, show_hidden});
-        if (!cached_projection(key, proj)) {
-            proj = project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid,
-                                &source_topology(s));
-            cache_projection(key, proj);
-        }
+        proj = cached_projection(projection_key(s, orient, scale, show_hidden), [&] {
+            find_lines(s, {orient}, src_shapes);
+            return project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid,
+                                &source_topology(s), s.lines_cache[orient].get());
+        });
         proj = shift_to_position(proj, pos);
     }
 
@@ -2336,10 +2338,16 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
         return frozen;
     }
     auto shapes = source_shapes(s, components);
-    std::vector<ViewRequest> requests;
-    for (const json& sh : s.doc.value("sheets", json::array()))
-        if (sh.contains("views") && sh["views"].is_array()) add_requests(sh["views"], requests);
-    project_ahead(s, requests, shapes);
+    std::set<std::string> orientations;
+    for (const json* v : all_views(s.doc)) {
+        const std::string type = v->value("type", std::string());
+        const std::string orient = v->value("orientation", std::string("front"));
+        if (type != "section" && type != "detail" &&
+            !projection_cached(projection_key(s, orient, v->value("scale", 1.0),
+                                              v->value("show_hidden", true))))
+            orientations.insert(orient);
+    }
+    find_lines(s, orientations, shapes);
     json sheets_out = json::array();
     double total_ms = 0.0;
     const int sheet_count =
@@ -5187,11 +5195,14 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     {
         DrawingLock lk;
         DrawingSession& ds = require_session(doc_id);
-        std::vector<ViewRequest> requests;
+        const auto shapes = source_shapes(ds);
+        std::set<std::string> orientations;
         for (const std::string& vn : views)
-            if (vn == "iso" || kOrtho.count(vn))
-                requests.push_back({vn, provisional, vn != "iso" && !general_arrangement});
-        project_ahead(ds, requests, source_shapes(ds));
+            if ((vn == "iso" || kOrtho.count(vn)) &&
+                !projection_cached(projection_key(ds, vn, provisional,
+                                                  vn != "iso" && !general_arrangement)))
+                orientations.insert(vn);
+        find_lines(ds, orientations, shapes);
     }
     bool used_base = false;
     for (const std::string& vn : views) {
