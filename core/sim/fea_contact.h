@@ -192,7 +192,7 @@ struct ContactCandidateSet {
 // rotational spring k*d^2 to ground, because their relative motion under a rigid
 // rotation is not zero: the joint then swallows the moment it should pass on, while
 // the forces still balance. The point's motion is interpolated from the partner's
-// element, with weights that reproduce the point's position exactly, so a rigid motion
+// elements, with weights that reproduce the point's position exactly, so a rigid motion
 // stretches nothing and both force and moment cross the joint.
 class BondTies {
 public:

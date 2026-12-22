@@ -92,8 +92,8 @@ constexpr int kTetEdges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}}
 // The three corners joined to each hex corner by an edge.
 constexpr int kHexNeighbours[8][3] = {{1, 3, 4}, {0, 2, 5}, {1, 3, 6}, {2, 0, 7},
                                       {5, 7, 0}, {4, 6, 1}, {5, 7, 2}, {6, 4, 3}};
-// A point further outside its element than this is not described by it.
-constexpr double kMaxBondExtrapolation = 3.0;
+// Further outside its element than this, a point gets weights that are too large.
+constexpr double kMaxBondExtrapolation = 1.0;
 
 }  // namespace
 
@@ -148,19 +148,38 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
         best_l = l;
         best_inverse = inverse;
     }
+    std::vector<int> nodes(best_corners.begin(), best_corners.end());
+    std::vector<double> weight(4);
     if (best_element == nullptr) {
-        out.push_back({node, partner, k});
-        return;
+        // Only slivers hold the partner. Use the smallest weights over the corners around
+        // it that still reproduce any linear motion exactly.
+        std::set<int> around;
+        for (int i = first_[static_cast<std::size_t>(partner)];
+             i < first_[static_cast<std::size_t>(partner) + 1]; ++i) {
+            const int* el = &elements_[static_cast<std::size_t>(incident_[static_cast<std::size_t>(i)]) *
+                                       static_cast<std::size_t>(stride_)];
+            around.insert(el, el + (stride_ == 8 ? 8 : 4));
+        }
+        nodes.assign(around.begin(), around.end());
+        Eigen::Vector3d centre = Eigen::Vector3d::Zero();
+        for (int n : nodes) centre += at(n);
+        centre /= static_cast<double>(nodes.size());
+        Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
+        for (int n : nodes) spread += (at(n) - centre) * (at(n) - centre).transpose();
+        if (!(spread.determinant() > 1e-12 * std::pow(spread.trace(), 3))) {
+            out.push_back({node, partner, k});
+            return;
+        }
+        const Eigen::Vector3d slope = spread.inverse() * (target - centre);
+        weight.clear();
+        for (int n : nodes)
+            weight.push_back(1.0 / static_cast<double>(nodes.size()) + slope.dot(at(n) - centre));
+    } else {
+        for (std::size_t c = 0; c < 4; ++c) weight[c] = best_l(static_cast<int>(c));
     }
-    std::array<int, 10> nodes{};
-    std::array<double, 10> weight{};
-    int count = 4;
-    for (std::size_t c = 0; c < 4; ++c) {
-        nodes[c] = best_corners[c];
-        weight[c] = best_l(static_cast<int>(c));
-    }
-    if (stride_ == 10) {
-        count = 10;
+    if (best_element != nullptr && stride_ == 10) {
+        nodes.resize(10);
+        weight.resize(10);
         for (std::size_t c = 0; c < 4; ++c) weight[c] *= 2.0 * weight[c] - 1.0;
         Eigen::Vector3d reached = Eigen::Vector3d::Zero();
         for (std::size_t m = 0; m < 6; ++m) {
@@ -175,16 +194,12 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
     }
     // k*(u_node - sum w_n u_n)^2 written as springs between pairs of nodes, which it
     // equals because the weights sum to one.
-    for (int a = 0; a < count; ++a) {
-        const double wa = weight[static_cast<std::size_t>(a)];
-        if (std::abs(wa) < 1e-9) continue;
-        out.push_back({node, nodes[static_cast<std::size_t>(a)], k * wa});
-        for (int b = a + 1; b < count; ++b) {
-            const double wb = weight[static_cast<std::size_t>(b)];
-            if (std::abs(wb) < 1e-9) continue;
-            out.push_back({nodes[static_cast<std::size_t>(a)], nodes[static_cast<std::size_t>(b)],
-                           -k * wa * wb});
-        }
+    for (std::size_t a = 0; a < nodes.size(); ++a) {
+        if (std::abs(weight[a]) < 1e-9) continue;
+        out.push_back({node, nodes[a], k * weight[a]});
+        for (std::size_t b = a + 1; b < nodes.size(); ++b)
+            if (std::abs(weight[b]) >= 1e-9)
+                out.push_back({nodes[a], nodes[b], -k * weight[a] * weight[b]});
     }
 }
 

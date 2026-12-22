@@ -531,7 +531,11 @@ TEST_CASE("a bond tie does not resist rigid motion, on curved tet10 edges too") 
         for (int c = 0; c < 3; ++c)
             points.push_back(0.5 * (points[edges[e][0] * 3 + c] + points[edges[e][1] * 3 + c]) +
                              0.3 * hash01(static_cast<unsigned>(e * 3 + c)));
-    points.insert(points.end(), {2.0, 3.0, -0.2});
+    // Beside the element, and too far outside it for the element's own weights.
+    double depth = -0.2;
+    SUBCASE("near") {}
+    SUBCASE("far") { depth = -40.0; }
+    points.insert(points.end(), {2.0, 3.0, depth});
     const std::vector<int> element{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     std::vector<chudware::sim::BondSpring> springs;
     chudware::sim::BondTies(points, element, 10).add(10, 0, 1000.0, springs);
