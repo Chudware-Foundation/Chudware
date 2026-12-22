@@ -754,17 +754,17 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box) {
 }
 
 TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box) {
-    TopoDS_Compound near;
+    TopoDS_Compound nearby;
     BRep_Builder builder;
-    builder.MakeCompound(near);
+    builder.MakeCompound(nearby);
     bool any = false;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         Bnd_Box face_box;
         if (enclosing_box(ex.Current(), face_box) && face_box.IsOut(box)) continue;
-        builder.Add(near, ex.Current());
+        builder.Add(nearby, ex.Current());
         any = true;
     }
-    return any ? TopoDS_Shape(near) : TopoDS_Shape();
+    return any ? TopoDS_Shape(nearby) : TopoDS_Shape();
 }
 
 double exact_volume(const TopoDS_Shape& shape) {
