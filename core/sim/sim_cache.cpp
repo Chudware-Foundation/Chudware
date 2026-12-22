@@ -23,6 +23,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#  include <cerrno>
+#  include <csignal>
 #  include <unistd.h>
 #else
 #  include <process.h>
@@ -156,6 +158,21 @@ long long process_id() {
 #endif
 }
 
+constexpr char kDefaultDirPrefix[] = "chudware-sim-cache-";
+
+bool process_is_gone(long long pid) {
+#if defined(_WIN32)
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
+    DWORD code = STILL_ACTIVE;
+    GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    return code != STILL_ACTIVE;
+#else
+    return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#endif
+}
+
 std::string default_sidecar_dir() {
     auto directory = [](const char* name) -> fs::path {
 #ifdef _WIN32
@@ -171,8 +188,10 @@ std::string default_sidecar_dir() {
     fs::path base = directory("TMPDIR");
     if (base.empty()) base = directory("TEMP");
     if (base.empty()) base = "/tmp";
+    static std::once_flag swept;
+    std::call_once(swept, [&] { remove_dead_default_dirs(base); });
     return doc::native_policy::path_utf8(
-        base / ("chudware-sim-cache-" + std::to_string(process_id())));
+        base / (kDefaultDirPrefix + std::to_string(process_id())));
 }
 
 // STEP content fingerprint. Failure returns empty so callers disable cache reuse
@@ -494,6 +513,23 @@ void set_sidecar_dir(const std::string& dir) {
     auto& st = store_state();
     std::lock_guard<std::mutex> lk(st.mtx);
     st.sidecar = dir;
+}
+
+void remove_dead_default_dirs(const fs::path& base) {
+    std::error_code ec;
+    std::vector<fs::path> dead;
+    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = doc::native_policy::path_utf8(it->path().filename());
+        if (name.rfind(kDefaultDirPrefix, 0) != 0) continue;
+        const std::string pid = name.substr(sizeof(kDefaultDirPrefix) - 1);
+        if (pid.empty() || pid.size() > 9 || pid.find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        std::error_code type_ec;
+        if (it->symlink_status(type_ec).type() == fs::file_type::directory &&
+            process_is_gone(std::stoll(pid)))
+            dead.push_back(it->path());
+    }
+    for (const fs::path& path : dead) fs::remove_all(path, ec);
 }
 
 std::string sidecar_dir() {

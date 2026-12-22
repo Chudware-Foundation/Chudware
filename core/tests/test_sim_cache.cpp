@@ -8,6 +8,11 @@
 // Deterministic fixed inputs. Wall-times are printed (no expected-time asserts).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -1176,6 +1181,24 @@ TEST_CASE("sim_cache: geometry identity and disk reuse survive UTF-8 paths") {
     CHECK_FALSE(key(other).empty());
     CHECK(key(other) != hash);
     CHECK_FALSE(cache::lookup(Kind::FeaStatic, key(other)).hit);
+}
+
+TEST_CASE("sim_cache: default directories of ended processes are removed") {
+    NativeFileFixture fixture;
+#ifdef _WIN32
+    const std::string self = std::to_string(_getpid());
+#else
+    const std::string self = std::to_string(getpid());
+#endif
+    const fs::path dead = fixture.root / "chudware-sim-cache-999999999";
+    const fs::path live = fixture.root / ("chudware-sim-cache-" + self);
+    const fs::path named = fixture.root / "chudware-sim-cache-mine";
+    for (const auto& dir : {dead, live, named}) fs::create_directories(dir);
+    { std::ofstream(dead / "fea_0.json") << "{}"; }
+    chudware::sim::cache::remove_dead_default_dirs(fixture.root);
+    CHECK_FALSE(fs::exists(dead));
+    CHECK(fs::exists(live));
+    CHECK(fs::exists(named));
 }
 
 TEST_CASE("sim_cache: selected solver and iterative limits cannot reuse another result") {
