@@ -110,7 +110,8 @@ closes a requirement:
   sub-mesh clearance, it does not resolve it. No large sliding/deflection or true bolt
   preload; an unsettled active set is a refusal, not a result.
 - **Modal/vibration:** modal takes no load; `fixtures=[]` is legitimate free-free and
-  should show six near-zero rigid modes. Frequency response uses `excitation_dir`,
+  should show six near-zero rigid modes. Solve a mixed-material assembly as one study with
+  `material.per_body`; touching bodies are bonded (check `interfaces.bonded`). Frequency response uses `excitation_dir`,
   `base_accel_g`, damping `zeta`, and optional PSD in g²/Hz; it returns acceleration
   amplification, not stress or displacement.
 - **Thermal:** steady and transient `run_fea_thermal` use the real part mesh,

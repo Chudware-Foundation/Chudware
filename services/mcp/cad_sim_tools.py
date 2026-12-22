@@ -426,7 +426,7 @@ def _resolve_study_material(
                 "linear pre-buckling response), thermal (no stress to bound) and "
                 "fatigue (its S-N curves are nominal-elastic-stress curves)."
             )
-        if analysis == "static" and "per_body" in raw:
+        if analysis in ("static", "modal") and "per_body" in raw:
             unknown = [k for k in raw if k not in ("per_body", "default")]
             if unknown:
                 raise ValueError(
@@ -2086,10 +2086,15 @@ def _build_modal_study(
     vtu_path: Optional[str] = None,
     masses: Optional[list] = None,
     mesh_size_mm: Optional[float] = None,
+    interfaces: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
+    if interfaces is not None:
+        simjobs.validate_interfaces(interfaces)
     d = _doc(doc_id)
-    _require_sim_geometry(d)
+    bodies = _require_sim_geometry(d)
+    if interfaces is not None:
+        interfaces = _resolve_study_interfaces(interfaces, bodies)
     fixtures = require_list(
         fixtures, "fixtures", 'a list of face queries held fixed, e.g. ["bottom"]'
     )
@@ -2099,6 +2104,11 @@ def _build_modal_study(
     vtu_path = _norm_vtu_path(vtu_path)
     material = _material_for_doc(material, d, notes)
     mat = _resolve_study_material(material, "modal")
+    if interfaces is None and "per_body" in mat:
+        # Bodies of different materials stay separate meshes, so something must join them.
+        interfaces = {"default": "bonded"}
+        notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
+                     "pair free")
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
     fixture_sets: list = []
     for q in fixtures:
@@ -2137,6 +2147,8 @@ def _build_modal_study(
         study["vtu_path"] = vtu_path
     if mesh_size_mm is not None:
         study["target_size_mm"] = mesh_size_mm
+    if interfaces is not None:
+        study["interfaces"] = interfaces
     if mass_specs:
         study["masses"] = mass_specs
         notes.append("attached masses: " + "; ".join(
@@ -2147,6 +2159,7 @@ def _build_modal_study(
     return {
         "analysis": "fea_modal",
         **({"masses": masses} if mass_specs else {}),
+        **({"interfaces": interfaces} if interfaces is not None else {}),
         **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
         "study": study,
@@ -2494,6 +2507,8 @@ def _collect_modal(
         }
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
+        if diagnostics.get("interfaces"):
+            modal_meta["interfaces"] = diagnostics["interfaces"]
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
@@ -2501,11 +2516,12 @@ def _collect_modal(
         d,
         {
             "type": "fea_modal",
-            "name": f"Modal ({mat.get('name', ctx.get('material_arg'))})",
+            "name": "Modal (mixed materials)" if "per_body" in mat
+            else f"Modal ({mat.get('name', ctx.get('material_arg'))})",
             "engine": "cpp",
             "material": mat,
             "fixtures": ctx.get("fixtures"),
-            **{k: ctx[k] for k in ("masses", "target_size_mm") if ctx.get(k)},
+            **{k: ctx[k] for k in ("masses", "target_size_mm", "interfaces") if ctx.get(k)},
             "n_modes": n_modes,
             "mesh_fineness": ctx.get("mesh_fineness"),
             "learned_advisor": ctx.get("learned_advisor", False),
@@ -5165,6 +5181,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         background: bool = False,
         masses: Optional[list] = None,
         mesh_size_mm: Optional[float] = None,
+        interfaces: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
 
@@ -5172,7 +5189,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}.
-        material : name or explicit dict (density drives the mode frequencies).
+        material : name or explicit dict (density drives the mode frequencies), or, for an
+                   assembly or a part whose bodies differ, {"per_body": {"1": "petg",
+                   "2": "6061-T6", "3": {"E_mpa":..., "nu":..., "density_g_cm3":...}},
+                   "default": name}. Keys are one-based STEP solid ordinals, as in
+                   run_fea_static.
+        interfaces : which bodies are joined, {"bonded": [[a,b],...], "default":
+                   "bonded"|"free"}; a and b are ordinals or body names. With per_body and
+                   no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's
+                   interfaces.bonded lists the pairs found: check none is missing. A body
+                   joined to nothing held is refused, and contact is refused (a joint that
+                   opens has no natural frequency).
         masses   : what the part carries (a camera, motor or battery), so you do not have to
                    fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
                    Each is a point mass tied to the mean motion of its face, which stays free
@@ -5205,6 +5232,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 vtu_path=vtu_path,
                 masses=masses,
                 mesh_size_mm=mesh_size_mm,
+                interfaces=interfaces,
             )
             ctx["n_modes"] = n_modes
             # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.

@@ -27,6 +27,7 @@ struct FeaMaterial {
     double E_mpa;
     double nu;
     double yield_mpa;
+    double density_g_cm3 = 0.0;  // read by the modal solve only
 };
 
 struct FeaMaterials {

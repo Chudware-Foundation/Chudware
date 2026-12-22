@@ -329,3 +329,64 @@ TEST_CASE("modal: an attached mass lowers a cantilever's frequency as beam theor
 TEST_CASE("remote point: nodes on one line cannot carry a moment and are refused") {
     CHECK_FALSE(chudware::sim::RemotePoint::build({0, 0, 0, 1, 0, 0, 2, 0, 0}, {0, 1, 2}, {1, 1, 1}));
 }
+
+// Two materials in one body. With the clamped half close to rigid, only the free half bends:
+// f = 1.875^2 / (2 pi) * sqrt(E I / (rho A (L/2)^4)); four times its density halves that.
+TEST_CASE("modal: each element uses its own stiffness and density") {
+    const double L = 200.0, a = 8.0, E = 70000.0, rho = 2.7;
+    const Mesh10 m = to_tet10(beam_mesh(L, a, 32, 1, 1));
+    auto first = [&](double tip_density) {
+        chudware::sim::FeaMaterials table;
+        table.materials = {{E * 1e4, 0.3, 250.0, rho}, {E, 0.3, 250.0, tip_density}};
+        for (std::size_t e = 0; e < m.tets.size(); e += 10) {
+            double x = 0.0;
+            for (int k = 0; k < 4; ++k) x += m.pts[m.tets[e + k] * 3] / 4.0;
+            table.elem_material.push_back(x > L / 2 ? 1 : 0);
+        }
+        // The scalar arguments are ignored once there is a table.
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 1.0, 0.0, 1.0, m.fixed, 1, 10,
+                                                   {}, {}, table);
+        REQUIRE(r.ok);
+        return r.freqs_hz[0];
+    };
+    const double half = L / 2, pi = std::acos(-1.0);
+    const double beam = 1.8751 * 1.8751 / (2 * pi) *
+                        std::sqrt(E * 1e6 * a * a / 12.0 / (rho * 1e-3 * std::pow(half, 4)));
+    CHECK(first(rho) == doctest::Approx(beam).epsilon(0.03));
+    CHECK(first(4 * rho) == doctest::Approx(first(rho) / 2).epsilon(0.01));
+
+    chudware::sim::FeaMaterials short_table;
+    short_table.materials = {{E, 0.3, 250.0, rho}};
+    short_table.elem_material = {0};
+    CHECK_FALSE(chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, rho, m.fixed, 1, 10, {}, {},
+                                            short_table).ok);
+}
+
+// Two halves meshed apart and bonded where they meet vibrate like the one-piece beam.
+TEST_CASE("modal: bonded bodies vibrate as one part") {
+    const double L = 200.0, a = 8.0, E = 70000.0, rho = 2.7;
+    const Mesh10 whole = to_tet10(beam_mesh(L, a, 32, 1, 1));
+    const auto one = chudware::sim::fea_modal_solve(whole.pts, whole.tets, E, 0.3, rho, whole.fixed, 1, 10);
+    REQUIRE(one.ok);
+    Mesh10 m = to_tet10(beam_mesh(L / 2, a, 16, 1, 1));
+    const Mesh10 half = m;
+    const int n = static_cast<int>(half.pts.size() / 3);
+    for (int i = 0; i < n; ++i) {
+        m.pts.push_back(half.pts[i * 3] + L / 2);
+        m.pts.push_back(half.pts[i * 3 + 1]);
+        m.pts.push_back(half.pts[i * 3 + 2]);
+    }
+    for (int id : half.tets) m.tets.push_back(id + n);
+    std::vector<chudware::sim::BondSpring> ties;
+    for (int i = 0; i < n; ++i)
+        for (int j : half.fixed)
+            if (std::abs(half.pts[i * 3] - L / 2) < 1e-9 &&
+                std::abs(half.pts[i * 3 + 1] - half.pts[j * 3 + 1]) < 1e-9 &&
+                std::abs(half.pts[i * 3 + 2] - half.pts[j * 3 + 2]) < 1e-9)
+                ties.push_back({i, j + n, E * a});
+    REQUIRE(ties.size() == half.fixed.size());
+    const auto two = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, rho, half.fixed, 1, 10, {}, {},
+                                                 {}, ties);
+    REQUIRE(two.ok);
+    CHECK(two.freqs_hz[0] == doctest::Approx(one.freqs_hz[0]).epsilon(0.02));
+}

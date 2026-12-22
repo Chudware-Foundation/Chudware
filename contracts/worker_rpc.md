@@ -4343,6 +4343,16 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
 - `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
   a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
 
+## Mixed-material modal studies (2026-12-22, additive)
+
+`sim_run_modal` accepts `material.per_body` with an optional `default`, in the form §30 uses for
+`sim_run_static`; every entry needs `E_mpa`, `nu` and `density_g_cm3`. It also accepts
+`study.interfaces` and `bond_gap_mm`, with `bonded` pairs and a `default` of `bonded` or `free`
+(omitted: `free`). Contact is refused. The reply adds `material` (the effective properties per
+ordinal) and `interfaces.bonded`: `[{a, b, pairs}]`. With fixtures, a body that no chain of bonds
+joins to a held one is refused, and `unjoined_bodies` lists it. MCP `run_fea_modal` bonds
+touching bodies when `per_body` is given without `interfaces`.
+
 ## PCB Manager RF actions
 
 `em_pcb_rf` runs on the general services worker. Its request carries `action`,
