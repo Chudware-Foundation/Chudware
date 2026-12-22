@@ -492,12 +492,17 @@ json place_fmu_component(const json& gref, const json& doc_context, const json& 
         const double y = p.contains("y") ? to_f(p["y"]) : 0.0;
         const std::string name = p.value("name", std::string());
         ojson component = hydraulic::new_component(comp_id, comp_type, name, x, y);
-        // Propagate any extra params (pressure_bar, displacement_cc_rev, …) —
-        // top-level assignment, mirroring the oracle's component[k] = v.
-        for (const char* k :
-             {"displacement_cc_rev", "max_pressure_bar", "max_flow_l_min", "efficiency_vol",
-              "efficiency_mech", "bore_mm", "stroke_mm"})
-            if (p.contains(k) && !p[k].is_null()) component[k] = to_ojson(p[k]);
+        // Sizes belong in the component's params: the simulator reads nothing beside it. Every
+        // scalar is kept, so that it can name a misspelled one.
+        for (auto it = p.begin(); it != p.end(); ++it) {
+            std::string k = it.key();
+            if (k == "id" || k == "x" || k == "y" || k == "name" || k == "type" || k == "component_type" ||
+                it->is_null() || it->is_structured())
+                continue;
+            if (k == "efficiency_vol") k = "vol_efficiency";
+            else if (k == "efficiency_mech") k = "mech_efficiency";
+            component["params"][k] = to_ojson(*it);
+        }
         if (!odoc.contains("components") || !odoc["components"].is_array())
             odoc["components"] = ojson::array();
         odoc["components"].push_back(component);

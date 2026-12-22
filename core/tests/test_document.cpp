@@ -359,13 +359,18 @@ TEST_CASE("sheet bends stay with their base flange across rebuilds and saved che
     features.push_back(second);
     features.push_back({{"id", "second"}, {"type", "sm_base_flange"}, {"profile", "outline2"},
                         {"thickness", 2.0}, {"k_factor", 0.45}});
-    SUBCASE("an unbent sheet cannot borrow the first sheet's bends") {
+    SUBCASE("an unbent sheet is its own blank and does not borrow the first sheet's bends") {
+        features.push_back({{"id", "hole"}, {"type", "cylinder"}, {"mode", "cut"},
+                            {"body", "second"}, {"radius", 3.0}, {"height", 20.0},
+                            {"at", {0, 0, 50}}});
         features.push_back(flat);
         const auto r = compile_document(doc, env);
-        REQUIRE(r.statuses.size() == 6);
-        REQUIRE(r.statuses[4].ok);
-        CHECK_FALSE(r.statuses.back().ok);
-        CHECK(r.statuses.back().error.find("no bends") != std::string::npos);
+        REQUIRE(r.statuses.size() == 7);
+        INFO(r.statuses.back().error);
+        REQUIRE(r.ok);
+        CHECK(exact_shape_volume(r.shapes.back()) ==
+              doctest::Approx((60 * 40 - std::acos(-1.0) * 9) * 2));
+        CHECK(r.sheet_metal_flat.at("blank").at("bends").empty());
     }
     SUBCASE("a hole on an earlier sheet preserves its bend and thickness") {
         features[4]["thickness"] = 3.0;

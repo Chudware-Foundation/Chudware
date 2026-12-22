@@ -1,8 +1,9 @@
 """Sheet-metal DfM using resolved bend construction records.
 
-Construction records do not prove that a later feature preserved a bend.  We
-only compare a single, final edge-flange with a surviving owned face; imported
-sheet, jogs, hems and subsequently modified bends need a topology-aware survey.
+Construction records do not prove that a later feature preserved a bend.  Each
+edge flange is compared with the bend face, and after later features the flange
+tip, that survive on the finished part; imported sheet, jogs and hems need a
+topology-aware survey.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ def _positive(value, name):
     return value
 
 
-def _bend(ctx, *, allow_later_holes=False, index=None):
+def _records(ctx):
     try:
         answer = cb.call("eval_sheet_metal_bends", {"doc_id": ctx.doc_id})
     except Exception as exc:  # noqa: BLE001
@@ -35,9 +36,16 @@ def _bend(ctx, *, allow_later_holes=False, index=None):
     records = answer.get("records")
     if not isinstance(records, list) or not records:
         raise DfmEvidenceError("no compiled bend records are available")
-    if index is None and len(records) != 1:
-        raise DfmEvidenceError("multiple bend records require an individual geometry survey")
-    bend = records[0 if index is None else index]
+    return records
+
+
+def _bend(ctx, index, *, later="none"):
+    """One bend record and its surviving faces.
+
+    ``later`` says which later features the caller's evidence tolerates: "none", "holes",
+    or "any" when it measures the finished part itself.
+    """
+    bend = _records(ctx)[index]
     if not isinstance(bend, dict) or not bend.get("feature_id"):
         raise DfmEvidenceError("bend record has no generating feature")
     features = ctx.features()
@@ -46,9 +54,10 @@ def _bend(ctx, *, allow_later_holes=False, index=None):
         raise DfmEvidenceError("only an identifiable edge flange can be certified from its construction record")
     # Any subsequent solid operation could trim, replace, flatten or transform it.
     harmless = {"sketch", "sketch3d", "datum_plane", "datum_axis", "datum_point", "datum_csys"}
-    if allow_later_holes:
+    if later == "holes":
         harmless.update(("hole", "sm_edge_flange"))
-    if any(f.get("type") not in harmless for f in features[matches[0] + 1:]):
+    if later != "any" and any(f.get("type") not in harmless and not f.get("suppressed")
+                              for f in features[matches[0] + 1:]):
         raise DfmEvidenceError("a later feature may have changed the recorded bend geometry")
     radius = _positive(bend.get("radius_mm"), "bend radius")
     faces = [f for f in ctx.faces() if f.get("owner_feature") == bend["feature_id"]
@@ -81,11 +90,71 @@ def _finding(ctx, check, bend, faces, measured, limit, field, parameter, rule_ke
                     rule=source, **kwargs)
 
 
+def _every_bend(ctx, one):
+    """One row for the whole part from ``one(ctx, index)`` per bend; never a pass with a gap."""
+    count = len(_records(ctx))
+    if count == 1:
+        return one(ctx, 0)
+    checked, missing = [], []
+    for index in range(count):
+        try:
+            checked.append(one(ctx, index))
+        except DfmEvidenceError as exc:
+            missing.append(str(exc))
+    reasons = "; ".join(dict.fromkeys(missing))
+    if not checked:
+        raise DfmEvidenceError(reasons)
+    failed = [row for row in checked if row["status"] == "fail"]
+    if missing and not failed:
+        raise DfmEvidenceError(f"{len(checked)} of {count} bends meet the rule; the others could "
+                               f"not be assessed: {reasons}")
+    first = (failed or checked)[0]
+    row = {**first, "metrics": {**first["metrics"], "bends_checked": len(checked),
+                                "bends_failing": len(failed), "bends_unassessed": len(missing)}}
+    if not failed:
+        row["note"] = f"All {count} bends meet the rule. First bend: {first['note']}"
+        return row
+    regions = [r for f in failed for r in f["regions"]]
+    row["note"] = (f"{len(failed)} of {count} bends fail"
+                   + (f" and {len(missing)} could not be assessed" if missing else "")
+                   + f". First: {first['note']}")
+    row["regions"] = regions[:ctx.limit]
+    row["regions_omitted"] = max(0, len(regions) - ctx.limit)
+    # One proposal for all of them: fixing a single bend leaves the row failing.
+    ops = [op for f in failed for p in f["fix_ops"] for op in p["ops"]]
+    row["fix_ops"] = [{**first["fix_ops"][0], "ops": ops}] if ops else []
+    return row
+
+
+def _flange_length(ctx, bend, faces):
+    """The flange length on the finished part, from the bend axis to the surviving tip."""
+    recorded = _positive(bend.get("wall_length_mm"), "wall length")
+    out, fold = _unit(bend.get("length_dir")), _unit(bend.get("fold_dir"))
+    angle = math.radians(_positive(bend.get("angle_deg"), "bend angle"))
+    wall = [math.cos(angle) * a + math.sin(angle) * b for a, b in zip(out, fold)]
+    axis = _dot(_vector(faces[0].get("axis_point")), wall)
+    tips = [f for f in ctx.faces() if f.get("owner_feature") == bend["feature_id"]
+            and f.get("surf") == "plane" and f.get("normal")
+            and _dot(_unit(f["normal"]), wall) > 1 - 1e-9]
+    if not any(math.isclose(_dot(_vector(f["centroid"]), wall) - axis, recorded, abs_tol=1e-4)
+               for f in tips):
+        raise DfmEvidenceError("a later feature removed or covered the flange tip")
+    return recorded
+
+
 def _flange(ctx):
+    return _every_bend(ctx, _flange_one)
+
+
+def _flange_one(ctx, index):
     factor = _positive(ctx.rule("min_flange_length_thickness_factor"),
                        "min_flange_length_thickness_factor")
-    bend, faces = _bend(ctx)
-    length = _positive(bend.get("wall_length_mm"), "wall length")
+    try:
+        bend, faces = _bend(ctx, index)
+        length = _positive(bend.get("wall_length_mm"), "wall length")
+    except DfmEvidenceError:
+        bend, faces = _bend(ctx, index, later="any")
+        length = _flange_length(ctx, bend, faces)
     thickness = _positive(bend.get("thickness_mm"), "thickness")
     # Profile citation specifies flange >= factor * thickness, with no radius term.
     return _finding(ctx, "flange_length", bend, faces, length, factor * thickness,
@@ -104,7 +173,12 @@ def _radius(ctx):
     if not key or key not in ratios:
         raise DfmEvidenceError(f"no bend-radius rule for applied material {key!r}")
     ratio = _positive(ratios[key], f"min_bend_radius_per_thickness[{key}]")
-    bend, faces = _bend(ctx)
+    return _every_bend(ctx, lambda c, index: _radius_one(c, index, ratio))
+
+
+def _radius_one(ctx, index, ratio):
+    # The surviving bend face carries the radius, whatever was cut around it later.
+    bend, faces = _bend(ctx, index, later="any")
     radius = _positive(bend.get("radius_mm"), "bend radius")
     thickness = _positive(bend.get("thickness_mm"), "thickness")
     row = _finding(ctx, "bend_radius", bend, faces, radius, ratio * thickness,
@@ -114,11 +188,15 @@ def _radius(ctx):
 
 
 def _k_factor(ctx):
+    return _every_bend(ctx, _k_factor_one)
+
+
+def _k_factor_one(ctx, index):
     lower = num(ctx.rule("k_factor_min"))
     upper = num(ctx.rule("k_factor_max"))
     if lower is None or upper is None or lower > upper:
         raise DfmEvidenceError("invalid k_factor_min/k_factor_max rules")
-    bend, faces = _bend(ctx)
+    bend, faces = _bend(ctx, index, later="any")
     t = _positive(bend.get("thickness_mm"), "thickness")
     r = _positive(bend.get("radius_mm"), "bend radius")
     angle = num(bend.get("angle_deg"))
@@ -169,7 +247,7 @@ def _unit(value):
 def _hole_to_bend_one(ctx, index):
     factor = _positive(ctx.rule("hole_to_bend_thickness_factor"),
                        "hole_to_bend_thickness_factor")
-    bend, bend_faces = _bend(ctx, allow_later_holes=True, index=index)
+    bend, bend_faces = _bend(ctx, index, later="holes")
     thickness = _positive(bend.get("thickness_mm"), "thickness")
     radius = _positive(bend.get("radius_mm"), "bend radius")
     start, end = _vector(bend.get("start")), _vector(bend.get("end"))

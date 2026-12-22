@@ -21,6 +21,14 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <csignal>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #include "environment_test_support.h"
 #include "geom/aicm.h"
 #include "aicm_loader.h"
@@ -98,6 +106,8 @@ aicm::AicmBody region_body() {
 constexpr const char* kCrossProcessKey = "test_aicm_cross_process";
 constexpr const char* kPublisherFlag = "--aicm-handoff-publisher";
 constexpr const char* kReaderFlag = "--aicm-handoff-reader";
+constexpr const char* kPublishOnceFlag = "--aicm-handoff-publish-once";
+constexpr const char* kKilledFlag = "--aicm-handoff-killed";
 constexpr const char* kGateEnv = "CHUDWARE_TEST_AICM_GATE";
 constexpr const char* kParentUriEnv = "CHUDWARE_TEST_AICM_PARENT_URI";
 
@@ -1049,8 +1059,80 @@ TEST_CASE("processes publishing one key keep isolated objects across replacement
     CHECK(chudware::test::closePipe(reader) == 0);
 }
 
+#if defined(__linux__)
+TEST_CASE("the next publisher removes what a killed one left and nothing a live one holds") {
+    using namespace chudware::aicm_handoff;
+    struct Object {
+        std::string name;
+        int fd;
+        explicit Object(std::string object)
+            : name(std::move(object)), fd(shm_open(name.c_str(), O_CREAT | O_RDWR, 0600)) {}
+        ~Object() {
+            if (fd >= 0) ::close(fd);
+            shm_unlink(name.c_str());
+        }
+        bool exists() const { return ::access(("/dev/shm" + name).c_str(), F_OK) == 0; }
+    };
+    const auto publish_elsewhere = [](const char* flag) {
+        FILE* stream = spawn_self(flag);
+        REQUIRE(stream != nullptr);
+        const std::string uri = read_tagged(stream, "uri");
+        chudware::test::closePipe(stream);
+        return uri;
+    };
+    struct Cleanup {
+        ~Cleanup() { release(kCrossProcessKey); }
+    } cleanup;
+    const std::string own = publish(kCrossProcessKey, named_mesh("Parent"));
+    REQUIRE(is_shm_uri(own));
+
+    const std::string left = publish_elsewhere(kKilledFlag);
+    REQUIRE(is_shm_uri(left));
+    CHECK(mapped_body_name(left) == "Killed");
+    // Ids above the kernel's limit: no such process here, as for one in another container.
+    Object locked_owner("/chudware_p999999999_owner"), locked("/chudware_p999999999_packet_0");
+    Object unowned("/chudware_p999999998_packet_0");
+    REQUIRE(::flock(locked_owner.fd, LOCK_SH | LOCK_NB) == 0);
+    Mapping reader;
+    std::string err;
+    REQUIRE(map(left, reader, err));
+
+    const std::string once = publish_elsewhere(kPublishOnceFlag);
+    REQUIRE(is_shm_uri(once));
+    CHECK(is_error(mapped_body_name(once)));  // its own normal exit
+    CHECK(is_error(mapped_body_name(left)));
+    const std::string scope = left.substr(std::strlen("aicm-shm://"),
+                                          left.find("_packet_") - std::strlen("aicm-shm://"));
+    CHECK(::access(("/dev/shm" + scope + "_owner").c_str(), F_OK) != 0);
+    render::DocMesh mesh;
+    REQUIRE(render::parseAicm(reader.data, reader.size, mesh, err));
+    CHECK(mesh.bodies.at(0).name == "Killed");
+    unmap(reader);
+    CHECK(mapped_body_name(own) == "Parent");
+    CHECK(locked.exists());
+    CHECK(unowned.exists());
+
+    REQUIRE(::flock(locked_owner.fd, LOCK_UN) == 0);
+    publish_elsewhere(kPublishOnceFlag);
+    CHECK_FALSE(locked.exists());
+    CHECK_FALSE(locked_owner.exists());
+    CHECK(unowned.exists());
+}
+#endif
+
 int main(int argc, char** argv) {
     executable_path = argc > 0 ? argv[0] : "";
+#if defined(__linux__)
+    if (argc == 2 && (std::string_view(argv[1]) == kPublishOnceFlag ||
+                      std::string_view(argv[1]) == kKilledFlag)) {
+        const bool killed = std::string_view(argv[1]) == kKilledFlag;
+        std::printf("uri %s\n", chudware::aicm_handoff::publish(
+                                    kCrossProcessKey, named_mesh(killed ? "Killed" : "Once")).c_str());
+        std::fflush(stdout);
+        if (killed) std::raise(SIGKILL);
+        return 0;
+    }
+#endif
     if (argc == 2 && std::string_view(argv[1]) == kPublisherFlag) return run_handoff_publisher();
     if (argc == 2 && std::string_view(argv[1]) == kReaderFlag) {
         const char* uri = std::getenv(kParentUriEnv);

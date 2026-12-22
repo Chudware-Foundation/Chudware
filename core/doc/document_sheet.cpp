@@ -500,8 +500,6 @@ void DocumentCompiler::build_sm_flat_pattern(const std::string& id, FeatureStatu
         local[i] = static_cast<int>(bends.size());
         bends.push_back(std::move(bend));
     }
-    if (bends.empty())
-        throw std::runtime_error("sm_flat_pattern: this sheet has no bends to unfold");
 
     ::geom::FlatPattern fpat =
         ::geom::sm_flat_pattern(body, base, sheet->second.thickness, bends);

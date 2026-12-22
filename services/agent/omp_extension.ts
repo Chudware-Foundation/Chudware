@@ -42,40 +42,6 @@ const IMAGE_HASH = /^[0-9a-f]{64}$/;
 const IMAGE_BLOB_PREFIX = "blob:sha256:";
 const MAX_IMAGE_REFS = 32768;
 
-// Server-side context editing for Anthropic requests (tools/agent_context_audit.py
-// measures what it saves). OMP sends `clear_thinking` with keep "all" whenever
-// thinking is on, which keeps every earlier user turn's reasoning in the window.
-// Keeping only the turn in progress frees it once per new user message; the
-// API counts a whole tool loop as one turn, so a running loop keeps its thinking.
-// Old tool results (text and renders) are cleared by the API in batches once the
-// prompt passes CONTEXT_CLEAR_TRIGGER, keeping the newest results and the guides.
-// Editing on the server, unlike rewriting earlier messages here, never
-// invalidates the thinking blocks that follow, and the journal keeps everything.
-const CONTEXT_CLEAR_TRIGGER = 100_000;
-const CONTEXT_CLEAR_KEEP = 12;
-const CONTEXT_CLEAR_AT_LEAST = 25_000;
-const CONTEXT_CLEAR_EXCLUDE = ["cad_guide", "cad_skill", "todo"];
-function managedContext(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const edits = (value as { edits?: unknown }).edits;
-  if (!Array.isArray(edits)) return undefined;
-  // Only alongside OMP's own clear_thinking edit: that is what makes OMP send the
-  // context-management beta header, and it must stay first in the list.
-  const first = edits[0] as Record<string, unknown> | undefined;
-  if (!first || first.type !== "clear_thinking_20251015") return undefined;
-  if (edits.some(edit => (edit as Record<string, unknown> | undefined)?.type === "clear_tool_uses_20250919"))
-    return undefined;
-  const thinking = first.keep === "all"
-    ? { ...first, keep: { type: "thinking_turns", value: 1 } } : first;
-  return { ...value, edits: [thinking, {
-    type: "clear_tool_uses_20250919",
-    trigger: { type: "input_tokens", value: CONTEXT_CLEAR_TRIGGER },
-    keep: { type: "tool_uses", value: CONTEXT_CLEAR_KEEP },
-    clear_at_least: { type: "input_tokens", value: CONTEXT_CLEAR_AT_LEAST },
-    exclude_tools: CONTEXT_CLEAR_EXCLUDE,
-  }, ...edits.slice(1)] };
-}
-
 // The official session manager and this check use the same OMP directory
 // resolver. Never infer the blob root from the session directory or HOME.
 async function inspectImageBlob(file: string, hash: string, collect = false):
@@ -861,8 +827,9 @@ export default async function cadExtension(pi: ExtensionAPI) {
         .slice(0, 3).map(item => item.candidate);
       return close.length ? `\`${name}\` is not a CAD tool. Closest: ${close.join(", ")}. Use list_tool_categories to discover tools.` : undefined;
     }
-    if (session.getMountedToolCommandNames().includes(name) || session.agent.state.tools.some((tool: any) => tool.name === name))
-      return undefined;
+    if (session.getMountedToolCommandNames().includes(name)) return undefined;
+    if (session.agent.state.tools.some((tool: any) => tool.name === name))
+      return `\`${name}\` is on, but it is not a shell command. Call it directly as a tool, or as \`await tool.${name}({...})\` in Eval.`;
     try {
       const enable = session.getToolByName("enable_tools");
       if (!enable) throw new Error("CAD tool activation unavailable");
@@ -960,11 +927,9 @@ export default async function cadExtension(pi: ExtensionAPI) {
   pi.on("before_provider_request", event => {
     const payload = event.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
-    let body = payload as Record<string, unknown>;
-    const managed = managedContext(body.context_management);
-    if (managed) body = { ...body, context_management: managed };
-    if (!Array.isArray(body.tools)) return managed ? body : undefined;
-    let changed = managed !== undefined;
+    const body = payload as Record<string, unknown>;
+    if (!Array.isArray(body.tools)) return;
+    let changed = false;
     const tools = body.tools.map(tool => {
       if (!tool || typeof tool !== "object" || Array.isArray(tool)) return tool;
       const item = tool as Record<string, unknown>;

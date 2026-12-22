@@ -205,7 +205,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Requery topology after changes. Pass expect_revision from the prior read, especially for "
             "retries. On revision_mismatch reread the part. For costly edits use background=True and "
             "call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the "
-            "part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet "
+            "part. Inspect its result before retrying. Check assumptions, warnings, cut_warnings, effective fillet "
             "radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent "
             "body). Booleans take a target a and one or more tools b. Transform copies need no merge. "
             "Blind cuts follow the sketch normal unless flipped. Author relations and critical "

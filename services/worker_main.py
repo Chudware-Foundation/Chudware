@@ -31,6 +31,7 @@ import logging
 import signal
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Callable
 
@@ -408,7 +409,10 @@ def serve() -> None:
             signal.signal(signum, on_signal)
 
     try:
-        log.info("worker ready (runtime=%s, lane=%s)", paths.RUNTIME, lane or "standalone")
+        # Not through logging: only a worker that has loaded the MCP server has a handler for INFO.
+        if sys.stderr:
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} worker ready (runtime={paths.RUNTIME}, "
+                  f"lane={lane or 'standalone'})", file=sys.stderr, flush=True)
         if agent_services:
             if bench_services:
                 _reconcile_bench()

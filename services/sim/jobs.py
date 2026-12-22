@@ -590,7 +590,7 @@ def _validate_material(method: str, study: dict, keys: tuple) -> None:
     if not isinstance(material, dict) or not material:
         raise ValueError(f"{method} study needs a material object")
     if "per_body" in material:
-        if method != "sim_run_static":
+        if method not in ("sim_run_static", "sim_run_modal"):
             raise ValueError(f"{method} does not support per-body materials")
         entries = material["per_body"]
         if not isinstance(entries, dict) or (not entries and "default" not in material):

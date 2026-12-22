@@ -396,13 +396,13 @@ def test_the_readback_tools_answer_on_a_real_body():
 
 
 def _dxf_polyline_layers(path):
-    """Count actual DXF entities, not just the layer table declarations."""
+    """Count actual DXF outlines and circles, not just the layer table declarations."""
     lines = path.read_text(encoding="utf-8").splitlines()
     tags = [(lines[i].strip(), lines[i + 1].strip())
             for i in range(0, len(lines) - 1, 2)]
     counts = {}
     for i, (code, value) in enumerate(tags):
-        if code == "0" and value in ("POLYLINE", "LWPOLYLINE"):
+        if code == "0" and value in ("POLYLINE", "LWPOLYLINE", "CIRCLE"):
             for c, layer in tags[i + 1:]:
                 if c == "0":
                     break
@@ -539,8 +539,21 @@ def test_dogfood_rib_and_sheetmetal_development(tmp_path, monkeypatch):
         exported = _call("export_flat_dxf", doc_id=doc, path=str(flat_path))
         assert exported["ok"] and flat_path.stat().st_size > 0, exported
         layers = _dxf_polyline_layers(flat_path)
-        assert layers.get("OUTLINE") == 1 and layers.get("BEND", 0) >= 4, layers
+        # One centre line per bend, midway across its bend allowance.
+        assert layers.get("OUTLINE") == 1 and layers.get("BEND") == 2, layers
         assert layers.get("CUTS") == 4, layers
+        assert flat_path.read_text(encoding="utf-8").split().count("CIRCLE") == 4
+        assert exported["units"] == "mm" and exported["bend_lines"] == 2, exported
+        assert [(b["angle_deg"], b["inner_radius"]) for b in exported["bends"]] == [
+            (90, 1.5), (90, 1.5)], exported
+        assert exported["bends"][0]["bend_allowance"] == pytest.approx(allowance, abs=1e-6)
+        spans = [math.dist(*b["line"]) for b in exported["bends"]]
+        assert spans == pytest.approx([40, 40], abs=1e-6)
+        along = 0 if abs(exported["bends"][0]["line"][0][0]
+                         - exported["bends"][0]["line"][1][0]) < 1e-6 else 1
+        centres = sorted(b["line"][0][along] for b in exported["bends"])
+        # The straight web between the bends is its 25 mm length less both set-backs.
+        assert centres[1] - centres[0] == pytest.approx(25 - 3 + allowance, abs=1e-3)
         assert exported["flat_area"] < control_export["flat_area"] - 1.0, (
             exported, control_export)
         # A document saved *after* flatten must export directly from its saved
@@ -704,6 +717,6 @@ def test_flat_development_preserves_a_hole_in_the_bent_wall(tmp_path, monkeypatc
         assert result["ok"], result
         layers = _dxf_polyline_layers(path)
         assert layers.get("OUTLINE") == 1 and layers.get("CUTS") == 1, layers
-        assert layers.get("BEND", 0) >= 2, layers
+        assert layers.get("BEND") == 1, layers
     finally:
         cb.call("doc_close", {"doc_id": doc})

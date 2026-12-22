@@ -216,6 +216,7 @@ TEST_CASE("assembly face and edge queries keep the local owners across repeated 
         const json all = doc::doc_query(cleanup.id, {{"of", kind}}).at("matches");
         const json second = doc::doc_query(cleanup.id, {{"of", kind}, {"body_id", 2}}).at("matches");
         REQUIRE(all.size() == 4 * per_box);
+        CHECK(doc::doc_query(cleanup.id, {{"of", kind}}).at("matches") == all);
         REQUIRE(second.size() == 2 * per_box);
         for (const auto& m : all) {
             const int topo = m.at("topo").get<int>();
@@ -233,6 +234,15 @@ TEST_CASE("assembly face and edge queries keep the local owners across repeated 
     const auto subset = doc::component_pick_owners(assembly, {}, built.bodies.back(),
                                                     "face", {9, 0, 1, 19, 9});
     CHECK(subset == std::vector<std::string>{"post", "", "base", "", "post"});
+
+    // A remembered owner must not outlive a change of the part it came from.
+    doc::stepplus_save({{"schema", "aicad.part/1"}, {"features", json::array({
+        {{"id", "slab"}, {"type", "box"}, {"params", {
+            {"length", 14}, {"width", 8}, {"height", 2}, {"mode", "new"}}}}
+    })}}, part.string(), {});
+    const json changed = doc::doc_query(cleanup.id, {{"of", "face"}}).at("matches");
+    REQUIRE(changed.size() == 12);
+    for (const auto& m : changed) CHECK(m.at("owner_feature") == "slab");
 }
 
 TEST_CASE("missing component paths retain other geometry and usable assembly history") {
