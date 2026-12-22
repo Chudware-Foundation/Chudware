@@ -1584,6 +1584,8 @@ if(CHUDWARE_WITH_OCCT)
     # solve 150k-420k element models, which the 2017 Intel iMac runner cannot finish in 900 s.
     set_tests_properties(mesher_advanced mesher_contact mesher_thin_parts PROPERTIES
       PROCESSORS 2 TIMEOUT 3600 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    # A propeller guard case needs most of its time limit even with the machine to itself.
+    set_tests_properties(mesher_thin_parts PROPERTIES RUN_SERIAL TRUE)
 
     # Thin-wall tet10: mid-edge projection folds elements when the element size
     # is comparable to the wall thickness, which used to refuse the whole study
