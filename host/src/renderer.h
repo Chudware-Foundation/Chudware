@@ -386,6 +386,17 @@ public:
     void clearSectionPlanes() { updateContent(section_.count, 0); }
     int sectionClip(float normals[3][3], float offsets[3]) const;
 
+    // ---- live face drag (Instant3D) ----
+    // Slide part of one body along a vector in the vertex stage, so a dragged face follows the
+    // pointer on every frame while the exact rebuild is still on its way. The weights (one per
+    // vertex and one per edge-line point: 0 holds still, 1 takes the whole offset) are uploaded
+    // once per mesh; moving the face afterwards costs one uniform. Dropped with the mesh.
+    void setFaceDrag(uint32_t bodyId, const std::vector<float>& vertexWeights,
+                     const std::vector<float>& edgeWeights);
+    void setFaceDragOffset(const Vec3& offset);
+    void clearFaceDrag();
+    Vec3 faceDragOffset() const { return faceDragOffset_; }
+
     // ---- C19 result colormap + deformation ----
     // When colormap mode is on, bodies that carry a per-vertex scalar render through the LUT.
     void setColormapMode(bool on, const result_ramp::Display& display = {}) {
@@ -530,7 +541,9 @@ private:
         unsigned int vao = 0, vboPos = 0, vboNrm = 0, ebo = 0;
         unsigned int edgeVao = 0, vboEdge = 0;
         unsigned int vboScalar = 0;   // C19: per-vertex scalar attribute (location 2); 0 = none
+        unsigned int vboDrag = 0, vboEdgeDrag = 0;   // live face drag weights (location 3); 0 = none
         int idxCount = 0, edgeVerts = 0;
+        size_t vertexCount = 0;
         uint32_t body_id = 0;                 // AICM body id (for per-feature preview isolation)
         std::vector<FaceSpan> faces;          // per-face triangle runs, sorted by first_tri
         std::vector<FaceSpan> previewRuns[2]; // opaque/edited triangle runs, rebuilt on isolation change
@@ -601,6 +614,7 @@ private:
     } uDepth_;
     // Per-body view offsets (setBodyOffsets) and the active-mesh generation that clears them.
     std::unordered_map<uint32_t, Vec3> bodyOffsets_;
+    Vec3 faceDragOffset_{0, 0, 0};
     uint64_t meshGeneration_ = 0;
     void activeMeshesReplaced();
     // Set `loc` (a vec3 uOffset) to this sub's offset; returns true when it was non-zero so

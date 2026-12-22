@@ -2384,6 +2384,7 @@ struct MeshLoadJob {
     bool cacheOnly = false;
     bool preserveSelection = false;
     bool deferWhileEditing = false;
+    bool holdView = false;       // keep the picture where it is when the bounds change
     std::string docId;
     int revision = -1;
     std::chrono::steady_clock::time_point queuedAt;
@@ -2518,6 +2519,36 @@ void AppState::stopMeshLoader() {
 static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::string& err,
                                     bool renderOnly, bool shadedAlreadyBound = false);
 
+namespace {
+// The camera orbits the model's bounding sphere, so a mesh with other bounds moves and rescales
+// the picture. While a feature form is open every preview is such a mesh, and the view must hold
+// still under the pointer: carry the change of the sphere over into the user's pan and zoom.
+class HoldView {
+public:
+    HoldView(AppState& st, bool wanted) : st_(st) {
+        hold_ = wanted && st.hasDocMesh && st.renderer && st.renderer->modelRadius() > 0.0f &&
+                st.committedMeshDocId == st.docMirror.docId() && !st.animActive;
+        if (!hold_) return;
+        center_ = st.renderer->modelCenter();
+        radius_ = st.renderer->effectiveSceneRadius();
+    }
+    void meshReplaced() {
+        if (!hold_ || !st_.hasDocMesh || st_.renderer->modelRadius() <= 0.0f) return;
+        const Vec3 moved = center_ - st_.renderer->modelCenter();
+        st_.pan[0] += moved.x;
+        st_.pan[1] += moved.y;
+        st_.pan[2] += moved.z;
+        st_.zoom *= st_.renderer->effectiveSceneRadius() / radius_;
+    }
+
+private:
+    AppState& st_;
+    bool hold_ = false;
+    Vec3 center_;
+    float radius_ = 1.0f;
+};
+}  // namespace
+
 bool AppState::loadDocMesh(const std::string& aicmPath, std::string& err, bool renderOnly,
                           bool cacheAsModel) {
     const auto retryModel = [&] {
@@ -2532,7 +2563,9 @@ bool AppState::loadDocMesh(const std::string& aicmPath, std::string& err, bool r
     render::DocMesh doc;
     if (!loadParsedMeshSync(aicmPath, doc, err)) { retryModel(); return false; }
     if (!cacheAsModel) renderer->parkActiveMeshes();
+    HoldView view(*this, cacheAsModel && propertyManager && propertyManager->active());
     if (!commitDocMeshFromParsed(*this, doc, err, renderOnly)) { retryModel(); return false; }
+    view.meshReplaced();
     if (!renderOnly && cacheAsModel && docMirror.hasDoc()) {
         renderer->setActiveMeshIdentity(docMirror.docId(), docMirror.revision());
         committedMeshDocId = docMirror.docId();
@@ -2586,6 +2619,8 @@ void AppState::loadDocMeshAsync(const std::string& aicmPath, bool renderOnly,
         job.cacheAsModel = cacheAsModel;
         job.preserveSelection = preserveSelection;
         job.deferWhileEditing = deferWhileEditing;
+        // Decided now: Cancel closes the form while the reverted mesh is still loading.
+        job.holdView = cacheAsModel && propertyManager && propertyManager->active();
         if (!renderOnly && cacheAsModel) {
             job.docId = docMirror.docId();
             job.revision = docMirror.revision();
@@ -2742,7 +2777,9 @@ void AppState::drainMeshLoads() {
         savedHover = hover;
         savedPickStatus = std::move(pickStatus);
     }
+    HoldView view(*this, best->holdView);
     const bool committed = commitDocMeshFromParsed(*this, best->doc, err, best->renderOnly);
+    if (committed) view.meshReplaced();
     if (best->preserveSelection) {
         selection.mutableItems() = std::move(savedSelection);
         hover = savedHover;

@@ -42,6 +42,14 @@ static const double kDebounceSec = 0.25;
 // nothing until the pointer rests. Past this age a pending edit previews anyway; with one
 // preview in flight at a time the engine's own rebuild time then paces a live stream.
 static const double kLiveMaxWaitSec = 0.10;
+// Least time between two live previews. A drag changes the form on every frame; without this a
+// fast rebuild would be asked for on every frame too, for a picture nobody can tell apart.
+static const double kLiveMinGapSec = 0.05;
+static const double kLiveMeshWaitSec = 1.0;   // longest wait for the last preview's mesh
+// The status line: how long a preview may run before it is called slow, and how long the form has
+// to stay settled before the line says so. A drag previews many times a second; the line must not
+// change with every one of them.
+static const double kStatusSlowSec = 0.60, kStatusSettleSec = 0.35;
 // A live drag/keystroke preview is disposable: cap its engine round-trip so a pathological or
 // very slow rebuild can't freeze the form — or machine-gun the shared daemon — for the full 120 s
 // default. On timeout the preview drops to an inline error and the GUI stays responsive; the
@@ -455,6 +463,22 @@ bool PropertyManager::dragSetDim(const std::string& key, double value) {
     return false;
 }
 
+bool PropertyManager::dragGetDim(const std::string& key, double& out) const {
+    if (!active_) return false;
+    for (const auto& f : fields_) {
+        if (f.def->kind != PMFieldKind::Dim || !f.def->key || key != f.def->key) continue;
+        if (!fieldVisible(*f.def, fields_) || !fieldEnabled(*f.def, fields_)) return false;
+        if (!f.dimExpr.empty() || !f.dimValueKnown) return false;
+        out = f.dimValue;
+        return true;
+    }
+    return false;
+}
+
+std::string PropertyManager::comboChoice(const std::string& key) const {
+    return active_ ? comboValue(fields_, key.c_str()) : std::string();
+}
+
 bool PropertyManager::dragSetCheck(const std::string& key, bool value) {
     if (!active_) return false;
     for (auto& f : fields_) {
@@ -663,6 +687,9 @@ void PropertyManager::close() {
     legacyFillet_ = legacyFilletModeKnown_ = false;
     previewBatches_ = 0;
     dirty_ = false;
+    previewSentTime_ = statusBusyTime_ = -1.0;
+    previewMeshRevision_ = -1;
+    statusSlow_ = false;
     firstPreviewDone_ = false;
     formSourceRevision_ = -1;
     freshEditRequired_ = false;
@@ -1649,6 +1676,7 @@ bool PropertyManager::applyPreview(AppState& st) {
     freshEditRequired_ = false;
     dirty_ = false;
     previewInFlight_ = true;
+    previewSentTime_ = ImGui::GetTime();
     ++st.rebuildsInFlight;
     const int baseRevision = st.docMirror.revision();
     if (baseRevision != cancelRevision_) cancelSafe_ = false;
@@ -1743,8 +1771,11 @@ bool PropertyManager::applyPreview(AppState& st) {
                 return;
             }
 
-            if (st.isActiveMirrorDoc() && !resp.aicm_path.empty())
+            if (st.isActiveMirrorDoc() && !resp.aicm_path.empty()) {
                 st.loadDocMeshAsync(resp.aicm_path);  // parked tabs are handled by the observer
+                previewMeshRevision_ = resp.revision;
+                previewMeshTime_ = ImGui::GetTime();
+            }
             // The feature now exists with these picks stored, so the engine can say where each
             // edge is and which way the blend grows from it — even when this very preview failed
             // to build (the input body is the state before the feature). Skipped while the form
@@ -1897,6 +1928,12 @@ void PropertyManager::tick(AppState& st) {
     ui::anim::requestFrames();
     const double now = ImGui::GetTime();
     if (now - lastEditTime_ < kDebounceSec && now - dirtySince_ < kLiveMaxWaitSec) return;
+    if (now - previewSentTime_ < kLiveMinGapSec) return;
+    // Let the last preview reach the screen first. A newer revision throws away a mesh that is
+    // still loading, so on a big part a steady drag would otherwise show none of its previews.
+    if (st.isActiveMirrorDoc() && previewMeshRevision_ == st.docMirror.revision() &&
+        st.committedMeshRevision != previewMeshRevision_ &&
+        now - previewMeshTime_ < kLiveMeshWaitSec) return;
     applyPreview(st);
 }
 
@@ -3101,7 +3138,7 @@ void PropertyManager::drawBody(AppState& st) {
                 if (canDrag && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                     const double pixels = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x;
                     const double v = f.dimDragStart + step * pixels / ui::metrics::px(4.0f);
-                    if (v != f.dimValue) commitDim(v, false);
+                    if (v != f.dimValue) commitDim(v, true);
                 }
                 if (ImGui::IsItemDeactivated() && dirty_) lastEditTime_ = ImGui::GetTime() - kDebounceSec;
                 if (canDrag && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
@@ -3554,14 +3591,25 @@ void PropertyManager::drawBody(AppState& st) {
     const char* status;
     const char* selectionHint = nullptr;
     const bool ready = readyForPreview(form_, fields_, &selectionHint, &st.docMirror.refDatums());
+    // One steady line for the whole of a drag, however many previews it takes.
+    const double statusNow = ImGui::GetTime();
+    const bool working = previewInFlight_ || dirty_;
+    // A held button is a drag that may only be resting.
+    if (working || (statusBusyTime_ >= 0.0 && ImGui::IsMouseDown(ImGuiMouseButton_Left)))
+        statusBusyTime_ = statusNow;
+    const bool settling = statusBusyTime_ >= 0.0 && statusNow - statusBusyTime_ < kStatusSettleSec;
+    if (!settling) statusBusyTime_ = -1.0;
+    if (previewInFlight_ && statusNow - previewSentTime_ > kStatusSlowSec) statusSlow_ = true;
+    else if (!settling) statusSlow_ = false;
+    if (settling && !working) ui::anim::requestFrames();   // the line still has to change
     if (selectionHint) status = selectionHint;
     else if (acceptPending_ && !previewInFlight_ && !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
     else if (acceptPending_) status = "Applying final result\xe2\x80\xa6";
-    else if (previewInFlight_) status = "Updating preview\xe2\x80\xa6";
+    else if (statusSlow_) status = "Updating preview\xe2\x80\xa6";
     else if (!previewError_.empty()) status = "Preview failed";
     else if (freshEditRequired_) status = "Make a fresh edit to update the preview";
-    else if (dirty_ || !ready)
+    else if (settling || !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
     else if (!previewWarning_.empty()) status = "Preview has a warning. Review before accepting.";
     else if (firstPreviewDone_ && !targetId_.empty()) status = "Preview up to date";

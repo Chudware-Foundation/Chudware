@@ -7861,6 +7861,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
+         std::strcmp(shotMode, "featuredrag") == 0 ||
          std::strcmp(shotMode, "frameperf") == 0);
     if (!pointerShot) {
       core::framestats::Scope timing("scenario");
