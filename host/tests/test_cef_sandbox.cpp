@@ -155,7 +155,10 @@ std::vector<Child> children() {
 int run() {
     const auto cache = std::filesystem::temp_directory_path() /
 #ifdef _WIN32
-        ("chudware_cef_sandbox_" + std::to_string(GetCurrentProcessId()));
+        "chudware_cef_sandbox_test";
+    // This process keeps its log open there until it ends, so the next run clears the folder.
+    std::error_code stale;
+    std::filesystem::remove_all(cache, stale);
     _putenv_s("CHUDWARE_CEF_CACHE_ROOT", cache.string().c_str());
 #else
         ("chudware_cef_sandbox_" + std::to_string(::getpid()));
