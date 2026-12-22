@@ -180,7 +180,7 @@ def run_openfoam_tunnel(
 
         prog("post", 92, "Post-processing (forces, Cp, streamlines)...")
         from services.sim.foam_post import postprocess
-        result = postprocess(info.case_dir, stl_path, info, run, rough)
+        result = postprocess(info.case_dir, info, run, rough)
         prog("post", 100, f"Done: {result.reynolds_note}")
         return result
     finally:
@@ -285,8 +285,8 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
     """Conjugate heat transfer: mesh solid + fluid regions and iterate to the steady state."""
     from services.sim.foam_cht import build_cht_case
 
-    # Multi-solid runs (thermal["solids"]) may omit stl_path; the overlay/display surface
-    # then defaults to the first solid's STL.
+    # Multi-solid runs (thermal["solids"]) may omit stl_path; the reference length and area
+    # then come from the first solid.
     if not stl_path and thermal.get("solids"):
         stl_path = thermal["solids"][0].get("stl_path")
 
@@ -340,7 +340,7 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
 
         prog("post", 92, "Post-processing (solid temperatures)...")
         from services.sim.foam_post import postprocess_cht
-        result = postprocess_cht(case_dir, stl_path, info, state)
+        result = postprocess_cht(case_dir, info, state)
         prog("post", 100, f"Done: {result.reynolds_note}")
         return result
     finally:

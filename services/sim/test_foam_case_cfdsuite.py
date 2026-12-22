@@ -327,6 +327,53 @@ def test_result_of_a_run_on_two_processes_has_the_part(tmp_path):
     assert "wall" not in patches                        # the group would repeat the part
 
 
+def test_overlay_keeps_the_solvers_own_wall_values(tmp_path, monkeypatch):
+    """A block with stagnation pressure on its front and a suction peak of Cp -8 on one wall face
+    in 2400. The range used to stop at the 1st percentile, and the field was sampled at the 8
+    vertices of the block's STL, so neither value reached the legend, the probe or the peak."""
+    import numpy as np
+    import pyvista as pv
+    from services.sim import foam_post
+    from services.sim.tessellate import read_aicm
+
+    stl = str(tmp_path / "block.stl")
+    trimesh.creation.box((40.0, 40.0, 40.0)).export(stl)
+    info = foam_case.build_case(str(tmp_path / "case"), stl, speed_mps=10.0)
+    q = 0.5 * 10.0 ** 2
+    half = 0.02
+    # Air mesh faces point into the part.
+    wall = pv.Box((-half, half) * 3, level=19, quads=True)
+    wall.flip_faces(inplace=True)
+    centre = wall.cell_centers().points
+    cp = np.where(centre[:, 0] < -half * 0.999, 1.0, -0.3)
+    peak = int(np.argmin(np.linalg.norm(centre - [-0.015, half, 0.001], axis=1)))
+    cp[peak] = -8.0
+    wall.cell_data["p"] = cp * q
+    internal = pv.PointSet(np.zeros((1, 3)))
+    internal.point_data["U"] = np.array([[10.0, 0.0, 0.0]])
+    monkeypatch.setattr(foam_post, "_read_case", lambda *_a, **_k: (internal, {"part": wall}))
+    monkeypatch.setattr(foam_post, "parse_forces", lambda *_a, **_k: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(foam_post, "_streamlines", lambda *_a: ([], [], None))
+    result = foam_post.postprocess(str(tmp_path), info, dict(
+        cd=1.0, cl=0.0, cd_swing=0.0, cl_swing=0.0, steady=True, window=100, last_time=200.0,
+        ranks=1, notes=[], cells=1000, y_plus=(1.0, 2.0, 3.0), layer_coverage=1.0), None)
+    assert (result.cp_min, result.cp_max) == pytest.approx((-8.0, 1.0))
+
+    shown = read_aicm(Path(result.overlay_path).read_bytes())
+    field, body = shown["scalars"][0], shown["bodies"][0]
+    values = np.asarray(field["values"])
+    corners = np.asarray(body["pos"]).reshape(-1, 3)
+    assert (field["vmin"], field["vmax"]) == pytest.approx((-8.0, 1.0))
+    # The probe reads the peak where it is, and stagnation pressure in the middle of the front.
+    low = corners[values < -7.9]
+    assert np.linalg.norm(low.mean(axis=0) - info.case_m_to_world_mm(centre[peak])[0]) < 1.0
+    front = corners[:, 0] < -19.99
+    assert np.count_nonzero(values[front] > 0.99) >= 2400
+    # Lit from outside: the drawn triangles face away from the block.
+    a, b, c = corners[0::3], corners[1::3], corners[2::3]
+    assert (np.einsum("ij,ij->i", np.cross(b - a, c - a), a + b + c) > 0).all()
+
+
 # ---------------------------------------------------------------------------
 # runner availability: clean detection, clean refusal
 # ---------------------------------------------------------------------------
