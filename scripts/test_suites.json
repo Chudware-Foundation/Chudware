@@ -197,6 +197,7 @@
       "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
       "hostd_turn_streams",
+      "hostd_worker_bridge_posix",
       "hostd_worker_bridge_windows",
       "ipc_transport_windows",
       "managed_tools",

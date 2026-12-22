@@ -2644,6 +2644,20 @@ set_target_properties(test_hostd_turn_streams PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 
+# What a crashed worker leaves behind; the driver includes worker_bridge.cpp and is its own worker.
+if(UNIX)
+  add_executable(test_hostd_worker_bridge_posix
+    tests/test_hostd_worker_bridge_posix.cpp util/platform_paths.cpp util/resource_governor.cpp
+    util/parent_death.cpp)
+  target_include_directories(test_hostd_worker_bridge_posix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(test_hostd_worker_bridge_posix PRIVATE CHUDWARE_DEVELOPER_BUILD=1)
+  target_link_libraries(test_hostd_worker_bridge_posix PRIVATE
+    Threads::Threads nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+  set_target_properties(test_hostd_worker_bridge_posix PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_worker_bridge_posix COMMAND test_hostd_worker_bridge_posix)
+endif()
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
