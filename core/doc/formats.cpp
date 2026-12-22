@@ -2656,9 +2656,14 @@ void validate_stl_solid(const TopoDS_Shape& solid, const TopTools_IndexedMapOfSh
                                      {"incidence_count", edge.second.count},
                                      {"orientation_balance", edge.second.balance},
                                      {"facets", std::move(facet_context)}};
+            // Balanced extra facets are not a hole: the body meets itself along this line.
+            const std::string cause = edge.second.count > 2 && edge.second.balance == 0
+                ? "the body touches itself along one edge with no material joining it there. "
+                  "Overlap the two parts, or leave a gap between them, at edge_start to edge_end. "
+                : "";
             throw OpError("export_failed",
                           "STL tessellation is not a closed consistently oriented source solid: " +
-                          detail.dump(), detail);
+                          cause + detail.dump(), detail);
         }
     }
 }

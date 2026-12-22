@@ -920,7 +920,7 @@ PushPullResult DocMirror::pushPull(WorkerClient& w, uint32_t body_id, uint32_t t
 
 std::string DocMirror::resolvePick(WorkerClient& w, uint32_t body_id,
                                    const std::string& kind, uint32_t topo_id,
-                                   std::string& err) {
+                                   std::string& err, bool document) {
     err.clear();
     if (docId_.empty()) { err = "no document open"; return {}; }
     nlohmann::json res;
@@ -934,9 +934,15 @@ std::string DocMirror::resolvePick(WorkerClient& w, uint32_t body_id,
     if (!w.call("doc_resolve_pick", params, res, err)) return {};
     if (res.contains("code")) {
         err = jstr(res, "message");
-        if (jstr(res, "code") == "stale_revision") resyncTree(w);
+        if (jstr(res, "code") == "stale_revision") {
+            std::printf("[doc] stale_revision (pick at rev %d) \xe2\x80\x94 resyncing tree\n", revision_);
+            std::fflush(stdout);
+            resyncTree(w);
+        }
         return {};
     }
+    if (document && res.contains("document_selector") && res["document_selector"].is_object())
+        return res["document_selector"].dump();
     // selector is returned as a JSON object; serialize to string for storage in SelItem
     if (res.contains("selector") && res["selector"].is_object())
         return res["selector"].dump();

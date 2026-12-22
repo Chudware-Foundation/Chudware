@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -49,6 +50,22 @@ def test_reject_wrong_release_or_modified_payload(release):
     with pytest.raises(pm.PayloadManifestError):
         build_msix.build_msix(**release)
     assert not release["out"].exists()
+
+
+def test_the_finished_package_is_checked_file_by_file(tmp_path):
+    files = {"stored.bin": b"abc" * 9, "with space/packed.bin": b"abc" * 100_000, "empty": b""}
+    package = tmp_path / "package.msix"
+    with zipfile.ZipFile(package, "w") as archive:
+        for name, data in files.items():
+            archive.writestr("Chudware/" + name.replace(" ", "%20"), data,
+                             zipfile.ZIP_STORED if name == "stored.bin" else zipfile.ZIP_DEFLATED)
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    build_msix.check_contents(package, digests)
+    for name in files:
+        with pytest.raises(pm.PayloadManifestError, match="content mismatch"):
+            build_msix.check_contents(package, {**digests, name: hashlib.sha256(b"other").hexdigest()})
+    with pytest.raises(KeyError):
+        build_msix.check_contents(package, {**digests, "missing": digests["empty"]})
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires the Windows SDK")

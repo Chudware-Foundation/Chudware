@@ -29,7 +29,9 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -587,7 +589,99 @@ std::string shm_object_name(const std::string& key) {
 std::string shm_object_name(const std::string& key) { return "/chudware_" + object_key(key); }
 #endif
 
+#if defined(__linux__)
+// A killed or crashed publisher runs no cleanup, so its objects would fill shared memory until
+// the next restart of the computer. Each publisher therefore holds a lock on one empty object,
+// chudware_p<pid>_owner, for as long as it lives, and removes the objects of owners whose lock
+// is free. The kernel drops the lock however a process ends, and it is seen across containers
+// that share /dev/shm but number their processes differently. Objects without an owner object
+// (an older version's) are left alone. Readers need no grace period: a publisher that exits
+// normally removes its objects at once too, and a mapping outlives the name.
+constexpr const char* kShmDir = "/dev/shm";
+constexpr const char* kOwnerSuffix = "_owner";
+
+void remove_abandoned_objects() {
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(kShmDir, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::string name = it->path().filename().string();
+        if (name.rfind("chudware_p", 0) == 0) names.push_back(std::move(name));
+    }
+    const int dir = ::open(kShmDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return;
+    const auto is_ours = [&](const std::string& name) {
+        struct stat st {};
+        return ::fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+               S_ISREG(st.st_mode) && st.st_uid == ::geteuid();
+    };
+    for (const std::string& owner : names) {
+        const size_t digits = std::strlen("chudware_p");
+        const size_t end = owner.find_first_not_of("0123456789", digits);
+        if (end == digits || end == std::string::npos || end - digits > 9 ||
+            owner.compare(end, std::string::npos, kOwnerSuffix) != 0 || !is_ours(owner))
+            continue;
+        const std::string pid = owner.substr(digits, end - digits);
+        // This user's process with the same id may be an older version, which holds no lock.
+        if (::kill(static_cast<pid_t>(std::stol(pid)), 0) == 0) continue;
+        const int fd = ::openat(dir, owner.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            const std::string scope = "chudware_p" + pid + "_";
+            for (const std::string& name : names)
+                if (name != owner && name.rfind(scope, 0) == 0 && is_ours(name))
+                    ::unlinkat(dir, name.c_str(), 0);
+            ::unlinkat(dir, owner.c_str(), 0);
+        }
+        ::close(fd);
+    }
+    ::close(dir);
+}
+
+std::mutex g_owner_mu;
+unsigned long g_owner_pid = 0;  // the process that holds g_owner_fd; a forked child is another
+int g_owner_fd = -1;
+
+std::string owner_object_name() {
+    return "/chudware_p" + std::to_string(process_id()) + kOwnerSuffix;
+}
+
+// Before this process's first object. Without a lock publishing still works, but what a crash
+// leaves behind stays.
+void claim_shm_objects() {
+    std::lock_guard<std::mutex> lock(g_owner_mu);
+    if (g_owner_pid == process_id()) return;
+    g_owner_pid = process_id();
+    g_owner_fd = -1;
+    remove_abandoned_objects();
+    const std::string name = owner_object_name();
+    // A sweep can remove the object between the open and the lock; then make a new one.
+    for (int attempt = 0; attempt < 8 && g_owner_fd < 0; ++attempt) {
+        const int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd < 0) return;
+        struct stat st {};
+        // Shared: a process in another container can have the same id.
+        if (::flock(fd, LOCK_SH) == 0 && ::fstat(fd, &st) == 0 && st.st_nlink > 0)
+            g_owner_fd = fd;
+        else
+            ::close(fd);
+    }
+}
+
+// At normal exit, after this process's objects are gone.
+void disown_shm_objects() {
+    std::lock_guard<std::mutex> lock(g_owner_mu);
+    if (g_owner_fd < 0 || g_owner_pid != process_id()) return;
+    if (::flock(g_owner_fd, LOCK_EX | LOCK_NB) == 0) shm_unlink(owner_object_name().c_str());
+    ::close(g_owner_fd);
+    g_owner_fd = -1;
+}
+#endif
+
 std::string publish_shm(const std::string& key, const Packet& packet, Publication&) {
+#if defined(__linux__)
+    claim_shm_objects();
+#endif
     const auto n = packet.size;
     const std::string name = shm_object_name(key);
     shm_unlink(name.c_str());
@@ -814,7 +908,12 @@ void release_all() {
 }
 
 namespace {
-void atexit_release_all() { release_all(); }
+void atexit_release_all() {
+    release_all();
+#if defined(__linux__)
+    disown_shm_objects();
+#endif
+}
 std::once_flag g_atexit_once;
 void ensure_atexit_cleanup() {
     std::call_once(g_atexit_once, [] { std::atexit(atexit_release_all); });

@@ -4609,7 +4609,7 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
             "isotropic FEA model. Its density may be used for mass, but missing or "
             "directional stiffness/strength must not be replaced with isotropic defaults. "
             "Pass material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} you "
-            "chose for this part (material_get/research_material_lookup show the record's "
+            "chose for this part (research_material_lookup shows the record's "
             "property_basis), or use composite_layup for a laminate.")
     # F4: validate that the resolved dict has physically plausible mechanical properties.
     # A zero or missing E_mpa means the C++ will reject the study with a cryptic error;

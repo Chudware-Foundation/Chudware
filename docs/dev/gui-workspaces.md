@@ -221,6 +221,12 @@ shared work. Version map, File links and Source control hold the less common too
 - Content uses `kit_form` fields with explicit ids, face wells with removable chips, results as
   an outcome card followed by key metrics and collapsed details, and plots via
   `kit::linePlot/barPlot`. Labels are human-readable; raw tokens go in tooltips.
+- **Setup tools.** `setupTools()` (`sim_manager_internal.h`) lists the face conditions the
+  study's solver reads; add one there only when the solve uses it. The active tool is the armed
+  well (`armedWell_`), so anything that disarms the well releases the tool. Ribbon commands and
+  panel chips both go through `activateTool()`: faces already selected are applied at once, later
+  clicks through `applyToolFace()`, and a second click on a face removes it. A load exists only
+  once it has a face; until then its values live in `toolLoad_`.
 - `core::AsyncRpc::interactionBusy()` excludes only global metadata/status queries; document
   reads, mutations and solves still block interaction.
 - Full result overlays load with `cacheAsModel=false`, keeping the editable tessellation and

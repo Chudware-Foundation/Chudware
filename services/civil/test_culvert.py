@@ -202,3 +202,51 @@ def test_invalid_and_unsupported_cases_have_named_refusals():
     refused("invalid_culvert_parameter", c.analyze, pipe(), 3, -1)
     refused("invalid_culvert_parameter", c.analyze, pipe(diameter_m=float("nan")), 3, 2)
     refused("inlet_equation_outside_domain", c.inlet_control, pipe(slope=0.5), 0.01)
+
+
+# Worked examples of the Urban Stormwater Management Manual for Malaysia (MSMA), chapter 27
+# "Culverts", appendix 27.B: 5.0 m3/s, 90 m long, 1.0 m fall, tailwater 0.80 m. The manual reads
+# charts and uses Colebrook-White (k = 0.6 mm) rather than Manning, hence the tolerances.
+MSMA = {"length_m": 90, "slope": 1 / 90, "n": 0.013}
+
+
+def test_published_pipe_example_outlet_velocity_uses_normal_depth():
+    # 27.B.1: 2 x 1050 mm, inlet control, y = 0.79 m, v = 3.6 m/s. The full-barrel average,
+    # formerly reported, is 2.89 m/s: too low for the erosion protection.
+    model = {**MSMA, "shape": "circular", "diameter_m": 1.05, "barrels": 2,
+             "inlet": "concrete_pipe_groove_end_headwall"}
+    result = c.analyze(model, 5.0, 0.8)
+    assert result["controlling"] == "inlet"
+    assert result["headwater_m"] == pytest.approx(1.70, rel=0.08)
+    assert result["outlet_velocity_basis"] == "normal_depth"
+    assert result["outlet_depth_m"] == pytest.approx(0.79, rel=0.05)
+    assert result["outlet_velocity_ms"] == pytest.approx(3.6, rel=0.05)
+
+
+def test_published_box_example_is_solved_not_refused():
+    # 27.B.2: 1.8 x 1.2 m box, dc = 0.92 m, y = 0.64 m, v = 4.5 m/s, inlet control HW 1.56 m.
+    # Its outlet-control headwater, 0.51 m, is below 0.75 D, which used to refuse the culvert.
+    model = {**MSMA, "shape": "rectangular", "width_m": 1.8, "height_m": 1.2,
+             "inlet": "concrete_box_wingwall_90_15"}
+    result = c.analyze(model, 5.0, 0.8)
+    assert result["controlling"] == "inlet"
+    assert result["outlet_regime"] == "supercritical_barrel"
+    assert result["outlet_control_hw_m"] is None
+    assert result["headwater_m"] == pytest.approx(1.56, rel=0.06)
+    assert result["critical_depth_m"] == pytest.approx(0.92, rel=0.01)
+    assert result["outlet_depth_m"] == pytest.approx(0.64, rel=0.05)
+    assert result["outlet_velocity_ms"] == pytest.approx(4.5, rel=0.06)
+    # on a flat slope the same culvert at low flow still needs a backwater calculation
+    refused("partly_full_backwater_required", c.analyze, {**model, "slope": 0.0005}, 0.5, 0.1)
+
+
+def test_outlet_control_velocity_follows_the_tailwater():
+    # HDS-5: critical depth, tailwater depth or full barrel, for TW < dc, dc < TW < D, TW > D.
+    model = {"shape": "rectangular", "width_m": 2.0, "height_m": 1.0, "length_m": 100,
+             "slope": 0.001, "n": 0.024, "inlet": "concrete_box_wingwall_90_15"}
+    critical = (3.0 ** 2 / (G * 2.0 ** 2)) ** (1 / 3)
+    for tailwater, depth in ((0.1, critical), (0.8, 0.8), (1.5, 1.0)):
+        result = c.analyze(model, 3.0, tailwater)
+        assert result["controlling"] == "outlet"
+        assert result["outlet_depth_m"] == pytest.approx(depth)
+        assert result["outlet_velocity_ms"] == pytest.approx(3.0 / (2.0 * depth))

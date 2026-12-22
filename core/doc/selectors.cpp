@@ -711,25 +711,58 @@ static ResolveResult resolve_impl(const nlohmann::json& selector,
     // sit inside the 0.05 ambiguity band (same kind/area/axis; the centroid term is diluted
     // by the assembly-sized bbox diagonal), which dangled every re-resolution of a
     // legitimately picked face. Predicate selectors ({"side":"bottom"}) have no centroid
-    // and never enter. Two byte-identical faces (coincident duplicate bodies) resolve to
-    // the deterministic sort winner — for facesets either is the same set of points.
+    // and never enter. Touching bodies share a face's centroid and area (two stacked plates, a
+    // pin in its bore): the recorded side of the surface tells them apart, then the nearest
+    // hint_index does.
     if (selector.contains("centroid") && selector.at("centroid").is_array() &&
         selector.at("centroid").size() == 3) {
         const auto& sc = selector.at("centroid");
         if (sc.at(0).is_number() && sc.at(1).is_number() && sc.at(2).is_number()) {
             const Eigen::Vector3d s_c(sc.at(0).get<double>(), sc.at(1).get<double>(),
                                       sc.at(2).get<double>());
-            const double cdist = (best_cand->centroid - s_c).norm();
-            bool area_ok = true;  // no recorded area -> centroid alone decides
-            if (selector.contains("area_or_len") && selector.at("area_or_len").is_number() &&
-                best_cand->measure.has_value()) {
+            const auto exact = [&](const TopoInfo& c) {
+                if ((c.centroid - s_c).norm() > 1e-3) return false;
+                if (!selector.contains("area_or_len") || !selector.at("area_or_len").is_number() ||
+                    !c.measure.has_value())
+                    return true;  // no recorded area -> centroid alone decides
                 const double sa = selector.at("area_or_len").get<double>();
-                const double m = *best_cand->measure;
-                area_ok = std::fabs(m - sa) <=
-                          1e-4 * std::max(std::max(std::fabs(sa), std::fabs(m)), 1.0);
+                const double m = *c.measure;
+                return std::fabs(m - sa) <=
+                       1e-4 * std::max(std::max(std::fabs(sa), std::fabs(m)), 1.0);
+            };
+            if (best_score < accept_limit && exact(*best_cand)) {
+                const auto nit = selector.find("normal");
+                const std::string concavity =
+                    selector.contains("concavity") && selector.at("concavity").is_string()
+                        ? selector.at("concavity").get<std::string>() : std::string();
+                const int hint =
+                    selector.contains("hint_index") && selector.at("hint_index").is_number_integer()
+                        ? selector.at("hint_index").get<int>() : -1;
+                // Smaller is closer: the wrong side of the surface, then the hint distance.
+                const auto mismatch = [&](const TopoInfo& c) {
+                    int side = 0;
+                    if (!concavity.empty() && c.concave && (concavity == "bore") != *c.concave)
+                        ++side;
+                    if (nit != selector.end() && nit->is_array() && nit->size() == 3 && c.rep_dir &&
+                        std::all_of(nit->begin(), nit->end(),
+                                    [](const nlohmann::json& v) { return v.is_number(); }) &&
+                        nit->at(0).get<double>() * c.rep_dir->x() +
+                                nit->at(1).get<double>() * c.rep_dir->y() +
+                                nit->at(2).get<double>() * c.rep_dir->z() < 0)
+                        ++side;
+                    return std::make_pair(side, hint < 0 ? 0 : std::abs(c.hint_index - hint));
+                };
+                const TopoInfo* pick = best_cand;
+                double pick_score = best_score;
+                for (const auto& [score, c] : scored) {
+                    if (score - best_score > 0.05) break;
+                    if (exact(*c) && mismatch(*c) < mismatch(*pick)) {
+                        pick = c;
+                        pick_score = score;
+                    }
+                }
+                return accept(pick, pick_score);
             }
-            if (cdist <= 1e-3 && area_ok && best_score < accept_limit)
-                return accept(best_cand, best_score);
         }
     }
 

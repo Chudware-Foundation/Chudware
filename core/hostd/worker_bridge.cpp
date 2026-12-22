@@ -969,6 +969,18 @@ bool validControlInfo(const std::string& transport, const std::string& endpoint,
 }
 
 #ifndef _WIN32
+// waitpid(pid, &status, WNOHANG) for a worker that may have crashed, which also kills what is
+// left of its process group: helpers it started must not outlive it (on Windows the job object
+// does this). The group is signalled while the dead worker is still uncollected, because until
+// then its pid, and so the group's id, cannot be given to anything else.
+pid_t reapCrashedWorker(pid_t pid, int& status) {
+    siginfo_t ended{};
+    if (::waitid(P_PID, static_cast<id_t>(pid), &ended, WEXITED | WNOHANG | WNOWAIT) != 0) return -1;
+    if (ended.si_pid != pid) return 0;  // still running
+    ::kill(-pid, SIGKILL);
+    return ::waitpid(pid, &status, WNOHANG);
+}
+
 // The caller owns the worker's lane and is the sole waitpid owner. Every worker leads its
 // own process group (spawn setpgid). Bounded: a worker wedged in interpreter finalization
 // ignores SIGTERM, and an unbounded waitpid there wedged hostd's drain exit (2026-10-26).
@@ -1660,7 +1672,7 @@ void WorkerBridge::reap() {
     }
     if (process_ >= 0) {
         int status = 0;
-        pid_t r = waitpid(process_, &status, WNOHANG);
+        pid_t r = reapCrashedWorker(process_, status);
         if (r == 0) {
             terminateWorkerProcess(process_);
         } else if (r < 0 && errno != ECHILD) {
@@ -1696,7 +1708,7 @@ bool WorkerBridge::childAlive() {
     if (process_ < 0) return false;
     std::lock_guard<std::mutex> identityLock(workerIdentityMutex);
     int status = 0;
-    const pid_t reaped = ::waitpid(process_, &status, WNOHANG);
+    const pid_t reaped = reapCrashedWorker(process_, status);
     if (reaped == process_ || (reaped < 0 && errno == ECHILD)) {
         if (reaped == process_)
             childExit_ = WIFSIGNALED(status) ? "signal " + std::to_string(WTERMSIG(status))
@@ -2383,7 +2395,7 @@ bool WorkerBridge::readLine(std::string& line, int timeoutMs, bool* malformed, s
             {
                 std::lock_guard<std::mutex> identityLock(workerIdentityMutex);
                 int status = 0;
-                pid_t r = (process_ >= 0) ? waitpid(process_, &status, WNOHANG) : -1;
+                pid_t r = (process_ >= 0) ? reapCrashedWorker(process_, status) : -1;
                 dead = r == process_ || (r < 0 && errno == ECHILD);
                 if (dead) {
                     process_ = -1;

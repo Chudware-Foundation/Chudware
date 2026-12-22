@@ -281,3 +281,15 @@ Optional fields below are additive; absent means the stated default.
   `conduits` (gravity) means empty. `water.solve` needs ≥ 1 source (reservoir/tank) and
   ≥ 1 link; gravity analysis needs ≥ 1 node — each refuses by name otherwise.
 - **Null == absent** for every optional field; a supplied non-null value is strictly typed.
+
+## Amendment 2026-12-22: culvert outlet velocity and steep barrels (append-only)
+
+- `culvert.analyze`: `outlet_velocity_ms` is the velocity at the depth the flow leaves with, no
+  longer the full-barrel average. Inlet control: normal depth (critical depth when that is less).
+  Outlet control: critical depth, tailwater depth or barrel height, whichever the tailwater
+  selects (HDS-5). Added: `outlet_depth_m`, `normal_depth_m` (null when the barrel cannot carry
+  the flow partly full) and `outlet_velocity_basis`.
+- A barrel with normal depth below critical depth, whose tailwater extended level to the inlet
+  stays below critical depth, is solved as inlet control: `outlet_regime` is
+  `supercritical_barrel`, `outlet_control_hw_m` and `headloss_m` are null. It used to be refused
+  with `partly_full_backwater_required`, which still applies to other low-head cases.

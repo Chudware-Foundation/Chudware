@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -61,11 +62,22 @@ std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape
 // (sids from `topology`, one entry per shape) are present only when `topology` is given.
 // A failure (bad orientation / OCCT throw) is CONTAINED: error is set + geometry
 // empty (never throws across this boundary), mirroring the Python contract.
+// `lines` (hide_lines of the same shapes, orientation and topology) skips the hidden-line
+// removal, which is nearly all of the work.
+struct ViewLines;
 nlohmann::json project_view(const std::vector<TopoDS_Shape>& shapes,
                             const std::string& orientation, double scale,
                             std::array<double, 2> position, bool show_hidden,
                             const std::string& view_id,
-                            const std::vector<SourceTopology>* topology = nullptr);
+                            const std::vector<SourceTopology>* topology = nullptr,
+                            const ViewLines* lines = nullptr);
+
+// The visible and hidden lines of `shapes` from each of `orientations`, before scale: one
+// result serves every scale, position and show_hidden. The views are worked out in parallel.
+// Null for a view that failed; project_view reports why.
+std::vector<std::shared_ptr<const ViewLines>> hide_lines(
+    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
+    const std::vector<SourceTopology>* topology);
 
 // HLR-project the CUT model for a section view + the hatched section-face polygons.
 // `plane` is {normal:[x,y,z], point:[x,y,z]} (explicit world plane). Returns the

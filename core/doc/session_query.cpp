@@ -11,6 +11,7 @@
 #include "geom/edge_analysis.h"
 #include "geom/face_normal.h"
 #include "geom/fit.h"
+#include "geom/optimal_box.h"
 #include "geom/wall_thickness.h"
 #include "materials/materials.h"
 #include "util/aicm_handoff.h"
@@ -117,6 +118,42 @@ const std::vector<Bnd_Box>& body_bounds_for_solve(
 
 }  // namespace session_detail
 
+// component_pick_owners of a body of the current solve, looked up once per element.
+static std::vector<std::string> owners_for_solve(Session& s, std::size_t body,
+                                                 const std::string& kind,
+                                                 const std::vector<int>& topo_ids) {
+    auto& known = measurements_for_solve(s).component_owners[{body, kind}];
+    std::vector<int> missing;
+    for (int id : topo_ids)
+        if (!known.count(id)) missing.push_back(id);
+    if (!missing.empty()) {
+        const auto found = component_pick_owners(s.doc, component_source_base(s),
+                                                 s.asm_result->bodies[body], kind, missing);
+        for (std::size_t i = 0; i < missing.size(); ++i) known.emplace(missing[i], found[i]);
+    }
+    std::vector<std::string> out;
+    out.reserve(topo_ids.size());
+    for (int id : topo_ids) out.push_back(known.at(id));
+    return out;
+}
+
+static int face_count(const TopoDS_Shape& shape) {
+    int n = 0;
+    if (!shape.IsNull())
+        for (TopExp_Explorer exp(shape, TopAbs_FACE); exp.More(); exp.Next()) ++n;
+    return n;
+}
+
+// The selector as doc_query and doc_face_points read it: in the placed frame, with a
+// hint_index that counts across every body. Two touching bodies share a face centroid and
+// area, and only that index tells their faces apart.
+static json document_face_selector(json selector, const std::vector<TopoDS_Shape>& before) {
+    int offset = 0;
+    for (const TopoDS_Shape& body : before) offset += face_count(body);
+    selector["hint_index"] = selector.at("hint_index").get<int>() + offset;
+    return selector;
+}
+
 // Resolve against the exact AICM body identity and UNIQUE topology enumeration.
 // Assembly selectors stay local for mate/PM consumers; Measure world-places only
 // after binding the selector to this same body.
@@ -148,11 +185,20 @@ json resolve_pick_assembly(Session& s, int body_id, const std::string& kind, int
                       " is not a live " + kind + " on body " + std::to_string(body_id),
                       {{"reason", "bad topo_id"}, {"body_id", body_id}, {"topo_id", topo_id}});
     json reply{{"selector", std::move(selector)}, {"component", abody.component_id}};
+    if (kind == "face") {
+        json placed = make_pick_selector(placed_world_shape(abody, std::nullopt), kind, topo_id,
+                                         std::nullopt, nullptr);
+        if (placed.is_object()) {
+            std::vector<TopoDS_Shape> before;
+            for (auto it = ares->bodies.begin(); it != body; ++it) before.push_back(it->shape_local);
+            reply["document_selector"] = document_face_selector(std::move(placed), before);
+        }
+    }
     // The feature inside the component's own part that owns the picked face/edge, so the
     // host can highlight it in the component's nested feature list. The selector stays
     // component-local and owner-free (mate/PM consumers resolve it as before).
-    const std::string base_dir = component_source_base(s);
-    const std::string owner = component_pick_owner(s.doc, base_dir, abody, kind, topo_id);
+    const auto index = static_cast<std::size_t>(body - ares->bodies.begin());
+    const std::string owner = owners_for_solve(s, index, kind, {topo_id}).front();
     if (!owner.empty()) reply["owner_feature"] = owner;
     return reply;
 }
@@ -175,7 +221,11 @@ json doc_resolve_pick(const std::string& doc_id, int body_id, const std::string&
         throw OpError("invalid_op", "No live " + kind + " " + std::to_string(topo_id) +
                       " on body " + std::to_string(body_id) + "; select the geometry again.",
                       {{"reason", "invalid pick"}, {"body_id", body_id}, {"topo_id", topo_id}});
-    return json{{"selector", sel}};
+    json reply{{"selector", sel}};
+    if (kind == "face" && body_id > 1)
+        reply["document_selector"] = document_face_selector(
+            std::move(sel), {displayed.shapes.begin(), displayed.shapes.begin() + (body_id - 1)});
+    return reply;
 }
 
 // SolidWorks "fillet a whole face": the host expands a face pick into the face's edge ids, then
@@ -278,8 +328,7 @@ namespace session_detail {
 // TShapes (compile checkpoints and display meshes retain these same shapes).
 double sim_bbox_diag(const TopoDS_Shape& shape) {
     try {
-        Bnd_Box box;
-        BRepBndLib::AddOptimal(shape, box, Standard_False);
+        const Bnd_Box box = ::geom::optimal_box(shape, true);
         if (box.IsVoid()) return 100.0;
         double xmin, ymin, zmin, xmax, ymax, zmax;
         box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
@@ -595,6 +644,11 @@ json doc_query(const std::string& doc_id, const json& query_in) {
         admitted = &admitted_set;
     }
     QueryCache& cache = measurements_for_solve(s).queries;
+    try {
+        resolve_near_exprs(query, env_from_doc(s.doc));
+    } catch (const std::exception& e) {
+        throw OpError("invalid_op", e.what());
+    }
     QueryPicks qp = resolve_geom_query(shape, query, admitted, true, &cache);
     if (!qp.error.empty())
         throw OpError("invalid_op", qp.error);
@@ -631,7 +685,6 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             (body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
                           : whole_faces.Extent() == total_faces &&
                             whole_edges.Extent() == total_edges);
-        const std::string base_dir = component_source_base(s);
         // A roster can contain thousands of matches for one native part. Group
         // by placement and kind without changing selector order or query numbering.
         std::map<std::pair<std::size_t, std::string>, std::vector<json*>> groups;
@@ -660,8 +713,7 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             std::vector<int> ids;
             ids.reserve(rows.size());
             for (const auto* row : rows) ids.push_back(row->at("topo").get<int>());
-            const auto owners = component_pick_owners(s.doc, base_dir, bodies[key.first],
-                                                       key.second, std::move(ids));
+            const auto owners = owners_for_solve(s, key.first, key.second, ids);
             for (std::size_t i = 0; i < rows.size(); ++i)
                 if (!owners[i].empty()) (*rows[i])["owner_feature"] = owners[i];
         }
@@ -1045,6 +1097,21 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // The resolved face in doc_resolve_pick's numbering, for a viewer to highlight. A stored
+    // study holds the numbers of the original click, and a rebuild can renumber the faces.
+    {
+        const std::vector<TopoDS_Shape> bodies = gather_export_shapes(s);
+        int topo = *rr.index + 1;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            const int faces = face_count(bodies[i]);
+            if (topo <= faces) {
+                const int body = s.is_assembly() ? s.asm_result->bodies[i].body_id : int(i) + 1;
+                result["pick"] = {{"body", body}, {"topo", topo}};
+                break;
+            }
+            topo -= faces;
+        }
+    }
     // Exact BRep area of the face: a thermal study compares it with the mesh boundary
     // its flux or film is integrated over (fea_run.cpp, loaded-area check).
     {
