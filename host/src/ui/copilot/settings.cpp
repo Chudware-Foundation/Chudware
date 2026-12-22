@@ -6,6 +6,7 @@
 #include "../web_capabilities.h"    // ui::webGapReason — subscription sign-in is not a web path
 #include "../omp_descriptors.h" // ui::parseOmp* — Omp worker payload parsing
 #include "../settings_modal.h"       // SettingsRoute deep links
+#include "agent/egress.h"
 #ifdef __EMSCRIPTEN__
 #include "core/jobs.h"
 #endif
@@ -336,7 +337,7 @@ bool drawFreeAiProviderCard(AppState& st) {
     dimText("Aggregates free tiers from ~28 cloud AI providers behind one OpenAI-compatible "
             "endpoint + one unified key. Runs on YOUR machine (or a box you control) and "
             "forwards requests to real cloud providers over the internet \xe2\x80\x94 blocked "
-            "in Offline (ITAR) mode regardless of how local its own endpoint looks.");
+            "in Offline mode regardless of how local its own endpoint looks.");
     if (active) {
         ImGui::TextUnformatted("Router endpoint (base URL)");
         ImGui::SetNextItemWidth(-1);
@@ -464,7 +465,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         // A preset bundles the service base URL + model id; credentials edited below.
         ImGui::TextUnformatted("Service / model preset");
         dimText("OpenRouter (one key, many models — paid hub), Alibaba Cloud (DashScope) Qwen, "
-                "and the official DeepSeek API. CLOUD providers — Offline (ITAR) mode refuses them.");
+                "and the official DeepSeek API. CLOUD providers — Offline mode refuses them.");
         const auto& cps = ui::cloudPresets();
         std::vector<const char*> plabels;
         plabels.push_back("(choose a preset\xe2\x80\xa6)");
@@ -573,7 +574,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         // base URL; the weights must already be loaded in the local server.
         if (!useGguf) {
             ImGui::TextUnformatted("Quick preset");
-            dimText("Open-weight, self-hostable models recommended for the copilot (ITAR-safe). "
+            dimText("Open-weight, self-hostable models recommended for the copilot. "
                     "Fills the model id, vision flag, and a default base URL. The weights must "
                     "already be loaded in your local server.");
             const auto& presets = ui::localPresets();
@@ -1144,9 +1145,15 @@ void drawAISettingsBody(AppState& st, bool busy) {
         if (checkFlow(true, "q_vision", "Vision", &s.vision,
                       "Send viewport screenshots so the model can see the part."))
             changed = true;
-        if (checkFlow(false, "q_offline", "Offline (local only)", &s.offlineMode,
-                      "Refuse any cloud provider; only a local endpoint is used."))
+        const bool forced = chudware::agent::machine_network_locked();
+        bool offline = forced || s.offlineMode;
+        if (checkFlow(false, "q_offline", "Offline (local only)", &offline,
+                      forced ? "Set by your organization: Chudware contacts this computer only."
+                             : "Contact this computer only: local models, no updates, downloads "
+                               "or web pages. Restart Chudware after changing it.") && !forced) {
+            s.offlineMode = offline;
             changed = true;
+        }
         checkFlow(false, "q_thoughts", "Show thoughts", &gShowThinking,
                   "Show the assistant's reasoning inline (this session only).");
     }

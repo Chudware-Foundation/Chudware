@@ -11,6 +11,8 @@
 #include <shlobj.h>
 #include <bcrypt.h>
 #include <shellapi.h>
+#include <appmodel.h>
+#include <shobjidl_core.h>
 
 #include <nlohmann/json.hpp>
 
@@ -482,7 +484,56 @@ void removeFinishedWindowsUpdates() {
 }
 
 // installer, executable, install root, session id, version, pid of the closing app, [document]
+namespace {
+// Whether the package's installed version is another one than `before`.
+bool packageChanged(const std::wstring& family, const std::wstring& before) {
+    UINT32 count = 0, length = 0;
+    if (GetPackagesByPackageFamily(family.c_str(), &count, nullptr, &length, nullptr) != ERROR_INSUFFICIENT_BUFFER)
+        return false;
+    std::vector<wchar_t*> names(count);
+    std::vector<wchar_t> buffer(length);
+    if (GetPackagesByPackageFamily(family.c_str(), &count, names.data(), &length, buffer.data()) != ERROR_SUCCESS)
+        return false;
+    return std::any_of(names.begin(), names.begin() + count, [&](const wchar_t* name) { return before != name; });
+}
+
+// --reopen-store APP PACKAGE PID VERSION [DOCUMENT]: opens the Microsoft Store version after its
+// update; startStoreReopener() starts this.
+int reopenStoreApp(int argc, wchar_t** argv) {
+    if (argc != 6 && argc != 7) return 2;
+    const std::wstring app = argv[2], before = argv[3];
+    const std::wstring family = app.substr(0, app.find(L'!'));
+    if (UniqueHandle process{OpenProcess(SYNCHRONIZE, FALSE, wcstoul(argv[4], nullptr, 10))})
+        WaitForSingleObject(process.get(), INFINITE);
+
+    const UpdateWindow window(argv[5]);
+    // The app was closed for an install that is already downloaded. If that never finishes, the
+    // old version opens.
+    for (int i = 0; i < 5 * 60 * 2 && !packageChanged(family, before); ++i) Sleep(500);
+
+    const std::wstring document = argc == 7 ? quote(argv[6]) : std::wstring();
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 3;
+    HRESULT opened = E_FAIL;
+    for (int i = 0; i < 60 * 2 && FAILED(opened); ++i) {  // not yet possible right after the install
+        IApplicationActivationManager* manager = nullptr;
+        opened = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
+                                  IID_PPV_ARGS(&manager));
+        if (SUCCEEDED(opened)) {
+            DWORD pid = 0;
+            CoAllowSetForegroundWindow(manager, nullptr);
+            opened = manager->ActivateApplication(app.c_str(), document.empty() ? nullptr : document.c_str(),
+                                                  AO_NONE, &pid);
+            manager->Release();
+        }
+        if (FAILED(opened)) Sleep(500);
+    }
+    CoUninitialize();
+    return SUCCEEDED(opened) ? 0 : 4;
+}
+}  // namespace
+
 int runWindowsUpdateHelper(int argc, wchar_t** argv) {
+    if (argc > 1 && std::wstring(argv[1]) == L"--reopen-store") return reopenStoreApp(argc, argv);
     if (argc != 7 && argc != 8) return 2;
     const fs::path installer = argv[1], executable = argv[2], claimedRoot = argv[3];
     const std::wstring sessionId = argv[4];

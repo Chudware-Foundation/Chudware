@@ -196,7 +196,7 @@ def _assign(tree: dict[str, Any], key: str, value: Any) -> None:
     node[leaf] = value
 
 
-def _load(path: Path) -> dict[str, Any]:
+def load_file(path: Path) -> dict[str, Any]:
     import yaml  # deferred: only settings reads/writes need it
 
     try:
@@ -234,7 +234,7 @@ def ensure_layer() -> str:
     """Create the layer with Chudware's defaults, or add any default it lacks; its path."""
     path = layer_path()
     with _lock:
-        tree = _load(path)
+        tree = load_file(path)
         if _fill(tree) or not path.is_file():
             _store(path, tree)
     return str(path)
@@ -243,7 +243,7 @@ def ensure_layer() -> str:
 def _write_layer(key: str, value: Any) -> None:
     path = layer_path()
     with _lock:
-        tree = _load(path)
+        tree = load_file(path)
         _fill(tree)
         _assign(tree, key, value)
         _store(path, tree)
@@ -252,7 +252,7 @@ def _write_layer(key: str, value: Any) -> None:
 def layer_value(key: str) -> Any:
     """The value the layer holds for ``key`` (None if it holds none)."""
     with _lock:
-        return _lookup(_load(layer_path()), key)
+        return _lookup(load_file(layer_path()), key)
 
 
 # --------------------------------------------------------------------------- operations

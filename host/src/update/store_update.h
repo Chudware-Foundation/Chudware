@@ -12,8 +12,8 @@ struct StoreOffer {
 };
 
 // How the Microsoft Store version updates: the Store finds, downloads, verifies and installs the
-// package, and Windows closes the app for the install and opens it again. Functions rather than
-// direct calls, because the Store answers only an app it installed itself; tests pass their own.
+// package. Windows closes the app for that, and the update helper opens it again. Functions rather
+// than direct calls, because the Store answers only an app it installed itself; tests pass their own.
 // Each returns false with `error` set when it did not finish.
 struct StoreApi {
     std::function<bool(StoreOffer& offer, std::string& error)> check;
@@ -32,8 +32,9 @@ struct StoreApi {
 bool installedFromStore();
 StoreApi windowsStore();
 
-// Has Windows open the app again, with `document`, after it closed it to install an update.
-bool registerRestartAfterUpdate(const std::filesystem::path& document);
+// Starts the update helper, which opens the app with `document` once Windows closed it and
+// installed another version. Returns the helper's process handle, null when it did not start.
+void* startStoreReopener(const std::string& version, const std::filesystem::path& document);
 #endif
 
 }  // namespace chudware::update

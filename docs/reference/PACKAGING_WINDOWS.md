@@ -46,9 +46,10 @@ from the same generated version header.
   user) so the first launch is not where the setup happens: the worker's service modules load, the copilot runtime (omp) is installed at its official location
   (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
   installs every helper program. It starts no new download after 45 minutes and stops after
-  75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
-  the in-app updater uses) passes `--skip-tools`: it stops after 15 minutes and leaves the
-  helper programs to the app, so an update never waits for them.
+  75; the app finishes whatever is left at its next start. A silent install passes
+  `--skip-tools`: it stops after 15 minutes and leaves the helper programs to the app. A
+  silent install over an existing one is the in-app updater: it skips this setup, so the app
+  comes back sooner and finishes it in the background.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
   `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
   `wix extension add --global WixToolset.UI.wixext/5.0.2` and
@@ -147,7 +148,8 @@ The app also tells the user about a Store update instead of waiting for the Stor
 `host/src/update/store_update_windows.cpp` asks the Store at launch and once a day, has it
 download the package, and then offers "Restart to update" in a notice, in the status bar and in
 About. The restart goes through the usual save prompts, the Store installs the package, and
-Windows opens Chudware again with the document that was in front. If the user turned the Store's
+`chudware-update-helper.exe` opens Chudware again with the document that was in front; it runs from
+a temporary copy, because Windows ends every program of a package it updates. If the user turned the Store's
 automatic updates off, or the connection is metered, the download waits for that restart. Only a
 copy that the Store installed can do this: a package installed by hand is never offered updates,
 so the Store part can only be tried between two versions that are live in the Store or in a
@@ -242,6 +244,9 @@ results for engineering use.
 - [ ] The Start Menu has "Chudware" and "Uninstall Chudware" entries.
 - [ ] Uninstalling via "Apps & Features" runs `chudware-uninstall-helper.exe`, removes the
       manifest-owned files, and refuses (removing nothing) if the helper was modified.
+- [ ] Uninstalling also removes `%APPDATA%\Chudware\tools`, downloaded updates and update
+      backups (`updates` under `%APPDATA%\Chudware` and `%LOCALAPPDATA%\Chudware`) and
+      `%LOCALAPPDATA%\Chudware\cache`. Settings, chats and projects stay.
 - [ ] Developer path only: `install.ps1` from an unpacked payload provisions
       `%APPDATA%\Chudware\runtime\venv` and `python -m services.installer.provision --check`
       reports `"ready": true`.

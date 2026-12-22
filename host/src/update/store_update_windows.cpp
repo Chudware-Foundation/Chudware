@@ -8,6 +8,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <appmodel.h>
 #include <shobjidl_core.h>
 
 #include <winrt/Windows.ApplicationModel.h>
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <tuple>
+#include <vector>
 
 namespace chudware::update {
 namespace {
@@ -111,40 +113,39 @@ bool download(const std::function<void(int)>& percent, const std::function<bool(
     return false;
 }
 
-// Windows only opens an app again that ran for a minute, to stop restart loops.
-void waitUntilRestartable() {
-    FILETIME created{}, unused{}, now{};
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &unused, &unused, &unused)) return;
-    GetSystemTimeAsFileTime(&now);
-    const auto milliseconds = [](const FILETIME& t) {
-        return ((static_cast<ULONGLONG>(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000;
-    };
-    const ULONGLONG age = milliseconds(now) - std::min(milliseconds(now), milliseconds(created));
-    if (age < 62000) Sleep(static_cast<DWORD>(62000 - age));
-}
+// Stops the helper unless the update went through: this process then opens the app itself.
+struct Reopener {
+    void* process;
+    bool keep = false;
+    ~Reopener() {
+        if (!process) return;
+        if (!keep) TerminateProcess(process, 1);
+        CloseHandle(process);
+    }
+};
 
 bool install(const std::string& version, const std::filesystem::path& document,
              std::string& error) try {
     UpdateWindow window(std::wstring(version.begin(), version.end()));
-    waitUntilRestartable();
-    registerRestartAfterUpdate(document);
     const auto store = StoreContext::GetDefault();
     const auto updates = offeredUpdates(store);
     if (updates.Size() == 0) {
         error = "The Microsoft Store has no update to install";
         return false;
     }
+    Reopener reopener{startStoreReopener(version, document)};
+    if (!reopener.process) std::fprintf(stderr, "[update] Chudware will not open by itself after the update\n");
     if (store.CanSilentlyDownloadStorePackageUpdates()) {
         const auto silent = store.TrySilentDownloadAndInstallStorePackageUpdatesAsync(updates);
         finish(silent);
-        if (completed(silent.GetResults(), error)) return true;
+        if (completed(silent.GetResults(), error)) return reopener.keep = true;
     }
     // The Store asks the user itself, in a dialog over our window.
     winrt::check_hresult(store.as<IInitializeWithWindow>()->Initialize(
         static_cast<HWND>(window.handle())));
     const auto asked = store.RequestDownloadAndInstallStorePackageUpdatesAsync(updates);
     finish(asked);
-    return completed(asked.GetResults(), error);
+    return reopener.keep = completed(asked.GetResults(), error);
 } catch (const winrt::hresult_error& e) {
     error = storeError(e.code());
     return false;
@@ -159,11 +160,49 @@ bool installedFromStore() try {
     return false;  // not a package at all
 }
 
-bool registerRestartAfterUpdate(const std::filesystem::path& document) {
-    std::wstring arguments = document.empty() ? L"" : L"\"" + document.wstring() + L"\"";
-    if (arguments.size() >= RESTART_MAX_CMD_LINE) arguments.clear();
-    return SUCCEEDED(RegisterApplicationRestart(
-        arguments.c_str(), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT));
+// Windows does not open a packaged app again after an update, not even one that called
+// RegisterApplicationRestart, and it ends every process of the package. So the helper runs from a
+// copy outside the package, told to leave it (tested by updating a package on Windows Server 2025).
+void* startStoreReopener(const std::string& version, const std::filesystem::path& document) {
+    namespace fs = std::filesystem;
+    wchar_t self[MAX_PATH]{}, package[PACKAGE_FULL_NAME_MAX_LENGTH + 1]{}, app[APPLICATION_USER_MODEL_ID_MAX_LENGTH]{};
+    UINT32 packageSize = ARRAYSIZE(package), appSize = ARRAYSIZE(app);
+    const DWORD length = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (!length || length == MAX_PATH || GetCurrentPackageFullName(&packageSize, package) != ERROR_SUCCESS ||
+        GetCurrentApplicationUserModelId(&appSize, app) != ERROR_SUCCESS)
+        return nullptr;
+    // removeFinishedWindowsUpdates() deletes this folder at a later launch.
+    std::error_code ec;
+    const fs::path name = L"chudware-update-helper.exe";
+    const fs::path folder = fs::temp_directory_path(ec) /
+        (L"chudware-update-store-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (ec || !fs::create_directory(folder, ec) ||
+        !fs::copy_file(fs::path(self).parent_path() / name, folder / name, ec))
+        return nullptr;
+
+    std::wstring command = L"\"" + (folder / name).wstring() + L"\" --reopen-store " + app + L" " + package +
+                           L" " + std::to_wstring(GetCurrentProcessId()) + L" \"" +
+                           std::wstring(version.begin(), version.end()) + L"\"";
+    if (!document.empty()) command += L" \"" + document.wstring() + L"\"";  // a file, so no quote or final backslash
+
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<unsigned char> storage(size);
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof startup;
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size)) return nullptr;
+    DWORD policy = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
+    PROCESS_INFORMATION process{};
+    const bool started =
+        UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
+                                  &policy, sizeof policy, nullptr, nullptr) &&
+        CreateProcessW((folder / name).c_str(), command.data(), nullptr, nullptr, FALSE,
+                       EXTENDED_STARTUPINFO_PRESENT, nullptr, folder.c_str(), &startup.StartupInfo, &process);
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if (!started) return nullptr;
+    CloseHandle(process.hThread);
+    return process.hProcess;
 }
 
 StoreApi windowsStore() { return {check, download, install}; }

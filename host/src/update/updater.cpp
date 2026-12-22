@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "agent/egress.h"
 #include "agent/http.h"
 #include "security/integrity.h"
 #include "security/mldsa65.h"
@@ -712,6 +713,11 @@ struct Updater::Impl {
     }
 
     bool checkStore() {
+        if (agent::network_locked()) {
+            storeReady = false;
+            setStatus(State::Idle, nullptr, agent::kEgressBlocked);
+            return true;
+        }
         StoreOffer offer;
         std::string error;
         if (!store.check(offer, error)) {
@@ -951,6 +957,7 @@ struct Updater::Impl {
             error = "could not create temporary update download";
             return false;
         }
+        if (!agent::egress_allowed(manifest.url)) { error = agent::kEgressBlocked; return false; }
 #if defined(_WIN32)
         // WinHTTP streaming implementation is kept local so an installer-sized
         // artifact is never accumulated in memory by agent::http_get.
@@ -1086,6 +1093,10 @@ struct Updater::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             version = currentVersion;
             executable = executablePath;
+        }
+        if (!agent::egress_allowed(manifestUrl())) {
+            setStatus(State::Idle, nullptr, agent::kEgressBlocked);
+            return true;
         }
         const auto response = agent::http_get(manifestUrl(), {}, 8000);
         if (response.status == 404) {
@@ -1275,8 +1286,9 @@ ApplyResult Updater::applyStagedAndRestart() {
     }
     ApplyResult result;
     if (impl_->store.install) {
-        std::string error;
-        result = impl_->store.install(impl_->storeVersion, document, error)
+        std::string error = agent::kEgressBlocked;  // offline mode may be newer than the offer
+        result = !agent::network_locked() &&
+                         impl_->store.install(impl_->storeVersion, document, error)
             ? ApplyResult::Relaunching : ApplyResult::Failed;
         if (result == ApplyResult::Failed)
             std::fprintf(stderr, "[update] not installed: %s\n", error.c_str());

@@ -60,6 +60,7 @@
 #include "../../services/ipc/ipc_transport.h"
 #include "../../services/ipc/ipc_private.h"
 #include "../../services/worker/cpp_core.h"
+#include "agent/egress.h"
 #include "autosave.h"
 #include "build_info.h"
 #include "hostd_log.h"
@@ -755,6 +756,7 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path executable = selfPath();
+    if (!cell) chudware::agent::lock_down_child_environment();
     // Before the engine loads, which may read these.
     if (!cell) chudware::platform::exposeManagedTools(executable);
     // Every package installs hostd beside the GUI, whose assets/ carries the materials
