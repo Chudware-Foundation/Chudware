@@ -9,35 +9,44 @@ from .cad_common import _doc, _dumps, _err, cb, resolve_agent_path
 
 def probe_vtu(path: str, point_mm: list) -> dict:
     """Interpolate point-data at a world-coordinate point inside the solved mesh."""
+    return probe_vtu_points(path, [point_mm])[0]
+
+
+def probe_vtu_points(path: str, points_mm: list) -> list:
+    """probe_vtu for several points; the file, seconds to parse, is read once."""
     import pyvista as pv
     import numpy as np
 
-    if not isinstance(point_mm, (list, tuple)) or len(point_mm) != 3:
-        raise ValueError("point_mm must contain three finite coordinates in mm")
-    point = [float(x) for x in point_mm]
-    if not all(math.isfinite(x) for x in point):
-        raise ValueError("point_mm must contain three finite coordinates in mm")
+    points = []
+    for point_mm in points_mm:
+        if not isinstance(point_mm, (list, tuple)) or len(point_mm) != 3:
+            raise ValueError("point_mm must contain three finite coordinates in mm")
+        point = [float(x) for x in point_mm]
+        if not all(math.isfinite(x) for x in point):
+            raise ValueError("point_mm must contain three finite coordinates in mm")
+        points.append(point)
     path = resolve_agent_path(path, "vtu_path")
     if not path.lower().endswith(".vtu"):
         raise ValueError("vtu_path must name a VTU field written by the solver")
     mesh = pv.read(path)
-    sampled = pv.PolyData(np.asarray([point], dtype=float)).sample(mesh)
-    if not sampled.point_data.get("vtkValidPointMask", [0])[0]:
-        raise ValueError("point_mm is outside the VTU mesh; no field value can be interpolated")
-    fields = {}
-    for source, name in (("von_mises", "von_mises_mpa"),
-                         ("factor_of_safety", "factor_of_safety"),
-                         ("displacement", "displacement_mm")):
-        if source not in mesh.point_data:
-            continue
-        value = sampled.point_data[source][0]
-        value = value.tolist() if hasattr(value, "tolist") else float(value)
-        fields[name] = value
-    if not fields:
+    sampled = pv.PolyData(np.asarray(points, dtype=float)).sample(mesh)
+    valid = sampled.point_data.get("vtkValidPointMask", [0] * len(points))
+    for point, inside in zip(points, valid):
+        if not inside:
+            raise ValueError(f"point_mm {point} is outside the VTU mesh; no field value can be "
+                             "interpolated")
+    names = [(source, name) for source, name in (("von_mises", "von_mises_mpa"),
+                                                 ("factor_of_safety", "factor_of_safety"),
+                                                 ("displacement", "displacement_mm"))
+             if source in mesh.point_data]
+    if not names:
         raise ValueError("VTU contains none of the supported FEA point fields")
-    return {"ok": True, "vtu_path": path, "point_mm": point, "fields": fields,
-            "method": "element interpolation of VTU point data",
-            "note": "A sampled FoS may be solver-capped at 15; stress can be mesh-sensitive."}
+    return [{"ok": True, "vtu_path": path, "point_mm": point,
+             "fields": {name: np.asarray(sampled.point_data[source][i]).tolist()
+                        for source, name in names},
+             "method": "element interpolation of VTU point data",
+             "note": "A sampled FoS may be solver-capped at 15; stress can be mesh-sensitive."}
+            for i, point in enumerate(points)]
 
 
 def attribute_hot_spots(doc_id: str, spots: list, radius_mm: float) -> tuple:
@@ -397,7 +406,7 @@ def register_fea_probe(mcp) -> None:
             if points is not None:
                 if not isinstance(points, list) or not 1 <= len(points) <= 100:
                     raise ValueError("points must be a list of 1 to 100 XYZ points.")
-                result = {"ok": True, "samples": [probe_vtu(path, p) for p in points]}
+                result = {"ok": True, "samples": probe_vtu_points(path, points)}
             elif point_mm is not None:
                 result = probe_vtu(path, point_mm)
             else:
