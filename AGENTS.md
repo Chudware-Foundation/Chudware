@@ -56,17 +56,19 @@ Compute on the build machines is the bottleneck. These rules come before the res
 2. **No full or long builds for a single change.** Run `scripts/check.py`, build the smallest
    target that covers the change and run its targeted tests. A change that would need a full,
    gate, LTO or release build to check goes to the merge train as it is, with that stated in the
-   PR.
+   PR. Run one build per build folder, at `-j3` or less on a shared machine, and start no long job
+   on a machine that is running a release.
 3. **Hand off and move on.** Push the branch, open the PR, then message the merge-train session
    with its number, head commit, test results and risks. Don't wait for a full build or merge it
    yourself. Coordinate by session message, not on GitHub: no queue labels, coordination comments
    or status notes there.
-4. **One merge-train session at a time** takes those PRs as a batch, builds them together once in
-   its persistent trees, fixes or sends back what breaks, lands the batch on `master`, and from
-   time to time builds or releases from it. It also checks the open PRs when it assembles a
-   batch, for work from anyone who can't message it.
-5. **Use the machines between builds.** The merge train installs each batch build on the test
-   machines, so it can be evaluated by hand while nothing is compiling.
+4. **One session merges and one session builds.** The merge-train session reviews the open PRs,
+   including any from people who can't message it, and lands them on `master` as a batch. The
+   build session then builds and tests the combined `master` once, with both gates, traces what
+   broke to its PR and has it fixed or reverted. Only the build session runs gates, batch builds
+   and releases, and it decides when each machine is used.
+5. **Use the machines between builds.** The build session installs batch builds on the test
+   machines, so they can be evaluated by hand while nothing is compiling.
 
 ## Build and test
 
