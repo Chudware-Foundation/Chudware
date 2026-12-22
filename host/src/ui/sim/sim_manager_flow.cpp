@@ -891,21 +891,22 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     takeFocus("flow");
     if (kit::cardBegin("flow", "Flow", "flow_arrow")) {
       const bool pickingDirection = armedWell_ == kArmFlowDirection;
-      const bool canPick = !runUi().running && !st.rpc.interactionBusy() &&
-                           !meshPreviewPending_;
-      if (kit::secondaryButton(
-              pickingDirection ? "Cancel face pick###pick_inlet"
-                               : "Pick inlet face###pick_inlet",
-              canPick, canPick ? nullptr : "Wait for the active operation to finish.",
-              ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+      const bool canPick = !runUi().running && !meshPreviewPending_;
+      const char *busy = canPick ? nullptr : "Wait for the active operation to finish.";
+      const ImVec2 wide(ImGui::GetContentRegionAvail().x, 0);
+      if (pickingDirection
+              ? kit::primaryButton("Cancel face pick###pick_inlet", canPick, busy, wide)
+              : kit::secondaryButton("Pick inlet face###pick_inlet", canPick, busy, wide)) {
         armedWell_ = pickingDirection ? -1 : kArmFlowDirection;
+        if (!pickingDirection)
+          takeSelection(st); // a face selected first sets the direction at once
       }
-      kit::itemTooltip("Click a model face to flow along its normal. "
+      kit::itemTooltip("Click the model face the flow runs straight into. "
                        "Resets angle of attack and sideslip to zero.");
       if (armedWell_ == kArmFlowDirection)
-        kit::inlineStatus("Click an inlet face in the viewport.", kit::Tone::Info);
+        kit::inlineStatus("Click the face the flow runs into. Esc to cancel.", kit::Tone::Info);
       if (s.flowUseFaceDirection)
-        kit::dimText("Base direction comes from the picked face normal. "
+        kit::dimText("The flow runs into the picked face. "
                      "Choose an axis below to replace it.");
       {
         kit::FieldGroup g("fields", "Angle of attack");

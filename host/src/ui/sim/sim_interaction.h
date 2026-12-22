@@ -36,8 +36,11 @@ inline bool validFace(const nlohmann::json& selector, std::uint32_t body, std::u
         return false;
     return true;
 }
-inline void faceDragSource(const std::string& docId, const nlohmann::json& selector,
+inline void faceDragSource(const std::string& docId, nlohmann::json selector,
                            std::uint32_t body, std::uint32_t topo, const char* label) {
+    // A rebuild can renumber the face since the selector was stamped.
+    if (selector.is_object() && selector.contains("_pick"))
+        selector["_pick"] = {{"body", body}, {"topo", topo}};
     if (docId.empty() || !validFace(selector, body, topo) ||
         !ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover |
                                     ImGuiDragDropFlags_SourceAllowNullID)) return;

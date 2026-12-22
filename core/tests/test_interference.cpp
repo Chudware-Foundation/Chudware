@@ -28,7 +28,11 @@
 #include "doc/session.h"
 #include "doc/formats.h"
 #include "doc/validate.h"
+#include "geom/minimum_distance.h"
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
@@ -41,6 +45,7 @@
 #include <BRep_Builder.hxx>
 #include <BRepTools.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Compound.hxx>
@@ -761,6 +766,82 @@ TEST_CASE("eval_interference: a repeated check recomputes only the pairs that ch
     chudware::doc::doc_close(fresh_id);
 }
 
+TEST_CASE("eval_interference: a repeated check reuses parts at a rounded placement") {
+    IntegrityFixtureFile block{std::filesystem::temp_directory_path() / "rounded_block.brep"};
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), block.path.string().c_str()));
+    // Two decimals of a 45 degree turn: 1% smaller than a rotation leaves the part.
+    const auto at = [](double x) {
+        return json::array({0.70,-0.70,0,x, 0.70,0.70,0,0, 0,0,1,0, 0,0,0,1});
+    };
+    const std::string id = doc_new("assembly", "RoundedPlacement").at("doc_id");
+    json ops = json::array();
+    for (const double x : {0.0, 5.0, 30.0})
+        ops.push_back({{"op", "asm_insert_component"}, {"fixed", true}, {"transform", at(x)},
+                       {"source", {{"path", block.path.string()}}}});
+    const json ids = doc_apply_ops(id, -1, ops, false).at("id_map");
+    json first = doc_eval_interference(id, json::object());
+    REQUIRE_MESSAGE(first.at("complete") == true, first.dump());
+    CHECK(first.at("interferences").size() == 1);
+    CHECK(first.at("pairs_reused") == 0);
+    json again = doc_eval_interference(id, json::object());
+    CHECK(again.at("pairs_reused") == 3);
+    first.erase("pairs_reused");
+    again.erase("pairs_reused");
+    CHECK(again == first);
+    doc_apply_ops(id, -1, json::array({{{"op", "asm_edit_component"}, {"id", ids.at("$1")},
+                                        {"transform", at(-60)}}}), false);
+    const json moved = doc_eval_interference(id, json::object());
+    CHECK(moved.at("pairs_reused") == 1);
+    CHECK(moved.at("interferences").empty());
+    chudware::doc::doc_close(id);
+}
+
+TEST_CASE("eval_interference: solids whose surfaces never meet are apart or one inside the other") {
+    const auto box = [](double x, double y, double z, double size) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), size, size, size).Shape();
+    };
+    // A closed housing with a 20 mm cavity, and a solid block of the same size.
+    const TopoDS_Shape housing =
+        BRepAlgoAPI_Cut(box(0, 0, 0, 30), box(5, 5, 5, 20)).Shape();
+    const struct { const char* name; TopoDS_Shape shape; } parts[] = {
+        {"housing", housing}, {"block", box(100, 0, 0, 30)},
+        // Two loose solids: one in the cavity, one far from everything.
+        {"loose", interference_compound({box(12, 12, 12, 4), box(12, 60, 12, 4)})},
+        // Buried in the block and in the wall of the housing, touching no surface.
+        {"buried", interference_compound({box(112, 12, 12, 4), box(1, 1, 1, 2)})}};
+    std::vector<std::unique_ptr<IntegrityFixtureFile>> files;
+    json ops = json::array();
+    for (const bool reversed : {false, true}) {
+        CAPTURE(reversed);
+        ops = json::array();
+        for (int k = 0; k < 4; ++k) {
+            const auto& part = parts[reversed ? 3 - k : k];
+            files.push_back(std::make_unique<IntegrityFixtureFile>(IntegrityFixtureFile{
+                std::filesystem::temp_directory_path() / (std::string("apart_") + part.name + ".brep")}));
+            REQUIRE(BRepTools::Write(part.shape, files.back()->path.string().c_str()));
+            ops.push_back({{"op", "asm_insert_component"}, {"fixed", true}, {"name", part.name},
+                           {"source", {{"path", files.back()->path.string()}}}});
+        }
+        const std::string id = doc_new("assembly", "Apart").at("doc_id");
+        doc_apply_ops(id, -1, ops, false);
+        for (const char* mode : {"exact", "threshold"}) {
+            CAPTURE(mode);
+            const json report = doc_eval_interference(id, {{"clearance_mode", mode}});
+            REQUIRE_MESSAGE(report.at("complete") == true, report.dump());
+            CHECK(report.at("pairs_checked") == 6);
+            std::map<std::set<std::string>, double> volume;
+            for (const json& row : report.at("interferences"))
+                volume[{row.at("a").get<std::string>(), row.at("b").get<std::string>()}] =
+                    row.at("volume");
+            REQUIRE(volume.size() == 2);
+            CHECK(volume.at({"block", "buried"}) == doctest::Approx(64.0));
+            CHECK(volume.at({"housing", "buried"}) == doctest::Approx(8.0));
+        }
+        chudware::doc::doc_close(id);
+        files.clear();
+    }
+}
+
 // (2) box + boss + engulfing cut -> doc_eval_feature_overlap must report a boss_swallowed
 // pair (ok:false) and list the boss as a dead feature (the cut removes 100% of its tool
 // volume). Base [0,40]x[0,40]x[0,20]; Boss [15,25]x[15,25]x[15,25] merged in (adds the
@@ -1070,6 +1151,51 @@ TEST_CASE("eval_interference: inconclusive threshold bounds require exact positi
     CHECK(pair.at("distance").get<double>() == doctest::Approx(1.2132034356).epsilon(1e-6));
     CHECK_FALSE(pair.contains("distance_lower_bound_mm"));
     CHECK((pair.value("warning", std::string()) == "below min clearance") == below_minimum);
+}
+
+TEST_CASE("minimum distance equals OCCT's extrema at any placement") {
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-10, -6, -4), 20, 12, 8).Shape();
+    BRepFilletAPI_MakeFillet rounded(block);
+    for (TopExp_Explorer edge(block, TopAbs_EDGE); edge.More(); edge.Next())
+        rounded.Add(2.0, TopoDS::Edge(edge.Current()));
+    const TopoDS_Shape hollow = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(gp_Pnt(-9, -9, -9), 18, 18, 18).Shape(),
+        BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 8.0).Shape()).Shape();
+    const TopoDS_Shape crossed = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -9), gp_Dir(0, 0, 1)), 6.0, 18.0).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-9, 0, 1), gp_Dir(1, 0.2, 0)), 4.0, 18.0).Shape())
+        .Shape();
+    const TopoDS_Shape small = BRepPrimAPI_MakeSphere(1.5).Shape();
+    BRep_Builder builder;
+    TopoDS_Compound two;
+    builder.MakeCompound(two);
+    builder.Add(two, small);
+    builder.Add(two, BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 5, 0), gp_Dir(1, 1, 0)), 3, 0, 6).Shape());
+    const std::vector<TopoDS_Shape> shapes = {
+        block, rounded.Shape(), hollow, crossed, small,
+        BRepPrimAPI_MakeTorus(9.0, 2.0).Shape(), two};
+    int apart = 0, touching = 0;
+    for (std::size_t i = 0; i < shapes.size(); ++i)
+        for (std::size_t j = 0; j < shapes.size(); ++j)
+            for (int pose = 0; pose < 6; ++pose) {
+                // From nested and crossing to well apart, each turned another way.
+                gp_Trsf turn, shift;
+                turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1.0, 0.3 * pose, 0.7)),
+                                 0.4 * pose + 0.3 * i);
+                shift.SetTranslation(gp_Vec(8.0 * pose, 3.0 * pose, -2.0 * pose));
+                const TopoDS_Shape b = shapes[j].Moved(TopLoc_Location(shift * turn));
+                CAPTURE(i);
+                CAPTURE(j);
+                CAPTURE(pose);
+                BRepExtrema_DistShapeShape occt(shapes[i], b);
+                REQUIRE(occt.IsDone());
+                const double d = geom::minimum_distance(geom::DistanceOperand(shapes[i]),
+                                                        geom::DistanceOperand(b));
+                CHECK(std::abs(d - occt.Value()) < 2e-7);
+                ++(occt.Value() > 1e-6 ? apart : touching);
+            }
+    CHECK(apart > 100);
+    CHECK(touching > 40);
 }
 
 TEST_CASE("eval_interference: proven-disjoint boundary distance agrees with full-solid extrema") {

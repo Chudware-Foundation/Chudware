@@ -584,6 +584,16 @@
     "right": "read",
     "scope": "actor"
   },
+  "design_calc": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "design_calc_list": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "detach_doc": {
     "cell": "allow",
     "right": "read",

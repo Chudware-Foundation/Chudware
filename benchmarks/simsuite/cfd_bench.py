@@ -315,7 +315,7 @@ def _bench_foam_cht_case_gen() -> dict:
                                        solid_kappa=200.0, power_w=20.0)
         gen = time.time() - t1
         nfiles = sum(1 for f in Path(d).rglob("*") if f.is_file())
-        ok = info.conjugate and info.app == "chtMultiRegionFoam" and nfiles > 10
+        ok = info.conjugate and info.app == "chtMultiRegionSimpleFoam" and nfiles > 10
         return _case("foam_cht_case_gen", setup_s=setup, solve_s=gen,
                      total_s=time.time() - t0, metric=float(nfiles), ref=None,
                      status="ok" if ok else "fail",

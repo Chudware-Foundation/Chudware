@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -178,3 +180,111 @@ def test_linux_runner_env_var_root(monkeypatch):
     # PATH may already carry a real OpenFOAM; only assert when the stub is what resolves.
     if not fr.LinuxRunner()._probe(""):
         assert r.available() is True
+
+
+def _checked_by(monkeypatch, verdict):
+    """Replace the live flow check with ``verdict(install root)``; returns the roots checked."""
+    checked = []
+
+    def check_build(run):
+        root = run.__self__._bashrc.removesuffix("/etc/bashrc")
+        checked.append(root)
+        if not verdict(root):
+            raise fr.FoamError("simpleFoam", -1, "channel flow reads 0.557, exact 1")
+
+    monkeypatch.setitem(sys.modules, "services.sim.foam_check",
+                        types.SimpleNamespace(check_build=check_build))
+    return checked
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_a_bad_build_is_refused_every_time_with_a_reason(tmp_path, monkeypatch):
+    from services.sim import openfoam
+
+    runner = fr.LinuxRunner(root=str(_stub_install(tmp_path / "bad")))
+    monkeypatch.setattr(openfoam, "get_runner", lambda: runner)
+    _checked_by(monkeypatch, lambda root: False)
+    for _ in range(2):
+        with pytest.raises(fr.FoamError, match="0.557.*bad/etc/bashrc.*Chudware sets it up"):
+            openfoam._require_runner()
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_a_bad_build_gives_way_to_the_one_setup_installed(tmp_path, monkeypatch):
+    """The user need not remove a bad package: the official build in the tools folder is used."""
+    bad = _stub_install(tmp_path / "bad")
+    good = _stub_install(tmp_path / "tools/openfoam" / fr._MANAGED_PROJECT)
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(bad))
+    checked = _checked_by(monkeypatch, lambda root: root == str(good))
+    runner = fr.LinuxRunner()
+    runner.require_sound()
+    assert checked == [str(bad), str(good)]
+    assert str(good) in runner.version()
+    runner.require_sound()
+    assert len(checked) == 2
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_a_good_build_is_checked_once_until_its_library_changes(tmp_path, monkeypatch):
+    root = _stub_install(tmp_path / "of")
+    library = root / "libturbulenceModels.so"
+    library.write_bytes(b"one")
+    with open(root / "etc/bashrc", "a") as rc:
+        rc.write(f"export FOAM_LIBBIN={root}\n")
+    monkeypatch.setattr("services.paths.appdata_root", lambda: tmp_path / "data")
+    checked = _checked_by(monkeypatch, lambda root: True)
+    for _ in range(2):                              # two jobs, each its own process
+        fr.LinuxRunner(root=str(root)).require_sound()
+    assert len(checked) == 1
+    library.write_bytes(b"another build")
+    fr.LinuxRunner(root=str(root)).require_sound()
+    assert len(checked) == 2
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_parallel_runs_use_the_unpacked_mpi(tmp_path, monkeypatch):
+    """The managed packages were built for /usr; Open MPI must be told where it really is."""
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
+    _stub_install(tmp_path / "tools/openfoam" / fr._MANAGED_PROJECT)
+    launcher = tmp_path / "tools/openfoam/usr/bin/mpirun.openmpi"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text('#!/bin/sh\necho "$OPAL_PREFIX|$OMPI_MCA_mca_base_component_path|'
+                        '$OMPI_MCA_btl_vader_backing_directory|$*"\n')
+    launcher.chmod(0o755)
+    lines: list[str] = []
+    fr.LinuxRunner().run(str(tmp_path), "simpleFoam", np=2, on_line=lines.append)
+    usr = tmp_path / "tools/openfoam/usr"
+    assert lines == [f"{usr}|{usr}/lib/x86_64-linux-gnu/openmpi/lib/openmpi3|"
+                     f"{tmp_path}|-np 2 simpleFoam -parallel"]
+
+
+def test_windows_falls_back_to_the_build_setup_installed(tmp_path, monkeypatch):
+    """The same check runs on Windows; run here with its file layout, not with its programs."""
+    def native(root: Path) -> Path:
+        project = root / "OpenFOAM-v2412"
+        (project / "platforms/win64/bin").mkdir(parents=True)
+        (project / "platforms/win64/bin/simpleFoam.exe").touch()
+        return project
+
+    own, ours = native(tmp_path / "own"), native(tmp_path / "tools/openfoam")
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(tmp_path / "own"))
+    monkeypatch.setattr(fr.NativeRunner, "available", lambda self: self._checked or self._discover())
+    monkeypatch.setattr("services.paths.appdata_root", lambda: tmp_path / "data")
+    good = {str(ours)}
+
+    def check_build(run):
+        if run.__self__._proj_dir not in good:
+            raise fr.FoamError("simpleFoam", -1, "channel flow is wrong")
+
+    monkeypatch.setitem(sys.modules, "services.sim.foam_check",
+                        types.SimpleNamespace(check_build=check_build))
+    runner = fr.NativeRunner()
+    runner.require_sound()
+    assert (runner._proj_dir, list(runner._refused)) == (str(ours), [str(own)])
+
+    good.clear()                                    # nothing left to offer: say so plainly
+    with pytest.raises(fr.FoamError, match="wrong .*own fails too|own OpenFOAM fails too"):
+        fr.NativeRunner().require_sound()

@@ -745,6 +745,7 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "windows-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later AND LicenseRef-Microsoft-MPI",
@@ -949,6 +950,444 @@
       "feature": "Routes dense circuit boards automatically (ecad_autoroute engine='freerouting')."
     },
     {
+      "name": "ninja",
+      "title": "Ninja",
+      "platform": "linux-x86_64",
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "homepage": "https://ninja-build.org/",
+      "source": "https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.2.tar.gz",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+      "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6",
+      "size": 134040,
+      "unpacked": 291255,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "ninja",
+        "--version"
+      ],
+      "check_ok": "1.13.2",
+      "commands": [
+        "ninja"
+      ],
+      "feature": "Builds microcontroller firmware projects (with CMake and the Arm compiler)."
+    },
+    {
+      "name": "avrdude",
+      "title": "AVRDUDE",
+      "platform": "linux-x86_64",
+      "version": "8.3",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://github.com/avrdudes/avrdude",
+      "source": "https://github.com/avrdudes/avrdude/archive/refs/tags/v8.3.tar.gz",
+      "url": "https://github.com/avrdudes/avrdude/releases/download/v8.3/avrdude_v8.3_Linux_64bit.tar.gz",
+      "sha256": "ef7461a5e09d666dcbeedb9bcb451cb21d0f1ce1c885a6700462bb6c9518fb46",
+      "size": 3720526,
+      "unpacked": 13437910,
+      "archive": "tar.gz",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/avrdude",
+        "--version"
+      ],
+      "check_ok": "8.3",
+      "commands": [
+        "avrdude"
+      ],
+      "feature": "Programs Arduino Uno and other AVR boards."
+    },
+    {
+      "name": "probe-rs",
+      "title": "probe-rs",
+      "platform": "linux-x86_64",
+      "version": "0.32.0",
+      "license": "MIT OR Apache-2.0",
+      "homepage": "https://probe.rs/",
+      "source": "https://github.com/probe-rs/probe-rs/archive/refs/tags/v0.32.0.tar.gz",
+      "url": "https://github.com/probe-rs/probe-rs/releases/download/v0.32.0/probe-rs-tools-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "c2ccc46049e52a5d403ef212078cd637ecda55b662708327960558f83e851ff5",
+      "size": 22506272,
+      "unpacked": 147955583,
+      "archive": "tar.xz",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "probe-rs",
+        "--version"
+      ],
+      "check_ok": "0.32.0",
+      "commands": [
+        "probe-rs"
+      ],
+      "feature": "Programs and debugs Arm boards through a USB debug probe."
+    },
+    {
+      "name": "llama-cpp",
+      "title": "llama.cpp",
+      "platform": "linux-x86_64",
+      "version": "b9860",
+      "license": "MIT",
+      "homepage": "https://github.com/ggml-org/llama.cpp",
+      "source": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b9860.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b9860/llama-b9860-bin-ubuntu-x64.tar.gz",
+      "sha256": "b68e8072eb88d1cc8b8e9d6ea8237aae87b34c6d8bbffda958c870e4dc949714",
+      "size": 15851454,
+      "unpacked": 40342252,
+      "archive": "tar.gz",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "llama-server",
+        "--version"
+      ],
+      "check_ok": "9860",
+      "commands": [
+        "llama-server"
+      ],
+      "feature": "Runs an AI model on this computer, without an internet service."
+    },
+    {
+      "name": "arduino-cli",
+      "title": "Arduino CLI",
+      "platform": "linux-x86_64",
+      "version": "1.6.0",
+      "license": "GPL-3.0-only",
+      "homepage": "https://arduino.github.io/arduino-cli/",
+      "source": "https://github.com/arduino/arduino-cli/archive/refs/tags/v1.6.0.tar.gz",
+      "url": "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/arduino-cli_1.6.0_Linux_64bit.tar.gz",
+      "sha256": "321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250",
+      "size": 20111675,
+      "unpacked": 452309909,
+      "archive": "tar.gz",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "arduino-cli",
+        "version"
+      ],
+      "check_ok": "1.6.0",
+      "after": [
+        [
+          "arduino-cli",
+          "config",
+          "init",
+          "--overwrite",
+          "--dest-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli",
+          "config",
+          "set",
+          "directories.data",
+          "{dir}/data",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli",
+          "config",
+          "set",
+          "directories.downloads",
+          "{dir}/downloads",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli",
+          "core",
+          "install",
+          "arduino:avr",
+          "--skip-post-install",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ]
+      ],
+      "commands": [
+        "arduino-cli"
+      ],
+      "feature": "Compiles Arduino sketches."
+    },
+    {
+      "name": "openscad",
+      "title": "OpenSCAD",
+      "platform": "linux-x86_64",
+      "version": "2021.01",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://openscad.org/",
+      "source": "https://files.openscad.org/openscad-2021.01.src.tar.gz",
+      "url": "https://files.openscad.org/OpenSCAD-2021.01-x86_64.AppImage",
+      "sha256": "f758528f2cd213f773c7a105fb63bf3b45bf754b0f586fbb7c9cd653ffcd0882",
+      "size": 40759336,
+      "unpacked": 106285963,
+      "archive": "appimage",
+      "bin": [
+        "usr/bin"
+      ],
+      "check": [
+        "AppRun",
+        "--version"
+      ],
+      "check_ok": "2021.01",
+      "commands": [
+        "openscad"
+      ],
+      "feature": "Opens and renders OpenSCAD script models."
+    },
+    {
+      "name": "openmvs",
+      "title": "OpenMVS",
+      "platform": "linux-x86_64",
+      "version": "2.4.0",
+      "license": "AGPL-3.0-or-later",
+      "homepage": "https://github.com/cdcseacave/openMVS",
+      "source": "https://github.com/cdcseacave/openMVS/archive/refs/tags/v2.4.0.tar.gz",
+      "url": "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip",
+      "sha256": "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00",
+      "size": 165398013,
+      "unpacked": 473844830,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "InterfaceCOLMAP",
+        "--help"
+      ],
+      "check_ok": "OpenMVS x64 v2.4.0",
+      "check_exit": 1,
+      "check_log": "InterfaceCOLMAP-*.log",
+      "commands": [
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "RefineMesh",
+        "TextureMesh"
+      ],
+      "feature": "Turns a set of photos of a real object into a 3D surface."
+    },
+    {
+      "name": "cmake",
+      "title": "CMake",
+      "platform": "linux-x86_64",
+      "version": "4.5.1",
+      "license": "BSD-3-Clause",
+      "homepage": "https://cmake.org/",
+      "source": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz",
+      "sha256": "83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d",
+      "size": 67009694,
+      "unpacked": 197249795,
+      "archive": "tar.gz",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/cmake",
+        "--version"
+      ],
+      "check_ok": "cmake version 4.5.1",
+      "commands": [
+        "cmake"
+      ],
+      "feature": "Builds microcontroller firmware projects (with Ninja and the Arm compiler)."
+    },
+    {
+      "name": "esptool",
+      "title": "esptool",
+      "platform": "linux-x86_64",
+      "version": "5.7.0",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://docs.espressif.com/projects/esptool/",
+      "source": "https://github.com/espressif/esptool/archive/refs/tags/v5.7.0.tar.gz",
+      "url": "https://github.com/espressif/esptool/releases/download/v5.7.0/esptool-v5.7.0-linux-amd64.tar.gz",
+      "sha256": "f35ac7ab299b1fcdcf2a583ef447705dcc2409c48ecf34178bb30587253b042b",
+      "size": 79452781,
+      "unpacked": 80402797,
+      "archive": "tar.gz",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "esptool",
+        "version"
+      ],
+      "check_ok": "5.7.0",
+      "commands": [
+        "esptool",
+        "esptool.py"
+      ],
+      "feature": "Programs ESP32 and ESP8266 boards."
+    },
+    {
+      "name": "renode",
+      "title": "Renode",
+      "platform": "linux-x86_64",
+      "version": "1.17.1",
+      "license": "MIT",
+      "homepage": "https://renode.io/",
+      "source": "https://github.com/renode/renode/archive/refs/tags/v1.17.1.tar.gz",
+      "url": "https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz",
+      "sha256": "ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c",
+      "size": 72753449,
+      "unpacked": 207186802,
+      "archive": "tar.gz",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "renode",
+        "--version"
+      ],
+      "check_ok": "1.17.1",
+      "commands": [
+        "renode"
+      ],
+      "feature": "Runs firmware on a simulated microcontroller board, without hardware."
+    },
+    {
+      "name": "ffmpeg",
+      "title": "FFmpeg",
+      "platform": "linux-x86_64",
+      "version": "n9.1-7-gb19b76de55 (9.1 branch, 2026-11-30 build)",
+      "license": "LGPL-3.0-or-later",
+      "homepage": "https://ffmpeg.org/",
+      "source": "https://github.com/FFmpeg/FFmpeg/archive/b19b76de55.tar.gz",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1.tar.xz",
+      "sha256": "bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6",
+      "size": 58722972,
+      "unpacked": 461265596,
+      "archive": "tar.xz",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/ffmpeg",
+        "-version"
+      ],
+      "check_ok": "ffmpeg version n9.1",
+      "commands": [
+        "ffmpeg",
+        "ffprobe"
+      ],
+      "feature": "Saves animations of models as MP4 video or GIF, and reads videos for photo scanning."
+    },
+    {
+      "name": "arm-gnu-toolchain",
+      "title": "Arm GNU Toolchain",
+      "platform": "linux-x86_64",
+      "version": "15.2.rel1",
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "homepage": "https://developer.arm.com/Tools%20and%20Software/GNU%20Toolchain",
+      "source": "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/srcrel/arm-gnu-toolchain-src-snapshot-15.2.rel1.tar.xz",
+      "url": "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz",
+      "sha256": "597893282ac8c6ab1a4073977f2362990184599643b4c5ee34870a8215783a16",
+      "size": 155499480,
+      "unpacked": 1135488983,
+      "archive": "tar.xz",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/arm-none-eabi-gcc",
+        "--version"
+      ],
+      "check_ok": "15.2",
+      "commands": [
+        "arm-none-eabi-gcc",
+        "arm-none-eabi-g++",
+        "arm-none-eabi-gdb"
+      ],
+      "feature": "Compiles firmware for Arm microcontrollers such as STM32, and debugs it."
+    },
+    {
+      "name": "libreoffice",
+      "title": "LibreOffice",
+      "platform": "linux-x86_64",
+      "version": "26.8.3.1",
+      "license": "MPL-2.0",
+      "homepage": "https://www.libreoffice.org/",
+      "source": "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/src/libreoffice-26.8.3.1.tar.xz",
+      "url": "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/deb/x86_64/LibreOffice_26.8.3.1_Linux_x86-64_deb.tar.gz",
+      "sha256": "e7cd3538e85818ff9dd9bb65386769fde927011242aace5a144989f4000dcabf",
+      "size": 221377373,
+      "unpacked": 731455571,
+      "archive": "tar.gz",
+      "strip": 1,
+      "steps": [
+        [
+          "debs",
+          "{dir}/DEBS",
+          "opt/libreoffice26.8"
+        ]
+      ],
+      "bin": [
+        "program"
+      ],
+      "check": [
+        "program/soffice",
+        "--version"
+      ],
+      "check_ok": "26.8.3.1",
+      "commands": [
+        "soffice"
+      ],
+      "feature": "Converts Word, Excel and PowerPoint files to PDF and other formats."
+    },
+    {
+      "name": "kicad",
+      "title": "KiCad",
+      "platform": "linux-x86_64",
+      "version": "10.0.9",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.kicad.org/",
+      "source": "https://gitlab.com/kicad/code/kicad/-/archive/10.0.9/kicad-10.0.9.tar.gz",
+      "url": "https://github.com/KiCad/kicad-source-mirror/releases/download/10.0.9/kicad-10.0.9-x86_64.AppImage.tar",
+      "sha256": "3afa0791db860485b4baa4e914d4d0ae335771369d9cc7b234ad3957d0c5fa2b",
+      "size": 481679360,
+      "unpacked": 3838071057,
+      "archive": "tar",
+      "steps": [
+        [
+          "appimage",
+          "{dir}/kicad-10.0.9-x86_64.AppImage"
+        ],
+        [
+          "link",
+          "python3.11",
+          "{dir}/bin/python3"
+        ]
+      ],
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/kicad-cli",
+        "version"
+      ],
+      "check_ok": "10.0.9",
+      "commands": [
+        "kicad-cli"
+      ],
+      "feature": "Circuit board symbols, footprints and 3D part models, board rule checks and manufacturing files."
+    },
+    {
       "name": "freerouting",
       "title": "Freerouting",
       "platform": "linux-x86_64",
@@ -1045,6 +1484,104 @@
         "picotool"
       ],
       "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
+    },
+    {
+      "name": "openfoam",
+      "title": "OpenFOAM",
+      "always": true,
+      "platform": "linux-x86_64",
+      "version": "v2412",
+      "license": "GPL-3.0-or-later; its libraries: Open MPI, hwloc, libevent, PMIx and bzip2 (BSD-style), Scotch (CeCILL-C), libnuma (LGPL-2.1), MUNGE (LGPL-3.0 and GPL-3.0)",
+      "homepage": "https://www.openfoam.com/",
+      "source": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412.tgz",
+      "url": "https://dl.openfoam.com/repos/deb/dists/noble/main/pool/2412_260127/binary-amd64/openfoam2412_2412.260127-1_amd64.deb",
+      "sha256": "7022b3d4d20fbda9198e7e85510785ce094d91424713233f7571e97cb0d1c80c",
+      "size": 65053332,
+      "also": [
+        {
+          "url": "https://dl.openfoam.com/repos/deb/dists/noble/main/pool/2412_260127/binary-all/openfoam2412-common_2412.260127-1_all.deb",
+          "sha256": "8d734715802a207de0875ecfc2a2b44399c28cbd4a3f59471a682c56ddaf0310",
+          "size": 1299660
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libopenmpi3t64_4.1.6-7ubuntu2_amd64.deb",
+          "sha256": "4709aa89fd1064c6df3b8e7e460f530d8f2df24937a1d8df8fbf4948b391e99b",
+          "size": 2563070
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/openmpi-bin_4.1.6-7ubuntu2_amd64.deb",
+          "sha256": "b99dc4516afc262ad59b52128784565bda9ef16bbe8de4500699d87ec67b1f34",
+          "size": 113584
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/openmpi-common_4.1.6-7ubuntu2_all.deb",
+          "sha256": "1246554675cd86baa4e7e2e4195bed0f7a16d6538d484c347e2379f82791f821",
+          "size": 169738
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libhwloc15_2.10.0-1build1_amd64.deb",
+          "sha256": "45acb4e6676f968d0f32ff1c5115cad0b61165931afa1a59282bda6f00d13c3b",
+          "size": 172340
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.2_amd64.deb",
+          "sha256": "2a5264b572f5fe50fc9d63e115d308c79b9fb746d13cc55b5ea1f0f01a78daa7",
+          "size": 91942
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-pthreads-2.1-7t64_2.1.12-stable-9ubuntu2.2_amd64.deb",
+          "sha256": "0adf5bc30f0326ad4aa36541f4dfa4a0d5f42c5564f74c0112caf8b3c13a7fbb",
+          "size": 7988
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libscotch-7.0_7.0.4-1ubuntu2_amd64.deb",
+          "sha256": "aea6cb51c92c259751c065ec061908ed3beba62d54185e4dfae5d8eb3230160a",
+          "size": 449314
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libptscotch-7.0_7.0.4-1ubuntu2_amd64.deb",
+          "sha256": "62e612c5aaa5de5e2d8ecac038e26ad07c0b8c130db2985a958c5c3baae77c64",
+          "size": 729220
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpmix2t64_5.0.1-4.1build1_amd64.deb",
+          "sha256": "54874f3e936e9862c2fdc2785a61e6e7220739228f911c150d41dffd788bedd0",
+          "size": 697360
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libmunge2_0.5.15-4ubuntu0.1_amd64.deb",
+          "sha256": "1cd371adfbe0cb19bb2479a0fe2340a12b09d42bffbcb85d2beb9bb2d4ef09ca",
+          "size": 14846
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libnuma1_2.0.18-1build1_amd64.deb",
+          "sha256": "508daa855e99959acaa945e6a89d218e0be6b5727fd28773580942ff37cf5805",
+          "size": 23268
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libbz2-1.0_1.0.8-5.1ubuntu0.1_amd64.deb",
+          "sha256": "36ee08b00b1ee5018b2fce02881b7d2d73c9b4e32990bde3388400d86c48126a",
+          "size": 34562
+        }
+      ],
+      "unpacked": 350000000,
+      "archive": "deb",
+      "bin": [
+        "usr/lib/openfoam/openfoam2412/bin"
+      ],
+      "check": [
+        "usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/bin/simpleFoam",
+        "-help"
+      ],
+      "check_ok": "OpenFOAM-2412",
+      "check_env": {
+        "WM_PROJECT_DIR": "{dir}/usr/lib/openfoam/openfoam2412",
+        "LD_LIBRARY_PATH": "{dir}/usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/lib:{dir}/usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/lib/sys-openmpi:{dir}/usr/lib/x86_64-linux-gnu"
+      },
+      "commands": [
+        "simpleFoam"
+      ],
+      "feature": "Accurate air and water flow simulation, and cooling of electronics."
     }
   ]
 }

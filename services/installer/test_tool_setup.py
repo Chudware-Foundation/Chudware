@@ -4,10 +4,13 @@ from __future__ import annotations
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
+import re
 import shutil
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -141,6 +144,10 @@ def test_the_users_own_copy_is_used_instead(world, tmp_path, monkeypatch):
     assert entries == [str(own), str(tool_setup.tools_root() / "alpha" / "bin")]
     assert shutil.which("alpha") and Path(shutil.which("alpha")).parent == own
 
+    # OpenFOAM: the app may refuse the user's build, so ours is installed all the same.
+    tool_setup.catalogue()[0]["always"] = True
+    assert tool_setup.run()["installed"] == 1
+
 
 def test_pausing_stops_and_a_time_limit_leaves_the_rest_for_the_app(world):
     world.add("alpha")
@@ -169,6 +176,61 @@ def test_the_pinned_source_trees_name_a_file_to_check():
         assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
 
 
+def _ubuntu_package(member: str, text: str) -> bytes:
+    """A Debian package holding one file and a link to it, compressed as Ubuntu's are."""
+    try:
+        from compression.zstd import compress       # Python 3.14
+    except ImportError:
+        compress = pytest.importorskip(
+            "zstandard", reason="needs Python 3.14 or the zstandard package to write .zst").compress
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as files:
+        entry = tarfile.TarInfo(f"./{member}")
+        entry.size = len(text)
+        files.addfile(entry, io.BytesIO(text.encode()))
+        link = tarfile.TarInfo(f"./{member}.1")
+        link.type, link.linkname = tarfile.SYMTYPE, Path(member).name
+        files.addfile(link)
+    package = b"!<arch>\n"
+    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.zst", b"odd"),
+                       ("data.tar.zst", compress(data.getvalue()))):
+        package += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n".encode() + body + b"\n" * (len(body) % 2)
+    return package
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Debian packages are the Linux tools")
+def test_a_linux_package_is_unpacked_with_its_libraries(world):
+    """OpenFOAM comes as an official .deb plus the libraries it needs; no root, no dpkg."""
+    tool = world.add("flow")
+    pieces = [("flow.deb", _ubuntu_package("usr/bin/tool.py", "print('tool 1.0')")),
+              ("mpi.deb", _ubuntu_package("usr/lib/libmpi.so.40", "library"))]
+    parts = []
+    for name, body in pieces:
+        (world.site / name).write_bytes(body)
+        parts.append({"url": tool["url"].replace("flow.zip", name), "sha256": hashlib.sha256(body).hexdigest(),
+                      "size": len(body)})
+    tool.update(parts[0], archive="deb", check=["usr/bin/tool.py"], also=parts[1:], strip=0)
+    assert tool_setup.run()["failed"] == {}
+    root = tool_setup.tools_root()
+    assert (root / "flow/usr/lib/libmpi.so.40.1").read_text() == "library"
+    assert not list((root / ".downloads").iterdir())
+
+    # A library that is not the pinned one stops the whole tool.
+    shutil.rmtree(root / "flow")
+    (world.site / "mpi.deb").write_bytes(b"x" * parts[1]["size"])
+    assert "checksum" in tool_setup.run()["failed"]["Flow"]
+    assert not (root / "flow").exists()
+
+
+def test_a_python_that_cannot_unpack_the_package_says_so_plainly(world, tmp_path, monkeypatch):
+    package = tmp_path / "tool.deb"
+    package.write_bytes(_ubuntu_package("usr/bin/tool.py", "print('tool 1.0')"))
+    monkeypatch.delitem(tarfile.TarFile.OPEN_METH, "zst", raising=False)
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    with pytest.raises(tool_setup.ToolSetupError, match=r"^this package needs Python 3.14 or newer to unpack; "):
+        tool_setup._unpack_deb(package, tmp_path / "out")
+
+
 def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):
     """The window's software-graphics fallback sets up Mesa alone (host/src/platform/software_gl.h)."""
     alpha, beta = world.add("alpha"), world.add("beta")
@@ -188,6 +250,15 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert "newtool" in gate.audit({"newtool": "services/x.py:1"}, [], lists)[0]
     assert not gate.audit({"newtool": "services/x.py:1"}, [], {**lists, "gaps": {"newtool": "ships in 0.4"}})
     assert "stale" in gate.audit({}, [], {**lists, "gaps": {"gone": "ships in 0.4"}})[0]
+    # Each platform by itself: a Windows download does not hide that Linux has none.
+    windows = [tool for tool in json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+               if tool["name"] == "ngspice"]
+    found = {"ngspice": "services/x.py:1", "ngspice_con": "services/x.py:2"}
+    assert all("linux-x86_64" in error for error in gate.audit(found, windows, lists))
+    known = {"linux-x86_64": "only source"}
+    assert not gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, known)})
+    stale = {"windows-x86_64": "none", **known}
+    assert "stale" in gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, stale)})[0]
     assert gate.main() == 0
 
 
@@ -337,13 +408,17 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     assert tool_setup.status()["state"] == "ready"
 
 
-@pytest.mark.parametrize("preload", [True, False], ids=["windows", "elsewhere"])
-def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch, preload):
+@pytest.mark.parametrize("windows, missing, preload", [
+    (True, "tool", True), (True, "copilot", True), (True, "", False), (False, "tool", False),
+], ids=["windows", "windows-copilot", "windows-installed", "elsewhere"])
+def test_setup_loads_the_tool_registry_before_its_thread_starts(
+        world, prepared, monkeypatch, windows, missing, preload):
     """The Store version hung at its first start when the setup thread and the prompt warm-up
     loaded the registry's DLLs at once. On Windows the caller loads them before the thread
-    exists; elsewhere it leaves them to the warm-up, off the worker's first reply. Either way
-    the status file says setup started before anything else happens."""
-    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", preload)
+    exists; elsewhere, and once everything is installed, it leaves them to the warm-up, off the
+    worker's first reply. Either way the status file says setup started before anything else
+    happens."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", windows)
     import importlib.abc
     import importlib.util
     import types
@@ -370,10 +445,22 @@ def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared,
 
     seen: list[str] = []
     monkeypatch.setattr(omp_runtime, "prepare", lambda: seen.append(tool_setup.status()["state"]) or {"state": "ready"})
+    monkeypatch.setattr(omp_runtime, "locate", lambda: None if missing == "copilot" else object())
     world.add("alpha")
+    if missing != "tool":
+        tool_setup.run()
     _background()
     assert loaded_on == ([threading.current_thread()] if preload else [])
-    assert seen == ["starting"] and tool_setup.status()["state"] == "ready"
+    assert seen == ["starting"]
+    assert tool_setup.status()["state"] == ("ready" if missing == "tool" else "idle")
+
+
+def test_a_wrong_copilot_override_does_not_stop_the_worker(world, prepared, monkeypatch, tmp_path):
+    """The worker calls start_background() before it serves: an error there ends the worker."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", True)
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(tmp_path / "missing"))
+    _background()
+    assert prepared == [True]
 
 
 @pytest.mark.parametrize("second", ["ready", "failed"])
@@ -489,3 +576,80 @@ def test_a_bad_override_is_named(monkeypatch):
     monkeypatch.setenv("CHUDWARE_TEST_TOOL", "/nowhere/tool")
     message = tool_setup.not_ready("Tool", "Install it.", "CHUDWARE_TEST_TOOL")
     assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message
+
+
+def test_no_message_says_linux_setup_brings_a_program_it_does_not():
+    """The C++ messages keep their own list of what Linux setup does not install."""
+    header = (Path(__file__).resolve().parents[2] / "core/util/managed_tools.h").read_text(encoding="utf-8")
+    listed = set(re.findall('"([^"]+)"', header.split("for (const char* gap : {")[1].split("}")[0]))
+    tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+    linux = {name for tool in tools if tool["platform"] == "linux-x86_64" for name in (tool["title"], *tool["commands"])}
+    windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
+               for name in (tool["title"], *tool["commands"])}
+    assert listed and listed <= windows and not listed & linux
+
+
+def _tar(files: dict[str, bytes], mode: str = "w:xz") -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as bundle:
+        for name, data in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(data), 0o755
+            if name.endswith("/"):
+                entry.type = tarfile.DIRTYPE
+            bundle.addfile(entry, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _deb(files: dict[str, bytes]) -> bytes:
+    def member(name: bytes, data: bytes) -> bytes:
+        header = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, 0, 0, 0, b"100644", len(data))
+        return header + data + b"\n" * (len(data) % 2)
+
+    return (b"!<arch>\n" + member(b"debian-binary", b"2.0\n") + member(b"control.tar.xz", b"odd")
+            + member(b"data.tar.xz", _tar(files)))
+
+
+def test_debian_packages_unpack_without_dpkg_or_root(tmp_path):
+    """LibreOffice's Linux download is an archive of packages that install to /opt."""
+    archive = tmp_path / "office.tar.gz"
+    archive.write_bytes(_tar({
+        "top/DEBS/a.deb": _deb({"./": b"", "./opt/office/program/run": b"run"}),
+        "top/DEBS/b.deb": _deb({"./opt/office/share/help.txt": b"help", "./usr/bin/office": b"menu"}),
+    }, "w:gz"))
+    tool = {"archive": "tar.gz", "strip": 1, "steps": [["debs", "{dir}/DEBS", "opt/office"]]}
+    tool_setup.unpack(archive, tool, tmp_path / "out")
+    assert sorted(path.relative_to(tmp_path / "out").as_posix() for path in (tmp_path / "out").rglob("*")
+                  if path.is_file()) == ["program/run", "share/help.txt"]
+
+
+@pytest.mark.parametrize("content", [b"not a package", b"!<arch>\n"])
+def test_a_broken_debian_package_is_refused(tmp_path, content):
+    (tmp_path / "x.deb").write_bytes(content)
+    with pytest.raises(tool_setup.ToolSetupError):
+        tool_setup._unpack_deb(tmp_path / "x.deb", tmp_path / "out", "opt")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+@pytest.mark.parametrize("folder", ["mkdir squashfs-root", "mkdir AppDir && ln -s ./AppDir squashfs-root"])
+def test_an_appimage_unpacks_itself_without_fuse(tmp_path, folder):
+    archive = tmp_path / "tool.AppImage"
+    archive.write_text(f'#!/bin/sh\n[ "$1" = --appimage-extract ] || exit 9\n{folder}\n'
+                       "mkdir -p squashfs-root/usr/bin && echo hi > squashfs-root/usr/bin/tool\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    tool_setup.unpack(archive, {"archive": "appimage"}, out)
+    assert [path.name for path in out.iterdir()] == ["usr"] and (out / "usr/bin/tool").read_text() == "hi\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+def test_a_program_from_a_zip_can_be_started(tmp_path):
+    archive = tmp_path / "tool.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, mode in (("tool", 0o755), ("notes.txt", 0o644)):
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = mode << 16
+            bundle.writestr(entry, "x")
+    out = tmp_path / "out"
+    tool_setup.unpack(archive, {"archive": "zip"}, out)
+    assert os.access(out / "tool", os.X_OK) and not os.access(out / "notes.txt", os.X_OK)

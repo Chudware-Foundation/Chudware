@@ -144,6 +144,17 @@ def main() -> None:
     # is interrupted when that wrapper exits, and simulation jobs outlive the sidecar's turn.
     os.environ.pop("NUITKA_ONEFILE_PARENT", None)
     _locate_engine()
+    # The agent's shell runs this program as its Python, and a script there starts
+    # sys.executable the way any interpreter is started: with -c, -m or a file name.
+    arguments = sys.argv[1:]
+    if arguments[:2] == ["--module", "python"]:
+        arguments = arguments[2:]
+    elif not arguments or arguments[0] in ("--module", "--skip-tools", "-h", "--help"):
+        arguments = None
+    if arguments is not None:
+        from services.agent.agent_python import run
+
+        raise SystemExit(run(arguments))
     _prune_stale_extractions()
     from services.installer import tool_setup
 

@@ -1251,6 +1251,7 @@ void SimManager::tick(AppState &st) {
   syncStudies(st); // material keys + setup normalisation, kept off the draw path
   if (sel_ >= 0 && sel_ < (int)studies_.size() && isFlowFamily(studies_[sel_].type))
     syncFlowStudy(st, studies_[sel_]);
+  syncPickIdentities(st);
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
   tickMotion(st);     // advance motion playback frame if playing

@@ -203,6 +203,9 @@ static const RibbonCmd kCmds[] = {
     { "eval_model_history","Model History", "results",          "Evaluate", "Geometry Check",  true,  nullptr,          false, CommandCapability::Inspect },
     { "eval_interference", "Interference",   "interference_eval","Evaluate","Geometry Check",  true,  nullptr,          false, CommandCapability::Inspect },
 
+    // --- Group: Design ---
+    { "eval_calculators",  "Calculators",    "smart_fasteners", "Evaluate", "Design",          true,  nullptr,          false, CommandCapability::Inspect },
+
     // =========================================================================
     // Tab: Simulation
     // =========================================================================

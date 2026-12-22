@@ -511,7 +511,8 @@ FOAM_PRESETS = ("coarse", "medium", "fine", "xfine")
 #: checked finite HERE, in the child, so a NaN can never reach the spool (the result file
 #: is written with ``allow_nan=False``) and be mistaken for a missing artifact.
 _FOAM_SCALARS = ("cd", "cl", "ld", "drag_n", "lift_n", "side_n", "reynolds",
-                 "ref_area_mm2", "vmax_mps")
+                 "ref_area_mm2", "vmax_mps", "cd_error", "cl_error", "cd_swing", "y_plus",
+                 "layer_coverage", "blockage", "frontal_area_mm2", "side_area_mm2")
 
 
 def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
@@ -533,7 +534,8 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
         speed_mps=_finite(payload.get("speed_mps"), "speed_mps"),
         preset=str(payload.get("preset") or "coarse"),
         aoa_deg=_finite(payload.get("aoa_deg", 0.0), "aoa_deg"),
-        fluid=fluid if isinstance(fluid, dict) else None,
+        ref_area_mm2=_finite(payload.get("ref_area_mm2", 0.0), "ref_area_mm2"),
+        fluid={"density_kgm3": fluid["rho"], "kinematic_visc_m2s": fluid["nu"]} if fluid else None,
         on_progress=lambda ev: emit({"stage": ev.get("stage", ""),
                                      "pct": ev.get("pct", 0),
                                      "text": ev.get("text", "")}))
@@ -544,13 +546,13 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
         except OSError:
             pass  # a stray temp file must not fail a finished solve
     out: dict = {"ok": True, "diverged": bool(r.diverged),
-                 "steps_run": int(r.steps_run),
-                 "solver_notes": list(r.solver_notes or [])}
+                 "steps_run": int(r.steps_run), "cells": int(r.cells), "steady": bool(r.steady),
+                 "turbulence": r.turbulence, "solver_notes": list(r.solver_notes or [])}
     for key in _FOAM_SCALARS:
         out[key] = _finite(getattr(r, key), f"OpenFOAM {key}")
     if payload.get("overlay"):
         out.update({key: _finite(getattr(r, key), f"OpenFOAM {key}")
-                    for key in ("frontal_area_mm2", "cp_min", "cp_max")},
+                    for key in ("cp_min", "cp_max")},
                    converged=bool(r.converged), reynolds_note=str(r.reynolds_note),
                    overlay_aicm=r.overlay_path or "", scalar_fields=list(r.scalar_fields))
     return out
@@ -596,7 +598,7 @@ def _validate_material(method: str, study: dict, keys: tuple) -> None:
     if not isinstance(material, dict) or not material:
         raise ValueError(f"{method} study needs a material object")
     if "per_body" in material:
-        if method != "sim_run_static":
+        if method not in ("sim_run_static", "sim_run_modal"):
             raise ValueError(f"{method} does not support per-body materials")
         entries = material["per_body"]
         if not isinstance(entries, dict) or (not entries and "default" not in material):
@@ -928,6 +930,8 @@ def _validate_openfoam_payload(payload: dict) -> None:
     if _finite(payload.get("speed_mps"), "openfoam_tunnel speed_mps") <= 0.0:
         raise ValueError("openfoam_tunnel speed_mps must be > 0")
     _finite(payload.get("aoa_deg", 0.0), "openfoam_tunnel aoa_deg")
+    if _finite(payload.get("ref_area_mm2", 0.0), "openfoam_tunnel ref_area_mm2") < 0.0:
+        raise ValueError("openfoam_tunnel ref_area_mm2 must be >= 0 (0 = frontal area)")
     preset = payload.get("preset", "coarse")
     if preset not in FOAM_PRESETS:
         raise ValueError(f"openfoam_tunnel preset must be one of {list(FOAM_PRESETS)}")

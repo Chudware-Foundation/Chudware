@@ -44,7 +44,14 @@ env:
 
 jobs:
   gate:
-    name: Full Linux gate (strict)
+    name: Linux gate (${{ matrix.part }})
+    # gate.sh runs its stages one after another. The three parts have about the same amount
+    # of work, so side by side the gate takes as long as one of them. Together they must stay
+    # every part gate.sh knows (scripts/test_gate_parts.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, python, app]
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: ubuntu-24.04
     container:
@@ -59,10 +66,11 @@ jobs:
         - /usr/local/lib/android:/host/android
         - /usr/share/dotnet:/host/dotnet
         - /opt/ghc:/host/ghc
-    # Normal is about an hour; a hung test must not hold a runner all afternoon.
-    timeout-minutes: 180
+    # Normal is about half an hour; a hung test must not hold up a release for hours.
+    timeout-minutes: 90
     env:
       CHUDWARE_GATE_STRICT: '1'
+      CHUDWARE_GATE_PART: ${{ matrix.part }}
       CHUDWARE_RUN_MODELING: full
       # The wasm job below builds it.
       CHUDWARE_GATE_WASM: '0'
@@ -103,6 +111,7 @@ jobs:
           build-dir: core/build-linux
 
       - name: Fetch the pinned CEF SDK
+        if: matrix.part == 'app'
         shell: bash
         run: |
           set -euo pipefail
@@ -151,8 +160,9 @@ jobs:
 
       # A PR archive can only serve that PR and competes with both platforms'
       # shared caches. Keep partial builds on master even when the gate fails.
+      # Only `app` builds both the core and the host, so its cache serves all three parts.
       - name: Save the compiler cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.part == 'app' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -161,6 +171,7 @@ jobs:
           key: linux-gate-ccache-${{ env.EMSDK_VERSION }}-${{ github.run_id }}
 
       - name: ctest host GUI tree
+        if: matrix.part == 'app'
         shell: bash
         run: |
           set -euo pipefail
@@ -168,6 +179,7 @@ jobs:
           ctest --test-dir host/build-linux --output-on-failure --no-tests=error
 
       - name: pytest web/gateway, web/demo and web/deploy
+        if: matrix.part == 'app'
         shell: bash
         run: |
           set -euo pipefail

@@ -95,6 +95,8 @@ constexpr Alias kAliases[] = {
     {"eval_interference", "Interference Detection|Clash Check"},
     {"eval_measure",      "Distance|Tape Measure"},
     {"eval_mass_props",   "Weight|Center of Gravity|Volume"},
+    {"eval_calculators",  "Design Calculators|Bolt Torque|Bolt Preload|Weld Size|Shaft Size|Gear Size|"
+                          "Bearing Life|Beam Deflection|Spring Rate|Press Fit"},
     {"make_drawing",      "Make Drawing from Part"},
     {"smart_dim",         "Smart Dimension"},
     {"sk_rect_corner",    "Corner Rectangle"},

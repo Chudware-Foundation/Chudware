@@ -789,12 +789,14 @@ bool mergeDfamResult(json &run, const json &reply, const std::string &error) {
 std::string runFileHere(const std::string &stored, const std::string &projectPath,
                         const std::filesystem::path &base, const std::filesystem::path &root) {
   std::error_code ec;
-  if (stored.empty() || (base.empty() && root.empty()) ||
-      std::filesystem::is_regular_file(std::filesystem::u8path(stored), ec))
+  const bool refused = chudware::util::networkRefRefused(stored, base.empty() ? root : base);
+  if (stored.empty() ||
+      (!refused && ((base.empty() && root.empty()) ||
+                    std::filesystem::is_regular_file(std::filesystem::u8path(stored), ec))))
     return stored;
   const auto found =
       chudware::util::resolveStoredRef(stored, base.empty() ? root : base, projectPath, root);
-  return found.found ? chudware::util::nativeUtf8(found.path) : stored;
+  return found.found ? chudware::util::nativeUtf8(found.path) : refused ? std::string() : stored;
 }
 
 std::string surfaceArtifactKey(const json &result) {

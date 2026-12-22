@@ -13,9 +13,9 @@ Three runners are provided:
 * :class:`LinuxRunner` — OpenFOAM on a Linux/posix host.  Detected from (in order) an
   already-sourced environment (``simpleFoam`` on PATH), the ``CHUDWARE_OPENFOAM`` env var
   (an install root containing ``etc/bashrc`` OR a flat ``bin/`` layout like the
-  conda-forge package), and the usual system/user install roots (``/usr/lib/openfoam``,
-  ``/opt``, ``~/OpenFOAM``, ``~/openfoam*``, ``~/micromamba/envs/*``, ``~/.conda/envs/*``,
-  ``~/miniconda3/envs/*``).  No root/sudo needed — a user-space tarball or conda env works.
+  conda packages), and the usual system/user install roots (``/usr/lib/openfoam``,
+  ``/opt``, ``~/OpenFOAM``, ``~/openfoam*``, conda environments).  Chudware's setup unpacks
+  the official openfoam.com packages into its own tools folder; no root is needed.
 * :class:`WslRunner` — OpenFOAM installed inside a WSL2 distro (``apt install openfoam2412``).
   Used as a verified fallback on Windows when no native build is present.  Case directories
   on the Windows filesystem are reached from Linux under ``/mnt/<drive>/…`` (via ``wslpath``).
@@ -47,10 +47,21 @@ import signal
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from services import child_memory
 from services.installer.tool_setup import tools_root
+
+
+def _library_key(folder: Path) -> Optional[str]:
+    for name in ("libturbulenceModels.so", "libturbulenceModels.dll"):
+        try:
+            info = (folder / name).stat()
+        except OSError:
+            continue
+        return f"{folder / name} {info.st_size} {info.st_mtime_ns}"
+    return None
+
 
 OnLine = Optional[Callable[[str], None]]
 
@@ -91,6 +102,64 @@ class FoamRunner(ABC):
     def version(self) -> str:
         self.available()
         return self.version_str
+
+    _sound = False
+    _checked = False
+    _refused: Dict[str, str]        # install -> why it cannot be used
+
+    def _place(self) -> str:
+        """Which install is in use."""
+        return self.kind
+
+    def _build_key(self) -> Optional[str]:
+        """Path, size and time of the library the check exercises; None if it cannot be told."""
+        return None
+
+    def require_sound(self) -> None:
+        """Refuse a build that gets an exact flow wrong, and use the next one found instead.
+
+        Any build can fail: it depends on the compiler and its flags whether OpenFOAM's in-place
+        transpose of the velocity gradient is right, and when it is wrong the residuals still
+        converge (https://github.com/conda-forge/openfoam-feedstock/issues/8, OpenFOAM #3166).
+        """
+        while not self._sound and self.available():
+            try:
+                self._check()
+                self._sound = True
+            except FoamError as exc:
+                self._refused[self._place()] = exc.tail
+                self._checked = False           # look for another install
+        if not self._sound:
+            place, reason = next(iter(self._refused.items()), (self.kind, "no OpenFOAM found"))
+            if any(Path(p).is_relative_to(_managed_root()) for p in self._refused):
+                fix = ("Chudware's own OpenFOAM fails too, so accurate airflow is not available "
+                       "on this computer; run_cfd_flow still works.")
+            else:
+                from services.installer.tool_setup import not_ready
+
+                fix = not_ready("OpenFOAM", "Run `python -m tools.provision_openfoam --install`.")
+            raise FoamError("simpleFoam", -1, f"{reason} (in {place}). {fix}")
+
+    def _check(self) -> None:
+        """Run the exact-flow check, unless this very library passed it before."""
+        from services.paths import appdata_root
+        from services.sim.foam_check import check_build
+
+        passed = appdata_root() / "openfoam-checked.txt"
+        key = self._build_key()
+        try:
+            if key is not None and key in passed.read_text(encoding="utf-8").splitlines():
+                return
+        except (OSError, ValueError):
+            pass
+        check_build(self.run)
+        if key is not None:
+            try:
+                passed.parent.mkdir(parents=True, exist_ok=True)
+                with open(passed, "a", encoding="utf-8") as out:
+                    out.write(key + "\n")
+            except OSError:
+                pass                            # only costs the next run a few seconds
 
     # -- shared helper: pump a Popen's output to on_line, keep a tail for errors --
     @staticmethod
@@ -174,6 +243,10 @@ class WslRunner(FoamRunner):
         self._checked = False
         self._ok = False
         self._bashrc = ""
+        self._refused = {}
+
+    def _place(self) -> str:
+        return f"WSL {self._bashrc}"
 
     # -- low-level: build a `wsl ... bash -lc` argv --
     def _wsl_argv(self, bash_cmd: str) -> List[str]:
@@ -190,7 +263,7 @@ class WslRunner(FoamRunner):
     def available(self) -> bool:
         if self._checked:
             return self._ok
-        self._checked = True
+        self._checked, self._ok = True, False
         if shutil.which("wsl") is None:
             return False
         # locate a bashrc
@@ -206,6 +279,8 @@ class WslRunner(FoamRunner):
         if not bashrc:
             return False
         self._bashrc = bashrc[0]
+        if self._place() in self._refused:
+            return False
         # confirm simpleFoam resolves once sourced, capture version
         probe = self._sourced("which simpleFoam >/dev/null 2>&1 && echo $WM_PROJECT_VERSION")
         try:
@@ -255,17 +330,23 @@ class WslRunner(FoamRunner):
 
 # --------------------------------------------------------------------------- linux
 
+_MANAGED_PROJECT = "usr/lib/openfoam/openfoam2412"
+
+
+def _managed_root() -> Path:
+    """Where setup unpacks the official OpenFOAM packages and the libraries they need."""
+    return tools_root() / "openfoam"
+
 
 class LinuxRunner(FoamRunner):
     """Run OpenFOAM natively on a Linux/posix host — strictly as subprocesses.
 
     Detection (no root needed, cached after the first probe):
 
-      1. Already-sourced environment: ``simpleFoam`` resolvable on PATH.
-      2. ``CHUDWARE_OPENFOAM`` env var: an install root — either a classic tree with
-         ``etc/bashrc`` (openfoam.com tarball) or a flat prefix whose ``bin/`` holds the
-         executables (conda-forge package, which also ships ``etc/bashrc``).
-      3. Well-known roots, system and user-space::
+      1. ``CHUDWARE_OPENFOAM`` env var: an install root holding ``etc/bashrc``.
+      2. The official build that Chudware's setup unpacked into its tools folder.
+      3. Already-sourced environment: ``simpleFoam`` resolvable on PATH.
+      4. Well-known roots, system and user-space::
 
             /usr/lib/openfoam/openfoam*   /opt/openfoam*   /opt/OpenFOAM-*
             ~/OpenFOAM/OpenFOAM-*         ~/openfoam*      ~/.local/openfoam*
@@ -274,6 +355,8 @@ class LinuxRunner(FoamRunner):
 
     Every utility is launched as ``bash -c "source <bashrc>; cd <case> && app"`` (or
     directly when the environment is pre-sourced).  Nothing is linked or imported.
+
+    A build that fails the exact-flow check is skipped for the next one found.
     """
 
     kind = "linux"
@@ -283,6 +366,7 @@ class LinuxRunner(FoamRunner):
         self._checked = False
         self._ok = False
         self._bashrc = ""           # "" => rely on the already-sourced PATH
+        self._refused = {}
 
     @staticmethod
     def _bashrc_candidates(root: Optional[str] = None) -> List[Path]:
@@ -291,9 +375,6 @@ class LinuxRunner(FoamRunner):
             return [r / "etc" / "bashrc", *sorted(r.glob("OpenFOAM-*/etc/bashrc"))]
         home = Path.home()
         cands: List[Path] = []
-        env = os.environ.get("CHUDWARE_OPENFOAM")
-        if env:
-            cands += LinuxRunner._bashrc_candidates(env)
         globs = (
             "/usr/lib/openfoam/openfoam*/etc/bashrc",
             "/opt/openfoam*/etc/bashrc",
@@ -325,27 +406,55 @@ class LinuxRunner(FoamRunner):
             return out[-1]
         return None
 
+    def _installs(self) -> List[str]:
+        """Every install to try, best first; "" is the environment this process already has."""
+        root = self._root or os.environ.get("CHUDWARE_OPENFOAM")
+        found = [str(b) for b in self._bashrc_candidates(root)] if root else []
+        if self._root is None:
+            managed = _managed_root() / _MANAGED_PROJECT / "etc" / "bashrc"
+            found += [str(managed)] if managed.is_file() else []
+            found += [""] if shutil.which("simpleFoam") is not None else []
+            found += [str(b) for b in self._bashrc_candidates()]
+        return list(dict.fromkeys(found))
+
     def available(self) -> bool:
         if self._checked:
             return self._ok
-        self._checked = True
+        self._checked, self._ok = True, False
         if os.name != "posix" or shutil.which("bash") is None:
             return False
-        # 1. pre-sourced environment (only when no explicit root was requested)
-        if self._root is None and shutil.which("simpleFoam") is not None:
-            ver = self._probe("")
+        for bashrc in self._installs():
+            if (bashrc or "PATH") in self._refused:
+                continue
+            ver = self._probe(bashrc)
             if ver is not None:
-                self._ok, self._bashrc = True, ""
-                self.version_str = f"OpenFOAM {ver} (linux)"
-                return True
-        # 2./3. bashrc-based installs
-        for b in self._bashrc_candidates(self._root):
-            ver = self._probe(str(b))
-            if ver is not None:
-                self._ok, self._bashrc = True, str(b)
-                self.version_str = f"OpenFOAM {ver} (linux, {b})"
+                self._ok, self._bashrc = True, bashrc
+                self.version_str = f"OpenFOAM {ver} (linux{', ' + bashrc if bashrc else ''})"
                 return True
         return False
+
+    def _place(self) -> str:
+        return self._bashrc or "PATH"
+
+    def _build_key(self) -> Optional[str]:
+        done = subprocess.run(["bash", "-c", self._setup() + 'echo "$FOAM_LIBBIN"'],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        return _library_key(Path((done.stdout or "").strip() or "/nonexistent"))
+
+    def _setup(self) -> str:
+        """Shell text that puts this install in the environment."""
+        if not self._bashrc:
+            return ""
+        text = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; "
+        root = _managed_root()
+        if Path(self._bashrc).is_relative_to(root):
+            # The libraries came as packages for /usr; tell Open MPI where they really are.
+            usr, lib = root / "usr", root / "usr" / "lib" / "x86_64-linux-gnu"
+            text += (f"export OPAL_PREFIX={shlex.quote(str(usr))} "
+                     f"OMPI_MCA_mca_base_component_path={shlex.quote(str(lib / 'openmpi/lib/openmpi3'))} "
+                     f'LD_LIBRARY_PATH="$LD_LIBRARY_PATH":{shlex.quote(str(lib))} '
+                     "PMIX_MCA_pcompress_base_silence_warning=1; ")
+        return text
 
     def to_case_path(self, path: str) -> str:
         return path                 # native posix: no translation
@@ -357,10 +466,13 @@ class LinuxRunner(FoamRunner):
         args = args or []
         app_argv = [app, *args]
         if np > 1:
-            app_argv = ["mpirun", "-np", str(np), app, "-parallel", *args]
-        body = f"cd {shlex.quote(case_dir)} && {shlex.join(app_argv)}"
-        if self._bashrc:
-            body = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; {body}"
+            managed = Path(self._bashrc).is_relative_to(_managed_root()) if self._bashrc else False
+            launcher = str(_managed_root() / "usr/bin/mpirun.openmpi") if managed else "mpirun"
+            app_argv = [launcher, "-np", str(np), app, "-parallel", *args]
+        # A full /dev/shm kills Open MPI with a bus error: keep its shared files in the case.
+        shared = "".join(f"export OMPI_MCA_btl_{name}_backing_directory={shlex.quote(case_dir)}; "
+                         for name in ("vader", "sm")) if np > 1 else ""
+        body = f"{self._setup()}{shared}cd {shlex.quote(case_dir)} && {shlex.join(app_argv)}"
         try:
             proc = subprocess.Popen(
                 child_memory.disposable_argv(["bash", "-c", body]),
@@ -392,6 +504,10 @@ class NativeRunner(FoamRunner):
         self._ok = False
         self._bin_dirs: List[str] = []
         self._proj_dir = ""
+        self._refused = {}
+
+    def _place(self) -> str:
+        return self._proj_dir
 
     @staticmethod
     def _candidate_roots() -> List[Path]:
@@ -410,7 +526,7 @@ class NativeRunner(FoamRunner):
             b = Path(base)
             if b.exists():
                 roots += sorted(b.glob("blueCFD-Core*"))
-        roots.append(tools_root() / "openfoam")
+        roots.append(_managed_root())
         return roots
 
     def _discover(self) -> bool:
@@ -421,6 +537,8 @@ class NativeRunner(FoamRunner):
             # blueCFD nests an OpenFOAM-<ver> dir; vendored layouts may be flatter.
             proj_dirs = sorted(root.glob("OpenFOAM-*")) or [root]
             for proj in proj_dirs:
+                if str(proj) in self._refused:
+                    continue
                 exes = list(proj.glob("platforms/*/bin/simpleFoam.exe"))
                 if not exes:
                     exes = list(proj.glob("**/bin/simpleFoam.exe"))
@@ -432,6 +550,10 @@ class NativeRunner(FoamRunner):
                     return True
         return False
 
+    def _build_key(self) -> Optional[str]:
+        folder = Path(self._bin_dirs[0]) if self._bin_dirs else Path()
+        return _library_key(folder) or _library_key(folder.parent / "lib")
+
     def _child_env(self) -> dict:
         env = dict(os.environ)
         env["WM_PROJECT_DIR"] = self._proj_dir
@@ -441,7 +563,7 @@ class NativeRunner(FoamRunner):
     def available(self) -> bool:
         if self._checked:
             return self._ok
-        self._checked = True
+        self._checked, self._ok = True, False
         if os.name != "nt":
             return False
         if not self._discover():

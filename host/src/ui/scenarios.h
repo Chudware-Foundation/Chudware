@@ -186,6 +186,8 @@
 // report.json is in scratch/ribbon_choices_shots; same private paths as selection_actions.
 // CHUDWARE_SHOT=left_column opens Configurations, Equations, Measure and the sketch relations in
 // the left column, with a form over them; report.json is in scratch/left_column_shots, same paths.
+// CHUDWARE_SHOT=design_calc opens the Design Calculators from the ribbon and works a bolt joint and
+// a weld; report.json and the captures are in scratch/design_calc_shots, same private paths.
 // CHUDWARE_SHOT=model_settings requires APPDATA=$PWD/scratch/model_settings_private,
 // CHUDWARE_SESSIONS_DIR=$APPDATA/sessions and CHUDWARE_ENGINE_DAEMON=0. It exercises model
 // assignments, simulated provider sign-out with explicit synthetic catalog rows, private-config

@@ -21,6 +21,8 @@
 // CHUDWARE_CELL_STATE selects <state>/mesh instead: private files have server-minted
 // opaque names unrelated to keys, and contain raw AICM bytes (no shm size header).
 // Older revisions for the same doc prefix can be released via release / release_older_than.
+// On Linux a process removes, before its first publication, the shared objects of publishers
+// that were killed; Windows drops a mapping by itself when its last handle closes.
 #pragma once
 
 #include <cstddef>

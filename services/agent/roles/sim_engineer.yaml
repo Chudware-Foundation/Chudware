@@ -88,7 +88,8 @@ system_prompt: |
   SURFACE-SPECIFIC LIMITS
   - CFD: run_cfd_flow covers Reynolds numbers up to 1000 on the part's width; quote its
     drag_error_pct. Above that it refuses (outside_proven_range): use run_cfd_accurate,
-    which self-checks OpenFOAM and returns SKIP if unavailable. Compare two presets.
+    quote its cd_error/cl_error, refine the preset while they matter, and report SKIP if
+    it refuses the installed OpenFOAM.
   - Thermal: steady and transient run_fea_thermal solve on the real part mesh with
     temperature faces and flux/convection loads. Steady needs a fixed-temperature
     or convection datum; schedules require transient={t_end_s,...}. Flux-only

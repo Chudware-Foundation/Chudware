@@ -115,23 +115,6 @@ const char *studyAbout(StudyType t) {
   }
 }
 
-// Navigate the pane to a setup step (shared by the stepper chips and the footer "Go to" jump). An
-// empty fixture well is armed so the next viewport click lands in it.
-template <class Step>
-void goToSetupStep(AppState &st, const Study &s, const Step &step, SimNode &node, int &loadIdx,
-                   int &armedWell) {
-  node = step.node;
-  if (step.node == SimNode::Load)
-    loadIdx = (loadIdx >= 0 && loadIdx < (int)s.loads.size()) ? loadIdx
-                                                               : (s.loads.empty() ? -1 : 0);
-  int arm = -1;
-  if (step.node == SimNode::Fixtures && s.type != StudyType::Topology && s.fixtures.empty())
-    arm = 0;
-  if (arm >= 0 && arm != armedWell)
-    st.selection.clear(); // fresh well: no carry-over from a previous pick
-  armedWell = arm;
-}
-
 const char *setupFocus(SimNode node, StudyType type) {
   switch (node) {
   case SimNode::Material:
@@ -195,6 +178,30 @@ bool g_meshAdaptiveOpen = false;
 std::string g_runSeenStudy;
 
 } // namespace
+
+// Navigate the pane to a setup step (shared by the stepper chips, the checklist and the footer).
+// The well that still needs faces is armed so the next viewport click lands in it.
+void SimManager::goToSetupStep(AppState &st, const Study &s, const SetupStep &step) {
+  node_ = step.node;
+  int arm = -1;
+  if (step.node == SimNode::Load && s.type != StudyType::Topology) {
+    if (loadIdx_ < 0 || loadIdx_ >= (int)s.loads.size())
+      loadIdx_ = s.loads.empty() ? -1 : 0;
+    for (int i = 0; i < (int)s.loads.size() && arm < 0; ++i)
+      if (!nativeFacesetLoad(s.loads[i]) && s.loads[i].faces.empty()) {
+        loadIdx_ = i;
+        arm = i + 1;
+      }
+  } else if (step.node == SimNode::Fixtures && s.type != StudyType::Topology &&
+             s.fixtures.empty()) {
+    arm = 0;
+  }
+  if (arm >= 0 && arm != armedWell_)
+    st.selection.clear(); // navigation adopts no faces: only a tool click does
+  armedWell_ = arm;
+  toolFaces_.clear();
+  requestFocus(arm >= 0 ? "setup_tools" : setupFocus(node_, s.type));
+}
 
 // =================================================================================================
 // setup readiness model (drives the stepper sub-chips, the tree rows and the footer "Go to" jump)
@@ -473,6 +480,45 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         ok ? std::string()
            : std::string("Fix the mesh sizes: minimum exceeds target."));
   }
+
+  // What each step is set to, so the checklist answers "with what?" and not only "is it ready?".
+  const auto count = [](std::size_t n, const char *one, const char *many) {
+    return std::to_string(n) + " " + (n == 1 ? one : many);
+  };
+  for (SetupStep &step : out) {
+    switch (step.node) {
+    case SimNode::Study:
+      if (s.type == StudyType::Modal || s.type == StudyType::Buckling)
+        step.value = count((std::size_t)std::max(0, s.nModes), "mode", "modes");
+      else if (s.type == StudyType::ThermalFea)
+        step.value = s.thermTransient ? "Transient" : "Steady state";
+      else if (s.type == StudyType::FreqResponse)
+        step.value = kit::fmtQuantity(s.frBaseG, "g") + " along " +
+                     (s.frDir == 0 ? "X" : s.frDir == 1 ? "Y" : "Z");
+      break;
+    case SimNode::Material: {
+      const int mi = materialIndexByKey(s.materialKey);
+      if (mi >= 0)
+        step.value = materials()[mi].name;
+      break;
+    }
+    case SimNode::Fixtures:
+      if (!s.fixtures.empty())
+        step.value = count(s.fixtures.picks.size(), "face", "faces");
+      break;
+    case SimNode::Load:
+      if (!s.loads.empty())
+        step.value = count(s.loads.size(), "load", "loads");
+      break;
+    case SimNode::Mesh:
+      step.value = s.meshTargetMm > 0.0f
+                       ? kit::fmtQuantity(s.meshTargetMm, "mm") + " elements"
+                       : kit::fmtQuantity(s.meshFineness * 100.0, "%") + " fineness";
+      break;
+    default:
+      break;
+    }
+  }
   return out;
 }
 
@@ -701,7 +747,7 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
   const bool toggled = click.toggled;
   const bool clear = click.clear;
   if (armed)
-    kit::dimText("Click faces in the viewport to add or remove them.");
+    kit::dimText("Click faces in the viewport to add or remove them. Esc to finish.");
 
   kit::secondaryButton("Drop faces here###face_drop", editable, nullptr,
                        ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
@@ -710,15 +756,24 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
   kit::itemTooltip("Drag a model face or a face chip here to add a copy. Existing faces stay selected.");
   int removeIdx = -1;
   if (n > 0) {
-    char chipLab[24];
+    char chipLab[40];
     kit::chipFlowBegin("faces");
     for (int k = 0; k < n; ++k) {
       // chipFlowItem owns a scope until the next item; use a unique explicit chip id rather
       // than wrapping that flow scope in an outer PushID/PopID pair.
       char chipId[32];
       std::snprintf(chipId, sizeof(chipId), "face_%d", k);
+      const nlohmann::json &selector = well.picks[k].selector;
       std::snprintf(chipLab, sizeof(chipLab),
-                    well.picks[k].selector.contains("points") ? "Region %d" : "Face %d", k + 1);
+                    selector.contains("points") ? "Region %d"
+                    : selector.contains("dofs") ? "Roller %d" : "Face %d", k + 1);
+      if (study.type == StudyType::ThermalFea && &well == &study.fixtures) {
+        double temp = study.thermFixTempC;
+        finiteNumber(selector, "temp_c", temp);
+        const std::size_t used = std::strlen(chipLab);
+        std::snprintf(chipLab + used, sizeof(chipLab) - used, ": %s",
+                      kit::fmtQuantity(temp, kit::unitText(kit::Unit::DegC)).c_str());
+      }
       bool hovered = false;
       if (kit::removableChip(chipId, chipLab, "Remove this face", kit::Tone::Neutral, &hovered))
         removeIdx = k;
@@ -741,8 +796,26 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
     return;
   if (toggled) {
     armedWell_ = armed ? -1 : armId;
-    if (!armed)
-      st.selection.clear(); // fresh well: no carry-over from a previously picked face
+    if (!armed) {
+      toolFaces_.clear();
+      if (&well == &study.fixtures && study.type == StudyType::ThermalFea) {
+        // Reopening the well edits the faces of its first temperature.
+        Study &edited = studies_[sel_];
+        const auto temperature = [&](const SimSel &pick) {
+          double value = edited.thermFixTempC;
+          finiteNumber(pick.selector, "temp_c", value);
+          return (float)value;
+        };
+        if (!well.empty())
+          edited.thermFixTempC = temperature(well.picks.front());
+        for (const auto &pick : well.picks)
+          if (temperature(pick) == edited.thermFixTempC)
+            toolFaces_.emplace_back(pick.pickBody, pick.pickTopo);
+      }
+      requestFocus("setup_tools"); // the armed well moves up there, next to its values
+      takeSelection(st);
+      return; // `well` may have moved with the loads
+    }
   }
   bool changed = false;
   if (clear) {
@@ -752,17 +825,13 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
     well.picks.erase(well.picks.begin() + removeIdx);
     changed = true;
   } else if (delivered) {
-    nlohmann::json selector = dropped.selector;
-    selector.erase("_pick");
     const bool duplicate = std::any_of(well.picks.begin(), well.picks.end(),
                                        [&](const SimSel &pick) {
-      if (pick.pickBody == dropped.body && pick.pickTopo == dropped.topo)
-        return true;
-      nlohmann::json existing = pick.selector;
-      existing.erase("_pick");
-      return existing == selector;
+      return sameFace(pick, dropped.selector, dropped.body, dropped.topo);
     });
-    if (!duplicate) {
+    if (!duplicate && (&well != &study.fixtures ||
+                       stampFixture(st, studies_[sel_], dropped.selector, dropped.body,
+                                    dropped.topo, armedWell_ == kArmRoller))) {
       dropped.selector["_pick"] = {{"body", dropped.body}, {"topo", dropped.topo}};
       well.picks.push_back({std::move(dropped.selector), dropped.body, dropped.topo});
       changed = true;
@@ -775,32 +844,239 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
 void SimManager::drawFixturesForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
   const bool optional = s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
+  (void)takeFocus("fixtures");
+  if (armedWell_ == 0 || armedWell_ == kArmRoller)
+    return; // open in the Setup tools card above
   const char *title = thermal    ? "Fixed temperature"
                       : optional ? "Fixtures (optional)"
                                  : "Fixtures";
-  (void)takeFocus("fixtures");
   if (kit::cardBegin("fixtures", title, "fixture")) {
     kit::FieldGroup g("fx", "Fixed temperature");
     drawWellRow(st, thermal ? "Faces" : "Fixed faces", s.fixtures, 0,
-                thermal    ? "Faces held at the fixed temperature below."
+                thermal    ? "Faces held at a fixed temperature."
                 : optional ? "Faces clamped in place (zero displacement). Without fixtures the "
                              "modes are free-free."
                            : "Faces clamped in place (zero displacement); they carry the "
                              "reaction to your loads.");
-    if (thermal &&
-        kit::fieldNumber("tfix", "Fixed temperature", &s.thermFixTempC,
-                         kit::FieldOpts()
-                             .withUnit(kit::Unit::DegC)
-                             .withTip("Temperature held on the faces above (thermal FEA fixtures "
-                                      "are fixed-temperature faces, not structural clamps).")))
-      persist(st, s);
+    for (const auto &step : setupSteps(st, s))
+      if (step.node == SimNode::Fixtures && step.status == kStepAttention)
+        kit::inlineStatus(step.issue.c_str(), kit::Tone::Warn);
+    if (thermal) {
+      // One field per temperature in use.
+      const auto temperature = [&](const SimSel &pick) {
+        double value = s.thermFixTempC;
+        finiteNumber(pick.selector, "temp_c", value);
+        return (float)value;
+      };
+      std::vector<float> shown;
+      for (const auto &pick : s.fixtures.picks) {
+        const float current = temperature(pick);
+        if (std::find(shown.begin(), shown.end(), current) != shown.end())
+          continue;
+        shown.push_back(current);
+        std::string faces;
+        std::size_t used = 0;
+        for (std::size_t i = 0; i < s.fixtures.picks.size(); ++i)
+          if (temperature(s.fixtures.picks[i]) == current) {
+            faces += (faces.empty() ? "" : ", ") + std::to_string(i + 1);
+            ++used;
+          }
+        const std::string label = used == s.fixtures.picks.size() ? "Fixed temperature"
+                                                                  : "Temperature, face " + faces;
+        float edited = current;
+        ImGui::PushID((int)shown.size());
+        const bool changed = kit::fieldNumber(
+            "tfix", label.c_str(), &edited,
+            kit::FieldOpts().withUnit(kit::Unit::DegC).withTip(
+                "Temperature held on these faces (thermal FEA fixtures are fixed-temperature "
+                "faces, not structural clamps)."));
+        ImGui::PopID();
+        if (changed) {
+          const float before = s.thermFixTempC;
+          for (auto &other : s.fixtures.picks) {
+            double value = before;
+            finiteNumber(other.selector, "temp_c", value);
+            if (other.selector.is_object())
+              other.selector["temp_c"] = (float)value == current ? edited : (float)value;
+          }
+          s.thermFixTempC = edited;
+          persist(st, s);
+          break;
+        }
+      }
+    }
+  }
+  kit::cardEnd();
+}
+
+// Values of one load, shared by its card and the active tool. Returns whether they changed.
+bool SimManager::drawLoadFields(AppState &st, const Study &s, SimLoad &ld) {
+  const UnitSys u = unitSys(st);
+  bool changed = false;
+  if (s.type == StudyType::ThermalFea) {
+    if (ld.thermalKind == 1) {
+      changed |= kit::fieldNumber(
+          "h", "Film coefficient h", &ld.hWm2k,
+          kit::FieldOpts()
+              .withUnit(kit::Unit::W_m2K)
+              .withMin(0.0)
+              .withIssue(ld.hWm2k > 0.0f ? nullptr : "Must be greater than zero.")
+              .withTip("Convective film coefficient. Still air ~5-25, forced air ~25-250."));
+      changed |= kit::fieldNumber("tamb", "Ambient temperature", &ld.tAmbC,
+                                  kit::FieldOpts().withUnit(kit::Unit::DegC).withTip(
+                                      "Temperature of the surrounding fluid."));
+    } else {
+      changed |= kit::fieldNumber(
+          "q", "Heat flux", &ld.fluxWm2,
+          kit::FieldOpts()
+              .withUnit(kit::Unit::W_m2)
+              .withIssue(std::fabs(ld.fluxWm2) > 1e-12f ? nullptr : "Must be non-zero.")
+              .withTip("Heat flux into the faces (negative = out)."));
+    }
+    return changed;
+  }
+  if (ld.pressure)
+    return kit::fieldNumber(
+        "p", "Pressure", &ld.pressureMpa,
+        kit::FieldOpts()
+            .withUnit(kit::unitText(u.press))
+            .withScale(u.pressFromMpa)
+            .withIssue(!finiteF(ld.pressureMpa)  ? "Enter a finite pressure."
+                       : ld.pressureMpa == 0.0f ? "Zero pressure does nothing."
+                                                : nullptr,
+                       finiteF(ld.pressureMpa) ? kit::Tone::Warn : kit::Tone::Err)
+            .withTip("Uniform pressure: positive pushes into the faces; negative pulls outward."));
+  const bool finiteForce = finiteF(ld.vec[0]) && finiteF(ld.vec[1]) && finiteF(ld.vec[2]);
+  const bool zeroForce = ld.vec[0] == 0.0f && ld.vec[1] == 0.0f && ld.vec[2] == 0.0f;
+  changed |= kit::fieldVec3("f", "Force", ld.vec,
+                            kit::FieldOpts()
+                                .withUnit(kit::unitText(u.force))
+                                .withScale(u.forceFromN)
+                                .withIssue(!finiteForce ? "Enter a finite force vector."
+                                           : zeroForce  ? "Zero force does nothing."
+                                                        : nullptr,
+                                           finiteForce ? kit::Tone::Warn : kit::Tone::Err)
+                                .withTip("Total force along world X / Y / Z, spread evenly over "
+                                         "the faces."));
+  static const char *const kDirections[] = {"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
+  int preset = -1;
+  if (kit::fieldEnum("direction", "Align force", &preset, kDirections, 6,
+                     kit::FieldOpts().withTip("Align the current force magnitude to a world axis. "
+                                              "The vector above remains fully editable."))) {
+    const double magnitude = std::sqrt((double)ld.vec[0] * ld.vec[0] +
+                                       (double)ld.vec[1] * ld.vec[1] +
+                                       (double)ld.vec[2] * ld.vec[2]);
+    ld.vec[0] = ld.vec[1] = ld.vec[2] = 0.0f;
+    ld.vec[preset / 2] = (float)((preset % 2 ? -1.0 : 1.0) * magnitude);
+    changed = true;
+  }
+  return changed;
+}
+
+// The conditions this study's solver reads, one chip each. The chip of the active tool is pressed,
+// and what the next face click applies is editable right under it.
+void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
+  const std::vector<SetupTool> tools = setupTools(s, node_);
+  if (tools.empty())
+    return;
+  const bool topologyStudy = s.type == StudyType::Topology;
+  std::string active = armedTool(s);
+  // Regions and boundaries are separate pages: a tool must not stay active on a page without it.
+  if (!active.empty() && std::none_of(tools.begin(), tools.end(), [&](const SetupTool &tool) {
+        return active == tool.token;
+      })) {
+    disarmTool(st);
+    active.clear();
+  }
+  (void)takeFocus("setup_tools");
+  if (kit::cardBegin("setup_tools", "Setup tools", "fixture")) {
+    const SetupTool *clicked = nullptr;
+    kit::chipFlowBegin("tools");
+    for (const SetupTool &tool : tools) {
+      const bool pressed = active == tool.token;
+      kit::chipFlowItem(ImGui::CalcTextSize(tool.label).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+      const std::string label = std::string(tool.label) + "###" + tool.token;
+      if (pressed ? kit::primaryButton(label.c_str()) : kit::secondaryButton(label.c_str()))
+        clicked = &tool;
+      if (!locked && !topologyStudy && ImGui::BeginDragDropSource()) {
+        sim::scopeSetupToolDrag(st.docMirror.docId());
+        ImGui::SetDragDropPayload(sim::kSetupToolDragPayload, tool.token,
+                                  std::strlen(tool.token) + 1);
+        ImGui::TextUnformatted(tool.label);
+        ImGui::EndDragDropSource();
+      }
+      const std::string tip =
+          std::string(tool.help) +
+          (pressed         ? " Click to stop applying it."
+           : topologyStudy ? " Click it, then click model faces."
+                           : " Click it, then click model faces, or drag it onto one.");
+      kit::itemTooltip(tip.c_str());
+    }
+    kit::chipFlowEnd();
+    if (clicked && !locked) {
+      if (active == clicked->token)
+        disarmTool(st);
+      else
+        activateTool(st, clicked->token);
+    } else if (active.empty()) {
+      kit::dimText("Click a tool, then the faces it applies to. Faces already selected are used "
+                   "right away.");
+    } else if (topologyStudy) {
+      kit::dimText("Click faces in the viewport to add or remove them. The values are in the "
+                   "entry below. Esc to finish.");
+    } else if (armedWell_ == 0 || armedWell_ == kArmRoller) {
+      kit::FieldGroup g("tool", "Fixed temperature");
+      if (s.type == StudyType::ThermalFea) {
+        float value = s.thermFixTempC;
+        if (kit::fieldNumber("tfix", "Fixed temperature", &value,
+                             kit::FieldOpts()
+                                 .withUnit(kit::Unit::DegC)
+                                 .withIssue(finiteF(value) ? nullptr : "Enter a temperature.")
+                                 .withTip("Temperature of the faces you click now. Use the tool "
+                                          "again for faces at another temperature."))) {
+          for (auto &pick : s.fixtures.picks) {
+            if (!pick.selector.is_object())
+              continue;
+            const bool mine = std::find(toolFaces_.begin(), toolFaces_.end(),
+                                        std::make_pair(pick.pickBody, pick.pickTopo)) !=
+                              toolFaces_.end();
+            if (mine)
+              pick.selector["temp_c"] = value;
+            else if (!pick.selector.contains("temp_c"))
+              pick.selector["temp_c"] = s.thermFixTempC;
+          }
+          s.thermFixTempC = value;
+          persist(st, s);
+        }
+        drawWellRow(st, "Faces", s.fixtures, armedWell_, "Faces held at a fixed temperature.");
+      } else {
+        drawWellRow(st, "Fixed faces", s.fixtures, armedWell_,
+                    armedWell_ == kArmRoller
+                        ? "The next faces are held along their normal only."
+                        : "Faces clamped in place (zero displacement).");
+      }
+    } else if (SimLoad *load = armedLoad(s)) {
+      kit::FieldGroup g("tool", "Film coefficient h");
+      if (drawLoadFields(st, s, *load) && armedWell_ != kArmTool)
+        persist(st, s);
+      const bool hadFaces = !load->faces.empty();
+      drawWellRow(st, "Faces", load->faces, armedWell_, "Faces this load acts on.");
+      if (armedWell_ == kArmTool && !toolLoad_.faces.empty()) { // a face was dropped on the well
+        s.loads.push_back(toolLoad_);
+        loadIdx_ = (int)s.loads.size() - 1;
+        armedWell_ = loadIdx_ + 1;
+        persist(st, s);
+      } else if (hadFaces && load->faces.empty() && armedWell_ != kArmTool) {
+        unbindEmptyLoad(s);
+        persist(st, s);
+      }
+    }
   }
   kit::cardEnd();
 }
 
 void SimManager::drawLoadsForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
-  const UnitSys u = unitSys(st);
   // Focus anchors ABOVE what it reveals (SetScrollHereY targets the previous line): the first
   // load (or none) lands with the section header in view, a later one under its predecessor.
   if (s.loads.empty() || loadIdx_ <= 0 || loadIdx_ >= (int)s.loads.size())
@@ -810,9 +1086,8 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
   if (s.loads.empty())
     kit::emptyState(thermal ? "load_heat" : "load_force",
                     thermal ? "No heat loads yet" : "No loads yet",
-                    thermal ? "Add a heat flux or a convection boundary below, then pick the "
-                              "faces it acts on."
-                            : "Add a force or a pressure below, then pick the faces it acts on.");
+                    thermal ? "Click Heat flux or Convection above, then the faces it acts on."
+                            : "Click Force or Pressure above, then the faces it acts on.");
 
   int removeIdx = -1;
   for (int li = 0; li < (int)s.loads.size(); ++li) {
@@ -821,133 +1096,44 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     const char *kind = thermal ? (ld.thermalKind == 1 ? "Convection" : "Heat flux")
                                : (ld.pressure ? "Pressure" : "Force");
     std::snprintf(title, sizeof(title), "%s %d", kind, li + 1);
+    if (armedWell_ == li + 1) {
+      kit::dimText((std::string(title) + " is open in Setup tools above.").c_str());
+      continue;
+    }
     const char *icon = thermal ? "load_heat" : (ld.pressure ? "load_pressure" : "load_force");
     ImGui::PushID(li);
-    bool removed = false;
+    bool removed = false, moved = false;
     if (li == loadIdx_ && li > 0)
       (void)takeFocus("load");
     if (kit::removableCard("load", title, icon, li == loadIdx_ ? ui::palette.accent : nullptr,
                            "Remove this load", &removed)) {
       kit::FieldGroup g("ld", "Film coefficient h");
-      if (ld.definition.contains("faces") && ld.definition["faces"].is_object()) {
+      if (nativeFacesetLoad(ld)) {
         kit::fieldReadout("native_faces", "Faces", "Native faceset");
         kit::dimText("Resolved geometry and region settings are retained in parameters.");
         if (kit::secondaryButton("Edit faceset parameters###native_faces_edit"))
           handleCommand(st, "sim_parameters");
       } else {
+        const std::size_t count = s.loads.size();
         drawWellRow(st, "Faces", ld.faces, li + 1, "Faces this load acts on.");
+        moved = s.loads.size() != count; // adopting the selection emptied another load: `ld` is stale
+        if (!moved && ld.faces.empty())
+          kit::inlineStatus("Pick the faces this load acts on.", kit::Tone::Warn);
       }
-      if (thermal) {
-        if (ld.thermalKind == 1) {
-          if (kit::fieldNumber("h", "Film coefficient h", &ld.hWm2k,
-                               kit::FieldOpts()
-                                   .withUnit(kit::Unit::W_m2K)
-                                   .withMin(0.0)
-                                   .withIssue(ld.hWm2k > 0.0f ? nullptr
-                                                              : "Must be greater than zero.")
-                                   .withTip("Convective film coefficient. Still air ~5-25, "
-                                            "forced air ~25-250.")))
-            persist(st, s);
-          if (kit::fieldNumber("tamb", "Ambient temperature", &ld.tAmbC,
-                               kit::FieldOpts().withUnit(kit::Unit::DegC).withTip(
-                                   "Temperature of the surrounding fluid.")))
-            persist(st, s);
-        } else if (kit::fieldNumber("q", "Heat flux", &ld.fluxWm2,
-                                    kit::FieldOpts()
-                                        .withUnit(kit::Unit::W_m2)
-                                        .withIssue(std::fabs(ld.fluxWm2) > 1e-12f
-                                                       ? nullptr
-                                                       : "Must be non-zero.")
-                                        .withTip("Heat flux into the faces (negative = out).")))
-          persist(st, s);
-      } else if (ld.pressure) {
-        if (kit::fieldNumber("p", "Pressure", &ld.pressureMpa,
-                             kit::FieldOpts()
-                                 .withUnit(kit::unitText(u.press))
-                                 .withScale(u.pressFromMpa)
-                                 .withIssue(finiteF(ld.pressureMpa) ? nullptr
-                                                                   : "Enter a finite pressure.")
-                                 .withTip("Uniform pressure: positive pushes into the faces; "
-                                          "negative pulls outward.")))
-          persist(st, s);
-      } else {
-        if (kit::fieldVec3("f", "Force", ld.vec,
-                           kit::FieldOpts()
-                               .withUnit(kit::unitText(u.force))
-                               .withScale(u.forceFromN)
-                               .withIssue(finiteF(ld.vec[0]) && finiteF(ld.vec[1]) &&
-                                                  finiteF(ld.vec[2])
-                                              ? nullptr : "Enter a finite force vector.")
-                               .withTip("Total force along world X / Y / Z, spread evenly over "
-                                        "the faces.")))
-          persist(st, s);
-        static const char *const kDirections[] = {"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
-        int preset = -1;
-        if (kit::fieldEnum("direction", "Align force", &preset, kDirections, 6,
-                           kit::FieldOpts().withTip(
-                               "Align the current force magnitude to a world axis. The vector "
-                               "above remains fully editable."))) {
-          const double magnitude = std::sqrt((double)ld.vec[0] * ld.vec[0] +
-                                             (double)ld.vec[1] * ld.vec[1] +
-                                             (double)ld.vec[2] * ld.vec[2]);
-          ld.vec[0] = ld.vec[1] = ld.vec[2] = 0.0f;
-          ld.vec[preset / 2] = (float)((preset % 2 ? -1.0 : 1.0) * magnitude);
-          persist(st, s);
-        }
-      }
+      if (!moved && drawLoadFields(st, s, ld))
+        persist(st, s);
     }
     kit::cardEnd();
     ImGui::PopID();
+    if (moved)
+      break;
     if (removed)
       removeIdx = li;
   }
   if (removeIdx >= 0) {
-    s.loads.erase(s.loads.begin() + removeIdx);
-    // Keep the armed well and the selected load pointing at the same entries.
-    if (armedWell_ == removeIdx + 1)
-      armedWell_ = -1;
-    else if (armedWell_ > removeIdx + 1)
-      --armedWell_;
-    if (loadIdx_ == removeIdx)
-      loadIdx_ = -1;
-    else if (loadIdx_ > removeIdx)
-      --loadIdx_;
+    removeLoad(s, removeIdx);
     persist(st, s);
   }
-
-  kit::gapRow();
-  auto addLoad = [&](SimLoad l) {
-    s.loads.push_back(std::move(l));
-    persist(st, s);
-    st.selection.clear();
-    node_ = SimNode::Load;
-    loadIdx_ = (int)s.loads.size() - 1;
-    armedWell_ = (int)s.loads.size(); // arm the new load's face well
-  };
-  const char *addA = thermal ? "+ Heat flux###add_a" : "+ Force###add_a";
-  const char *addB = thermal ? "+ Convection###add_b" : "+ Pressure###add_b";
-  if (kit::secondaryButton(addA)) {
-    SimLoad l;
-    l.thermalKind = 0;
-    addLoad(l);
-  }
-  kit::itemTooltip(thermal ? "Add a heat flux into a set of faces."
-                           : "Add a force vector on a set of faces.");
-  const float nextW = ImGui::CalcTextSize(thermal ? "+ Convection" : "+ Pressure").x +
-                      ImGui::GetStyle().FramePadding.x * 2.0f;
-  if (ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x + nextW <=
-      ImGui::GetContentRegionAvail().x)
-    ImGui::SameLine();
-  if (kit::secondaryButton(addB)) {
-    SimLoad l;
-    if (thermal)
-      l.thermalKind = 1;
-    else
-      l.pressure = true;
-    addLoad(l);
-  }
-  kit::itemTooltip(thermal ? "Add a convection boundary (film coefficient + ambient)."
-                           : "Add a uniform pressure on a set of faces.");
 }
 
 // =================================================================================================
@@ -1879,6 +2065,12 @@ void SimManager::drawForm(AppState &st, Study &s) {
     return;
   }
 
+  // Esc releases the active tool; in a text field or an open popup it belongs to that first.
+  if (armedWell_ >= 0 && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+      !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    disarmTool(st);
+
   const SimRunUi ru = runUi();
   const bool mineRunning = ru.running && ru.studyId == s.id;
   const bool hasResults = s.type == StudyType::Topology
@@ -1971,8 +2163,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
     if (step == 0) {
       runPage_ = RunPageView{};
       if (sub >= 0 && sub < (int)steps.size()) {
-        goToSetupStep(st, s, steps[sub], node_, loadIdx_, armedWell_);
-        requestFocus(setupFocus(node_, s.type));
+        goToSetupStep(st, s, steps[sub]);
         if (mineRunning)
           armedWell_ = -1;
       } else {
@@ -1999,63 +2190,8 @@ void SimManager::drawForm(AppState &st, Study &s) {
   ImGui::PushTextWrapPos(0.0f);
   const bool setupBody = !runPage && node_ != SimNode::Results;
   ImGui::BeginDisabled(setupBody && mineRunning);
-  // Geometry tools apply only to studies that solve face boundary conditions. Contact stays a
-  // proxy editor; flow, motion and topology own their family-specific interaction.
-  if (setupBody && !flow && s.type != StudyType::Contact &&
-      s.type != StudyType::Motion && s.type != StudyType::Topology) {
-    if (kit::cardBegin("setup_tools", "Setup tools", "fixture")) {
-      struct Tool {
-        const char *label, *token, *command;
-      };
-      const bool thermal = s.type == StudyType::ThermalFea;
-      const bool loads = thermal || s.type == StudyType::Static ||
-                         s.type == StudyType::Fatigue || s.type == StudyType::Buckling;
-      const Tool tools[] = {
-          {thermal ? "Fixed temperature###temperature" : "Fixture###fixture",
-           thermal ? "temperature" : "fixture", "sim_fixture"},
-          {thermal ? "Heat flux###flux" : "Force###force",
-           thermal ? "flux" : "force", thermal ? "sim_load_heat" : "sim_load_force"},
-          {thermal ? "Convection###convection" : "Pressure###pressure",
-           thermal ? "convection" : "pressure", thermal ? nullptr : "sim_load_pressure"}};
-      int clickedTool = -1;
-      kit::chipFlowBegin("tools");
-      for (int i = 0; i < (loads ? 3 : 1); ++i) {
-        const Tool &tool = tools[i];
-        const char *hidden = std::strstr(tool.label, "###");
-        const float textW = ImGui::CalcTextSize(tool.label, hidden).x;
-        kit::chipFlowItem(textW + ImGui::GetStyle().FramePadding.x * 2.0f);
-        if (kit::secondaryButton(tool.label))
-          clickedTool = i;
-        if (!mineRunning && ImGui::BeginDragDropSource()) {
-          sim::scopeSetupToolDrag(st.docMirror.docId());
-          ImGui::SetDragDropPayload(sim::kSetupToolDragPayload, tool.token,
-                                    std::strlen(tool.token) + 1);
-          ImGui::TextUnformatted(tool.label, hidden);
-          ImGui::EndDragDropSource();
-        }
-        kit::itemTooltip("Click to open its editor, or drag onto a model face to apply it.");
-      }
-      kit::chipFlowEnd();
-      if (!mineRunning && clickedTool >= 0) {
-        const Tool &tool = tools[clickedTool];
-        if (tool.command) {
-          handleCommand(st, tool.command);
-        } else {
-          SimLoad load;
-          load.thermalKind = 1;
-          captureSelectionInto(st, load.faces);
-          s.loads.push_back(std::move(load));
-          persist(st, s);
-          st.selection.clear();
-          node_ = SimNode::Load;
-          loadIdx_ = (int)s.loads.size() - 1;
-          armedWell_ = (int)s.loads.size();
-          requestFocus("load");
-        }
-      }
-    }
-    kit::cardEnd();
-  }
+  if (setupBody)
+    drawSetupTools(st, s, mineRunning || (s.type == StudyType::Topology && topologyRunActive()));
   if (runPage) {
     drawRunPage(st, s);
   } else if (flow && (node_ == SimNode::Material || node_ == SimNode::Boundaries ||
@@ -2134,14 +2270,14 @@ void SimManager::drawForm(AppState &st, Study &s) {
           const bool optional = setupStep.status == kStepOptional;
           row.secondary = optional                   ? "Optional"
                           : !setupStep.issue.empty() ? setupStep.issue.c_str()
+                          : !setupStep.value.empty() ? setupStep.value.c_str()
                                                      : "Ready";
           const std::string tip = setupStep.issue.empty()
                                       ? std::string("Open this setup editor.")
                                       : setupStep.issue + " Click to open this setup editor.";
           row.tooltip = tip.c_str();
           if (kit::row("edit_step", setupStep.title ? setupStep.title : setupStep.label, row)) {
-            goToSetupStep(st, s, setupStep, node_, loadIdx_, armedWell_);
-            requestFocus(setupFocus(node_, s.type));
+            goToSetupStep(st, s, setupStep);
           }
           ImGui::PopID();
         }
@@ -2186,9 +2322,18 @@ void SimManager::drawForm(AppState &st, Study &s) {
     a.blocker = blocker.empty() ? nullptr : blocker.c_str();
     // A setup blocker raised away from its page gets a jump to the step that fixes it.
     const SimNode shownNode = flow && node_ == SimNode::Study ? SimNode::Material : node_;
-    const bool offerFix = !blocker.empty() && firstIssue && !mineRunning &&
-                          (runPage || firstIssue->node != shownNode);
-    const std::string fixLabel = offerFix ? std::string("Go to ") + firstIssue->label : "";
+    // On the page itself the jump arms the well that still has no faces.
+    const bool facesMissing =
+        firstIssue && armedWell_ < 0 &&
+        ((firstIssue->node == SimNode::Fixtures && s.fixtures.empty()) ||
+         (firstIssue->node == SimNode::Load &&
+          std::any_of(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) {
+            return !nativeFacesetLoad(ld) && ld.faces.empty();
+          })));
+    const bool away = firstIssue && (runPage || firstIssue->node != shownNode);
+    const bool offerFix = !blocker.empty() && !mineRunning && (away || facesMissing);
+    const std::string fixLabel =
+        !offerFix ? "" : away ? std::string("Go to ") + firstIssue->label : "Pick faces";
     if (offerFix)
       a.secondaryLabel = fixLabel.c_str();
     a.running = mineRunning;
@@ -2210,8 +2355,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
     case kit::FooterAction::Secondary:
       if (offerFix) {
         runPage_ = RunPageView{};
-        goToSetupStep(st, s, *firstIssue, node_, loadIdx_, armedWell_);
-        requestFocus(setupFocus(node_, s.type));
+        goToSetupStep(st, s, *firstIssue);
       }
       break;
     case kit::FooterAction::Cancel:

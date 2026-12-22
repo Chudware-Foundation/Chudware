@@ -28,6 +28,9 @@ bool is_ccw(const Path2&);
 Path2 ensure_ccw(const Path2&);
 Path2 ensure_cw(const Path2&);
 bool point_in_polygon(const Vec2&, const Path2&);
+// Whether most of a loop lies inside a polygon, for loops that may touch each other: one
+// point of a touching loop can fall on either side.
+bool loop_in_polygon(const Path2& loop, const Path2&);
 bool point_in_region(const Vec2&, const Region&);
 void bbox(const Path2&, Vec2& lo, Vec2& hi);
 void region_bbox(const std::vector<Region>&, Vec2& lo, Vec2& hi);

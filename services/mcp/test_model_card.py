@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from PIL import Image
 from services.mcp import model_thumbs
 from services.mcp.fs_tools import register_fs_tools
 from services.mcp.mesh_preview import BACKGROUND, render_mesh_png
-from services.mcp.model_card import model_card
+from services.mcp.model_card import model_card, read_member
 from services.sim.tessellate import BodyTess, write_aicm
 
 
@@ -244,3 +245,35 @@ def test_fs_list_card_and_fs_read_preview_image(project):
     assert read["ok"] and read["kind"] == "cad_preview" and "import_part" in read["hint"]
     assert read["preview"]["kind"] == "image"
     assert Image.open(read["preview"]["path"]).size[0] >= 300
+
+
+# --------------------------------------------------------------------------- size limits
+
+
+def _lying_zip(path, name, data):
+    """An archive whose entry says it holds 100 bytes and inflates to ``data``."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(name, data)
+    raw = bytearray(path.read_bytes())
+    for signature, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        at = raw.index(signature) + offset
+        raw[at:at + 4] = (100).to_bytes(4, "little")
+    path.write_bytes(raw)
+
+
+def test_a_member_is_never_inflated_past_its_limit(tmp_path):
+    honest, lying = tmp_path / "a.zip", tmp_path / "b.zip"
+    with zipfile.ZipFile(honest, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("document.json", b" " * (64 << 20))
+    _lying_zip(lying, "document.json", b" " * (64 << 20))
+    with zipfile.ZipFile(honest) as zf:
+        assert len(read_member(zf, "document.json", 64 << 20)) == 64 << 20
+    tracemalloc.start()
+    try:
+        with zipfile.ZipFile(honest) as zf, pytest.raises(ValueError, match="larger than 1 MB"):
+            read_member(zf, "document.json", 1 << 20)
+        with zipfile.ZipFile(lying) as zf, pytest.raises((ValueError, zipfile.BadZipFile)):
+            read_member(zf, "document.json", 1 << 20)
+        assert tracemalloc.get_traced_memory()[1] < 8 << 20
+    finally:
+        tracemalloc.stop()

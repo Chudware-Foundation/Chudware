@@ -1178,6 +1178,34 @@ TEST_CASE("sim_cache: geometry identity and disk reuse survive UTF-8 paths") {
     CHECK_FALSE(cache::lookup(Kind::FeaStatic, key(other)).hit);
 }
 
+TEST_CASE("sim_cache: a store deletes the temp folders of processes that have ended") {
+    namespace cache = chudware::sim::cache;
+    using chudware::doc::native_policy::path_utf8;
+    NativeFileFixture fixture;
+    CacheSidecarGuard sidecars{fs::path()};
+    EnvGuard configured("CHUDWARE_SIM_CACHE_DIR"), temp("TMPDIR");
+    chudware::test::unsetEnvironment("CHUDWARE_SIM_CACHE_DIR");
+    chudware::test::setEnvironment("TMPDIR", path_utf8(fixture.root).c_str());
+#ifdef _WIN32
+    const char* running = "chudware-sim-cache-4";  // System
+#else
+    const char* running = "chudware-sim-cache-1";  // init
+#endif
+    const char* ended = "chudware-sim-cache-999999996";
+    for (const char* name : {ended, running, "chudware-sim-cache-notes", "someone-else"}) {
+        fs::create_directories(fixture.root / name);
+        std::ofstream(fixture.root / name / "result.json") << "{}";
+    }
+    const auto hash = cache::hash_inputs(Kind::Spice, {{"cleanup", 1}});
+    REQUIRE(cache::store(Kind::Spice, hash, json{{"value", 1}}));
+    CHECK_FALSE(fs::exists(fixture.root / ended));
+    CHECK(fs::exists(fixture.root / running / "result.json"));
+    CHECK(fs::exists(fixture.root / "chudware-sim-cache-notes" / "result.json"));
+    CHECK(fs::exists(fixture.root / "someone-else" / "result.json"));
+    cache::clear();
+    CHECK(cache::lookup(Kind::Spice, hash).hit);
+}
+
 TEST_CASE("sim_cache: selected solver and iterative limits cannot reuse another result") {
     EnvGuard backend("CHUDWARE_FEA_SOLVER");
     EnvGuard limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS");

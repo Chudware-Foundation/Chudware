@@ -13,6 +13,7 @@ import re
 import signal
 import time
 
+from . import sim_setup as _setup
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -382,8 +383,56 @@ def _canonical_thermal_material_keys(material: dict) -> dict:
     return out
 
 
-def _material_for_doc(material, doc_id: str, notes: list):
-    """Use the applied document material when no explicit material was supplied."""
+def _applied_materials_per_body(doc_id: str, bodies: list, chosen: dict) -> Optional[dict]:
+    """{STEP solid ordinal: material} from what is applied to each body, `chosen` first.
+
+    None when nothing is chosen and one material covers every body.
+    """
+    mass = cb.call("eval_mass", {"doc_id": doc_id})
+    if not chosen and not (mass.get("material") or {}).get("mixed"):
+        return None
+    applied = {row["body_id"]: row for row in mass.get("bodies") or []}
+    per_body: dict = dict(chosen)
+    unset: list = []
+    for body in bodies:
+        material = (applied.get(body.get("body_id")) or {}).get("material") or {}
+        ordinals = body.get("source_ordinals")
+        if not ordinals:
+            return None
+        ordinals = [str(ordinal) for ordinal in ordinals if str(ordinal) not in chosen]
+        if not ordinals:
+            continue
+        if not material.get("key") or material.get("source") == "default":
+            unset.append(str(body.get("name") or body.get("body_id")))
+        for ordinal in ordinals:
+            per_body[ordinal] = material.get("key")
+    if unset:
+        raise ValueError(
+            f"no material is set on {', '.join(unset)}; set_material(...) on each, or pass "
+            'material={"per_body": {"1": ...}, "default": ...}')
+    return per_body
+
+
+def _material_for_doc(material, doc_id: str, notes: list, bodies: Optional[list] = None):
+    """Use the applied document material when no explicit material was supplied.
+
+    A study that can hold one material per body passes `bodies` and gets each body's own,
+    also for the bodies an explicit per_body without a default leaves out.
+    """
+    raw = coerce_json_or_repr(material)
+    chosen = raw.get("per_body") if isinstance(raw, dict) and set(raw) == {"per_body"} else None
+    if material is not None and not (chosen and isinstance(chosen, dict)):
+        return material
+    chosen = {str(ordinal): value for ordinal, value in (chosen or {}).items()}
+    if bodies and len(bodies) > 1:
+        per_body = _applied_materials_per_body(doc_id, bodies, chosen)
+        if per_body is not None:
+            applied = [f"{ordinal} {key!r}" for ordinal, key in per_body.items()
+                       if ordinal not in chosen]
+            if applied:
+                notes.append("material: used the material applied to each body: "
+                             + ", ".join(applied))
+            return {"per_body": per_body}
     if material is not None:
         return material
     from services.verify.battery import _applied_material_key
@@ -426,7 +475,7 @@ def _resolve_study_material(
                 "linear pre-buckling response), thermal (no stress to bound) and "
                 "fatigue (its S-N curves are nominal-elastic-stress curves)."
             )
-        if analysis == "static" and "per_body" in raw:
+        if analysis in ("static", "modal") and "per_body" in raw:
             unknown = [k for k in raw if k not in ("per_body", "default")]
             if unknown:
                 raise ValueError(
@@ -457,7 +506,13 @@ def _resolve_study_material(
                         f"material.per_body[{key}] must be a material name or property object, "
                         "not another per_body assignment."
                     )
-                resolved[key] = _resolve_study_material(leaf, analysis)
+                try:
+                    resolved[key] = _resolve_study_material(leaf, analysis)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"body {key}: {exc} For this body alone: "
+                        f'material={{"per_body": {{"{key}": {{...}}}}}}; bodies left out keep '
+                        "their applied material.") from exc
             out = {"per_body": resolved}
             if "default" in raw:
                 leaf = coerce_json_or_repr(raw["default"])
@@ -521,6 +576,7 @@ def _resolve_study_material(
                 "Choose a material carrying that property or pass it explicitly."
             )
         mat[key] = value
+    _setup.check_material_units(mat)
     return mat
 
 
@@ -969,6 +1025,28 @@ def _validate_thermal_schedule(schedule, where: str) -> bool:
     return any(abs(scale) > 0.0 for scale in scales)
 
 
+def _picked_face(query):
+    """A pasted face RECORD ({"sid": ...}, a query_geometry match) -> its sid.
+
+    A record cut down to keys that only describe a face matches EVERY face, and a fixture
+    written that way clamped the whole part without a word.
+    """
+    if not isinstance(query, dict):
+        return query
+    if isinstance(query.get("sid"), str) and query["sid"].strip():
+        return query["sid"].strip()
+    readback = set(query) & {"axis_point", "area_or_len", "hint_index", "topo", "body"}
+    if readback and not set(query) & {"side", "surf", "parallel", "perpendicular", "pick",
+                                      "near", "index", "count", "body_id", "within",
+                                      "owner_feature", "centroid", "normal", "axis", "radius"}:
+        raise ValueError(
+            f"{query!r} selects nothing by itself: {sorted(readback)} describe a face but do "
+            "not narrow a query, so it would match every face. Pass the face's sid "
+            '("F58db6d", from query_geometry or describe_part) or a query such as '
+            '{"of":"face","near":[x,y,z],"count":1}.')
+    return query
+
+
 def _sim_face_points(doc_id: str, query) -> list:
     """_resolve_face_points, plus the raw face SID handle a model pastes back from an earlier
     describe_part / query_geometry result.
@@ -978,10 +1056,19 @@ def _sim_face_points(doc_id: str, query) -> list:
     needs, by scanning the live roster (cad_common._sid_match). Live 2026-07-28 a model passed
     the real face id "Fb7fb00" it had just been handed and got "the grammar is TOKENS, not
     prose", which teaches nothing about the id it was holding."""
+    body = query.get("body") if isinstance(query, dict) else None
+    query = _picked_face(query)
     if isinstance(query, str):
         s = query.strip()
         if _SID_RE.fullmatch(s):
-            m = _sid_match(doc_id, s)
+            m = None
+            if body is not None:
+                # Two parts touching over the same outline share a sid; the record says whose.
+                same = [f for f in cb.call("doc_query", {
+                    "doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
+                    if f.get("sid") == s and f.get("body") == body]
+                m = same[0] if len(same) == 1 else None
+            m = m or _sid_match(doc_id, s)
             if m is not None:
                 fp = cb.call("doc_face_points", {"doc_id": doc_id, "selector": m})
                 if not fp.get("points"):
@@ -1679,6 +1766,7 @@ def _build_static_study(
     material_analysis: str = "static",
     interfaces: Optional[dict] = None,
     bond_gap_mm: Optional[float] = None,
+    bolts: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_static / sim_run(analysis="fea_static")."""
     if interfaces is not None:
@@ -1711,7 +1799,8 @@ def _build_static_study(
     min_size_mm = _norm_min_size_mm(min_size_mm, target_size_mm)
     vtu_path = _norm_vtu_path(vtu_path)
     export_system_path = _norm_abs_out_path(export_system_path, "export_system_path")
-    material = _material_for_doc(material, d, notes)
+    material = _material_for_doc(material, d, notes,
+                                 bodies if material_analysis == "static" else None)
     mat = _resolve_study_material(material, material_analysis)
     plasticity = _norm_plasticity(plasticity, mat)
     if plasticity is not None:
@@ -1758,8 +1847,10 @@ def _build_static_study(
             }
         )
 
-    load_specs = _build_load_specs(d, loads, "static FEA")
+    # Tightening the bolts is a load case of its own.
+    load_specs = _build_load_specs(d, loads, "static FEA") if loads or not bolts else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
+    check = _setup.setup_check(d, fixture_sets, load_specs)
     # Export only after all setup validation and face resolution succeeds.
     step = _tmp(".step")
     cb.call("doc_export_step", {"doc_id": d, "path": step})
@@ -1789,6 +1880,8 @@ def _build_static_study(
         # mesher's feature-resolution descent, so a feature below base/2 is reachable
         # only when this is stated (core/sim/mesher.cpp band.min_len).
         study["min_size_mm"] = min_size_mm
+    if bolts:
+        study["bolts"] = bolts
     if vtu_path:
         study["vtu_path"] = vtu_path
     if export_system_path:
@@ -1807,6 +1900,7 @@ def _build_static_study(
         "min_size_mm": min_size_mm,
         "vtu_path": vtu_path,
         "export_system_path": export_system_path,
+        "setup_check": check,
         **advisor,
         "step_path": step,
     }
@@ -1873,6 +1967,8 @@ def _build_contact_study(
     bond_gap_mm: Optional[float] = None,
     closed_fit: bool = True,
     closed_fit_gap_mm: Optional[float] = None,
+    bolts: Optional[list] = None,
+    bolt_friction: Optional[float] = None,
 ) -> dict:
     """SETUP stage for run_fea_contact.
 
@@ -1922,9 +2018,12 @@ def _build_contact_study(
                 "size the CONTACT FACES are refined to (locally), so pass a size that "
                 "resolves the measured clearance — about a quarter of it."
             )
+    if bolts is not None:
+        bolts = require_list(
+            bolts, "bolts", 'e.g. [{"head":[0,0,20],"nut":[0,0,0],"size":"M8","grade":"8.8"}]')
     ctx = _build_static_study(
         fixtures,
-        require_list(
+        [] if load is None and bolts else require_list(
             load,
             "load",
             "a face query plus a force or pressure, e.g. "
@@ -1940,7 +2039,10 @@ def _build_contact_study(
         plasticity=plasticity,
         interfaces=interfaces,
         bond_gap_mm=bond_gap_mm,
+        bolts=bolts,
     )
+    if bolt_friction is not None:
+        ctx["study"]["bolt_friction"] = _finite_float(bolt_friction, "bolt_friction")
     ctx["study"]["mesh_order"] = mesh_order
     if mesh_size_mm is not None:
         ctx["study"]["target_size_mm"] = mesh_size_mm
@@ -2086,10 +2188,15 @@ def _build_modal_study(
     vtu_path: Optional[str] = None,
     masses: Optional[list] = None,
     mesh_size_mm: Optional[float] = None,
+    interfaces: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
+    if interfaces is not None:
+        simjobs.validate_interfaces(interfaces)
     d = _doc(doc_id)
-    _require_sim_geometry(d)
+    bodies = _require_sim_geometry(d)
+    if interfaces is not None:
+        interfaces = _resolve_study_interfaces(interfaces, bodies)
     fixtures = require_list(
         fixtures, "fixtures", 'a list of face queries held fixed, e.g. ["bottom"]'
     )
@@ -2097,8 +2204,13 @@ def _build_modal_study(
     mesh_fineness = _norm_fineness(mesh_fineness)
     mesh_size_mm = _norm_mesh_size_mm(mesh_size_mm, mesh_fineness)
     vtu_path = _norm_vtu_path(vtu_path)
-    material = _material_for_doc(material, d, notes)
+    material = _material_for_doc(material, d, notes, bodies)
     mat = _resolve_study_material(material, "modal")
+    if interfaces is None and "per_body" in mat:
+        # Bodies of different materials stay separate meshes, so something must join them.
+        interfaces = {"default": "bonded"}
+        notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
+                     "pair free")
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
     fixture_sets: list = []
     for q in fixtures:
@@ -2137,6 +2249,8 @@ def _build_modal_study(
         study["vtu_path"] = vtu_path
     if mesh_size_mm is not None:
         study["target_size_mm"] = mesh_size_mm
+    if interfaces is not None:
+        study["interfaces"] = interfaces
     if mass_specs:
         study["masses"] = mass_specs
         notes.append("attached masses: " + "; ".join(
@@ -2147,6 +2261,7 @@ def _build_modal_study(
     return {
         "analysis": "fea_modal",
         **({"masses": masses} if mass_specs else {}),
+        **({"interfaces": interfaces} if interfaces is not None else {}),
         **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
         "study": study,
@@ -2196,6 +2311,7 @@ _EVIDENCE_KEYS = (
     "provenance",
     "vtu_path",
     "contact",
+    "bolts",
     "plasticity",
     "material",
 )
@@ -2206,6 +2322,17 @@ def _evidence_fields(res: dict) -> dict:
     if not isinstance(res, dict):
         return {}
     return {k: res[k] for k in _EVIDENCE_KEYS if res.get(k) is not None}
+
+
+def _setup_fields(ctx: dict, res: dict) -> dict:
+    """The resolved setup, and what its numbers say about this result."""
+    out: dict = {}
+    if isinstance(ctx.get("setup_check"), dict):
+        out["setup_check"] = ctx["setup_check"]
+    warning = _setup.material_warning(ctx.get("material") or {})
+    if warning:
+        out["material_warning"] = warning
+    return out
 
 
 def _collect_static(
@@ -2266,7 +2393,7 @@ def _collect_static(
     summary = {**summary, **values}
     advisor = res.get("advisor")
     advisor_record = {"advisor": advisor} if isinstance(advisor, dict) else {}
-    evidence = _evidence_fields(res)
+    evidence = {**_evidence_fields(res), **_setup_fields(ctx, res)}
     wall = ((res.get("mesh_quality") or {}).get("underresolved_wall") or {}).get("min_wall_mm")
     if isinstance(wall, (int, float)) and math.isfinite(wall) and wall > 0:
         evidence["doc_geom"] = {"min_wall_mm": wall}
@@ -2291,6 +2418,9 @@ def _collect_static(
         summary["hot_spot_cluster_radius_mm"] = res.get("hot_spot_cluster_radius_mm")
         summary["hot_spot_note"] = ("Unmasked nodal peaks separated by one delivered mesh size; "
                                     "FoS may be capped at 15 and peaks may be singular.")
+        unresolved = _setup.peak_note(spots)
+        if unresolved:
+            evidence["peak_note"] = unresolved
     if "low_fos_regions" in res:
         summary["low_fos_regions"] = low_fos
         summary["low_fos_note"] = ("Lowest unmasked nodal FoS regions; the solver caps "
@@ -2401,6 +2531,8 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
         # reached, so the plasticity block rides on the refusal too.
         if isinstance(res.get("plasticity"), dict):
             out["plasticity"] = res["plasticity"]
+        if isinstance(res.get("bolts"), dict):
+            out["bolts"] = res["bolts"]
         return out
     contact = out.get("contact") or {}
     active = contact.get("active_pairs")
@@ -2411,7 +2543,7 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
             "Check the load direction (a unilateral contact carries compression only) and "
             "that max_gap_mm covers the real clearance."
         )
-    elif contact.get("tangential_force_fraction", 0.0) > 0.05:
+    elif not out.get("bolts") and contact.get("tangential_force_fraction", 0.0) > 0.05:
         out["contact_note"] = (
             "the frictionless tangential stabilizer is carrying "
             f"{contact['tangential_force_fraction'] * 100:.1f}% of the contact resultant, "
@@ -2433,8 +2565,9 @@ def _collect_modal(
     notes: list,
     note: Optional[str] = None,
     diagnostics: Optional[dict] = None,
+    all_freqs: Optional[list] = None,
 ) -> dict:
-    """COLLECT stage for a modal solve."""
+    """COLLECT stage for a modal solve. `all_freqs` is every solved frequency of a free part."""
     d = ctx["doc"]
     mat = ctx.get("material") or {}
     if len(freqs) < n_modes:
@@ -2468,6 +2601,10 @@ def _collect_modal(
             "error": "modal solver returned frequencies out of ascending order; refusing "
             "a mode list whose numbering is not the requested lowest-first order.",
         }
+    # A free part spends its first six modes on rigid motion, so "the first n" can hold no
+    # vibration at all; the solve already over-requests, so report the elastic ones too.
+    rigid = _n_rigid_modes(all_freqs or [])
+    elastic = [float(f) for f in all_freqs[rigid:rigid + n_modes]] if all_freqs else None
     modal_meta: dict = {}
     if diagnostics is not None:
         try:
@@ -2494,18 +2631,25 @@ def _collect_modal(
         }
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
+        if diagnostics.get("interfaces"):
+            modal_meta["interfaces"] = diagnostics["interfaces"]
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
+    modal_meta.update(_setup_fields(ctx, {}))
+    if elastic is not None:
+        modal_meta["n_rigid_modes"] = rigid
+        modal_meta["elastic_freqs_hz"] = elastic
     sid = _persist_study(
         d,
         {
             "type": "fea_modal",
-            "name": f"Modal ({mat.get('name', ctx.get('material_arg'))})",
+            "name": "Modal (mixed materials)" if "per_body" in mat
+            else f"Modal ({mat.get('name', ctx.get('material_arg'))})",
             "engine": "cpp",
             "material": mat,
             "fixtures": ctx.get("fixtures"),
-            **{k: ctx[k] for k in ("masses", "target_size_mm") if ctx.get(k)},
+            **{k: ctx[k] for k in ("masses", "target_size_mm", "interfaces") if ctx.get(k)},
             "n_modes": n_modes,
             "mesh_fineness": ctx.get("mesh_fineness"),
             "learned_advisor": ctx.get("learned_advisor", False),
@@ -2552,17 +2696,23 @@ def _modal_rigid_note(freqs: list) -> Optional[str]:
     )
 
 
-def _merge_default_frequency_sweep(sweep: list, modal_freqs: list) -> list:
-    """Add reportable in-band resonances to the default logarithmic sample grid."""
+def _merge_modes_into_sweep(sweep: list, modal_freqs: list) -> list:
+    """Add every resonance inside the swept band: a peak between two samples is missed whole
+    (at 2% damping it is only a few percent of its frequency wide)."""
+    lo, hi = min(sweep), max(sweep)
     resonances: list[float] = []
     for raw in modal_freqs:
         try:
             frequency = float(raw)
         except (TypeError, ValueError):
             continue
-        if math.isfinite(frequency) and 10.0 <= frequency <= 2000.0:
+        if math.isfinite(frequency) and lo <= frequency <= hi:
             resonances.append(frequency)
     return sorted(set(sweep + resonances))
+
+
+def _log_sweep(lo: float, hi: float, count: int = 200) -> list:
+    return [lo * (hi / lo) ** (i / (count - 1.0)) for i in range(count)]
 
 
 # ------------------------------------------------------- durable job wiring
@@ -2613,13 +2763,13 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
         }
     n = int(meta.get("n_modes") or 6)
     freqs = list(raw.get("freqs_hz", []))
-    note = None
+    note = all_freqs = None
     if meta.get("free_free"):
         # The subspace widening itself happened in the child (jobs._stage_modal_rpc), so
         # this is the SAME verdict the synchronous path reports, not a weaker one.
-        note = _modal_rigid_note(freqs)
+        note, all_freqs = _modal_rigid_note(freqs), freqs
         freqs = freqs[:n]
-    return _collect_modal(meta, freqs, n, notes, note, raw)
+    return _collect_modal(meta, freqs, n, notes, note, raw, all_freqs)
 
 
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
@@ -2673,6 +2823,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "kf": kf,
             "stress_basis": meta.get("stress_basis"),
             "material": mat.get("name", meta.get("material_arg")),
+            **_setup_fields(meta, {}),
         }
     )
     sid = _persist_study(
@@ -2763,8 +2914,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "(need freqs_hz + mode_shapes + n_nodes)",
         }
     sweep = list(meta.get("sweep_hz") or [])
-    if meta.get("default_sweep"):
-        sweep = _merge_default_frequency_sweep(sweep, freqs)
+    if meta.get("default_sweep") or len(sweep) > 1:
+        sweep = _merge_modes_into_sweep(sweep, freqs)
     zeta = float(meta.get("zeta") or 0.02)
     psd = [tuple(pair) for pair in (meta.get("psd_breakpoints") or [])] or None
     # Lazy import — keeps server module load independent of numpy availability.
@@ -2829,7 +2980,14 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
+        **_setup_fields(meta, {}),
     }
+    top = max([max(sweep)] + [f for f, _level in (psd or [])])
+    if len(sweep) > 1 and freqs and top > max(freqs):
+        out["band_warning"] = (
+            f"the input reaches {top:g} Hz but the highest of the {len(freqs)} solved modes is "
+            f"{max(freqs):g} Hz. Resonances above it are missing from the peak, the GRMS and any "
+            "verdict; raise n_modes until the last mode is past the band.")
     if not sid:
         out["study_not_saved_reason"] = (
             f"the results could not be written into document {d}; the response numbers are "
@@ -2981,6 +3139,14 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
                 "reynolds",
                 "ref_area_mm2",
                 "vmax_mps",
+                "cd_error",
+                "cl_error",
+                "cd_swing",
+                "y_plus",
+                "layer_coverage",
+                "blockage",
+                "frontal_area_mm2",
+                "side_area_mm2",
             )
         }
         iters = _positive_int(raw.get("steps_run"), "OpenFOAM iterations")
@@ -3013,6 +3179,9 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
         "solver": f"OpenFOAM RANS (k-omega SST, {meta.get('openfoam_kind')})",
         "preset": meta.get("preset"),
         **values,
+        "steady": bool(raw.get("steady")),
+        "cells": raw.get("cells"),
+        "turbulence": raw.get("turbulence"),
         "converged": (not diverged),
         "iters": iters,
         "notes": list(raw.get("solver_notes") or []),
@@ -4644,8 +4813,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    SID from describe_part / query_geometry ("F58db6d") — a FEATURE id is not a face.
         material : a name ("steel","aluminum","titanium","stainless","brass","abs","pla") or an
                    explicit dict {E_mpa, nu, density_g_cm3, yield_mpa, ...}.
-                   Omitted uses the applied document material; no assigned material or
-                   mixed unresolved materials requires an explicit material.
+                   Omitted uses the material applied to each body, and so do the bodies that
+                   per_body without a default leaves out.
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict} for
                    heterogeneous bodies; ordinals are one-based STEP solid ordinals.
                    default is optional when every body has an explicit assignment.
@@ -4789,13 +4958,19 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         from the file: mask==1 gives max_von_mises_mpa, the whole array gives
         max_von_mises_raw_mpa.
 
+        "setup_check" lists the faces, area and force each fixture and load query resolved
+        to, with "warnings" computed from them; read those before quoting a result.
+        "peak_note" appears when the reported peak is confined to about one element: refine
+        or run_fea_convergence before quoting it.
+
         Release evidence rides BESIDE "summary": "mesh_quality" (aspect/jacobian extremes,
         pct_poor, node/elem counts, order, char_len_mm — the element size the mesher
         DELIVERED, which is not the size you asked for whenever the memory governor
         resized against its element budget — plus connected_components /
         unfixed_components and thin_wall_ratio — the wall thickness in element sizes,
         under 1 meaning one element spans the wall), "reactions" (applied vs reaction
-        force/moment plus equilibrium_error_pct — check it before trusting a stress),
+        force/moment plus equilibrium_error_pct and moment_error_pct — check both before
+        trusting a stress; a large moment_error_pct means a joint between bodies loses it),
         "plausibility" ({max_disp_over_bbox_diag, bbox_diag_mm, flag}) and "provenance"
         (engine_build_id, polymesh_commit, solver, mesher, timestamp_utc).
         A mesh whose components do not ALL reach a fixture is REFUSED, not solved: an
@@ -5211,6 +5386,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         background: bool = False,
         masses: Optional[list] = None,
         mesh_size_mm: Optional[float] = None,
+        interfaces: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
 
@@ -5218,7 +5394,18 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}.
-        material : name or explicit dict (density drives the mode frequencies).
+        material : omitted uses the material applied to each body. Else a name or explicit
+                   dict (density drives the mode frequencies), or, for an
+                   assembly or a part whose bodies differ, {"per_body": {"1": "petg",
+                   "2": "6061-T6", "3": {"E_mpa":..., "nu":..., "density_g_cm3":...}},
+                   "default": name}. Keys are one-based STEP solid ordinals, as in
+                   run_fea_static.
+        interfaces : which bodies are joined, {"bonded": [[a,b],...], "default":
+                   "bonded"|"free"}; a and b are ordinals or body names. With per_body and
+                   no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's
+                   interfaces.bonded lists the pairs found: check none is missing. A body
+                   joined to nothing held is refused, and contact is refused (a joint that
+                   opens has no natural frequency).
         masses   : what the part carries (a camera, motor or battery), so you do not have to
                    fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
                    Each is a point mass tied to the mean motion of its face, which stays free
@@ -5251,6 +5438,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 vtu_path=vtu_path,
                 masses=masses,
                 mesh_size_mm=mesh_size_mm,
+                interfaces=interfaces,
             )
             ctx["n_modes"] = n_modes
             # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.
@@ -5695,8 +5883,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures       : face queries held fixed (base/support) — same syntax as run_fea_modal.
         excitation_dir : base-excitation unit direction [dx,dy,dz]; default [0,0,1] (Z-up axis).
-        sweep_hz       : harmonic sweep points; default 200 log-spaced points, 10–2000 Hz,
-                         plus every finite modal frequency inside that band.
+        sweep_hz       : [low, high] = a band, swept at 200 log-spaced points (default
+                         10–2000 Hz). A longer list is used as given and one value is a
+                         dwell. Every solved mode inside the band is added, so its peak is
+                         never stepped over. "band_warning" says when the band reaches
+                         past the highest solved mode: raise n_modes then.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
@@ -5758,8 +5949,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 ]
                 if any(f <= 0.0 for f in sweep):
                     raise ValueError("every sweep_hz frequency must be > 0 Hz.")
+                if len(sweep) == 2 and sweep[0] < sweep[1]:
+                    bc_notes.append(
+                        f"sweep_hz: read [{sweep[0]:g}, {sweep[1]:g}] as a BAND: 200 log-spaced "
+                        "points plus every solved mode inside it. Two samples would miss the "
+                        "resonances between them.")
+                    sweep = sorted({sweep[0], sweep[1], *_log_sweep(*sweep)[1:-1]})
             else:
-                sweep = [10.0 * (2000.0 / 10.0) ** (i / 199.0) for i in range(200)]
+                sweep = _log_sweep(10.0, 2000.0)
             psd = None
             if psd_breakpoints is not None:
                 psd_breakpoints = require_list(
@@ -5963,17 +6160,19 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         aoa: float = 0.0,
         fluid: str = "air",
         preset: str = "coarse",
+        ref_area_mm2: float = 0.0,
         doc_id: Optional[str] = None,
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Covers the flows run_cfd_flow (the built-in LBM) refuses, but is NOT an absolute Cd/Cl to size a part on
-        by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
-        (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
-        not been measured. Compare two presets, and check a decision against test data. It body-fits a
-        snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        Covers the flows run_cfd_flow (the built-in LBM) refuses.
+        Solves the part in free air on two meshes, the reported one and one 1.5x coarser, and
+        returns the numerical error that the difference implies (cd_error, cl_error). That error
+        does not cover the turbulence model: check a decision against test data, above all for
+        separated flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent transition matters
+        and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
+        exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs the
+        official OpenFOAM build by itself on Windows and Linux.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)
@@ -5983,11 +6182,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         CONVENTIONS match run_cfd_flow (Z-up): freestream +X, lift +Z, +aoa pitches nose up.
         velocity : m/s.   aoa : degrees.   fluid : "air" | "water".
-        preset   : "coarse" (fastest, ~600 iters) | "medium" | "fine" | "xfine" (finest/slowest).
-                   Start coarse to sanity-check, refine if you need the digits.
+        preset   : "coarse" (fastest) | "medium" | "fine" | "xfine" (slowest); each has 1.5x
+                   finer cells. Start coarse; refine when cd_error is too large for the decision.
+        ref_area_mm2 : area for cd and cl; 0 = the frontal area. Give a wing its planform area.
 
-        Result (via get_job): {cd, cl, ld (lift/drag), drag_n, lift_n, reynolds, ref_area_mm2,
-        vmax_mps, converged, iters, notes}. If `converged` is false, raise the preset / iterations.
+        Result (via get_job): {cd, cd_error, cl, cl_error, ld (lift/drag), drag_n, lift_n,
+        reynolds, ref_area_mm2, frontal_area_mm2, steady, cd_swing, y_plus, layer_coverage,
+        blockage, cells, converged, iters, notes}. steady=false means the flow kept shedding:
+        cd is then an average and cd_swing its peak-to-peak range. Read notes before quoting.
         """
         try:
             velocity = _finite_float(velocity, "velocity")
@@ -6003,6 +6205,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"fluid must be 'air' or 'water', got {fluid!r}; refusing "
                     "to silently use air."
                 )
+            ref_area_mm2 = _finite_float(ref_area_mm2, "ref_area_mm2")
+            if ref_area_mm2 < 0.0:
+                raise ValueError("ref_area_mm2 must be >= 0 (0 = the frontal area)")
             preset = str(preset).strip().lower()
             if preset not in simjobs.FOAM_PRESETS:
                 return _dumps(
@@ -6016,25 +6221,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
             caps = capabilities()
             if not caps.get("openfoam"):
-                import os as _os
-
                 from services.installer.tool_setup import not_ready
 
-                how = (
-                    "`python -m tools.provision_openfoam --install` (user-space conda-forge "
-                    "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
-                    "set CHUDWARE_OPENFOAM to an install root"
-                    if _os.name == "posix"
-                    else "`python -m tools.provision_openfoam --install` (WSL openfoam2412) or "
-                    "install blueCFD-Core natively and set %CHUDWARE_OPENFOAM%"
-                )
                 return _dumps(
                     {
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           f"Provision it with {how}.")
+                                           "Run `python -m tools.provision_openfoam --install`.")
                         + " The built-in run_cfd_flow only covers Reynolds numbers up to 1000.",
                     }
                 )
@@ -6067,6 +6262,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "speed_mps": velocity,
                     "aoa_deg": aoa,
                     "preset": preset,
+                    "ref_area_mm2": ref_area_mm2,
                     "fluid": fluid_dict,
                 },
                 _job_meta(ctx, []),
@@ -6248,8 +6444,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"{load_case!r}."
                 )
             fixture_sets: list = []
+            fixture_queries: list = []
             for q in fixtures:
-                fixture_sets.extend(_sim_face_points(d, q))
+                found = _sim_face_points(d, q)
+                fixture_sets.extend(found)
+                fixture_queries.extend([q] * len(found))
             if not fixture_sets:
                 return _dumps(
                     {
@@ -6265,6 +6464,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 )
             load_specs = _build_load_specs(d, loads, "fatigue")
             _reject_fully_constrained_loads(fixture_sets, load_specs, "fatigue FEA")
+            for fs, q in zip(fixture_sets, fixture_queries):
+                fs["selector"] = _selector_text(q)
+            check = _setup.setup_check(d, fixture_sets, load_specs)
             if hot_spot is not None:
                 raise ValueError(
                     "hot_spot fatigue requires a location-specific Kf and stress; "
@@ -6338,6 +6540,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "kf": kf,
                 "stress_basis": stress_basis,
                 "load_type": load_type,
+                "setup_check": check,
             }
             _autosave_all_open()
             try:
@@ -6868,6 +7071,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                      "max_load_factor": max_load_factor}
             )
             out["doc_id"] = ctx["doc"]
+            out.update(_setup_fields(ctx, {}))
             if out.get("ok"):
                 sid = _persist_study(
                     ctx["doc"],
@@ -6890,7 +7094,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_contact(
         fixtures: Union[list, str],
-        load: Union[list, str, dict],
+        load: Optional[Union[list, str, dict]] = None,
         material: Optional[Union[str, dict]] = None,
         max_gap_mm: float = 0.5,
         max_iterations: int = 25,
@@ -6906,8 +7110,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bond_gap_mm: Optional[float] = None,
         closed_fit: bool = True,
         closed_fit_gap_mm: Optional[float] = None,
+        bolts: Optional[list] = None,
+        bolt_friction: Optional[float] = None,
     ) -> str:
-        """Frictionless unilateral CONTACT FEA on the real meshed bodies of this document.
+        """Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.
 
         What it solves: a small-deflection static problem whose contact-classified
         interfaces carry compression only; bonded interfaces also carry tension.
@@ -6919,7 +7125,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         crosses where the parts touch.
 
         Use it for: a slip-fit pin in a clearance bore (which side of the bore takes the
-        load), a bolted or shimmed stack (how the clamp load splits between seats), a part
+        load), a bolted joint (pass bolts), a shimmed stack (how the load splits), a part
         merely SEATED in a pocket or on a pad, and any assembly where run_fea_static would
         have to pretend the joint is welded. Mixed press-fit + clearance assemblies use
         interfaces to bond the welded/glued or idealized press-fit body pairs while the
@@ -6930,10 +7136,23 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         stabilizer removes the sliding nullspace and its share of the resultant is reported
         as contact.tangential_force_fraction — if that is more than a few percent the model
         needs a real tangential restraint), large sliding or large deflection (small-strain
-        only: the pairing is computed on the UNDEFORMED mesh), and bolt preload. Preload is
-        approximated by applying the clamp force as a face load on the clamped face — e.g.
-        load={"face":"top","force":[0,0,-5000]} for a 5 kN bolt — and reading the seat
-        reaction out of contact.pairs.
+        only: the pairing is computed on the UNDEFORMED mesh).
+
+        BOLTED JOINTS: model the parts with their holes but no bolt bodies, and pass
+          bolts=[{"head":[x,y,z], "nut":[x,y,z], "size":"M8", "grade":"8.8"}, ...]
+        head and nut are points in mm on the bolt axis: the centre of the hole on the
+        outside face under the head, and on the face under the nut. For a tapped hole set
+        "tapped":true, make nut the point where the thread starts, and model the hole at
+        its tap-drill size ("engagement_mm" is the thread depth used). Preload is 75 % of
+        proof load unless you give "preload_n", or "torque_nm" with an optional
+        "nut_factor" (0.20). Choose size and torque with bolt_select first.
+        The run tightens the bolts, then applies the load with each bolt acting as a spring
+        of its real stiffness, so it finds how the load is shared, how much clamp is left
+        and whether the joint opens or slides. Clamped faces grip; the friction that needs
+        is compared with bolt_friction (default 0.15) times the clamp. Read bolts.verdict,
+        bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
+        bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
+        tightening alone. bolts cannot be combined with plasticity.
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
@@ -7161,6 +7380,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 bond_gap_mm=bond_gap_mm,
                 closed_fit=closed_fit,
                 closed_fit_gap_mm=closed_fit_gap_mm,
+                bolts=bolts,
+                bolt_friction=bolt_friction,
             )
             _autosave_all_open()
             return _dumps(

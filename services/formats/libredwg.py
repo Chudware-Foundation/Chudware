@@ -1,9 +1,9 @@
 """LibreDWG tool discovery (``dwg2dxf`` reads DWG 2D entities) and the pinned provisioning descriptor.
 
 LibreDWG is GPL-3.0, so Chudware never links or bundles it (contracts/licenses.md). It runs
-only as a subprocess, found on ``PATH`` first, then in the per-user managed install that
+only as a subprocess, found first in the per-user managed install that
 ``scripts/provision_libredwg.py`` builds from the pinned upstream release on the user's own
-machine. ``core/doc/dwg.cpp`` (``libredwg_tool``) resolves the same two locations in the
+machine, then on ``PATH``. ``core/doc/dwg.cpp`` (``libredwg_tool``) resolves the same two locations in the
 same order; keep them in lockstep.
 """
 from __future__ import annotations
@@ -29,12 +29,9 @@ def install_dir() -> Path:
 
 
 def tool(name: str) -> str | None:
-    """Absolute path of LibreDWG tool *name* (e.g. ``dwg2dxf``): PATH, then managed install."""
-    found = shutil.which(name)
-    if found:
-        return found
+    """Absolute path of LibreDWG tool *name* (e.g. ``dwg2dxf``): managed install, then PATH."""
     exe = name + (".exe" if os.name == "nt" else "")
     candidate = install_dir() / "bin" / exe
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
-    return None
+    return shutil.which(name)

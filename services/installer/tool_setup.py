@@ -27,6 +27,7 @@ import contextlib
 import faulthandler
 import glob
 import hashlib
+import io
 import json
 import logging
 import os
@@ -107,7 +108,11 @@ def installed_copy(tool: dict[str, Any]) -> str | None:
 
 
 def user_copy(tool: dict[str, Any]) -> bool:
-    """Whether the user already has this program, on PATH or where :func:`expose` adds it."""
+    """Whether the user already has this program, on PATH or where :func:`expose` adds it.
+
+    Never for an ``always`` tool: the app tests which build is right and may refuse theirs."""
+    if tool.get("always"):
+        return False
     if any(shutil.which(name, path=_outside_path()) for name in tool.get("commands", ())):
         return True
     return installed_copy(tool) is not None
@@ -297,6 +302,11 @@ def _target(base: Path, member: str, strip: int) -> Path | None:
     return base.joinpath(*parts[strip:]) if len(parts) > strip else None
 
 
+def _parts(tool: dict[str, Any]) -> list[dict[str, Any]]:
+    """The tool's own download and, for a Linux package, those of the libraries it needs."""
+    return [tool, *tool.get("also", ())]
+
+
 def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     strip = int(tool.get("strip", 0))
     if tool["archive"] == "zip":
@@ -308,20 +318,21 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(entry) as source, open(_long(target), "wb") as out:
                     shutil.copyfileobj(source, out, 1 << 20)
-    elif tool["archive"].startswith("tar."):
+                if os.name != "nt" and entry.external_attr >> 16 & 0o111:  # zipfile drops the mode
+                    target.chmod(0o755)
+    elif tool["archive"].startswith("tar"):
         with tarfile.open(archive) as bundle:
-            for entry in bundle:
-                target = _target(destination, entry.name, strip)
-                if target is None or entry.isdir():
-                    continue
-                entry.name = target.relative_to(destination).as_posix()
-                if entry.islnk():
-                    entry.linkname = _target(destination, entry.linkname, strip).relative_to(destination).as_posix()
-                bundle.extract(entry, destination, filter="data")
+            _unpack_tar(bundle, destination, strip)
+    elif tool["archive"] == "deb":
+        _unpack_deb(archive, destination)
     elif tool["archive"] == "msi":
         _unpack_msi(archive, destination)
     elif tool["archive"] == "file":
         shutil.copyfile(archive, destination / tool["check"][0])
+    elif tool["archive"] == "appimage":
+        image = destination / ".image"
+        shutil.copyfile(archive, image)
+        _unpack_appimage(image, destination)
     elif tool["archive"] in ("7z", "nsis", "7z-bootstrap"):
         # 7-Zip reads installers as archives, so none of them ever runs here. It is the first
         # tool of the list, itself unpacked by upstream's single-file edition.
@@ -333,6 +344,61 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     else:
         raise ToolSetupError(f"unknown archive type {tool['archive']!r}")
     _finish_unpack(tool, destination)
+
+
+def _unpack_tar(bundle: tarfile.TarFile, destination: Path, strip: int, prefix: str = "") -> None:
+    for entry in bundle:
+        if entry.isdir() or not entry.name.removeprefix("./").startswith(prefix):
+            continue  # folders are made as needed; a Debian package starts with one named "."
+        target = _target(destination, entry.name.removeprefix("./"), strip)
+        if target is None:
+            continue
+        entry.name = target.relative_to(destination).as_posix()
+        if entry.islnk():
+            entry.linkname = _target(destination, entry.linkname.removeprefix("./"),
+                                     strip).relative_to(destination).as_posix()
+        bundle.extract(entry, destination, filter="data")
+
+
+def _unpack_appimage(image: Path, destination: Path) -> None:
+    """Unpack an AppImage with its own option for that, which needs no FUSE."""
+    image.chmod(0o755)
+    _run([str(image), "--appimage-extract"], cwd=destination)
+    image.unlink()
+    unpacked = destination / "squashfs-root"
+    if unpacked.is_symlink():  # some runtimes unpack to AppDir and leave a link
+        folder = unpacked.resolve()
+        unpacked.unlink()
+        unpacked = folder
+    for entry in unpacked.iterdir():
+        os.replace(entry, destination / entry.name)
+    unpacked.rmdir()
+
+
+def _unpack_deb(package: Path, destination: Path, folder: str = "") -> None:
+    """Unpack what a Debian package installs in ``folder`` (or all of it, in place), without dpkg
+    or root: the package is an ``ar`` archive with a tar in it. Menu entries and links elsewhere
+    are left out."""
+    prefix = folder + "/" if folder else ""
+    with open(package, "rb") as handle:
+        if handle.read(8) != b"!<arch>\n":
+            raise ToolSetupError(f"{package.name} is not a Debian package")
+        while len(header := handle.read(60)) == 60:
+            size = int(header[48:58])
+            if header[:16].startswith(b"data.tar"):
+                data = io.BytesIO(handle.read(size))
+                if b".zst" in header[:16] and "zst" not in tarfile.TarFile.OPEN_METH:
+                    try:  # tarfile reads zst from Python 3.14, which releases ship
+                        import zstandard
+                    except ImportError:
+                        raise ToolSetupError("this package needs Python 3.14 or newer to unpack; "
+                                             f"this is {sys.version.split()[0]}") from None
+                    data = zstandard.ZstdDecompressor().stream_reader(data, read_across_frames=True)
+                with tarfile.open(fileobj=data, mode="r|*") as bundle:
+                    _unpack_tar(bundle, destination, prefix.count("/"), prefix)
+                return
+            handle.seek(size + size % 2, os.SEEK_CUR)
+    raise ToolSetupError(f"{package.name} has no files in it")
 
 
 def _unpack_msi(archive: Path, destination: Path) -> None:
@@ -499,6 +565,17 @@ def _finish_unpack(tool: dict[str, Any], destination: Path) -> None:
             os.replace(source, target)
         elif verb == "copy":
             shutil.copyfile(*arguments)
+        elif verb == "link":
+            target, link = arguments  # a relative target, as in ln -s
+            Path(link).parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, link)
+        elif verb == "appimage":
+            _unpack_appimage(Path(arguments[0]), destination)
+        elif verb == "debs":  # a folder of packages, and the installed folder to keep of them
+            folder = Path(arguments[0])
+            for package in sorted(folder.glob("*.deb")):
+                _unpack_deb(package, destination, arguments[1])
+            _remove(folder)
         elif verb == "delete":
             path = Path(arguments[0])
             path.unlink() if path.is_file() else _remove(path)
@@ -577,10 +654,10 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
     """Download, check, unpack and test one tool, then put it in place in one step."""
     root = tools_root()
     root.mkdir(parents=True, exist_ok=True)
-    needed = int(tool["size"]) + int(tool["unpacked"]) + _SPARE_BYTES
+    needed = sum(int(part["size"]) for part in _parts(tool)) + int(tool["unpacked"]) + _SPARE_BYTES
     if shutil.disk_usage(root).free < needed:
         raise ToolSetupError(f"it needs {needed / 1e9:.1f} GB of free disk space")
-    archive = download(tool, on_progress)
+    archives = [download(part, on_progress) for part in _parts(tool)]
     destination, staging, old = (root / name for name in (
         tool["name"], f".new-{tool['name']}", f".old-{tool['name']}"))
     try:
@@ -588,7 +665,9 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         _remove(old)
         staging.mkdir()
-        unpack(archive, tool, staging)
+        for library in archives[1:]:  # the same kind of archive, with no steps of its own
+            unpack(library, {"archive": tool["archive"]}, staging)
+        unpack(archives[0], tool, staging)
         program, *arguments = tool["check"]
         if tool.get("data"):
             # A source tree or data set, with nothing to run: the self-test reads the file.
@@ -617,17 +696,33 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         if destination.exists():  # else the old copy is the only one left
             _remove(old)
-    archive.unlink(missing_ok=True)
+    for archive in archives:
+        archive.unlink(missing_ok=True)
     return destination
 
 
 def _drop_stale_downloads() -> None:
     """Delete partial downloads of versions that are no longer pinned."""
-    wanted = {f"{tool['sha256']}.part" for tool in catalogue()}
+    wanted = {f"{part['sha256']}.part" for tool in catalogue() for part in _parts(tool)}
     for part in (tools_root() / ".downloads").glob("*.part"):
         if part.name not in wanted:
             with contextlib.suppress(OSError):
                 part.unlink()
+
+
+def _missing() -> list[dict[str, Any]]:
+    """The tools still to install, in install order."""
+    return [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)]
+
+
+def _copilot_missing() -> bool:
+    """Whether setup will download the copilot runtime."""
+    from services.agent import omp_runtime
+
+    try:
+        return omp_runtime.locate() is None
+    except omp_runtime.OmpRuntimeError:  # CHUDWARE_OMP_BIN names no program: nothing to download
+        return False
 
 
 def run(*, deadline: float | None = None,
@@ -647,8 +742,7 @@ def run(*, deadline: float | None = None,
         if not mine:
             return {**status(), "busy": True}
         _drop_stale_downloads()
-        pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)
-                   and (only is None or tool["name"] in only)]
+        pending = [tool for tool in _missing() if only is None or tool["name"] in only]
         failed: dict[str, str] = {}
         finished = 0
         state = "ready"
@@ -700,7 +794,7 @@ def run(*, deadline: float | None = None,
         return result
 
 
-# Whether start_background() imports the tool registry on its caller's thread (see there).
+# Whether start_background() may import the tool registry on its caller's thread (see there).
 PRELOAD_REGISTRY = os.name == "nt"
 
 
@@ -708,7 +802,7 @@ def start_background() -> threading.Thread | None:
     """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
     cell, when switched off, or in a worker other than the one that claimed setup. Call it
     before the process starts other threads: on Windows it loads the tool registry on the calling
-    thread."""
+    thread when there is something to set up."""
     global _stacks
     from services.agent import request_context
 
@@ -750,8 +844,10 @@ def start_background() -> threading.Thread | None:
     # thread starts. The worker's prompt warm-up imports them too, and the Store version's
     # first-start setup hung for good when two threads loaded them at once: Windows runs a
     # DLL's start-up code under its loader lock. Elsewhere this cost the worker's first
-    # reply about 0.9 s at every app start, so the warm-up's thread loads it there.
-    if PRELOAD_REGISTRY:
+    # reply about 0.9 s at every app start, so the warm-up's thread loads it there. So it does
+    # on Windows once everything is installed: the setup thread then loads no library, and the
+    # import held back the first reply of every start (20 s in the Store version).
+    if PRELOAD_REGISTRY and (_copilot_missing() or _missing()):
         import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)

@@ -899,7 +899,8 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // is idle, the optional CHUDWARE_SHOT_HIDE (comma-separated assembly component names or ids) are
 // hidden as the FeatureManager eye would, the camera takes CHUDWARE_SHOT_VIEW (iso [default],
 // front, back, left, right, top, bottom, or "yaw,pitch[,zoom]" in degrees, zoom 1 = fit), and the
-// window (FeatureManager + viewport, toasts suppressed) is written to --ui-screenshot. Fails by name,
+// window (FeatureManager + viewport, toasts suppressed) is written to --ui-screenshot. With
+// CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved. Fails by name,
 // exiting non-zero, when the document never loads or a hidden component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
@@ -970,6 +971,13 @@ void docShotTick(AppState& st) {
             if (id.empty()) { docShotFail("unknown_component", name); return; }
             st.setComponentHidden(id, true);
             std::printf("docshot: hid %s (%s)\n", name.c_str(), id.c_str());
+        }
+        if (const char* study = std::getenv("CHUDWARE_SHOT_STUDY"); study && *study) {
+            if (!st.simManager || st.simManager->studyCount() == 0) return;  // studies still loading
+            st.activeWorkspace = AppState::Workspace::Simulate;
+            st.leftPaneTab = AppState::LP_Simulation;
+            st.showSimulationTools = true;
+            if (!st.simManager->selectStudyById(st, study)) { docShotFail("unknown_study", study); return; }
         }
         const char* view = std::getenv("CHUDWARE_SHOT_VIEW");
         const std::string v = view && *view ? view : "iso";
