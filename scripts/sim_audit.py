@@ -253,59 +253,25 @@ def audit_ecad_impedance() -> None:
     print("\n--- FAMILY: ECAD impedance (services.ecad.impedance) ---")
     try:
         from services.ecad import impedance as ecad_imp
+        from services.ecad.field2d import solve
 
-        # --- microstrip Z0 ---
-        # Independent IPC-2141A surface-microstrip formula:
-        #   Z0 = 87/sqrt(er+1.41) * ln(5.98*h / (0.8*w + t))
-        # Geometry: w=3mm, h=1.6mm, t=0.035mm (1oz Cu), er=4.5 (FR4)
-        w = 3.0; h = 1.6; t = 0.035; er = 4.5
-        Z0_ind = (87.0 / math.sqrt(er + 1.41)) * math.log(5.98 * h / (0.8 * w + t))
-        result = ecad_imp.microstrip_z0(w, h, t, er)
-        Z0_got = result["z0"]
-        err = _pct_err(Z0_got, Z0_ind)
-        note = (f"microstrip w={w},h={h},t={t},er={er} → "
-                f"Z0={Z0_got:.3f} Ω (IPC-2141A: {Z0_ind:.3f} Ω, err={err:.3f}%)")
-        if err < 0.1:  # same formula — should be exact
-            _record("ecad_check_impedance [microstrip]", "VALIDATED", note)
-        else:
-            _record("ecad_check_impedance [microstrip]", "BROKEN",
-                    f"Z0 mismatch: {note}")
-
-        # --- stripline Z0 ---
-        # IPC-2141A symmetric stripline:
-        #   Z0 = 60/sqrt(er) * ln(4*h / (0.67*pi*(0.8*w + t)))
-        # w=3mm, h=3.2mm (total plane-to-plane), t=0.035mm, er=4.5
-        w2 = 3.0; h2 = 3.2; t2 = 0.035; er2 = 4.5
-        Z0_strip_ind = (60.0 / math.sqrt(er2)) * math.log(
-            4.0 * h2 / (0.67 * math.pi * (0.8 * w2 + t2)))
-        result2 = ecad_imp.stripline_z0(w2, h2, t2, er2)
-        Z0_strip_got = result2["z0"]
-        err2 = _pct_err(Z0_strip_got, Z0_strip_ind)
-        note2 = (f"stripline w={w2},h={h2},t={t2},er={er2} → "
-                 f"Z0={Z0_strip_got:.3f} Ω (IPC-2141A: {Z0_strip_ind:.3f} Ω, err={err2:.3f}%)")
-        if err2 < 0.1:
-            _record("ecad_check_impedance [stripline]", "VALIDATED", note2)
-        else:
-            _record("ecad_check_impedance [stripline]", "BROKEN",
-                    f"stripline Z0 mismatch: {note2}")
-
-        # --- diff pair ---
-        # Empirical coupling de-rating: Z_diff = 2*Z0_se*(1 - 0.48*exp(-0.96*s/h))
-        # s = gap between traces
-        s = 0.2; h3 = 1.6
-        Z0_se = Z0_ind  # same single-ended microstrip as above
-        Z_diff_ind = 2.0 * Z0_se * (1.0 - 0.48 * math.exp(-0.96 * s / h3))
-        # diff_pair_z0 signature: (w, s, h, t, er, kind='microstrip')
-        result3 = ecad_imp.diff_pair_z0(w, s, h, t, er, kind='microstrip')
-        Z_diff_got = result3["z0_diff"]
-        err3 = _pct_err(Z_diff_got, Z_diff_ind)
-        note3 = (f"diff pair s={s}mm → Z_diff={Z_diff_got:.3f} Ω "
-                 f"(formula: {Z_diff_ind:.3f} Ω, err={err3:.3f}%)")
-        if err3 < 1.0:
-            _record("ecad_check_diff_impedance", "VALIDATED", note3)
-        else:
-            _record("ecad_check_diff_impedance", "BROKEN",
-                    f"diff Z mismatch: {note3}")
+        # The reference is the 2-D field solver, itself held to exact theory in
+        # services/ecad/test_board_em.py.
+        w, h, t, er = 3.0, 1.6, 0.035, 4.5
+        one = ((h, er, 0.0),)
+        half = (((3.2 - t) / 2.0, er, 0.0),)
+        cases = (
+            ("ecad_check_impedance [microstrip]", ecad_imp.microstrip_z0(w, h, t, er)["z0"],
+             solve((w,), 0.0, t, one)["z0"]),
+            ("ecad_check_impedance [stripline]", ecad_imp.stripline_z0(w, 3.2, t, er)["z0"],
+             solve((w,), 0.0, t, half, half)["z0"]),
+            ("ecad_check_diff_impedance", ecad_imp.diff_pair_z0(w, 0.2, h, t, er)["z0_diff"],
+             solve((w, w), 0.2, t, one)["z0_diff"]),
+        )
+        for name, got, ref in cases:
+            err = _pct_err(got, ref)
+            _record(name, "VALIDATED" if err < 1.0 else "BROKEN",
+                    f"w={w}, t={t}, er={er}: {got:.3f} ohm (field solver: {ref:.3f} ohm, err={err:.3f}%)")
 
     except ModuleNotFoundError as exc:
         _skip("ecad_check_impedance",
