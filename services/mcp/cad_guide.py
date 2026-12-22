@@ -210,28 +210,28 @@ HUMAN HYDRAULICS (Simulate -> Hydraulics):
   Positions persist in params.layout3d; moving a component preserves simulation results.
   Agents share that layout through hydraulic_layout_3d. Glyphs are not manufactured CAD.
 
-run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assembly.
-  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag (N), lift (N), Cd, frontal
-  area, and Reynolds number. Coarse grid by default — a directional estimate, raise `cells`
-  for more resolution.
-  CONVENTIONS (Z-up): freestream +X, lift +Z, span Y; +aoa pitches nose up. `reynolds`/`cd`
-  use the part's LONGEST span as reference length (reported as `ref_length_mm`).
-  TRUST THE DIAGNOSTICS: the result reports `voxel_mm` / `min_feature_voxels` (thin features
-  under ~8 voxels are unresolved → lift reads ~0, a `warning` is set — raise `cells` or run the
-  thin part alone) and `converged` / `residual` (a non-converged run is under-iterated, not
-  physically zero). For heavy runs pass background=True and poll get_job(job_id).
+run_cfd_flow(velocity, aoa, fluid) — built-in LBM tunnel for slow, small or viscous external flow.
+  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag, lift and side force (N), Cd,
+  frontal area, moments about the origin and Reynolds numbers.
+  RANGE: proven up to Reynolds number 1000 on the part's width (air: 0.3 m/s on 50 mm). Above it
+  the tool returns ok:false, code "outside_proven_range", no force, and next_actions with the
+  run_cfd_accurate call (or that OpenFOAM is missing). Never report a guess in its place.
+  CONVENTIONS (Z-up): freestream +X, lift +Z, side and span Y; +aoa pitches nose up.
+  `drag_error_pct` is the expected drag error (at least 10%), `grid_change_pct` the change from a
+  coarser grid. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
+  background=True and poll get_job(job_id). Flow inside a pipe or duct: run_pipe_flow.
 
 run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
-  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
+  subprocesses (GPL isolation — never linked). The solver for ordinary speeds, where
+  run_cfd_flow refuses, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
   `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
-  path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
+  path). preset coarse|medium|fine|xfine. Run two presets
+  on the chosen design; confirm a decision with test data.
   Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid
@@ -309,8 +309,7 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   assumption sane?" — a per-component preset-h vs CHT rise deviation table with
   guidance + an effective-h re-run suggestion whenever the preset was OPTIMISTIC.
   Without OpenFOAM the handoff degrades honestly (skipped:true + full envelope) and
-  offers the LBM wind tunnel as a qualitative-flow ADVISORY, clearly labeled
-  NON-THERMAL. Budget: even the 'coarse' preset is minutes of meshing + solving.
+  names the LBM wind tunnel as a NON-THERMAL advisory (creeping to Reynolds number 1000 only). Budget: even the 'coarse' preset is minutes of meshing + solving.
   ECAD → structural FEA (LIVE): ecad_vibe_check(band_lo_hz=20, band_hi_hz=2000,
   psd_breakpoints=…, mount_holes=…) — vibration reliability screen of the mounted board:
   reuses the ecad_thermal_handoff fused board+components solid with a mass-corrected effective

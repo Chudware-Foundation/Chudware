@@ -1728,11 +1728,11 @@ def audit_em() -> None:
 
 
 # ===========================================================================
-# FAMILY 13: CFD (low-level D3Q19 LBM + optional OpenFOAM)
+# FAMILY 13: CFD (low-level LBM + optional OpenFOAM)
 # ===========================================================================
 
 def audit_cfd() -> None:
-    print("\n--- FAMILY: CFD (core D3Q19 LBM + OpenFOAM capability) ---")
+    print("\n--- FAMILY: CFD (core LBM + OpenFOAM capability) ---")
     cb, reason = _load_core_bridge()
     if cb is None:
         _skip("sim_lbm [deterministic kernel]", reason)

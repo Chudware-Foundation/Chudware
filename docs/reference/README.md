@@ -40,6 +40,8 @@ apply to them, and they are not part of the three-file clean-room set.
 - **[REVENG_DEGRADATION.md](REVENG_DEGRADATION.md)** — Reverse Engineering capability
   matrix and banners from `services/vision/reveng_provision.py`.
 - **[EM_SIMULATION.md](EM_SIMULATION.md)** — full-wave EM simulation family.
+- **[WIND_TUNNEL.md](WIND_TUNNEL.md)** — the built-in wind tunnel: proven range, measured
+  errors and what it refuses.
 - **[SENSOR_NODE_DEMO.md](SENSOR_NODE_DEMO.md)** — STM32 sensor-node end-to-end demo
   guide, including per-leg PASS/SKIP limitations.
 

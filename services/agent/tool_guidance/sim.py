@@ -492,10 +492,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_cfd_flow": {
         "prompt_note": (
-            "Built-in directional LBM: velocity is m/s, aoa degrees, fluid is air|water; "
-            "freestream +X and lift +Z. Check V² force scaling/dynamic pressure, but absolute "
-            "Cd is uncalibrated. Require converged=true and min_feature_voxels>=~8, then "
-            "refine cells; use run_cfd_accurate for absolute coefficients. background=True for cells>=120."
+            "Built-in LBM for slow external flow: proven only up to Reynolds number 1000 on "
+            "the part's width (air: 0.3 m/s on 50 mm). Above it returns "
+            "code=outside_proven_range and no force: follow next_actions (run_cfd_accurate), "
+            "never estimate. velocity m/s, aoa degrees, fluid air|water, freestream +X, lift +Z. "
+            "Quote drag_error_pct with the drag."
         ),
         "timeout_s": 300,
     },

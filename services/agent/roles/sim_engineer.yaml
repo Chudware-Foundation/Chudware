@@ -86,9 +86,9 @@ system_prompt: |
      pack is the one the simulate tools' own docs point at.
 
   SURFACE-SPECIFIC LIMITS
-  - CFD: run_cfd_flow is directional LBM; require converged=true and
-    min_feature_voxels>=~8. Absolute Cd/Cl needs run_cfd_accurate, which self-checks
-    OpenFOAM and returns SKIP if unavailable. Refine cells/preset.
+  - CFD: run_cfd_flow covers Reynolds numbers up to 1000 on the part's width; quote its
+    drag_error_pct. Above that it refuses (outside_proven_range): use run_cfd_accurate,
+    which self-checks OpenFOAM and returns SKIP if unavailable. Compare two presets.
   - Thermal: steady and transient run_fea_thermal solve on the real part mesh with
     temperature faces and flux/convection loads. Steady needs a fixed-temperature
     or convection datum; schedules require transient={t_end_s,...}. Flux-only

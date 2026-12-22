@@ -553,7 +553,7 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
                         {"answer", "Running an accurate OpenFOAM RANS wind tunnel (a few "
                                    "minutes)..."}};
         } catch (const std::exception&) {
-            // fall through to the LBM estimate so the agent still answers
+            // fall through to the built-in solver, which refuses what it is not proven for
         }
     }
 
@@ -563,18 +563,17 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
     double re = 0.0;
     chudware::sim::LbmResult r = chudware::sim::run_wind_tunnel(bp, bi, fp, &re);
     if (!r.ok)
-        return json{{"ok", false}, {"answer", "The flow sim could not run: " + r.error}};
+        return json{{"ok", false},
+                    {"answer", "The flow sim could not run: " + r.error}};
     std::string warn = r.warning.empty() ? std::string() : (" WARNING: " + r.warning);
     char buf[900];
     std::snprintf(buf, sizeof(buf),
-                  "Wind-tunnel CFD at %.1f m/s%s, %.1f deg AoA (Re %.0f, ref length %.0f mm): "
-                  "drag %.3f N, lift %.3f N, Cd %.3f, frontal area %.0f mm^2. Coarse LBM "
-                  "(%dx%dx%d, %d steps, %s) — a directional estimate; absolute Cd is uncalibrated "
-                  "(drag scales V^2, Cd velocity-independent). Ask for an \"accurate\" (OpenFOAM) "
-                  "run for a validated coefficient.%s",
-                  fp.velocity_ms, fluid == "water" ? " in water" : "", fp.aoa_deg, re,
-                  r.ref_length_mm, r.drag_n, r.lift_n, r.cd, r.frontal_area_mm2, r.nx, r.ny, r.nz,
-                  r.steps_run, r.converged ? "converged" : "not fully converged", warn.c_str());
+                  "Wind-tunnel CFD at %.3g m/s%s, %.1f deg AoA (Reynolds number %.3g on the part's %.3g mm "
+                  "width): drag %.4g N, lift %.4g N, side %.4g N, Cd %.3f on %.4g mm^2 of frontal area. "
+                  "Expected drag error about %.0f%% (%.0f cells across the width).%s",
+                  fp.velocity_ms, fluid == "water" ? " in water" : "", fp.aoa_deg, r.reynolds_width,
+                  r.width_mm, r.drag_n, r.lift_n, r.side_n, r.cd, r.frontal_area_mm2, r.drag_error_pct,
+                  r.cells_across, warn.c_str());
     return json{{"ok", true},
                 {"answer", std::string(buf)},
                 {"drag_n", r.drag_n}, {"lift_n", r.lift_n}, {"cd", r.cd},
@@ -2114,7 +2113,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             return emit(chudware::sim::netlist_to_spice_circuit(nl, sp), out_json, 0);
         }
         if (m == "sim_lbm") {
-            // D3Q19 BGK LBM wind-tunnel kernel (engine/sim/lbm.py parity probe). The
+            // Lattice-Boltzmann kernel on one uniform grid (core/sim/lbm.h). The
             // trimesh voxelization is NOT done here: the caller passes an ALREADY-
             // precomputed solid mask + lattice params + step count so this isolates the
             // lattice numerics (the eventual CUDA payload). Contract:
@@ -2847,8 +2846,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 fp.job_id = params.value("job_id", std::string());  // sim_cancel registry key
                 double re = 0.0;
                 chudware::sim::LbmResult r = chudware::sim::run_wind_tunnel(bp, bi, fp, &re);
-                if (!r.ok)
-                    return emit(json{{"ok", false}, {"error", r.error}}, out_json, 0);
+                if (!r.ok) {
+                    json refused{{"ok", false}, {"error", r.error}};
+                    if (r.unsupported) refused["code"] = "outside_proven_range";
+                    return emit(std::move(refused), out_json, 0);
+                }
                 json flow{{"ok", true},
                           {"drag_n", r.drag_n},
                           {"lift_n", r.lift_n},
@@ -2864,11 +2866,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                           {"diverged", r.diverged},
                           {"converged", r.converged},
                           {"residual", r.residual},
-                          {"mass_imbalance", r.mass_imbalance},
                           {"voxel_mm", r.voxel_mm},
                           {"min_feature_mm", r.min_feature_mm},
                           {"min_feature_voxels", r.min_feature_voxels},
                           {"grid", {r.nx, r.ny, r.nz}}};
+                flow.update(chudware::sim::flow_quality_json(r));
                 if (!r.warning.empty()) flow["warning"] = r.warning;
                 return emit(std::move(flow), out_json, 0);
             }

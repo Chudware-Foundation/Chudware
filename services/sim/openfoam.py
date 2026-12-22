@@ -1,8 +1,7 @@
 """OpenFOAM external-aero RANS bridge — a drop-in alternative to the LBM wind tunnel.
 
-``run_openfoam_tunnel`` has the *same signature and return type* as
-``services.sim.lbm.run_wind_tunnel`` so the sim worker can dispatch to either engine behind one
-``sim_run_flow`` RPC.  It:
+``run_openfoam_tunnel`` takes the setup of the ``sim_run_flow`` RPC and returns a
+``services.sim.lbm.FlowResult``.  It:
 
   1. builds an OpenFOAM case from the part STL (services.sim.foam_case),
   2. meshes it (blockMesh -> surfaceFeatureExtract -> snappyHexMesh) and solves steady
@@ -58,7 +57,7 @@ def run_openfoam_tunnel(
     ref_area_mm2: float = 0.0,
     thermal: Optional[dict] = None,
 ):
-    """Run an OpenFOAM RANS wind tunnel.  Signature mirrors lbm.run_wind_tunnel.
+    """Run an OpenFOAM RANS wind tunnel.
 
     ``thermal`` (optional) switches to steady buoyant heat transfer (buoyantSimpleFoam) with a
     wall thermal BC — see services.sim.foam_case.build_case.

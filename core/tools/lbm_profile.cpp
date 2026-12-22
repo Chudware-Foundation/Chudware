@@ -1,9 +1,5 @@
-// Deterministic CPU/CUDA LBM timing and parity probe. CUDA is called directly so
-// the same driver can exercise a pre-fix lbm.cpp compiled without CUDA dispatch.
+// Deterministic CPU/CUDA LBM timing and parity probe.
 #include "sim/lbm.h"
-#ifdef CHUDWARE_WITH_CUDA
-#include "sim/lbm_cuda.h"
-#endif
 #include "prof/phases.h"
 
 #include <algorithm>
@@ -25,10 +21,6 @@ namespace {
 using chudware::sim::LbmParams;
 using chudware::sim::LbmResult;
 using Json = nlohmann::json;
-constexpr int eq[19][3] = {
-    {0,0,0}, {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1},
-    {1,1,0}, {-1,-1,0}, {1,-1,0}, {-1,1,0}, {1,0,1}, {-1,0,-1},
-    {1,0,-1}, {-1,0,1}, {0,1,1}, {0,-1,-1}, {0,1,-1}, {0,-1,1}};
 struct Options {
     int nx = 128, ny = 64, nz = 64, steps = 200, iterations = 3;
     std::string backend = "both", mask = "asymmetric";
@@ -163,16 +155,7 @@ LbmResult run(const Options& o, const std::vector<uint8_t>& mask, const char* ba
     p.dt_s = o.u_lat * p.dx_m / 10.0;
     chudware::prof::phases::reset();
     const auto start = std::chrono::steady_clock::now();
-    LbmResult result;
-    std::string reason;
-    if (p.backend == "cpu") result = chudware::sim::lbm_run(mask, o.nx, o.ny, o.nz, p, o.steps);
-    else {
-#ifdef CHUDWARE_WITH_CUDA
-        result = chudware::sim::lbm_run_cuda(mask, o.nx, o.ny, o.nz, p, o.steps, {}, {}, reason);
-#else
-        result.error = "benchmark compiled without CUDA; no fallback credited";
-#endif
-    }
+    const LbmResult result = chudware::sim::lbm_run(mask, o.nx, o.ny, o.nz, p, o.steps);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     const uint64_t current = fingerprint(result);
     if (have_hash && current != hash) deterministic = false;
@@ -180,7 +163,7 @@ LbmResult run(const Options& o, const std::vector<uint8_t>& mask, const char* ba
     const bool actual = result.backend == backend;
     Json row = {{"kind", "run"}, {"iteration", iteration}, {"requested_backend", backend},
                 {"actual_backend", result.backend}, {"backend_matches_request", actual},
-                {"ok", result.ok}, {"error", result.error}, {"fallback_reason", reason},
+                {"ok", result.ok}, {"error", result.error}, {"fallback_reason", result.backend_fallback},
                 {"seconds", seconds},
                 {"mlups", result.ok && actual && seconds > 0.0
                     ? Json(mask.size() * static_cast<double>(result.steps_run) / seconds / 1e6)
@@ -218,8 +201,8 @@ int main(int argc, char** argv) {
             throw std::invalid_argument("grid exceeds CUDA int indexing");
         const uint64_t cells = plane * o.nx;
         constexpr uint64_t cap = UINT64_C(4) << 30;
-        // Refuse before allocating even the mask; 256 bytes/cell covers the baseline
-        // lattice plus retained CPU reference fields for these compact body shapes.
+        // Refuse before allocating even the mask; 256 bytes/cell covers a lattice and the
+        // retained CPU reference fields.
         if (cells > cap / 256) throw std::invalid_argument("grid exceeds 4 GiB solve estimate");
         std::vector<uint8_t> mask(static_cast<size_t>(cells), 0);
         auto idx = [&](int x, int y, int z) { return (static_cast<size_t>(x) * o.ny + y) * o.nz + z; };
@@ -238,42 +221,11 @@ int main(int argc, char** argv) {
                         if (box || wing) { mask[idx(x, y, z)] = 1; ++solids; }
                     }
         }
-        uint64_t links = 0, max_q = 0;
-        for (int q = 1; q < 19; ++q) {
-            uint64_t count = 0;
-            for (int x = 0; x < o.nx; ++x)
-                for (int y = 0; y < o.ny; ++y)
-                    for (int z = 0; z < o.nz; ++z) {
-                        const int xx = (x + eq[q][0] + o.nx) % o.nx;
-                        const int yy = (y + eq[q][1] + o.ny) % o.ny;
-                        const int zz = (z + eq[q][2] + o.nz) % o.nz;
-                        if (!mask[idx(x,y,z)] && mask[idx(xx,yy,zz)]) ++count;
-                    }
-            links += count;
-            max_q = std::max(max_q, count);
-        }
-        const uint64_t history = static_cast<uint64_t>(std::max(5, (std::max(50, o.steps / 5) + 9) / 10) + 1) * 24;
-        const uint64_t reference = o.backend == "both" ? 16 * cells : 0;
-        const uint64_t cpu_host = 169 * cells + 32 * links + 16 * solids + 4 * max_q + history;
-        const uint64_t cuda_host = 17 * cells + 20 * links + 16 * plane + history + reference;
-        const uint64_t old_cuda_host = 93 * cells + 4 * max_q + reference +
-            (static_cast<uint64_t>(o.steps) / std::max(1, o.steps / 50) + 1) * sizeof(double);
-        const uint64_t cuda_device = 169 * cells + 12 * links + 80;
-        const uint64_t cuda_combined = cuda_host + cuda_device;
-        const uint64_t baseline_combined = old_cuda_host + 169 * cells + 80;
-        if ((o.backend != "cuda" && cpu_host > cap) ||
-            (o.backend != "cpu" && (cuda_combined > cap || baseline_combined > cap)))
-            throw std::invalid_argument("boundary-inclusive estimate exceeds 4 GiB per solve");
         const uint64_t mask_hash = hash_bytes(UINT64_C(14695981039346656037), mask.data(), mask.size());
         std::cout << Json({{"kind", "configuration"}, {"nx", o.nx}, {"ny", o.ny}, {"nz", o.nz},
             {"steps", o.steps}, {"iterations", o.iterations}, {"backend", o.backend}, {"mask", o.mask},
             {"u_lat", o.u_lat}, {"tau0", o.tau}, {"cpu_thread_cap", threads}, {"cells", cells},
-            {"solid_cells", solids}, {"boundary_links", links}, {"mask_fingerprint", std::to_string(mask_hash)},
-            {"estimated_cpu_host_peak_bytes", cpu_host}, {"estimated_cuda_host_peak_bytes", cuda_host},
-            {"estimated_baseline_cuda_host_peak_bytes", old_cuda_host},
-            {"estimated_cuda_device_peak_bytes", cuda_device}, {"memory_cap_bytes", cap},
-            {"estimated_cuda_combined_peak_bytes", cuda_combined},
-            {"estimated_baseline_cuda_combined_peak_bytes", baseline_combined},
+            {"solid_cells", solids}, {"mask_fingerprint", std::to_string(mask_hash)},
             {"allow_baseline_mismatch", o.allow_baseline_mismatch}}).dump() << '\n';
         std::array<uint64_t, 2> hashes{};
         std::array<bool, 2> deterministic{true, true}, have_hash{false, false};

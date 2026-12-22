@@ -31,7 +31,7 @@ ANCHORS:
 EVIDENCE:
   - Refine mesh/cells/resolution and require the governing result to settle
     (normally <10%) or agree in order with an independent pre-solve anchor.
-  - LBM absolute Cd is uncalibrated; use run_cfd_accurate for absolute Cd/Cl.
+  - run_cfd_flow refuses above Reynolds number 1000; use run_cfd_accurate there.
   - ok:false, SKIP, failed/cancelled, converged:false, verdict:null = no proof.
   - Static margin = yield/SF - stress. Below allowable is margin failure, not
     yielding; yielding starts at yield, fracture language at ultimate.

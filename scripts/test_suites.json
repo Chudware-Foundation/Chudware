@@ -103,7 +103,8 @@
       "piping",
       "sim",
       "sim_cache",
-      "studies"
+      "studies",
+      "wind_tunnel"
     ],
     "topopt": [
       "topopt_cht",

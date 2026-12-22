@@ -2842,10 +2842,23 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
 _FLOW_RESULT_KEYS = (
     "drag_n",
     "lift_n",
+    "side_n",
     "cd",
+    "drag_error_pct",
+    "sampling_error_pct",
+    "grid_change_pct",
     "frontal_area_mm2",
     "reynolds",
     "ref_length_mm",
+    "reynolds_width",
+    "width_mm",
+    "cells_across",
+    "drag_pressure_n",
+    "moment_nm",
+    "drag_rms_n",
+    "lift_rms_n",
+    "averaged_widths",
+    "backend",
     "velocity_ms",
     "aoa_deg",
     "fluid",
@@ -2861,12 +2874,44 @@ _FLOW_RESULT_KEYS = (
 )
 
 
+def _flow_handover(meta: dict) -> dict:
+    """Where to take a flow the built-in tunnel refuses: OpenFOAM, or that it is missing."""
+    from services.sim.foam_runner import capabilities
+
+    if capabilities().get("openfoam"):
+        return {
+            "next_actions": [
+                f"run_cfd_accurate(velocity={meta.get('velocity')}, aoa={meta.get('aoa')}, "
+                f"fluid={meta.get('fluid')!r}, doc_id={meta.get('doc')!r})"
+            ]
+        }
+    from services.installer.tool_setup import not_ready
+
+    return {
+        "openfoam_available": False,
+        "next_actions": [
+            not_ready("OpenFOAM", "OpenFOAM is not available on this machine, so there is no drag "
+                      "value to give for this flow.")
+        ],
+    }
+
+
+def _collect_unfinished_cfd_flow(st: dict, raw: Optional[dict]) -> dict:
+    """Reply of a failed or cancelled tunnel run; a refused flow says where to take it."""
+    meta, _notes = _job_notes(st)
+    raw = raw or {}
+    out = {"ok": False, "job_id": st.get("job_id"), "state": st.get("state"),
+           "doc_id": meta.get("doc"),
+           "error": raw.get("error") or st.get("error") or "flow sim failed"}
+    if raw.get("code") == "outside_proven_range":
+        out.update(code=raw["code"], **_flow_handover(meta))
+    return out
+
+
 def _collect_job_cfd_flow(st: dict, raw: dict) -> dict:
     """COLLECT stage for the built-in (LBM) wind tunnel."""
     meta, _notes = _job_notes(st)
     d = meta.get("doc")
-    if not raw.get("ok"):
-        return {"ok": False, "doc_id": d, "error": raw.get("error", "flow sim failed")}
     if raw.get("diverged"):
         return {
             "ok": False,
@@ -3019,6 +3064,7 @@ _JOB_COLLECTORS = {
 
 for _kind, _fn in _JOB_COLLECTORS.items():
     register_durable_collector(_kind, _fn)
+register_durable_terminal("cfd_flow", _collect_unfinished_cfd_flow)
 
 
 def _job_meta(ctx: dict, notes: list, extra: Optional[dict] = None) -> dict:
@@ -5816,35 +5862,33 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         background: bool = False,
     ) -> str:
-        """Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds.
+        """Slow, small or viscous external flow over the current part/assembly (built-in LBM).
 
-        CONVENTIONS (Chudware is Z-up): freestream is along +X; LIFT is the +Z (up) force; SPAN is Y.
-        +aoa pitches the nose up (rotation about Y), so a cambered wing makes +lift. `reynolds` and
-        `cd` use ref_length_mm = the part's LONGEST span (NOT chord) — for an airfoil, simulate the
-        wing alone or read `ref_length_mm` and renormalise to chord yourself.
+        PROVEN ONLY UP TO REYNOLDS NUMBER 1000 on the part's width (speed x width / viscosity):
+        in air about 15 mm/s on a 1 m part, 0.3 m/s on 50 mm, 15 m/s on 1 mm; in water 15 times
+        less. Above that it returns ok:false, code "outside_proven_range" and no force, because
+        its measured errors there were up to 31% on blunt bodies, 20% on spheres and far worse on
+        wings. Use run_cfd_accurate (OpenFOAM) for those; `next_actions` has the call, or says
+        that OpenFOAM is missing. For flow INSIDE a pipe or duct use run_pipe_flow.
+
+        CONVENTIONS (Chudware is Z-up): freestream is along +X; LIFT is the +Z (up) force; SIDE
+        and SPAN are Y. +aoa pitches the nose up (rotation about Y). `cd` is on the measured
+        frontal area. `width_mm` is the width the solver works with (the narrow side of the
+        outline) and `reynolds_width` its Reynolds number; `reynolds` uses the longest span.
 
         velocity : free-stream speed (m/s).   aoa : angle of attack (degrees).
-        fluid    : "air" or "water".          cells : grid pitch = domain's longest span / cells
-                   (higher = finer + slower; practical 48-200).  n_steps : LBM iterations (~500-4000).
-        background : if True, return a job_id immediately and solve in a separate process
-                     (recommended for cells>=120 or n_steps>=2500, which can exceed the call
-                     timeout) — then poll get_job(job_id) for live {pct, step} progress. The
-                     job survives an MCP restart; sim_cancel(job_id) really kills the solver.
+        fluid    : "air" or "water".          cells : resolution, 5 x the cells across the
+                   part's width (raised by itself when the Reynolds number needs more).
+        n_steps  : ignored; the run stops when the mean forces are settled.
+        background : if True, return a job_id immediately and solve in a separate process, then
+                     poll get_job(job_id) for live {pct, step} progress. The job survives an MCP
+                     restart; sim_cancel(job_id) really kills the solver.
 
-        RESOLUTION MATTERS: the result reports `voxel_mm`, `min_feature_mm`, and
-        `min_feature_voxels` (how many cells span the thinnest part dimension). If a thin wing/tail
-        edge spans < ~8 voxels it is UNDER-RESOLVED — lift especially reads near zero — and a
-        `warning` is returned; raise `cells` or simulate the thin part on its own. Also reported:
-        `converged` + `residual` (force settle over the last fifth of the run); a non-converged run
-        is under-iterated, not physically zero.
-
-        ⚠ ABSOLUTE Cd IS UNCALIBRATED. This is a coarse voxel LBM: the staircased surface
-        over-counts force (more so on curved/angled faces), so the magnitude of drag_n/cd can be
-        off by an order of magnitude and is resolution-dependent. Use it to COMPARE configurations
-        and read TRENDS (does +aoa add lift? does a fillet cut drag? A vs B?), which it now gets
-        right (drag scales as V^2, Cd is velocity-independent). run_cfd_accurate()
-        (OpenFOAM RANS, body-fitted mesh) is closer, with its own stated error. Treat these LBM
-        numbers as a fast directional estimate, not a certified coefficient.
+        ACCURACY: `drag_error_pct` is the expected drag error (at least 10%, from spheres and
+        cubes against published values); `grid_change_pct` is how much the drag moved from a
+        1.5 times coarser grid and `sampling_error_pct` the 95% uncertainty of the time average.
+        Lift and moments have only been checked for sign and symmetry, not against experiment.
+        Surface roughness is not modelled.
         """
         try:
             velocity = _finite_float(velocity, "velocity")
@@ -5863,8 +5907,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             cells = _positive_int(cells, "cells")
             if cells < 16:
                 raise ValueError(
-                    "cells must be at least 16; a coarser voxel grid cannot "
-                    "resolve a useful flow field (48-200 is recommended)."
+                    "cells must be at least 16; a coarser grid cannot "
+                    "resolve a useful flow field (the default 96 is recommended)."
                 )
             n_steps = _positive_int(n_steps, "n_steps")
             d = _doc(doc_id)
@@ -5923,7 +5967,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Closer than run_cfd_flow (the built-in LBM), but NOT an absolute Cd/Cl to size a part on
+        Covers the flows run_cfd_flow (the built-in LBM) refuses, but is NOT an absolute Cd/Cl to size a part on
         by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
         (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
         not been measured. Compare two presets, and check a decision against test data. It body-fits a
@@ -5991,7 +6035,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
                                            f"Provision it with {how}.")
-                        + " The coarse LBM run_cfd_flow still works.",
+                        + " The built-in run_cfd_flow only covers Reynolds numbers up to 1000.",
                     }
                 )
             d = _doc(doc_id)

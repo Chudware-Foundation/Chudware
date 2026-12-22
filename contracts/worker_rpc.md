@@ -4384,3 +4384,20 @@ boundary sections and response limits there are refused.
   `mass_final_g` when a design was reconstructed). `mass_final_g` counts partly dense elements.
 - The finished job reply of `run_topology_optimization` adds `simulations`, an object keyed by
   simulation name.
+
+## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
+
+`sim_run_flow` (both forms) solves Reynolds numbers from 0.5 to 1000 on the part's width
+(`width_mm`: the smaller of the root of the frontal area and the frontal area over the longest
+span across the stream). Above that, or when the machine cannot run the cells the flow needs, it
+returns `{ok:false, code:"outside_proven_range", error}` and no force.
+
+- Added: `drag_error_pct`, `sampling_error_pct`, `grid_change_pct`, `reynolds_width`, `width_mm`,
+  `cells_across`, `averaged_widths`, `drag_pressure_n`, `moment_nm:[x,y,z]` (about the document
+  origin, on the axes downstream, side, lift), `drag_rms_n`, `lift_rms_n`, `backend`. The document
+  form also returns `side_n`.
+- Removed: `mass_imbalance` (forces come from the momentum the fluid loses, not from a flow balance).
+- `cells` is five times the cells across `width_mm`, raised when the Reynolds number needs more.
+  `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
+- `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
+- A positive `aoa` in the document form pitches the nose up (it used to pitch it down).

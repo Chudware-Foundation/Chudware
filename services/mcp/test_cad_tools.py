@@ -602,7 +602,7 @@ def test_fea_static_cantilever():
 
 def test_cfd_flow_box():
     doc = _new_plate_with_hole()
-    r = _solve("run_cfd_flow", {"velocity": 20.0, "doc_id": doc})
+    r = _solve("run_cfd_flow", {"velocity": 0.01, "cells": 40, "doc_id": doc})
     assert r["ok"], r
     assert r["drag_n"] is not None
     assert r["reynolds"] > 0
@@ -1664,21 +1664,33 @@ def test_batch_atomicity_rolls_back_on_failure():
     assert n_after == n_before, (n_before, n_after)  # the whole batch was rolled back
 
 
-def test_cfd_diagnostics_and_v2_scaling():
-    """CFD reports resolution + convergence diagnostics, and drag now scales ~V^2 (not V^1)."""
+def test_cfd_matches_measured_sphere_drag_and_refuses_fast_flow():
+    """Sphere drag follows Schiller and Naumann's fit to experiment; ordinary speeds are
+    handed to OpenFOAM without a force."""
     r, _ = _call("new_part", {"name": "sph"})
     doc = r["doc_id"]
     _call("add_features", {"doc_id": doc, "ops": [
         cb.feat("sphere", "S", {"radius": cb.dim(50)})]})
-    r1 = _solve("run_cfd_flow", {"doc_id": doc, "velocity": 10.0, "cells": 64, "n_steps": 1200})
-    r2 = _solve("run_cfd_flow", {"doc_id": doc, "velocity": 20.0, "cells": 64, "n_steps": 1200})
-    for rr in (r1, r2):
-        assert rr["ok"] and "voxel_mm" in rr and "converged" in rr and "residual" in rr, rr
-        assert "ref_length_mm" in rr
-    # Doubling velocity ~quadruples drag (V^2), and Cd is ~velocity-independent (was Cd∝1/V).
-    ratio = r2["drag_n"] / r1["drag_n"]
-    assert 3.2 < ratio < 4.8, (ratio, r1["drag_n"], r2["drag_n"])
-    assert abs(r1["cd"] - r2["cd"]) / max(abs(r1["cd"]), 1e-9) < 0.05, (r1["cd"], r2["cd"])
+    for re in (20.0, 80.0):
+        r = _solve("run_cfd_flow", {"doc_id": doc, "velocity": re * 1.5e-5 / 0.1, "cells": 40})
+        assert r["ok"] and r["converged"], r
+        assert r["reynolds"] == pytest.approx(re, rel=0.01)
+        assert r["cd"] == pytest.approx(24.0 / re * (1.0 + 0.15 * re ** 0.687), rel=0.08), r
+        assert r["drag_error_pct"] >= 10.0
+    fast = _solve("run_cfd_flow", {"doc_id": doc, "velocity": 20.0})
+    assert fast["ok"] is False and fast["code"] == "outside_proven_range", fast
+    assert "drag_n" not in fast and fast["next_actions"], fast
+    # A background run says the same, through get_job.
+    j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 20.0, "background": True})
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        polled, _ = _call("get_job", {"job_id": j["job_id"]})
+        if polled["status"] != "running":
+            break
+        time.sleep(0.5)
+    assert polled["ok"] is False, polled
+    refused = polled["detail"]
+    assert refused["code"] == "outside_proven_range" and refused["next_actions"], polled
 
 
 def test_background_job_and_get_job():
@@ -1688,8 +1700,8 @@ def test_background_job_and_get_job():
     doc = r["doc_id"]
     _call("add_features", {"doc_id": doc, "ops": [
         cb.feat("sphere", "S", {"radius": cb.dim(40)})]})
-    j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 12.0, "cells": 48,
-                                  "n_steps": 800, "background": True})
+    j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 0.01, "cells": 40,
+                                  "background": True})
     assert j["ok"] and j.get("job_id") and j["status"] == "running", j
     jid = j["job_id"]
     for _ in range(120):
