@@ -17,13 +17,25 @@
 namespace ui {
 
 namespace {
-// One-shot landing target set by the Setup/Boundaries ribbon commands and
-// consumed by drawEmForm: 0 none, 1 Waveguide card (Boundaries), 2 the
-// "Port 1 mode" field (Ports), 3 the "Start frequency" field (Frequency
-// Range). The landed card then carries an accent wash for kEmFlashS so the
-// jump is visible.
-enum EmFocus { kEmFocusNone = 0, kEmFocusWaveguide, kEmFocusPorts, kEmFocusRange };
+// One-shot landing target set by the Setup/Boundaries ribbon commands and by
+// the footer's "Show me", consumed by drawEmForm: 0 none, 1 Waveguide card
+// (Boundaries), 2 the "Port 1 mode" field (Ports), 3 the "Start frequency"
+// field (Frequency Range), 4 the Backend card, 5 the Cutoff modes card, 6 the
+// Geometry STL field. The landed card then carries an accent wash for
+// kEmFlashS so the jump is visible.
+enum EmFocus {
+  kEmFocusNone = 0,
+  kEmFocusWaveguide,
+  kEmFocusPorts,
+  kEmFocusRange,
+  kEmFocusBackend,
+  kEmFocusModes,
+  kEmFocusStl
+};
 int gEmFocus = kEmFocusNone;
+bool gEmProbeUnanswered = false;   // em_status failed, which says nothing about what is installed
+// Where the reason emRunBlocker() last returned is fixed.
+int gEmBlockerFocus = kEmFocusNone;
 int gEmFlashTarget = kEmFocusNone;
 double gEmFlashUntil = 0.0;
 constexpr double kEmFlashS = 1.2;
@@ -106,8 +118,9 @@ void SimManager::probeEmStatus(AppState &st) {
             }
         }
         emStatus_ = available ? 1 : -1;
+        gEmProbeUnanswered = !r.ok;
       },
-      5000);
+      30000);   // the first request also starts the Python services
 }
 
 bool SimManager::handleEmCommand(AppState &st, const std::string &cmdId) {
@@ -669,6 +682,11 @@ void SimManager::drawEmParameterEditor() {
 }
 
 const char *SimManager::emRunBlocker() const {
+  gEmBlockerFocus = kEmFocusNone;
+  const auto at = [](int focus, const char *reason) {
+    gEmBlockerFocus = focus;
+    return reason;
+  };
   if (emForm_ != EmForm::Eigenmode && emStlCheckedPath_ != em_.stlPath) {
     std::string pathError;
     const bool exists = emStlPathValid(em_.stlPath, sizeof(em_.stlPath), pathError);
@@ -680,28 +698,29 @@ const char *SimManager::emRunBlocker() const {
   if (em_.stdIdx < 0 &&
       ((em_.shape == 0 && (!positive(em_.a_mm) || !positive(em_.b_mm))) ||
        (em_.shape == 1 && !positive(em_.radius_mm))))
-    return "Enter positive waveguide dimensions.";
+    return at(kEmFocusWaveguide, "Enter positive waveguide dimensions.");
   if (!positive(em_.epsR))
-    return "Enter a positive relative permittivity.";
+    return at(kEmFocusWaveguide, "Enter a positive relative permittivity.");
   if (em_.stdIdx < 0 && em_.shape == 0 && em_.b_mm > em_.a_mm)
-    return "Set the broad wall at least as large as the narrow wall.";
+    return at(kEmFocusWaveguide, "Set the broad wall at least as large as the narrow wall.");
   if (emForm_ == EmForm::Eigenmode &&
       (em_.nModes < 1 || em_.nModes > 40 ||
        em_.resolution < 24 || em_.resolution > 512))
-    return "Use 1–40 modes and a grid resolution of 24–512.";
+    return at(kEmFocusModes, "Use 1–40 modes and a grid resolution of 24–512.");
   if (emForm_ != EmForm::Eigenmode && !positive(em_.lengthMm))
-    return "Enter a positive guide length.";
+    return at(kEmFocusPorts, "Enter a positive guide length.");
   if (emForm_ == EmForm::Driven &&
       (!positive(em_.fStartGhz) || !positive(em_.fStopGhz) ||
        em_.fStopGhz <= em_.fStartGhz || em_.nFreq < 2 || em_.nFreq > 100001))
-    return "Use a rising frequency range and 2–100,001 points.";
+    return at(kEmFocusRange, "Use a rising frequency range and 2–100,001 points.");
   if (emForm_ == EmForm::TimeDomain &&
       (!positive(em_.f0Ghz) || !positive(em_.bwGhz)))
-    return "Enter a positive center frequency and bandwidth.";
+    return at(kEmFocusRange, "Enter a positive center frequency and bandwidth.");
   if (emForm_ != EmForm::Eigenmode && em_.stlPath[0] && !emStlPathExists_)
-    return "Pick an existing .stl file or clear it.";
+    return at(kEmFocusStl, "Pick an existing .stl file or clear it.");
   if (emStatus_ < 0)
-    return "Install an EM backend before running; setup remains editable.";
+    return gEmProbeUnanswered ? "The electromagnetics solver did not answer. Check again above."
+                              : "Install an EM backend before running; setup remains editable.";
   if (emStatus_ == 0)
     return "Wait for the electromagnetics backend capability check.";
   const int fi = static_cast<int>(emForm_);
@@ -715,7 +734,7 @@ const char *SimManager::emRunBlocker() const {
     requested = &(*defaults)[emAnalysis(fi)];
   if (!requested || !requested->is_string() ||
       requested->get_ref<const std::string &>().empty() || *requested == "auto")
-    return "Select an installed analysis backend.";
+    return at(kEmFocusBackend, "Select an installed analysis backend.");
   bool available = false;
   const auto solvers = emStatusResult_.find("solvers");
   if (solvers != emStatusResult_.end() && solvers->is_array())
@@ -729,11 +748,11 @@ const char *SimManager::emRunBlocker() const {
                   std::find(caps->begin(), caps->end(), emAnalysis(fi)) != caps->end();
     }
   if (!available)
-    return "Select an installed backend that supports this analysis.";
+    return at(kEmFocusBackend, "Select an installed backend that supports this analysis.");
   if (em_.stlPath[0] && emForm_ != EmForm::Eigenmode && *requested != "openems")
-    return "Select a full-wave backend to use STL geometry.";
+    return at(kEmFocusBackend, "Select a full-wave backend to use STL geometry.");
   if (*requested == "openems" && em_.stdIdx < 0 && em_.shape == 1)
-    return "Choose a rectangular waveguide for openEMS modal ports.";
+    return at(kEmFocusWaveguide, "Choose a rectangular waveguide for openEMS modal ports.");
   return nullptr;
 }
 
@@ -915,6 +934,9 @@ void SimManager::drawEmForm(AppState &st) {
                ? ui::palette.accent
                : nullptr;
   };
+  const auto notPositive = [](double v) -> const char * {
+    return std::isfinite(v) && v > 0 ? nullptr : "Must be above zero.";
+  };
   auto drawReadiness = [&] {
     auto positive = [](double value) { return std::isfinite(value) && value > 0; };
     const bool dimensions = positive(em_.epsR) &&
@@ -951,7 +973,9 @@ void SimManager::drawEmForm(AppState &st) {
     kit::dimText(kAbout[(int)emForm_]);
   kit::cardEnd();
 
-  if (kit::cardBegin("backend", "Analysis backend", "study_em")) {
+  land(kEmFocusBackend, ImGui::GetCursorScreenPos().y);
+  if (kit::cardBegin("backend", "Analysis backend", "study_em", nullptr,
+                     tint(kEmFocusBackend, kEmFocusBackend))) {
     kit::FieldGroup group("backend_fields", "Backend");
     const int fi = static_cast<int>(emForm_);
     const auto defaults = emStatusResult_.find("defaults");
@@ -978,7 +1002,9 @@ void SimManager::drawEmForm(AppState &st) {
     }
     if (kit::fieldCombo("solver", "Backend", &selected, gEmBackendLabels[fi],
                         kit::FieldOpts().withHint("No installed analysis backend")
-                            .withTip(current.c_str()))) {
+                            .withTip(current.c_str())
+                            .withIssue(gEmBlockerFocus == kEmFocusBackend
+                                           ? emRunBlocker() : nullptr))) {
       if (selected >= 0 && selected < static_cast<int>(names.size())) {
         auto request = activeEmParameters();
         request["solver"] = names[selected];
@@ -999,6 +1025,52 @@ void SimManager::drawEmForm(AppState &st) {
           st.toast(ui::ToastLevel::Warn, error);
       }
     }
+    // Accuracy controls of the chosen solver, shown at the value it would use.
+    const auto apply = [&](const char *key, const nlohmann::json &value) {
+      auto request = activeEmParameters();
+      request[key] = value;
+      std::string error;
+      if (!configureEmParameters(request, error))
+        st.toast(ui::ToastLevel::Warn, error);
+    };
+    if (current == "openems" && emForm_ != EmForm::Eigenmode) {
+      int cells = (int)sim::jnum(native, "cells_per_wavelength", 20);
+      if (kit::fieldInt("cells", "Cells per wavelength", &cells,
+                        kit::FieldOpts().withRange(10, 200).withTip(
+                            "Mesh density at the top of the frequency band. 20 "
+                            "is usual; raise it until S11 stops changing.")))
+        apply("cells_per_wavelength", cells);
+      int steps = (int)sim::jnum(native, "max_timesteps", 200000);
+      if (kit::fieldInt("steps", "Maximum time steps", &steps,
+                        kit::FieldOpts().withRange(1, 10000000).withTip(
+                            "The run stops here even if energy remains in the "
+                            "guide, which leaves ripple in the S-parameters.")))
+        apply("max_timesteps", steps);
+      double residual = sim::jnum(native, "end_criteria", 1e-4);
+      const double before = residual;
+      if (kit::fieldNumber("residual", "Stop at energy ratio", &residual,
+                           kit::FieldOpts().withRange(1e-9, 0.999).withTip(
+                               "The run ends when the remaining field energy "
+                               "falls to this fraction of its peak.")) &&
+          residual != before)
+        apply("end_criteria", residual);
+    }
+    if (current == "analytic-uniform" && emForm_ == EmForm::TimeDomain) {
+      bool present = native.contains("t_max_ns");
+      double end = sim::jnum(native, "t_max_ns", 5.0);
+      if (kit::fieldNumber("t_max", "End time", &end,
+                           kit::FieldOpts().withUnit("ns").withPresent(&present)
+                               .withHint("whole pulse").withTip(
+                                   "Cuts the traces off at this time."))) {
+        if (present)
+          apply("t_max_ns", end);
+        else {
+          em_.nativeParameters[fi].erase("t_max_ns");
+          em_.parameterDraftLoaded[fi] = false;
+          changed = true;
+        }
+      }
+    }
     kit::dimText("Installed solvers are checked automatically. Runs use the "
                  "selected backend explicitly; failures do not switch solvers.");
     if (current == "analytic-uniform")
@@ -1008,14 +1080,16 @@ void SimManager::drawEmForm(AppState &st) {
   }
   kit::cardEnd();
 
+  const float paletteTop = ImGui::GetCursorScreenPos().y;
   if (kit::cardBegin("standard_palette", "Standard waveguide palette", "em_port",
                      &gEmPaletteOpen)) {
-    kit::dimText("Click a standard or drag it to Apply waveguide preset. "
+    kit::dimText("Click a standard to use it, or drag it to Apply waveguide preset. "
                  "Custom dimensions remain available when you switch back.");
     for (int i = 0; i < kNEmStandards; ++i) {
       ImGui::PushID(i);
-      if (kit::secondaryButton(kEmStandards[i].name, true, nullptr,
-                               ImVec2(ImGui::GetContentRegionAvail().x, 0)))
+      const ImVec2 full(ImGui::GetContentRegionAvail().x, 0);
+      if (em_.stdIdx == i ? kit::primaryButton(kEmStandards[i].name, true, nullptr, full)
+                          : kit::secondaryButton(kEmStandards[i].name, true, nullptr, full))
         applyStandard(i);
       if (!emRunning_ && ImGui::BeginDragDropSource()) {
         ImGui::SetDragDropPayload(kEmStandardDragPayload, &i, sizeof(i));
@@ -1055,8 +1129,12 @@ void SimManager::drawEmForm(AppState &st) {
         em_.stdIdx = -1;
       }
     }
-    kit::secondaryButton("Apply waveguide preset###preset_drop", true, nullptr,
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0));
+    // A standard can be dropped here; a click opens the palette to pick one.
+    if (kit::secondaryButton("Apply waveguide preset###preset_drop", true, nullptr,
+                             ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+      gEmPaletteOpen = true;
+      ImGui::SetScrollFromPosY(body, paletteTop - body->Pos.y, 0.0f);
+    }
     int dropped = -1;
     if (!emRunning_ && emAcceptStandard(dropped))
       applyStandard(dropped);
@@ -1082,25 +1160,35 @@ void SimManager::drawEmForm(AppState &st) {
       if (em_.shape == 0) {
         changed |= kit::fieldNumber("a", "Broad wall a", &em_.a_mm,
                          kit::FieldOpts(mm).withTip(
-                             "Inner broad-wall width; sets the TE10 cutoff."));
+                             "Inner broad-wall width; sets the TE10 cutoff.")
+                             .withIssue(notPositive(em_.a_mm)));
         changed |= kit::fieldNumber("b", "Narrow wall b", &em_.b_mm,
-                         kit::FieldOpts(mm).withTip("Inner narrow-wall height."));
+                         kit::FieldOpts(mm).withTip("Inner narrow-wall height.")
+                             .withIssue(em_.b_mm > em_.a_mm
+                                            ? "Must not exceed the broad wall."
+                                            : notPositive(em_.b_mm)));
       } else {
         changed |= kit::fieldNumber("r", "Radius", &em_.radius_mm,
                          kit::FieldOpts(mm).withTip("Inner radius of the "
-                                                    "circular guide."));
+                                                    "circular guide.")
+                             .withIssue(notPositive(em_.radius_mm)));
       }
     }
     changed |= kit::fieldNumber("eps_r", "Relative permittivity", &em_.epsR,
-                                kit::FieldOpts().withMin(0));
+                                kit::FieldOpts().withMin(0).withIssue(
+                                    notPositive(em_.epsR)));
     kit::fieldReadout("boundaries", "Boundary model", "Conducting guide walls");
   }
   kit::cardEnd();
 
   const float anTop = ImGui::GetCursorScreenPos().y;
   const float *anTint = tint(kEmFocusPorts, kEmFocusRange);
+  if (!anTint)
+    anTint = tint(kEmFocusStl, kEmFocusStl);
   if (emForm_ == EmForm::Eigenmode) {
-    if (kit::cardBegin("eigen", "Cutoff modes", "study_em", nullptr, anTint)) {
+    land(kEmFocusModes, anTop);
+    if (kit::cardBegin("eigen", "Cutoff modes", "study_em", nullptr,
+                       tint(kEmFocusModes, kEmFocusModes))) {
       kit::FieldGroup g("eig", "Grid resolution");
       changed |= kit::fieldInt("n", "Modes", &em_.nModes,
                     kit::FieldOpts().withRange(1, 40).withTip(
@@ -1129,7 +1217,7 @@ void SimManager::drawEmForm(AppState &st) {
     changed |= kit::fieldNumber("len", "Guide length", &em_.lengthMm,
                      kit::FieldOpts(mm).withTip(
                          "Straight guide section between the two matched "
-                         "modal ports."));
+                         "modal ports.").withIssue(notPositive(em_.lengthMm)));
     // The ports are implicit (matched modal ports at both ends); what the user
     // sets is the mode port 1 launches — the Ports command lands here.
     land(kEmFocusPorts, anTop);
@@ -1149,7 +1237,7 @@ void SimManager::drawEmForm(AppState &st) {
     if (driven) {
       land(kEmFocusRange, anTop);
       changed |= kit::fieldNumber("f0", "Start frequency", &em_.fStartGhz,
-                       kit::FieldOpts(ghz));
+                       kit::FieldOpts(ghz).withIssue(notPositive(em_.fStartGhz)));
       changed |= kit::fieldNumber(
           "f1", "Stop frequency", &em_.fStopGhz,
           kit::FieldOpts(ghz).withIssue(em_.fStopGhz <= em_.fStartGhz
@@ -1160,13 +1248,15 @@ void SimManager::drawEmForm(AppState &st) {
                     kit::FieldOpts().withRange(2, 100001).withTip(
                         "Samples across the sweep, start and stop included."));
     } else {
+      land(kEmFocusRange, anTop);
       changed |= kit::fieldNumber("f0", "Center frequency", &em_.f0Ghz,
                        kit::FieldOpts(ghz).withTip(
-                           "Center of the Gaussian-modulated pulse."));
+                           "Center of the Gaussian-modulated pulse.")
+                           .withIssue(notPositive(em_.f0Ghz)));
       changed |= kit::fieldNumber("bw", "Bandwidth", &em_.bwGhz,
                        kit::FieldOpts(ghz).withTip(
                            "Gaussian bandwidth parameter (bw_ghz), not the full width "
-                           "of the spectrum."));
+                           "of the spectrum.").withIssue(notPositive(em_.bwGhz)));
     }
     if (driven && std::isfinite(em_.fStartGhz) && std::isfinite(em_.fStopGhz) &&
         std::isfinite(em_.fStartGhz + em_.fStopGhz) &&
@@ -1205,6 +1295,7 @@ void SimManager::drawEmForm(AppState &st) {
                              kit::FieldOpts().withUnit(kit::Unit::GHz));
     }
     bool browse = false;
+    land(kEmFocusStl, anTop);
     ImGui::BeginGroup(); // Target the complete path field, not only Browse.
     changed |= kit::fieldPath(
         "stl", "Geometry STL", em_.stlPath, sizeof(em_.stlPath), &browse,
@@ -1343,11 +1434,13 @@ void SimManager::drawEmPanel(AppState &st) {
   const int page = solverUp ? gEmPage[fi] : kEmSetup;
 
   kit::panelBodyBegin(kPages[fi][page]);
-  if (emStatus_ < 0) {
-    kit::blockedState("Electromagnetics solver not installed",
-                      "No electromagnetics solver is available on this machine.",
-                      "Install an EM solver, then restart the simulation service.");
-  }
+  if (emStatus_ < 0 &&
+      kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
+                                           : "Electromagnetics solver not installed",
+                        gEmProbeUnanswered ? "The simulation services may still be starting."
+                                           : "No electromagnetics solver is available on this machine.",
+                        nullptr, "Check again"))
+    emStatus_ = 0;   // the manager's update asks again
   if (emStatus_ == 0)
     kit::spinner("Checking for the electromagnetics solver\xe2\x80\xa6");
   if (page == kEmSetup) {
@@ -1605,8 +1698,11 @@ void SimManager::drawEmPanel(AppState &st) {
                   ? "Wait for the other EM analysis to finish."
                   : formBlocker;
   a.primaryEnabled = solverUp && !a.blocker && !emRunning_;
-  if (formBlocker && solverUp && page != kEmSetup && !emRunning_)
-    a.secondaryLabel = "Go to Setup";
+  // Names the way to the fix: the field on this page, or the Setup page.
+  const int fix = gEmBlockerFocus;
+  if (formBlocker && solverUp && !emRunning_ &&
+      (page != kEmSetup || fix != kEmFocusNone))
+    a.secondaryLabel = page != kEmSetup ? "Go to Setup" : "Show me";
   a.running = runningHere;
   a.stage = kStage[fi];
   a.elapsed = ImGui::GetTime() - gEmRunStart;
@@ -1619,6 +1715,9 @@ void SimManager::drawEmPanel(AppState &st) {
     break;
   case kit::FooterAction::Secondary:
     gEmPage[fi] = kEmSetup;
+    gEmFocus = fix;
+    if (fix == kEmFocusWaveguide)
+      gEmWgOpen = true;
     break;
   default:
     break;

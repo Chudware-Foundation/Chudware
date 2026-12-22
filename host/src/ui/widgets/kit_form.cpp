@@ -1625,11 +1625,22 @@ bool fieldText(const char* id, const char* label, std::string* v, const FieldOpt
 
 namespace {
 // Shared path body: text cell + Browse button in the value column.
+float pathButtonW(const char* label) {
+    return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+const char* pathButtonLabel(const FieldOpts& o) {
+    return o.browseLabel && o.browseLabel[0] ? o.browseLabel : "Browse\xE2\x80\xA6";
+}
+// The path box keeps a readable width beside its button, or the row stacks.
+float pathNeed(const FieldOpts& o) {
+    return ImGui::GetFrameHeight() * kMinValueFrames + ImGui::GetStyle().ItemSpacing.x +
+           pathButtonW(pathButtonLabel(o));
+}
 bool pathCore(const char* cur, bool* browse, const FieldOpts& o, float w,
               const std::string** txt) {
     const ImGuiStyle& st     = ImGui::GetStyle();
-    const char*       btn    = o.browseLabel && o.browseLabel[0] ? o.browseLabel : "Browse\xE2\x80\xA6";
-    const float       btnW   = ImGui::CalcTextSize(btn).x + st.FramePadding.x * 2.0f;
+    const char*       btn    = pathButtonLabel(o);
+    const float       btnW   = pathButtonW(btn);
     const float       inputW = ImMax(w - btnW - st.ItemSpacing.x, ui::metrics::stroke(1.0f));
     const bool        r      = textCell("##t", cur, inputW, o, txt);
     ImGui::SameLine(0.0f, st.ItemSpacing.x);
@@ -1641,7 +1652,7 @@ bool pathCore(const char* cur, bool* browse, const FieldOpts& o, float w,
 bool fieldPath(const char* id, const char* label, std::string* v, bool* browse,
                const FieldOpts& o) {
     if (!v) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float        w   = beginField(id, label, o, FieldKind{true, pathNeed(o)});
     const std::string* txt = nullptr;
     const bool         r   = pathCore(v->c_str(), browse, o, w, &txt);
     if (r) *v = *txt;
@@ -1652,7 +1663,7 @@ bool fieldPath(const char* id, const char* label, std::string* v, bool* browse,
 bool fieldPath(const char* id, const char* label, char* buf, std::size_t n, bool* browse,
                const FieldOpts& o) {
     if (!buf || n == 0) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float        w   = beginField(id, label, o, FieldKind{true, pathNeed(o)});
     const std::string* txt = nullptr;
     const bool         r   = pathCore(buf, browse, o, w, &txt);
     if (r) copyToBuf(*txt, buf, n);

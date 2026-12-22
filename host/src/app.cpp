@@ -7861,6 +7861,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "parts_catalog") == 0 ||
          std::strcmp(shotMode, "simaudit") == 0 ||
          std::strcmp(shotMode, "pipedraw") == 0 ||
+         std::strcmp(shotMode, "simclick") == 0 ||
          std::strcmp(shotMode, "hydraulics3d") == 0 ||
          std::strcmp(shotMode, "chat_inline") == 0 ||
          std::strcmp(shotMode, "text_contrast") == 0 ||

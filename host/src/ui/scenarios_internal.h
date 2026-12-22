@@ -92,6 +92,9 @@ bool hydraulicsShotEndFrame(AppState& st, int dw, int dh, const char* screenshot
 void pipeDrawTick(AppState& st);
 bool pipeDrawEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 
+void simClickTick(AppState& st);
+bool simClickEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+
 std::string saRunRefusal(AppState& st);
 void simAuditTick(AppState& st);
 bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);

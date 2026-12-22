@@ -44,6 +44,8 @@ private:
                        bool show);
     void updatePlane(PipingPanel& panel,const simscene::ViewportCtx& vp);
     void updateGrid(PipingPanel& panel,const simscene::ViewportCtx& vp,bool show);
+    bool handleRunEnds(AppState& st, PipingPanel& panel, const simscene::ViewportCtx& vp,
+                       ImDrawList* dl, bool click);
     void drawHud(PipingPanel& panel,const simscene::ViewportCtx& vp,ImDrawList* dl) const;
 };
 } // namespace ui::pipescene
