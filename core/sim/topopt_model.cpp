@@ -387,6 +387,8 @@ const char *to_string(PhysicsKind p) {
     return "thermomechanical";
   case PhysicsKind::Cht:
     return "cht";
+  case PhysicsKind::Multiphysics:
+    return "multiphysics";
   }
   return "unknown";
 }
@@ -421,6 +423,10 @@ const char *to_string(ObjectiveKind o) {
     return "dissipation";
   case ObjectiveKind::MeanTemperature:
     return "mean_temperature";
+  case ObjectiveKind::WeightedSum:
+    return "weighted_sum";
+  case ObjectiveKind::WorstCase:
+    return "worst_case";
   }
   return "unknown";
 }
@@ -433,7 +439,7 @@ PhysicsKind parse_physics(const std::string &s) {
   for (PhysicsKind p :
        {PhysicsKind::Structural, PhysicsKind::Thermal, PhysicsKind::Modal,
         PhysicsKind::Buckling, PhysicsKind::Flow, PhysicsKind::Thermomechanical,
-        PhysicsKind::Cht})
+        PhysicsKind::Cht, PhysicsKind::Multiphysics})
     if (s == to_string(p))
       return p;
   fail("unknown_physics", "physics \"" + s +
@@ -454,7 +460,8 @@ ObjectiveKind parse_objective(const std::string &s) {
        {ObjectiveKind::Compliance, ObjectiveKind::Mass,
         ObjectiveKind::ThermalCompliance, ObjectiveKind::Frequency,
         ObjectiveKind::BucklingFactor, ObjectiveKind::Dissipation,
-        ObjectiveKind::MeanTemperature})
+        ObjectiveKind::MeanTemperature, ObjectiveKind::WeightedSum,
+        ObjectiveKind::WorstCase})
     if (s == to_string(o))
       return o;
   fail("unknown_objective", "objective \"" + s + "\" is not a known objective");
@@ -487,6 +494,9 @@ std::vector<ObjectiveKind> objectives_for(PhysicsKind p) {
     return {ObjectiveKind::Compliance};
   case PhysicsKind::Cht:
     return {ObjectiveKind::MeanTemperature};
+  case PhysicsKind::Multiphysics:
+    return {ObjectiveKind::WeightedSum, ObjectiveKind::WorstCase,
+            ObjectiveKind::Mass};
   }
   return {};
 }
@@ -713,7 +723,9 @@ Settings parse_settings(const json &t, bool has_build_plate) {
       limit("min_buckling_factor", {PhysicsKind::Buckling}, 0, true);
   s.max_pressure_drop_pa = limit(
       "max_pressure_drop_pa", {PhysicsKind::Flow, PhysicsKind::Cht}, 0, true);
-  if (s.objective == ObjectiveKind::Mass && !s.stress_limit_mpa &&
+  // A multiphysics study holds its limits per simulation (checked there).
+  if (s.objective == ObjectiveKind::Mass &&
+      s.physics != PhysicsKind::Multiphysics && !s.stress_limit_mpa &&
       !s.max_displacement_mm)
     fail("mass_requires_limit",
          "objective mass needs stress_limit_mpa or max_displacement_mm");
@@ -848,6 +860,7 @@ void require_material(const Material &m, PhysicsKind p) {
     need(m.expansion_per_k, "alpha_per_k");
     break;
   case PhysicsKind::Flow:
+  case PhysicsKind::Multiphysics: // each simulation checks its own
     break;
   }
 }
@@ -1803,15 +1816,178 @@ void DensityFilter::apply_transpose(const Eigen::VectorXd &g,
 
 // ── Problem spec parsing
 // ────────────────────────────────────────────────────────────
+std::string simulation_name(const json &sim, int index) {
+  const std::string at = "simulations[" + std::to_string(index) + "]";
+  if (!sim.is_object())
+    fail("invalid_input", at + " must be an object");
+  const std::string name = opt_string(sim, "name", at);
+  if (name.empty())
+    fail("missing_key", at + ".name is required (it labels every result)");
+  if (name.find_first_of("@/") != std::string::npos)
+    fail("invalid_input", at + ".name '" + name + "' must not hold '@' or '/'");
+  return name;
+}
+
+json simulation_topology(const json &shared, const json &sim) {
+  if (!shared.is_object() || !sim.is_object())
+    fail("invalid_input", "topology and simulation entries must be objects");
+  if (!sim.contains("physics") || !sim["physics"].is_string())
+    fail("missing_key", "physics is required (string)");
+  if (parse_physics(sim["physics"].get<std::string>()) ==
+      PhysicsKind::Multiphysics)
+    fail("unknown_physics", "a simulation needs one single physics, not "
+                            "multiphysics");
+  json t = {{"physics", sim["physics"]},
+            {"volume_fraction", 1.0},
+            {"filter_radius_mm", 0.0}};
+  for (const char *key : {"method", "penalty", "ramp_q", "min_density",
+                          "density_threshold", "preserve_thickness_mm"})
+    if (shared.contains(key))
+      t[key] = shared[key];
+  if (sim.contains("objective")) {
+    if (sim["objective"] == "mass")
+      fail("objective_not_applicable",
+           "mass belongs to the whole design: set topology.objective to mass");
+    t["objective"] = sim["objective"];
+  }
+  if (sim.contains("limits")) {
+    check_keys(sim["limits"],
+               {"stress_limit_mpa", "max_displacement_mm", "max_temperature_c",
+                "min_frequency_hz", "min_buckling_factor",
+                "max_pressure_drop_pa"},
+               "limits");
+    for (auto it = sim["limits"].begin(); it != sim["limits"].end(); ++it)
+      t[it.key()] = it.value();
+  }
+  return t;
+}
+
+json simulation_material(const json &shared, const json &sim) {
+  json m = shared.is_object() ? shared : json::object();
+  if (!sim.contains("material"))
+    return m;
+  if (!sim["material"].is_object())
+    fail("invalid_input", "material must be an object of physical keys");
+  for (auto it = sim["material"].begin(); it != sim["material"].end(); ++it) {
+    if (it.key() == "density_g_cm3")
+      fail("invalid_material", "density_g_cm3 belongs to the study's material: "
+                               "the part has one mass");
+    m[it.key()] = it.value();
+  }
+  return m;
+}
+
+namespace {
+
+std::vector<SimulationSpec> parse_simulations(const json &j) {
+  if (!j.contains("simulations") || !j["simulations"].is_array() ||
+      j["simulations"].empty())
+    fail("section_missing",
+         "physics multiphysics needs simulations: a non-empty array");
+  for (const char *key : {"fixtures", "load_cases", "thermal", "flow"})
+    if (j.contains(key))
+      fail("section_not_applicable",
+           std::string(key) + " belongs inside a simulations entry");
+  const json &arr = j["simulations"];
+  const bool mass = j["topology"].value("objective", json()) == "mass";
+  std::vector<SimulationSpec> out;
+  bool any_limit = false, any_weight = false;
+  for (std::size_t i = 0; i < arr.size(); ++i) {
+    const json &in = arr[i];
+    SimulationSpec sim;
+    sim.name = simulation_name(in, static_cast<int>(i));
+    for (const SimulationSpec &other : out)
+      if (other.name == sim.name)
+        fail("invalid_input", "duplicate simulation name '" + sim.name + "'");
+    const std::string ctx = "simulation '" + sim.name + "'";
+    check_keys(in,
+               {"name", "physics", "objective", "weight", "limits", "material",
+                "temperature_from", "pressure_from", "fixtures", "load_cases",
+                "thermal", "flow"},
+               ctx);
+    if (auto w = opt_number(in, "weight", ctx)) {
+      if (mass)
+        fail("key_not_applicable",
+             ctx + ".weight has no effect with objective mass; give limits");
+      if (!(*w >= 0))
+        fail("out_of_range", ctx + ".weight must be >= 0");
+      sim.weight = *w;
+    }
+    sim.temperature_from = opt_string(in, "temperature_from", ctx);
+    sim.pressure_from = opt_string(in, "pressure_from", ctx);
+    json sub = json::object();
+    for (const char *key : {"fixtures", "load_cases", "thermal", "flow"})
+      if (in.contains(key))
+        sub[key] = in[key];
+    try {
+      sub["topology"] = simulation_topology(j["topology"], in);
+      sub["material"] =
+          simulation_material(j.value("material", json::object()), in);
+      sim.spec = parse_problem_spec(sub);
+    } catch (const ModelError &e) {
+      fail(e.code(), ctx + ": " + e.what());
+    }
+    sim.spec.external_temperature = !sim.temperature_from.empty();
+    sim.spec.external_pressure = !sim.pressure_from.empty();
+    any_limit = any_limit || (in.contains("limits") && !in["limits"].empty());
+    any_weight = any_weight || sim.weight > 0;
+    out.push_back(std::move(sim));
+  }
+  if (mass && !any_limit)
+    fail("mass_requires_limit",
+         "objective mass needs limits in at least one simulation");
+  if (!mass && !any_weight)
+    fail("out_of_range", "at least one simulation needs weight > 0");
+  // Coupling: only a stress simulation reads fields, only a simulation that
+  // solves the field provides it, so there are no cycles.
+  for (const SimulationSpec &sim : out) {
+    auto check = [&](const std::string &from, const char *key,
+                     std::initializer_list<PhysicsKind> providers) {
+      if (from.empty())
+        return;
+      const std::string ctx = "simulation '" + sim.name + "'." + key;
+      if (sim.spec.settings.physics != PhysicsKind::Thermomechanical)
+        fail("coupling_not_applicable",
+             ctx + " applies to physics thermomechanical only");
+      const SimulationSpec *source = nullptr;
+      for (const SimulationSpec &s : out)
+        if (s.name == from)
+          source = &s;
+      if (!source)
+        fail("coupling_source_missing",
+             ctx + " names no simulation '" + from + "'");
+      if (std::find(providers.begin(), providers.end(),
+                    source->spec.settings.physics) == providers.end())
+        fail("coupling_not_applicable",
+             ctx + ": '" + from + "' (" +
+                 to_string(source->spec.settings.physics) +
+                 ") does not solve that field");
+    };
+    check(sim.temperature_from, "temperature_from",
+          {PhysicsKind::Thermal, PhysicsKind::Cht});
+    check(sim.pressure_from, "pressure_from",
+          {PhysicsKind::Flow, PhysicsKind::Cht});
+  }
+  return out;
+}
+
+} // namespace
+
 ProblemSpec parse_problem_spec(const json &j) {
   check_keys(j,
              {"topology", "material", "fixtures", "load_cases", "thermal",
-              "flow", "preserve", "exclude", "build_plate"},
+              "flow", "preserve", "exclude", "build_plate", "simulations"},
              "problem");
   ProblemSpec s;
   if (!j.contains("topology"))
     fail("missing_key", "problem.topology is required");
   s.settings = parse_settings(j["topology"], j.contains("build_plate"));
+  if (s.settings.physics == PhysicsKind::Multiphysics)
+    s.simulations = parse_simulations(j);
+  else if (j.contains("simulations"))
+    fail("section_not_applicable",
+         std::string("simulations does not apply to physics ") +
+             to_string(s.settings.physics) + "; use physics multiphysics");
   s.material =
       parse_material(j.contains("material") ? j["material"] : json::object());
   if (j.contains("fixtures"))
@@ -2130,7 +2306,35 @@ prepare_problem(std::shared_ptr<const TetMesh> mesh_ptr,
   const Settings &s = p.settings;
   const PhysicsKind phys = s.physics;
   p.material = convert_material(spec.material);
-  require_material(p.material, phys);
+  p.external_temperature = spec.external_temperature;
+  p.external_pressure = spec.external_pressure;
+  if ((p.external_temperature || p.external_pressure) &&
+      phys != PhysicsKind::Thermomechanical)
+    fail("coupling_not_applicable",
+         "only physics thermomechanical reads another simulation's fields");
+  if (p.external_temperature) {
+    // Conduction is solved by the source, with the source's conductivity.
+    require_material(p.material, PhysicsKind::Structural);
+    if (!p.material.expansion_per_k)
+      fail("material_missing",
+           "physics thermomechanical needs material.alpha_per_k");
+    if (s.max_temperature_c)
+      fail("limit_not_applicable", "max_temperature_c belongs to the "
+                                   "simulation that solves the temperature");
+    if (spec.thermal &&
+        (!spec.thermal->fixtures.empty() || !spec.thermal->loads.empty()))
+      fail("section_not_applicable",
+           "thermal fixtures/loads belong to the simulation that solves the "
+           "temperature; keep only reference_temperature_c here");
+  } else {
+    require_material(p.material, phys);
+  }
+  if (phys == PhysicsKind::Multiphysics) {
+    if (spec.simulations.empty())
+      fail("section_missing", "physics multiphysics needs simulations");
+    if (s.objective == ObjectiveKind::Mass && !p.material.density_kg_m3)
+      fail("material_missing", "objective mass needs material.density_g_cm3");
+  }
   p.interpolation = interpolation_for(s);
 
   if (s.stress_limit_mpa)
@@ -2593,7 +2797,8 @@ prepare_problem(std::shared_ptr<const TetMesh> mesh_ptr,
     for (int n : m.unreferenced_nodes)
       entries.push_back({n, tb.reference_temperature_k});
     tb.fixed = make_dirichlet(N, entries);
-    if (thermal_fixed.empty() && tb.convections.empty())
+    if (!p.external_temperature && thermal_fixed.empty() &&
+        tb.convections.empty())
       fail("thermal_unconstrained", "the temperature field needs a fixed "
                                     "temperature or a convection boundary");
     auto all_fixed = [&](const SurfacePatch &patch) {
@@ -2614,7 +2819,7 @@ prepare_problem(std::shared_ptr<const TetMesh> mesh_ptr,
         tb.fluxes.empty())
       fail("zero_load", std::string("physics ") + to_string(phys) +
                             " needs a flux or power heat input");
-    bool thermal_drive = !tb.fluxes.empty();
+    bool thermal_drive = p.external_temperature || !tb.fluxes.empty();
     for (const auto &[n, v] : thermal_fixed)
       thermal_drive = thermal_drive ||
                       std::abs(v.first - tb.reference_temperature_k) > 1e-9;
@@ -2622,7 +2827,7 @@ prepare_problem(std::shared_ptr<const TetMesh> mesh_ptr,
       thermal_drive = thermal_drive ||
                       std::abs(c.ambient_k - tb.reference_temperature_k) > 1e-9;
     if (phys == PhysicsKind::Thermomechanical) {
-      if (!thermal_drive && p.structural) {
+      if (!thermal_drive && !p.external_pressure && p.structural) {
         for (const auto &c : p.structural->cases)
           if (c.load_nodes.empty())
             fail("zero_load", "load case " + c.name +
@@ -2703,6 +2908,58 @@ prepare_problem(std::shared_ptr<const TetMesh> mesh_ptr,
       port(in.patch);
     for (const auto &out : p.flow->outlets)
       port(out.patch);
+  }
+  if (phys == PhysicsKind::Multiphysics) {
+    // Each simulation is its own problem on this mesh. Its supports, loads and
+    // ports claim elements of the one shared design; a contradiction between
+    // two simulations, or with a region, is refused by name.
+    auto index_of = [&](const std::string &name) {
+      for (std::size_t i = 0; i < spec.simulations.size(); ++i)
+        if (spec.simulations[i].name == name)
+          return static_cast<int>(i);
+      return -1;
+    };
+    json sims = json::array();
+    for (const SimulationSpec &in : spec.simulations) {
+      Simulation sim;
+      sim.name = in.name;
+      sim.weight = in.weight;
+      sim.temperature_from = index_of(in.temperature_from);
+      sim.pressure_from = index_of(in.pressure_from);
+      try {
+        sim.problem = prepare_problem(mesh_ptr, in.spec);
+      } catch (const ModelError &e) {
+        fail(e.code(), "simulation '" + in.name + "': " + e.what());
+      }
+      for (int n = 0; n < N; ++n)
+        p.node_ownership[n] |= sim.problem->node_ownership[n];
+      sims.push_back({{"name", sim.name},
+                      {"physics", to_string(sim.problem->settings.physics)},
+                      {"weight", sim.weight},
+                      {"problem", sim.problem->evidence}});
+      p.simulations.push_back(std::move(sim));
+    }
+    for (const ElementRole wanted : {ElementRole::Solid, ElementRole::Void})
+      for (const Simulation &sim : p.simulations)
+        for (int e = 0; e < E; ++e) {
+          if (sim.problem->roles.role[e] != wanted)
+            continue;
+          const ElementRole held = roles.role[e];
+          if (held != ElementRole::Design && held != wanted)
+            fail(wanted == ElementRole::Solid ? "boundary_in_keep_out"
+                                              : "port_in_preserve",
+                 "simulation '" + sim.name + "' needs element " +
+                     std::to_string(e) +
+                     (wanted == ElementRole::Solid
+                          ? " solid (support or load)"
+                          : " open (flow port)") +
+                     " but " + owner[e] + " needs the opposite");
+          roles.role[e] = wanted;
+          roles.reason[e] |= sim.problem->roles.reason[e];
+          if (owner[e].empty())
+            owner[e] = "simulation '" + sim.name + "'";
+        }
+    ev["simulations"] = std::move(sims);
   }
   roles.recount();
 

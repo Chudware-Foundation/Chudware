@@ -467,6 +467,8 @@ std::vector<std::string> limits_for(PhysicsKind p) {
     return {"stress_limit_mpa", "max_displacement_mm", "max_temperature_c"};
   case PhysicsKind::Cht:
     return {"max_temperature_c", "max_pressure_drop_pa"};
+  case PhysicsKind::Multiphysics: // limits live in each simulation
+    return {};
   }
   return {};
 }
