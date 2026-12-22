@@ -76,6 +76,29 @@ The Windows gate runs the same suites on the tagged commit, and publish waits fo
 A new program or DLL the release ships from core goes into that target's list at the
 end of `core/CMakeLists.txt`.
 
+## What the Linux release builds
+
+The Linux release builds every target and runs the core and host tests, because its signed
+evidence records their results. Only the shipped programs are linked with LTO. Objects also
+carry ordinary machine code (`-ffat-lto-objects`), which the test programs link: optimizing
+the engine again for each of about 180 test programs took 20 minutes. The tests therefore
+check the same sources at `-O3` without cross-file optimization, as in the gates; the
+packaging steps still load and check the LTO-linked programs.
+
+## Keeping the test suites short
+
+A parallel run lasts at least as long as its longest piece.
+
+- pytest gives each file to one worker. `_SPLIT_TEST_FILES` in the root `conftest.py` lists
+  the slow files whose tests are handed out one by one instead. Add a file there only if its
+  tests do not depend on each other or on their order.
+- `scripts/test_lite.py` gives each worker's solvers an equal share of the CPUs.
+- The `mesher_advanced` cases run as three CTest tests: `mesher_advanced`, `mesher_contact`
+  and `mesher_thin_parts`.
+- When a test does not check mesh resolution, use the coarsest mesh that keeps its
+  assertions meaningful. Windows builds have no CHOLMOD, so large contact solves cost far
+  more there than on Linux.
+
 ## Checking that it works
 
 Every release build prints `ccache --show-stats`. On a warm machine almost every

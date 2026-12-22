@@ -86,6 +86,8 @@
       "mesh_quality",
       "mesh_sector",
       "mesher_advanced",
+      "mesher_contact",
+      "mesher_thin_parts",
       "modal",
       "overlay_surface",
       "structural",
@@ -219,6 +221,12 @@
     ],
     "ipc_transport_windows": [
       "test_ipc_transport_win"
+    ],
+    "mesher_contact": [
+      "test_mesher_advanced"
+    ],
+    "mesher_thin_parts": [
+      "test_mesher_advanced"
     ],
     "probe": [
       "chudware_probe"
