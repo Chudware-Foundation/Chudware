@@ -233,7 +233,8 @@ is the single source of those names. Each platform job:
    `packaging/smoke_sidecars.py`, Linux in the `linux-distros` job;
 3. stages the payload (host, engine, `chudware-hostd`, the `chudware-worker` and
    `chudware-mcp` sidecars with the Python runtime they embed
-   (`packaging/stage_python_runtime.py`) and the trusted OMP extension),
+   (`packaging/stage_python_runtime.py`) and the trusted OMP extension; the Python packages
+   come from PyPI by the hashes in `packaging/requirements-runtime.lock`, see below),
    writes `payload-manifest.v1.json` and signs it with the release key;
 4. seals the payload into the platform package and verifies the result: every
    library resolves inside the bundle, `chudware-hostd --status` reports the
@@ -284,6 +285,24 @@ file with `gh attestation verify` before it creates the release.
 - The macOS job does not attest its zip.
 
 [Check a download](ENTERPRISE_DEPLOYMENT.md#check-a-download) is the administrator's side.
+
+### Python packages
+
+`requirements.txt` and the `packaging/requirements-*.txt` files say what Chudware asks for.
+`packaging/requirements-runtime.lock` (what ships) and `packaging/requirements-tools.lock`
+(what the build runs) say exactly what it gets: one version of every package, direct or not,
+with its SHA-256 hashes. The Linux and Windows jobs install with `--require-hashes` and take
+wheels only; the one source archive, `omp-rpc`, is pinned by hash in `requirements.txt` and
+built with the locked setuptools.
+
+After changing a requirement, write the locks again and commit them with it:
+
+```bash
+python packaging/python_lock.py update            # needs uv; keeps every other version
+python packaging/python_lock.py update --upgrade  # moves everything the requirements allow
+```
+
+`scripts/check.py` fails when a lock is out of date.
 
 ## Update manifests
 

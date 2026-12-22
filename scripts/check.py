@@ -37,6 +37,8 @@ Gates:
   - sbom_audit            : packaging/native_components.json, which the release's parts lists are
                             made from, names everything the native build downloads.
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
+  - python_lock           : packaging/requirements-*.lock, the hashes releases install Python packages
+                            by, were written from the current requirements files.
   - pytest_suite_audit    : every Python test file belongs to a named suite.
   - build_audit           : nothing makes every build miss the compiler cache (date macros,
                             per-build values in compile flags), and releases still build
@@ -91,6 +93,7 @@ GATES = [
     ("sbom_audit (parts lists name every native download)", ["packaging/generate_sbom.py", "--check"]),
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
+    ("python_lock (release package hashes match the requirements)", ["packaging/python_lock.py", "check"]),
     ("pytest_suite_audit (Python test ownership)", audit_test_suites),
     ("build_audit (cache-safe builds, optimized releases)", ["scripts/build_audit.py"]),
 ]
