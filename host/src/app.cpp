@@ -4752,6 +4752,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });
+  st.docMirror.setStudiesOnlyCallback([&st](const std::string &docId, int from, int to) {
+    if (st.committedMeshDocId == docId && st.committedMeshRevision == from)
+      st.committedMeshRevision = to;
+  });
   st.docMirror.setStaleResyncCallback([&st]() {
     st.toast(ui::ToastLevel::Warn,
              "Model changed — action was discarded, try again");

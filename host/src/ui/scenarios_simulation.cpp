@@ -2697,7 +2697,18 @@ void simInteractiveTick(AppState& st) {
             if (!check("hydraulic_canvas_drag_press_stages_without_hose",
                        hp.selectedComponentId() == I.pump &&
                        hp.circuit() == I.report["hydraulic_before_click_connection"],
-                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()}})) return;
+                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()},
+                        {"pointer", {io.MousePos.x, io.MousePos.y}}, {"clicked", io.MouseClicked[0]},
+                        {"held_s", io.MouseDownDuration[0]}, {"busy", hp.busy()},
+                        {"hovered_window", GImGui->HoveredWindow ? GImGui->HoveredWindow->Name : ""},
+                        {"canvas_drawn", [] {
+                            const ImGuiWindow* window = nullptr;
+                            for (const ImGuiWindow* w : GImGui->Windows)
+                                if (std::strstr(w->Name, "/hyd_central_")) window = w;
+                            return window && window->Active;
+                        }()},
+                        {"popup_open", ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)},
+                        {"drag_payload", ImGui::GetDragDropPayload() != nullptr}})) return;
             io.AddMousePosEvent(midpoint.x, midpoint.y);
             I.phase = 2;
         } else if (I.phase == 2) {

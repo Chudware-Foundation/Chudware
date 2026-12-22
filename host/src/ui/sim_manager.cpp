@@ -1973,6 +1973,7 @@ void SimManager::deleteStudy(AppState &st, int i) {
       }
       st.markHumanEdit(docId, r.result.value("revision", 0));
       if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+        lastRevision_ = st.docMirror.revision(); // the list already holds this edit
       sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
     });
     return;
