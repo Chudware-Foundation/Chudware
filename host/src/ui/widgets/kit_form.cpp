@@ -30,6 +30,10 @@
 
 namespace ui {
 namespace kit {
+namespace detail {   // kit.cpp
+float placeOnLine(float width);
+}
+
 namespace {
 
 // ---- ratios (never sizes) -----------------------------------------------------------------------
@@ -37,6 +41,7 @@ constexpr float kTooltipWrapEm   = 26.0f;  // same measure as kit.cpp's tooltips
 constexpr float kPaneLabelFrac   = 0.48f;  // value column starts this far across the pane...
 constexpr float kPaneLabelMaxMul = 1.6f;   // ...but never more than 1.6 pmLabelCol() in
 constexpr float kMinValueFrames  = 4.0f;   // inline needs >= 4 frame heights of value width
+constexpr float kTextNeedEm      = 14.0f;  // a text field asks for at most this much value width
 constexpr float kLabelInkA       = 0.85f;  // field label = current ink, slightly secondary
 constexpr float kUnitInkA        = 0.62f;  // unit suffix / disabled caption = dim ink
 constexpr float kDisabledA       = 0.55f;
@@ -557,6 +562,11 @@ Cell numberCell(const char* cid, const char* hint, double disp, bool has, bool i
             shown = s.text;
             tw    = ImGui::CalcTextSize(shown.c_str()).x;
         }
+        if (tw > inR - inL) {   // still too long: a shortened number, all of it on hover
+            if (ImGui::IsItemHovered()) tooltip(shown.c_str());
+            shown = elide(shown.c_str(), inR - inL);
+            tw    = ImGui::CalcTextSize(shown.c_str()).x;
+        }
         const float x = tw <= inR - inL ? inR - tw : inL;
         dl->PushClipRect(ImVec2(inL, a.y), ImVec2(ImMax(inR, inL), b.y), true);
         dl->AddText(ImVec2(x, a.y + pad.y), inkU32(), shown.c_str());
@@ -581,22 +591,45 @@ const float* axisRole(int axis) {
 }
 
 // ---- text cell (string draft) ---------------------------------------------------------------------
-// Returns true when the text committed; the committed text is the state's draft.
+// Returns true when the text committed; the committed text is the state's draft. At rest a text too
+// long for the box ends in "..." and shows in full on hover.
 bool textCell(const char* cid, const char* cur, float width, const FieldOpts& o,
               const std::string** committed) {
     const ImGuiID gid = ImGui::GetID(cid);
     EditState&    s   = stateFor(gid);
-    if (ImGui::GetActiveID() != gid) s.text.assign(cur ? cur : "");
+    const bool    active = ImGui::GetActiveID() == gid;
+    if (!active) s.text.assign(cur ? cur : "");
+    bool cut = false;
     if (o.lines > 1) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const float h = ImGui::GetTextLineHeight() * (float)o.lines + st.FramePadding.y * 2.0f;
         inputStringMultiline(cid, &s.text, ImVec2(width, h));
     } else {
+        const ImVec2 pad  = ImGui::GetStyle().FramePadding;
+        const float  room = ImMax(width - pad.x * 2.0f, ui::metrics::stroke(1.0f));
+        const ImU32  ink  = inkU32();
+        const std::string shown = elide(s.text.c_str(), room);
+        const std::string hint  = elide(o.hint, room);
+        cut = !active && shown != s.text;
+        if (cut) ImGui::PushStyleColor(ImGuiCol_Text, roleVec(palette.text, 0.0f));
         ImGui::SetNextItemWidth(width);
-        inputString(cid, o.hint, &s.text, 0);
+        inputString(cid, o.hint ? hint.c_str() : nullptr, &s.text, 0);
+        if (cut) {
+            ImGui::PopStyleColor();
+            const ImVec2 a = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddText(ImVec2(a.x + pad.x, a.y + pad.y), ink, shown.c_str());
+        } else if (s.text.empty() && o.hint && hint != o.hint) {
+            itemTooltip(o.hint);
+        }
     }
     focusRing();
-    valueTip(o);
+    if (cut) {
+        std::string both(cur ? cur : "");
+        if (!o.disabled && o.tip && o.tip[0]) both.append("\n\n").append(o.tip);
+        itemTooltip(both.c_str());
+    } else {
+        valueTip(o);
+    }
     if (!ImGui::IsItemDeactivated()) return false;
     if (std::strcmp(s.text.c_str(), cur ? cur : "") == 0) return false;
     *committed = &s.text;
@@ -1601,9 +1634,20 @@ bool fieldSlider(const char* id, const char* label, float* v, float lo, float hi
 // ==================================================================================================
 // text / path
 // ==================================================================================================
+namespace {
+// Paragraphs and native JSON need a readable line. A single line asks for the width of its own text,
+// so a name moves below its label instead of showing its first few letters.
+float textNeed(const char* text, const FieldOpts& o) {
+    if (o.lines > 1) return ImGui::GetFontSize() * 16.0f;
+    if (!text || !text[0]) return 0.0f;
+    return ImMin(ImGui::CalcTextSize(text).x + ImGui::GetStyle().FramePadding.x * 2.0f,
+                 ImGui::GetFontSize() * kTextNeedEm);
+}
+}  // namespace
+
 bool fieldText(const char* id, const char* label, char* buf, std::size_t n, const FieldOpts& o) {
     if (!buf || n == 0) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float        w   = beginField(id, label, o, FieldKind{true, textNeed(buf, o)});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", buf, w, o, &txt);
     if (r) copyToBuf(*txt, buf, n);
@@ -1613,9 +1657,7 @@ bool fieldText(const char* id, const char* label, char* buf, std::size_t n, cons
 
 bool fieldText(const char* id, const char* label, std::string* v, const FieldOpts& o) {
     if (!v) return false;
-    // Paragraphs and native JSON need a readable line, not the scalar value column.
-    const float need = o.lines > 1 ? ImGui::GetFontSize() * 16.0f : 0.0f;
-    const float        w   = beginField(id, label, o, FieldKind{true, need});
+    const float        w   = beginField(id, label, o, FieldKind{true, textNeed(v->c_str(), o)});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", v->c_str(), w, o, &txt);
     if (r) *v = *txt;
@@ -1681,6 +1723,11 @@ bool checkbox(const char* id, const char* label, bool* v, const char* tip, bool 
     const char*  lab = label ? label : "";
     const float box = ImGui::GetTextLineHeight();
     const float gap = ui::metrics::U(2.0f);
+    if (maxWidth <= 0.0f) {   // no width given: wrap where the window would cut the label off
+        const float need = box + (lab[0] ? gap + ImGui::CalcTextSize(lab).x : 0.0f);
+        const float room = detail::placeOnLine(need);
+        if (need > room) maxWidth = room;
+    }
     const float wrap = maxWidth > 0.0f ? ImMax(1.0f, maxWidth - box - gap) : 0.0f;
     const ImVec2 ts = ImGui::CalcTextSize(lab, nullptr, false, wrap);
     const float h = ImMax(ImGui::GetFrameHeight(), ts.y);

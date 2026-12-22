@@ -1424,8 +1424,13 @@ void SimManager::drawEmulationPanel(AppState &st) {
         ImGuiListClipper clip;
         clip.Begin((int)fwsim_.uart.size());
         while (clip.Step())
-          for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i)
-            ImGui::TextUnformatted(fwsim_.uart[i].c_str());
+          for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const std::string &line = fwsim_.uart[i];
+            const std::string shownLine = kit::elide(line.c_str(), ImGui::GetContentRegionAvail().x);
+            ImGui::TextUnformatted(shownLine.c_str());
+            if (shownLine != line)
+              kit::itemTooltip(line.c_str());
+          }
         if (st.fonts.mono)
           ImGui::PopFont();
         ui::drawWindowPillScrollbarV(simSurf());
