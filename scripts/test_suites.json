@@ -26,6 +26,7 @@
       "geom_aicm",
       "geometry_analysis",
       "hole",
+      "joint_finder",
       "mesh_reference",
       "mirror",
       "occt_smoke",
