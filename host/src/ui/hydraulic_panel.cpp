@@ -47,8 +47,10 @@ const std::vector<TypeDef>& typeDefs() {
     static const std::vector<TypeDef> defs = {
         {"pump", "Pump",
          {choice("pump_type", "Pump type", {"gear", "vane", "piston_axial", "piston_radial", "screw"}),
-          num("displacement_cc_rev", "Displacement", "cc/rev", 16.0, "Geometric displacement per shaft revolution."),
-          num("speed_rpm", "Speed", "rpm", 1450.0, "Drive speed (electric motor or engine)."),
+          opt("displacement_cc_rev", "Displacement", "cc/rev", 16.0,
+              "Geometric displacement per shaft revolution. Clear it to enter the pump's flow instead."),
+          opt("speed_rpm", "Speed", "rpm", 1450.0, "Drive speed (electric motor or engine)."),
+          opt("flow_lpm", "Delivered flow", "L/min", 0.0, "Used only when the displacement is empty."),
           ratio("vol_efficiency", "Volumetric efficiency", 0.95),
           ratio("mech_efficiency", "Mechanical efficiency", 0.9),
           opt("max_pressure_bar", "Rated pressure", "bar", 210.0, "Catalog rating; informational."),
@@ -586,7 +588,7 @@ bool HydraulicPanel::deleteSelection(AppState& st) {
 
 double HydraulicPanel::pumpFlowLpm(const nlohmann::json& pump) const {
     const json& p = jobj(pump, "params");
-    if (jhas(p, "flow_lpm")) return jnum(p, "flow_lpm");
+    if (jhas(p, "flow_lpm") && !jhas(p, "displacement_cc_rev")) return jnum(p, "flow_lpm");
     return jnum(p, "displacement_cc_rev") * jnum(p, "speed_rpm") * jnum(p, "vol_efficiency", 0.95) / 1000.0;
 }
 

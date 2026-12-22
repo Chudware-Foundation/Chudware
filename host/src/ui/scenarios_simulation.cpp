@@ -801,9 +801,9 @@ static void saBuildSteps(SimAuditShot& A) {
                              return true;
                          }, kSaIdleTimeoutS, VP));
     S.push_back(saExpanded("hyd_simulate_advanced_settings", hydTab, nullptr,
-                            "Advanced simulation settings", VP));
+                            "More simulation settings", VP));
     S.push_back(saExpanded("hyd_handoff_advanced_settings", hydTab, "sim_hyd_piping",
-                            "Advanced handoff settings", VP));
+                            "Hose and oil details", VP));
 
     // Author a real native schematic. The CAD manager remains active while its circuit panel
     // targets the separate schematic tab by stable identity; no probe/netlist data is fabricated.
@@ -2234,7 +2234,7 @@ void simInteractiveTick(AppState& st) {
         I.edited["order"] = 1;
         const bool refused = !st.simManager->configureActiveStudy(st, I.edited, error);
         if (!check("mesh_alias_conflict_reports_actual_error", refused &&
-                   error.rfind("/mesh_order and /order conflict; give both the same element order.", 0) == 0 &&
+                   error == "The element order was given twice with different values. Choose it once." &&
                    st.simManager->activeStudyDefinition() == I.before, error)) return;
         I.fidelityCase = 0;
         siGo(140); break;
@@ -2888,7 +2888,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 202: {
-        if (!siExpand("Advanced simulation settings", "Open the advanced hydraulic simulation settings")) return;
+        if (!siExpand("More simulation settings", "Open the advanced hydraulic simulation settings")) return;
         if (siSetting(("/initial/" + I.hose + "/pressure_bar").c_str(), "-5")) siNext();
         break;
     }
@@ -2956,7 +2956,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 211:
-        if (!siExpand("Advanced hose settings", "Open the gesture-created hose's advanced settings")) return;
+        if (!siExpand("More hose settings", "Open the gesture-created hose's advanced settings")) return;
         if (siSetting("/wall_bulk_modulus_bar", "0")) siNext();
         break;
     case 212: {
@@ -3044,7 +3044,7 @@ void simInteractiveTick(AppState& st) {
         if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
         break;
     case 222:
-        if (!siExpand("Advanced handoff settings", "Open the advanced handoff settings")) return;
+        if (!siExpand("Hose and oil details", "Open the advanced handoff settings")) return;
         if (siSetting("/default_length_mm", "1200")) siNext();
         break;
     case 223:

@@ -737,7 +737,7 @@ std::string PipingPanel::solveBlocker() const {
     if (boundary_.empty()) return {};
     bool fixed = false;
     for (const auto& b : boundary_) {
-        if (b.run < 0) fixed |= jhas(b.native, "pressure") || (!gasNetwork() && jhas(b.native, "head"));
+        if (b.run < 0) fixed |= jhas(b.native, "pressure") || jhas(b.native, "pressure_abs") || (!gasNetwork() && jhas(b.native, "head"));
         else fixed |= b.kind == 0 || (!gasNetwork() && b.kind == 1);
     }
     if (!fixed) return gasNetwork() ? "Add a pressure condition." : "Add a pressure or head condition.";
@@ -781,9 +781,35 @@ std::string PipingPanel::flowBlocker(const AppState& st) const {
 }
 
 std::string PipingPanel::vesselBlocker() const {
-    if (!(vesselIdMm_ > 0.0) || !(vesselPKpa_ > 0.0) ||
+    // A vacuum vessel has an outside pressure and may have no design pressure.
+    const bool vacuum = vesselPKpa_ == 0.0 && jnum(vesselParams_, "external_pressure_kpa") > 0.0;
+    if (!(vesselIdMm_ > 0.0) || !(vesselPKpa_ > 0.0 || vacuum) ||
         (vesselSizeBy_ == 0 ? !(vesselTtMm_ >= 0.0) : !(vesselVolM3_ > 0.0)))
         return "Enter positive diameter/pressure/volume and a nonnegative shell length.";
+    if (jhas(vesselParams_, "yield_mpa") != jhas(vesselParams_, "elastic_modulus_mpa"))
+        return "Enter both the yield strength and the stiffness at temperature, or clear both.";
+    const json& chart = jarr(vesselParams_, "factor_b_chart");
+    if (!chart.empty()) {
+        if (jstr(vesselParams_, "external_code") == "VIII-2")
+            return "The external pressure chart belongs to VIII-1. Remove its rows or choose VIII-1.";
+        bool rising = chart.size() >= 2;
+        for (std::size_t i = 1; i < chart.size(); ++i)
+            rising = rising && chart[i].is_array() && chart[i - 1].is_array() && !chart[i].empty() &&
+                     !chart[i - 1].empty() && chart[i][0].is_number() && chart[i - 1][0].is_number() &&
+                     chart[i][0].get<double>() > chart[i - 1][0].get<double>();
+        if (!rising) return "The external pressure chart needs at least two rows with rising strain.";
+    }
+    const json& nozzles = jarr(vesselParams_, "nozzles");
+    for (std::size_t i = 0; i < nozzles.size(); ++i) {
+        const json& n = nozzles[i];
+        const std::string name = jstr(n, "name", "Nozzle " + std::to_string(i + 1));
+        const double od = jnum(n, "outside_diameter_mm"), pad = jnum(n, "pad_outside_diameter_mm");
+        if (!(jnum(n, "wall_mm") > 0.0) || !(jnum(n, "wall_mm") < od / 2.0))
+            return name + ": the wall must be thinner than half the outside diameter.";
+        if ((pad > 0.0) != (jnum(n, "pad_thickness_mm") > 0.0))
+            return name + ": a reinforcing pad needs both a diameter and a thickness.";
+        if (pad > 0.0 && pad <= od) return name + ": the pad must be wider than the nozzle.";
+    }
     return {};
 }
 
@@ -4086,6 +4112,31 @@ void PipingPanel::drawVesselForm(AppState& st) {
                            {"Empty mass", qtyQ(vessel_, "mass_empty_kg", Q::Mass, us_)},
                            {"Operating mass", qtyQ(vessel_, "mass_operating_kg", Q::Mass, us_)},
                            {"Full of water", qtyQ(vessel_, "mass_full_water_kg", Q::Mass, us_)}});
+        const json& external = jobj(vessel_, "external");
+        if (!external.empty())
+            kit::keyValueCard("external", "Outside pressure", "vessel",
+                              {{"Rules", fmtText(external, "code")},
+                               {"Outside pressure", kpaQ(external, "pressure_kpa")},
+                               {"Highest allowed", kpaQ(external, "mawp_external_kpa")},
+                               {"Length between supports", lenQ(external, "unsupported_length_mm", 4)},
+                               {"Weakest part", jstr(external, "governing") == "heads" ? "Heads" : "Shell"}});
+        for (const auto& n : jarr(vessel_, "nozzles")) {
+            const json& neck = jobj(n, "neck");
+            const json& area = jobj(n, "area_available_mm2");
+            const bool ok = jbool(n, "ok", false);
+            std::vector<kit::KeyValueItem> rows = {
+                {"Verdict", ok ? "Strong enough" : "Not strong enough", ok ? kit::Tone::Ok : kit::Tone::Err},
+                {"Area needed", qtyQ(n, "area_required_mm2", Q::Area, us_)},
+                {"Area available", qtyQ(area, "total", Q::Area, us_)},
+                {"Neck wall needed", lenQ(neck, "t_required_ug45_mm", 3)},
+                {"Neck wall available", lenQ(neck, "t_available_mm", 3)}};
+            const json& pad = jobj(n, "suggested_pad");
+            if (!pad.empty())
+                rows.push_back({"Pad that would fix it", lenQ(pad, "pad_outside_diameter_mm", 4) + " wide, " +
+                                                             lenQ(pad, "pad_thickness_mm", 3) + " thick"});
+            const std::string name = "Nozzle " + jstr(n, "name");
+            kit::keyValueCard(("nozzle_" + jstr(n, "name")).c_str(), name.c_str(), "vessel", rows);
+        }
         // Start another record here; Delete is the header's action.
         if (kit::secondaryButton("New vessel###new_vessel", !vesselSlot_.id.empty(), "This vessel is not saved yet.")) {
             vesselSlot_ = Slot{};
@@ -4117,7 +4168,8 @@ void PipingPanel::drawVesselForm(AppState& st) {
         kit::FieldGroup g("design_fields", "Corrosion allowance");
         setupEdited_ |= kit::fieldNumber("p", "Design pressure", &vesselPKpa_,
                          fieldQ(Q::Press, us_).withMin(0.0).withRequired()
-                             .withTip("Gauge design pressure."));
+                             .withTip("Gauge pressure inside. 0 for a vacuum vessel: enter the outside "
+                                      "pressure under Advanced parameters."));
         setupEdited_ |= kit::fieldNumber("t", "Design temperature", &vesselTC_, fieldQ(Q::Temp, us_));
         setupEdited_ |= kit::fieldEnum("material", "Material", &vesselMaterial_, kVesselMaterials, countOf(kVesselMaterials));
         setupEdited_ |= kit::fieldNumber("ca", "Corrosion allowance", &vesselCaMm_,
@@ -4380,7 +4432,8 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
     const auto xyz = [](const json& value) { double v[3]; return jvec3(value, v); };
     if (f == Form::Vessel) {
         if (!number(p, "inner_diameter_mm", 0, false, true) ||
-            !number(p, "design_pressure_kpa", 0, false, true) ||
+            !number(p, "design_pressure_kpa", 0, true, true) || !number(p, "external_pressure_kpa", 0, true) ||
+            !(jnum(p, "design_pressure_kpa") > 0.0 || jnum(p, "external_pressure_kpa") > 0.0) ||
             (jhas(p, "tan_tan_length_mm") == jhas(p, "volume_m3")) ||
             !number(p, "tan_tan_length_mm", 0, true) || !number(p, "volume_m3", 0, false))
             return reject("Vessel needs positive diameter/pressure/volume and exactly one nonnegative length or volume.");
@@ -4394,6 +4447,8 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             return reject("Choose a vessel material (SA-516-70, SA-240-304/316 or SA-285-C).");
         if (p.contains("head_type") && indexOf(kHeadKeys, countOf(kHeadKeys), jstr(p, "head_type")) < 0)
             return reject("Choose 2:1 elliptical, hemispherical or torispherical heads.");
+        if (p.contains("nozzles") && !p["nozzles"].is_null() && !p["nozzles"].is_array())
+            return reject("The nozzles could not be read.");
         if (p.contains("orientation") && jstr(p, "orientation") != "vertical" && jstr(p, "orientation") != "horizontal")
             return reject("Orientation must be vertical or horizontal.");
         vesselTC_ = 40.0; vesselMaterial_ = 0; vesselCaMm_ = 3.0; vesselE_ = 0.85;
@@ -4604,7 +4659,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         for (const auto& b : jarr(p, "boundary")) {
             if (!b.is_object()) return reject("A condition could not be read.");
             int count = 0;
-            for (const char* key : {"pressure", "head", "demand", "demand_lps", "mass_demand"})
+            for (const char* key : {"pressure", "head", "demand", "demand_lps", "mass_demand", "std_demand", "pressure_abs"})
                 if (b.contains(key)) { if (!b[key].is_number()) return reject("Condition values must be numbers."); ++count; }
             if (count != 1) return reject("Each condition needs exactly one value.");
             if (b.contains("run") && (std::find(ids.begin(), ids.end(), jstr(b, "run")) == ids.end() ||
@@ -4615,6 +4670,16 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         }
         if (p.contains("pumps") && !p["pumps"].is_null() && !p["pumps"].is_array())
             return reject("The pumps could not be read.");
+        std::vector<std::string> pumped;
+        for (const auto& pump : jarr(p, "pumps")) {
+            if (!pump.is_object()) return reject("A pump could not be read.");
+            const std::string run = jstr(pump, "run");
+            if (std::find(ids.begin(), ids.end(), run) == ids.end())
+                return reject("A pump is on a pipe that no longer exists.");
+            if (std::find(pumped.begin(), pumped.end(), run) != pumped.end())
+                return reject("A pipe can have one pump. Choose another pipe.");
+            pumped.push_back(run);
+        }
         if (p.contains("network_type") && jstr(p, "network_type") != "liquid" &&
             jstr(p, "network_type") != "gas" && jstr(p, "network_type") != "compressible")
             return reject("Choose liquid, gas or compressible flow.");
@@ -4673,6 +4738,60 @@ void PipingPanel::drawAdvancedSettings(AppState& st) {
         return out;
     };
     if (form_ == Form::Vessel) {
+        const char* outside = "Vacuum and outside pressure";
+        settings.push_back(form::number("/external_pressure_kpa", "Outside pressure", "kPa").in(outside)
+                               .atLeast(0.0).empty("None")
+                               .tip("How much more pressure there is outside than inside. A full vacuum is 101.3 kPa."));
+        if (jnum(record, "external_pressure_kpa") > 0.0) {
+            settings.push_back(form::choice("/external_code", "Design rules",
+                                            {{"VIII-1", "ASME VIII-1", "UG-28, with the larger margins."},
+                                             {"VIII-2", "ASME VIII-2", "Section 4.4 buckling rules."}})
+                                   .in(outside).usually("VIII-1"));
+            settings.push_back(form::number("/stiffener_spacing_mm", "Distance between stiffening rings", "mm")
+                                   .in(outside).above(0.0).empty("No rings"));
+            settings.push_back(form::number("/yield_mpa", "Yield strength at temperature", "MPa").in(outside)
+                                   .above(0.0).empty("From the material")
+                                   .tip("Needed above 40 \xc2\xb0""C, together with the stiffness."));
+            settings.push_back(form::number("/elastic_modulus_mpa", "Stiffness at temperature", "MPa").in(outside)
+                                   .above(0.0).empty("From the material")
+                                   .tip("Young's modulus. Needed above 40 \xc2\xb0""C, together with the yield strength."));
+            settings.push_back(form::table("/factor_b_chart", "External pressure chart",
+                                           {"Strain A", "Stress B (MPa)"})
+                                   .in(outside).above(0.0)
+                                   .tip("Points read from the ASME II-D Subpart 3 chart of the material. Only "
+                                        "needed for short or thick shells; the run says so."));
+        }
+        settings.push_back(form::list("/nozzles", "Nozzles", "nozzle",
+                                      {{"name", "N" + std::to_string(jarr(record, "nozzles").size() + 1)},
+                                       {"location", "shell"}, {"outside_diameter_mm", 114.3}, {"wall_mm", 6.02}})
+                               .in("Nozzles").tip("Openings to check for reinforcement."));
+        const auto& nozzles = jarr(record, "nozzles");
+        for (std::size_t i = 0; i < nozzles.size(); ++i) {
+            const std::string path = "/nozzles/" + std::to_string(i), group = "Nozzle " + std::to_string(i + 1);
+            const auto size = [&](const char* key, const char* label) -> form::Setting& {
+                settings.push_back(form::number(path + "/" + key, label, "mm").in(group));
+                return settings.back();
+            };
+            settings.push_back(form::text(path + "/name", "Name").in(group));
+            settings.push_back(form::choice(path + "/location", "Where", {{"shell", "Shell"}, {"head", "Head"}})
+                                   .in(group).usually("shell"));
+            settings.push_back(form::choice(path + "/material", "Material",
+                                            choices(kVesselMaterials, countOf(kVesselMaterials), "Same as the vessel"))
+                                   .in(group));
+            size("outside_diameter_mm", "Outside diameter").above(0.0).required();
+            size("wall_mm", "Wall thickness").above(0.0).required();
+            size("pad_outside_diameter_mm", "Pad diameter").atLeast(0.0).empty("No pad")
+                .tip("A reinforcing plate around the nozzle. Enter its thickness too.");
+            size("pad_thickness_mm", "Pad thickness").atLeast(0.0).empty("No pad");
+            size("nozzle_weld_leg_mm", "Nozzle weld size").atLeast(0.0).empty("Not counted")
+                .tip("Leg of the fillet weld between the nozzle and the wall or pad.");
+            size("pad_weld_leg_mm", "Pad weld size").atLeast(0.0).empty("Not counted")
+                .tip("Leg of the fillet weld around the pad.");
+            settings.push_back(form::number(path + "/mill_undertolerance", "Pipe wall tolerance").in(group)
+                                   .range(0.0, 0.499).usually(0.0)
+                                   .tip("Share of the wall the pipe may be thinner than listed; 0.125 for "
+                                        "seamless pipe."));
+        }
         covered = {"/inner_diameter_mm", "/design_pressure_kpa", "/design_temp_c", "/material",
                    "/corrosion_allowance_mm", "/joint_efficiency", "/head_type", "/fluid_density_kgm3",
                    "/fill_fraction", "/orientation", "/volume_m3", "/tan_tan_length_mm"};
@@ -4712,20 +4831,67 @@ void PipingPanel::drawAdvancedSettings(AppState& st) {
                                         choices(kPipeMaterials, countOf(kPipeMaterials), "Not set")).in("Network"));
         settings.push_back(form::number("/fluid/P", "Fluid pressure", "Pa").in("Network").above(0.0)
                                .empty("Atmospheric").tip("Absolute pressure at which the fluid properties are taken."));
-        // Conditions that agents place at a node or a point instead of a pipe end.
+        std::vector<form::Choice> runChoices;
+        for (const auto& r : jarr(network_, "runs")) runChoices.push_back({jstr(r, "id"), runLabel(r)});
+        const auto& pumps = jarr(record, "pumps");
+        if (!runChoices.empty() && (!gasNetwork() || !pumps.empty())) {
+            // A pipe takes one pump, so a new one goes on the first pipe without.
+            json freeRun = runChoices.front().value;
+            for (const auto& r : runChoices)
+                if (std::none_of(pumps.begin(), pumps.end(),
+                                 [&](const json& pump) { return json(jstr(pump, "run")) == r.value; })) {
+                    freeRun = r.value;
+                    break;
+                }
+            settings.push_back(form::list("/pumps", "Pumps", "pump",
+                                          {{"run", freeRun}, {"direction", "a_to_b"},
+                                           {"curve", {{"ok", true}, {"points", {{0.0, 30.0}, {10.0, 25.0}, {20.0, 15.0}}}}}})
+                                   .in("Pumps").tip("Pumps that push the liquid through a pipe."));
+        }
+        for (std::size_t i = 0; i < pumps.size(); ++i) {
+            const std::string path = "/pumps/" + std::to_string(i), group = "Pump " + std::to_string(i + 1);
+            settings.push_back(form::choice(path + "/run", "Pipe", runChoices).in(group).required());
+            settings.push_back(form::choice(path + "/direction", "Pushes",
+                                            {{"a_to_b", "Start to end"}, {"b_to_a", "End to start"}})
+                                   .in(group).usually("a_to_b"));
+            const json curve = form::valueAt(record, path + "/curve");
+            if (curve.is_object()) {
+                settings.push_back(form::table(path + "/curve/points", "Pump curve",
+                                               {"Flow (m\xc2\xb3/h)", "Head (m)"})
+                                       .in(group).atLeast(0.0).required()
+                                       .tip("From the pump's datasheet, starting at zero flow. The head falls "
+                                            "as the flow rises."));
+                for (const char* key : {"/ok", "/shutoff_head", "/max_flow", "/speed_ratio"})
+                    covered.push_back(path + "/curve" + key);
+                // The solver scales a curve only when it reads it from a file or text.
+                covered.push_back(path + "/speed_ratio");
+            } else {
+                settings.push_back(form::text(path + "/curve", "Pump curve file").in(group).required()
+                                       .tip("A table with a flow and a head column."));
+                settings.push_back(form::number(path + "/speed_ratio", "Speed").in(group).above(0.0).usually(1.0)
+                                       .tip("Speed relative to the curve's. 0.8 is 80 %."));
+            }
+        }
+        // Conditions that agents place at a node or a point instead of a pipe end, or give in a
+        // quantity the condition cards do not offer.
         const auto& conditions = jarr(record, "boundary");
         for (std::size_t i = 0; i < conditions.size(); ++i) {
-            if (conditions[i].contains("run")) continue;
+            const bool onPipe = conditions[i].contains("run");
+            if (onPipe && !conditions[i].contains("std_demand") && !conditions[i].contains("pressure_abs")) continue;
             const std::string path = "/boundary/" + std::to_string(i);
             const std::string group = "Condition " + std::to_string(i + 1);
-            if (conditions[i].contains("node"))
+            if (onPipe)
+                settings.push_back(form::choice(path + "/run", "Pipe", runChoices).in(group).required());
+            else if (conditions[i].contains("node"))
                 settings.push_back(form::text(path + "/node", "Node").in(group).required());
             else
                 settings.push_back(form::vector3(path + "/at", "Point", "mm").in(group).required());
             struct Value { const char *key, *label, *unit; };
             static const Value kValues[] = {{"pressure", "Pressure", "kPa"}, {"head", "Head", "m"},
                                             {"demand", "Outflow", "m3/h"}, {"demand_lps", "Outflow", "L/s"},
-                                            {"mass_demand", "Mass outflow", "kg/h"}};
+                                            {"mass_demand", "Mass outflow", "kg/h"},
+                                            {"std_demand", "Outflow at standard conditions", "m3/h"},
+                                            {"pressure_abs", "Absolute pressure", "kPa"}};
             for (const auto& value : kValues)
                 if (conditions[i].contains(value.key))
                     settings.push_back(form::number(path + "/" + value.key, value.label, value.unit)
@@ -4760,7 +4926,7 @@ void PipingPanel::drawAdvancedSettings(AppState& st) {
               "/max_spool_length_mm", "/spec_inputs/corrosion_allowance_mm", "/spec_inputs/mill_tolerance_frac",
               "/spec_inputs/joint_factor", "/spec_inputs/fluid_density_kgm3", "/spec_inputs/insulation_kgm",
               "/boundary/*/run", "/boundary/*/end", "/boundary/*/pressure", "/boundary/*/head", "/boundary/*/demand",
-              "/boundary/*/demand_lps", "/boundary/*/mass_demand"})
+              "/boundary/*/demand_lps", "/boundary/*/mass_demand", "/boundary/*/std_demand", "/boundary/*/pressure_abs"})
             covered.push_back(path);
     }
     for (const auto& other : form::otherSettings(record, settings, covered))

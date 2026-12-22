@@ -1082,11 +1082,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                                  definition["mesh_order"] != before["mesh_order"];
     const bool aliasEdited = !before.contains("order") || definition["order"] != before["order"];
     if (canonicalEdited == aliasEdited) {
-      error = "/mesh_order and /order conflict; give both the same element order. Current: mesh_order=" +
-              (before.contains("mesh_order") ? before["mesh_order"].dump() : "unset") +
-              ", order=" + (before.contains("order") ? before["order"].dump() : "unset") +
-              "; draft: mesh_order=" + definition["mesh_order"].dump() +
-              ", order=" + definition["order"].dump() + ".";
+      error = "The element order was given twice with different values. Choose it once.";
       return false;
     }
     if (canonicalEdited) definition["order"] = definition["mesh_order"];
@@ -2424,9 +2420,9 @@ void SimManager::probeFwStatus(AppState &st) {
                               "error",
                               r.result.value(
                                   "message",
-                                  r.err.empty() ? "fw_status unavailable"
+                                  r.err.empty() ? "The firmware tools did not answer."
                                                 : r.err))
-                        : (r.err.empty() ? "fw_status unavailable" : r.err);
+                        : (r.err.empty() ? "The firmware tools did not answer." : r.err);
           return;
         }
         fwStatus_ = 1;
@@ -2437,7 +2433,7 @@ void SimManager::probeFwStatus(AppState &st) {
         }
         if (!fwCanEmulate_)
           fwHint_ = chudware::platform::toolNotReady("The firmware emulator",
-                    "Emulation unavailable: install Renode (preferred) or qemu-system-arm.");
+                    "Renode or QEMU is needed to run firmware here.");
       },
       8000);
   // Project list for the emulation panel + picker disclosure
