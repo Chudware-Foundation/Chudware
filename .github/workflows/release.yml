@@ -441,6 +441,13 @@ jobs:
           done
           ls -l "${dist}"
 
+      # After the packages, from the tree they were made of. publish attaches it to the release.
+      - name: Write the parts list (SBOM)
+        run: |
+          "${CHUDWARE_RELEASE_PYTHON}" packaging/generate_sbom.py --payload "${APPDIR}" \
+            --platform linux-x86_64 --version "${RELEASE_VERSION}" \
+            --out "${RUNNER_TEMP}/dist/Chudware-${RELEASE_VERSION}-linux-x86_64.cdx.json"
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -449,6 +456,7 @@ jobs:
             ${{ steps.package.outputs.dist }}/*.AppImage
             ${{ steps.package.outputs.dist }}/*.deb
             ${{ steps.package.outputs.dist }}/*.rpm
+            ${{ steps.package.outputs.dist }}/*.cdx.json
           if-no-files-found: error
           retention-days: 3
 
@@ -797,6 +805,14 @@ jobs:
           & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_sidecars.py `
             --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware')
 
+      - name: Write the parts list (SBOM)
+        if: needs.plan.outputs.channel != 'store'
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\generate_sbom.py `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware') `
+            --platform windows-x86_64 --version $env:RELEASE_VERSION `
+            --out (Join-Path $env:RUNNER_TEMP "dist/Chudware-$env:RELEASE_VERSION-windows-x86_64.cdx.json")
+
       # Only the store channel's payload is free of CEF, so no other channel may go to the Store.
       - name: Build the Microsoft Store MSIX
         if: needs.plan.outputs.channel == 'store'
@@ -868,6 +884,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dist/Chudware-Setup-*.exe
             ${{ runner.temp }}/dist/Chudware-*.msi
+            ${{ runner.temp }}/dist/Chudware-*.cdx.json
           if-no-files-found: error
           retention-days: 3
 
@@ -1220,6 +1237,7 @@ jobs:
           | Windows 10/11 (x86_64) | \`Chudware-Setup-${v}-x86_64.exe\` (installer), \`Chudware-${v}-x86_64.msi\` |
           | macOS (Apple silicon) | ${macos_files} |
           | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`Chudware.amd64.deb\`, \`Chudware.x86_64.rpm\` |
+          | Parts lists (CycloneDX SBOM) | \`Chudware-${v}-windows-x86_64.cdx.json\`, \`Chudware-${v}-linux-x86_64.cdx.json\` |
 
           The Linux packages need glibc 2.43 or newer: Fedora 44, Ubuntu 26.04, or a current Arch.
 
