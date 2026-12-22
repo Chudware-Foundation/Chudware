@@ -277,12 +277,16 @@ ImU32 col(const float role[4], float a = 1.0f) {
     return ui::Palette::toU32(c);
 }
 
+float roleLum(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+
+// Light sketch ink needs a dark outline where it crosses a part, which is light in every theme.
+bool darkCanvas() { return roleLum(ui::palette.viewportMid) < 0.5f; }
+
 // Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the viewport. On a light canvas a
 // light accent reads WORSE than the resting ink, so it is darkened there, keeping the hue.
 ImU32 canvasAccent(float a = 1.0f) {
     const float* r = ui::palette.accent;
-    auto lum = [](const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
-    float k = lum(r) > 0.5f && lum(ui::palette.viewportMid) > 0.5f ? 0.55f : 1.0f;
+    float k = roleLum(r) > 0.5f && !darkCanvas() ? 0.55f : 1.0f;
     float c[4] = {r[0] * k, r[1] * k, r[2] * k, r[3] * a};
     return ui::Palette::toU32(c);
 }
@@ -8149,6 +8153,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // addSeg accumulates points into a local vector so the polyline dash phase is continuous.
     // DPI-scaled marker sizes shared by the entity loop (endpoint/center dots, point crosses).
     const float dotR = 3.0f * ui::uiScale, ctrR = 2.5f * ui::uiScale;
+    if (darkCanvas())
+        for (const auto& e : ents_)
+            strokeEntityOutline(dl, e, col(pal.viewportMid, 0.75f), 5.0f * ui::uiScale);
     auto& pts = projectedScratch_;
     for (const auto& e0 : ents_) {
         const auto& e = e0;
@@ -8400,6 +8407,12 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
             drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
+            if (darkCanvas()) {   // the outline needs the segments the first draw reports
+                for (int s = 0; s < hit.nSeg; ++s)
+                    dl->AddLine(hit.seg[s][0], hit.seg[s][1], col(pal.viewportMid, 0.75f),
+                                4.0f * ui::uiScale);
+                drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
+            }
             drawn.push_back({&c, pu, pv, conflict, hit});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
