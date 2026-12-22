@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import pytest
 
@@ -618,3 +619,35 @@ def test_report_includes_stored_solver_context(tmp_path):
     for invalid in ({"ok": True}, {"state": "running"}, {"study_id": "B", "n_nodes": 10}):
         assert not _call(_tools(), "sim_report", **args, study_result=invalid)["ok"]
     assert path.read_text(encoding="utf-8") == html
+
+
+def test_polymesh_cli_hands_a_long_run_to_the_background(tmp_path, monkeypatch):
+    from services.mcp import cad_common
+
+    cli = tmp_path / "polymesh_slow.py"
+    cli.write_text("#!/usr/bin/env python3\nimport sys, time\ntime.sleep(3)\n"
+                   "a = sys.argv\nopen(a[a.index('-o') + 1], 'w').write('<VTKFile/>')\n",
+                   encoding="utf-8")
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(_executable_stub(cli)))
+    monkeypatch.setattr(cad_common, "_SYNC_SOLVE_BUDGET_S", 1.0)
+    rep = _call(_tools(), "polymesh_cli", action="mesh", step_path=str(_geometry(tmp_path)),
+                out_dir=str(tmp_path / "CASE"), h_m=0.003,
+                fix_box=[0, 0, 0, 0.1, 0.05, 0.005], load_box=[0, 0, 0.015, 0.1, 0.05, 0.02])
+    assert rep.get("status") == "running" and rep["job_id"], rep
+    deadline = time.monotonic() + 60
+    while cad_common.job_finished(rep["job_id"]) is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert cad_common._JOBS[rep["job_id"]]["result"]["ok"] is True
+
+
+def test_sim_cancel_ends_the_program_a_background_job_waits_on():
+    import subprocess
+
+    from services.mcp.cad_sim_tools import _thread_job_cancel
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    progress = {"solver_pid": proc.pid}
+    out = _thread_job_cancel({"job_id": "job-1", "state": "running", "kind": "polymesh_cli",
+                              "progress": progress})
+    assert out["ok"] is True and progress["cancelled"] is True
+    assert proc.wait(10) != 0

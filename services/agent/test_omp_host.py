@@ -6058,3 +6058,109 @@ def test_shutdown_stops_every_runtime_when_one_cannot_be_stopped():
     with pytest.raises(RuntimeError, match="did not settle"):
         host.shutdown()
     assert [client.stop_count for client in factory.clients] == [1, 1, 1]
+
+
+class SettlingClient(FakeClient):
+    """OMP settles once per turn; a steer sent while it is idle starts another turn."""
+
+    def __init__(self, factory, **kwargs):
+        super().__init__(factory, **kwargs)
+        self.turns = 1
+        self.settled = threading.Event()
+
+    def steer(self, message, *, images=None):
+        super().steer(message, images=images)
+        self.turns += 1
+
+    def wait_for_settled(self, timeout=None):
+        if not self.turns:
+            return
+        self.turns -= 1
+        if self.settled.is_set():
+            for event in (*self.events, {"type": "session_settled"}):
+                for listener in tuple(self.listeners):
+                    listener(event)
+        else:
+            super().wait_for_settled(timeout=timeout)
+        self.settled.set()
+
+
+class OneJob:
+    """Stands in for JobNotices: a job the test finishes by hand."""
+
+    def __init__(self, send, _finished):
+        self.send, self.open = send, True
+        OneJob.current = self
+
+    def pending(self):
+        return self.open
+
+    def finish(self):
+        self.send("Background job j1 (run_fea_static) finished: done.")
+        self.open = False
+
+    def close(self):
+        self.open = False
+
+
+def _settling_host(monkeypatch):
+    monkeypatch.setattr(omp_host_module, "JobNotices", OneJob)
+    factory = FakeFactory(block=False)
+
+    def make(**kwargs):
+        client = SettlingClient(factory, **kwargs)
+        factory.clients.append(client)
+        return client
+
+    return OmpSessionHost(client_factory=make), factory
+
+
+def _terminals(emitted):
+    return [f for f in emitted if f.get("type") in ("prompt_result", "session_settled")]
+
+
+def test_a_turn_that_ends_before_its_job_continues_with_the_result(monkeypatch):
+    host, factory = _settling_host(monkeypatch)
+    thread, out, client = _start(host, factory, "jobs", "r1")
+    assert client.settled.wait(2.0)
+    time.sleep(0.2)
+    assert thread.is_alive(), "the turn closed while its job was still running"
+    OneJob.current.finish()
+    thread.join(5.0)
+    result, emitted = out["value"]
+    assert result["ok"] is True
+    assert [p["message"] for n, p in client.calls if n == "steer"] == [
+        "Background job j1 (run_fea_static) finished: done."]
+    assert len(_terminals(emitted)) == 1, _terminals(emitted)
+    assert len([f for f in emitted if f.get("type") == "agent_start"]) == 2
+
+
+def test_stop_ends_a_turn_that_only_waits_for_its_job(monkeypatch):
+    host, factory = _settling_host(monkeypatch)
+    thread, out, client = _start(host, factory, "jobs", "r1")
+    assert client.settled.wait(2.0)
+    time.sleep(0.2)
+    host.cancel("r1")
+    thread.join(5.0)
+    result, emitted = out["value"]
+    assert result["cancelled"] is True
+    assert "steer" not in call_names(client)
+    assert len(_terminals(emitted)) == 1
+
+
+def test_a_timed_out_runtime_probe_is_asked_again(tmp_path, monkeypatch):
+    binary = tmp_path / "omp"
+    binary.write_text("x")
+    replies = [subprocess.TimeoutExpired("omp", 1),
+               types.SimpleNamespace(stdout="  --config <file>", stderr="")]
+
+    def fake_run(*_args, **_kwargs):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(omp_host_module.subprocess, "run", fake_run)
+    assert omp_host_module._binary_supports_flag(str(binary), "--config") is False
+    assert omp_host_module._binary_supports_flag(str(binary), "--config") is True
+    assert omp_host_module._binary_supports_flag(str(binary), "--config") is True
