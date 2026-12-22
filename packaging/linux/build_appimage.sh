@@ -246,6 +246,10 @@ audit_production_payload() {
         -o -name '.svn' -o -name '*.dSYM' \) \) -print -quit)"
     [ -z "$bad" ] || { echo "error: forbidden source/debug/repository artifact survived staging: $bad" >&2; exit 1; }
     [ -d "$runtime/app/services" ] || { echo "error: the bundled runtime has no services modules" >&2; exit 1; }
+    # The app reads these itself, at this place (host/src/core/runtime_data.h).
+    for bad in services/sim/materials.json services/sim/topology_print_processes.json; do
+        [ -s "$runtime/app/$bad" ] || { echo "error: the bundled runtime has no $bad" >&2; exit 1; }
+    done
     bad="$(find "$runtime" \( -type l -o -name '*.pdb' -o -name '*.dSYM' -o -name '.git' \
         -o \( -path "$runtime/app/*" \( -name '*.py' -o -name '__pycache__' \) \) \) -print -quit)"
     [ -z "$bad" ] || { echo "error: forbidden link, source or debug artifact in the bundled runtime: $bad" >&2; exit 1; }

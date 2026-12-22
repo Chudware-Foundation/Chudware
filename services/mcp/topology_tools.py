@@ -39,6 +39,7 @@ from .cad_common import (
     _resolve_material_name,
 )
 from .cad_sim_tools import _require_sim_geometry, _sim_face_points, _started
+from .sim_setup import check_material_units
 
 _KIND = "topology"
 _RPC = "sim_run_topology"
@@ -195,6 +196,12 @@ def _run(study, doc_id, study_id, name, background, notes: list) -> dict:
                                  elastic=any(s["physics"] in topo.STRUCTURAL_PHYSICS
                                              for s in sims) if sims else None)
     sim_materials = topo.simulation_materials(canonical, material, _named_material, notes)
+    for where, props in [("study.material", material)] + [
+            (f"simulations[{i}].material", m) for i, m in enumerate(sim_materials)]:
+        try:
+            check_material_units(props)
+        except ValueError as exc:
+            raise topo.TopologyInputError("invalid_input", str(exc), where) from None
     # Every selector resolves against the live document HERE, before anything is written:
     # the child shares no document table and a bad pick must fail this call, not the job.
     envelope = topo.build_envelope(canonical, settings=settings, material=material,

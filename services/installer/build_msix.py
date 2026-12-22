@@ -70,7 +70,8 @@ def stage_store_assets(root: Path) -> list[Path]:
 def pack(mapping: Path, package: Path) -> None:
     """Run MakeAppx. It prints two lines per file, so its output is shown only when it fails."""
     done = subprocess.run([find_sdk_tool("makeappx.exe"), "pack", "/f", mapping, "/p", package, "/no"],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                          errors="replace")
     if done.returncode:
         print(done.stdout[-8000:], flush=True)
         done.check_returncode()

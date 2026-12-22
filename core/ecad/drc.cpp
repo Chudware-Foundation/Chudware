@@ -7,6 +7,7 @@
 #include "ecad/dfm.h"  // courtyard_overlaps
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -570,8 +571,8 @@ std::vector<std::pair<Point, Point>> outline_segments(const json& board) {
 
 bool same_net(const json& a, const json& b) {
     if (a.is_null() || b.is_null()) return false;
-    if (a.is_string() && a.get<std::string>().empty()) return false;
-    if (b.is_string() && b.get<std::string>().empty()) return false;
+    if (a.is_string() && a.get_ref<const std::string&>().empty()) return false;
+    if (b.is_string() && b.get_ref<const std::string&>().empty()) return false;
     return a == b;
 }
 
@@ -625,6 +626,14 @@ class NetRules {
         const json& ca = class_of(a.net);
         const json& cb = class_of(b.net);
         return ca == cb ? clearance_of(ca) : std::max(clearance_of(ca), clearance_of(cb));
+    }
+
+    // No two nets need more clearance than this.
+    double max_clearance() const {
+        double most = global_clearance_;
+        if (net_classes_)
+            for (const auto& [name, nc] : net_classes_->items()) most = std::max(most, clearance_of(name));
+        return most;
     }
 
   private:
@@ -687,6 +696,14 @@ struct FilledZonePolygon {
     Point lo{0, 0}, hi{0, 0};  // bounding box
     Point loc{0, 0};
     double clearance = 0.0;
+    // The edges again, by the horizontal bands they cross: a pour has thousands, and most
+    // questions are about one small spot.
+    std::vector<std::vector<PolygonEdge>> bands;
+
+    size_t band(double y) const {
+        const double at = (y - lo.second) / (hi.second - lo.second) * static_cast<double>(bands.size());
+        return at > 0.0 ? std::min(static_cast<size_t>(std::min(at, 1e6)), bands.size() - 1) : 0;
+    }
 };
 
 // Whether two boxes come within `reach` of each other on both axes.
@@ -701,6 +718,22 @@ Point edge_lo(const PolygonEdge& e) {
 }
 Point edge_hi(const PolygonEdge& e) {
     return {std::max(e.first.first, e.second.first), std::max(e.first.second, e.second.second)};
+}
+
+// Fills in what follows from the points: the edges, the box and the bands.
+void index_polygon(FilledZonePolygon& polygon) {
+    polygon.edges = effective_polygon_edges(polygon.points);
+    polygon.lo = polygon.hi = polygon.points.front();
+    for (const Point& point : polygon.points) {
+        polygon.lo = {std::min(polygon.lo.first, point.first), std::min(polygon.lo.second, point.second)};
+        polygon.hi = {std::max(polygon.hi.first, point.first), std::max(polygon.hi.second, point.second)};
+    }
+    polygon.bands.resize(std::clamp<size_t>(polygon.edges.size() / 8, 1, 256));
+    for (const PolygonEdge& edge : polygon.edges) {
+        const size_t last = polygon.band(edge_hi(edge).second + 2.0 * kEps);
+        for (size_t i = polygon.band(edge_lo(edge).second - 2.0 * kEps); i <= last; ++i)
+            polygon.bands[i].push_back(edge);
+    }
 }
 
 std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
@@ -731,14 +764,7 @@ std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
                 polygon.loc.second += point.second;
             }
             if (polygon.points.size() < 3) continue;
-            polygon.edges = effective_polygon_edges(polygon.points);
-            polygon.lo = polygon.hi = polygon.points.front();
-            for (const Point& point : polygon.points) {
-                polygon.lo = {std::min(polygon.lo.first, point.first),
-                              std::min(polygon.lo.second, point.second)};
-                polygon.hi = {std::max(polygon.hi.first, point.first),
-                              std::max(polygon.hi.second, point.second)};
-            }
+            index_polygon(polygon);
             polygon.loc.first /= polygon.points.size();
             polygon.loc.second /= polygon.points.size();
             polygons.push_back(std::move(polygon));
@@ -749,16 +775,14 @@ std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
 
 bool point_in_polygon(const Point& point, const FilledZonePolygon& polygon) {
     if (!boxes_near(point, point, polygon.lo, polygon.hi, kEps)) return false;
-    for (const PolygonEdge& edge : polygon.edges)
+    const std::vector<PolygonEdge>& edges = polygon.bands[polygon.band(point.second)];
+    for (const PolygonEdge& edge : edges)
         if (boxes_near(point, point, edge_lo(edge), edge_hi(edge), kEps) &&
             point_seg_dist(point, edge.first, edge.second) <= kEps)
             return true;
 
     bool inside = false;
-    size_t previous = polygon.points.size() - 1;
-    for (size_t i = 0; i < polygon.points.size(); ++i) {
-        const Point& a = polygon.points[previous];
-        const Point& b = polygon.points[i];
+    for (const auto& [a, b] : edges) {
         const bool crosses = (a.second > point.second) != (b.second > point.second);
         if (crosses) {
             const double x =
@@ -766,7 +790,6 @@ bool point_in_polygon(const Point& point, const FilledZonePolygon& polygon) {
                 a.first;
             if (point.first < x) inside = !inside;
         }
-        previous = i;
     }
     return inside;
 }
@@ -796,19 +819,22 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
     hi = {hi.first + hx, hi.second + hy};
     reach = std::max(reach, 0.0) + kEps;
     if (!boxes_near(lo, hi, polygon.lo, polygon.hi, reach)) return best;
-    for (const PolygonEdge& edge : polygon.edges) {
-        if (!boxes_near(lo, hi, edge_lo(edge), edge_hi(edge), reach)) continue;
-        const Point& a = edge.first;
-        const Point& b = edge.second;
-        double d = 0.0;
-        if (shape.kind == "seg")
-            d = seg_seg_dist(a, b, shape.p1, shape.p2) - shape.margin;
-        else if (shape.kind == "circle")
-            d = point_seg_dist(shape.center, a, b) - shape.margin;
-        else
-            d = seg_ring_dist(a, b, shape.poly) - shape.margin;
-        best = std::min(best, d);
-    }
+    const size_t last_band = polygon.band(hi.second + reach);
+    for (size_t band = polygon.band(lo.second - reach); band <= last_band; ++band)
+        for (const PolygonEdge& edge : polygon.bands[band]) {
+            if (!boxes_near(lo, hi, edge_lo(edge), edge_hi(edge), reach)) continue;
+            const Point& a = edge.first;
+            const Point& b = edge.second;
+            double d = 0.0;
+            if (shape.kind == "seg")
+                d = seg_seg_dist(a, b, shape.p1, shape.p2) - shape.margin;
+            else if (shape.kind == "circle")
+                d = point_seg_dist(shape.center, a, b) - shape.margin;
+            else
+                d = seg_ring_dist(a, b, shape.poly) - shape.margin;
+            best = std::min(best, d);
+        }
+    if (best < 0.0) return best;
 
     bool interior_overlap = false;
     for (const Point& point : polygon.points)
@@ -825,7 +851,7 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
         for (const Point& corner : shape.poly)
             interior_overlap = interior_overlap || point_in_polygon(corner, polygon);
     }
-    return interior_overlap && best >= 0.0 ? -2.0 * kEps : best;
+    return interior_overlap ? -2.0 * kEps : best;
 }
 
 // Exact up to `reach`; anything farther apart may come back as infinity.
@@ -1108,28 +1134,20 @@ json ratsnest(const json& board) {
         if (net_ok(polygon.net))
             pours_by_net[polygon.net.get<std::string>()].push_back(std::move(polygon));
 
-    // union-find over string keys ("T:id", "P:x,y" and "Z:n").
+    // Union-find over named nodes ("T:id", "P:x,y" and "Z:n"), numbered as they come up.
     struct UF {
-        std::map<std::string, std::string> p;
-        void add(const std::string& k) {
-            if (!p.count(k)) p[k] = k;
+        std::map<std::string, size_t> numbers;
+        std::vector<size_t> p;
+        size_t node(const std::string& k) {
+            const auto [it, fresh] = numbers.emplace(k, p.size());
+            if (fresh) p.push_back(it->second);
+            return it->second;
         }
-        std::string find(const std::string& k) {
-            add(k);
-            std::string root = k;
-            while (p[root] != root) root = p[root];
-            std::string cur = k;
-            while (p[cur] != root) {
-                std::string nxt = p[cur];
-                p[cur] = root;
-                cur = nxt;
-            }
-            return root;
+        size_t find(size_t k) {
+            while (p[k] != k) k = p[k] = p[p[k]];
+            return k;
         }
-        void uni(const std::string& a, const std::string& b) {
-            std::string ra = find(a), rb = find(b);
-            if (ra != rb) p[rb] = ra;
-        }
+        void uni(size_t a, size_t b) { p[find(b)] = find(a); }
     };
 
     // endpoint key: round to 1e6 grid (matches Python _ep_key).
@@ -1144,36 +1162,52 @@ json ratsnest(const json& board) {
     for (auto& [net, terms] : terminals) {
         if (terms.size() < 2) continue;
         UF uf;
-        for (const auto& r : terms) uf.add("T:" + r.id);
+        std::vector<size_t> term_node;
+        term_node.reserve(terms.size());
+        for (const auto& r : terms) term_node.push_back(uf.node("T:" + r.id));
         const auto found = tracks_by_net.find(net);
         const std::vector<TrackEdge> empty;
         const auto& segs = found == tracks_by_net.end() ? empty : found->second;
-        for (const auto& seg : segs)
-            uf.uni(ep_key(seg.p1, seg.layer), ep_key(seg.p2, seg.layer));
+        std::vector<std::array<size_t, 2>> seg_node;  // of its two ends
+        seg_node.reserve(segs.size());
+        for (const auto& seg : segs) {
+            seg_node.push_back({uf.node(ep_key(seg.p1, seg.layer)), uf.node(ep_key(seg.p2, seg.layer))});
+            uf.uni(seg_node.back()[0], seg_node.back()[1]);
+        }
         // A track end anywhere on a pad or via's copper is connected to it, not only one
         // that lands on the exact centre.
-        for (const auto& r : terms) {
-            for (const auto& seg : segs) {
-                if (!r.layers.count(seg.layer)) continue;
-                for (const Point& end : {seg.p1, seg.p2})
-                    if (dist(r.at, end) <= kTouch ||
-                        (!r.shape.kind.empty() && point_in_shape(end, r.shape)))
-                        uf.uni("T:" + r.id, ep_key(end, seg.layer));
-            }
+        std::vector<std::pair<Point, Point>> boxes;
+        boxes.reserve(terms.size());
+        for (size_t i = 0; i < terms.size(); ++i) {
+            const Terminal& r = terms[i];
+            const auto& [lo, hi] = boxes.emplace_back(shape_bounds(r.shape));
+            for (size_t k = 0; k < segs.size(); ++k)
+                for (const Point& end : {segs[k].p1, segs[k].p2})
+                    if ((dist(r.at, end) <= kTouch ||
+                         (!r.shape.kind.empty() && boxes_near(end, end, lo, hi, kEps) &&
+                          point_in_shape(end, r.shape))) &&
+                        r.layers.count(segs[k].layer))
+                        uf.uni(term_node[i], seg_node[k][0]);
         }
         // A track that ends part-way along another one (a T junction) is connected to it.
-        for (const auto& seg : segs) {
-            for (const auto& other : segs) {
-                if (&seg == &other || !other.straight || seg.layer != other.layer) continue;
+        for (size_t i = 0; i < segs.size(); ++i) {
+            const TrackEdge& seg = segs[i];
+            for (size_t k = 0; k < segs.size(); ++k) {
+                const TrackEdge& other = segs[k];
+                if (i == k || !other.straight) continue;
+                const double reach = other.half_width + kEps;
+                if (!boxes_near(edge_lo({seg.p1, seg.p2}), edge_hi({seg.p1, seg.p2}),
+                                edge_lo({other.p1, other.p2}), edge_hi({other.p1, other.p2}), reach) ||
+                    seg.layer != other.layer)
+                    continue;
                 for (const Point& end : {seg.p1, seg.p2}) {
-                    const double reach = other.half_width + kEps;
                     if (end.first < std::min(other.p1.first, other.p2.first) - reach ||
                         end.first > std::max(other.p1.first, other.p2.first) + reach ||
                         end.second < std::min(other.p1.second, other.p2.second) - reach ||
                         end.second > std::max(other.p1.second, other.p2.second) + reach ||
                         point_seg_dist(end, other.p1, other.p2) > reach)
                         continue;
-                    uf.uni(ep_key(end, seg.layer), ep_key(other.p1, other.layer));
+                    uf.uni(seg_node[i][0], seg_node[k][0]);
                 }
             }
         }
@@ -1181,47 +1215,46 @@ json ratsnest(const json& board) {
         if (pours != pours_by_net.end()) {
             for (size_t i = 0; i < pours->second.size(); ++i) {
                 const FilledZonePolygon& pour = pours->second[i];
-                const std::string key = "Z:" + std::to_string(i);
-                for (const auto& r : terms)
-                    if (r.layers.count(pour.layer) && !r.shape.kind.empty() &&
-                        uf.find("T:" + r.id) != uf.find(key) &&
-                        polygon_shape_distance(pour, r.shape, kTouch) <= kTouch)
-                        uf.uni("T:" + r.id, key);
-                for (const auto& seg : segs) {
-                    if (seg.layer != pour.layer) continue;
-                    const std::string end = ep_key(seg.p1, seg.layer);
-                    if (uf.find(end) != uf.find(key) &&
-                        (point_in_polygon(seg.p1, pour) || point_in_polygon(seg.p2, pour)))
-                        uf.uni(end, key);
-                }
+                const size_t node = uf.node("Z:" + std::to_string(i));
+                for (size_t k = 0; k < terms.size(); ++k)
+                    if (uf.find(term_node[k]) != uf.find(node) && terms[k].layers.count(pour.layer) &&
+                        !terms[k].shape.kind.empty() &&
+                        polygon_shape_distance(pour, terms[k].shape, kTouch) <= kTouch)
+                        uf.uni(term_node[k], node);
+                for (size_t k = 0; k < segs.size(); ++k)
+                    if (uf.find(seg_node[k][0]) != uf.find(node) && segs[k].layer == pour.layer &&
+                        (point_in_polygon(segs[k].p1, pour) || point_in_polygon(segs[k].p2, pour)))
+                        uf.uni(seg_node[k][0], node);
             }
         }
         for (size_t i = 0; i < terms.size(); ++i)
             for (size_t j = i + 1; j < terms.size(); ++j) {
                 const Shape &a = terms[i].shape, &c = terms[j].shape;
                 if (dist(terms[i].at, terms[j].at) <= kTouch ||
-                    (!a.kind.empty() && !c.kind.empty() && edge_distance(a, c) < -kEps)) {
+                    (!a.kind.empty() && !c.kind.empty() &&
+                     boxes_near(boxes[i].first, boxes[i].second, boxes[j].first, boxes[j].second, 0.0) &&
+                     edge_distance(a, c) < -kEps)) {
                     bool common = false;
                     for (const auto& layer : terms[i].layers)
                         if (terms[j].layers.count(layer)) { common = true; break; }
-                    if (common) uf.uni("T:" + terms[i].id, "T:" + terms[j].id);
+                    if (common) uf.uni(term_node[i], term_node[j]);
                 }
             }
 
         // components of terminals keyed by UF root.
-        std::map<std::string, std::vector<Terminal>> comp;
-        for (const auto& r : terms) comp[uf.find("T:" + r.id)].push_back(r);
+        std::map<size_t, std::vector<Terminal>> comp;
+        for (size_t i = 0; i < terms.size(); ++i) comp[uf.find(term_node[i])].push_back(terms[i]);
         // reps sorted by min terminal id in each component (memoized: the sort
         // comparator used to rescan the component on every comparison).
-        std::vector<std::string> reps;
-        std::map<std::string, std::string> min_id;
+        std::vector<size_t> reps;
+        std::map<size_t, std::string> min_id;
         for (auto& [root, cterms] : comp) {
             reps.push_back(root);
             std::string m = cterms[0].id;
             for (const auto& t : cterms) m = std::min(m, t.id);
             min_id.emplace(root, std::move(m));
         }
-        std::sort(reps.begin(), reps.end(), [&](const std::string& a, const std::string& b) {
+        std::sort(reps.begin(), reps.end(), [&](size_t a, size_t b) {
             return min_id.at(a) < min_id.at(b);
         });
         if (reps.size() < 2) continue;
@@ -1231,7 +1264,7 @@ json ratsnest(const json& board) {
         // rem_sorted re-sorts produced every round.
         std::vector<const std::vector<Terminal>*> comp_terms;
         comp_terms.reserve(reps.size());
-        for (const auto& root : reps) comp_terms.push_back(&comp[root]);
+        for (const size_t root : reps) comp_terms.push_back(&comp[root]);
 
         // Closest terminal pair between two components; ties keep the first pair
         // in row-major order over the (id-sorted) terminal lists.
@@ -1331,8 +1364,14 @@ json run_drc(const json& board, const json& airwires) {
     using ItemKey = std::pair<std::string, std::string>;
     const auto item_key = [](const Shape& s) { return ItemKey{s.pad_label, s.item_id}; };
     std::set<std::tuple<ItemKey, ItemKey, std::string>> reported_clearance_pairs;
+    // Most copper on a board is far apart, so the boxes go first: comparing the net and layer
+    // names of every pair took most of the check.
+    const double max_clearance = net_rules.max_clearance();
     for (size_t i = 0; i < shapes.size(); ++i) {
         for (size_t k = i + 1; k < shapes.size(); ++k) {
+            if (!boxes_near(bounds[i].first, bounds[i].second, bounds[k].first, bounds[k].second,
+                            max_clearance))
+                continue;
             const Shape& a = shapes[i];
             const Shape& b = shapes[k];
             if (same_net(a.net, b.net)) continue;
@@ -1375,7 +1414,10 @@ json run_drc(const json& board, const json& airwires) {
     for (const FilledZonePolygon& polygon : zone_polygons) {
         const Shape zone_shape = zone_metadata_shape(polygon);
         std::set<ItemKey> reported_items;
-        for (const Shape& shape : shapes) {
+        const double reach = std::max(polygon.clearance, max_clearance) + kEps;
+        for (size_t k = 0; k < shapes.size(); ++k) {
+            const Shape& shape = shapes[k];
+            if (!boxes_near(bounds[k].first, bounds[k].second, polygon.lo, polygon.hi, reach)) continue;
             if (same_net(polygon.net, shape.net) || !shape.layers.count(polygon.layer))
                 continue;
             const double required =
@@ -1405,6 +1447,9 @@ json run_drc(const json& board, const json& airwires) {
         for (size_t k = i + 1; k < zone_polygons.size(); ++k) {
             const FilledZonePolygon& a = zone_polygons[i];
             const FilledZonePolygon& b = zone_polygons[k];
+            if (!boxes_near(a.lo, a.hi, b.lo, b.hi,
+                            std::max({a.clearance, b.clearance, max_clearance}) + kEps))
+                continue;
             if (same_net(a.net, b.net) || a.layer != b.layer) continue;
             const Shape a_shape = zone_metadata_shape(a);
             const Shape b_shape = zone_metadata_shape(b);
@@ -1430,7 +1475,10 @@ json run_drc(const json& board, const json& airwires) {
     std::vector<bool> zone_connected(zone_polygons.size(), false);
     for (size_t i = 0; i < zone_polygons.size(); ++i) {
         const FilledZonePolygon& polygon = zone_polygons[i];
-        for (const Shape& shape : shapes) {
+        for (size_t k = 0; k < shapes.size(); ++k) {
+            const Shape& shape = shapes[k];
+            if (!boxes_near(bounds[k].first, bounds[k].second, polygon.lo, polygon.hi, kTouch + kEps))
+                continue;
             if (!same_net(polygon.net, shape.net) || !shape.layers.count(polygon.layer))
                 continue;
             if (polygon_shape_distance(polygon, shape, kTouch) <= kTouch) {
@@ -1650,12 +1698,7 @@ json run_drc(const json& board, const json& airwires) {
             FilledZonePolygon region;
             region.zone_id = area.uuid;
             region.points = area.polygon;
-            region.edges = effective_polygon_edges(area.polygon);
-            region.lo = region.hi = area.polygon.front();
-            for (const Point& point : area.polygon) {
-                region.lo = {std::min(region.lo.first, point.first), std::min(region.lo.second, point.second)};
-                region.hi = {std::max(region.hi.first, point.first), std::max(region.hi.second, point.second)};
-            }
+            index_polygon(region);
             const std::string where = area.footprint.empty() ? "a rule area"
                                                              : "the rule area of " + area.footprint;
             for (const Item& item : items) {

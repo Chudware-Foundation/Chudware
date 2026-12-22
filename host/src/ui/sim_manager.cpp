@@ -10,6 +10,7 @@
 
 #include "../app_commands.h"
 #include "../bootstrap.h"
+#include "../core/runtime_data.h"
 #include "../core/sim_client.h"
 #include "sim/sim_manager_internal.h"
 #include "sim/sim_common.h"
@@ -203,10 +204,9 @@ const std::vector<SimManager::Material> &SimManager::materials() {
     mats.clear();
     // materials.json moved engine/sim/ -> services/sim/ in the zero-Python
     // cutover; staged payloads may still carry the legacy path, so probe both.
-    const std::string base = appDir();
-    loadMaterialsFile(base + "/services/sim/materials.json", mats, false);
+    loadMaterialsFile(runtimeDataFile("services/sim/materials.json"), mats, false);
     if (mats.empty())
-      loadMaterialsFile(base + "/engine/sim/materials.json", mats, false);
+      loadMaterialsFile(appDir() + "/engine/sim/materials.json", mats, false);
     loadMaterialsFile(customMaterialsPath(), mats, true);
   }
   return mats;
@@ -1973,6 +1973,7 @@ void SimManager::deleteStudy(AppState &st, int i) {
       }
       st.markHumanEdit(docId, r.result.value("revision", 0));
       if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+        lastRevision_ = st.docMirror.revision(); // the list already holds this edit
       sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
     });
     return;

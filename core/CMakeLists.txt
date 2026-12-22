@@ -1154,7 +1154,10 @@ target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
   mechanical/mechanical.cpp
-  mechanical/composite.cpp)
+  mechanical/composite.cpp
+  mechanical/design_calc.cpp
+  mechanical/fasteners.cpp
+  mechanical/machine_elements.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
@@ -1176,7 +1179,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp tests/test_design_calc.cpp)
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -2881,6 +2884,10 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
+# thread and grade tables so the two cannot disagree about a bolt.
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp)
+target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with
 # its fea_run call site in chudware_mesh) so the contact gates can exercise the

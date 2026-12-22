@@ -42,7 +42,8 @@ json bearing_life(const json& params);
 json composite_layup(const json& params);
 
 // ---- single dispatch entry ------------------------------------------------------
-// Owns "gear_check", "bearing_life" and "composite_layup". Returns false when the method is not ours.
+// Owns "gear_check", "bearing_life", "composite_layup", "design_calc" and "design_calc_list"
+// (design_calc.h). Returns false when the method is not ours.
 // The result envelope is the MCP wrapper's {"ok":true, **to_dict()}; oracle
 // ValueErrors land as _err()'s {"ok":false,"error"} (no code). Missing/untyped
 // required params land as {"ok":false,"error","code":"invalid_input"}. `err` stays

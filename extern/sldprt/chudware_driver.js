@@ -204,9 +204,15 @@ async function nxConvert(input, output, provOut) {
       P.rotation[i][2] * c.translation[2] * P.scale + P.translation[i]);
     return { rotation: R, translation: t, scale: P.scale * c.scale };
   };
+  // Looking at a network path signs in to the server it names: a folder stored in the file is
+  // only searched when it is local or on the share the assembly itself was opened from.
+  const share = (p) => {
+    const m = /^[\\/]{2,}([^\\/]*)[\\/]*([^\\/]*)/.exec(p) || /^[\\/](\?\?)[\\/]()/.exec(p);
+    return m ? (m[1] + '/' + m[2]).toLowerCase() : '';
+  };
   const locate = (dir, occ) => {
     for (const d of [dir, occ.folder]) {
-      if (!d) continue;
+      if (!d || (share(d) && (/^[?.]/.test(share(d)) || share(d) !== share(input)))) continue;
       const p = path.join(d, occ.part);
       if (fs.existsSync(p)) return p;
     }

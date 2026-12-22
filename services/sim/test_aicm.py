@@ -375,6 +375,26 @@ def test_instanced_bodies() -> None:
     print("test_instanced_bodies: PASS")
 
 
+def test_instances_beyond_the_size_limit_are_refused(monkeypatch) -> None:
+    from services.sim import aicm_read
+
+    def chunk(fourcc: bytes, payload: bytes) -> bytes:
+        return fourcc + struct.pack("<Q", len(payload)) + payload
+
+    golden = _FIXTURE.read_bytes()
+    inst = chunk(b"INST", struct.pack("<IH5fI12d", 1, 0, *[0.5] * 5, 7, *np.eye(3, 4).ravel()))
+    data = (b"AICM" + struct.pack("<II", 1, 3) + chunk(b"PROT", struct.pack("<I", 7) + golden[12:])
+            + inst * 2)
+    assert len(read_aicm(data)["bodies"]) == 2
+    monkeypatch.setattr(aicm_read, "MAX_INSTANCED_BYTES", 1024)
+    try:
+        read_aicm(data)
+    except ValueError as exc:
+        assert "size limit" in str(exc)
+    else:
+        raise AssertionError("not refused")
+
+
 # ---------------------------------------------------------------------------
 # Test 7b: seam / degenerate edges are NOT drawn (a cylinder has no vertical line)
 # ---------------------------------------------------------------------------

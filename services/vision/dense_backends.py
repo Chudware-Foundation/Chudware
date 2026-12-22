@@ -64,10 +64,14 @@ def _run(cmd: list[str], *, cwd: Optional[str] = None) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 def _openmvs_unavailable(missing=None):
+    from services.installer.tool_setup import not_ready
+
     return {"ok": False, "reason": "dense_backend_unavailable", "backend": "openmvs",
             "fallback": "splat_to_mesh",
             "fallback_function": "services.formats.splat_io.splat_to_mesh",
-            "hint": "Call reveng_install_tools (or use Install missing tools in the Reverse Engineering panel) to install OpenMVS, or set OPENMVS_BIN / add its tools to PATH."
+            "hint": not_ready("OpenMVS", "Call reveng_install_tools (or use Install missing tools in the Reverse "
+                                         "Engineering panel) to install OpenMVS, or set OPENMVS_BIN / add its "
+                                         "tools to PATH.", "OPENMVS_BIN")
                     + (f" Missing: {', '.join(missing)}." if missing else "")}
 
 

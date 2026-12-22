@@ -1997,3 +1997,147 @@ TEST_CASE("ICCG: cancellation arriving after admission discards the in-flight so
     CHECK(result.displacement.empty());
     token.reset();
 }
+
+#ifdef CHUDWARE_WITH_POLYMESH
+// Two 20 mm thick steel rings clamped by one M10 bolt through the middle. The numbers they are
+// held to come from statics (what the bolt gains and the joint loses must add up to the pull)
+// and from the pressure-cone stiffness the hand calculator uses, not from an earlier run.
+namespace {
+
+struct BoltedRings {
+    nlohmann::json study;
+    explicit BoltedRings(int upper_segments = 32) {
+        Mesh m;
+        add_tube(m, 10, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
+        add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+                 {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+                 {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
+                 {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+                 {"bolts", nlohmann::json::array({nlohmann::json{
+                               {"head", {0, 0, 40}}, {"nut", {0, 0, 0}}, {"size", "M10"},
+                               {"grade", "8.8"}, {"preload_n", 20000}}})}};
+        ring = outer_ring(m, 40.0);
+    }
+
+    nlohmann::json run(double fx, double fz) {
+        if (fx != 0.0 || fz != 0.0)
+            study["loads"] = nlohmann::json::array({nlohmann::json{
+                {"faces", ring}, {"type", "force"}, {"vector", {fx, 0, fz}}}});
+        return chudware::sim::fea_run_static(study);
+    }
+
+private:
+    nlohmann::json ring;
+
+    static nlohmann::json outer_ring(const Mesh& m, double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z))
+            if (std::hypot(m.points[i * 3], m.points[i * 3 + 1]) > 14.0)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return {{"points", samples}, {"tol_mm", 0.001}};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint") {
+    auto out = BoltedRings().run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& bolt = out["bolts"]["bolts"][0];
+    CHECK(bolt["bolt_force_n"].get<double>() == doctest::Approx(20000).epsilon(1e-6));
+    CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
+          doctest::Approx(20000).epsilon(1e-3));
+    CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    CHECK(out["bolts"]["verdict"] == "pass");
+    // Shigley Eq. 8-20 for 40 mm of steel under an M10 head (d_w = 1.5 d): 2.6e6 N/mm.
+    const double t = 40.0, d = 10.0, c = 0.5774;
+    const double cone = c * M_PI * kE * d /
+                        (2.0 * std::log(5.0 * (c * t + 0.5 * d) / (c * t + 2.5 * d)));
+    CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.35));
+}
+
+TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
+    auto out = BoltedRings(44).run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
+          doctest::Approx(20000).epsilon(1e-3));
+}
+
+TEST_CASE("bolts: a pull is shared between the bolt and the joint") {
+    BoltedRings rings;
+    auto out = rings.run(0, 8000);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& bolt = out["bolts"]["bolts"][0];
+    const auto& face = out["bolts"]["clamped_faces"][0];
+    const double added = bolt["added_by_load_n"], left = face["clamp_in_service_n"];
+    CHECK(bolt["bolt_force_n"].get<double>() - left == doctest::Approx(8000).epsilon(0.005));
+    CHECK(added > 0.0);
+    CHECK(added < 1.1 * bolt["load_share"].get<double>() * 8000);
+    CHECK(face["friction_needed_n"].get<double>() < 0.01 * 8000);  // a straight pull slides nothing
+    CHECK(out["reactions"]["applied_force_n"][2].get<double>() == doctest::Approx(8000).epsilon(1e-6));
+    CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    CHECK(out["bolts"]["verdict"] == "pass");
+
+    // Past the preload the joint is open and the bolt takes the lot, whatever was assumed.
+    out = rings.run(0, 30000);
+    INFO(out.dump().substr(0, 400));
+    if (out["ok"] == true) {
+        CHECK(out["bolts"]["verdict"] == "fail");
+        CHECK(out["bolts"]["bolts"][0]["bolt_force_n"].get<double>() > 29000);
+    } else {
+        CHECK(out["error"].get<std::string>().find("open") != std::string::npos);
+    }
+}
+
+TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
+    BoltedRings rings;
+    auto held = rings.run(1500, 0);
+    REQUIRE(held["ok"] == true);
+    const auto& face = held["bolts"]["clamped_faces"][0];
+    // Friction carries what the bolt shank does not.
+    CHECK(face["friction_needed_n"].get<double>() + held["bolts"]["bolts"][0]["side_force_n"].get<double>() >
+          1400.0);
+    CHECK(held["bolts"]["verdict"] == "pass");
+    auto slid = rings.run(6000, 0);
+    REQUIRE(slid["ok"] == true);
+    CHECK(slid["bolts"]["clamped_faces"][0]["slip_safety_factor"].get<double>() < 1.0);
+    CHECK(slid["bolts"]["verdict"] == "fail");
+}
+
+TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {
+    BoltedRings rings;
+    auto loads = nlohmann::json::array();
+    for (const double side : {-1.0, 1.0})
+        loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
+                         {"type", "force"}, {"vector", {0, side * 400.0, 0}}});
+    rings.study["loads"] = loads;
+    const auto out = rings.run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const double torque = 400.0 * 40.0;  // held somewhere between the hole and the rim
+    const double need = out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
+    CHECK(need > torque / 20.0);
+    CHECK(need < torque / 5.5);
+}
+
+TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
+    const auto error = [](const char* key, nlohmann::json value) {
+        BoltedRings rings;
+        rings.study["bolts"][0][key] = std::move(value);
+        auto out = rings.run(0, 1000);
+        CHECK(out["ok"] == false);
+        return out.value("error", std::string());
+    };
+    CHECK(error("head", {0, 0, 47}).find("under the head") != std::string::npos);
+    CHECK(error("size", "M11").find("M11") != std::string::npos);
+    CHECK(error("torque_nm", 40).find("not both") != std::string::npos);
+    CHECK(error("tork", 40).find("tork") != std::string::npos);
+    BoltedRings loose;
+    loose.study.erase("contact");
+    CHECK(loose.run(0, 1000)["error"].get<std::string>().find("contact") != std::string::npos);
+}
+#endif

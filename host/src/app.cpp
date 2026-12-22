@@ -207,6 +207,7 @@ inline void wasmBootReady() {
 #include "ui/asm_panels.h"
 // --- end C20b ---
 #include "ui/command_search.h" // unified settings + modeling-tools search popup
+#include "ui/design_calc_panel.h" // Design Calculators window
 #include "ui/equations_dialog.h" // Equations / Global Variables editor
 #include "ui/scad_editor.h"
 #include "ui/profiler_window.h" // in-app sampling-profiler window (text report + flamegraph)
@@ -7865,6 +7866,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "selection_actions") == 0 ||
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "left_column") == 0 ||
+         std::strcmp(shotMode, "design_calc") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
@@ -9564,6 +9566,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // node (double-click) or View > Equations. Lists doc.equations.globals;
     // add/edit -> eq_set, delete -> eq_delete, then reloads the mesh.
     ui::drawEquationsDialog(st);
+    ui::drawDesignCalcPanel(st);
     ui::drawScadEditor(st);
 
     // Configurations now lives inside the left manager's ConfigurationManager

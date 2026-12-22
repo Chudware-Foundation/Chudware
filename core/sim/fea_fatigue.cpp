@@ -472,9 +472,11 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if (post_job.cancelled())
                 return json{{"ok", false}, {"error", "fatigue: cancelled"}};
             if (rm.ok && rm.points.size() / 3 == vm.size()) {
+                std::string why;
                 overlay_path = fatigue_overlay(study["step_path"].get<std::string>(),
                                                rm.points, rm.tets, rm.nodes_per_elem,
-                                               fatigue_fos, life_log10, vm);
+                                               fatigue_fos, life_log10, vm, why);
+                if (overlay_path.empty()) notes.push_back(overlay_note(why));
             } else if (rm.ok) {
                 notes.push_back("overlay skipped: node count mismatch (" +
                                 std::to_string(rm.points.size() / 3) + " pts vs " +

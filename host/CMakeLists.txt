@@ -308,6 +308,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- end C20b ---
   # --- Equations / Global Variables editor ---
   src/ui/equations_dialog.cpp
+  src/ui/design_calc_panel.cpp   # bolts, welds, shafts, gears and other machine elements
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
@@ -479,6 +480,7 @@ else()
     src/ui/scenarios_selection.cpp
     src/ui/scenarios_ribbon.cpp
     src/ui/scenarios_left_column.cpp
+    src/ui/scenarios_design_calc.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
@@ -1030,6 +1032,16 @@ set_target_properties(test_mcp_clients PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_mcp_clients
   COMMAND test_mcp_clients
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Where the GUI finds the data files a package ships (src/core/runtime_data.h).
+add_executable(test_runtime_data tests/test_runtime_data.cpp)
+target_include_directories(test_runtime_data PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_runtime_data PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_runtime_data
+  COMMAND test_runtime_data
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default

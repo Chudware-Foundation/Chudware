@@ -1688,7 +1688,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                  FeaPlasticReport* plastic_report,
                                  const SimCancelToken& cancel_token,
                                  const FeaMaterials& materials,
-                                 const std::vector<int>& roller_dofs) {
+                                 const std::vector<int>& roller_dofs,
+                                 const std::vector<FeaBolt>& bolts = {}) {
     FeaProf prof;
     FeaStaticResult res;
     const bool iterative = fea_static_uses_iccg();
@@ -1765,6 +1766,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             extras += n * (n - 1) / 2;
             openings += n;
         }
+        for (const FeaBolt& b : bolts)
+            extras += static_cast<long double>(b.nodes.size()) * b.nodes.size() / 2;
         const long double slots = static_cast<long double>(tets.size()) *
                                   nodes_per_elem + 4 * extras;
         const long double workspace = 2 * slots * sizeof(int) +
@@ -1862,6 +1865,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b ||
             !std::isfinite(s.k) || s.k == 0.0) {
             res.error = "fea_static: invalid bond spring";
+            return res;
+        }
+    }
+    for (const FeaBolt& b : bolts) {
+        bool valid = !b.nodes.empty() && std::isfinite(b.force_n) && std::isfinite(b.k_axial) &&
+                     b.k_axial >= 0.0 && std::isfinite(b.k_side) && b.k_side >= 0.0;
+        for (const auto& row : b.rows) valid = valid && row.size() == b.nodes.size();
+        for (int nid : b.nodes) valid = valid && nid >= 0 && nid < n_nodes;
+        if (!valid) {
+            res.error = "fea_static: invalid bolt";
             return res;
         }
     }
@@ -2183,6 +2196,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // CANDIDATE, which makes it invariant across the contact active-set loop.
         std::vector<std::array<int, 2>> extra_pairs;
         extra_pairs.reserve(bond_springs.size() + pairs.size());
+        for (const FeaBolt& b : bolts)
+            for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
+                    if (b.nodes[i] != b.nodes[j]) extra_pairs.push_back({b.nodes[i], b.nodes[j]});
         for (const BondSpring& s : bond_springs) {
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
             extra_pairs.push_back({s.a, s.b});
@@ -2316,6 +2333,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             prof.note("bond springs: %zu applied (of %zu requested)", n_applied,
                       bond_springs.size());
         }
+        for (const FeaBolt& b : bolts)
+            for (std::size_t row = 0; row < 3; ++row) {
+                const double k = row == 0 ? b.k_axial : b.k_side;
+                if (k == 0.0) continue;
+                const auto& c = b.rows[row];
+                for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                    for (std::size_t j = 0; j < b.nodes.size(); ++j)
+                        for (int di = 0; di < 3; ++di)
+                            for (int dj = 0; dj < 3; ++dj)
+                                add_entry(bp, kval, b.nodes[i], b.nodes[j], di, dj,
+                                          k * c[i][static_cast<std::size_t>(di)] *
+                                              c[j][static_cast<std::size_t>(dj)]);
+            }
         if (!roller_dofs.empty()) {
             std::vector<char> held(static_cast<std::size_t>(n_free), 0);
             for (int d = 0; d < n_dof; ++d)
@@ -2389,6 +2419,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int j = 1; j < stride; ++j) uf_unite(base_parent, tn[0], tn[j]);
         }
         for (const BondSpring& s : bond_springs) uf_unite(base_parent, s.a, s.b);
+        // A bolt still being tightened holds nothing by itself: only the contact it closes does.
+        for (const FeaBolt& b : bolts)
+            if (b.k_axial > 0.0)
+                for (int nid : b.nodes) uf_unite(base_parent, b.nodes.front(), nid);
         // A clearance body's first iterate must travel WITH its load, not be
         // pulled towards every side of an enclosing bore at once. Sum loads over
         // element+bond components so a pressed sleeve and its plate are one support.
@@ -3327,7 +3361,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int i = 0; i < n_nodes; ++i)
                 for (int d = 0; d < 3; ++d)
                     applied[d] += nodal_forces[static_cast<std::size_t>(i) * 3 + d];
-            const double force_band = 1e-4 * applied.norm();
+            double clamp = 0.0;
+            for (const FeaBolt& b : bolts) clamp += std::abs(b.force_n);
+            const double force_band = 1e-4 * (applied.norm() + clamp);
             if (contact_report) contact_report->hysteresis_tol_g_mm = tol_g;
             bool set_stable = false;
             const int max_it = contact_options.max_iterations;
@@ -3689,6 +3725,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (fixed_dof[db]) f_int[db] -= stretch;
             }
         }
+        for (const FeaBolt& b : bolts)
+            for (int row = 0; row < 3; ++row) {
+                const double pull = (row == 0 ? b.k_axial : b.k_side) * b.stretch(u_full, row);
+                for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c;
+                        if (fixed_dof[d]) f_int[d] += pull * b.rows[static_cast<std::size_t>(row)][i][c];
+                    }
+            }
         // Active contact pairs are load-carrying members: their internal force at a
         // fixed DOF belongs to that support's reaction exactly as a bond tie's does.
         // f_int(node) = weight·(k·g·n̂ + kt·(I-n̂n̂ᵀ)·du), with du the pair's opening and
@@ -3712,6 +3757,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         double reaction[3] = {0.0, 0.0, 0.0}, applied[3] = {0.0, 0.0, 0.0};
         double m_reaction[3] = {0.0, 0.0, 0.0}, m_applied[3] = {0.0, 0.0, 0.0};
+        double load_scale = 0.0;
         auto add_moment = [](double* into, const double* r, const double* f) {
             into[0] += r[1] * f[2] - r[2] * f[1];
             into[1] += r[2] * f[0] - r[0] * f[2];
@@ -3729,8 +3775,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             add_moment(m_reaction, r, node_reaction);
             add_moment(m_applied, r, node_applied);
+            load_scale += std::hypot(node_applied[0], node_applied[1], node_applied[2]);
         }
-        double imbalance2 = 0.0, applied2 = 0.0;
+        double imbalance2 = 0.0;
         for (int k = 0; k < 3; ++k) {
             res.reaction_force_n[static_cast<std::size_t>(k)] = reaction[k];
             res.applied_force_n[static_cast<std::size_t>(k)] = applied[k];
@@ -3738,10 +3785,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             res.applied_moment_nmm[static_cast<std::size_t>(k)] = m_applied[k];
             const double sum = reaction[k] + applied[k];
             imbalance2 += sum * sum;
-            applied2 += applied[k] * applied[k];
         }
+        // A joint that is only tightened has no applied resultant to compare with.
+        for (const FeaBolt& b : bolts) load_scale = std::max(load_scale, std::abs(b.force_n));
         res.equilibrium_error_pct =
-            std::sqrt(imbalance2) / std::max(std::sqrt(applied2), 1e-9) * 100.0;
+            std::sqrt(imbalance2) / std::max(load_scale, 1e-9) * 100.0;
         Eigen::Vector3d support = Eigen::Vector3d::Zero(), low, high;
         int supports = 0;
         for (int i = 0; i < n_nodes; ++i) {
@@ -4231,7 +4279,7 @@ FeaStaticResult fea_static_solve_contact(
     const std::vector<BondSpring>& bond_springs,
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     FeaContactReport& report, const SimCancelToken& cancel_token,
-    const FeaMaterials& materials) {
+    const FeaMaterials& materials, const std::vector<FeaBolt>& bolts) {
     report = FeaContactReport{};
     if (contact_springs.empty()) {
         FeaStaticResult res;
@@ -4241,9 +4289,18 @@ FeaStaticResult fea_static_solve_contact(
             "solve unilaterally. Raise max_gap_mm, or run the static study instead.";
         return res;
     }
-    return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
+    // The constant part of a bolt's pull is a load like any other; its forces cancel, so the
+    // applied resultant the result reports is still the study's own.
+    std::vector<double> forces = nodal_forces;
+    for (const FeaBolt& b : bolts)
+        for (std::size_t i = 0; i < b.nodes.size() && i < b.rows[0].size(); ++i)
+            for (std::size_t c = 0; c < 3; ++c) {
+                const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c;
+                if (d < forces.size()) forces[d] -= b.force_n * b.rows[0][i][c];
+            }
+    return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
-                      nullptr, nullptr, cancel_token, materials, {});
+                      nullptr, nullptr, cancel_token, materials, {}, bolts);
 }
 
 FeaStaticResult fea_static_solve_plastic(
