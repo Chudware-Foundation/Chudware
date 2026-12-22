@@ -230,6 +230,7 @@
   },
   "host": {
     "sketch": [
+      "test_sketch_badge_layout",
       "test_sketch_consumers",
       "test_sketch_model_snap"
     ],
