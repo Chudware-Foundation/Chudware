@@ -7,6 +7,9 @@
 #include "sim_manager_internal.h"
 
 #include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "../settings_form.h"
 #include "../sim_topology.h"
@@ -77,7 +80,7 @@ void addContact(const json &record, std::vector<Setting> &out) {
                       .tip("Faces modelled with a tiny gap start in contact."));
     if (form::valueAt(record, "/contact/closed_fit") != json(false))
       out.push_back(form::number("/contact/closed_fit_gap_mm", "Snug fit gap", "mm")
-                        .in(group).range(0.0, 1e4).empty("Automatic")
+                        .in(group).range(0.0, 1e4).empty("Auto")
                         .tip("Gaps up to this size count as touching. Automatic is a quarter of "
                              "the element size at the contact."));
   }
@@ -109,7 +112,7 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
   // A stored transient block replaces the page's times, so a new one starts from them.
   const json times = {{"t_end_s", s.thermTEndS}, {"dt_s", s.thermDtS}, {"t_init_c", s.thermTInitC}};
   out.push_back(form::numberList("/transient/frame_times_s", "Save results at", "s")
-                    .in("Heating over time").atLeast(0.0).startingFrom(times).empty("Automatic")
+                    .in("Heating over time").atLeast(0.0).startingFrom(times).empty("Auto")
                     .tip("Times to keep a temperature field for, separated by commas."));
   out.push_back(form::choice("/transient/capacitance", "Heat storage model",
                              {{"lumped", "Lumped", "Stable, no overshoot. The usual choice."},
@@ -195,14 +198,15 @@ std::vector<Setting> studySettings(const Study &s, const json &record) {
   }
   if (s.type == T::Contact) {
     const char *group = "Contact blocks";
-    const char *help = "The study models the part as a block of this size.";
-    out.push_back(form::number("/L_mm", "Length", "mm").in(group).above(0.0).empty("From the part").tip(help));
-    out.push_back(form::number("/b_mm", "Width", "mm").in(group).above(0.0).empty("From the part").tip(help));
-    out.push_back(form::number("/h_mm", "Height", "mm").in(group).above(0.0).empty("From the part").tip(help));
+    const char *help = "The study models the part as a block of this size. Taken from the part when "
+                       "empty.";
+    out.push_back(form::number("/L_mm", "Length", "mm").in(group).above(0.0).empty("Auto").tip(help));
+    out.push_back(form::number("/b_mm", "Width", "mm").in(group).above(0.0).empty("Auto").tip(help));
+    out.push_back(form::number("/h_mm", "Height", "mm").in(group).above(0.0).empty("Auto").tip(help));
   }
   if (solid)
     out.push_back(form::number("/max_size_mm", "Largest element", "mm")
-                      .in("Mesh limits").atLeast(0.0).empty("Automatic")
+                      .in("Mesh limits").atLeast(0.0).empty("Auto")
                       .tip("No element edge is longer than this."));
   // Supports that hold only some directions, as the Roller tool makes them.
   const json fixtures = record.value("fixtures", json::array());
@@ -412,14 +416,24 @@ bool SimManager::drawStudySettings(AppState &st, Study &s, const char *id,
 }
 
 void SimManager::drawParameterEditor(AppState &st, Study &s) {
-  if (takeFocus("sim_parameters"))
+  if (takeFocus("sim_parameters")) {
     parameterEditorOpen_ = true;
+    parameterScrollUntil_ = static_cast<int>(ImGui::GetTime() * 1000.0) + 600;
+  }
+  // The card is the last one: keep it at the top until it has unfolded.
+  if (static_cast<int>(ImGui::GetTime() * 1000.0) < parameterScrollUntil_)
+    ImGui::SetScrollHereY(0.0f);
   if (kit::cardBegin("sim_parameters", "Advanced parameters", nullptr, &parameterEditorOpen_)) {
     const json record = studyToJson(s);
     auto settings = studySettings(s, record);
-    const auto others = s.type == StudyType::Topology
+    auto others = s.type == StudyType::Topology
                             ? otherTopologySettings(record, studyCovered(s))
                             : form::otherSettings(record, settings, studyCovered(s));
+    // A study without loads or drivers yet: their pages say so.
+    others.erase(std::remove_if(others.begin(), others.end(), [](const Setting &setting) {
+                   return setting.path == "/loads" || setting.path == "/motion/drivers";
+                 }),
+                 others.end());
     settings.insert(settings.end(), others.begin(), others.end());
     if (settings.empty())
       kit::dimText("Every setting of this study is on its setup pages.");

@@ -242,6 +242,15 @@ void draftsAndConflicts() {
     CHECK(!commit(drafts, record, gap, 0.6, all, save) && saves == 1);  // no change, no save
 }
 
+void blockChoicesShowWhatIsInside() {
+    const json record = {{"schedule", {{"duty", 0.5}, {"agent_note", "keep"}}}};
+    const std::vector<Setting> all{
+        choice("/schedule", "Pattern", {{json(), "Constant"}, {json{{"duty", 0.5}}, "On and off", nullptr, "duty"}}),
+        number("/schedule/duty", "Share")};
+    const auto others = otherSettings(record, all, {});
+    CHECK(others.size() == 1 && others[0].path == "/schedule/agent_note");
+}
+
 void waitingEdits() {
     json record = study();
     bool busy = true;
@@ -282,6 +291,7 @@ int main() {
     oneEditChangesOneValue();
     validation();
     draftsAndConflicts();
+    blockChoicesShowWhatIsInside();
     waitingEdits();
     bodyMaterials();
     std::puts("test_settings_model: ok");

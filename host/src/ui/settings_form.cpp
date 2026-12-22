@@ -18,11 +18,10 @@ struct Edit {
     bool undo = false;
 };
 
-std::string hintFor(const Setting& s, const std::string& unit, double scale) {
+std::string hintFor(const Setting& s, double scale) {
     if (!s.hint.empty()) return s.hint;
     if (s.fallback.is_number())
-        return kit::fmtValue(s.fallback.get<double>() * scale) +
-               (unit.empty() ? "" : " " + unit) + " (default)";
+        return kit::fmtValue(s.fallback.get<double>() * scale);
     return s.fallback.is_null() ? std::string() : valueText(s.fallback) + " (default)";
 }
 
@@ -119,8 +118,10 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
     double scale = 1.0;
     if (options.units && !unit.empty()) options.units(unit, scale);
     unit = kit::unitText(unit.c_str());
-    const std::string hint = hintFor(s, unit, scale);
+    const std::string hint = hintFor(s, scale);
     std::string help = s.help;
+    if (s.kind == Kind::Vector && s.fallback.is_array())
+        help += " The default is " + valueText(s.fallback) + ".";
     if (s.optional && s.kind != Kind::Toggle && s.kind != Kind::Choice && s.kind != Kind::Table)
         help += std::string(help.empty() ? "" : " ") + "Clear it to go back to the default.";
 

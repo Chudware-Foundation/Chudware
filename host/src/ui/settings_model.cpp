@@ -144,7 +144,9 @@ void walk(const json& value, const std::string& path, const std::vector<Setting>
         for (const std::string& pattern : covered)
             if (pathMatches(pattern, path)) return;
         for (const Setting& s : settings)
-            if (pathMatches(s.path, path)) return;
+            // A choice between blocks shows which block it is, not what is inside.
+            if (s.kind == Kind::Choice ? s.path == path && (!value.is_object() || value.empty())
+                                       : pathMatches(s.path, path)) return;
     }
     const bool rows = numberRows(value), list = allNumbers(value);
     if (value.is_structured() && !value.empty() && !rows && !list) {

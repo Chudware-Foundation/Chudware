@@ -516,6 +516,27 @@ static void saBuildSteps(SimAuditShot& A) {
                return SaEnter::Done;
            },
            [](AppState& st, ui::SimManager&) { return st.colormapOn; }, 25.0);
+    // Every kind of field at once: contact, a material of the study's own and an agent's keys.
+    const auto filled = [&](const char* name, int tab, const char* cmd, nlohmann::json extra) {
+        custom(name, 0, [tab, cmd, extra](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+            auto definition = sm.activeStudyDefinition();
+            definition.merge_patch(extra);
+            std::string error;
+            if (!sm.configureActiveStudy(st, definition, error)) {
+                if (A.sub == 0) { A.sub = 1; A.subStart = pipingNow(); }
+                if (pipingNow() - A.subStart < kSaIdleTimeoutS) return SaEnter::Again;
+                A.note = "not saved: " + error;
+            }
+            saRun(st, sm, tab, cmd);
+            return SaEnter::Done;
+        });
+    };
+    const nlohmann::json ownMaterial = {{"name", "Test steel"}, {"E_mpa", 210000.0}, {"nu", 0.3},
+        {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}, {"plasticity", {{"enabled", true}}}};
+    filled("static_filled_parameters", kSaTabStatic, "sim_parameters",
+           {{"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}},
+            {"metadata", {{"owner", "agent"}, {"probe_depth_mm", 4.5}, {"checked", true}}}});
+    filled("static_filled_material", kSaTabStatic, "sim_material", {{"material", ownMaterial}});
 
     // ---- Modal ----
     S.push_back(saCmd("modal_new", kSaTabModal, "sim_new_modal"));
@@ -2174,14 +2195,38 @@ void simInteractiveTick(AppState& st) {
         siGo(122); break;
     }
     case 121: {
-        const char* name = "Aluminum 6061-T6";
-        if (siItem(name, p)) {
-            siGesture(p, p, false, "Pick a library material");
-            siGo(123); break;
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("library_material", error);
+            return;
         }
-        if (!siNth("##combo", 0, p)) return;
-        siGesture(p, p, false, "Open the material list");
-        return;
+        siGo(123); break;
+    }
+    case 131: {
+        // A person starts from the library material and changes it for this study only.
+        if (!siSeek("Change values for this study", p)) return;
+        siGesture(p, p, false, "Change the material's values for this study");
+        siNext(); break;
+    }
+    case 132: {
+        const auto material = st.simManager->activeStudyDefinition().value("material", nlohmann::json());
+        if (material.is_string() && pipingNow() - I.stepStarted < 20.0) return;
+        if (!check("study_material_keeps_library_values", material.is_object() &&
+                   material.value("E_mpa", 0.0) > 0.0 && material.value("nu", 0.0) > 0.0 &&
+                   st.docMirror.tree().value("material", nlohmann::json::object()).value("key", std::string()) == "alu_6061",
+                   material)) return;
+        siNext(); break;
+    }
+    case 133:
+        if (siSetting("/material/yield_mpa", "123.5")) siNext();
+        break;
+    case 134: {
+        const auto material = st.simManager->activeStudyDefinition().value("material", nlohmann::json::object());
+        if (material.value("yield_mpa", 0.0) != 123.5 && pipingNow() - I.stepStarted < 20.0) return;
+        if (!check("study_material_value_edited", material.value("yield_mpa", 0.0) == 123.5, material)) return;
+        I.capture = I.dir + "/03_study_material.png";
+        I.fidelityCase = 1;
+        siGo(120); break;
     }
     case 122:
         if (siSetting("/max_size_mm", "9")) siNext();
@@ -2196,6 +2241,7 @@ void simInteractiveTick(AppState& st) {
                        st.simManager->activeStudyDefinition().value("material", nlohmann::json()) == "alu_6061",
                        {{"document_material", st.docMirror.tree().value("material", nlohmann::json())},
                         {"native_setup", persisted}})) return;
+            siGo(131); break;
         } else {
             const auto spectrum = persisted.value("fatigue", nlohmann::json::object());
             if (persisted.value("max_size_mm", 0.0) != 9.0) { siFail("fatigue_edit", persisted.dump()); return; }

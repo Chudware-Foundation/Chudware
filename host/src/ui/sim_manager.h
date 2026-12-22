@@ -622,6 +622,7 @@ private:
     std::string settingDraftsFor_;
     uint64_t parameterSourceGeneration_ = 0;
     bool matchingOpen_ = false;
+    int parameterScrollUntil_ = 0;    // UI time (ms) until which the opened card is kept in view
     bool parameterEditorOpen_ = false;
     // Study pane scaffold (sim_manager_forms.cpp): stepper Setup sub-chips from the readiness logic.
     struct SetupStep {
