@@ -288,3 +288,18 @@ def test_windows_falls_back_to_the_build_setup_installed(tmp_path, monkeypatch):
     good.clear()                                    # nothing left to offer: say so plainly
     with pytest.raises(fr.FoamError, match="wrong .*own fails too|own OpenFOAM fails too"):
         fr.NativeRunner().require_sound()
+
+
+def test_a_blow_up_ends_in_one_plain_sentence():
+    """It used to end in twelve lines of stack trace."""
+    import subprocess
+    import sys
+
+    log = ("trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).\\nTime = 13\\n"
+           "Signal: Floating point exception (8)\\n[ 1] libOpenFOAM.so(+0x94) [0x7f]")
+    proc = subprocess.Popen([sys.executable, "-c", f"print('{log}'); raise SystemExit(136)"],
+                            stdout=subprocess.PIPE, text=True)
+    with pytest.raises(fr.FoamError) as err:
+        fr.FoamRunner._pump(proc, "simpleFoam", None, 60.0)
+    assert "blew up, so there is no result" in str(err.value)
+    assert "\n" not in str(err.value) and "0x" not in str(err.value)

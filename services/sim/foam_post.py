@@ -424,10 +424,27 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
     return notes
 
 
+def _meshed_share(case_dir: str, regions, solids: list) -> dict:
+    """{region: share of its drawn volume that the mesh fills with solid}.
+
+    Parts may overlap (a component is sunk slightly into its board) and the overlap belongs to
+    one of them, so cells of every solid inside the drawn shape count.
+    """
+    import pyvista as pv
+
+    centres = pv.PolyData(np.concatenate([mesh.cell_centers().points for mesh, _ in solids]))
+    volumes = np.concatenate([vol for _, vol in solids])
+    share = {}
+    for region in regions:
+        drawn = pv.read(Path(case_dir) / "constant" / "triSurface" / f"{region}.stl").clean()
+        inside = centres.select_interior_points(drawn, check_surface=False)["selected_points"]
+        share[region] = float(volumes[np.asarray(inside, dtype=bool)].sum() / drawn.volume)
+    return share
+
+
 def postprocess_cht(case_dir: str, info, state) -> FoamResult:
     """Assemble the result of a steady conjugate run from every solid's temperature field."""
     import pyvista as pv
-    import trimesh
     from services.sim import tessellate as tess
 
     foam = Path(case_dir) / "case.foam"
@@ -439,7 +456,7 @@ def postprocess_cht(case_dir: str, info, state) -> FoamResult:
     t_in = info.inlet_temp_k - 273.15
     per_region: List[str] = []
     walls: list = []
-    misshapen: List[str] = []
+    solids: list = []
     volume = heat_content = 0.0
     t_min, t_max = math.inf, -math.inf
     for region in info.solid_regions:
@@ -454,10 +471,7 @@ def postprocess_cht(case_dir: str, info, state) -> FoamResult:
         # Volume-weighted: cells are much smaller near edges, so a plain average is biased.
         mean = float(np.average(t_c, weights=vol))
         volume += vol.sum()
-        drawn = trimesh.load(Path(case_dir) / "constant" / "triSurface" / f"{region}.stl",
-                             force="mesh").volume
-        if abs(vol.sum() / drawn - 1.0) > 0.05:
-            misshapen.append(f"{region} {100 * vol.sum() / drawn:.0f} %")
+        solids.append((mesh, vol))
         heat_content += mean * vol.sum()
         per_region.append(f"{region}: {mean:.1f} C mean, {t_c.max():.1f} C peak")
         t_min, t_max = min(t_min, float(t_c.min())), max(t_max, float(t_c.max()))
@@ -480,6 +494,9 @@ def postprocess_cht(case_dir: str, info, state) -> FoamResult:
         "per-region: " + "; ".join(per_region) + ".",
         f"solid temperature {t_min:.1f}-{t_max:.1f} C.",
     ]
+    misshapen = [f"{region} {100 * share:.0f} %" for region, share
+                 in _meshed_share(case_dir, info.solid_regions, solids).items()
+                 if abs(share - 1.0) > 0.05]
     if misshapen:
         notes.append("The mesh is too coarse for the shape of some parts. Volume kept: "
                      + ", ".join(misshapen) + ". Their temperatures are less certain; use a finer "

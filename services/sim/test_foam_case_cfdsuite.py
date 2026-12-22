@@ -374,6 +374,30 @@ def test_overlay_keeps_the_solvers_own_wall_values(tmp_path, monkeypatch):
     assert (np.einsum("ij,ij->i", np.cross(b - a, c - a), a + b + c) > 0).all()
 
 
+def test_meshed_share_counts_an_overlap_once(tmp_path):
+    """A chip sunk 0.2 mm into its board is fully meshed although the board owns the overlap;
+    the same chip meshed too low is not."""
+    import numpy as np
+    import pyvista as pv
+    from services.sim.foam_post import _meshed_share
+
+    surfaces = tmp_path / "constant" / "triSurface"
+    surfaces.mkdir(parents=True)
+    trimesh.creation.box(bounds=[[0, 0, 0], [20, 20, 1.6]]).export(surfaces / "board.stl")
+    trimesh.creation.box(bounds=[[5, 5, 1.4], [10, 10, 2.6]]).export(surfaces / "chip.stl")
+
+    def cells(size, height, at):
+        n = [int(round(v / 0.2)) for v in (size, size, height)]
+        grid = pv.ImageData(dimensions=[v + 1 for v in n], spacing=(0.2,) * 3, origin=at)
+        return grid, np.full(grid.n_cells, 0.2 ** 3)
+
+    board = cells(20.0, 1.6, (0, 0, 0))
+    good = _meshed_share(str(tmp_path), ("board", "chip"), [board, cells(5.0, 1.0, (5, 5, 1.6))])
+    assert good == pytest.approx({"board": 1.0, "chip": 1.0}, rel=1e-3)
+    poor = _meshed_share(str(tmp_path), ("board", "chip"), [board, cells(5.0, 0.6, (5, 5, 1.6))])
+    assert poor["chip"] == pytest.approx(0.8 / 1.2, rel=1e-3)
+
+
 # ---------------------------------------------------------------------------
 # runner availability: clean detection, clean refusal
 # ---------------------------------------------------------------------------

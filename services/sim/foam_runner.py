@@ -212,6 +212,9 @@ class FoamRunner(ABC):
             raise FoamError(app, -1, "output reader failed: " + reader_errors[-1])
         if proc.returncode != 0 or fatal_lines:
             code = proc.returncode if proc.returncode not in (None, 0) else -1
+            if any("FLOATING POINT EXCEPTION" in line.upper() for line in fatal_lines):
+                raise FoamError(app, code, "the solution became unstable and blew up, so there is "
+                                "no result; try another preset, or use run_cfd_flow")
             raise FoamError(app, code, "\n".join(tail[-12:]))
 
 
