@@ -4455,4 +4455,23 @@ def cad_guide_text(topic: str = "") -> str:
     sheet = _read_prompt(f"shared/cheatsheets/{topic}.md")
     if sheet:
         return sheet
-    return f"No guide for {topic[:80]!r}. Call cad_guide() for the available topic index."
+    if topic.endswith("_pattern"):
+        return _read_prompt("shared/cheatsheets/pattern.md")
+    if topic.startswith("surf_"):
+        return _read_prompt("shared/cheatsheets/surfacing.md")
+    return (_feature_keys(topic)
+            or f"No guide for {topic[:80]!r}. Call cad_guide() for the available topic index.")
+
+
+def _feature_keys(ftype: str) -> str:
+    """The engine's parameter keys for a feature type without a sheet of its own, else ""."""
+    from . import op_vocab  # noqa: PLC0415
+    try:
+        keys = op_vocab.feature_params().get(ftype)
+    except op_vocab.OpVocabUnavailable:
+        return ""
+    if keys is None:
+        return ""
+    return (f"{ftype}: params keys {', '.join(keys) or '(none)'}. Any other key is refused with "
+            "this list. No sheet of its own: cad_guide('ops_features') has the per-feature "
+            "examples and ref slots, and preflight_ops checks a batch without applying it.\n")
