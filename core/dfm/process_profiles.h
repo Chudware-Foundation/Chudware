@@ -22,7 +22,7 @@ using nlohmann::json;
 struct DfmError : std::runtime_error { using std::runtime_error::runtime_error; };
 
 // Process ids in stable order: fdm, cnc_mill, lathe, sheet_metal, laser,
-// injection, cast (sand), sla, sls, mjf. Waterjet is not yet profiled.
+// injection, cast (sand), sla, sls, mjf, dmls. Waterjet is not yet profiled.
 std::vector<std::string> known_processes();
 
 // get_profile(process, overrides=null): a fresh copy of the doc-resident
@@ -32,6 +32,10 @@ std::vector<std::string> known_processes();
 // replaces params.hole_comp_mm; "xy_comp" is recorded as params.xy_comp_mm
 // and added to a known tolerance band (rounded half-even to 4). Unknown keys
 // are stashed under params._extra_overrides. Throws DfmError on unknown process.
+// dmls also takes "supplier" (protolabs, xometry, materialise, jlc3dp, pcbway) and
+// "material": params.rules then holds that supplier's published limits for that alloy.
+// Without them it holds the strictest limit; params.suppliers always lists every
+// supplier's own limits. Throws DfmError on an unknown supplier.
 json get_profile(const std::string& process, const json* overrides = nullptr);
 
 // fit_clearance(process, fit_class): the diametral clearance (mm) to add for one fit

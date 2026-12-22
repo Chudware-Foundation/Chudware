@@ -169,6 +169,7 @@ class CheckContext:
     _bridges: dict | None = None
     _enclosed: tuple[float, float] | None = None
     _inaccessible: dict | None = None
+    _walls: tuple | None = None
 
     @property
     def limit(self) -> int:
@@ -180,6 +181,19 @@ class CheckContext:
             diag = np.linalg.norm(self.geom.bounds[1, :2] - self.geom.bounds[0, :2])
             self._peel = depth_peel(self.geom, cell=max(0.25, diag / 400))
         return self._peel
+
+    @property
+    def walls(self):
+        """(points, normals, triangle ids, area weights, native wall measurement)."""
+        if self._walls is None:
+            points, normals, tids, weights = surface_samples(self.geom)
+            self._walls = (points, normals, tids, weights, core_bridge.call("mesh_wall_thickness", {
+                "vertices": self.geom.vertices.ravel().tolist(),
+                "triangles": self.geom.mesh.triangles.ravel().tolist(),
+                "points": points.ravel().tolist(),
+                "normals": normals.ravel().tolist(),
+            }))
+        return self._walls
 
     @property
     def vox(self):
@@ -296,13 +310,7 @@ class CheckContext:
 
 def min_wall(ctx: CheckContext) -> dict:
     g, p = ctx.geom, ctx.params
-    points, normals, tids, weights = surface_samples(g)
-    measured = core_bridge.call("mesh_wall_thickness", {
-        "vertices": g.vertices.ravel().tolist(),
-        "triangles": g.mesh.triangles.ravel().tolist(),
-        "points": points.ravel().tolist(),
-        "normals": normals.ravel().tolist(),
-    })
+    points, normals, tids, weights, measured = ctx.walls
     thickness = np.asarray(measured["thickness"], dtype=float)
     opposing = np.asarray(measured["opposing_cos"], dtype=float)
     finite = np.isfinite(thickness)
@@ -442,7 +450,8 @@ def bridge_data(ctx: CheckContext) -> dict:
             cantilever[ids] = anchor_distance.reshape(-1)[peel.cells[ids]]
             spans[ids] = local
             bridge[ids] = np.isfinite(local)
-            accepted[ids] = local <= 2 * p.max_bridge_mm + 1e-6
+            # A plastic bridge sags before it fails; a metal one has one published limit.
+            accepted[ids] = local <= (2 if p.process == "fdm" else 1) * p.max_bridge_mm + 1e-6
     ctx._bridges = {"accepted": accepted, "bridge": bridge, "spans": spans, "cantilever": cantilever}
     return ctx._bridges
 
@@ -475,7 +484,7 @@ def support_data(ctx: CheckContext) -> dict:
     peel, g, p = ctx.peel, ctx.geom, ctx.params
     active = getattr(peel, "_active_surface", np.ones(len(peel.z), dtype=bool))
     needed = ((ctx.angles[peel.tri] > p.overhang_max_deg + 1e-6) & ~ctx.bed_contact[peel.tri] & active)
-    if p.process == "fdm":
+    if p.process in ("fdm", "dmls"):
         needed &= ~bridge_data(ctx)["accepted"]
         needed &= ~np.isin(peel.tri, ctx.small_horizontal)
     scale = float(g.bounds[1, 2] + 1)
@@ -536,7 +545,8 @@ def overhang(ctx: CheckContext) -> dict:
         angle = float(ctx.angles[group].max())
         region_area = float(np.sum(g.areas[group] * fraction[group]))
         # Same rule as the row status, applied to this region alone.
-        region_status = ("fail" if region_area > 1.0 or np.isin(group, fail_tids).any() else
+        region_status = ("warn" if p.process == "dmls" else
+                         "fail" if region_area > 1.0 or np.isin(group, fail_tids).any() else
                          "warn" if region_area > 1e-5 else "pass")
         regions.append(ctx.region(group, area_mm2=region_area, max_angle_deg=angle, z_mm=z,
                                   status=region_status))
@@ -554,7 +564,10 @@ def overhang(ctx: CheckContext) -> dict:
     # Any downward area above 1 mm² that needs support is a design failure (dfm_check's
     # long-standing contract); slivers below it are advice. Ceilings and cantilevers that
     # cannot even bridge fail regardless of area.
-    status = "fail" if ceiling_fail or area > 1.0 else "warn" if area > 1e-5 else "pass"
+    # Metal parts are normally printed on supports that the supplier removes: a cost and a
+    # rough face, not a defect. The support check fails the ones no tool can reach.
+    status = ("warn" if p.process == "dmls" and area > 1e-5 else
+              "fail" if ceiling_fail or area > 1.0 else "warn" if area > 1e-5 else "pass")
     return row("overhang", status,
                f"{area:.1f} mm2 needs support above {p.overhang_max_deg:g} deg from vertical (bridges and bed contact excluded).",
                {"area_mm2": area, "face_count": len(regions),
@@ -729,7 +742,7 @@ def small_holes(ctx: CheckContext) -> dict:
         d = 2*h["radius"]
         vertical = abs(h["axis"][2]) >= math.cos(math.radians(15))
         horizontal = abs(h["axis"][2]) <= math.sin(math.radians(15))
-        status = "fail" if vertical and d < p.min_hole_mm else "warn" if vertical and d < p.small_hole_warn_mm else "pass"
+        status = "fail" if (vertical or p.process == "dmls") and d < p.min_hole_mm - 1e-6 else "warn" if vertical and d < p.small_hole_warn_mm else "pass"
         if horizontal and d > p.teardrop_hole_mm:
             # Overhang row already owns the crown warning, avoid duplicate design alarms.
             if not np.any(np.isin(ctx.peel.tri[support_data(ctx)["needed"]], h["tids"])):
@@ -741,7 +754,8 @@ def small_holes(ctx: CheckContext) -> dict:
     status = "fail" if any(r["status"] == "fail" for r in regions) else "warn" if regions else "pass"
     fixes = []
     if regions:
-        fixes = ["vertical holes print ~0.1-0.2 mm undersize; size +0.2 mm or drill",
+        fixes = ["enlarge the hole, or leave it out of the print and drill it afterwards" if p.process == "dmls" else
+                 "vertical holes print ~0.1-0.2 mm undersize; size +0.2 mm or drill",
                  "use teardrop/diamond profiles for large horizontal holes"]
     return row("small_holes", status, f"{len(ctx.holes)} cylindrical holes evaluated; {len(regions)} below printability thresholds.",
                {"holes": len(ctx.holes), "problem_holes": len(regions)},
@@ -762,7 +776,7 @@ def internal_voids(ctx: CheckContext) -> dict:
         trapped_in = np.bincount(labels[ctx._inaccessible["mask"]], minlength=len(sizes)) * vox.cell**3
 
     def cavity_status(label: int) -> str:
-        return "fail" if p.process in ("sla", "sls", "mjf") or _trapped(float(trapped_in[label]), vox.cell) else "warn"
+        return "fail" if p.process in ("sla", "sls", "mjf", "dmls") or _trapped(float(trapped_in[label]), vox.cell) else "warn"
 
     # The row fails on a cavity that traps support, not on crumbs summed across the part.
     trapped = any(cavity_status(label) == "fail" for label in sealed)
@@ -803,9 +817,9 @@ def internal_voids(ctx: CheckContext) -> dict:
                                        classification="floating_body", status="fail"))
     shown, omitted = _ranked(floating + regions, ctx.limit, lambda r: -r["volume_mm3"])
     omitted += len(sealed) - len(regions)
-    status = ("fail" if floating or (len(sealed) and p.process in ("sla", "sls", "mjf")) or trapped
+    status = ("fail" if floating or (len(sealed) and p.process in ("sla", "sls", "mjf", "dmls")) or trapped
               else "warn" if len(sealed) else "pass")
-    fix = ["Add appropriately sized escape openings for trapped resin or powder; consult the process provider."] if len(sealed) and p.process in ("sla", "sls", "mjf") else []
+    fix = ["Add appropriately sized escape openings for trapped resin or powder; consult the process provider."] if len(sealed) and p.process in ("sla", "sls", "mjf", "dmls") else []
     if len(sealed) and p.process == "fdm":
         fix.append("sealed cavity: make ceiling bridgeable, split part, or add a support-removal access opening")
     if floating:
@@ -853,6 +867,15 @@ def build_volume(ctx: CheckContext) -> dict:
     p,g = ctx.params,ctx.geom
     if p.bed_size_mm is None:
         return row("build_volume","not_applicable","No printable bed size supplied.")
+    if p.process == "dmls":
+        # The supplier picks the print orientation, so any way up that fits will do.
+        size, limit = np.sort(g.bounds[1]-g.bounds[0]), np.sort(p.bed_size_mm)
+        fits = bool(np.all(size <= limit+1e-6))
+        return row("build_volume", "pass" if fits else "fail",
+                   f"Part {size[2]:.1f} x {size[1]:.1f} x {size[0]:.1f} mm; build envelope {limit[2]:g} x {limit[1]:g} x {limit[0]:g} mm.",
+                   {"fits_bed": fits, "size_mm": size, "overflow_mm": np.maximum(size-limit, 0)},
+                   {"bed_size_mm": p.bed_size_mm},
+                   fix=[] if fits else ["split the part into bolted or welded pieces, or choose a supplier with a larger machine"])
     yaw,footprint,fits = best_bed_yaw(g,p)
     height = float(g.bounds[1,2])
     overflow = np.maximum(np.array([*footprint,height])-np.array(p.bed_size_mm),0)

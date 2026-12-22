@@ -1423,6 +1423,14 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
   preview controlling feature/sketch edits. Each verified proposal is rebuilt and
   remeasured on an internal clone, with before/after thickness and side effects.
   No edit is applied automatically; review fit, geometry and loading before applying.
+  METAL 3D PRINTING (DMLS/SLM), before paying an online supplier:
+    set_process(process="dmls", supplier="protolabs|xometry|materialise|jlc3dp|pcbway",
+    material="316L"), then dfm_check(critical_dims=[{name, nominal_mm, tol_mm or fit:"H7",
+    feature:"hole"|"shaft", ra_um?, machined?}]). List every size that must fit; [] when none
+    does. A size the supplier cannot hold as printed fails until you mark it machined:true
+    (then leave stock on that face and tell the supplier). Without supplier, limits are the
+    strictest published and tolerance rows name who can hold each size. Limits are the
+    suppliers' published guidance, not a quote; the supplier's own review still decides.
   For molding specify pull_dir=[x,y,z] to evaluate release in the intended direction.
   DFM evaluates available feature sizes and reports unsupported evidence as not_evaluated,
   not a pass. Open concave fillet patches are not complete holes; split cylindrical bore
