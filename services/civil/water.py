@@ -662,6 +662,12 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
                 raise CivilError("tank_volume_out_of_bounds", element_id=ident)
         t += dt
         initial = timestep
+    low = min(((node["pressure_m"], ident, step["t_s"]) for step in timesteps
+               for ident, node in step["nodes"].items() if ident in junctions), default=None)
+    if low is not None and low[0] < 0:
+        warn.append(f"Junction {low[1]} falls {-low[0]:.1f} m below atmospheric pressure at t={low[2]:g} s" +
+                    ("; water boils near 10 m below, so this flow cannot be delivered." if low[0] < -10 else
+                     ": the main can draw in contamination or collapse, and high points between nodes are lower still."))
     for entry in net.get("epanet_passthrough", []):
         if entry.get("active"):
             warn.append(f"EPANET [{entry['section']}] preserved but not analyzed (non-hydraulic section).")
