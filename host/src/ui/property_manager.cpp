@@ -2311,7 +2311,7 @@ static const char* formDescription(const char* type) {
     if (!type) return "";
     if (std::strcmp(type, "box")      == 0) return "Create a rectangular solid at the origin.";
     if (std::strcmp(type, "cylinder") == 0) return "Create a cylinder at the origin.";
-    if (std::strcmp(type, "extrude")  == 0) return "Extrude a sketch profile along its normal.";
+    if (std::strcmp(type, "extrude")  == 0) return "Extrude a sketch or flat face along its normal.";
     if (std::strcmp(type, "revolve")  == 0) return "Revolve a profile around an axis.";
     if (std::strcmp(type, "fillet")   == 0) return "Round selected edges with a constant or variable radius.";
     if (std::strcmp(type, "chamfer")  == 0) return "Bevel selected edges by distance.";

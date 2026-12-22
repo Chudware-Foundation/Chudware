@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,7 +55,7 @@ void selectionActionsTick(AppState& st) {
         }
         return ok;
     };
-    if (pipingNow() - s.started > 60.0) {
+    if (pipingNow() - s.started > 90.0) {
         check("timeout", false, {{"hover", int(st.hover.kind)}, {"yaw", st.yaw}, {"pitch", st.pitch}});
         return;
     }
@@ -142,7 +143,7 @@ void selectionActionsTick(AppState& st) {
             if (pipingNow() - s.since > 10.0) check("face_sketch_enabled", false);
             return;
         }
-        if (!check("flat_face_actions", row("Normal To") && row("Measure") && row("View") &&
+        if (!check("flat_face_actions", row("Extrude") && row("Normal To") && row("Measure") && row("View") &&
                        !row("Fillet") && !row("View Orientation"))) return;
         shoot("face_menu"); next(); return;
     case 3:
@@ -187,7 +188,8 @@ void selectionActionsTick(AppState& st) {
         return;
     case 13:
         if (st.selection.empty() || st.selection.items().back().pending_resolve) return;
-        if (!check("curved_face_actions", !row("Sketch") && row("Normal To") && row("Measure")))
+        if (!check("curved_face_actions", !row("Sketch") && !row("Extrude") && row("Normal To") &&
+                       row("Measure")))
             return;
         shoot("curved_face_menu"); next(); return;
     case 14:
@@ -215,26 +217,86 @@ void selectionActionsTick(AppState& st) {
         st.propertyManager->cancelEdits(st);
         st.selection.clear();
         next(30); return;
-    // One flat View list replaces three submenus.
+    // Extrude uses the picked face itself as its profile, for a boss and for a cut.
     case 20:
-        if (rightClickModel({20, -12, 10}, render::PickKind::Face)) next();
+        if (rightClickModel({10, -20, 0}, render::PickKind::Face)) next();
         return;
     case 21:
-        if (clickRow("View")) next();
+        if (!s.input.phase && (!row("Extrude") || !row("Extrude")->value("enabled", false))) {
+            if (pipingNow() - s.since > 10.0) check("face_extrude_enabled", false);
+            return;
+        }
+        if (clickRow("Extrude")) next(20);
         return;
     case 22:
+    case 25: {
+        const auto& pm = *st.propertyManager;
+        if ((pm.previewPending() || !pm.hasPreviewTarget()) && pm.previewError().empty() &&
+            pipingNow() - s.since < 15.0) return;
+        const auto picks = pm.profilePicks();
+        const bool cut = s.step == 25;
+        float front = 0;  // the front face starts at y = -20 and moves by the 10 mm depth
+        for (const auto& face : st.faceBBoxCache) front = std::min(front, face.second[1]);
+        if (!check(cut ? "extrude_cut_previews_into_the_body" : "extrude_boss_previews_off_the_face",
+                   pm.activeFormType() == "extrude" && pm.hasPreviewTarget() &&
+                       pm.previewError().empty() && picks.size() == 1 &&
+                       picks.front().value("kind", std::string()) == "face" &&
+                       std::abs(front - (cut ? -10.0f : -30.0f)) < 0.01f,
+                   {{"error", pm.previewError()}, {"form", pm.activeFormType()},
+                    {"picks", picks}, {"front", front}})) return;
+        next(30); return;
+    }
+    case 23:
+        shoot("extrude_boss_form"); next(); return;
+    case 24: {
+        const auto* item = shotItem("Cut", true);
+        if (s.input.phase ? s.input.click(s.input.point) : item && s.input.click(shotPoint(*item)))
+            next(20);
+        return;
+    }
+    case 26:
+        shoot("extrude_cut_form"); next(); return;
+    case 27: {
+        const auto* ok = shotItem("##pm_ok", true);
+        if (s.input.phase ? s.input.click(s.input.point) : ok && s.input.click(shotPoint(*ok))) next();
+        return;
+    }
+    case 28: {
+        if (st.propertyManager->active() && pipingNow() - s.since < 15.0) return;
+        const auto& status = st.docMirror.featureStatus();
+        if (!check("extrude_from_a_face_builds",
+                   !st.propertyManager->active() && status.is_array() && status.size() == 3 &&
+                       status.back().value("ok", false),
+                   {{"status", status}})) return;
+        next(); return;
+    }
+    case 29: {
+        const auto undone = st.docMirror.undo(st.worker);
+        if (!check("undo_extrude", undone.ok && st.loadDocMesh(undone.aicm_path, err),
+                   {{"error", undone.error_message}, {"mesh", err}})) return;
+        st.selection.clear();
+        next(30); return;
+    }
+    // One flat View list replaces three submenus.
+    case 30:
+        if (rightClickModel({20, -12, 10}, render::PickKind::Face)) next();
+        return;
+    case 31:
+        if (clickRow("View")) next();
+        return;
+    case 32:
         if (!check("view_list_is_flat", shotItem("Isometric", true, "##Menu_") &&
                        shotItem("Wireframe", true, "##Menu_") &&
                        shotItem("Origin Triad", true, "##Menu_"))) return;
         shoot("view_menu"); next(); return;
-    case 23:
+    case 33:
         if (closeMenu()) next();
         return;
-    case 24:
+    case 34:
         if (!check("click_beside_closes_the_menu",
                    !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))) return;
         next(); return;
-    case 25: {
+    case 35: {
         // The heads-up buttons share one label; Measure is the rightmost.
         if (s.input.phase) { if (s.input.click(s.input.point)) next(); return; }
         ImVec2 at(-1, 0);
@@ -244,35 +306,35 @@ void selectionActionsTick(AppState& st) {
         if (at.x < 0) { check("heads_up_measure_button", false); return; }
         s.input.click(at); return;
     }
-    case 26:
+    case 36:
         if (!check("measure_button_opens_measure",
                    st.evaluateDialogs->openWindowKind() == "measure")) return;
         shoot("measure_button"); next(); return;
     // Ctrl+digit turns the view and never leaves Model; Alt+digit switches from anywhere.
-    case 27:
+    case 37:
         if (ctrl(ImGuiKey_5)) next(60);
         return;
-    case 28:
+    case 38:
         if (!check("ctrl_5_is_top_view", st.activeWorkspace == WS::Model && st.pitch > 85.0f,
                    {{"pitch", st.pitch}, {"workspace", int(st.activeWorkspace)}})) return;
         next(); return;
-    case 29:
+    case 39:
         if (alt(ImGuiKey_4)) next();
         return;
-    case 30:
+    case 40:
         if (!check("alt_4_opens_electronics", st.activeWorkspace == WS::Electronics)) return;
         next(); return;
-    case 31:
+    case 41:
         if (ctrl(ImGuiKey_6)) next();
         return;
-    case 32:
+    case 42:
         if (!check("ctrl_6_without_a_3d_view_opens_plm", st.activeWorkspace == WS::PLM)) return;
         next(); return;
-    case 33:
+    case 43:
         st.shotWorkspacePin = -1;  // captures otherwise hold the last workspace but Model
         if (alt(ImGuiKey_1)) next(30);
         return;
-    case 34: {
+    case 44: {
         if (!check("alt_1_opens_model", st.activeWorkspace == WS::Model,
                    {{"workspace", int(st.activeWorkspace)}, {"typing", ImGui::GetIO().WantTextInput},
                     {"last_step_took", pipingNow() - s.since}})) return;
@@ -292,42 +354,42 @@ void selectionActionsTick(AppState& st) {
         st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
         next(30); return;
     }
-    case 35:
-    case 39:
-        if (rightClickModel({100, -12, 10}, render::PickKind::Face)) next();
-        return;
-    case 36:
-        if (!check("component_actions", row("Mate") && row("Isolate") && row("Hide Component") &&
-                       !row("Edit Mates") && !row("Sketch"))) return;
-        shoot("component_menu"); next(); return;
-    case 37:
-        if (clickRow("Isolate")) next();
-        return;
-    case 38:
-        if (!check("isolate_leaves_one_component", shownBodies() == 1,
-                   {{"visible", shownBodies()}})) return;
-        shoot("component_isolated"); next(); return;
-    case 40:
-        if (clickRow("Exit Isolate")) next();
-        return;
-    case 41:
-        if (!check("exit_isolate_shows_all", shownBodies() == 2, {{"visible", shownBodies()}})) return;
-        next(); return;
-    case 42:
-        if (s.input.key(ImGuiKey_S)) next();
-        return;
-    case 43:
-        shoot("assembly_s_bar"); next(); return;
-    case 44:
-        if (s.input.key(ImGuiKey_Escape)) next();
-        return;
     case 45:
+    case 49:
         if (rightClickModel({100, -12, 10}, render::PickKind::Face)) next();
         return;
     case 46:
+        if (!check("component_actions", row("Mate") && row("Isolate") && row("Hide Component") &&
+                       !row("Edit Mates") && !row("Sketch"))) return;
+        shoot("component_menu"); next(); return;
+    case 47:
+        if (clickRow("Isolate")) next();
+        return;
+    case 48:
+        if (!check("isolate_leaves_one_component", shownBodies() == 1,
+                   {{"visible", shownBodies()}})) return;
+        shoot("component_isolated"); next(); return;
+    case 50:
+        if (clickRow("Exit Isolate")) next();
+        return;
+    case 51:
+        if (!check("exit_isolate_shows_all", shownBodies() == 2, {{"visible", shownBodies()}})) return;
+        next(); return;
+    case 52:
+        if (s.input.key(ImGuiKey_S)) next();
+        return;
+    case 53:
+        shoot("assembly_s_bar"); next(); return;
+    case 54:
+        if (s.input.key(ImGuiKey_Escape)) next();
+        return;
+    case 55:
+        if (rightClickModel({100, -12, 10}, render::PickKind::Face)) next();
+        return;
+    case 56:
         if (clickRow("Mate")) next();
         return;
-    case 47:
+    case 57:
         if (!check("mate_opens_the_mate_form", st.asmPanels->mateFormActive())) return;
         s.done = true; return;
     }

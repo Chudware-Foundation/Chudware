@@ -31,10 +31,13 @@ Right-click part of the model for the commands that use it:
 
 | Right-click | First in the menu |
 |---|---|
-| Flat face | **Sketch**, **Normal To**, **Measure** |
+| Flat face | **Sketch**, **Extrude**, **Normal To**, **Measure** |
 | Curved face | **Normal To**, **Measure** |
 | Edge | **Fillet**, **Chamfer**, **Measure** |
 | Component in an assembly | **Mate**, **Isolate**, **Hide Component** |
+
+**Extrude** on a flat face uses the whole face as the profile, so no sketch is needed. In the form,
+**Boss** adds material away from the face and **Cut** removes it into the body.
 
 **Isolate** hides every other component; **Exit Isolate** shows them all again. Orientation, display
 style and hide/show are together under **View**, and on the toolbar above the model, which also has

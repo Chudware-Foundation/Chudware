@@ -794,7 +794,7 @@ static const char* ribbon_tipFor(const char* cmd_id) {
     struct T { const char* id; const char* tip; };
     static const T tips[] = {
         {"sketch_new",        "Start a 2D sketch on a plane or planar face."},
-        {"extrude_boss",      "Add material by extruding a sketch into a solid."},
+        {"extrude_boss",      "Add material by extruding a sketch or flat face."},
         {"extrude_cut",       "Remove material by extruding a sketch through the body."},
         {"revolve_boss",      "Add material by revolving a sketch around an axis."},
         {"revolve_cut",       "Remove material by revolving a sketch around an axis."},
