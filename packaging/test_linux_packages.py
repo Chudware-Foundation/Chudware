@@ -173,6 +173,8 @@ def _make_appdir(
     os.chmod(root / "usr/bin/chudware", 0o755)
     (root / "usr/bin/chudware-hostd").write_bytes(binary)
     os.chmod(root / "usr/bin/chudware-hostd", 0o755)
+    (root / "usr/bin/chrome-sandbox").write_bytes(binary)
+    os.chmod(root / "usr/bin/chrome-sandbox", 0o755)
     (root / "usr/lib/chudware-shape-build-worker").write_bytes(binary)
     os.chmod(root / "usr/lib/chudware-shape-build-worker", 0o755)
     # Bundled beside the engine: its soname must be subtracted from the external set.
@@ -646,6 +648,18 @@ def test_payload_bytes_and_modes_survive_packaging(appdir: Path, deb: Path, tmp_
         source, target = appdir / relative, payload / relative
         assert target.read_bytes() == source.read_bytes(), f"{relative} changed"
         assert target.stat().st_mode & 0o7777 == source.stat().st_mode & 0o7777
+
+
+def test_only_the_browser_sandbox_helper_is_setuid_root(built: Path, deb: Path) -> None:
+    """Chromium refuses the helper unless root owns it and its mode is 4755."""
+    members = dict(_ar_members(deb))
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.xz"]), mode="r:xz") as data:
+        special = {(member.name, member.uid, member.mode) for member in data if member.mode & 0o7000}
+    assert special == {("./opt/chudware/usr/bin/chrome-sandbox", 0, 0o4755)}
+    if shutil.which("rpmbuild"):
+        package = built / artifact_names.canonical_artifact(PRERELEASE, "linux", "x86_64", "rpm")
+        files = _rpm_query(package, "--queryformat", "[%{FILENAMES} %{FILEUSERNAME} %{FILEMODES:octal}\n]")
+        assert "/opt/chudware/usr/bin/chrome-sandbox root 104755" in files.splitlines()
 
 
 def test_tarball_is_the_same_sysroot_tree(built: Path, deb: Path) -> None:

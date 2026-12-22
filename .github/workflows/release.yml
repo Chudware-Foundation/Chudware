@@ -692,13 +692,17 @@ jobs:
             -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" -Version $env:RELEASE_VERSION
 
       - name: Collect the programs for signing
-        # Only Chudware's own. Third-party DLLs ship as their authors built them.
+        # Only Chudware's own, and the one CEF file its launcher checks. Other third-party
+        # DLLs ship as their authors built them.
         if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         run: |
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-programs'
           New-Item -ItemType Directory -Force -Path $unsigned | Out-Null
-          foreach ($name in 'chudware.exe', 'chudware-hostd.exe', 'chudware_cef_helper.exe',
+          # chudware.exe starts only when it, chudware.dll and chrome_elf.dll are all signed
+          # with the same certificate, or none of them is (docs/design/cef_webview.md).
+          foreach ($name in 'chudware.exe', 'chudware.dll', 'chudware_cef_helper.dll',
+                            'chrome_elf.dll', 'chudware-hostd.exe',
                             'chudware-shape-build-worker.exe',
                             'chudware-update-helper.exe', 'chudware-uninstall-helper.exe',
                             'libchudware.dll', 'libchudware_3dm.dll') {
