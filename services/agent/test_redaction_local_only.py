@@ -57,6 +57,19 @@ def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(settings, c
     assert all(word in str(refused.value) for word in words)
 
 
+@pytest.mark.parametrize("mode", [REDACT, {"offline_mode": True}])
+@pytest.mark.parametrize("provider", ["ollama", "lm-studio", "llama.cpp"])
+def test_a_local_model_is_accepted_under_the_runtimes_own_name(settings, monkeypatch, mode, provider):
+    for name in ("LM_STUDIO_BASE_URL", "LLAMA_CPP_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    settings.update(mode)
+    chosen = {"provider": provider, "model": "m"}
+    assert resolve_model_and_effort("x", chosen, dict(settings), None)[1] == provider
+    assert role_models.cloud_refusal(provider) is None
+    monkeypatch.setenv("LM_STUDIO_BASE_URL", "http://192.0.2.1:1234/v1")
+    assert role_models.cloud_refusal("lm-studio") is not None
+
+
 def test_the_runtime_cannot_reach_the_network_in_redaction_mode(settings, host):
     settings.update(REDACT)
     result, _ = run(host, "a", "a1", settings=dict(provider="ollama", model="qwen3"))

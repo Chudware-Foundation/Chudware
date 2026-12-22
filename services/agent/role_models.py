@@ -1577,6 +1577,7 @@ def runtime_provider_is_local(provider, cfg) -> bool:
     only the provider's name and finds the server itself, so ``openai`` always means OpenAI
     there, whatever ``base_url`` Chudware's own config has."""
     name = str(provider).lower()
+    name = _RUNTIME_LOCAL_NAMES.get(name, name)
     if name == "openai" or not _auto_local_provider(provider, cfg):
         return False
     return all(is_loopback(urlparse(value if "://" in value else f"http://{value}").hostname)
@@ -1584,9 +1585,14 @@ def runtime_provider_is_local(provider, cfg) -> bool:
                              for key in _RUNTIME_SERVER_VARIABLES.get(name, ())) if value)
 
 
+# The agent runtime's names for the local servers this module calls lmstudio and llamacpp.
+_RUNTIME_LOCAL_NAMES = {"lm-studio": "lmstudio", "llama.cpp": "llamacpp", "llama-cpp": "llamacpp"}
+
+
 def _auto_local_provider(provider, cfg, base_url=None):
     # Frozen offline table: cloud provider ids never become local by URL alone.
     name = str(provider).lower()
+    name = _RUNTIME_LOCAL_NAMES.get(name, name)
     if name in ("mock", "mock-roles", "base"):
         return True
     if name not in ("openai", "llamacpp", "lmstudio", "ollama", "vllm"):
