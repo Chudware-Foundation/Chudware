@@ -2972,6 +2972,7 @@ json doc_rebuild(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     if (s.is_assembly()) {
+        retry_failed_components();
         ensure_assembly_current(s, true);
         json response = ops_response_assembly(s, json::object());
         write_back_clean_rebuild(s, response);

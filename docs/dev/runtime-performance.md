@@ -255,6 +255,11 @@ until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
 
+A part that fails to rebuild is remembered like one that loads, until its file changes
+or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
+also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
+every mate solve take 22 s; a solve now takes 15 ms.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and

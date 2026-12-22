@@ -3563,6 +3563,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
             // No saved assembly display was consumed: this response is built
             // synchronously. Component build states can still mark it unverified.
             stored.cache_trust = "verified";
+            retry_failed_components();
             rebuild_assembly(stored);
             resp = ops_response_assembly(stored, json::object());
             warm = true;
