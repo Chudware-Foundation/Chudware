@@ -27,6 +27,11 @@ namespace sim {
 void exportReport(AppState& st, const nlohmann::json& study, const nlohmann::json& result,
                   const nlohmann::json& probes = nullptr, const nlohmann::json& plots = nullptr);
 
+// A study write advances the document revision without a new model. The engine tells only the
+// other clients, so call this with the revision a write returned; otherwise the next model edit
+// or face pick is refused as stale.
+void catchUpStudyRevision(AppState& st, const std::string& docId, int revision);
+
 // ---- JSON accessors -----------------------------------------------------------------------------
 // All of them tolerate a non-object `o` (and a missing / wrong-typed member): they never throw.
 //
