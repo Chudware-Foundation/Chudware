@@ -655,10 +655,14 @@ private:
 
 void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
     Handle(IMeshTools_MeshAlgoFactory) factory;
+    // Delabella is chosen only where long double is wider (see below). Elsewhere it must not
+    // even be compiled: its template calls BRepMesh_Delaun members OCCT's DLL does not export.
+#if LDBL_MANT_DIG > DBL_MANT_DIG
     if (params.MeshAlgo == IMeshTools_MeshAlgoType_Delabella)
         factory = new DisplayMeshFactory<BRepMesh_DelabellaMeshAlgoFactory,
                                          BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>;
     else
+#endif
         factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo>;
     Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
     context->SetFaceDiscret(new BRepMesh_FaceDiscret(factory));
