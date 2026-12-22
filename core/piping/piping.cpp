@@ -209,7 +209,7 @@ ojson m_piping_operating_point(const ojson& params) {
                            get(params, "doc"), get(params, "boundary"), get(params, "fluid"),
                            get(params, "q_ref_m3h"), get(params, "npshr_curve"),
                            get(params, "suction"),
-                           speed.is_number() ? speed.get<double>() : kCurveOwnSpeed);
+                           speed.is_number() ? speed.get<double>() : kCurveOwnSpeed, get(params, "bep"));
 }
 
 ojson m_piping_fluid(const ojson& params) {

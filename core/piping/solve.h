@@ -61,18 +61,20 @@ ojson pressure_drop_report(const ojson& doc, const ojson& result = nullptr,
 // sim layer can take it as a callback (sim::PipeRunLossFn).
 // {ok, run_id, inner_dia_mm, velocity_ms, reynolds, friction_factor, roughness_mm,
 //  material_roughness_mm, dynamic_pressure_pa, centreline_length_mm, bend_radius_mm, bends,
-//  friction_pa, fittings:[{id,type,K,method,dp_pa}], fittings_K, fittings_pa, total_pa}
+//  friction_pa, fittings:[{id,type,K,method,dp_pa}], fittings_K, fittings_pa, total_pa,
+//  warnings}
 //  | {ok:false, reason, hint}.
 nlohmann::json run_loss_1d(const nlohmann::json& doc, const std::string& run_id, double rho,
                            double mu, double flow_m3s, double roughness_mm);
 
 // Pump duty point + NPSH margin. pump_curve: CSV text/path or a
 // load_pump_curve result. system: {"static_head_m", "k"}; derived from
-// doc+boundary when omitted.
+// doc+boundary when omitted. bep {flow_m3h, head_m, speed_rpm, stages} is the pump's water best-
+// efficiency point; with it the curve is corrected for the fluid's viscosity (ANSI/HI 9.6.7).
 ojson operating_point(const ojson& pump_curve, const ojson& system = nullptr,
                       const ojson& doc = nullptr, const ojson& boundary = nullptr,
                       const ojson& fluid = nullptr, const ojson& q_ref_m3h = nullptr,
                       const ojson& npshr_curve = nullptr, const ojson& suction = nullptr,
-                      double speed_ratio = kCurveOwnSpeed);
+                      double speed_ratio = kCurveOwnSpeed, const ojson& bep = nullptr);
 
 }  // namespace chudware::piping

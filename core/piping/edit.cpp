@@ -412,6 +412,7 @@ struct Editor {
             auto base=doc["runs"].empty() ? new_pipe_run("r1",path,2,"40") : doc["runs"].front();
             base["path"]=path; base["id"]=next_id(doc,"r"); base["name"]=op.value("name",std::string("Run"));
             base["suppressed"]=false; base["bore_mm"]=nullptr;
+            if(op.contains("roughness_mm")) base["roughness_mm"]=op["roughness_mm"];
             if(base.value("material",ojson(nullptr)).is_null()) base["material"]=doc.value("material",ojson("A106-B"));
             if(!op.contains("bend_radius")) {
                 auto defaults=op; defaults["bend_radius"]=radius(base); spec(base,defaults);

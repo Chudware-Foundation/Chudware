@@ -145,6 +145,7 @@ struct NetCtx {
     std::vector<Node> nodes;
     std::vector<Link> links;
     std::vector<Tee> tees;
+    std::vector<Tee> fixed_tees;  // at a boundary or a crossing: plain K on each leg, see tee_warnings
     std::vector<std::string> warnings;
 };
 
@@ -494,11 +495,12 @@ std::array<double, 3> tee_split_loss(const std::array<double, 3>& q, const std::
     if (c == 2) {  // all of it in the branch: the two through legs are opposed
         for (int i = 0; i < 2; ++i) {
             const double v = std::abs(q[i]) / area[i];
-            // Combining is the momentum balance along the branch, K = 1 + (v/vc)². Dividing
-            // takes Idelchik's form 1 + 0.3 (v/vc)², which meets Crane's 1.3 at full flow.
+            // Combining is the momentum balance along the branch, K = 1 + (v/vc)². Dividing has
+            // no published source behind it here: 1 + 0.3 (v/vc)² is Idelchik's form as
+            // remembered, chosen because it meets Crane's 1.3 at full flow. tee_warnings says so.
             loss[i] = sign * half * (1 + (dividing ? 0.3 : 1.0) * (v / vc) * (v / vc));
         }
-        if (method) *method = dividing ? "tee(branch feeds both runs)" : "tee momentum(both runs to branch)";
+        if (method) *method = dividing ? "estimate, no published source: tee(branch feeds both runs)" : "tee momentum(both runs to branch)";
         return loss;
     }
     const double y = std::abs(q[2]) / qc, beta = std::sqrt(area[2] / area[c]);
@@ -599,6 +601,61 @@ void add_tee_breakdown(NetCtx& ctx, const std::function<double(const Link&)>& de
         }
 }
 
+// White's handbook K for flow turning through the branch of a small threaded tee, the highest
+// published value found (Robinson, OSTI 5354448, table 4, 1 in; Crane gives 1.38 there).
+constexpr double kTeeBranchWorst = 1.8;
+
+// Say where a tee's loss is not a published split-dependent one, and how far off it may be.
+// Call with the solved flows; density(link) as in refresh_tees; rho 0 takes it from there too.
+void tee_warnings(NetCtx& ctx, const std::function<double(const Link&)>& density, double rho) {
+    const auto kpa = [&](double loss, const Link& lk) {
+        const double at = rho > 0 ? rho : density(lk);
+        return fmt_g(at * loss / 1000.0, 2);
+    };
+    for (const auto& t : ctx.tees) {
+        const Link& branch = ctx.links[t.link[2]];
+        const double vb = branch.flow / density(branch) / branch.area;
+        double worst = 0.0;
+        for (int i = 0; i < 2; ++i) worst = std::max(worst, kTeeBranchWorst * 0.5 * vb * vb - t.loss[i]);
+        if (t.end[2] * branch.flow >= 0 || t.end[0] * ctx.links[t.link[0]].flow <= 0 ||
+            t.end[1] * ctx.links[t.link[1]].flow <= 0 || worst <= 0)
+            continue;
+        ctx.warnings.push_back("tee " + t.id + ": its branch feeds both runs; that loss is an "
+                               "estimate (K 1.0 to 1.3) with no published source, and a threaded tee "
+                               "may lose up to " + kpa(worst, branch) + " kPa more");
+    }
+    for (const auto& t : ctx.fixed_tees) {
+        std::array<double, 3> q{}, area{}, plain{};
+        double sum = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            const Link& lk = ctx.links[t.link[i]];
+            q[i] = t.end[i] * lk.flow / density(lk);
+            area[i] = lk.area;
+            sum += q[i];
+            for (const auto& kb : lk.kbreak)
+                if (pyutil::py_str(kb["fitting"]) == t.id)
+                    plain[i] = kb["K"].get<double>() * 0.5 * q[i] * std::abs(q[i]) / (area[i] * area[i]);
+        }
+        // The fourth flow has no place in a tee correlation: let it ride with each leg in turn and
+        // take the largest difference in the loss from one leg to another.
+        double worst = 0.0;
+        for (int j = 0; j < 3; ++j) {
+            auto three = q;
+            three[j] -= sum;
+            const auto split = tee_loss(three, area, nullptr);
+            for (int i = 0; i < 3; ++i)
+                worst = std::max(worst, std::abs((split[i] - split[(i + 1) % 3]) -
+                                                 (plain[i] - plain[(i + 1) % 3])));
+        }
+        ctx.warnings.push_back("tee " + t.id + " sits where flow enters, leaves or is held by a boundary, "
+                               "or where another pipe joins; no published tee loss covers that, so each "
+                               "leg takes Crane's fixed K, which may be off by about " +
+                               kpa(worst, ctx.links[t.link[0]]) +
+                               " kPa at these flows. Put the boundary at the end of a short run of its "
+                               "own, away from the tee, for a loss that follows the flow split");
+    }
+}
+
 // From here on the split tees' losses come from refresh_tees, not from a plain K on each leg.
 void split_tees(NetCtx& ctx) {
     for (const auto& t : ctx.tees)
@@ -641,8 +698,10 @@ void collect_tees(NetCtx& ctx) {
             std::count_if(ctx.links.begin(), ctx.links.end(), [&](const Link& lk) {
                 return lk.a == node[0] || lk.b == node[0];
             }) != 3 ||
-            ctx.nodes[node[0]].demand != 0.0 || ctx.nodes[node[0]].fixed)
+            ctx.nodes[node[0]].demand != 0.0 || ctx.nodes[node[0]].fixed) {
+            ctx.fixed_tees.push_back(std::move(t));
             continue;
+        }
         ctx.tees.push_back(std::move(t));
     }
 }
@@ -1272,6 +1331,53 @@ ojson curve_at_speed(ojson curve, double speed) {
     return curve;
 }
 
+// Above this kinematic viscosity (m²/s) a centrifugal pump no longer follows its water curve.
+constexpr double kPumpWaterNu = 1e-5;
+
+// The curve on a liquid of kinematic viscosity nu (m²/s) from the curve on water, by the
+// Hydraulic Institute method (ANSI/HI 9.6.7): B from the water best-efficiency point per stage at
+// the running speed, then flow and head factors. `bep` {flow_m3h, head_m, speed_rpm, stages} is
+// for the speed the curve was measured at. Returns null, or the refusal.
+ojson correct_for_viscosity(ojson& pump, const ojson& bep, double nu) {
+    if (!bep.is_object()) return jerr("pump bep must be an object",
+                                      "bep={'flow_m3h','head_m','speed_rpm','stages':1} on water");
+    const auto positive = [&](const char* key, double def) {
+        const ojson v = bep.value(key, ojson(def));
+        return finite_number(v) && v.get<double>() > 0 ? v.get<double>() : 0.0;
+    };
+    const double r = pump.value("speed_ratio", 1.0), stages = positive("stages", 1.0);
+    const double q = positive("flow_m3h", 0) * r, n = positive("speed_rpm", 0) * r;
+    if (q <= 0 || n <= 0 || stages <= 0 || positive("head_m", 0) <= 0)
+        return jerr("pump bep needs positive flow_m3h, head_m and speed_rpm (and stages)",
+                    "the best-efficiency point of the pump on water, at the speed of its curve");
+    const double h = positive("head_m", 0) * r * r / stages, cst = 1e6 * nu;
+    const double B = 16.5 * std::sqrt(cst) * std::pow(h, 0.0625) /
+                     (std::pow(q, 0.375) * std::pow(n, 0.25));
+    if (B >= 40)
+        return jerr("the liquid is too thick (" + fmt_f(cst, 0) + " cSt, B = " + fmt_f(B, 1) +
+                        ") for the Hydraulic Institute viscosity correction, which stops at B = 40",
+                    "use the maker's measured curve on this liquid, or a positive-displacement pump");
+    const double cq = B <= 1 ? 1.0 : std::exp(-0.165 * std::pow(std::log10(B), 3.15));
+    const double ce = B <= 1 ? 1.0 : std::pow(B, -0.0547 * std::pow(B, 0.69));
+    for (auto& p : pump["points"]) {
+        const double qw = p[0].get<double>();
+        p[1] = p[1].get<double>() * std::max(0.0, 1 - (1 - cq) * std::pow(qw / q, 0.75));
+        p[0] = qw * cq;
+    }
+    pump["shutoff_head"] = pump["points"][0][1];
+    pump["max_flow"] = pump["points"].back()[0];
+    ojson out = {{"method", "ANSI/HI 9.6.7"}, {"viscosity_cst", pyround(cst, 3)},
+                 {"B", pyround(B, 3)}, {"c_q", pyround(cq, 4)}, {"c_h_bep", pyround(cq, 4)},
+                 {"c_eta", pyround(ce, 4)}, {"warnings", ojson::array()}};
+    const double ns = n * std::sqrt(q / 3600) / std::pow(h, 0.75);
+    if (q < 7.2 || q > 280 || h < 9 || h > 130 || cst > 3000 || ns < 6 || ns > 45)
+        out["warnings"].push_back(
+            "the viscosity correction is outside the tests behind it (7.2-280 m³/h, 9-130 m a stage, "
+            "specific speed 6-45, up to 3000 cSt); expect more than its usual error");
+    pump["viscosity_correction"] = std::move(out);
+    return nullptr;
+}
+
 // Pump head (m) and slope d(head)/dQ (m per m³/s) at a flow through the pump (m³/s, negative
 // backwards): piecewise-linear, constant below the first point, and past the last point the
 // last segment carried on (the solve warns there). Never increasing, so a link has one flow.
@@ -1337,6 +1443,9 @@ ojson attach_pumps(NetCtx& ctx, const ojson& pumps) {
         if (pump.is_null() || !pump.value("ok", false)) {
             return pump.is_object() ? pump : jerr("pump missing 'curve'");
         }
+        if (const ojson bep = spec.value("bep", ojson(nullptr)); !bep.is_null())
+            if (ojson err = correct_for_viscosity(pump, bep, lk->mu / lk->rho); !err.is_null())
+                return err;
         pump["sign"] = direction == "b_to_a" ? -1.0 : 1.0;
         lk->pump = std::move(pump);
         attached[run_id] = true;
@@ -1512,12 +1621,15 @@ void refresh_liquid_tees(NetCtx& ctx) {
 // changes with its flow makes it swing; here continuity is linear and holds after one step.
 // drop(l, q, ua, ub) is link l's own equation, (ua − ub) − loss(q) in potential units, without
 // tee losses; tees() refreshes Link::tee_dh from Link::flow. Starts from Link::flow and u.
+// inertia_min > 0 takes implicit time steps instead (see solve_or_march).
 // Returns the iterations used, or 0 when it did not converge.
 int solve_flows_and_potentials(NetCtx& ctx, std::vector<double>& u, const std::map<int, int>& pos,
                                const std::function<double(size_t, double, double, double)>& drop,
-                               const std::function<void()>& tees, int max_iter) {
+                               const std::function<void()>& tees, int max_iter, double inertia_min = 0.0) {
+    double inertia = inertia_min;
     auto& links = ctx.links;
     const size_t nl = links.size(), nf = pos.size(), n = nl + nf;
+    const bool gas = links.front().mass_flow;
     double qs = 1e-15;
     for (const auto& nd : ctx.nodes) qs = std::max(qs, std::abs(nd.demand));
     for (const auto& lk : links) qs = std::max(qs, std::abs(lk.flow));
@@ -1535,7 +1647,10 @@ int solve_flows_and_potentials(NetCtx& ctx, std::vector<double>& u, const std::m
     };
     const auto merit = [&](const std::vector<double>& e) {
         double m = 0.0;
-        for (size_t i = 0; i < n; ++i) m = std::max(m, std::abs(e[i]) / (i < nl ? us : qs));
+        for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(e[i])) return std::numeric_limits<double>::infinity();
+            m = std::max(m, std::abs(e[i]) / (i < nl ? us : qs));
+        }
         return m;
     };
     std::vector<double> e, trial, x;
@@ -1595,18 +1710,56 @@ int solve_flows_and_potentials(NetCtx& ctx, std::vector<double>& u, const std::m
             e[i] *= w;
         }
         const double before = max_abs(e);
+        for (size_t l = 0; l < nl; ++l) J[l][l] -= inertia;
         if (!lu_solve(J, e, x)) return 0;
         const std::vector<double> u0 = u;
         std::vector<double> q0(nl);
         for (size_t l = 0; l < nl; ++l) q0[l] = links[l].flow;
-        for (double factor = 1.0;; factor *= 0.5) {
+        double first = 1.0;
+        if (gas)  // a gas node's potential is its pressure squared: never step through vacuum
+            for (const auto& [node, k] : pos)
+                if (us * x[nl + k] < 0) first = std::min(first, -0.9 * u0[node] / (us * x[nl + k]));
+        for (double factor = first;; factor *= 0.5) {
             for (size_t l = 0; l < nl; ++l) links[l].flow = q0[l] + factor * qs * x[l];
             for (const auto& [node, k] : pos) u[node] = u0[node] + factor * us * x[nl + k];
             residual(trial);
-            if (merit(trial) < before || factor < 0.02) break;
+            if (inertia > 0 || merit(trial) < before || factor < 0.02) break;
+        }
+        if (inertia > 0) {  // longer steps as it settles, never past `inertia_min` while far off
+            const double now = merit(trial), ratio = now / before;
+            inertia *= ratio > 1 ? 2.0 : ratio < 0.5 ? std::max(ratio, 0.1) : 1.0;
+            if (now > 1e-3 || inertia > inertia_min) inertia = inertia_min;
         }
         for (double v : u)
             if (!std::isfinite(v)) return 0;
+    }
+    return 0;
+}
+
+// Newton first. Where a tee's loss falls as its flow rises Newton can circle between two flow
+// patterns; then follow the flow in time from the same start instead, each pipe's water
+// accelerating under its head error, to the steady flow the network settles into.
+constexpr int kFullIterations = 100;  // the default budget; the marching below spends more
+
+int solve_or_march(NetCtx& ctx, std::vector<double>& u, const std::map<int, int>& pos,
+                   const std::function<double(size_t, double, double, double)>& drop,
+                   const std::function<void()>& tees, int max_iter) {
+    const std::vector<double> u0 = u;
+    std::vector<double> q0;
+    for (const auto& lk : ctx.links) q0.push_back(lk.flow);
+    if (const int used = solve_flows_and_potentials(ctx, u, pos, drop, tees, max_iter)) return used;
+    if (max_iter < kFullIterations) return 0;  // the caller capped the work
+    int spent = max_iter;
+    for (const double inertia : {0.1, 1.0, 10.0, 100.0}) {  // shorter time steps each try
+        u = u0;
+        for (size_t l = 0; l < q0.size(); ++l) {
+            ctx.links[l].flow = q0[l];
+            drop(l, q0[l], u[ctx.links[l].a], u[ctx.links[l].b]);  // the tees read its gas state
+        }
+        const int limit = 5 * max_iter;
+        if (const int used = solve_flows_and_potentials(ctx, u, pos, drop, tees, limit, inertia))
+            return spent + used;
+        spent += limit;
     }
     return 0;
 }
@@ -1666,9 +1819,6 @@ double finalize_flows(NetCtx& ctx, const std::vector<double>& H, double mu, doub
         if (!nd.fixed) m = std::max(m, std::abs(imbalance[nd.idx]));
     return m;
 }
-
-// Above this kinematic viscosity (m²/s) a centrifugal pump no longer follows its water curve.
-constexpr double kPumpWaterNu = 1e-5;
 
 // Warn where the static absolute pressure falls below the vapour pressure (or absolute zero):
 // at the nodes, and at every high point along a run, where a siphon breaks first.
@@ -1758,6 +1908,10 @@ ojson assemble_result(const NetCtx& ctx, const std::vector<Node>& nodes,
         const double sign = lk.pump.is_null() ? 0.0 : lk.pump["sign"].get<double>();
         row["pump_head_m"] =
             lk.pump.is_null() ? ojson(0.0) : ojson(pyround(sign * pump_head(lk.pump, sign * q), 3));
+        if (lk.pump.contains("viscosity_correction")) {
+            row["viscosity_correction"] = lk.pump["viscosity_correction"];
+            row["viscosity_correction"].erase("warnings");
+        }
         if (lk.check != 0) row["check_valve"] = lk.closed ? "closed" : "open";
         link_out.push_back(std::move(row));
     }
@@ -1808,10 +1962,15 @@ ojson assemble_result(const NetCtx& ctx, const std::vector<Node>& nodes,
             warnings.push_back("pump on " + lk.id + ": " + fmt_g(through, 4) +
                                " m³/h is below the first point of its curve; the head there is held "
                                "constant");
-        if (lk.mu / rho > kPumpWaterNu)
+        if (lk.pump.contains("viscosity_correction")) {
+            for (const auto& w : lk.pump["viscosity_correction"]["warnings"])
+                warnings.push_back("pump on " + lk.id + ": " + w.get<std::string>());
+        } else if (lk.mu / rho > kPumpWaterNu) {
             warnings.push_back("pump on " + lk.id + ": the fluid is " + fmt_f(1e6 * lk.mu / rho, 0) +
                                " cSt; a curve measured on water overstates head and flow above about "
-                               "10 cSt, so use the maker's viscosity-corrected curve");
+                               "10 cSt. Give the pump's best-efficiency point on water as bep to "
+                               "correct the curve, or use the maker's viscosity-corrected curve");
+        }
     }
     ojson hint = nullptr;
     ojson next_actions = ojson::array();
@@ -2038,7 +2197,7 @@ ojson solve(const ojson& doc, const ojson& boundary, const ojson& fluid,
         };
         converged = false;
         for (int pass = 0; pass < 20 && !converged; ++pass) {
-            const int used = solve_flows_and_potentials(
+            const int used = solve_or_march(
                 ctx, H, pos, drop, [&] { refresh_liquid_tees(ctx); }, max_iter);
             iterations_run += used;
             if (used == 0) break;
@@ -2055,6 +2214,7 @@ ojson solve(const ojson& doc, const ojson& boundary, const ojson& fluid,
         max_imbalance = finalize_flows(ctx, H, mu, rho);
         converged = converged && max_imbalance <= tol_q();
     }
+    if (converged) tee_warnings(ctx, [](const Link&) { return 1.0; }, rho);
     return assemble_result(ctx, nodes, links, H, fl, converged,
                            iterations_run, max_imbalance);
 }
@@ -2110,6 +2270,7 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
     int bends = 0;
     nlohmann::json fittings = nlohmann::json::array();
     double k_sum = 0.0;
+    nlohmann::json warnings = nlohmann::json::array();
     auto add_fitting = [&](const nlohmann::json& id, const std::string& type, double K,
                            const std::string& method) {
         k_sum += K;
@@ -2121,6 +2282,31 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
         if (!k) continue;
         add_fitting(nlohmann::json(lf.ft.value("id", ojson(nullptr))),
                     lf.ft.value("type", std::string()), k->first, k->second);
+        if (!attributed_tee(lf.ft) || k->second.rfind("Crane", 0) != 0) continue;
+        // One pipe alone does not say how the flow splits. Show what the split could make of it.
+        const ojson& tp = lf.ft["params"];
+        const auto area_of = [&](const ojson& id, double fallback) {
+            for (const auto& l : ctx.links)
+                if (ojson(l.id) == id) return l.area;
+            return fallback;
+        };
+        const bool branch = tp["branch_run"] == ojson(run_id);
+        const double a_run = branch ? area_of(tp["run_ids"][0], lk.area) : lk.area;
+        const double beta = std::sqrt((branch ? lk.area : area_of(tp["branch_run"], lk.area)) / a_run);
+        double lo = k->first, hi = k->first;
+        for (int i = 0; i <= 10; ++i) {
+            const double y = branch ? 0.5 + 0.05 * i : 0.05 * i;  // this pipe takes half or more
+            const double ratio = branch ? beta * beta / y : 1 / (1 - y);  // main over own velocity
+            for (const double K : {branch ? tee_dividing_branch(y, beta) : tee_dividing_run(y, beta),
+                                   branch ? tee_combining_branch(y, beta) : tee_combining_run(y)})
+                lo = std::min(lo, K * ratio * ratio), hi = std::max(hi, K * ratio * ratio);
+        }
+        warnings.push_back("tee " + pyutil::py_str(lf.ft.value("id", ojson(nullptr))) + " is given " +
+                           "Crane's fixed K " + fmt_f(k->first, 2) + " (" + fmt_g(k->first * q, 3) +
+                           " Pa) because one pipe alone does not say how the flow splits; with this "
+                           "pipe carrying half the tee's flow or more it is between " + fmt_f(lo, 2) +
+                           " and " + fmt_f(hi, 2) + " (" + fmt_g(lo * q, 3) + " to " +
+                           fmt_g(hi * q, 3) + " Pa). piping_solve uses the solved split");
     }
     // Swept-arc take-out R·tan(θ/2) at each corner: what is left of the straight end legs.
     std::vector<double> takeout(path.size(), 0.0);
@@ -2167,7 +2353,8 @@ nlohmann::json run_loss_1d(const nlohmann::json& doc_in, const std::string& run_
             {"fittings", fittings},
             {"fittings_K", k_sum},
             {"fittings_pa", k_sum * q},
-            {"total_pa", friction_pa + k_sum * q}};
+            {"total_pa", friction_pa + k_sum * q},
+            {"warnings", warnings}};
 }
 
 ojson pressure_drop_report(const ojson& doc, const ojson& result_in,
@@ -2732,10 +2919,11 @@ ojson assemble_gas_result(const NetCtx& ctx, const std::vector<double>& phi,
     fluid_out["rho_std_kgm3"] = pyround(rho_std, 5);
     fluid_out["source"] = fl.value("source", ojson(nullptr));
 
+    const bool asks = std::any_of(nodes.begin(), nodes.end(), [](const Node& nd) { return nd.demand != 0.0; });
     ojson out = ojson::object();
     out["ok"] = converged;
     if (!converged)
-        out["reason"] = choked.empty() ? "gas piping solver did not converge"
+        out["reason"] = choked.empty() || !asks ? "gas piping solver did not converge"
                                        : "the demand is more than the network can pass: " +
                                              choked + " is choked at its largest possible flow";
     out["network_type"] = "gas";
@@ -2949,7 +3137,10 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
 
     double max_imbalance = settle();
     int iterations_run = nfree ? std::min(it, max_iter) : 0;
-    if (nfree && converged && !ctx.tees.empty()) {
+    // Large flows through short pipes leave the pressure differences below what a double can
+    // resolve, so the nodal pass stalls just above the tolerance; with the flows themselves
+    // as unknowns that rounding does not matter.
+    if (nfree && (!converged || !ctx.tees.empty())) {
         split_tees(ctx);
         const auto drop = [&](size_t i, double m, double phi_a, double phi_b) {
             Link& lk = links[i];
@@ -2968,7 +3159,7 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
         };
         converged = false;
         for (int pass = 0; pass < 20 && !converged; ++pass) {
-            const int used = solve_flows_and_potentials(
+            const int used = solve_or_march(
                 ctx, phi, pos, drop,
                 [&] { refresh_tees(ctx, density, scale); },
                 max_iter);
@@ -2987,6 +3178,7 @@ ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid,
         converged = converged && std::isfinite(value) && value > 0;
     converged = converged && std::isfinite(max_imbalance) && max_imbalance <= tolerance();
 
+    if (converged) tee_warnings(ctx, density, 0.0);
     return assemble_gas_result(ctx, phi, state, fl, gas, rho_std, converged, iterations_run,
                                max_imbalance);
 }
@@ -3249,7 +3441,8 @@ ojson npsh_margin(double q_m3h, const ojson& suction, const ojson& fluid,
 
 ojson operating_point(const ojson& pump_curve, const ojson& system_in, const ojson& doc,
                       const ojson& boundary, const ojson& fluid, const ojson& q_ref_m3h,
-                      const ojson& npshr_curve, const ojson& suction, double speed_ratio) {
+                      const ojson& npshr_curve, const ojson& suction, double speed_ratio,
+                      const ojson& bep) {
     if (!std::isfinite(speed_ratio) || (speed_ratio <= 0 && speed_ratio != kCurveOwnSpeed))
         return jerr("speed_ratio must be finite and > 0");
     ojson pump = nullptr;
@@ -3262,6 +3455,13 @@ ojson operating_point(const ojson& pump_curve, const ojson& system_in, const ojs
         pump = load_pump_curve_json(pump_curve, speed_ratio > 0 ? speed_ratio : 1.0, "flow", "head");
     }
     if (!pump.value("ok", false)) return pump;
+    if (!bep.is_null()) {
+        const ojson fl = resolve_solver_fluid(fluid);
+        if (!fl.contains("rho")) return fl;
+        if (ojson err = correct_for_viscosity(pump, bep, fl["mu"].get<double>() / fl["rho"].get<double>());
+            !err.is_null())
+            return err;
+    }
 
     ojson system = system_in;
     ojson derived = nullptr;
@@ -3359,11 +3559,19 @@ ojson operating_point(const ojson& pump_curve, const ojson& system_in, const ojs
         out["warnings"].push_back("the pump curve is scaled to " + fmt_g(speed, 4) +
                                   " of its speed but npshr_curve is used as given: it must be the "
                                   "NPSHr at the running speed");
-    if (const ojson fl = resolve_solver_fluid(fluid);
+    if (pump.contains("viscosity_correction")) {
+        ojson vc = pump["viscosity_correction"];
+        for (const auto& w : vc["warnings"]) out["warnings"].push_back(w);
+        vc.erase("warnings");
+        out["pump"]["viscosity_correction"] = std::move(vc);
+        if (!npshr_curve.is_null())
+            out["warnings"].push_back("NPSHr is used as given; a viscous liquid needs more than water");
+    } else if (const ojson fl = resolve_solver_fluid(fluid);
         fl.contains("rho") && fl["mu"].get<double>() / fl["rho"].get<double>() > kPumpWaterNu)
         out["warnings"].push_back("the fluid is thicker than 10 cSt: a pump curve measured on "
-                                  "water overstates head and flow, so use the maker's "
-                                  "viscosity-corrected curve");
+                                  "water overstates head and flow. Give the pump's best-"
+                                  "efficiency point on water as bep to correct it, or use the "
+                                  "maker's viscosity-corrected curve");
     const ojson npsh = npsh_margin(q_star, suction, fluid, npshr_curve);
     if (!suction.is_null() && npsh.contains("reason")) {
         ojson err = jerr("invalid suction/NPSH setup: " +

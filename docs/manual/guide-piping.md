@@ -90,8 +90,12 @@ WORKFLOW:
      unresolvable physical Re is stated, never hidden). doc_id+name persist a
      pipe_flow study.
   8. piping_operating_point(pump_curve=<CSV text/path>,
-                           system={'static_head_m':h0,'k':k})
+                           system={'static_head_m':h0,'k':k}, bep=None)
                                         Pump duty point + NPSH margin.
+     Above ~10 cSt pass bep={'flow_m3h','head_m','speed_rpm'} (water best point)
+     to derate the curve by ANSI/HI 9.6.7; piping_solve pumps take bep too.
+     suction.atm_kpa defaults to sea level. In piping_solve one run holds one
+     pump: series = consecutive runs, parallel = parallel runs.
   9. piping_pump_drive(network=<name>, run_id=None, speed_rpm=1500,
                        standard='IEC'|'NEMA', doc_id=...)
      Electric motor for the pump from the last solve's pump run (flow_m3h +

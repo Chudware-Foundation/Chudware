@@ -167,7 +167,22 @@ ojson duct_size(const ojson& params) {
     if (!read_num(params, "roughness_mm", rough_mm, err)) return err;
     if (rough_mm < 0) return jerr("invalid_roughness", "roughness_mm must be >= 0 (galvanized steel 0.09)");
 
-    const ojson props = fluid_properties("air", temp_c + T0_C, P_ATM);
+    // Air pressure: given, or the ISA standard atmosphere (ISO 2533) at the altitude.
+    const bool has_p = params.contains("pressure_kpa") && !params["pressure_kpa"].is_null();
+    const bool has_alt = params.contains("altitude_m") && !params["altitude_m"].is_null();
+    if (has_p && has_alt)
+        return jerr("invalid_parameter", "pass altitude_m or pressure_kpa (absolute), not both");
+    double p_kpa = P_ATM / 1000.0, alt_m = 0.0;
+    if (!read_num(params, "pressure_kpa", p_kpa, err)) return err;
+    if (!read_num(params, "altitude_m", alt_m, err)) return err;
+    if (alt_m < -500.0 || alt_m > 11000.0)
+        return jerr("invalid_parameter", "altitude_m must be between -500 and 11000 m");
+    if (has_alt) p_kpa = P_ATM / 1000.0 * std::pow(1.0 - 0.0065 * alt_m / 288.15, 5.25588);
+    if (!(p_kpa >= 20.0 && p_kpa <= 1000.0))
+        return jerr("invalid_parameter", "pressure_kpa is the absolute air pressure, 20 to 1000 kPa "
+                                         "(101.325 at sea level)");
+
+    const ojson props = fluid_properties("air", temp_c + T0_C, p_kpa * 1000.0);
     if (!props.value("ok", false)) {
         return jerr("air_properties_unavailable",
                     props.value("reason", std::string("air property model failed at ") + fmt_f(temp_c, 1) + " °C"));
@@ -374,6 +389,8 @@ ojson duct_size(const ojson& params) {
     out["method"] = method;
     ojson a = ojson::object();
     a["temp_c"] = temp_c;
+    a["pressure_kpa"] = pyround(p_kpa, 3);
+    if (has_alt) a["altitude_m"] = alt_m;
     a["density_kgm3"] = pyround(air.rho, 5);
     a["viscosity_pas"] = air.mu;
     a["source"] = props.value("source", std::string());
@@ -386,7 +403,9 @@ ojson duct_size(const ojson& params) {
     out["fan_static_pa"] = pyround(segs[crit].path_pa, 2);
     out["warnings"] = warnings;
     out["hint"] =
-        "fan_static_pa is the total-pressure loss along the critical path for air at sea level: "
+        "fan_static_pa is the total-pressure loss along the critical path"
+        + std::string(has_p || has_alt ? ": " : " for air at sea level (pass altitude_m or pressure_kpa for a "
+                                                "higher site: air is about 11 % thinner per 1000 m): ") +
         "take off the outlet dynamic pressure for a true static-pressure duty; add terminal devices, coils, filters "
         "and dampers from manufacturer data before selecting the fan";
     out["next_actions"] = ojson::array(

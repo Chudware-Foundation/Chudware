@@ -480,6 +480,246 @@ def sec_civil():
     print(f"  100 networks: worst node or loop residual {worst:.2e} of the inflow or head")
 
 
+def _f_tool(re, eps_over_d, d=0.1):
+    q = re * 1e-6 * math.pi * d / 4
+    r = call("piping_solve", doc=doc([run(1, [[0, 0, 0], [1000, 0, 0]], d * 1e3, eps_over_d * d * 1e3)]),
+             boundary=[{"node": "n0", "head": 0.0}, {"node": "n1", "demand": q * 3600}],
+             fluid={"rho": 1000, "mu": 1e-3})
+    return r["links"][0]["friction_factor"]
+
+
+# Measured Darcy friction factors.
+SUPERPIPE = {3.1577e4: .023239, 9.8811e4: .018018, 3.0950e5: .014509, 1.0238e6: .011828,
+             3.0981e6: .0099587, 1.0249e7: .0083500, 3.5259e7: .0071917}
+USBR_STEEL = {  # new steel pipe, curves 39, 40, 41: inside diameter in inches, {Re: f}
+    5.90: {5.024e4: .0214, 6.212e4: .0205, 8.109e4: .0194, 1.059e5: .0182, 1.322e5: .0175, 1.719e5: .0167,
+           2.300e5: .0159, 2.714e5: .0155, 3.236e5: .0150, 3.663e5: .0147, 4.145e5: .0144, 4.648e5: .0142,
+           5.128e5: .0140},
+    9.84: {8.720e4: .0196, 1.219e5: .0184, 1.521e5: .0174, 2.167e5: .0166, 3.026e5: .0155, 3.903e5: .0148,
+           4.828e5: .0143, 6.064e5: .0136, 7.533e5: .0132, 9.042e5: .0128, 1.130e6: .0125, 1.335e6: .0119},
+    13.78: {1.779e5: .0163, 2.130e5: .0159, 2.736e5: .0153, 3.856e5: .0143, 5.305e5: .0136, 7.182e5: .0131,
+            9.960e5: .0123, 1.242e6: .0119}}
+
+
+# Nikuradse's sand-roughened pipe, r/k = 507 (NACA TM 1292 table 2): {Re = U d / nu: log(100 f)}.
+NIKURADSE_507 = {1.260e5: .262, 2.005e5: .250, 2.377e5: .255, 6.816e5: .283, 8.717e5: .286}
+
+
+def sec_measured_friction():
+    """Friction against measurements: Princeton superpipe (smooth) and new steel pipe (USBR EM 7)."""
+    for re, f in SUPERPIPE.items():
+        row(f"superpipe smooth, Re {re:.3g}", f, _f_tool(re, 0.0))
+    for d, data in USBR_STEEL.items():
+        for eps in (0.046, 0.030, 0.015):
+            e = [_f_tool(re, eps / (d * 25.4)) / f - 1 for re, f in data.items()]
+            print(f"  new steel {d:5.2f} in, {len(e)} points, wall {eps} mm: tool {100*min(e):+.1f} to {100*max(e):+.1f} %,"
+                  f" mean {100*sum(e)/len(e):+.1f} %")
+
+
+    for re, y in NIKURADSE_507.items():
+        row(f"Nikuradse sand grain k/d 1/1014, Re {re:.3g}", 10**y / 100, _f_tool(re, 1 / 1014))
+
+
+def sec_fittings():
+    """Loss coefficients beside sources other than Crane (fluids library), 4 in pipe at Re 3e5."""
+    import warnings
+    warnings.filterwarnings("ignore")
+    from fluids import fittings as f
+    from fluids.flow_meter import C_Reader_Harris_Gallagher, discharge_coefficient_to_K
+    D, re, rr = 0.10226, 3e5, 4.6e-5
+    fd = colebrook(re, rr / D)
+
+    def show(name, kind, params, refs, nps=4, **kw):
+        r = call("piping_fitting_k", fitting={"type": kind, "params": params, **kw}, nps=nps, reynolds=re)
+        k, refs = r.get("K"), {a: b for a, b in refs.items() if b is not None}
+        if k is None:
+            print("  ", name, r)
+            return
+        lo, hi = min(refs.values()), max(refs.values())
+        print(f"  {name:28s} tool {k:7.3f} | " + "  ".join(f"{a} {b:.3f}" for a, b in refs.items())
+              + f" | others {100*(lo/k-1):+.0f} to {100*(hi/k-1):+.0f} %")
+
+    def bend(ang, rd):
+        o = {}
+        for m in ("Rennels", "Miller", "Ito", "Swamee"):
+            try:
+                o[m] = f.bend_rounded(D, ang, fd=fd, bend_diameters=rd, Re=re, roughness=rr, method=m)
+            except Exception:  # noqa: BLE001 - outside that source's range
+                pass
+        return o
+    for ang in (45, 90):
+        for rd in (1.0, 1.5, 3.0, 5.0):
+            refs = bend(ang, rd)
+            if ang == 90 and rd in (1.0, 1.5):
+                key = "Elbow, 90°, Standard (R/D = 1), Flanged/welded" if rd == 1 else "Elbow, 90°, Long-radius (R/D = 1.5), All types"
+                refs["Hooper"] = f.Hooper2K(D / .0254, re, name=key)
+            show(f"bend {ang} deg r/D {rd}", "elbow", {"angle": ang, "radius_mm": rd * D * 1e3}, refs)
+    hoop = {"gate": "Valve, Gate, Full line size, Beta = 1", "globe": "Valve, Globe, Standard",
+            "angle": "Valve, Globe, Angle or Y-type", "butterfly": "Valve, Butterfly,",
+            "check_swing": "Valve, Check, Swing", "check_lift": "Valve, Check, Lift",
+            "ball": None, "plug": None}
+    darby = {"gate": "Valve, Gate valve, standard, β = 1", "globe": "Valve, Globe valve, standard, β = 1",
+             "angle": "Valve, Angle valve, 90°, full line size, β = 1", "ball": "Valve, Ball valve, standard, β = 1",
+             "plug": "Valve, Plug valve, straight through", "check_swing": "Valve, Swing check",
+             "check_lift": "Valve, Lift check", "butterfly": None}
+    for v in hoop:
+        refs = {"Hooper": f.Hooper2K(D / .0254, re, name=hoop[v]) if hoop[v] else None,
+                "Darby": f.Darby3K(4, re, name=darby[v]) if darby[v] else None}
+        show(f"valve {v}", "valve", {"valve_type": v}, refs)
+    for n2, d2 in ((3, 0.07793), (2, 0.0525)):
+        refs = {m: (D / d2)**4 * f.contraction_conical(D, d2, fd=colebrook(re, rr / d2), l=0.102, Re=re, roughness=rr, method=m)   # on the 4 in velocity
+                for m in ("Rennels", "Idelchik", "Miller", "Hooper", "Blevins", "Swamee")}
+        show(f"reducer 4x{n2} contracting", "reducer", {}, refs, nps2=n2)
+    print(f"  sharp entrance K 0.5: Rennels {f.entrance_sharp('Rennels'):.3f}, Miller {f.entrance_sharp('Miller'):.3f}, "
+          f"Swamee {f.entrance_sharp('Swamee'):.3f}, Blevins {f.entrance_sharp('Blevins'):.3f}; exit K 1.0: Rennels {f.exit_normal():.2f}")
+    for b in (0.4, 0.6, 0.75):
+        Do = b * D
+        m = re * 1e-3 * math.pi * D / 4
+        C = C_Reader_Harris_Gallagher(D, Do, 1000.0, 1e-3, m, taps="corner")
+        show(f"orifice beta {b}", "orifice", {"beta": b, "bore_mm": Do * 1e3},
+             {"ISO 5167-2": discharge_coefficient_to_K(D, Do, C)})
+
+
+def sec_tee_sources():
+    """Tee losses beside Gardel (1957) and Ito-Imai (1973), as printed in OSTI 5354448, eqs 22-30."""
+    def gardel_div(q, a=1.0, r=0.0, c=0.0):   # 90 degrees: cos 0, cot 45 = 1
+        return (0.95*(1-q)**2 + q*q*((1.3 - .3 + (.4 - .1*a)/a**2)*(1 - .9*math.sqrt(r/a))) + .4*q*(1-q)*(1+1/a),
+                0.03*(1-q)**2 + .35*q*q - .2*q*(1-q))
+
+    def gardel_com(q, a=1.0, r=0.0):
+        return (-.92*(1-q)**2 - q*q*((1.2 - math.sqrt(r))*(-1) + .8*(1 - 1/a**2)) + (2-a)*q*(1-q),
+                .03*(1-q)**2 - q*q*(1 - (1.62 - math.sqrt(r)) - .38*(1-a)) + (2-a)*q*(1-q))
+
+    def ito_div(q):
+        return .99 - .82*q + 1.02*q*q, 1.55*(.22-q)**2 - .03 if q < .22 else .65*(q-.22)**2 - .03
+
+    def ito_com(q):
+        return 1.09 - .53*(1-q) - 1.48*(1-q)**2, .045 + 1.38*q - .90*q*q
+    r = call("piping_fitting_k", fitting={"type": "tee", "params": {"run_ids": ["r1", "r2"], "branch_run": "r3"}}, nps=4)
+    if "by_flow_split" not in r:
+        print("  no split-dependent tee loss in this build")
+        return
+    print("  branch share | branch: tool Gardel Ito-Imai | run: tool Gardel Ito-Imai")
+    for t in r["by_flow_split"]["table"]:
+        q = t["branch_share"]
+        for name, g, i in (("dividing", gardel_div(q), ito_div(q)), ("combining", gardel_com(q), ito_com(q))):
+            print(f"  {q:4.2f} {name:9s} | {t[name+'_branch']:+.2f} {g[0]:+.2f} {i[0]:+.2f} | "
+                  f"{t[name+'_run']:+.2f} {g[1]:+.2f} {i[1]:+.2f}")
+
+
+def sec_pump_duty():
+    """NPSH worked examples, a textbook duty point, pumps in series and parallel, viscous liquid."""
+    curve = {"ok": True, "points": [[0, 50], [1000, 45], [2000, 30]], "speed_ratio": 1.0}
+    sys_ = {"static_head_m": 0, "k": 3e-5}
+
+    def npsh(q=100.0, fluid=None, **suction):
+        r = call("piping_operating_point", pump_curve=curve, system=sys_, suction=suction, fluid=fluid or "water")
+        return (r.get("npsh") or {}).get("npsha_m", float("nan"))
+    # Purdue ME 30800 pump_13: 0.284 m3/s in 0.20 m bore, 10 m, f .01458, K .5, 1 m above.
+    v = 0.284 / (math.pi * .01)
+    row("Purdue ME 30800, NPSH available, m", 5.95, npsh(fluid={"rho": 1000, "mu": 1e-3}, atm_kpa=101, pvap_kpa=2.3, elevation_m=1.0,
+        friction_m=(.01458 * 10 / .2 + .5) * v * v / 2 / 9.81))
+    row("engineersuniverse.com, 60 C at 1500 m, m", 7.10, npsh(fluid={"rho": 983.2, "mu": 4.7e-4}, atm_kpa=84.6, pvap_kpa=19.94, elevation_m=1.2, friction_m=0.8))
+    row("engineersuniverse.com, 80 C at 1500 m, m", 4.30, npsh(fluid={"rho": 971.8, "mu": 3.5e-4}, atm_kpa=84.6, pvap_kpa=47.39, elevation_m=1.2, friction_m=0.8))
+    qs = np.linspace(.02, .5, 101)   # the fitted curve rises slightly below 0.02 m3/s
+    pts = [[q * 3600, -32.5 * q * q + 1.23 * q + 27.8] for q in qs]
+    d = doc([run(1, [[0, 0, 0], [20e3, 0, 0]], 200, 0.045)],
+            [fit(1, "custom", [10e3, 0, 0], {"k_model": {"kind": "constant", "K": 3.0}}, run_id="r1")])
+    r = call("piping_solve", doc=d, fluid={"rho": 1000, "mu": 1e-3},
+             boundary=[{"node": "n0", "head": 0}, {"node": "n1", "head": 7}],
+             pumps=[{"run": "r1", "curve": {"ok": True, "points": pts, "speed_ratio": 1.0}}])
+    row("Purdue ME 30800, duty flow, m3/s", 0.284, r.get("links", [{}])[0].get("flow_m3h", float("nan")) / 3600)
+
+    c1, c2 = ([0, 20, 40], [50, 45, 30]), ([0, 15, 40], [40, 34, 12])
+    obj = lambda c: {"ok": True, "points": [list(p) for p in zip(*c)], "speed_ratio": 1.0}
+    rho, mu, eps = 998.0, 1e-3, 4.6e-5
+    fl = {"rho": rho, "mu": mu}
+    # Two pumps in series on one line, 200 m of 60 mm bore against 60 m.
+    d = doc([run(1, [[0, 0, 0], [100e3, 0, 0]], 60), run(2, [[100e3, 0, 0], [200e3, 0, 0]], 60)])
+    r = call("piping_solve", doc=d, fluid=fl, boundary=[{"at": [0, 0, 0], "head": 0}, {"at": [200e3, 0, 0], "head": 60}],
+             pumps=[{"run": "r1", "curve": obj(c1)}, {"run": "r2", "curve": obj(c2)}])
+    q = loop_solve([("a", "b", 100, .06, eps), ("b", "c", 100, .06, eps)], {"a": 0, "c": 60}, {}, rho, mu, {0: c1, 1: c2})
+    row("two pumps in series, m3/h", q[0] * 3600, r["links"][0]["flow_m3h"])
+    # Two pumps, then three, on parallel branches into one main against 25 m.
+    for n in (2, 3):
+        cs = [c1, c2, c1][:n]
+        starts = [[0, 0, 0], [20e3, 30e3, 0], [20e3, -40e3, 0]][:n]
+        runs = [run(i + 1, [p, [20e3, 0, 0]], 60) for i, p in enumerate(starts)]
+        runs.append(run(9, [[20e3, 0, 0], [120e3, 0, 0]], 80))
+        r = call("piping_solve", doc=doc(runs), fluid=fl, boundary=[{"at": p, "head": 0} for p in starts] + [{"at": [120e3, 0, 0], "head": 25}],
+                 pumps=[{"run": f"r{i+1}", "curve": obj(c)} for i, c in enumerate(cs)])
+        edges = [(f"a{i}", "b", 20 + 10 * i, .06, eps) for i in range(n)] + [("b", "c", 100, .08, eps)]
+        q = loop_solve(edges, {**{f"a{i}": 0 for i in range(n)}, "c": 25}, {}, rho, mu, dict(enumerate(cs)))
+        for j, l in enumerate(r.get("links", [])):
+            row(f"{n} pumps in parallel, link {j+1}, m3/h", q[j] * 3600, l["flow_m3h"])
+    bep = {"flow_m3h": 1000 * .2271247, "head_m": 300 * FT, "speed_rpm": 1800}
+    r = call("piping_operating_point", pump_curve={"ok": True, "points": [[0, 110], [227, 91.44], [300, 80]], "speed_ratio": 1.0},
+             system={"static_head_m": 0, "k": 0.0018}, fluid={"rho": 900, "mu": 900 * 500e-6}, bep=bep)
+    c = (r.get("pump") or {}).get("viscosity_correction")
+    print("  500 cSt pump:", c or "no correction in this build")
+    if c:
+        row("midstreamcalculator.com HI 9.6.7 example, B", 9.77, c["B"])
+
+
+def sec_vessel_examples():
+    """Published UG-28 and UG-37 worked examples through vessel_size."""
+    psi, inch = PSI / 1e3, 25.4
+    plates = [3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32]
+
+    def cylinder(do, t, length, e_msi, sy_ksi, chart):
+        nom = next(p for p in plates if p >= t * inch)
+        lo, hi = 0.5, 20000.0
+        for _ in range(40):
+            pe = math.sqrt(lo * hi)
+            r = call("vessel_size", inner_diameter_mm=do * inch - 2 * nom, tan_tan_length_mm=length * inch,
+                     stiffener_spacing_mm=length * inch, external_pressure_kpa=pe, design_pressure_kpa=0.0,
+                     corrosion_allowance_mm=nom - t * inch, material="SA-516-70", design_temp_c=38,
+                     yield_mpa=sy_ksi * psi, elastic_modulus_mpa=e_msi * 1e3 * psi, head_type="hemispherical",
+                     factor_b_chart=[[a, b * psi / 1e3] for a, b in chart])
+            tn = r["external"]["shell"]["t_nominal_mm"] if r.get("ok") else 1e9
+            if tn == nom:
+                return r["external"]["shell"]
+            lo, hi = (pe, hi) if tn < nom else (lo, pe)
+        raise KeyError(r.get("reason", "plate not reached"))
+    # A and B as each example reads them; the chart is held flat round that point.
+    for name, geo, a_ref, b_ref, pa in (
+            ("API-510 class example 1 (Do/t taken as 20)", (10, .500, 120, 27, 38), .0028, 12000, 800),
+            ("API-510 class example 2", (40, 1.25, 70, 27, 38), .0045, 13000, 541.66),
+            ("API-510 class example 3", (54, 1.123, 98, 28, 30), .0022, 15000, 416.66),
+            ("thepipingtalk.com NPS 6 Sch 5S", (6.625, .095, 330, 23.8, 25), .00025, 2750, 52.6),
+            ("thepipingtalk.com NPS 6 Sch 40", (6.625, .245, 330, 23.8, 25), .0018, 6000, 295.8)):
+        s = cylinder(*geo, [[a_ref * .2, b_ref * .999], [a_ref * 5, b_ref]])
+        row(name + ": A", a_ref, s["factor_a"])
+        row("   Pa, psi", pa, s["allowable_kpa"] / psi)
+    # Four times the size of model 32, which is under UG-16(b). Windenburg and Trilling's collapsed at 107 psi; UG-28 gives 44.4 psi (OSTI 1897867).
+    s = cylinder(64, .204, 24, 28, 31, [[.0008, 11200], [.002, 14000]])
+    row("model 32, collapse 107 psi measured: UG-28 Pa", 44.4, s["allowable_kpa"] / psi, "psi")
+    row("   VIII-2 4.4 / Code Case 2286 Pa", 47.5, s["division_2_4_4_allowable_kpa"] / psi, "psi")
+    r = call("vessel_size", inner_diameter_mm=1450, design_pressure_kpa=8500 * 137.9 / 175, tan_tan_length_mm=4000,
+             material="SA-516-70", corrosion_allowance_mm=3.2, joint_efficiency=1.0, fluid_density_kgm3=1e-6,
+             nozzles=[{"outside_diameter_mm": 273.1, "wall_mm": 21.44, "nozzle_weld_leg_mm": 16}])
+    n = r["nozzles"][0]
+    for k, ref, got in (("tr, mm", 36.43, n["tr_mm"]), ("trn, mm", 5.92, n["trn_mm"]), ("A, mm2", 8620.1, n["area_required_mm2"]),
+                        ("UG-45 neck, mm", 11.31, n["neck"]["t_required_ug45_mm"])):
+        row("scrubber nozzle N1 " + k, ref, got)
+    r = call("vessel_size", inner_diameter_mm=41.75 * inch, design_pressure_kpa=700 * psi, tan_tan_length_mm=2000,
+             design_temp_c=204.4, material="SA-516-70", corrosion_allowance_mm=0, joint_efficiency=1.0, fluid_density_kgm3=1e-6,
+             nozzles=[{"location": "head", "outside_diameter_mm": 10.25 * inch, "wall_mm": 1.125 * inch}])
+    n = r["nozzles"][0]
+    row("Farr-Jawad 5.1 head wall, in", 0.733, r["heads"]["t_pressure_mm"] / inch)
+    row("   tr (book formula worked out; it prints 0.625)", 700 * 37.575 / 39860, n["tr_mm"] / inch)
+    row("   trn, in", 0.143, n["trn_mm"] / inch)
+
+
+def sec_altitude():
+    """Duct pressure and density at altitude against the ISA table (ISO 2533)."""
+    for h, p in ((1000, 89.875), (1500, 84.556), (3000, 70.109)):
+        r = call("duct_size", altitude_m=h, segments=[{"id": "a", "airflow_m3s": 1.0, "length_m": 10}])
+        a = r.get("air", {})
+        row(f"air pressure at {h} m, kPa", p, a.get("pressure_kpa", 101.325))
+        row(f"   density at 20 C, kg/m3", p * 1e3 * .0289647 / R / 293.15, a["density_kgm3"])
+
+
 SECTIONS = {k[4:]: v for k, v in list(globals().items()) if k.startswith("sec_")}
 if __name__ == "__main__":
     for name in sys.argv[1:] or SECTIONS:

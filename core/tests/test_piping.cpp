@@ -2267,3 +2267,187 @@ TEST_CASE("cfd: verification compares loss sizes whichever way the run was drawn
         CHECK(r["deviation_pct"].get<double>() == doctest::Approx(0.0));
     }
 }
+
+static ojson rpc(const std::string& method, const ojson& params) {
+    ojson out;
+    REQUIRE(call(method, params, out));
+    return out;
+}
+
+// Two headers joined by rungs, every inner joint a tee. flip: one digit per header piece, 1 = drawn
+// from its far end. Boundary "at" is [rung position, header].
+static ojson ladder(double L, double H, int top, int bottom, const std::string& flip,
+                    const std::vector<int>& rungs, const std::string& boundary, bool gas) {
+    ojson d = new_piping("ladder");
+    const size_t m = flip.size() / 2;
+    auto id = [](size_t k) { return "r" + std::to_string(k); };
+    for (size_t i = 0; i < flip.size(); ++i) {
+        const size_t s = i / m, x = i % m;
+        ojson a = {x * L, s * H, 0}, b = {(x + 1) * L, s * H, 0};
+        if (flip[i] == '1') std::swap(a, b);
+        d["runs"].push_back(new_pipe_run(id(i + 1), ojson::array({a, b}), s ? bottom : top, "40"));
+    }
+    for (size_t j = 0; j < rungs.size(); ++j) {
+        const std::string rung = id(2 * m + j + 1);
+        const double x = (j + 1) * L;
+        d["runs"].push_back(new_pipe_run(
+            rung, ojson::array({ojson{x, 0, 0}, ojson{x, H, 0}}), rungs[j], "40"));
+        for (size_t s = 0; s < 2; ++s) {
+            ojson t = new_fitting("ft" + std::to_string(2 * j + s + 1), "tee", s ? bottom : top,
+                                  ojson{x, s * H, 0}, "40", "",
+                                  {{"run_ids", {id(s * m + j + 1), id(s * m + j + 2)}}, {"branch_run", rung}});
+            t["run_id"] = id(s * m + j + 1);
+            d["fittings"].push_back(t);
+        }
+    }
+    ojson bc = ojson::parse(boundary);
+    for (auto& b : bc)
+        b["at"] = {b["at"][0].get<double>() * L, b["at"][1].get<double>() * H, 0};
+    ojson params = {{"doc", d}, {"boundary", bc}};
+    if (gas) {
+        params["network_type"] = "gas";
+        params["fluid"] = {{"name", "air"}, {"T", 293.15}, {"P", 8e5}};
+    }
+    return rpc("piping_solve", params);
+}
+
+TEST_CASE("solve: tee ladders that sent the Newton solve in circles have a steady answer") {
+    const ojson liquid[] = {
+        ladder(920, 698, 2, 6, "010101110000", {2, 2, 2, 2, 2},
+               R"([{"at":[0,0],"head":40},{"at":[0,1],"demand":-1.926},{"at":[6,0],"demand":-8.421},
+                   {"at":[6,1],"demand":16.47}])", false),
+        ladder(910, 649, 2, 4, "101010100100110100", {2, 2, 2, 2, 2, 2, 2, 2},
+               R"([{"at":[0,0],"head":40},{"at":[0,1],"demand":20.003},{"at":[9,0],"head":39.543},
+                   {"at":[9,1],"demand":9.837}])", false)};
+    for (const ojson& r : liquid) {
+        REQUIRE(r["ok"] == true);
+        std::map<std::string, double> head, sum;
+        for (const auto& n : r["nodes"]) head[n["id"]] = n["head_m"], sum[n["id"]] = -n["demand_m3h"].get<double>();
+        for (const auto& l : r["links"]) {
+            // Every pipe on its own: its head drop is what its flow loses by Darcy-Weisbach plus K.
+            const double v = l["velocity_ms"], q = l["flow_m3h"];
+            const double lost = (l["friction_factor"].get<double>() * l["length_mm"].get<double>() /
+                                     l["id_mm"].get<double>() + l["k_total"].get<double>()) *
+                                v * std::abs(v) / (2 * 9.80665);
+            CHECK(std::abs(head[l["from"]] - head[l["to"]] - lost) < 2e-3);
+            sum[l["from"]] -= q;
+            sum[l["to"]] += q;
+        }
+        for (const auto& n : r["nodes"])
+            if (n["fixed"] == false) CHECK(std::abs(sum[n["id"]]) < 1e-3);
+    }
+    // Gas: the first stopped on the rounding of P squared, the second on a tee flow pattern.
+    const ojson gas[] = {
+        ladder(1022, 16049, 3, 6, "111011", {2, 2},
+               R"([{"at":[0,0],"pressure_abs":800},{"at":[0,1],"mass_demand":2.624},
+                   {"at":[3,0],"pressure_abs":705.557},{"at":[3,1],"mass_demand":257.172}])", true),
+        ladder(1590, 2830, 6, 3, "001001111001", {2, 3, 3, 3, 2},
+               R"([{"at":[0,0],"pressure_abs":800},{"at":[0,1],"pressure_abs":792.666},
+                   {"at":[6,0],"pressure_abs":710.433},{"at":[6,1],"pressure_abs":759.921}])", true)};
+    for (const ojson& r : gas) CHECK_MESSAGE(r["ok"] == true, r.value("reason", ""));
+}
+
+static ojson lone_tee(const std::string& boundary) {
+    ojson d = new_piping("tee");
+    d["runs"].push_back(new_pipe_run("r1", ojson::parse("[[-3000,0,0],[0,0,0]]"), 4, "40"));
+    d["runs"].push_back(new_pipe_run("r2", ojson::parse("[[0,0,0],[3000,0,0]]"), 4, "40"));
+    d["runs"].push_back(new_pipe_run("r3", ojson::parse("[[0,0,0],[0,3000,0]]"), 4, "40"));
+    ojson t = new_fitting("ft1", "tee", 4, ojson::parse("[0,0,0]"), "40", "",
+                          ojson::parse(R"({"run_ids":["r1","r2"],"branch_run":"r3"})"));
+    t["run_id"] = "r1";
+    d["fittings"].push_back(t);
+    return rpc("piping_solve", {{"doc", d}, {"boundary", ojson::parse(boundary)}});
+}
+
+TEST_CASE("tee: losses without a published split-dependent value say how far off they may be") {
+    ojson r = lone_tee(R"([{"at":[0,3000,0],"head":30},{"at":[-3000,0,0],"demand":40},{"at":[3000,0,0],"demand":40}])");
+    REQUIRE(r["ok"] == true);
+    CHECK(warns(r, "no published source"));
+    r = lone_tee(R"([{"at":[0,0,0],"head":30},{"at":[-3000,0,0],"demand":40},{"at":[3000,0,0],"demand":40},
+                     {"at":[0,3000,0],"demand":30}])");
+    REQUIRE(r["ok"] == true);
+    CHECK(warns(r, "may be off by about"));
+    r = lone_tee(R"([{"at":[-3000,0,0],"head":30},{"at":[3000,0,0],"demand":40},{"at":[0,3000,0],"demand":40}])");
+    REQUIRE(r["ok"] == true);
+    CHECK_FALSE(warns(r, "may be off by about"));
+    CHECK_FALSE(warns(r, "no published source"));
+}
+
+TEST_CASE("pump: viscous liquid derates the water curve by ANSI/HI 9.6.7") {
+    // midstreamcalculator.com worked example: 500 cSt, 1000 US gpm, 300 ft, 1800 rpm at best
+    // efficiency gives B 9.77, CQ 0.852, C-eta 0.548.
+    ojson p = {{"pump_curve", {{"ok", true}, {"points", {{0, 110}, {227.125, 91.44}, {300, 80}}}, {"speed_ratio", 1.0}}},
+               {"system", {{"static_head_m", 0}, {"k", 0.0018}}},
+               {"fluid", {{"rho", 900}, {"mu", 0.45}}},
+               {"bep", {{"flow_m3h", 227.125}, {"head_m", 91.44}, {"speed_rpm", 1800}}}};
+    ojson r = rpc("piping_operating_point", p);
+    REQUIRE(r["ok"] == true);
+    const ojson c = r["pump"]["viscosity_correction"];
+    CHECK(c["B"].get<double>() == doctest::Approx(9.77).epsilon(0.01));
+    CHECK(c["c_q"].get<double>() == doctest::Approx(0.852).epsilon(0.002));
+    CHECK(c["c_eta"].get<double>() == doctest::Approx(0.548).epsilon(0.004));
+    // The corrected curve through its best point, 0.852 of the flow at 0.852 of the head.
+    const double q = r["duty_point"]["flow_m3h"], h = r["duty_point"]["head_m"];
+    CHECK(h == doctest::Approx(0.0018 * q * q).epsilon(1e-3));
+    CHECK(h < 0.87 * 91.44);
+    p["bep"] = {{"flow_m3h", 2}, {"head_m", 91}, {"speed_rpm", 1450}};
+    p["fluid"]["mu"] = 1.08;
+    CHECK(rpc("piping_operating_point", p)["ok"] == false);  // B above 40: outside the standard
+    p.erase("bep");
+    CHECK(warns(rpc("piping_operating_point", p), "bep"));
+}
+
+TEST_CASE("pump: two in series and two in parallel in one network") {
+    // One curve H = 50 - 0.01 Q^2 sampled finely; both cases solve by hand from the system losses,
+    // read back from the solution itself, so only the pump arithmetic is under test.
+    ojson pts = ojson::array();
+    for (int q = 0; q <= 60; ++q) pts.push_back({q, 50 - 0.01 * q * q});
+    const ojson curve = {{"ok", true}, {"points", pts}, {"speed_ratio", 1.0}};
+    auto H = [](double q) { return 50 - 0.01 * q * q; };
+    auto loss = [](const ojson& l) {
+        const double v = l["velocity_ms"];
+        return (l["friction_factor"].get<double>() * l["length_mm"].get<double>() / l["id_mm"].get<double>() +
+                l["k_total"].get<double>()) * v * v / (2 * 9.80665);
+    };
+    ojson d = new_piping("series");
+    d["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[50000,0,0]]"), 3, "40"));
+    d["runs"].push_back(new_pipe_run("r2", ojson::parse("[[50000,0,0],[90000,0,0]]"), 3, "40"));
+    ojson r = rpc("piping_solve", {{"doc", d},
+        {"boundary", ojson::parse(R"([{"at":[0,0,0],"head":0},{"at":[90000,0,0],"head":60}])")},
+        {"pumps", {{{"run", "r1"}, {"curve", curve}}, {{"run", "r2"}, {"curve", curve}}}}});
+    REQUIRE(r["ok"] == true);
+    double q = r["links"][0]["flow_m3h"];
+    CHECK(q > 10);
+    CHECK(2 * H(q) - loss(r["links"][0]) - loss(r["links"][1]) == doctest::Approx(60).epsilon(1e-3));
+
+    d = new_piping("parallel");
+    d["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[20000,0,0]]"), 3, "40"));
+    d["runs"].push_back(new_pipe_run("r2", ojson::parse("[[20000,30000,0],[20000,0,0]]"), 3, "40"));
+    d["runs"].push_back(new_pipe_run("r3", ojson::parse("[[20000,0,0],[90000,0,0]]"), 4, "40"));
+    r = rpc("piping_solve", {{"doc", d},
+        {"boundary", ojson::parse(R"([{"at":[0,0,0],"head":0},{"at":[20000,30000,0],"head":0},{"at":[90000,0,0],"head":30}])")},
+        {"pumps", {{{"run", "r1"}, {"curve", curve}}, {{"run", "r2"}, {"curve", curve}}}}});
+    REQUIRE(r["ok"] == true);
+    const auto& l = r["links"];
+    for (int i : {0, 1})
+        CHECK(H(l[i]["flow_m3h"]) - loss(l[i]) - loss(l[2]) == doctest::Approx(30).epsilon(1e-3));
+    CHECK(l[0]["flow_m3h"].get<double>() + l[1]["flow_m3h"].get<double>() ==
+          doctest::Approx(l[2]["flow_m3h"].get<double>()).epsilon(1e-5));
+}
+
+TEST_CASE("solve: smooth-pipe friction against the Princeton superpipe") {
+    // Darcy f measured in a 129 mm smooth pipe (Zagarola and Smits). Colebrook is within 1 % to
+    // Re 3e5 and reads 3.4 % low at 1e7.
+    const double data[][3] = {{9.8811e4, 0.018018, 0.005}, {3.0950e5, 0.014509, 0.01}, {1.0249e7, 0.0083500, 0.035}};
+    for (const auto& x : data) {
+        ojson d = new_piping("smooth");
+        d["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[1000,0,0]]"), 4, "40"));
+        d["runs"][0]["bore_mm"] = 100.0;
+        d["runs"][0]["roughness_mm"] = 0.0;
+        const double q = x[0] * 1e-6 * 3.14159265358979 * 0.1 / 4 * 3600;
+        const ojson r = rpc("piping_solve", {{"doc", d}, {"fluid", {{"rho", 1000}, {"mu", 1e-3}}},
+            {"boundary", ojson::array({ojson{{"at", {0, 0, 0}}, {"head", 0}}, ojson{{"at", {1000, 0, 0}}, {"demand", q}}})}});
+        REQUIRE(r["ok"] == true);
+        CHECK(r["links"][0]["friction_factor"].get<double>() == doctest::Approx(x[1]).epsilon(x[2]));
+    }
+}

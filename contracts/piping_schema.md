@@ -514,3 +514,19 @@ for A312, and `design.joint_factor` is null. Each run reports its `joint_factor`
 below its material's Table A-1 minimum temperature. `not_checked` lists what the check leaves out.
 
 **Vessel.** Formed heads keep corroded `t/L >= 0.002`; `heads.t_thin_head_mm` is that thickness.
+
+### 9.7 Viscous pumps, tee estimates and joint factor (appended 2026-12-22)
+
+- **Viscous liquid.** `piping_operating_point` and each `piping_solve` pump accept `bep:{flow_m3h,
+  head_m, speed_rpm, stages?}`, the water best-efficiency point at the curve's measured speed. The
+  curve is then derated by ANSI/HI 9.6.7 and the reply carries `viscosity_correction:{method,
+  viscosity_cst, B, c_q, c_h_bep, c_eta}`. B of 40 or more is refused.
+- **Tees.** A warning states the possible error where the loss has no published split-dependent
+  value: a branch feeding both runs, and a tee at a boundary node or a crossing. The single-run
+  estimate (`run_loss_1d`) returns the same in `warnings`.
+- **Solving.** A network on which Newton's method circles is marched in time to its steady state.
+- **Editing.** `add_run` and `piping_route` accept `roughness_mm` (mm, or null for the material's
+  clean value).
+- **Joint factor.** The app writes `spec_inputs.joint_factor` as null for "by material", or a number
+  with `joint_factor_set: true` for a chosen one. 1.0 without that flag was written by an app whose
+  default was 1.0; it is read as "by material".

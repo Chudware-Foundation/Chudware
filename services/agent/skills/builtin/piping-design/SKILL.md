@@ -93,7 +93,8 @@ values.
    work as solved. A check valve needs `params.flow_direction` to stop reverse flow.
 2. `piping_report()` gives the per-segment K-factor and dP table.
 3. For a pump, run `piping_operating_point(pump_curve, system)`. Report the duty point
-   and the NPSH margin. A negative margin is a failed design.
+   and the NPSH margin. A negative margin is a failed design. Pass `suction.atm_kpa` for a
+   site above sea level, and `bep` when the liquid is above about 10 cSt.
 4. If a velocity or dP is out of range, change the NPS or routing and solve again.
    Don't argue the number away.
 
