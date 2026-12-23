@@ -113,7 +113,7 @@ def _bounded_call(
     """Bound a transport call including writer-lock acquisition and pipe writes."""
     done, result = _start_call(call, hold=hold)
     if not done.wait(timeout):
-        raise _BoundedCallTimeout("OMP control request timed out")
+        raise _BoundedCallTimeout(f"OMP control request timed out after {timeout:g} s")
     if "error" in result:
         raise result["error"]
     return result.get("value")

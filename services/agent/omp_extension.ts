@@ -239,8 +239,9 @@ const POLL_TIMEOUT_MS = 60_000;
 // On a loaded machine every pipe can be busy for a moment, and Windows then refuses the connection
 // at once. The check before each model call used to end the whole turn on one such refusal.
 // A request that never connected was not delivered, so any action may be sent again. These may
-// also be sent again after the server timed out or was busy: repeating them changes nothing.
-const REPEATABLE = new Set(["bootstrap", "tool_ack", "model_policy"]);
+// also be sent again after the server timed out or was busy: repeating them changes nothing (the
+// bridge keeps the first "result" of a command).
+const REPEATABLE = new Set(["bootstrap", "tool_ack", "model_policy", "result"]);
 const REPEATABLE_RETRY_MS = 30_000;
 const UNDELIVERED_RETRY_MS = 2000;
 
@@ -283,8 +284,9 @@ async function requestOnce<T>(action: string, params: object,
     if (error) reject(error);
     else resolve(value as T);
   };
-  socket.setTimeout(wait.timeoutMs ?? REQUEST_TIMEOUT_MS, () =>
-    finish(new BridgeFailure("bridge timeout", connected ? "transient" : "undelivered")));
+  const timeoutMs = wait.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  socket.setTimeout(timeoutMs, () =>
+    finish(new BridgeFailure(`bridge gave no answer within ${timeoutMs / 1000} s`, connected ? "transient" : "undelivered")));
   socket.on("error", () => finish(new BridgeFailure("bridge unavailable", connected ? "transient" : "undelivered")));
   socket.on("connect", () => { connected = true; socket.write(payload); });
   socket.on("data", (chunk: Buffer) => {
@@ -309,6 +311,14 @@ async function requestOnce<T>(action: string, params: object,
   if (wait.signal?.aborted) abort();
   else wait.signal?.addEventListener("abort", abort, { once: true });
   return promise;
+}
+
+/** What the app is told about a command that did not run: a known code, and why. */
+function commandFailure(command: Command, error: unknown): { error: string; detail?: string } {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return { error: code === "unsupported" || code === "invalid_request" || code === "busy" || code === "timeout" || code === "cancelled" ? code : "failed",
+    // The text of an error about a key or a setting could repeat its value.
+    detail: command.operation === "set_api_key" || command.operation === "config_set" ? undefined : String(error).slice(0, 300) };
 }
 
 function invalid(): never { throw Object.assign(new Error("invalid request"), { code: "invalid_request" }); }
@@ -1227,25 +1237,33 @@ export default async function cadExtension(pi: ExtensionAPI) {
     if (ctx.agent.kind !== "main" || !settings) return;
     let polling = false;
     let active = 0;
+    // Each poll names the last command that arrived; until then the bridge hands it out again,
+    // because a reply sent while the worker stalls can be lost.
+    let received: string | undefined;
     ctx.setInterval(() => {
       if (polling || active >= 16) return;
       polling = true;
       void (async () => {
         try {
-          const response = await request<{ command: Command | null }>("poll");
+          const response = await request<{ command: Command | null }>("poll", { received });
           const command = response.command;
-          if (!command) return;
+          if (!command || command.id === received) return;
+          received = command.id;
           active++;
           void (async () => {
             try {
-              const result = await control(pi, ctx, settings, command.operation, command.arguments, command.id);
-              await request("result", { id: command.id, result });
-            } catch (error: unknown) {
-              const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+              let answer: object;
               try {
-                await request("result", { id: command.id, error: code === "unsupported" || code === "invalid_request" || code === "busy" || code === "timeout" || code === "cancelled" ? code : "failed" });
-              } catch { /* bridge already closed */ }
-            } finally { active--; }
+                answer = { result: await control(pi, ctx, settings, command.operation, command.arguments, command.id) };
+              } catch (error: unknown) { answer = commandFailure(command, error); }
+              try {
+                await request("result", { id: command.id, ...answer });
+              } catch (error: unknown) {
+                // An answer too large for the pipe is reported; a bridge that is gone gets no more.
+                if (error instanceof BridgeFailure) return;
+                await request("result", { id: command.id, ...commandFailure(command, error) });
+              }
+            } catch { /* bridge already closed */ } finally { active--; }
           })();
         } catch { /* private bridge may be shutting down */ }
         finally { polling = false; }
