@@ -4,6 +4,7 @@
 #include "scenarios_internal.h"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +32,8 @@ static struct DesignCalcShot {
 } g_designCalc;
 
 // CHUDWARE_SHOT=contact_joints: two drilled plates bolted together, then a rib welded to a plate.
-// Holes, seams and faces are clicked in the view; the engine solves both studies.
+// Holes, seams and faces are clicked in the view; the engine solves both studies, and the bolted
+// one again without its load.
 static void contactJointsTick(AppState& st) {
     auto& s = g_designCalc;
     if (!s.want || s.done) return;
@@ -53,8 +55,8 @@ static void contactJointsTick(AppState& st) {
         check("timeout", false, {{"hover", int(st.hover.kind)}, {"status", st.status}});
         return;
     }
-    const bool weld = s.step >= 20;
-    const std::string shot = weld ? "welded" : "bolted";
+    const bool tightened = s.step >= 55, weld = s.step >= 20 && !tightened;
+    const std::string shot = weld ? "welded" : tightened ? "tightened" : "bolted";
     const auto dim = [](double v) { return nlohmann::json{{"value", v}, {"expr", nullptr}}; };
     const auto box = [&](const char* name, double l, double w, double h, double z, bool merge) {
         return nlohmann::json{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", name},
@@ -219,8 +221,16 @@ static void contactJointsTick(AppState& st) {
         next(60); s.capture = s.dir + "/" + shot + "_setup.png";
         return;
     }
+    case 55: {  // after 19: the same joint, only tightened
+        auto study = setup();
+        study["loads"] = nlohmann::json::array();
+        study["mesh_order"] = 1;  // quicker; the stresses were looked at above
+        if (!check("load_removed", st.simManager->configureActiveStudy(st, study, err) && count("loads") == 0, {{"error", err}})) return;
+        next(60); return;
+    }
     case 16:
-    case 36: {
+    case 36:
+    case 56: {
         const bool running = st.simManager->runUi().running;
         if (s.runSeen == 0) {
             if (st.rpc.interactionBusy()) return;
@@ -240,6 +250,11 @@ static void contactJointsTick(AppState& st) {
         s.runSeen = 0;
         if (!check(shot + "_solved", result[key].contains("verdict") && result[key][key].size() == 2, result[key]))
             return;
+        if (tightened) {
+            for (const auto& bolt : result[key][key])
+                if (!check("no_force_added", std::abs(bolt.value("added_by_load_n", 1e9)) < 1e-6, bolt)) return;
+            s.step = 19;
+        }
         next(90); return;
     }
     case 17:
@@ -253,7 +268,11 @@ static void contactJointsTick(AppState& st) {
         return;
     case 19:
     case 39:
-        if (scrolledTo(weld ? 740.0f : 560.0f)) { s.capture = s.dir + "/" + shot + "_notes.png"; next(); }
+        if (scrolledTo(weld ? 740.0f : 560.0f)) {
+            s.capture = s.dir + "/" + shot + "_notes.png";
+            if (!weld) s.step = 54;
+            next();
+        }
         return;
     case 40: s.done = true; return;
     }
