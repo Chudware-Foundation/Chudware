@@ -71,7 +71,7 @@ try {
     New-Item -ItemType Directory -Force -Path $Dist | Out-Null
     Write-Host "[stage] core from $CoreBin -> $Dist"
     Invoke-Robocopy $CoreBin $Dist *.dll chudware-hostd.exe chudware-hostd.pdb chudware-shape-build-worker.exe polymesh.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
-    foreach ($name in @("chudware.exe", "chudware.pdb")) {
+    foreach ($name in @("chudware.exe", "chudware.dll", "chudware.pdb")) {
         $p = Join-Path $HostBin $name
         if (Test-Path -LiteralPath $p -PathType Leaf) {
             Copy-Item -Force -LiteralPath $p -Destination $Dist

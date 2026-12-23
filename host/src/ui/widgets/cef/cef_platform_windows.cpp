@@ -24,13 +24,20 @@ std::string executable_dir() {
     return slash == std::string::npos ? std::string(".") : p.substr(0, slash);
 }
 
-std::string helper_path() {
-    return executable_dir() + "\\chudware_cef_helper.exe";
-}
+std::string helper_path() { return {}; }
 
 namespace {
 bool g_daemon_process = false;
+void* g_sandbox_info = nullptr;
 }  // namespace
+
+void set_sandbox_info(void* info) { g_sandbox_info = info; }
+void* sandbox_info() { return g_sandbox_info; }
+
+void prepare_child(CefRefPtr<CefCommandLine> cmd) {
+    // The bootstrap program reads this only in a sandboxed process.
+    cmd->AppendSwitchWithValue("module", "chudware_cef_helper");
+}
 
 void set_daemon_process(bool daemon) { g_daemon_process = daemon; }
 
@@ -46,11 +53,6 @@ std::string cache_root() {
     return executable_dir() + "\\" + leaf;   // last-resort fallback
 }
 
-void configure_settings(CefSettings& settings) {
-    // Runs unsandboxed to match the Linux single-binary layout. Enabling the
-    // sandbox means allocating cef_sandbox_info via cef_sandbox_win.h and threading
-    // it through CefExecuteProcess/CefInitialize.
-    settings.no_sandbox = 1;
-}
+void configure_settings(CefSettings&) {}   // the sandbox is on: see sandbox_info()
 
 }  // namespace ui::cef_platform

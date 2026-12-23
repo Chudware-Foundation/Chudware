@@ -14,19 +14,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$(uname -s):$(uname -m)" in
-  Linux:x86_64) flavor=linux64; sha256=f90dec4c5c42a7bbd4f2bd80a7a77e0ac6aacfc6627bb43572d803e77f26dfbc ;;
-  Darwin:arm64) flavor=macosarm64; sha256=232412125e50f61597151eba49cee4082ccde55dc900bd8fd3252662f8c230f4 ;;
-  Darwin:x86_64) flavor=macosx64; sha256=01fd96697c601c460387af8925e1bd09ad545509773e9f498f8240f036bf76f2 ;;
+  Linux:x86_64) flavor=linux64; sha256=c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085 ;;
+  Darwin:arm64) flavor=macosarm64; sha256=45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647 ;;
+  Darwin:x86_64) flavor=macosx64; sha256=6f1e4bd48023e639dbdca3fa16beaffcefe2903fdace7cb45a1e5a0a7295acd8 ;;
   *) echo 'No authenticated CEF SDK identity for this OS/architecture' >&2; exit 1 ;;
 esac
-version='149.0.6+g0d0eeb6+chromium-149.0.7827.201'
+version='158.0.7+g8900448+chromium-158.0.8127.108'
 sdk_name="cef_binary_${version}_${flavor}_minimal"
 file="${sdk_name}.tar.bz2"
 # SHA256 derived from inert HTTPS bytes after checking the primary upstream
 # https://cef-builds.spotifycdn.com/index.json SHA1 before extraction/execution:
-# Linux d46ec0d5723771bd1c9678c429e1cdb1f1ef0a72;
-# mac arm64 c8defef52974eb8fe01f556f16efd7f51c7b5972;
-# mac x64 13f1397fec50641e854f3f302b9889bf6ebee1fd.
+# Linux 8254a68ce46a6eff19c76ad964dcab5f5d50b02d;
+# mac arm64 065a3f6ef3b792f634a000043e66904435a40b9f;
+# mac x64 7bbdda4e68b311ad5b62aa163b64e3afbfd870c1.
 url="https://cef-builds.spotifycdn.com/${file//+/%2B}"
 mkdir -p "${cache_root}"
 archive="${cache_root}/${file}"
