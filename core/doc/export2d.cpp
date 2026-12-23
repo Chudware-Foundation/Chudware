@@ -3,6 +3,7 @@
 #include "doc/export2d.h"
 #include <array>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -380,6 +381,62 @@ TopoDS_Face broad_face(const TopoDS_Shape& solid, const Vec3& n_base, double& ou
     return best;
 }
 
+std::string text_or(const json& object, const char* key, const std::string& otherwise) {
+    const json value = object.value(key, json());
+    return value.is_string() && !value.get_ref<const std::string&>().empty() ? value.get<std::string>()
+                                                                             : otherwise;
+}
+
+// What a person sees of an annotation on the sheet: `diameter "4x 6"`.
+std::string annotation_in_words(const json& ann) {
+    static const std::map<std::string, std::string> names = {
+        {"linear_dim", "dimension"}, {"aligned_dim", "dimension"}, {"ordinate_dim", "ordinate dimension"},
+        {"angular_dim", "angle"}, {"radial_dim", "radius"}, {"diameter_dim", "diameter"},
+        {"hole_callout", "hole callout"}, {"chamfer", "chamfer dimension"}, {"gdt_frame", "tolerance frame"},
+        {"datum_feature", "datum"}, {"datum_target", "datum target"}, {"surface_finish", "surface finish"},
+        {"weld_symbol", "weld symbol"}, {"balloon", "balloon"}, {"note", "note"}};
+    const std::string kind = text_or(ann, "kind", text_or(ann, "type", ""));
+    const auto name = names.find(kind);
+    std::string words = name == names.end() ? "annotation" : name->second;
+    const std::string text = text_or(ann, "text", "");
+    if (!text.empty()) words += " \"" + text + "\"";
+    return words;
+}
+
+// Refuses before any output is written, naming every annotation that has to be seen to.
+void refuse_stale_annotations(const std::string& doc_id, const std::vector<const json*>& sheets) {
+    constexpr std::size_t kNamed = 6;
+    json lost = json::array();
+    std::string list;
+    for (const json* sheet : sheets) {
+        const std::string sheet_id = sheet->value("id", std::string());
+        for (const json& view : sheet->value("views", json::array()))
+            for (const json& ann : view.value("annotations", json::array())) {
+                if (!lost_annotation_reference(ann)) continue;
+                const std::string reason = text_or(ann, "stale_reason", "unresolved reference");
+                const std::string view_id = view.value("view_id", std::string());
+                const std::string id = ann.value("id", std::string());
+                const std::string label = text_or(view, "label", "");
+                const std::string side = label.empty() ? "the " + text_or(view, "orientation", "drawing") + " view"
+                                                       : "view " + label;
+                if (lost.size() < kNamed)
+                    list += "\n- " + annotation_in_words(ann) + " in " + side + " on " +
+                            text_or(*sheet, "name", sheet_id) + " (" + id + " in " + view_id + " on sheet " +
+                            sheet_id + "): " + reason;
+                lost.push_back({{"sheet_id", sheet_id}, {"view_id", view_id}, {"annotation_id", id},
+                                {"reason", reason}});
+            }
+    }
+    if (lost.empty()) return;
+    if (lost.size() > kNamed) list += "\n- and " + std::to_string(lost.size() - kNamed) + " more";
+    json detail = lost.front();
+    detail["doc_id"] = doc_id;
+    detail["annotations"] = std::move(lost);
+    throw OpError("export_failed",
+                  "Not exported: stale drawing annotations no longer match the model, and are shown as "
+                  "STALE on the sheet. Delete each one and place it again:" + list, detail);
+}
+
 }  // namespace
 
 json drawing_views(const json& doc, const json& env, const json& views) {
@@ -459,6 +516,8 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
                           {{"reason", "unknown sheet"}, {"sheet", selector}});
     }
 
+    refuse_stale_annotations(doc_id, selected);
+
     struct SheetPage {
         std::string id;
         InkSheet ink;
@@ -469,26 +528,7 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
     json sheet_ids = json::array();
     json sheet_sizes = json::array();
     for (const json* sheet : selected) {
-        // Check every selected page before opening any output, including multi-file SVG.
         const std::string sheet_id = sheet->value("id", std::string());
-        if (auto views = sheet->find("views"); views != sheet->end() && views->is_array()) {
-            for (const json& view : *views) {
-                auto anns = view.find("annotations");
-                if (anns == view.end() || !anns->is_array()) continue;
-                for (const json& ann : *anns) {
-                    if (!lost_annotation_reference(ann)) continue;
-                    const std::string view_id = view.value("view_id", std::string());
-                    const std::string id = ann.value("id", std::string());
-                    throw OpError("export_failed",
-                                  "Stale drawing annotation " + id + " in " + view_id +
-                                      " on sheet " + sheet_id + ". Restore its model reference "
-                                      "or remove and recreate the annotation before exporting.",
-                                  {{"doc_id", doc_id}, {"sheet_id", sheet_id}, {"view_id", view_id},
-                                   {"annotation_id", id}, {"reason", ann.value("stale_reason",
-                                                                               "unresolved reference")}});
-                }
-            }
-        }
         SheetPage page{sheet_id, pool_drawing_sheet(*sheet)};
         visible_count += static_cast<int>(page.ink.visible.thick.size());
         hidden_count += static_cast<int>(page.ink.hidden.dashed.size());
