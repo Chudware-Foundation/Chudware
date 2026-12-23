@@ -1,11 +1,11 @@
 """Set up and check the OpenFOAM that ``services.sim.openfoam`` runs.
 
     python -m tools.provision_openfoam            # which build is found, and does it compute right?
-    python -m tools.provision_openfoam --install  # set up the official v2412 build first
+    python -m tools.provision_openfoam --install  # set up the pinned v2412 build first
 
 ``--install`` does what Chudware's own setup does by itself (services/installer/tool_setup.py):
-it unpacks the official openfoam.com v2412 packages, pinned by SHA-256 in tools.lock.json, into
-Chudware's tools folder. No administrator rights and no package manager are needed.
+it unpacks the OpenFOAM v2412 build that tools.lock.json pins by SHA-256 into Chudware's tools
+folder. No administrator rights and no package manager are needed.
 
 Any build found, wherever it came from, must first reproduce an exact flow
 (services/sim/foam_check.py) and is refused if it does not. OpenFOAM transposes the velocity
@@ -58,7 +58,7 @@ def report() -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Set up and check OpenFOAM.")
-    parser.add_argument("--install", action="store_true", help="set up the official v2412 build")
+    parser.add_argument("--install", action="store_true", help="set up the pinned v2412 build")
     args = parser.parse_args(argv)
     if args.install and not install():
         return 1

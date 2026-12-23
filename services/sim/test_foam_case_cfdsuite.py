@@ -232,6 +232,7 @@ def test_an_error_is_stated_only_for_what_was_compared_and_covers_it():
 def test_a_plate_across_the_flow_is_not_settled():
     """Runs of a 5:1 plate held across the flow, whose measured drag is 1.16 to 1.21. A different
     relaxation factor gave each of them another drag, so none is a result."""
+    import numpy as np
     from services.sim.foam_post import settled, unsettled_note
 
     for cd, cd_swing, cl_swing, residual in (
@@ -241,7 +242,8 @@ def test_a_plate_across_the_flow_is_not_settled():
         assert not settled(run)
         assert "not a result to rely on" in unsettled_note(run)
     quiet = {"cd": 1.05, "cl": 0.0, "cd_swing": 0.003, "cl_swing": 0.04, "residual": 0.0028}
-    assert settled(quiet)
+    # The solver's averages are numpy numbers; the verdict goes into a JSON job result.
+    assert settled({k: np.float64(v) for k, v in quiet.items()}) is True
     # Either sign is enough.
     assert not settled(dict(quiet, residual=0.047))
     assert not settled(dict(quiet, cl_swing=0.3))

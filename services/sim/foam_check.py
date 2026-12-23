@@ -176,4 +176,4 @@ def check_build(run: Callable[..., None]) -> None:
                 app, -1,
                 "this OpenFOAM build computes viscous flow incorrectly. Laminar channel flow has "
                 f"an exact mean speed of {EXACT_MEAN:.4f} m/s on this grid; {app} gave {detail}. "
-                "Its results cannot be used; install the openfoam.com v2412 build instead.")
+                "Its results cannot be used.")
