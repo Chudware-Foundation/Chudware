@@ -458,15 +458,28 @@ private:
         return {(from - along * t).Modulus(), t};
     }
 
-    // Calls `use` with the cells that the box around `a` and `b` touches.
+    // Calls `use` with the cells that the line from `a` to `b` passes within `margin`.
     template <class Use>
     void each_cell(const gp_XY& a, const gp_XY& b, double margin, Use use) const {
         const auto cell = [&](double value, int axis) {
             return std::clamp(static_cast<int>((value - low_.Coord(axis)) / size_ * cells_), 0, cells_ - 1);
         };
-        for (int y = cell(std::min(a.Y(), b.Y()) - margin, 2); y <= cell(std::max(a.Y(), b.Y()) + margin, 2); ++y)
-            for (int x = cell(std::min(a.X(), b.X()) - margin, 1); x <= cell(std::max(a.X(), b.X()) + margin, 1); ++x)
+        const gp_XY& under = a.Y() < b.Y() ? a : b;
+        const gp_XY& over = a.Y() < b.Y() ? b : a;
+        const double rise = over.Y() - under.Y(), height = size_ / cells_;
+        const int bottom = cell(under.Y() - margin, 2), top = cell(over.Y() + margin, 2);
+        for (int y = bottom; y <= top; ++y) {
+            // The part of the line that lies in this row, or near it.
+            const double row = low_.Y() + y * height;
+            const auto x_at = [&](double level) {
+                const double t = rise > 0.0 ? std::clamp((level - under.Y()) / rise, 0.0, 1.0) : 0.0;
+                return under.X() + t * (over.X() - under.X());
+            };
+            const double one = bottom == top ? a.X() : x_at(row - margin - 1e-9 * size_);
+            const double two = bottom == top ? b.X() : x_at(row + height + margin + 1e-9 * size_);
+            for (int x = cell(std::min(one, two) - margin, 1); x <= cell(std::max(one, two) + margin, 1); ++x)
                 use(static_cast<std::size_t>(y) * static_cast<std::size_t>(cells_) + static_cast<std::size_t>(x));
+        }
     }
 
     // Newton's method on the two curves as the view shows them, from the parameters `u` and `v`;
@@ -765,6 +778,11 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
                 if (!end || std::abs(u - 0.5 * (at + next)) < std::abs(*end - 0.5 * (at + next))) end = u;
             }
             if (!end) {
+                // A mesh can have a hole that its face has not: the exact faces have the last word.
+                if (!looks[i].exactly && sight.visible_exactly(next, nullptr, nullptr) == seen) {
+                    at = next;
+                    continue;
+                }
                 double same = at, other = next;
                 for (int halving = 0; halving < 10; ++halving) {
                     const double middle = 0.5 * (same + other);
