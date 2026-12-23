@@ -715,12 +715,20 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     ]))
     assert built.get("ok"), built
 
-    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
-                  {"of": "face", "side": "right", "pick": "largest"}],
-        load={"face": "top", "force": [0.0, 0.0, pull]}, material="steel",
-        mesh_size_mm=5.0, doc_id=doc, vtu_path=str(tmp_path / "bolted.vtu"), bolts=[bolt])))
-    assert out.get("ok"), out.get("error")
+    def solve(**load):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                      {"of": "face", "side": "right", "pick": "largest"}], material="steel",
+            mesh_size_mm=5.0, doc_id=doc, vtu_path=str(tmp_path / "bolted.vtu"), bolts=[bolt], **load)))
+        assert out.get("ok"), out.get("error")
+        return out
+
+    # Without a load the study shows the joint as tightened.
+    tightened = solve()["bolts"]
+    for force in (tightened["bolts"][0]["bolt_force_n"], tightened["clamped_faces"][0]["clamp_in_service_n"]):
+        assert force == pytest.approx(bolt["preload_n"], rel=0.01), tightened
+
+    out = solve(load={"face": "top", "force": [0.0, 0.0, pull]})
 
     joint = out["bolts"]
     assert joint["verdict"] == "pass", joint
