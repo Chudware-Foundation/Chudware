@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -31,6 +32,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 #ifdef _WIN32
 #include <winerror.h>
@@ -246,6 +250,45 @@ TEST_CASE("a large document is stored as one ordinary compressed member") {
     CHECK(fs::file_size(file) < text.size() / 2);
     CHECK(chudware::doc::stepplus_open(file.string()).doc.at("note") == text);
 }
+
+#ifndef _WIN32
+TEST_CASE("a save that runs out of space leaves the saved file as it was") {
+    using namespace chudware::doc;
+    const fs::path file = tmp("no_space.step+");
+    json doc = doc_new("part", "no_space").at("tree");
+    stepplus_save(doc, file.string(), {});
+    const auto bytes = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::string before = bytes();
+    std::mt19937 random(1);
+    std::string text;
+    while (text.size() < 6'000'000) text += std::to_string(random());
+    doc["note"] = text;
+
+    // A file size limit fails the writes just as a full disk does.
+    rlimit unlimited{};
+    REQUIRE(::getrlimit(RLIMIT_FSIZE, &unlimited) == 0);
+    rlimit limited = unlimited;
+    limited.rlim_cur = 1'000'000;
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &limited) == 0);
+    bool refused = false;
+    try {
+        stepplus_save(doc, file.string(), {});
+    } catch (const OpError&) {
+        refused = true;
+    }
+    ::setrlimit(RLIMIT_FSIZE, &unlimited);
+    std::signal(SIGXFSZ, handler);
+    CHECK(refused);
+    CHECK(bytes() == before);
+
+    stepplus_save(doc, file.string(), {});
+    CHECK(stepplus_open(file.string()).doc.at("note") == text);
+}
+#endif
 
 // --- STEP interchange export of an assembly recovers BOTH component solids. -------------
 TEST_CASE("assembly exports to STEP with all component solids (was: empty)") {
