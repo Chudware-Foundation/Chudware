@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -340,8 +341,9 @@ struct ContactSpring {
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
-    // `normal` as the CAD face has it, for judging whether contact can hold the part.
-    std::array<double, 3> support{0.0, 0.0, 0.0};  // zero: `normal`
+    // Line of the push on the CAD face, for judging whether contact can hold the part.
+    std::optional<std::array<double, 3>> support;     // empty: `normal`; zero: no push here
+    std::optional<std::array<double, 3>> support_at;  // empty: node a
 };
 
 // Appends every pair of nodes the spring couples.

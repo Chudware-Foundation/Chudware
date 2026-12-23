@@ -1398,7 +1398,7 @@ struct ContactPair {
     double h = 0.0;  // coarser side's element size, mm
     int group = 0;
     double n[3] = {0.0, 0.0, 1.0};
-    Eigen::Vector3d support = Eigen::Vector3d::UnitZ();  // ContactSpring::support, a unit vector
+    Eigen::Vector3d support, support_at;  // ContactSpring's; support is a unit vector or zero
     std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
 };
 
@@ -1445,6 +1445,11 @@ constexpr const char* kTipsOver =
     "Contact can only push, and no pushes from the surfaces that touch it balance the load. "
     "Move the load over the seat, widen the seat, or model the bolts, fixture or bond that "
     "really hold the part.";
+
+constexpr const char* kSqueezesTooHard =
+    "fea_static: this part is held against this load only if the contact squeezes it with more "
+    "than 100 times the load, so its hold cannot be trusted. Give it a deeper seat, move the load "
+    "closer to the seat, or model the bolts, fixture or bond that really hold the part.";
 
 // How far the pair's two sides moved apart, all three components.
 template <class Motion>
@@ -1964,9 +1969,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.n[0] = nx / len;
             p.n[1] = ny / len;
             p.n[2] = nz / len;
-            p.support = {s.support[0], s.support[1], s.support[2]};
-            if (!(p.support.norm() > 0.5)) p.support = {p.n[0], p.n[1], p.n[2]};
-            p.support.normalize();
+            p.support = {p.n[0], p.n[1], p.n[2]};
+            if (s.support) p.support = {(*s.support)[0], (*s.support)[1], (*s.support)[2]};
+            p.support_at = Eigen::Vector3d::Map(
+                s.support_at ? s.support_at->data() : &points[static_cast<std::size_t>(s.a) * 3]);
             p.opening = s.opening;
             if (p.opening.empty()) p.opening = {{s.a, -1.0}, {s.b, 1.0}};
             for (const auto& [node, weight] : p.opening)
@@ -2668,37 +2674,43 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const Eigen::Index cols = static_cast<Eigen::Index>(touching.size()) * 4;
                 if (rows * cols > 50000000) continue;
                 // Force and moment about the middle of the seat, in units of its half size.
-                const auto add_force = [&](auto&& to, int node, const Eigen::Vector3d& f) {
+                const auto add_force = [&](auto&& to, int node, const Eigen::Vector3d& at,
+                                           const Eigen::Vector3d& f) {
                     const auto it = parts.find(uf_find(base_parent, node));
                     if (it == parts.end()) return;
                     const Part& part = it->second;
                     const double size = std::max(0.5 * (part.high - part.low).norm(), 1e-9);
                     to.template segment<3>(part.row) += f;
                     to.template segment<3>(part.row + 3) +=
-                        (node_pt(node) - 0.5 * (part.low + part.high)).cross(f) / size;
+                        (at - 0.5 * (part.low + part.high)).cross(f) / size;
                 };
-                Eigen::VectorXd load = Eigen::VectorXd::Zero(rows);
+                // The last row holds the pushes to about 100 times the load: without a limit, a
+                // tiny error in their lines could balance any moment by squeezing harder.
+                Eigen::VectorXd load = Eigen::VectorXd::Zero(rows + 1);
                 double total = 0.0;
                 for (int i = 0; i < n_nodes; ++i) {
                     const Eigen::Vector3d f(nodal_forces[i * 3ull], nodal_forces[i * 3ull + 1],
                                             nodal_forces[i * 3ull + 2]);
                     if (f.isZero(0.0) || !parts.count(uf_find(base_parent, i))) continue;
-                    add_force(load, i, -f);
+                    add_force(load, i, node_pt(i), -f);
                     total += f.norm();
                 }
                 if (!(total > 0.0)) continue;
                 load /= total;
                 double tipping = 0.0;
+                bool squeezed = false;
                 for (const double lean : {0.0, 0.01, 0.02, 0.05, 0.1}) {
-                    Eigen::MatrixXd push = Eigen::MatrixXd::Zero(rows, cols);
+                    Eigen::MatrixXd push = Eigen::MatrixXd::Zero(rows + 1, cols);
                     for (Eigen::Index p = 0; p < static_cast<Eigen::Index>(touching.size()); ++p) {
                         const ContactPair& cp = *touching[static_cast<std::size_t>(p)];
                         const Eigen::Vector3d& n = cp.support;
+                        if (n.isZero(0.0)) continue;
                         const Eigen::Vector3d side = lean * n.unitOrthogonal(), other = n.cross(side);
                         const Eigen::Vector3d ways[4] = {n + side, n - side, n + other, n - other};
                         for (int w = 0; w < (lean > 0.0 ? 4 : 1); ++w) {
-                            for (const auto& [node, weight] : cp.opening)
-                                add_force(push.col(p * 4 + w), node, weight * ways[w]);
+                            add_force(push.col(p * 4 + w), cp.a, cp.support_at, -ways[w]);
+                            add_force(push.col(p * 4 + w), cp.b, cp.support_at, ways[w]);
+                            push(rows, p * 4 + w) = 1e-4 / load.norm();
                             const double length = push.col(p * 4 + w).norm();
                             if (length > 0.0) push.col(p * 4 + w) /= length;
                         }
@@ -2712,13 +2724,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     // A load that pulls the parts apart has its own refusal below.
                     if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load) > 0.01)
                         continue;
-                    tipping = unbalanced_by_pushes(push, load);
+                    tipping = unbalanced_by_pushes(push.topRows(rows), load.head(rows));
+                    squeezed = tipping <= 0.01 &&
+                        std::hypot(tipping, 0.01) < unbalanced_by_pushes(push, load);
                     prof.note("contact statics: %.4g of the load is left on the parts at node %d "
                               "with a lean of %g", tipping, group, lean);
                     break;
                 }
-                if (tipping <= 0.01) continue;
-                res.error = kTipsOver;
+                if (tipping <= 0.01 && !squeezed) continue;
+                res.error = squeezed ? kSqueezesTooHard : kTipsOver;
                 return res;
             }
         }

@@ -4516,7 +4516,9 @@ body's surface. Contact support no longer reaches past the edge of a body.
 A part that only contact holds is checked with statics before the solve: when no set of pushes
 from the surfaces that touch it balances its load, the study returns `ok:false` with an error
 saying that it tips over or slides away, and gives no stress or safety factor. The check counts
-no friction, so a part that only friction keeps from turning is refused too. Studies with
+no friction, so a part that only friction keeps from turning is refused too, such as a plate
+that can spin on its pin. A part that is held only by squeezing it with more than 100 times the
+load is refused with an error that says so. Studies with
 `bolts` and bodies on rollers are not checked. A contact solve that ends with a movement larger
 than the model is refused the same way.
 

@@ -40,6 +40,7 @@
 // the mesher still owns volume generation. NOMINMAX is set project-wide so the
 // OCCT -> windows.h transitive include cannot clobber std::min/std::max below.
 #include <BRepAdaptor_Surface.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -62,6 +63,7 @@
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
@@ -1913,6 +1915,46 @@ public:
             return true;
         }
         return false;
+    }
+
+    bool push_line(int node, const double* p, int other, const double* q, const double* toward,
+                   std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+        const int own_p = owner(node, p), own_q = owner(other, q);
+        if (own_p < 0 || own_q < 0) return false;
+        int body = std::min(own_p, own_q);
+        // Where the gap closes, both nodes can read as one body's. The other is just as near.
+        double gap = 0.0;
+        for (int b = 0; own_p == own_q && b < body; ++b)
+            if (signed_gap(node, p, b, gap) && signed_gap(other, q, b, gap)) body = b;
+        const gp_Pnt pnt(p[0], p[1], p[2]);
+        const gp_Vec wanted(toward[0], toward[1], toward[2]);
+        const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(pnt);
+        direction = {0.0, 0.0, 0.0};
+        double best = 0.5;
+        for (const Facet& facet : bodies_[static_cast<std::size_t>(body)].faces) {
+            if (facet.box.IsOut(pnt)) continue;
+            BRepExtrema_DistShapeShape near(vertex, facet.face, Extrema_ExtFlag_MIN);
+            if (!near.IsDone() || near.NbSolution() < 1 || near.Value() > reach_) continue;
+            // The whole surface, not the face's edge: at a rim that is still along the radius.
+            GeomAPI_ProjectPointOnSurf foot(pnt, BRep_Tool::Surface(facet.face));
+            if (foot.NbPoints() < 1) continue;
+            double u = 0.0, v = 0.0;
+            foot.LowerDistanceParameters(u, v);
+            gp_Pnt on;
+            gp_Vec du, dv;
+            BRep_Tool::Surface(facet.face)->D1(u, v, on, du, dv);
+            gp_Vec normal = du.Crossed(dv);
+            if (normal.Magnitude() < 1e-12) continue;
+            normal.Normalize();
+            const double facing = normal.Dot(wanted) / std::max(wanted.Magnitude(), 1e-12);
+            if (std::abs(facing) <= best) continue;
+            best = std::abs(facing);
+            for (int axis = 0; axis < 3; ++axis) {
+                at[axis] = on.Coord(axis + 1);
+                direction[axis] = std::copysign(1.0, facing) * normal.Coord(axis + 1);
+            }
+        }
+        return true;
     }
 
 private:

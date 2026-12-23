@@ -432,6 +432,39 @@ def test_a_leaning_block_stands_only_above_its_limit(tools, mesh_mm):
         assert slides.get("ok") is False, (height_mm, json.dumps(slides))
 
 
+def test_a_plate_that_can_spin_on_its_pin_is_refused(tools):
+    """A load on the plate's end turns it about the pin; the same load at the pin is held."""
+    def run(x_mm):
+        doc = json.loads(tools["new_part"](name=f"contact_live_spin_{x_mm}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Plate", "at": [20, 0, 0],
+                "params": {"length": 80, "width": 40, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Bore", "mode": "cut", "at": [0, 0, 0],
+                "params": {"radius": 12, "height": 20}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Tab", "mode": "add", "at": [x_mm, 21, 0],
+                "params": {"length": 4, "width": 2, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Pin", "mode": "new", "at": [0, 0, 0],
+                "params": {"radius": 11.95, "height": 20}}},
+        ]))
+        assert built.get("ok"), built
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, 10], "count": 1},
+                      {"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1}],
+            load=[{"face": {"of": "face", "surf": "flat", "near": [x_mm, 22, 0], "count": 1},
+                   "force": [0.0, 1000.0, 0.0]}],
+            max_gap_mm=0.2, mesh_size_mm=6.0, doc_id=doc)))
+
+    held = run(0)
+    assert held.get("ok"), json.dumps(held)
+    spins = run(50)
+    assert spins.get("ok") is False, json.dumps(spins)
+    assert "tips over or slides away" in json.dumps(spins), spins
+
+
 def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     """At 5 mm the glue used to reach past the stem and read 5011 Hz; a brick mesh gives 4215."""
     doc = json.loads(tools["new_part"](name="contact_live_glued_stem"))["doc_id"]
