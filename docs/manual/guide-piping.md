@@ -141,7 +141,8 @@ WORKFLOW:
   pipe after it (over 10 D at Re 100, 36 D at Re 472, 70 D at Re 1000);
   dp_run_ends_pa is the drop between the run's own ends. The 1-D elbow loss there is
   Hooper's correlation, about 1.4 times higher than two solvers: one 90 degree bend of
-  radius 1.45 D at Re 472, K 1.99 against 1.41 (built-in) and 1.43 (OpenFOAM). That is
+  radius 1.45 D at Re 472, K 1.99 against 1.36 and 1.43 (built-in, 12 and 20
+  cells) and 1.43 (OpenFOAM, 20 cells). That is
   the safe side for a pressure drop; bends close together lose less than the sum.
   'unchecked' (warning
   outside_checked_range) = no measurement at that shape or Re, so no error figure:
