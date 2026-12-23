@@ -307,6 +307,10 @@ jobs:
         env:
           # CTest reads this itself. Tests that need the machine to themselves are RUN_SERIAL.
           CTEST_PARALLEL_LEVEL: '4'
+          # Four tests that each start a thread per core slow each other down until they hit
+          # the time limit, so they share the machine as in scripts/gate.sh.
+          CHUDWARE_SIM_THREADS: '3'
+          OMP_NUM_THREADS: '3'
         run: |
           "${CHUDWARE_RELEASE_PYTHON}" scripts/run_release_ctest.py \
             --core-dir "build/${CORE_PRESET}/core" --host-dir "${HOST_BUILD_DIR}" \
