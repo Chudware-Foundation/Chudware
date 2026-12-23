@@ -4,6 +4,9 @@
 #include "core/payload_gate.h"
 #include "security/integrity.h"
 
+#include "imgui.h"
+#include "imgui_internal.h"
+
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -20,6 +23,12 @@
 #include <thread>
 
 namespace ui::anim { void wakeLoop() {} }  // no frame loop to wake here
+
+// ImGui is compiled with the UI audit's hooks (host/CMakeLists.txt); nothing audits here.
+void ImGuiTestEngineHook_ItemAdd(ImGuiContext*, ImGuiID, const ImRect&, const ImGuiLastItemData*) {}
+void ImGuiTestEngineHook_ItemInfo(ImGuiContext*, ImGuiID, const char*, ImGuiItemStatusFlags) {}
+void ImGuiTestEngineHook_Log(ImGuiContext*, const char*, ...) {}
+const char* ImGuiTestEngine_FindItemDebugLabel(ImGuiContext*, ImGuiID) { return nullptr; }
 
 namespace {
 
