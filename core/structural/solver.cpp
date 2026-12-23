@@ -7,13 +7,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
 
 #include <Eigen/Dense>
+#include <Eigen/SparseCholesky>
 
 namespace chudware::structural {
 namespace {
@@ -112,36 +115,6 @@ bool held_sideways(const Node& node, const Member& m) {
     return true;
 }
 
-// Length of the straight run through each member, crossing joints where nothing but
-// the next piece of the same run is attached and no support holds the joint.
-std::vector<double> unbraced_lengths(const Model& model) {
-    std::vector<std::vector<int>> at_node(model.nodes.size());
-    for (size_t i = 0; i < model.members.size(); ++i) {
-        at_node[model.members[i].i_node].push_back(static_cast<int>(i));
-        at_node[model.members[i].j_node].push_back(static_cast<int>(i));
-    }
-    std::vector<double> out;
-    for (size_t start = 0; start < model.members.size(); ++start) {
-        const Member& first = model.members[start];
-        double length = first.L;
-        for (int node : {first.i_node, first.j_node}) {
-            int member = static_cast<int>(start);
-            // A closed ring cannot be straight, so this ends within the member count.
-            while (at_node[node].size() == 2 && !held_sideways(model.nodes[node], first)) {
-                member = at_node[node][at_node[node][0] == member ? 1 : 0];
-                const Member& next = model.members[member];
-                double along = 0.0;
-                for (int k = 0; k < 3; ++k) along += first.dir_cos[0][k] * next.dir_cos[0][k];
-                if (std::abs(along) < 0.9998) break;  // about 1 degree
-                length += next.L;
-                node = next.i_node == node ? next.j_node : next.i_node;
-            }
-        }
-        out.push_back(length);
-    }
-    return out;
-}
-
 // Consistent geometric stiffness of a member carrying `tension`.
 void add_geometric_stiffness(Mat12& k, double tension, double L) {
     const double a = tension * 6.0 / (5.0 * L), b = tension / 10.0;
@@ -228,6 +201,21 @@ Mat12 condense_stiffness(const Member& m, const Mat12& unc) {
         for (size_t j = 0; j < r.size(); ++j) condensed[r[i]][r[j]] = Kc(i, j);
     }
     return condensed;
+}
+
+Mat12 to_global(const Member& m, const Mat12& local) {
+    Mat12 out{};
+    for (int r = 0; r < 12; ++r) {
+        for (int c = 0; c < 12; ++c) {
+            for (int a = 0; a < 3; ++a) {
+                for (int b = 0; b < 3; ++b) {
+                    out[r][c] += m.dir_cos[a][r % 3] * local[3 * (r / 3) + a][3 * (c / 3) + b] *
+                                 m.dir_cos[b][c % 3];
+                }
+            }
+        }
+    }
+    return out;
 }
 
 Vec12 condense_fer(const Member& m, const Mat12& unc, const Vec12& fer_unc_vec) {
@@ -951,6 +939,276 @@ nlohmann::json ReactionRow::to_dict() const {
             {"mz_nmm", mz_nmm}};
 }
 
+namespace {
+
+constexpr double kFree = std::numeric_limits<double>::infinity();
+
+struct Step {
+    int member, node;  // the piece crossed and the joint it leads to
+};
+
+// The longest nearly straight continuation from `node`, leaving `from`. Whatever else
+// frames into a joint, the run goes on; only find_runs decides what braces it.
+std::vector<Step> continuation(const Model& model, const std::vector<std::vector<int>>& at_node,
+                               const std::set<int>& footings, int from, int node,
+                               std::set<int>& used) {
+    std::vector<Step> best;
+    double best_length = 0.0;
+    for (int next : at_node[node]) {
+        if (used.count(next) || footings.count(next)) continue;
+        const Member& a = model.members[from];
+        const Member& b = model.members[next];
+        double along = 0.0;
+        for (int k = 0; k < 3; ++k) along += a.dir_cos[0][k] * b.dir_cos[0][k];
+        // Both pointing the same way means one ends here and the other starts here.
+        if ((a.j_node == node) != (b.i_node == node)) along = -along;
+        if (along < 0.966) continue;  // more than about 15 degrees: a corner, not a run
+        used.insert(next);
+        const int far = b.i_node == node ? b.j_node : b.i_node;
+        std::vector<Step> path = continuation(model, at_node, footings, next, far, used);
+        used.erase(next);
+        path.insert(path.begin(), {next, far});
+        double length = 0.0;
+        for (const Step& s : path) length += model.members[s.member].L;
+        if (length > best_length) {
+            best_length = length;
+            best = std::move(path);
+        }
+    }
+    return best;
+}
+
+}  // namespace
+
+std::vector<MemberRun> find_runs(const StructureDoc& doc) {
+    const Model model = build_model(doc);
+    const int count = static_cast<int>(model.members.size());
+    std::set<int> footings;
+    std::vector<std::vector<int>> at_node(model.nodes.size());
+    std::vector<Mat12> stiffness, axial;
+    for (int i = 0; i < count; ++i) {
+        const Member& m = model.members[i];
+        if (doc.elements[i].element_type == "footing") footings.insert(i);
+        at_node[m.i_node].push_back(i);
+        at_node[m.j_node].push_back(i);
+        const Mat12 local = condense_stiffness(m, local_stiffness(m));
+        stiffness.push_back(to_global(m, local));
+        Mat12 bar{};
+        for (int r : {0, 6}) {
+            for (int c : {0, 6}) bar[r][c] = local[r][c];
+        }
+        axial.push_back(to_global(m, bar));
+    }
+    std::vector<int> dof(6 * model.nodes.size(), -1);
+    int free_count = 0;
+    for (size_t d = 0; d < dof.size(); ++d) {
+        if (!model.nodes[d / 6].restrained[d % 6]) dof[d] = free_count++;
+    }
+    auto global_dof = [&](const Member& m, int r) {
+        return dof[6 * (r < 6 ? m.i_node : m.j_node) + r % 6];
+    };
+    std::vector<double> diagonal(free_count, 0.0);
+    for (int i = 0; i < count; ++i) {
+        for (int r = 0; r < 12; ++r) {
+            const int d = global_dof(model.members[i], r);
+            if (d >= 0) diagonal[d] += stiffness[i][r][r];
+        }
+    }
+
+    // The structure with some members taken away. The run itself keeps only its axial
+    // stiffness: that cannot hold a joint sideways, but a diagonal brace pushes against it.
+    using Solver = Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>;
+    auto without = [&](const std::set<int>& removed, const std::set<int>& run) {
+        std::vector<Eigen::Triplet<double>> entries;
+        for (int i = 0; i < count; ++i) {
+            if (removed.count(i)) continue;
+            for (int r = 0; r < 12; ++r) {
+                const int gr = global_dof(model.members[i], r);
+                for (int c = 0; gr >= 0 && c < 12; ++c) {
+                    const int gc = global_dof(model.members[i], c);
+                    if (gc >= 0) entries.emplace_back(gr, gc, (run.count(i) ? axial : stiffness)[i][r][c]);
+                }
+            }
+        }
+        // Parts left loose hang on springs far too soft to brace anything.
+        for (int d = 0; d < free_count; ++d) {
+            entries.emplace_back(d, d, std::max(1e-10 * diagonal[d], 1e-9));
+        }
+        Eigen::SparseMatrix<double> K(free_count, free_count);
+        K.setFromTriplets(entries.begin(), entries.end());
+        auto solver = std::make_unique<Solver>();
+        solver->compute(K);
+        return solver;
+    };
+    auto give = [&](const Solver& solver, int node, const Vec3& direction) {
+        Eigen::VectorXd push = Eigen::VectorXd::Zero(free_count);
+        bool can_move = false;
+        for (int k = 0; k < 3; ++k) {
+            const int d = dof[6 * node + k];
+            if (d < 0 || std::abs(direction[k]) < 1e-9) continue;
+            push(d) = direction[k];
+            can_move = true;
+        }
+        if (!can_move) return 0.0;  // a support holds it
+        if (solver.info() != Eigen::Success) return kFree;
+        const double value = push.dot(Eigen::VectorXd(solver.solve(push)));
+        return std::isfinite(value) && value > 0.0 ? value : kFree;
+    };
+
+    std::vector<MemberRun> runs;
+    std::map<std::pair<std::vector<int>, int>, std::vector<std::pair<int, MemberRun::Joint>>> known;
+    for (int start = 0; start < count; ++start) {
+        const Member& m = model.members[start];
+        std::set<int> used = {start};
+        std::vector<Step> back, forth;
+        if (!footings.count(start)) {
+            back = continuation(model, at_node, footings, start, m.i_node, used);
+            for (const Step& s : back) used.insert(s.member);
+            forth = continuation(model, at_node, footings, start, m.j_node, used);
+            for (const Step& s : forth) used.insert(s.member);
+        }
+        MemberRun run;
+        run.members.assign(used.begin(), used.end());
+        run.axis = m.dir_cos[0];
+        run.depth_mm = m.props.d;
+        for (const Step& s : back) run.start_mm += model.members[s.member].L;
+        run.end_mm = run.start_mm + m.L;
+        std::vector<std::pair<int, double>> inside;  // joints between the run's two ends
+        if (!back.empty()) inside.emplace_back(m.i_node, run.start_mm);
+        if (!forth.empty()) inside.emplace_back(m.j_node, run.end_mm);
+        double at = run.start_mm;
+        for (size_t k = 0; k + 1 < back.size(); ++k) {
+            at -= model.members[back[k].member].L;
+            inside.emplace_back(back[k].node, at);
+        }
+        at = run.end_mm;
+        for (size_t k = 0; k < forth.size(); ++k) {
+            at += model.members[forth[k].member].L;
+            if (k + 1 < forth.size()) inside.emplace_back(forth[k].node, at);
+        }
+        run.length_mm = at;
+
+        // Pieces of one run with the same section orientation share the result.
+        std::vector<std::pair<int, MemberRun::Joint>>* shared = nullptr;
+        for (int other : run.members) {
+            const auto found = known.find({run.members, other});
+            if (found == known.end()) continue;
+            double same = 0.0;
+            for (int k = 0; k < 3; ++k) same += m.dir_cos[1][k] * model.members[other].dir_cos[1][k];
+            if (std::abs(same) > 0.9999) shared = &found->second;
+        }
+        std::unique_ptr<Solver> rest;
+        for (const auto& [node, position] : inside) {
+            MemberRun::Joint joint{position, kFree, kFree, kFree};
+            const std::vector<int>& here = at_node[node];
+            const bool others = std::any_of(here.begin(), here.end(),
+                                            [&](int i) { return !used.count(i); });
+            const auto& held = model.nodes[node].restrained;
+            if (shared) {
+                for (const auto& [known_node, result] : *shared) {
+                    if (known_node == node) joint = result;
+                }
+                joint.at_mm = position;
+            } else if (others || held[0] || held[1] || held[2]) {
+                if (!rest) rest = without({}, used);
+                joint.give_y = give(*rest, node, m.dir_cos[1]);
+                joint.give_z = give(*rest, node, m.dir_cos[2]);
+                // A post or hanger in the plane of the web does not hold the flange.
+                std::set<int> removed;
+                for (int i : here) {
+                    double sideways = 0.0;
+                    for (int k = 0; k < 3; ++k) {
+                        sideways += model.members[i].dir_cos[0][k] * m.dir_cos[2][k];
+                    }
+                    if (std::abs(sideways) < 0.7 && !used.count(i)) removed.insert(i);
+                }
+                joint.give_flange = give(*without(removed, used), node, m.dir_cos[2]);
+            }
+            run.joints.push_back(joint);
+        }
+        if (!shared) {
+            auto& save = known[{run.members, start}];
+            for (size_t k = 0; k < inside.size(); ++k) save.emplace_back(inside[k].first, run.joints[k]);
+        }
+        runs.push_back(std::move(run));
+    }
+    return runs;
+}
+
+std::vector<BracedLengths> braced_lengths(const std::vector<MemberRun>& runs,
+                                          const std::vector<AnalysisRow>& rows,
+                                          bool allowable_stress) {
+    // Largest compression and flange force of each distinct run.
+    struct Demand {
+        const MemberRun* run;
+        double compression = 0.0, flange = 0.0;
+    };
+    std::map<std::vector<int>, Demand> demands;
+    for (const MemberRun& run : runs) {
+        Demand& d = demands[run.members];
+        d.run = &run;
+        for (int i : run.members) {
+            const AnalysisRow& row = rows.at(i);
+            d.compression = std::max(d.compression, -row.axial_min_n);
+            const double depth = runs[i].depth_mm;
+            if (depth > 0.0) d.flange = std::max(d.flange, std::abs(row.moment_z_nmm) / depth);
+        }
+    }
+    std::vector<BracedLengths> out;
+    for (const MemberRun& run : runs) {
+        double compression = 0.0, flange = 0.0;  // one line of braces may hold them all
+        for (const auto& [members, d] : demands) {
+            double along = 0.0;
+            for (int k = 0; k < 3; ++k) along += run.axis[k] * d.run->axis[k];
+            if (std::abs(along) < 0.5) continue;
+            compression += d.compression;
+            flange += d.flange;
+        }
+        // Appendix 6: 8 P / (phi Lb) for columns (A-6-4), 10 M Cd / (phi Lb ho) with Cd = 2
+        // for beams (A-6-7); phi = 0.75, or omega = 2.
+        const double safety = allowable_stress ? 2.0 : 1.0 / 0.75;
+        auto length = [&](double MemberRun::Joint::*give, double force) {
+            std::vector<double> at = {0.0, run.length_mm};
+            std::vector<double> stiff = {kFree, kFree};
+            for (const MemberRun::Joint& joint : run.joints) {
+                // 0.8: yielding softens the rest of the structure as it does the run (C2.3).
+                at.push_back(joint.at_mm);
+                stiff.push_back(joint.*give > 0.0 ? 0.8 / (joint.*give) : kFree);
+            }
+            // Dropping a joint that is too soft lengthens its neighbours' segments.
+            for (bool dropped = true; dropped;) {
+                dropped = false;
+                std::vector<double> keep_at, keep_stiff;
+                for (size_t i = 0; i < at.size(); ++i) {
+                    double nearest = run.length_mm;
+                    for (size_t j = 0; j < at.size(); ++j) {
+                        if (j != i) nearest = std::min(nearest, std::abs(at[i] - at[j]));
+                    }
+                    const bool holds = stiff[i] == kFree ||
+                                       (stiff[i] * nearest >= safety * force && stiff[i] > 1.0);
+                    if (holds) {
+                        keep_at.push_back(at[i]);
+                        keep_stiff.push_back(stiff[i]);
+                    }
+                    dropped = dropped || !holds;
+                }
+                at = std::move(keep_at);
+                stiff = std::move(keep_stiff);
+            }
+            double low = 0.0, high = run.length_mm;
+            for (double x : at) {
+                if (x <= run.start_mm + 1e-6) low = std::max(low, x);
+                if (x >= run.end_mm - 1e-6) high = std::min(high, x);
+            }
+            return high - low;
+        };
+        out.push_back({length(&MemberRun::Joint::give_y, 8.0 * compression),
+                       length(&MemberRun::Joint::give_z, 8.0 * compression),
+                       length(&MemberRun::Joint::give_flange, 8.0 * compression + 20.0 * flange)});
+    }
+    return out;
+}
+
 FrameInstability::FrameInstability(const std::string& combo_name, double factor)
     : std::runtime_error("the frame buckles at " + std::to_string(factor) +
                          " times load combination " + combo_name),
@@ -979,8 +1237,6 @@ std::vector<AnalysisRow> analyze_doc(
         }
     }
 
-    const std::vector<double> run_lengths = unbraced_lengths(model);
-
     // Local stiffness of every member, then the assembled free-DOF matrix. `tension`
     // adds the geometric stiffness of those axial forces when it is not empty.
     std::vector<Mat12> k_unc_locals;
@@ -1001,7 +1257,7 @@ std::vector<AnalysisRow> analyze_doc(
                 }
             }
             if (!tension.empty()) add_geometric_stiffness(k_unc, tension[mi], m.L);
-            const Mat12 kl = condense_stiffness(m, k_unc);
+            const Mat12 kg = to_global(m, condense_stiffness(m, k_unc));
             k_unc_locals.push_back(k_unc);
             const int nodes[2] = {m.i_node, m.j_node};
             for (int bi = 0; bi < 2; ++bi) {
@@ -1012,17 +1268,7 @@ std::vector<AnalysisRow> analyze_doc(
                         for (int c = 0; c < 6; ++c) {
                             const int gc = 6 * nodes[bj] + c;
                             if (dof_map[gc] < 0) continue;
-                            double sum = 0.0;
-                            for (int a = 0; a < 6; ++a) {
-                                if (a / 3 != r / 3) continue;
-                                const double Tar = m.dir_cos[a % 3][r % 3];
-                                for (int b = 0; b < 6; ++b) {
-                                    if (b / 3 != c / 3) continue;
-                                    const double Tbc = m.dir_cos[b % 3][c % 3];
-                                    sum += Tar * kl[6 * bi + a][6 * bj + b] * Tbc;
-                                }
-                            }
-                            K(dof_map[gr], dof_map[gc]) += sum;
+                            K(dof_map[gr], dof_map[gc]) += kg[6 * bi + r][6 * bj + c];
                         }
                     }
                 }
@@ -1219,7 +1465,6 @@ std::vector<AnalysisRow> analyze_doc(
             const SegmentedMember sm =
                 segment_member(m, f, fer_unc_locals[mi], d, factors);
             AnalysisRow row = member_extract(m, sm, combo.name);
-            row.unbraced_length_mm = run_lengths[mi];
             row.torsion_nmm = f[9];  // no load applies torque along a member
             row.ends_laterally_supported =
                 held_sideways(model.nodes[m.i_node], m) && held_sideways(model.nodes[m.j_node], m);

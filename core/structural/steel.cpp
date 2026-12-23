@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -12,13 +13,18 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kE = 200000.0;
+constexpr double kG = 77200.0;
 constexpr double kPhi = 0.90;
 
-// Critical stress about the weaker axis, or 0 when the length or section is not known.
-double column_stress(const SteelStrength& s, double length, double fy) {
-    const double inertia = std::min(s.i_major_mm4, s.i_minor_mm4);
-    if (length <= 0.0 || inertia <= 0.0) return 0.0;
-    const double fe = kPi * kPi * kE * inertia / (s.area_mm2 * length * length);  // E3-4
+// Critical stress for the governing axis, or 0 when a length or the section is not known.
+// `torsional` is the elastic twisting stress of the section, if it can govern.
+double column_stress(const SteelStrength& s, const SteelLengths& l, double fy,
+                     double torsional = std::numeric_limits<double>::infinity()) {
+    if (std::min({l.column_major, l.column_minor, s.i_major_mm4, s.i_minor_mm4}) <= 0.0) return 0.0;
+    const double fe = std::min(
+        torsional, kPi * kPi * kE / s.area_mm2 *
+                       std::min(s.i_major_mm4 / (l.column_major * l.column_major),
+                                s.i_minor_mm4 / (l.column_minor * l.column_minor)));  // E3-4
     return fy / fe <= 2.25 ? std::pow(0.658, fy / fe) * fy           // E3-2
                            : 0.877 * fe;                             // E3-3
 }
@@ -37,7 +43,7 @@ double lerp(double at_p, double at_r, double x, double p, double r) {
     return at_p - (at_p - at_r) * (x - p) / (r - p);
 }
 
-void rolled_i(const nlohmann::json& s, double fy, double column_length, double beam_length,
+void rolled_i(const nlohmann::json& s, double fy, const SteelLengths& lengths,
               SteelStrength& out) {
     const double d = s.at("d"), bf = s.at("bf"), tf = s.at("tf"), tw = s.at("tw");
     const double zx = s.at("Zx"), zy = s.at("Zy"), sx = s.at("Sx"), sy = s.at("Sy");
@@ -47,7 +53,12 @@ void rolled_i(const nlohmann::json& s, double fy, double column_length, double b
     // Clear web height without the fillets, so slightly too tall: the safe side.
     const double h = d - 2.0 * tf;
 
-    if (const double fcr = column_stress(out, column_length, fy)) {
+    // E4-2; matters only when a column's braces do not also stop it twisting.
+    const double twist = lengths.beam > 0.0
+        ? (kPi * kPi * kE * cw / (lengths.beam * lengths.beam) + kG * j) /
+              (out.i_major_mm4 + out.i_minor_mm4)
+        : std::numeric_limits<double>::infinity();
+    if (const double fcr = column_stress(out, lengths, fy, twist)) {
         const double effective =
             out.area_mm2 - 4.0 * tf * lost_width(bf / 2.0, tf, 0.56 * root, 0.22, 1.49, fy, fcr) -
             tw * lost_width(h, tw, 1.49 * root, 0.18, 1.31, fy, fcr);
@@ -67,14 +78,14 @@ void rolled_i(const nlohmann::json& s, double fy, double column_length, double b
         const double fl = 0.7 * fy / kE;
         const double lr = 1.95 * rts / fl *
                           std::sqrt(ratio + std::sqrt(ratio * ratio + 6.76 * fl * fl));  // F2-6
-        if (beam_length > lr) {
-            const double slender = beam_length / rts;
+        if (lengths.beam > lr) {
+            const double slender = lengths.beam / rts;
             mn = std::min(mn, sx * kPi * kPi * kE / (slender * slender) *
                                   std::sqrt(1.0 + 0.078 * ratio * slender * slender));  // F2-3, F2-4
-        } else if (beam_length > lp) {
-            mn = std::min(mn, lerp(mp, 0.7 * fy * sx, beam_length, lp, lr));             // F2-2
+        } else if (lengths.beam > lp) {
+            mn = std::min(mn, lerp(mp, 0.7 * fy * sx, lengths.beam, lp, lr));             // F2-2
         }
-        if (beam_length > 0.0) out.bending_major_nmm = kPhi * mn;
+        if (lengths.beam > 0.0) out.bending_major_nmm = kPhi * mn;
         const double mpy = fy * std::min(zy, 1.6 * sy);                      // F6-1
         out.bending_minor_nmm =
             kPhi * (flange > p ? lerp(mpy, 0.7 * fy * sy, flange, p, r) : mpy);  // F6-2
@@ -114,7 +125,7 @@ double box_shear(double depth, double t, double fy, double root) {
     return kPhi * 0.6 * fy * 2.0 * h * t * cv;                  // G4-1
 }
 
-void box(const nlohmann::json& s, double fy, double column_length, double beam_length,
+void box(const nlohmann::json& s, double fy, const SteelLengths& lengths,
          SteelStrength& out) {
     const double d = s.at("d"), b = s.at("bf"), t = 0.93 * s.at("tw").get<double>();
     const double root = std::sqrt(kE / fy);
@@ -134,7 +145,7 @@ void box(const nlohmann::json& s, double fy, double column_length, double beam_l
     const double sx = 2.0 * out.i_major_mm4 / d, sy = 2.0 * out.i_minor_mm4 / b;
     out.yield_major_nmm = kPhi * fy * sx;
     out.yield_minor_nmm = kPhi * fy * sy;
-    if (const double fcr = column_stress(out, column_length, fy)) {
+    if (const double fcr = column_stress(out, lengths, fy)) {
         double effective = out.area_mm2;
         for (double side : {d, b}) {
             effective -= 2.0 * t * lost_width(side - 3.0 * t, t, 1.40 * root, 0.20, 1.38, fy, fcr);
@@ -150,7 +161,7 @@ void box(const nlohmann::json& s, double fy, double column_length, double beam_l
         const double j = 2.0 * t * dm * dm * bm * bm / (dm + bm);
         const double lp = 0.13 * kE * std::sqrt(other_i / out.area_mm2) *
                           std::sqrt(j * out.area_mm2) / (fy * z);  // F7-12
-        return beam_length <= 0.0 || beam_length > lp;
+        return lengths.beam <= 0.0 || lengths.beam > lp;
     };
     if (!twists(out.i_major_mm4, out.i_minor_mm4, zx)) {
         out.bending_major_nmm = box_bending(d, b, t, fy, sx, zx, out.i_major_mm4, root);
@@ -162,14 +173,14 @@ void box(const nlohmann::json& s, double fy, double column_length, double beam_l
     out.shear_minor_n = box_shear(b, t, fy, root);
 }
 
-void tube(const nlohmann::json& s, double fy, double column_length, double shear_length,
+void tube(const nlohmann::json& s, double fy, const SteelLengths& lengths,
           SteelStrength& out) {
     const double d = s.at("d"), t = 0.93 * s.at("tw").get<double>();
     const double di = d - 2.0 * t, slender = d / t;
     out.area_mm2 = kPi * (d * d - di * di) / 4.0;
     out.i_major_mm4 = out.i_minor_mm4 = kPi * (std::pow(d, 4) - std::pow(di, 4)) / 64.0;
     out.yield_major_nmm = out.yield_minor_nmm = kPhi * fy * 2.0 * out.i_major_mm4 / d;
-    const double fcr = column_stress(out, column_length, fy);
+    const double fcr = column_stress(out, lengths, fy);
     if (fcr > 0.0 && slender <= 0.11 * kE / fy) {  // Table B4.1a case 9
         out.compression_n = kPhi * fcr * out.area_mm2;
     }
@@ -177,9 +188,9 @@ void tube(const nlohmann::json& s, double fy, double column_length, double shear
         const double z = (d * d * d - di * di * di) / 6.0;
         out.bending_major_nmm = out.bending_minor_nmm = kPhi * fy * z;  // F8-1
     }
-    if (shear_length > 0.0) {
+    if (lengths.shear > 0.0) {
         const double tau = std::min(
-            0.6 * fy, std::max(1.60 * kE / (std::sqrt(shear_length / d) * std::pow(slender, 1.25)),  // G5-2a
+            0.6 * fy, std::max(1.60 * kE / (std::sqrt(lengths.shear / d) * std::pow(slender, 1.25)),  // G5-2a
                                0.78 * kE / std::pow(slender, 1.5)));                                 // G5-2b
         out.shear_major_n = out.shear_minor_n = kPhi * tau * out.area_mm2 / 2.0;                      // G5-1
     }
@@ -187,8 +198,8 @@ void tube(const nlohmann::json& s, double fy, double column_length, double shear
 
 }  // namespace
 
-SteelStrength steel_strength(const nlohmann::json& section, double fy, double column_length,
-                             double beam_length, double shear_length) {
+SteelStrength steel_strength(const nlohmann::json& section, double fy,
+                             const SteelLengths& lengths) {
     if (!section.contains("A") || !section.contains("Sx")) {
         throw std::invalid_argument("section is missing A or Sx capacity properties");
     }
@@ -206,14 +217,14 @@ SteelStrength steel_strength(const nlohmann::json& section, double fy, double co
     }
     const std::string shape = section.value("shape", std::string());
     if (shape == "I") {
-        rolled_i(section, fy, column_length, beam_length, out);
+        rolled_i(section, fy, lengths, out);
     } else if (shape == "box") {
-        box(section, fy, column_length, beam_length, out);
+        box(section, fy, lengths, out);
     } else if (shape == "tube") {
-        tube(section, fy, column_length, shear_length, out);
+        tube(section, fy, lengths, out);
     }
     out.yield_n = kPhi * fy * out.area_mm2;
-    out.column_bound_n = kPhi * column_stress(out, column_length, fy) * out.area_mm2;
+    out.column_bound_n = kPhi * column_stress(out, lengths, fy) * out.area_mm2;
     if ((shape == "rect" || shape == "round") && out.column_bound_n > 0.0) {
         out.compression_n = out.column_bound_n;
     }

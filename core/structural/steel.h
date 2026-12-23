@@ -11,6 +11,13 @@
 
 namespace chudware::structural {
 
+// Unbraced lengths in mm; 0 = not known.
+struct SteelLengths {
+    double column_major = 0.0, column_minor = 0.0;  // buckling as a column about each axis, K = 1
+    double beam = 0.0;   // between braces of the compression flange (Cb = 1); also stops twist
+    double shear = 0.0;  // from the largest to zero shear
+};
+
 struct SteelStrength {
     double area_mm2 = 0.0, i_major_mm4 = 0.0, i_minor_mm4 = 0.0;
     double yield_n = 0.0;                      // phi Fy Ag
@@ -29,10 +36,8 @@ struct SteelStrength {
 //   "tube" round hollow section: d, tw (nominal wall)
 //   "rect", "round"  solid bars (compression only)
 // Hollow sections are taken as electric-resistance-welded: 0.93 of the nominal
-// wall (B4.2). `column_length_mm` is the unbraced length for buckling as a column
-// (K = 1), `beam_length_mm` the length between braces of the compression flange
-// (Cb = 1). `shear_length_mm` is the distance from the largest to zero shear.
-SteelStrength steel_strength(const nlohmann::json& section, double fy_mpa, double column_length_mm,
-                             double beam_length_mm, double shear_length_mm);
+// wall (B4.2).
+SteelStrength steel_strength(const nlohmann::json& section, double fy_mpa,
+                             const SteelLengths& lengths);
 
 }  // namespace chudware::structural

@@ -35,10 +35,11 @@ struct WoodRatios {
     double slenderness = 0.0;  // le/d over 50, or RB over 50
 };
 
-// `depth` is the wide side. `column_length_mm` is the effective column length and
-// `beam_effective_length_mm` the le of Table 3.3.3; `cd` is the load duration factor.
+// `depth` is the wide side. The column lengths are for buckling across the depth and
+// across the breadth; `beam_effective_length_mm` is the le of Table 3.3.3; `cd` is the load duration factor.
 WoodRatios wood_check(const WoodValues& values, double breadth_mm, double depth_mm,
-                      double column_length_mm, double beam_effective_length_mm, double cd,
+                      double column_depth_mm, double column_breadth_mm,
+                      double beam_effective_length_mm, double cd,
                       const WoodLoad& load);
 
 // Table 3.3.3, footnote 1: any loading of a single span or cantilever.

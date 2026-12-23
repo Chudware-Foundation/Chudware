@@ -573,25 +573,25 @@ const UsShape kW14x99 = {29.1, 14.2, 14.6, 0.780, 0.485, 1110, 157, 173, 402, 55
 TEST_CASE("AISC examples: beam bending strength") {
     const double fy = 50.0 * kKsi, ft = 12.0 * kIn;
     // F.1-2A: W18x50 braced at the third points of 35 ft, Cb neglected: 302 kip-ft (chart).
-    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 35.0 / 3.0 * ft, 0).bending_major_nmm / kKipFt ==
+    CHECK(*steel_strength(us_shape(kW18x50), fy, {0, 0, 35.0 / 3.0 * ft, 0}).bending_major_nmm / kKipFt ==
           doctest::Approx(302.0).epsilon(0.005));
     // F.1-3B: 17.5 ft with Cb = 1.30 gives 288, so 288 / 1.30 here (elastic range, F2-4).
-    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 17.5 * ft, 0).bending_major_nmm / kKipFt ==
+    CHECK(*steel_strength(us_shape(kW18x50), fy, {0, 0, 17.5 * ft, 0}).bending_major_nmm / kKipFt ==
           doctest::Approx(288.0 / 1.30).epsilon(0.005));
     // F.1-1A: braced all along, 379. F.3: W21x48 has noncompact flanges, 398.
-    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 1.0, 0).bending_major_nmm / kKipFt ==
+    CHECK(*steel_strength(us_shape(kW18x50), fy, {0, 0, 1.0, 0}).bending_major_nmm / kKipFt ==
           doctest::Approx(379.0).epsilon(0.005));
-    CHECK(*steel_strength(us_shape(kW21x48), fy, 0, 1.0, 0).bending_major_nmm / kKipFt ==
+    CHECK(*steel_strength(us_shape(kW21x48), fy, {0, 0, 1.0, 0}).bending_major_nmm / kKipFt ==
           doctest::Approx(398.0).epsilon(0.005));
     // F.5: W12x58 about its minor axis, 122.
     const UsShape w12x58 = {17.0, 12.2, 10.0, 0.640, 0.360, 475, 78.0, 86.4, 107, 21.4, 32.5, 2.10, 3570};
-    CHECK(*steel_strength(us_shape(w12x58), fy, 0, 1.0, 0).bending_minor_nmm / kKipFt ==
+    CHECK(*steel_strength(us_shape(w12x58), fy, {0, 0, 1.0, 0}).bending_minor_nmm / kKipFt ==
           doctest::Approx(122.0).epsilon(0.005));
     // F.8B: HSS8x8x3/16, slender flange, 45.4. F.7: a compact pipe is 0.9 Fy Z.
-    CHECK(*steel_strength(us_hollow("box", 8, 8, 0.174), fy, 0, 21.0 * ft, 0).bending_major_nmm / kKipFt ==
+    CHECK(*steel_strength(us_hollow("box", 8, 8, 0.174), fy, {0, 0, 21.0 * ft, 0}).bending_major_nmm / kKipFt ==
           doctest::Approx(45.4).epsilon(0.005));
     // Bentley AISC 360-16 pipe verification, 10 x 0.25 in: 1070 kip-in.
-    CHECK(*steel_strength(us_hollow("tube", 10, 10, 0.25), fy, 0, 60.0 * kIn, 60.0 * kIn).bending_major_nmm /
+    CHECK(*steel_strength(us_hollow("tube", 10, 10, 0.25), fy, {0, 0, 60.0 * kIn, 60.0 * kIn}).bending_major_nmm /
               (kKip * kIn) == doctest::Approx(1070.0).epsilon(0.005));
 }
 
@@ -601,7 +601,7 @@ TEST_CASE("elastic lateral buckling agrees with the classical formula") {
     const double E = 29000.0, G = 11200.0, L = 40.0 * 12.0;
     const double pi = 3.14159265358979;
     const double mcr = pi / L * std::sqrt(E * 40.1 * G * 1.24 + std::pow(pi * E / L, 2) * 40.1 * 3040.0);
-    CHECK(*steel_strength(w, 50.0 * kKsi, 0, L * kIn, 0).bending_major_nmm / (kKip * kIn) ==
+    CHECK(*steel_strength(w, 50.0 * kKsi, {0, 0, L * kIn, 0}).bending_major_nmm / (kKip * kIn) ==
           doctest::Approx(0.9 * mcr).epsilon(0.01));
 }
 
@@ -609,35 +609,35 @@ TEST_CASE("AISC examples: column and shear strength") {
     const double fy = 50.0 * kKsi, ft = 12.0 * kIn;
     // E.1A: W14x132, 30 ft, 893 kips.
     const UsShape w14x132 = {38.8, 14.7, 14.7, 1.03, 0.645, 1530, 209, 234, 548, 74.5, 113, 12.3, 25500};
-    CHECK(*steel_strength(us_shape(w14x132), fy, 30.0 * ft, 0, 0).compression_n / kKip ==
+    CHECK(*steel_strength(us_shape(w14x132), fy, {30.0 * ft, 30.0 * ft, 0, 0}).compression_n / kKip ==
           doctest::Approx(893.0).epsilon(0.005));
     // E.2: built up from 1 x 8 flanges and a slender 1/4 x 15 web, 15 ft, 500 kips.
     const UsShape e2 = {19.75, 17.0, 8.0, 1.0, 0.25, 1095, 129, 142, 85.4, 21.3, 32.2, 5.4, 5460};
-    CHECK(*steel_strength(us_shape(e2), fy, 15.0 * ft, 0, 0).compression_n / kKip ==
+    CHECK(*steel_strength(us_shape(e2), fy, {15.0 * ft, 15.0 * ft, 0, 0}).compression_n / kKip ==
           doctest::Approx(500.0).epsilon(0.01));
     // E.10: HSS12x8x3/16, both walls slender, 24 ft, 101 kips allowable.
-    CHECK(*steel_strength(us_hollow("box", 12, 8, 0.174), fy, 24.0 * ft, 0, 0).compression_n / kKip ==
+    CHECK(*steel_strength(us_hollow("box", 12, 8, 0.174), fy, {24.0 * ft, 24.0 * ft, 0, 0}).compression_n / kKip ==
           doctest::Approx(101.0 * 1.67 * 0.90).epsilon(0.01));
     // Bentley pipe verification: 337.0 kips over 60 in, 103.4 kips shear.
-    const SteelStrength pipe = steel_strength(us_hollow("tube", 10, 10, 0.25), fy, 60.0 * kIn, 0, 60.0 * kIn);
+    const SteelStrength pipe = steel_strength(us_hollow("tube", 10, 10, 0.25), fy, {60.0 * kIn, 60.0 * kIn, 0, 60.0 * kIn});
     CHECK(*pipe.compression_n / kKip == doctest::Approx(337.0).epsilon(0.005));
     CHECK(*pipe.shear_major_n / kKip == doctest::Approx(103.4).epsilon(0.005));
     // G.1: W24x62, 306 kips. G.6: W21x48 along its flanges, 189 kips.
     const UsShape w24x62 = {18.2, 23.7, 7.04, 0.590, 0.430, 1550, 131, 153, 34.5, 9.80, 15.7, 1.71, 4620};
-    CHECK(*steel_strength(us_shape(w24x62), fy, 0, 0, 0).shear_major_n / kKip ==
+    CHECK(*steel_strength(us_shape(w24x62), fy, {0, 0, 0, 0}).shear_major_n / kKip ==
           doctest::Approx(306.0).epsilon(0.005));
-    CHECK(*steel_strength(us_shape(kW21x48), fy, 0, 0, 0).shear_minor_n / kKip ==
+    CHECK(*steel_strength(us_shape(kW21x48), fy, {0, 0, 0, 0}).shear_minor_n / kKip ==
           doctest::Approx(189.0).epsilon(0.005));
     // G.4: HSS6x4x3/8, Fy = 46 ksi, 85.9 kips.
-    CHECK(*steel_strength(us_hollow("box", 6, 4, 0.349), 46.0 * kKsi, 0, 0, 0).shear_major_n / kKip ==
+    CHECK(*steel_strength(us_hollow("box", 6, 4, 0.349), 46.0 * kKsi, {0, 0, 0, 0}).shear_major_n / kKip ==
           doctest::Approx(85.9).epsilon(0.005));
 }
 
 TEST_CASE("AISC examples: combined bending and compression") {
     // H.1B: W14x99, 14 ft, 400 kips with 250 and 80 kip-ft second-order moments: 0.928.
     json section = us_shape(kW14x99);
-    section["length_mm"] = section["beam_length_mm"] = 14.0 * 12.0 * kIn;
-    const SteelStrength c = steel_strength(section, 344.7, 168.0 * kIn, 168.0 * kIn, 0);
+    section["length_major_mm"] = section["length_minor_mm"] = section["beam_length_mm"] = 14.0 * 12.0 * kIn;
+    const SteelStrength c = steel_strength(section, 344.7, {168.0 * kIn, 168.0 * kIn, 168.0 * kIn, 0});
     CHECK(*c.compression_n / kKip == doctest::Approx(1130.0).epsilon(0.005));
     CHECK(*c.bending_major_nmm / kKipFt == doctest::Approx(642.0).epsilon(0.005));
     CHECK(*c.bending_minor_nmm / kKipFt == doctest::Approx(311.0).epsilon(0.005));
@@ -665,7 +665,7 @@ TEST_CASE("NDS examples: wood column, beam and combined loading") {
     constexpr double lb = kKip / 1000.0;
     WoodLoad load;
     load.compression_n = 17000.0 * lb;
-    const WoodRatios column = wood_check(v, 5.5 * kIn, 5.5 * kIn, 144.0 * kIn, 0, 1.15, load);
+    const WoodRatios column = wood_check(v, 5.5 * kIn, 5.5 * kIn, 144.0 * kIn, 144.0 * kIn, 0, 1.15, load);
     CHECK(column.cp == doctest::Approx(0.502).epsilon(0.005));
     CHECK(column.compression == doctest::Approx(17000.0 / 17463.0).epsilon(0.005));
     // Dlubal KB 1714: 2x4 Southern Pine No. 2, 36 in, le = 1.37 lu + 3 d, CD = 1.6.
@@ -678,7 +678,7 @@ TEST_CASE("NDS examples: wood column, beam and combined loading") {
     load.moment_edge_nmm = 353 * kPsi * s1 * i3;
     load.moment_flat_nmm = 1029 * kPsi * s2 * i3;
     const WoodRatios truss =
-        wood_check(v, 1.5 * kIn, 3.5 * kIn, 36.0 * kIn, (1.37 * 36.0 + 10.5) * kIn, 1.6, load);
+        wood_check(v, 1.5 * kIn, 3.5 * kIn, 36.0 * kIn, 36.0 * kIn, (1.37 * 36.0 + 10.5) * kIn, 1.6, load);
     CHECK(truss.cl == doctest::Approx(0.982).epsilon(0.002));
     CHECK(truss.cp == doctest::Approx(0.29).epsilon(0.01));
     const double fbe = 6577.0, room2 = 1.0 - 171.0 / 728.0 - std::pow(353.0 / fbe, 2);
@@ -691,7 +691,7 @@ TEST_CASE("NDS examples: wood column, beam and combined loading") {
     v.fb = 1350 * 0.80 * 1.15 * kPsi, v.e_min = 655500 * kPsi;
     load = {};
     load.moment_edge_nmm = 1.0;
-    CHECK(wood_check(v, 3.5 * kIn, 13.25 * kIn, 1.0, 23.86 * 12.0 * kIn, 1.0, load).cl ==
+    CHECK(wood_check(v, 3.5 * kIn, 13.25 * kIn, 1.0, 1.0, 23.86 * 12.0 * kIn, 1.0, load).cl ==
           doctest::Approx(0.96).epsilon(0.005));
 }
 
@@ -795,6 +795,201 @@ TEST_CASE("a long beam fails by lateral buckling unless its flange is braced") {
     row = check_one(beam("C6X13", "steel_a36", 3000.0, json::array({udl("dead", 0.1)})))["results"][0];
     CHECK(row["status"] == "not_checked");
     CHECK(names(row, "lateral-torsional"));
+}
+
+namespace {
+
+// A run along X (beam) or up (column) from the origin in equal pieces p0, p1, ...
+json run_of(const char* section, int pieces, double length, bool upright, double load) {
+    const double piece = length / pieces;
+    json elements = json::array(), ids = json::array();
+    for (int k = 0; k < pieces; ++k) {
+        json at = upright ? kUpright : kAlongX;
+        at[upright ? 11 : 3] = k * piece;
+        const std::string id = "p" + std::to_string(k);
+        ids.push_back(id);
+        elements.push_back({{"element_type", "beam"}, {"id", id}, {"section_name", section},
+                            {"material", "steel_a992"}, {"length_mm", piece}, {"transform", at}});
+    }
+    json applied = udl("dead", load / 1.4);  // beam: factored N/mm; column: factored N on top
+    if (upright) applied = {{"kind", "dead"}, {"point", {{"p_n", load / 1.4}}}};
+    applied["element_ids"] = upright ? json::array({ids.back()}) : ids;
+    const json i_end = upright ? json{"ux", "uy", "uz", "rz"} : json{"ux", "uy", "uz", "rx"};
+    const json j_end = upright ? json{"ux", "uy"} : json{"uy", "uz", "rx"};
+    return {{"schema", kSchema}, {"units", "mm"}, {"elements", elements},
+            {"supports", {{{"element_id", "p0"}, {"end", "i"}, {"restraints", i_end}},
+                          {{"element_id", ids.back()}, {"end", "j"}, {"restraints", j_end}}}},
+            {"load_cases", json::array({applied})}};
+}
+
+// Adds an unloaded member from `from` along `axis`; `held` fixes its far end and
+// pins it to the joint, so that it only braces.
+void attach(json& doc, const std::string& id, const std::array<double, 3>& from,
+            const std::array<double, 3>& axis, double length, bool held) {
+    const std::array<double, 3> pick = std::abs(axis[2]) < 0.9 ? std::array<double, 3>{0, 0, 1}
+                                                               : std::array<double, 3>{1, 0, 0};
+    std::array<double, 3> x = {pick[1] * axis[2] - pick[2] * axis[1],
+                               pick[2] * axis[0] - pick[0] * axis[2],
+                               pick[0] * axis[1] - pick[1] * axis[0]};
+    const double n = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    for (double& v : x) v /= n;
+    const std::array<double, 3> y = {axis[1] * x[2] - axis[2] * x[1], axis[2] * x[0] - axis[0] * x[2],
+                                     axis[0] * x[1] - axis[1] * x[0]};
+    json at = json::array();
+    for (int k = 0; k < 3; ++k) {
+        for (double v : {x[k], y[k], axis[k], from[k]}) at.push_back(v);
+    }
+    for (double v : {0.0, 0.0, 0.0, 1.0}) at.push_back(v);
+    doc["elements"].push_back({{"element_type", "beam"}, {"id", id}, {"section_name", "W8X31"},
+                               {"material", "steel_a992"}, {"length_mm", length}, {"transform", at}});
+    if (held) {
+        doc["elements"].back()["releases"] = {{"i", {"rx", "ry", "rz"}}};
+        doc["supports"].push_back({{"element_id", id}, {"end", "j"},
+                                   {"restraints", {"ux", "uy", "uz", "rx", "ry", "rz"}}});
+    }
+}
+
+double ratio_of_p0(const json& doc) {
+    const json row = check_one(doc)["results"][0];
+    REQUIRE(row["status"] == "evaluated");
+    return row["dc_ratio"].get<double>();
+}
+
+}  // namespace
+
+TEST_CASE("only a member that is held itself braces a beam flange") {
+    const double w = 1.4 * 8.0, L = 9000.0;
+    const double whole = ratio_of_p0(run_of("W16X40", 1, L, false, w));
+    CHECK(whole == doctest::Approx(1.215).epsilon(0.005));  // F2-3, classical formula
+    const std::array<double, 3> middle = {4500, 0, 0};
+    auto with = [&](const std::array<double, 3>& axis, double length, bool held) {
+        json doc = run_of("W16X40", 2, L, false, w);
+        attach(doc, "s", middle, axis, length, held);
+        return ratio_of_p0(doc);
+    };
+    CHECK(with({0, 0, -1}, 300, false) == doctest::Approx(whole).epsilon(0.01));  // hanger
+    CHECK(with({0, 1, 0}, 300, false) == doctest::Approx(whole).epsilon(0.01));   // stub
+    // A post under midspan carries the beam but leaves the flange free over 9 m.
+    json post = run_of("W16X40", 2, L, false, w);
+    attach(post, "s", middle, {0, 0, -1}, 3000, true);
+    CHECK(check_one(post)["results"][0]["beam_unbraced_length_mm"].get<double>() == L);
+    // A cross beam to a support does brace it: 4.5 m.
+    json real = run_of("W16X40", 2, L, false, w);
+    attach(real, "s", middle, {0, 1, 0}, 3000, true);
+    const json row = check_one(real)["results"][0];
+    CHECK(row["beam_unbraced_length_mm"].get<double>() == 4500.0);
+    CHECK(row["passed"] == true);
+}
+
+TEST_CASE("a strut braces a column only in its own direction") {
+    // E3 by hand, 344.7 MPa: over the whole length about the axis the strut leaves free.
+    auto strength = [](double inertia, double length) {
+        const double area = 5890.3108;
+        const double fe = 9.8696044 * 200000.0 * inertia / (area * length * length);
+        return 0.9 * std::pow(0.658, 344.7 / fe) * 344.7 * area;
+    };
+    const double major = 45785456.816, minor = 15442185.88976;
+    auto with = [](double length, double load, bool along_x, bool along_y) {
+        json doc = run_of("W8X31", 2, length, true, load);
+        if (along_x) attach(doc, "x", {0, 0, length / 2}, {1, 0, 0}, 3000, true);
+        if (along_y) attach(doc, "y", {0, 0, length / 2}, {0, 1, 0}, 3000, true);
+        return check_one(doc)["results"][0];
+    };
+    // The web lies along Y, so a strut along Y leaves the weak axis free over 5 m.
+    json row = with(5000, 950e3, false, true);
+    CHECK(row["dc_buckling"].get<double>() == doctest::Approx(950e3 / strength(minor, 5000)).epsilon(0.002));
+    CHECK(row["dc_buckling"].get<double>() == doctest::Approx(1.04).epsilon(0.01));
+    CHECK(row["passed"] == false);
+    // A strut along X leaves the strong axis free over 8 m.
+    row = with(8000, 1060e3, true, false);
+    CHECK(row["dc_buckling"].get<double>() == doctest::Approx(1060e3 / strength(major, 8000)).epsilon(0.002));
+    CHECK(row["dc_buckling"].get<double>() == doctest::Approx(1.06).epsilon(0.01));
+    CHECK(row["passed"] == false);
+    // Struts both ways: 4 m about the weak axis governs.
+    row = with(8000, 1060e3, true, true);
+    CHECK(row["dc_buckling"].get<double>() == doctest::Approx(1060e3 / strength(minor, 4000)).epsilon(0.01));
+    CHECK(row["column_length_major_mm"].get<double>() == 4000.0);
+    CHECK(row["passed"] == true);
+}
+
+TEST_CASE("a diagonal brace holds a column joint that only the column props up") {
+    json doc = run_of("W8X31", 2, 8000.0, true, 700e3);
+    attach(doc, "x", {0, 0, 4000}, {0.6, 0, -0.8}, 5000, true);
+    const json row = check_one(doc)["results"][0];
+    CHECK(row["column_length_minor_mm"].get<double>() == 4000.0);
+    CHECK(row["column_length_major_mm"].get<double>() == 8000.0);
+}
+
+TEST_CASE("a brace needs the stiffness of AISC Appendix 6") {
+    // A cantilever strut's sideways stiffness 3 E I / L^3, about its own weak axis at worst.
+    auto length = [](double strut) {
+        json doc = run_of("W8X31", 2, 8000.0, true, 700e3);
+        attach(doc, "x", {0, 0, 4000}, {1, 0, 0}, 3000, true);
+        // Along Y the only thing in the way is the bending of that same strut.
+        doc["elements"].back()["length_mm"] = strut;
+        return check_one(doc)["results"][0]["column_length_major_mm"].get<double>();
+    };
+    // Needed: 8 x 700 kN / (0.75 x 4000) = 1867 N/mm. A 3 m strut gives at most
+    // 0.8 x 12 E Iz / L^3 = 0.8 x 12 x 200000 x 45.8e6 / 2.7e10 = 3256; fixed at one end only, 814.
+    CHECK(length(3000.0) == 8000.0);
+    CHECK(length(1500.0) == 4000.0);  // 8 times stiffer: 6512
+}
+
+TEST_CASE("adding members that nothing holds never lowers a ratio") {
+    unsigned state = 12345;
+    auto random = [&state](double low, double high) {
+        state = state * 1664525u + 1013904223u;
+        return low + (high - low) * (state >> 8) / double(1u << 24);
+    };
+    for (int trial = 0; trial < 60; ++trial) {
+        const bool upright = trial % 2 == 0;
+        const int pieces = 2 + int(random(0, 3));
+        const double length = random(5000, 9000);
+        json doc = run_of(upright ? "W8X31" : "W16X40", pieces, length, upright,
+                          upright ? random(2e5, 6e5) : random(4, 12));
+        // Some have a real strut in a random direction first.
+        auto joint = [&](int k) {
+            const double at = length / pieces * k;
+            return upright ? std::array<double, 3>{0, 0, at} : std::array<double, 3>{at, 0, 0};
+        };
+        auto direction = [&] {
+            std::array<double, 3> v = {random(-1, 1), random(-1, 1), random(-1, 1)};
+            if (random(0, 1) < 0.5) v = {0, 0, 0}, v[int(random(0, 3))] = random(0, 1) < 0.5 ? 1 : -1;
+            const double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            for (double& x : v) x /= n;
+            return v;
+        };
+        if (trial % 3 == 0) {
+            const double across = random(0, 6.283);
+            attach(doc, "brace", joint(1),
+                   upright ? std::array<double, 3>{std::cos(across), std::sin(across), 0}
+                           : std::array<double, 3>{0, std::cos(across), std::sin(across)},
+                   random(1500, 4000), true);
+        }
+        const json before = check_one(doc)["results"];
+        const int stubs = 1 + int(random(0, 3));
+        for (int k = 0; k < stubs; ++k) {  // chains of one to three loose members
+            std::array<double, 3> from = joint(int(random(0, pieces + 1)));
+            const int links = 1 + int(random(0, 3));
+            for (int j = 0; j < links; ++j) {
+                const auto axis = direction();
+                const double reach = random(200, 3000);
+                attach(doc, "loose" + std::to_string(k) + std::to_string(j), from, axis, reach, false);
+                for (int c = 0; c < 3; ++c) from[c] += axis[c] * reach;
+            }
+        }
+        const json after = check_one(doc)["results"];
+        for (int k = 0; k < pieces; ++k) {
+            INFO("trial " << trial << " piece " << k << " before " << before[k]["dc_ratio"].dump()
+                          << " after " << after[k]["dc_ratio"].dump());
+            REQUIRE(before[k]["dc_ratio"].is_number());
+            // Torsion from a loose member can only add a gap, never a pass.
+            if (after[k]["dc_ratio"].is_number()) {
+                CHECK(after[k]["dc_ratio"].get<double>() >=
+                      before[k]["dc_ratio"].get<double>() * (1.0 - 1e-6));
+            }
+        }
+    }
 }
 
 TEST_CASE("wood is checked for buckling and passes only with a known grade") {

@@ -128,7 +128,7 @@ Additive input keys:
 
 | key | where | meaning |
 |---|---|---|
-| `unbraced_length_mm` | element | distance between braces of the compression flange; default: between braced joints |
+| `unbraced_length_mm` | element | distance between braces of the compression flange; default: found from the model |
 | `self_weight` | load case | `true` adds each member's own weight along `gravity` |
 | `element_ids` | load case | members the case acts on; default: every member that is not a footing |
 
@@ -145,6 +145,7 @@ combinations for steel, allowable-stress ones for wood.
 | `second_order` | `struct_analyze` parameter and result | P-Delta analysis; default `false` |
 | `deflection_from_chord_mm` | `struct_analyze` row | largest deflection from the line between the member's ends |
 | `method` | `struct_check` result | design standards used for steel, wood and load combinations |
+| `column_length_major_mm`, `column_length_minor_mm`, `beam_unbraced_length_mm` | `struct_check` row | unbraced lengths used: column buckling about each axis, and the beam flange |
 | `bending_basis` | `struct_check` row | where the compression flange was taken as braced |
 | `governing_limit: frame_buckling` | `struct_check` row | the frame loses stability before the full load |
 | `rate_note` | `struct_estimate` line | the rate used is not for this species |

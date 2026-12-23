@@ -39,8 +39,9 @@ struct CheckResult {
 double steel_yield_mpa(const std::string& material);
 
 // Check one analysis row. `section` is what steel.h describes ("shape" may be
-// absent), plus "length_mm" (unbraced column length), "beam_length_mm" (between
-// braces of the compression flange) and "shear_length_mm". Whatever cannot be
+// absent), plus "length_major_mm" and "length_minor_mm" (unbraced column length for
+// buckling about each axis), "beam_length_mm" (between braces of the compression
+// flange) and "shear_length_mm". Whatever cannot be
 // checked without them is listed in missing_checks. The row says how sidesway was
 // handled: "stability_analysed" or "ends_laterally_supported". `load_duration` is
 // the NDS factor CD and only matters for wood.

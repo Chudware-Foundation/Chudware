@@ -143,7 +143,8 @@ nlohmann::json rpc_analyze(const nlohmann::json& params) {
 
 // Strength properties in the same local major/minor axes the frame solver uses:
 // Sx pairs with moment_z, Sy with moment_y.
-nlohmann::json section_for(const StructuralElement& el, const AnalysisRow& row) {
+nlohmann::json section_for(const StructuralElement& el, const AnalysisRow& row,
+                           const BracedLengths& braced) {
     const SectionProps p = section_properties(el.section_name, el.material, el.element_type);
     return {{"A", p.A},
             {"Sx", p.S_major},
@@ -159,9 +160,10 @@ nlohmann::json section_for(const StructuralElement& el, const AnalysisRow& row) 
             {"bf", p.bf},
             {"tw", p.tw},
             {"tf", p.tf},
-            {"length_mm", row.unbraced_length_mm},
+            {"length_major_mm", braced.major_mm},
+            {"length_minor_mm", braced.minor_mm},
             {"beam_length_mm",
-             el.unbraced_length_mm > 0.0 ? el.unbraced_length_mm : row.unbraced_length_mm},
+             el.unbraced_length_mm > 0.0 ? el.unbraced_length_mm : braced.flange_mm},
             {"shear_length_mm", el.length_mm},
             {"ends_laterally_supported", row.ends_laterally_supported}};
 }
@@ -295,6 +297,22 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
         }
     }
 
+    // What braces a member depends on the forces it has to hold, so once per combination.
+    const std::vector<MemberRun> runs = find_runs(doc);
+    std::vector<std::vector<BracedLengths>> braced;
+    for (size_t c = 0; c < combos.size(); ++c) {
+        std::vector<AnalysisRow> demand(rows.begin() + c * n, rows.begin() + (c + 1) * n);
+        for (size_t r = 0; c < strength_count && r < design[c].size(); ++r) {
+            for (size_t i = 0; i < n; ++i) {
+                const AnalysisRow& row = design[c][r][i];
+                demand[i].axial_min_n = std::min(demand[i].axial_min_n, row.axial_min_n);
+                demand[i].moment_z_nmm =
+                    std::max(std::abs(demand[i].moment_z_nmm), std::abs(row.moment_z_nmm));
+            }
+        }
+        braced.push_back(braced_lengths(runs, demand, c >= strength_count));
+    }
+
     const nlohmann::json left_out = loads_not_included(doc, combos);
     nlohmann::json results = nlohmann::json::array();
     std::set<std::string> failed, incomplete;
@@ -316,7 +334,7 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
             unavailable = "a stud wall is not checked: its studs, plates and sheathing are not modelled";
         } else {
             try {
-                const nlohmann::json section = section_for(*el, row);
+                const nlohmann::json section = section_for(*el, row, braced[c][index % n]);
                 if (steel_yield_mpa(el->material) <= 0.0) {
                     checked = check_member(row.to_dict(), section, el->material,
                                            combos[c].load_duration).to_dict();
@@ -355,7 +373,8 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
         checked["dc_deflection"] = dc_deflection;
         checked["service_deflection_mm"] = service_deflection_mm;
         checked["deflection_limit_mm"] = deflection_limit_mm;
-        checked["deflection_limit_basis"] = "L/240 total-load preliminary";
+        checked["deflection_limit_basis"] = "L/240 total-load preliminary; L is this element's own length, so a span drawn in "
+            "several pieces is judged more strictly";
         checked["deflection_load_basis"] =
             "unfactored service components corresponding to selected strength combo";
         if (dc_deflection > checked["dc_ratio"].get<double>()) {
@@ -366,13 +385,19 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
         const bool gaps = !checked["missing_checks"].empty();
         if (checked["dc_buckling"].get<double>() > 0.0) {
             checked["buckling_basis"] =
-                "length between braced joints, pinned ends (K = 1), weaker axis";
+                "pinned ends (K = 1), worse axis; a joint shortens the column only in a direction "
+                "in which a support or the rest of the structure holds it stiffly enough";
+            checked["column_length_major_mm"] = braced[c][index % n].major_mm;
+            checked["column_length_minor_mm"] = braced[c][index % n].minor_mm;
         }
         if (checked["dc_bending"].get<double>() > 0.0) {
             checked["bending_basis"] = el->unbraced_length_mm > 0.0
                 ? "compression flange braced every unbraced_length_mm, as given in the document"
-                : "compression flange braced only at braced joints; set unbraced_length_mm if a "
-                  "deck or cross members hold it";
+                : "compression flange braced only by supports and by members framing in sideways "
+                  "that are held themselves; set unbraced_length_mm if something else, such as a "
+                  "deck, holds it";
+            checked["beam_unbraced_length_mm"] = el->unbraced_length_mm > 0.0
+                ? el->unbraced_length_mm : braced[c][index % n].flange_mm;
         }
         if (gaps) {
             incomplete.insert(row.element_id);

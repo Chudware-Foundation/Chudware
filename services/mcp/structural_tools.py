@@ -101,8 +101,12 @@ def register_structural_tools(mcp: FastMCP) -> None:
         temperature: column and beam stability, tension, bending, shear, combined loads.
         Both: total-load deflection against L/240.
 
-        A beam's compression flange counts as braced only at braced joints; set
-        ``unbraced_length_mm`` on the element when a deck or cross members hold it.
+        A joint shortens a column only in a direction in which a support or the rest of the
+        structure holds it with the stiffness AISC Appendix 6 asks for, and braces a beam
+        flange only through a support or a held member framing in sideways. The lengths used are
+        in each row. Set ``unbraced_length_mm`` when something not modelled, such as a deck,
+        holds the flange. L/240 uses each element's own length, so a span drawn in several
+        pieces is judged more strictly.
 
         Not checked, and named in ``missing_checks``: torsion; bending of channels, solid bars
         and built-up I shapes; deep RHS that could twist; other grades; wood columns that can

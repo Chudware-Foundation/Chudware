@@ -110,8 +110,8 @@ double wood_beam_effective_length(double lu, double d) {
     return lu <= 14.3 * d ? 1.63 * lu + 3.0 * d : 1.84 * lu;
 }
 
-WoodRatios wood_check(const WoodValues& v, double b, double d, double column_length,
-                      double beam_effective_length, double cd, const WoodLoad& load) {
+WoodRatios wood_check(const WoodValues& v, double b, double d, double column_depth,
+                      double column_breadth, double beam_effective_length, double cd, const WoodLoad& load) {
     WoodRatios r;
     const double area = b * d;
     const double fb1 = load.moment_edge_nmm / (b * d * d / 6.0);
@@ -133,13 +133,12 @@ WoodRatios wood_check(const WoodValues& v, double b, double d, double column_len
     r.combined = std::max(r.bending, r.tension + (fb1 + fb2) / fb_star);  // 3.9-1
     if (fc > 0.0) {
         const double fc_star = v.fc * cd;
-        auto fce = [&](double side) {
-            return 0.822 * v.e_min / std::pow(column_length / side, 2);
-        };
-        const double fce1 = fce(d), fce2 = fce(b);
-        r.cp = stability(fce2 / fc_star, 0.8);  // 3.7-1, sawn lumber
+        const double ratio1 = column_depth / d, ratio2 = column_breadth / b;  // le/d per axis
+        const double fce1 = 0.822 * v.e_min / (ratio1 * ratio1);
+        const double fce2 = 0.822 * v.e_min / (ratio2 * ratio2);
+        r.cp = stability(std::min(fce1, fce2) / fc_star, 0.8);  // 3.7-1, sawn lumber
         r.compression = fc / (fc_star * r.cp);
-        r.slenderness = std::max(r.slenderness, column_length / b / 50.0);  // 3.7.1.4
+        r.slenderness = std::max({r.slenderness, ratio1 / 50.0, ratio2 / 50.0});  // 3.7.1.4
         const double room1 = 1.0 - fc / fce1;
         const double room2 = 1.0 - fc / fce2 - std::pow(fb1 / fbe, 2);
         r.combined = std::max({r.combined, r.compression, 1.0 - room1, 1.0 - room2});  // 3.9-4

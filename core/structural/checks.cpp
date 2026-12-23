@@ -58,9 +58,10 @@ std::string governing(double value, std::initializer_list<std::pair<const char*,
 
 void check_steel(const nlohmann::json& row, const nlohmann::json& section, double fy,
                  const Demand& q, CheckResult& r) {
-    const double length = section.value("length_mm", 0.0);
-    const SteelStrength c = steel_strength(section, fy, length, section.value("beam_length_mm", 0.0),
-                                           section.value("shear_length_mm", 0.0));
+    const SteelLengths lengths = {
+        section.value("length_major_mm", 0.0), section.value("length_minor_mm", 0.0),
+        section.value("beam_length_mm", 0.0), section.value("shear_length_mm", 0.0)};
+    const SteelStrength c = steel_strength(section, fy, lengths);
     auto missing = [&r](const char* what) { r.missing_checks.emplace_back(what); };
 
     r.dc_axial = std::max(q.tension, q.compression) / c.yield_n;
@@ -77,16 +78,16 @@ void check_steel(const nlohmann::json& row, const nlohmann::json& section, doubl
             !section.value("ends_laterally_supported", false)) {
             missing("sidesway and second-order effects of the frame on this column");
         }
-        if (length > 0.0) {  // Appendix 8, A-8-3 with Cm = 1 and EI* = 0.8 tau_b EI
+        if (lengths.column_major > 0.0 && lengths.column_minor > 0.0) {  // Appendix 8, A-8-3 with Cm = 1 and EI* = 0.8 tau_b EI
             const double p = q.compression / (fy * c.area_mm2);
             const double tau = p <= 0.5 ? 1.0 : std::max(4.0 * p * (1.0 - p), 0.0);
-            auto amplifier = [&](double inertia) {
+            auto amplifier = [&](double inertia, double length) {
                 const double pe = kPi * kPi * 0.8 * tau * kSteelE * inertia / (length * length);
                 // At its buckling load the member already fails as a column.
                 return pe > 0.0 ? 1.0 / (1.0 - std::min(q.compression / pe, 0.99)) : 100.0;
             };
-            b1_major = amplifier(c.i_major_mm4);
-            b1_minor = amplifier(c.i_minor_mm4);
+            b1_major = amplifier(c.i_major_mm4, lengths.column_major);
+            b1_minor = amplifier(c.i_minor_mm4, lengths.column_minor);
         }
     }
     const double major = q.moment_z * b1_major, minor = q.moment_y * b1_minor;
@@ -119,14 +120,14 @@ void check_steel(const nlohmann::json& row, const nlohmann::json& section, doubl
 void check_wood(const nlohmann::json& section, const std::string& material, double cd,
                 const Demand& q, CheckResult& r) {
     auto missing = [&r](const char* what) { r.missing_checks.emplace_back(what); };
-    if (section.value("shape", std::string()) != "rect" || !section.contains("length_mm")) {
+    if (section.value("shape", std::string()) != "rect" || !section.contains("length_major_mm")) {
         throw std::invalid_argument("wood is checked only as a solid rectangular member");
     }
     const double height = section.at("d"), width = section.at("bf");
     const bool on_edge = height >= width;  // else the member lies flat
     const double b = std::min(height, width), d = std::max(height, width);
     const WoodValues values = wood_values(material, b, d);
-    const double length = section["length_mm"].get<double>();
+    const double major = section["length_major_mm"], minor = section.at("length_minor_mm");
     WoodLoad load;
     load.tension_n = q.tension;
     load.compression_n = q.compression;
@@ -134,8 +135,9 @@ void check_wood(const nlohmann::json& section, const std::string& material, doub
     load.moment_flat_nmm = on_edge ? q.moment_y : q.moment_z;
     load.shear_n = std::hypot(q.shear_y, q.shear_z);
     const WoodRatios w = wood_check(
-        values, b, d, length,
-        wood_beam_effective_length(section.value("beam_length_mm", length), d), cd, load);
+        values, b, d, on_edge ? major : minor, on_edge ? minor : major,
+        wood_beam_effective_length(section.value("beam_length_mm", std::max(major, minor)), d), cd,
+        load);
     r.dc_buckling = std::max(w.compression, w.slenderness);
     r.dc_axial = std::max(w.tension, w.compression);
     (on_edge ? r.dc_bending_major : r.dc_bending_minor) =
