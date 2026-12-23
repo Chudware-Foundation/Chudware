@@ -3081,12 +3081,15 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     # broken link on a later page before writing the first SVG.
                     for view in sheet_row.get("views") or []:
                         for ann in view.get("annotations") or []:
-                            if ann.get("stale") and (ann.get("model_anchors") or ann.get("feature_ref")):
+                            if ann.get("stale") and (ann.get("lost") or ann.get("model_anchors")
+                                                     or ann.get("feature_ref")):
                                 return _dumps({
                                     "ok": False, "code": "export_failed", "sheet_id": sheet_id,
                                     "view_id": view.get("view_id"), "annotation_id": ann.get("id"),
-                                    "error": f"Stale drawing annotation {ann.get('id')} in "
-                                             f"{view.get('view_id')} on sheet {sheet_id}. "
+                                    "error": f"Stale drawing annotation {ann.get('id')} "
+                                             f"\"{ann.get('text') or ''}\" in "
+                                             f"{view.get('view_id')} on sheet {sheet_id}: "
+                                             f"{ann.get('stale_reason') or 'unresolved reference'}. "
                                              "Restore its model reference or remove and recreate "
                                              "the annotation before exporting.",
                                 })

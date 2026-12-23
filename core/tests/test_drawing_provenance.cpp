@@ -541,6 +541,113 @@ TEST_CASE("the rim of a round part seen from the side is measured whole") {
     check_at(p.get(dim), 180.0, 85.0);
 }
 
+TEST_CASE("ordinate dimensions follow what they were placed on, or say so") {
+    CoveredPlate p;
+    // From the plate's lower left corner to its lower right one, and to the hole at x = 12.
+    doc::drawing_add_ordinate_dimensions(p.drawing, p.view, json{{"origin", json::array({100.0, 130.0})},
+        {"points", json::array({json::array({200.0, 130.0}), json::array({162.0, 150.0})})}, {"axis", "x"}});
+    const auto check = [&](double corner, double hole) {
+        CHECK_FALSE(p.get("a1").value("stale", false));
+        CHECK(p.get("a1").at("value").get<double>() == doctest::Approx(corner));
+        CHECK_FALSE(p.get("a2").value("stale", false));
+        CHECK(p.get("a2").at("value").get<double>() == doctest::Approx(hole));
+    };
+    check(100.0, 62.0);
+    for (const double x : {45.0, -45.0, 0.0}) {
+        p.move_block(x);
+        check(100.0, 62.0);
+    }
+    p.move_block(80.0);
+    const std::string plate = doc::doc_tree(p.part).at("tree").at("features")[0].at("id");
+    const auto lengthen = [&](double length) {
+        doc::doc_apply_ops(p.part, -1, json::array({json{{"op", "edit_feature"}, {"id", plate},
+            {"params", {{"length", dimv(length)}}}}}), false);
+    };
+    lengthen(100.5);
+    json ann = p.get("a1");
+    CHECK((ann.value("stale", false) || ann.at("value").get<double>() == doctest::Approx(100.5)));
+    lengthen(160.0);
+    ann = p.get("a1");
+    CHECK((ann.value("stale", false) || ann.at("value").get<double>() == doctest::Approx(160.0)));
+    lengthen(100.0);
+    check(100.0, 62.0);
+
+    // One from before 0.4.0 has no anchors: it is marked once the corner it was on is gone.
+    json older = doc::drawing_get(p.drawing).at("tree");
+    for (json& old : older["sheets"][0]["views"][0]["annotations"])
+        for (const char* key : {"model_anchors", "stale", "held"}) old.erase(key);
+    const std::string did = doc::register_restored_drawing(older, p.part).at("doc_id");
+    const auto first = [&] { return doc::drawing_get(did).at("sheets")[0].at("views")[0].at("annotations")[0]; };
+    CHECK_FALSE(doc::lost_annotation_reference(first()));
+    lengthen(160.0);
+    CHECK(doc::lost_annotation_reference(first()));
+    try {
+        doc::export_drawing(did, (std::filesystem::temp_directory_path() / "chudware_old_ordinate.pdf").string(),
+                            "pdf");
+        FAIL("exported a value the model no longer has");
+    } catch (const doc::OpError& e) {
+        const std::string said = e.what();
+        CAPTURE(said);
+        CHECK(said.find("ordinate dimension \"100\" in the front view on Sheet 1") != std::string::npos);
+        CHECK(e.detail.at("annotations").size() >= 1);
+    }
+    CHECK(doc::drawing_close(did));
+}
+
+TEST_CASE("automatic dimensions never show what the model no longer has") {
+    const std::string part = doc::doc_new("part", "Flange").at("doc_id");
+    json ops = json::array({json{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+        {"params", {{"length", dimv(100)}, {"width", dimv(60)}, {"height", dimv(10)}}}}}}});
+    const std::vector<std::array<double, 2>> around = {{20, 0}, {0, 20}, {-20, 0}, {0, -20}};
+    for (const auto& at : around)
+        ops.push_back(json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Hole"},
+            {"params", {{"radius", dimv(3)}, {"height", dimv(40)}, {"at", json::array({at[0], at[1], 0})},
+                        {"axis", json::array({0, 0, 1})}, {"mode", "cut"}}}}}});
+    doc::doc_apply_ops(part, -1, ops, false);
+    const json features = doc::doc_tree(part).at("tree").at("features");
+    const std::string drawing = doc::drawing_make(part, json::object()).at("doc_id");
+    const auto shown = [&](const std::string& did) {
+        std::multiset<std::string> texts;
+        const json full = doc::drawing_get(did);
+        for (const json& view : full.at("sheets")[0].at("views"))
+            for (const json& ann : view.at("annotations")) {
+                const std::string text = ann.value("text", std::string());
+                if (!text.empty()) texts.insert(doc::lost_annotation_reference(ann) ? "STALE" : text);
+            }
+        return texts;
+    };
+    const auto before = shown(drawing);
+    for (const char* text : {"100", "60", "10", "\u230040", "4\u00d7 \u23006"}) CHECK(before.count(text) == 1);
+    json older = doc::drawing_get(drawing).at("tree");  // as 0.3.11 wrote it
+    for (json& view : older["sheets"][0]["views"])
+        for (json& ann : view["annotations"])
+            for (const char* key : {"count_auto", "pitch_holes", "held"}) ann.erase(key);
+    const std::string old = doc::register_restored_drawing(older, part).at("doc_id");
+    CHECK(shown(old) == before);
+
+    // A longer plate, and one hole off the circle.
+    doc::doc_apply_ops(part, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", features[0].at("id")}, {"params", {{"length", dimv(130)}}}},
+        json{{"op", "edit_feature"}, {"id", features[1].at("id")},
+             {"params", {{"at", json::array({30, 0, 0})}}}}}), false);
+    for (const std::string& did : {drawing, old}) {
+        const auto after = shown(did);
+        CHECK(after.count("130") == 1);
+        CHECK(after.count("60") == 1);
+        CHECK(after.count("100") == 0);
+        CHECK(after.count("\u230040") == 0);
+    }
+    // Back on the circle, but one hole fewer.
+    doc::doc_apply_ops(part, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", features[1].at("id")},
+             {"params", {{"at", json::array({20, 0, 0})}}}},
+        json{{"op", "delete_feature"}, {"id", features[2].at("id")}}}), false);
+    for (const std::string& did : {drawing, old}) CHECK(shown(did).count("4\u00d7 \u23006") == 0);
+    CHECK(doc::drawing_close(old));
+    CHECK(doc::drawing_close(drawing));
+    CHECK(doc::doc_close(part));
+}
+
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
     CoveredPlate p;
     const std::string callout = doc::drawing_add_callout(

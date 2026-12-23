@@ -4577,3 +4577,21 @@ its count and is marked `stale`.
 
 View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
 the model origin lies on the sheet, in mm).
+
+## Dimensions without a model edge follow the model or are marked (2026-12-23, additive)
+
+- An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
+  the drawing is refreshed. It has no `model_anchors`.
+- `ordinate_dim` gains `model_anchors` with `origin` and `a`, each a list of `{line}` or
+  `{arc, center}` anchors that must agree on the measured coordinate, and `stale`/`stale_reason`.
+- `pitch_holes` on an automatic bolt circle and its diameter: the hole edges it goes through.
+- `count_auto` also on an automatic diameter: its count follows the view. Editing `count` sets it
+  to false.
+- `held`: a dimension that could not be anchored did lie on model geometry when it was made.
+- `lost`: such a dimension no longer matches the model. Like a lost anchor it draws as STALE and
+  blocks the export of its sheet. A size typed on the paper, which never lay on anything, is not
+  marked. Ordinate, radius, diameter and automatic dimensions from older versions are checked the
+  same way.
+
+`export_drawing` refuses with every such annotation in `detail.annotations`
+(`sheet_id`, `view_id`, `annotation_id`, `reason`); the older single fields name the first.
