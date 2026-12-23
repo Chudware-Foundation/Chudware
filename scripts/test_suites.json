@@ -156,6 +156,7 @@
       "dwg_write",
       "dxf_r2000",
       "export_assembly",
+      "foreign_shapes",
       "formats_registry",
       "import_roundtrip",
       "nx_import",

@@ -1,6 +1,7 @@
 // Minimum distance between two shapes, for callers that need only the number.
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <Bnd_Array1OfBox.hxx>
@@ -30,7 +31,8 @@ struct DistanceOperand {
 // within Precision::Confusion() is 0. Also 0 when a corner of one lies inside the other and that
 // one is a solid; `boundaries_only` skips that test for shapes known not to overlap.
 // Throws Standard_Failure as OCCT does, and std::runtime_error when no distance was found.
+// `between` runs before each measurement and gives up by throwing.
 double minimum_distance(const DistanceOperand& a, const DistanceOperand& b,
-                        bool boundaries_only = false);
+                        bool boundaries_only = false, const std::function<void()>& between = {});
 
 }  // namespace geom

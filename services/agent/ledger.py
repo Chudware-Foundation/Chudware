@@ -19,8 +19,11 @@ Chars-per-token heuristic: ~4 chars/token (same constant used throughout the loo
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -44,6 +47,9 @@ _DP_KIND_SECTION: dict[str, str] = {
     "build_node": "build_nodes",
     "mfg_plan": "mfg_plans",
 }
+
+# Parallel helpers of one chat append to one file; all of them run in this process.
+_WRITE_LOCK = threading.RLock()
 
 _PROVENANCE_REQUIRED_KINDS = frozenset({"dimension", "geometry_spec"})
 
@@ -118,6 +124,101 @@ def run_ledger_path(run_id: str) -> Path:
     d = cache_root() / "runs" / run_id
     d.mkdir(parents=True, exist_ok=True)
     return d / "ledger.json"
+
+
+# ---------------------------------------------------------------------------
+# One ledger per chat
+# ---------------------------------------------------------------------------
+
+def _project_part(project_dir: str) -> str:
+    from services.agent.request_context import owner_key
+
+    folder = os.path.normcase(os.path.realpath(project_dir))
+    return hashlib.sha256(repr((owner_key(), folder)).encode()).hexdigest()[:12]
+
+
+def chat_ledger_id(session_id: str, project_dir: str = "") -> str:
+    """The ledger every message, helper and mission step of one chat shares.
+
+    The app gives each message its own run id, so a ledger keyed by run id is empty again
+    in the next message. Empty without a real chat ("default" is what callers without one
+    get): those keep a ledger per run.
+    """
+    if not session_id or session_id == "default":
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+        session_id = hashlib.sha256(session_id.encode()).hexdigest()[:24]
+    return f"chat-{_project_part(project_dir) if project_dir else 'none'}-{session_id}"
+
+
+def run_ledger_exists(run_id: str) -> bool:
+    """Whether *run_id* has notes, without creating its folder."""
+    d = cache_root() / "runs" / run_id
+    return (d / "ledger.jsonl").is_file() or (d / "ledger.json").is_file()
+
+
+def same_project(ledger_id: str, other_id: str) -> bool:
+    """Whether two chat ledgers belong to one project folder."""
+    mine = re.match(r"chat-[0-9a-f]{12}-", ledger_id or "")
+    return bool(mine and re.fullmatch(re.escape(mine[0]) + r"[A-Za-z0-9_-]+", other_id or ""))
+
+
+def _chat_deleted(log: Path, transcript: Path) -> bool:
+    """Whether the notes in *log* are from a chat the user deleted.
+
+    Its transcript is gone, or belongs to a newer chat that was given the same id: then
+    the first message is younger than the last note.
+    """
+    try:
+        messages = json.loads(transcript.read_text(encoding="utf-8")).get("msgs") or []
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, AttributeError):
+        return False
+    started = next((m["ts"] for m in messages if isinstance(m, dict) and m.get("ts")), 0)
+    return log.stat().st_mtime < started
+
+
+def drop_deleted_chat(ledger_id: str, session_id: str, sessions_dir: str) -> None:
+    """Keep a new chat from continuing the notes of a deleted chat whose id it was given."""
+    log = cache_root() / "runs" / ledger_id / "ledger.jsonl"
+    if (ledger_id and sessions_dir and log.is_file()
+            and _chat_deleted(log, Path(sessions_dir) / f"{session_id}.json")):
+        log.parent.rename(log.parent.with_name(f"{ledger_id}.deleted-{uuid.uuid4().hex[:8]}"))
+
+
+def earlier_notes_text(ledger_id: str, sessions_dir: str = "") -> str:
+    """What this project's chats noted so far, for a conversation that starts without memory.
+
+    With *sessions_dir* (where the app saves its chats) deleted chats are left out.
+    """
+    if not ledger_id:
+        return ""
+    project = re.match(r"chat-[0-9a-f]{12}-", ledger_id)
+    found = []
+    for log in (cache_root() / "runs").glob(
+            f"{project[0]}*/ledger.jsonl" if project else f"{ledger_id}/ledger.jsonl"):
+        name = log.parent.name
+        chat = name.split("-", 2)[2]
+        try:
+            if ".deleted-" in name or (
+                    sessions_dir and _chat_deleted(log, Path(sessions_dir) / f"{chat}.json")):
+                continue
+            found.append((log.stat().st_mtime, name))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    if not found:
+        return ""
+    lines = [
+        "EARLIER NOTES IN THIS PROJECT",
+        "- They can be out of date: the user's request and the current files decide.",
+        '- Read one in full with ledger_get(run_id="<its run_id>").',
+        ledger_render(Ledger.load(found[0][1]), 500),
+    ]
+    lines += [f"Older: run_id={name} ({time.strftime('%Y-%m-%d', time.localtime(when))})"
+              for when, name in found[1:4]]
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +410,7 @@ class Ledger:
         self.events: list[dict] = []
         self.state: dict = _empty_state(run_id)
         self._needs_migration = False
+        self._read_size = -1
         if self._events_path.exists():
             self._load_from_jsonl()
         elif self.path.exists():
@@ -335,7 +437,20 @@ class Ledger:
             return []
         return events
 
+    def _log_size(self) -> int:
+        try:
+            return self._events_path.stat().st_size
+        except OSError:
+            return -1
+
+    def refresh(self) -> None:
+        """Take in what other holders of this ledger wrote: helpers of one chat share it."""
+        with _WRITE_LOCK:
+            if self._log_size() not in (-1, self._read_size):
+                self._load_from_jsonl()
+
     def _load_from_jsonl(self) -> None:
+        self._read_size = self._log_size()
         self.events = self._read_events_jsonl(self._events_path)
         # Always rematerialize from events (replay guarantee — ignore stored state)
         self.state = _materialize(self.events, self.run_id)
@@ -403,6 +518,11 @@ class Ledger:
 
     def append(self, actor: str, kind: str, payload: dict) -> dict:
         """Record one event, rematerialize state, persist.  Returns the event."""
+        with _WRITE_LOCK:
+            return self._append(actor, kind, payload)
+
+    def _append(self, actor: str, kind: str, payload: dict) -> dict:
+        self.refresh()
         if self._needs_migration:
             self._seed_events_jsonl(self.events)
             self._needs_migration = False
@@ -416,6 +536,7 @@ class Ledger:
         self.events.append(event)
         _apply(self.state, event)
         self._append_event_jsonl(event)
+        self._read_size = self._log_size()
         self._save()
         return event
 

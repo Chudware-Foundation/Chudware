@@ -4,7 +4,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <TopoDS_Shape.hxx>
@@ -93,6 +95,48 @@ using ShapeWorkerBuild = std::function<IsolatedShapeResult(
     const TopoDS_Shape&, const std::vector<ShapeWorkerEdge>&,
     const FilletWorkerParameters&, std::string&)>;
 int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build);
+
+// ---- shapes from files this computer did not write (contracts/shape_build_worker.md v7) ----
+// What a decode request holds. `iges` is the only one read by path: its reader takes no stream.
+enum class ShapeDecodeFormat : unsigned {
+    bodies = 1,      // a cache.brep blob
+    checkpoint = 2,  // uint64 shape count, then the shape table of a cache.ckpt
+    brep = 3,        // BREP text
+    step = 4,
+    iges = 5,
+};
+struct ShapeDecodeRequest {
+    ShapeDecodeFormat format = ShapeDecodeFormat::brep;
+    bool allow_partial = false;  // report untranslated STEP/IGES roots instead of refusing
+    std::istream* input = nullptr;
+    std::string path;  // UTF-8; iges only
+};
+// `failure` none: `shapes` and the reader's `notes`. construction: the reader refused the data
+// and `notes` says why (empty when it could not). Otherwise the helper itself ended.
+struct IsolatedShapes {
+    ShapeBuildFailure failure = ShapeBuildFailure::unavailable;
+    std::vector<TopoDS_Shape> shapes;
+    std::string notes;
+};
+// Read `bytes`, or the file `path`, in a fresh worker with reduced rights and take only what
+// that worker wrote back. Never reads the data in this process, whatever goes wrong.
+IsolatedShapes decode_shapes_isolated(ShapeDecodeFormat format, std::string_view bytes);
+IsolatedShapes decode_shape_file_isolated(ShapeDecodeFormat format, const std::string& path,
+                                          bool allow_partial);
+// Test hook: the time one decode may take; 0 restores the limit that follows the data's size.
+void set_shape_decode_limit(std::chrono::milliseconds limit);
+
+// The worker's side of a decode. Returns false to refuse the data.
+using ShapeWorkerDecode = std::function<bool(
+    const ShapeDecodeRequest&, std::vector<TopoDS_Shape>&, std::string& notes)>;
+bool is_shape_decode_command(int argc, char** argv);
+int shape_decode_worker_main(int argc, char** argv, const ShapeWorkerDecode& decode);
+
+// Shapes in one BinTools set followed by one reference each, so sub-shapes and geometry stay
+// shared between them. Triangulations and normals travel along. Reading throws on a table that
+// ends early or holds a null shape; read only what this process or its worker wrote.
+void write_shape_table(std::ostream& out, const std::vector<TopoDS_Shape>& shapes);
+std::vector<TopoDS_Shape> read_shape_table(std::istream& in, std::uint64_t count);
 
 enum class IsolatedTaskStatus { completed, timed_out, unavailable, failed };
 

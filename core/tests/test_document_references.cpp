@@ -671,6 +671,17 @@ TEST_CASE("eval_solid_health: self-intersection is really computed, and it costs
         CHECK(si.at("elapsed_ms").get<double>() >= 0.0);
         CHECK(health.at("bodies")[0].at("sound").get<bool>());
         CHECK(health.at("all_sound").get<bool>());
+        CHECK(si.at("reused_solids") == 0);
+        // The finished check serves the next call, but not a solid that has changed.
+        const auto reused = [&] {
+            return doc_eval_solid_health(id, 0)["bodies"][0]["self_intersection"]["reused_solids"];
+        };
+        CHECK(reused() == 1);
+        doc_apply_ops(id, -1, json::array({
+            json{{"op", "edit_feature"}, {"id", "f1"},
+                 {"params", {{"length", dimv(25.0)}}}},
+        }), false);
+        CHECK(reused() == 0);
     }
 
     // --- the figure-eight prism: two side faces cross ---------------------------
@@ -731,6 +742,13 @@ TEST_CASE("eval_solid_health: self-intersection is really computed, and it costs
         CHECK(body.at("watertight").get<bool>());
         CHECK_FALSE(body.at("sound").get<bool>());
         CHECK_FALSE(health.at("all_sound").get<bool>());
+
+        const json again = doc_eval_solid_health(id, 0);
+        const json& kept = again.at("bodies")[0].at("self_intersection");
+        CHECK(kept.at("reused_solids") == 1);
+        CHECK(kept.at("interference_count") == si.at("interference_count"));
+        CHECK(kept.at("kinds") == si.at("kinds"));
+        CHECK_FALSE(again.at("all_sound").get<bool>());
     }
 
     std::error_code ec;

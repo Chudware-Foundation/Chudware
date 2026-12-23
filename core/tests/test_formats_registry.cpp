@@ -534,6 +534,28 @@ TEST_CASE("STL re-meshes a sliver lune that BRepMesh triangulates only in part")
     }
 }
 
+TEST_CASE("meshing a sliver again leaves the mesh of other solids alone") {
+    const auto lune = offset_cylinder_lune();
+    const auto ball = BRepPrimAPI_MakeSphere(gp_Pnt(10, 0, 0), 2.0).Shape();
+    gp_Trsf up;
+    up.SetTranslation(gp_Vec(0, 0, 10));
+    const auto copy = ball.Moved(TopLoc_Location(up));
+    chudware::doc::TessOptions tess;
+    tess.lin_deflection = 0.003125;
+    REQUIRE(partially_triangulated_faces(lune, tess.lin_deflection) > 0);
+    StlFile alone, together;
+    chudware::doc::export_bodies({ball}, alone.path.string(), "stl", tess);
+    chudware::doc::export_bodies({lune, ball, copy}, together.path.string(), "stl", tess);
+    auto facets = raw_stl(together.path, false);
+    const auto balls = std::stable_partition(facets.begin(), facets.end(),
+                                             [](const auto& facet) { return facet[0][0] < 5.0; });
+    CHECK(static_cast<std::size_t>(facets.end() - balls) ==
+          2 * raw_stl(alone.path, false).size());
+    facets.erase(balls, facets.end());
+    const double expected = source_volume(lune);
+    CHECK(std::abs(raw_closed_volume(facets) - expected) / expected < 0.01);
+}
+
 TEST_CASE("STL continues to export ordinary open surface bodies") {
     const auto wire = BRepBuilderAPI_MakeWire(
         BRepBuilderAPI_MakeEdge(gp_Pnt(0,0,0), gp_Pnt(4,0,0)).Edge(),

@@ -106,7 +106,7 @@ def test_ledger_note_string_payload_coerced():
             return {"seq": len(self.events), "ts": "t"}
 
     md = MissionDispatch.__new__(MissionDispatch)
-    md._ledger = lambda run_id=None: _Led()  # type: ignore[method-assign]
+    md._ledger = lambda run_id=None, **_: _Led()  # type: ignore[method-assign]
     # re-bind instance methods that use self._ledger
     out = MissionDispatch.ledger_note(
         md, kind="note", payload='{"name":"rail","value":"3V3"}', actor="agent"
@@ -225,7 +225,7 @@ def test_ledger_get_casefold_section():
         }
 
     md = MissionDispatch.__new__(MissionDispatch)
-    md._ledger = lambda run_id=None: _Led()  # type: ignore
+    md._ledger = lambda run_id=None, **_: _Led()  # type: ignore
     out = MissionDispatch.ledger_get(md, section="Decisions")
     assert out.get("ok") is True, out
     assert out.get("section") == "decisions"
@@ -379,7 +379,7 @@ def test_plan_ruling_kind_alias():
             return {"seq": len(self.events), "ts": "t"}
 
     md = MissionDispatch.__new__(MissionDispatch)
-    md._ledger = lambda run_id=None: _Led()  # type: ignore
+    md._ledger = lambda run_id=None, **_: _Led()  # type: ignore
     out = MissionDispatch.ledger_note(
         md, kind="plan_ruling",
         payload={"decision": "use buildgraph", "text": "x"},

@@ -1925,6 +1925,9 @@ if(CHUDWARE_WITH_OCCT)
   # --- Portable file references: projects open across machines and OSes ---
   chudware_doc_test(portable_refs)
   set_tests_properties(portable_refs PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+  # --- Geometry from other computers is read by the shape worker ---
+  chudware_doc_test(foreign_shapes)
+  set_tests_properties(foreign_shapes PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- simulate_motion: assembly kinematic sweep smoke test -------------------
   # Exercises doc_simulate_motion end-to-end: assembly + angle mate + sweep 0->90 deg.
@@ -1960,6 +1963,7 @@ if(CHUDWARE_WITH_OCCT)
     doc/validate.cpp
     doc/op_registry.cpp
     doc/formats.cpp
+    doc/foreign_shapes.cpp
     doc/solidworks_tessellation.cpp
     doc/sldprt_native.cpp
     doc/dxf.cpp
@@ -2825,12 +2829,15 @@ if(TARGET test_nsolve)
   endif()
 
   # A production build runs fillets only in a shape-build worker verified against the signed
-  # install manifest, which a build tree does not have. These fillet-building tests run in
-  # developer builds (the gates); a release build reports them as disabled, and the release
-  # rounds an edge with each finished package instead (packaging/smoke_sidecars.py and
+  # install manifest, which a build tree does not have, and reads imported STEP, IGES and BREP
+  # files only there too. These fillet-building and importing tests run in developer builds (the
+  # gates); a release build reports them as disabled, and the release rounds an edge and imports
+  # a file with each finished package instead (packaging/smoke_sidecars.py and
   # packaging/linux/smoke_cold_start.py).
   if(NOT CHUDWARE_DEVELOPER_BUILD)
-    foreach(_needs_worker ops document appearance picks platform_parity)
+    foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
+            import_roundtrip export_assembly insert_component interference mesh_reference
+            simulate_motion cam_extract)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()

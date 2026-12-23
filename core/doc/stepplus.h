@@ -191,7 +191,11 @@ bool stepplus_get_study_result(const std::map<std::string, std::string>& extra,
 // Layout: "AICBREP1" magic, u64 body count, then per body u64 length + BinTools stream.
 std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies);
 // Throws OpError("io_error", ...) on a corrupt blob; callers treat that as a cache miss.
+// Decodes in this process: use read_saved_bodies (doc/foreign_shapes.h) for a file's member.
 std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob);
+
+// SHA-256 (hex) of a cache member or an embedded geometry blob, as the signed manifest lists it.
+std::string cache_member_sha256(const std::string& bytes);
 
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
 // AP214 (AUTOMOTIVE_DESIGN, millimetre) STEP bytes for `bodies` — the container member any
