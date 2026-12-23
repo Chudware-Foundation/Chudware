@@ -5,8 +5,13 @@ The live tests run where the program is found; ``CHUDWARE_OPENEMS`` names it for
 from __future__ import annotations
 
 import math
+import os
 import struct
+import subprocess
+import sys
+import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -161,3 +166,29 @@ def test_live_iris_against_mode_matching(tmp_path):
     s11, s21 = (np.array(out[key]) @ [1, 1j] for key in ("s11", "s21"))
     assert abs(s21[20]) == pytest.approx(0.6476, abs=0.012)
     assert abs(abs(s11) ** 2 + abs(s21) ** 2 - 1).max() < 0.005
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a shell script as the solver")
+def test_the_solver_does_not_outlive_chudware(tmp_path):
+    """A run handed to a background thread used to go on computing after the program had exited."""
+    solver = tmp_path / "openEMS"
+    solver.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/pid\nexec sleep 60\n")
+    solver.chmod(0o755)
+    code = """
+import threading, time, pathlib, sys
+from services.sim.em import openems
+openems.find = lambda: sys.argv[1]
+case = openems.Case(1e9, 1e8, ["PEC"] * 6)
+case.lines = [[0.0, 1.0, 2.0]] * 3
+threading.Thread(target=case.run, args=(60,), daemon=True).start()
+pid = pathlib.Path(sys.argv[1]).with_name("pid")
+while not (pid.exists() and pid.read_text().strip()):
+    time.sleep(0.02)
+"""
+    subprocess.run([sys.executable, "-c", code, str(solver)], check=True, timeout=30,
+                   cwd=Path(__file__).resolve().parents[3])
+    pid = int((tmp_path / "pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        for _ in range(100):  # the system needs a moment to clear a killed process away
+            os.kill(pid, 0)
+            time.sleep(0.05)

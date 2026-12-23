@@ -8,6 +8,7 @@ and VTK files it leaves; none of its code is imported or linked (contracts/licen
 """
 from __future__ import annotations
 
+import atexit
 import functools
 import math
 import os
@@ -80,7 +81,8 @@ def status() -> dict:
     if program is None:
         from services.installer import tool_setup
         return {"installed": False, "version": None, "detail": tool_setup.not_ready(
-            "openEMS", MISSING + " (docs/reference/EM_SIMULATION.md says how to add it).", "CHUDWARE_OPENEMS")}
+            "openEMS", MISSING + ". Chudware sets it up on Windows; there is no ready-made Linux "
+            "build yet.", "CHUDWARE_OPENEMS")}
     version = _version(program)
     if version is None:
         return {"installed": False, "version": None, "detail": f"{program} does not start"}
@@ -249,11 +251,18 @@ class Case:
             log, begun = Path(folder) / "log.txt", time.monotonic()
             with open(log, "wb") as out:
                 try:
-                    code = subprocess.run(
+                    solver = subprocess.Popen(
                         [program, "case.xml", "--engine=multithreaded", f"--numThreads={threads()}",
                          "--exact-endcriteria"], cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
-                        stderr=subprocess.STDOUT, timeout=timeout_s, env=_environment(),
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
+                        stderr=subprocess.STDOUT, env=_environment(),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    atexit.register(solver.kill)  # a run handed to a background job must not outlive us
+                    try:
+                        code = solver.wait(timeout_s)
+                    finally:
+                        solver.kill()
+                        solver.wait()
+                        atexit.unregister(solver.kill)
                 except subprocess.TimeoutExpired:
                     raise OpenEmsError(f"openEMS did not finish {self.cells / 1e6:.1f} million cells "
                                        f"in {timeout_s:.0f} s") from None
