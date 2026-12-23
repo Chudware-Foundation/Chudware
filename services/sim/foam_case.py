@@ -89,7 +89,7 @@ class CaseInfo:
     inlet_temp_k: float = 293.15
     wall_power_w: float = 0.0          # total imposed wall heat (flux and power walls)
     plan_area_mm2: float = 0.0         # silhouette seen from above (case +Z)
-    span_mm: float = 0.0               # width across the flow (case Y)
+    size_mm: Tuple[float, float, float] = (0.0, 0.0, 0.0)   # along the flow, across, up
     wall_temp_k: float = 0.0           # >0 when the part wall is a fixed-temperature BC
     g_case: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     # Weight of the displaced fluid (N, case axes). The solver's pressure includes the
@@ -347,7 +347,7 @@ def build_case(case_dir: str, stl_path: str,
         case_dir=str(case), R=R, scale_m=1e-3, speed_mps=u, rho_kgm3=rho, nu_m2s=nu,
         reynolds=reynolds, char_len_m=char_len_m, frontal_area_mm2=frontal_mm2,
         plan_area_mm2=_projected_area_mm2(world_mesh, axes=(0, 1)), ref_area_mm2=ref_mm2,
-        span_mm=float(np.ptp(aligned.bounds[:, 1])),
+        size_mm=tuple(float(v) for v in np.ptp(aligned.bounds, axis=0)),
         drag_dir=(1.0, 0.0, 0.0), lift_dir=(0.0, 0.0, 1.0), side_dir=(0.0, 1.0, 0.0),
         iters=iters, n_proc=n_proc, mesh=plan)
 
@@ -604,7 +604,10 @@ def _write_fv_solution(case: Path) -> None:
         "    \"(U|k|omega)\"\n    {\n        solver smoothSolver;\n"
         "        smoother symGaussSeidel;\n        tolerance 1e-10;\n        relTol 0.1;\n    }\n}\n\n"
         "potentialFlow { nNonOrthogonalCorrectors 5; PhiRefCell 0; PhiRefValue 0; }\n\n"
-        "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n    consistent yes;\n"
+        # The second pressure solve is for stability: without it a refined body with sharp edges
+        # (25 degree Ahmed body, medium) blew up within 13 iterations. It does not move the
+        # settled answer.
+        "SIMPLE\n{\n    nNonOrthogonalCorrectors 1;\n    consistent yes;\n"
         "    residualControl\n    {\n        p 1e-6;\n        U 1e-6;\n"
         "        \"(k|omega)\" 1e-6;\n    }\n}\n\n"
         "relaxationFactors\n{\n    equations\n    {\n        U 0.9;\n"

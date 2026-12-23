@@ -222,14 +222,17 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
   subprocesses (GPL isolation — never linked). The solver for ordinary speeds,
   where run_cfd_flow refuses. Solves in free air on two meshes and returns
-  cd_error/cl_error, the numerical error; the turbulence model's own error comes on top (largest
-  in separated flow, near stall and at Re 5e4 to 3e6). steady=false: cd is an average over
+  cd_error, the total drag error: cd_mesh_error (-1 = could not be estimated) plus
+  cd_model_error, the largest error measured against experiments on that kind of shape. It is
+  largest for long blunt shapes across the flow. settled=false (then converged=false and every
+  error -1) means the steady solver found no converged answer, common for long blunt shapes: do
+  not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
   shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
   Chudware's setup installs the official OpenFOAM on Windows and Linux by itself; a build that
   fails an exact-flow check is refused (some published packages compute wrong forces). If none
   is ready the tool returns {ok:false} with the reason. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
-  path). preset coarse|medium|fine|xfine. Refine while cd_error matters, and confirm a
+  path). preset coarse|medium|fine|xfine. Refine while cd_mesh_error matters, and confirm a
   decision with test data. Conjugate-heat-transfer variant (steady chtMultiRegionSimpleFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid

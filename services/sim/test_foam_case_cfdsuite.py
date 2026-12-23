@@ -161,15 +161,68 @@ def test_drag_error_includes_the_lift_that_still_moves():
     assert exact > 0.003
 
 
-def test_a_lifting_result_says_that_its_drag_reads_high():
+def _info(size, frontal, ref=None):
     from types import SimpleNamespace
+
+    return SimpleNamespace(reynolds=1e7, mesh=SimpleNamespace(capped=False), size_mm=size,
+                           frontal_area_mm2=frontal, ref_area_mm2=ref or frontal)
+
+
+def test_a_lifting_result_says_that_its_drag_reads_high():
     from services.sim.foam_post import accuracy_notes
 
-    info = SimpleNamespace(reynolds=1e7, mesh=SimpleNamespace(capped=False))
-    wing, brick = (accuracy_notes(info, {"cd": cd, "cl": cl, "layer_coverage": 95.0}, None, {})
-                   for cd, cl in ((0.021, 0.29), (1.05, 0.29)))
+    run = {"cd": 0.021, "cl": 0.29, "layer_coverage": 95.0}
+    unknown = {"cd": -1.0, "cl": -1.0}
+    wing = accuracy_notes(_info((100, 600, 19), 11000, 60000), run, None, unknown,
+                          "streamlined and lifting", 0.007)
+    brick = accuracy_notes(_info((100, 100, 100), 10000), dict(run, cd=1.05), None, unknown,
+                           "blunt", 0.21)
     assert any("lifting body reads high" in note for note in wing)
-    assert brick == []
+    assert not any("lifting body reads high" in note for note in brick)
+
+
+def test_the_kind_of_shape_decides_the_model_error():
+    from services.sim.foam_post import shape_class
+
+    assert shape_class(_info((100, 100, 100), 10000), 1.05, 0.0) == "blunt"
+    assert shape_class(_info((4, 300, 60), 18000), 1.2, 0.0) == "long and blunt"
+    assert shape_class(_info((4, 60, 300), 18000), 1.2, 0.0) == "long and blunt"
+    assert shape_class(_info((600, 100, 100), 7854), 0.10, 0.0) == "streamlined"
+    # Coefficients on the planform, as wings are quoted.
+    assert shape_class(_info((100, 600, 19), 11000, 60000), 0.021, 0.29) == \
+        "streamlined and lifting"
+
+
+def test_a_plate_across_the_flow_is_not_settled():
+    """Runs of a 5:1 plate held across the flow, whose measured drag is 1.16 to 1.21. A different
+    relaxation factor gave each of them another drag, so none is a result."""
+    from services.sim.foam_post import settled, unsettled_note
+
+    for cd, cd_swing, cl_swing, residual in (
+            (2.057, 0.092, 0.358, 0.083), (1.764, 0.198, 0.286, 0.047), (1.850, 0.249, 0.313, 0.024)):
+        run = {"cd": cd, "cl": 0.0, "cd_swing": cd_swing, "cl_swing": cl_swing,
+               "residual": residual}
+        assert not settled(run)
+        assert "not a result to rely on" in unsettled_note(run)
+    quiet = {"cd": 1.05, "cl": 0.0, "cd_swing": 0.003, "cl_swing": 0.04, "residual": 0.0028}
+    assert settled(quiet)
+    # Either sign is enough.
+    assert not settled(dict(quiet, residual=0.047))
+    assert not settled(dict(quiet, cl_swing=0.3))
+
+
+def test_a_repeating_swing_ends_the_run_but_stays_unsteady():
+    """A plate across the flow swings about a mean that is fixed within 300 iterations. It used
+    to run on to the iteration cap, an hour and a half on one core."""
+    swing = _history(lambda i: 1.63 + 0.05 * math.sin(i / 16.0),
+                     cl=lambda i: 0.05 * math.sin(i / 30.0), n=600)
+    assert swing.repeating() and not swing.settled()
+    assert swing.tail()["steady"] is False
+    assert swing.tail()["cd"] == pytest.approx(1.63, rel=5e-3)
+    # Neither a drag that still creeps under its swing nor a lift that does.
+    assert not _history(lambda i: 1.6 + 5e-5 * i + 0.05 * math.sin(i / 16.0), n=600).repeating()
+    assert not _history(lambda i: 0.1 + 0.01 * math.sin(i / 16.0),
+                        cl=lambda i: 0.2 + 5e-5 * i, n=600).repeating()
 
 
 def test_a_run_that_was_stopped_as_settled_stays_settled():
@@ -200,7 +253,8 @@ def test_solver_log_drives_the_stop_and_rejects_nonfinite_forces():
 
     case = Path(tempfile.mkdtemp())
     info = foam_case.build_case(str(case), _sphere_stl(50.0), speed_mps=1.5)
-    state = {"converged": False, "last_time": None, "invalid_output": None, "stopping": False}
+    state = {"converged": False, "last_time": None, "invalid_output": None, "stopping": False,
+             "settled": False}
     out = {}
     parse = _solve_line(lambda *_a, **_k: None, info, 1.0, state, History(), 0, 100, out)
     for i in range(1, 260):
@@ -356,7 +410,12 @@ def test_overlay_keeps_the_solvers_own_wall_values(tmp_path, monkeypatch):
     monkeypatch.setattr(foam_post, "_streamlines", lambda *_a: ([], [], None))
     result = foam_post.postprocess(str(tmp_path), info, dict(
         cd=1.0, cl=0.0, cd_swing=0.0, cl_swing=0.0, steady=True, window=100, last_time=200.0,
-        ranks=1, notes=[], cells=1000, y_plus=(1.0, 2.0, 3.0), layer_coverage=1.0), None)
+        ranks=1, notes=[], cells=1000, y_plus=(1.0, 2.0, 3.0), layer_coverage=1.0, residual=1e-4),
+        {"cd": 1.1, "cl": 0.0, "cells": 1060, "cd_swing": 0.0, "cl_swing": 0.0, "residual": 1e-4})
+    # The check mesh has as many cells as the reported one, so the two say nothing about the
+    # mesh: a plate across the flow once got +/- 0.26 from such a pair, with 25 % to explain.
+    assert result.cd_mesh_error == -1.0 and result.cd_error == result.cd_model_error > 0.0
+    assert any("No mesh error could be estimated" in note for note in result.solver_notes)
     assert (result.cp_min, result.cp_max) == pytest.approx((-8.0, 1.0))
 
     shown = read_aicm(Path(result.overlay_path).read_bytes())

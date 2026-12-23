@@ -32,6 +32,7 @@ _TIME_RE = re.compile(r"^Time = ([0-9.eE+-]+)")
 _CD_RE = re.compile(r"^Cd:\s+(\S+)")
 _CL_RE = re.compile(r"^Cl:\s+(\S+)")
 _HEAT_RE = re.compile(r"^min/max/integ\(part\) = \S+ \S+ (\S+)")
+_VELOCITY_RE = re.compile(r"Solving for U[xyz], Initial residual = ([^,\s]+),")
 _CONVERGED_RE = re.compile(r"SIMPLE solution converged")
 
 # A steady run ends when its forces have stopped moving, judged over this many iterations.
@@ -81,6 +82,36 @@ class History:
                 return False
         return True
 
+    def repeating(self) -> bool:
+        """The forces keep swinging about means that no longer move: more iterations add nothing.
+
+        Three blocks of 200 iterations agree on drag (and heat) within 0.5 %, and on lift within
+        3 %. The run then ends early, still marked unsteady.
+        """
+        block = 2 * _SETTLE_WINDOW
+        if min(len(v) for v in self.series.values()) < 3 * block:
+            return False
+        last = self._last(3 * block)
+        for name, values in last.items():
+            means = [sum(values[i * block:(i + 1) * block]) / block for i in range(3)]
+            scale, limit = abs(means[-1]), 5e-3
+            if name == "cl":
+                scale, limit = max(scale, abs(sum(last["cd"][-block:]) / block)), 3e-2
+            if max(means) - min(means) > limit * max(scale, 1e-12):
+                return False
+        return True
+
+    def _whole_swings(self, window: int) -> int:
+        """``window`` shortened to a whole number of swings of the drag, so that a cut-off swing
+        does not shift the average. Unchanged when it holds less than two swings."""
+        cd = self.series["cd"][-window:]
+        mean = sum(cd) / len(cd)
+        rises = [i for i in range(1, len(cd)) if cd[i - 1] < mean <= cd[i]]
+        if len(rises) < 2:
+            return window
+        period = (rises[-1] - rises[0]) / (len(rises) - 1)
+        return round(period * (window // period))
+
     def tail(self, stopped: bool = False) -> dict:
         """Averages over the last window of a settled run, or over the last half of one that
         reached its iteration cap still moving. ``stopped`` says that the solver ended because
@@ -91,6 +122,8 @@ class History:
             raise ValueError(f"only {n} iterations of force history")
         steady = stopped or self.settled()
         window = min(n, _SETTLE_WINDOW if steady else max(_SETTLE_WINDOW, n // 2))
+        if not steady:
+            window = self._whole_swings(window)
         out = {"steady": steady, "window": window, "drift": 0.0}
         for name, values in self._last(window).items():
             mean, drift, swing = self._spread(values)
@@ -257,7 +290,8 @@ def _mesh_and_solve(runner, info, prog, lo: int, hi: int, label: str) -> Dict:
     if not info.thermal:
         runner.run(info.case_dir, "potentialFoam", np=ranks)
     history = History(info.thermal)
-    state = {"converged": False, "last_time": None, "invalid_output": None, "stopping": False}
+    state = {"converged": False, "last_time": None, "invalid_output": None, "stopping": False,
+             "settled": False, "residuals": []}
     q_area = 0.5 * info.rho_kgm3 * info.speed_mps ** 2 * info.ref_area_mm2 * 1e-6
     prog("solve", mesh_end, f"{info.app} ({label}, {out['cells']:,} cells, {ranks} cores)...")
     runner.run(info.case_dir, info.app, np=ranks,
@@ -268,7 +302,11 @@ def _mesh_and_solve(runner, info, prog, lo: int, hi: int, label: str) -> Dict:
         raise FoamError(info.app, -1, "solver reported no iterations")
     out["last_time"] = state["last_time"]
     # It also ends by itself when the equations' own residuals reach their targets.
-    out.update(history.tail(stopped=state["stopping"] or state["converged"]))
+    out.update(history.tail(stopped=state["settled"] or state["converged"]))
+    # Three velocity components per iteration; the worst one, averaged over the last iterations.
+    tail = state["residuals"][-3 * _SETTLE_WINDOW:]
+    out["residual"] = max((sum(tail[i::3]) / len(tail[i::3]) for i in range(3) if tail[i::3]),
+                          default=0.0)
     out["cd"] -= info.buoyancy_n[0] / q_area
     out["cl"] -= info.buoyancy_n[2] / q_area
     if out["drift"] > MAX_DRIFT:
@@ -457,12 +495,16 @@ def _solve_line(prog, info, drag_factor: float, state: dict, history: History,
                 state["invalid_output"] = "solver emitted a non-finite iteration"
                 return
             state["last_time"] = t
-            if not state["stopping"] and history.settled():
-                state["stopping"] = True
-                _stop_solver(info.case_dir)
+            if not state["stopping"]:
+                state["settled"] = history.settled()
+                state["stopping"] = state["settled"] or history.repeating()
+                if state["stopping"]:
+                    _stop_solver(info.case_dir)
             if int(t) % 10 == 0:
                 pct = lo + int((hi - lo) * min(1.0, t / max(info.iters, 1)))
                 prog("solve", pct, f"{info.app} iteration {int(t)}/{info.iters}")
+        elif m := _VELOCITY_RE.search(line):
+            state["residuals"].append(float(m.group(1)))
         elif m := _CD_RE.match(line):
             if (cd := number(m.group(1))) is not None:
                 history.add("cd", cd)

@@ -490,7 +490,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "ok:false, skipped:true when unavailable. Always returns job_id when started; "
             "poll get_job. Inputs are velocity m/s, aoa degrees, fluid air|water. Start "
             "preset='coarse', then refine; quote Cd/Cl with cd_error/cl_error, only when "
-            "converged is true, and say so when steady is false."
+            "converged is true (settled:false = no usable drag), and say so when steady is false."
         ),
     },
     "run_pipe_flow": {
