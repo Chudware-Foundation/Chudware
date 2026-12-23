@@ -95,6 +95,35 @@ def fit_two_k(points: list[dict], inner_dia_mm: float) -> dict:
     return {"K1": slope * scale, "Kinf": intercept / (1 + 1 / diameter_in)}
 
 
+#: What the K of this module means; the references it is judged by count the arc friction too.
+K_DEFINITION = (
+    "Total-pressure loss minus straight-pipe Darcy friction (Colebrook) along the centreline, over "
+    "rho V^2/2 at the inlet. For a generated elbow the centreline runs corner to corner, as in "
+    "piping_solve, so adding K to that friction gives the whole loss. The extra loss in the pipe "
+    "after the fitting is included.")
+
+
+def k_range(raw: dict, k: float, dynamic: float, own_friction: float) -> list[float]:
+    """[low, high] the true K lies in, from the solve's measured error.
+
+    ``own_friction`` is the friction K leaves out but the error was measured with: the bend's.
+    """
+    accuracy = raw["accuracy"]
+    band = accuracy.get("fitting_loss_error_pct")
+    if band is None:                     # an error of the whole loss, friction included
+        half = float(accuracy["dp_error_pct"]) / 100 * float(raw["total_loss_pa"]) / dynamic
+        return [max(0.0, k - half), k + half]
+    mesh = float(accuracy.get("mesh_difference_pct") or 0.0)
+    # K = true K x (1 + error), with the errors found between band[0] and band[1].
+    low, high = (float(band[0]) - mesh) / 100, (float(band[1]) + mesh) / 100
+    whole = k + own_friction
+    # Friction of the pipe the solver added after the fitting, in % of the solved loss.
+    leg = float(accuracy.get("leg_friction_error_pct") or 0.0) / 100 * abs(
+        float(raw["total_loss_pa"])) / dynamic
+    return [max(0.0, whole / (1 + high) - own_friction - leg),
+            whole / (1 + low) - own_friction + leg]
+
+
 def make_k_model(points: list[dict], inner_dia_mm: float, provenance: dict) -> dict:
     table = [{"re": float(p["re"]), "K": float(p["K"])}
              for p in sorted(points, key=lambda p: p["re"])]
@@ -181,11 +210,10 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             if not props.get("ok"):
                 return props
             rho, mu = _positive(props["rho"], "density"), _positive(props["mu"], "viscosity")
-        res = sorted(float(x) for x in (reynolds or ([1e4, 1e5] if quality == "quick" else [1e4, 1e5, 1e6])))
-        cells = 12 if quality == "quick" else 16
+        res = sorted(float(x) for x in (reynolds or [1e5]))
         with tempfile.TemporaryDirectory(prefix="fitting_k_") as directory:
             payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN}
-            params = {"density_kgm3": rho, "viscosity_pas": mu, "cells_across": cells,
+            params = {"density_kgm3": rho, "viscosity_pas": mu,
                       "roughness_mm": 0.0, "progress_path": jobs.PROGRESS_TOKEN}
             if geometry is None:
                 doc, inlet, outlet, diameter = elbow_test_section(fitting, schedule)
@@ -222,6 +250,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     raise Cancelled()
                 velocity = re * mu / (rho * diameter / 1000)
                 payload["params"] = {**params, "mean_velocity_ms": velocity}
+                payload["solver"] = "auto"
                 active_job = jobs.start("piping_fitting_k_point", "core_rpc", payload)["job_id"]
                 while True:
                     if cancel_event.is_set():
@@ -242,32 +271,53 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     return failed or _err("cfd_failed", status.get("error") or "Internal-flow job failed or was cancelled")
                 if not raw.get("converged"):
                     return _err("cfd_not_converged", f"Re {re:g} did not converge; no K model was applied")
+                accuracy = raw.get("accuracy") or {}
+                if accuracy.get("rating") not in ("verified", "approximate"):
+                    return _err("cfd_not_verified", f"Re {re:g}: the flow solve is rated "
+                                f"{accuracy.get('rating')}; no K model was derived. "
+                                "Use piping_fitting_k for the handbook loss")
                 breakdown = raw.get("one_d_breakdown") or {}
                 if geometry is None and "friction_pa" not in breakdown:
                     return _err("one_d_unavailable", "Native solve returned no straight-friction breakdown")
                 friction = breakdown["friction_pa"] if geometry is None else raw["darcy_estimate_pa"]
                 dynamic = breakdown.get("dynamic_pressure_pa", 0.5 * rho * velocity ** 2)
                 dynamic = _positive(dynamic, "dynamic pressure")
-                k = (float(raw["dp_pa"]) - float(friction)) / dynamic
+                # Total-pressure loss: a static drop would count the speed change of a reducer.
+                k = (float(raw["total_loss_pa"]) - float(friction)) / dynamic
                 if not math.isfinite(k) or k < 0:
                     return _err("invalid_cfd_k", f"Re {re:g}: CFD pressure loss minus friction gives K={k}; refine the geometry/resolution")
-                points.append({"re": re, "K": k, "dp_pa": raw["dp_pa"], "velocity_ms": velocity,
+                # The elbow section has one straight diameter each side; in a bore given by the
+                # caller the bend's share is unknown, so all of the friction counts.
+                share = 1.0 if geometry else 1.0 - diameter / math.dist(inlet["point"], (0, 0, 0))
+                own = share * float(friction) / dynamic
+                points.append({"re": re, "K": k, "K_range": k_range(raw, k, dynamic, own),
+                               "rating": accuracy["rating"], "dp_pa": raw["dp_pa"],
+                               "total_loss_pa": raw["total_loss_pa"], "velocity_ms": velocity,
+                               "error_pct": accuracy.get("dp_error_pct"),
                                "converged": True, "steps": raw.get("steps"),
                                "provenance": raw.get("provenance") or {}})
                 warnings.extend(raw.get("warnings") or [])
-            provenance = {"engine": "cpp-lbm-internal", "cells_across": cells,
+            provenance = {"engine": (raw.get("provenance") or {}).get("engine", "cpp-fv-internal"),
                           "steps": [p["steps"] for p in points], "converged": True,
                           "quality": quality, "started_at": started,
                           "completed_at": datetime.now(timezone.utc).isoformat(),
                           "wall_time_s": time.monotonic() - start_clock,
                           "inner_dia_mm": diameter, "fluid": {"rho": rho, "mu": mu},
                           "point_provenance": [p["provenance"] for p in points]}
+            approximate = any(p["rating"] != "verified" for p in points)
+            provenance["accuracy"] = {
+                "rating": "approximate" if approximate else "verified",
+                "K_range": [{"re": p["re"], "low": p["K_range"][0], "high": p["K_range"][1]}
+                            for p in points]}
+            if approximate:
+                warnings.append({"code": "k_approximate", "hint": (
+                    "This K is approximate, not verified: the true value lies in each point's "
+                    "K_range. Size a pump from the high end, or use piping_fitting_k.")})
             provenance["fit_method"] = "nonnegative_least_squares_hooper_2k"
             model = make_k_model(points, diameter, provenance)
-            out = {"ok": True, "k_model": model, "points": points, "warnings": warnings}
-            # How far the solver is known to read high on a bend at this resolution.
-            if raw.get("bend_loss_band"):
-                out["bend_loss_band"] = raw["bend_loss_band"]
+            out = {"ok": True, "k_model": model, "points": points, "warnings": warnings,
+                   "K_definition": K_DEFINITION,
+                   "accuracy": provenance["accuracy"]}
             reference = copy.deepcopy(fitting)
             reference.setdefault("params", {}).pop("k_model", None)
             try:

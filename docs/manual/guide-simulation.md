@@ -282,8 +282,8 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   carries {checks[] ({quantity, units, source_value, target_value, deviation_pct,
   tolerance_pct, pass}), pass, verdict, advisories}. Study refs {domain, tool, doc_id?,
   study?, handoff_id?} let any sim result name exactly what produced it.
-  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_cfd_flow with
-  1D-derived BCs) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
+  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_pipe_flow at
+  the 1D velocity) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
   advisories). Hydraulic pairs: hydraulic_piping_handoff/hydraulic_verify_piping (hose
   runs → piping 1D solve, real line losses back into the pump margin; doc-to-doc — the
   generated piping doc rides INLINE in the envelope, consumable via

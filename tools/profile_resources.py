@@ -273,13 +273,20 @@ def run_pipe_flow():
                           "outlet": {"point": [0, 0, 30], "normal": [0, 0, -1]}}
                 with _sample_memory() as memory:
                     cpu, wall = time.process_time_ns(), time.perf_counter_ns()
-                    report = perf._rpc("sim_run_pipe_flow", params)
+                    try:
+                        report = perf._rpc("sim_run_pipe_flow", params)
+                    except perf.MeasurementError as exc:
+                        if not isinstance(exc.detail, dict):
+                            raise
+                        report = exc.detail
                     elapsed = perf._elapsed(wall, cpu)
-                if (not perf._finite_number(report.get("dp_pa"))
+                # A solve cut short gives no pressure drop, only its step count.
+                if (report.get("reason") != "not_converged" or report.get("steps") != limit
+                        if limit else
+                        not perf._finite_number(report.get("dp_pa"))
                         or not report.get("pressure_profile")
                         or not perf._finite_number(report.get("steps"), 1)
-                        or (limit and report["steps"] != limit)
-                        or (not limit and report.get("converged") is not True)):
+                        or report.get("converged") is not True):
                     raise perf.MeasurementError(f"incomplete {name} pipe solve", report)
                 # Keep the build and worker count separate from the physics hash.
                 provenance = report["provenance"]
@@ -288,7 +295,7 @@ def run_pipe_flow():
                 phases[name] = {
                     **elapsed, "memory": memory, "threads": threads,
                     "reynolds": re, "cells_across": across, "steps": report["steps"],
-                    "converged": report["converged"], "dp_pa": report["dp_pa"],
+                    "converged": report["converged"], "dp_pa": report.get("dp_pa"),
                     "report_sha256": hashlib.sha256(
                         json.dumps(report, sort_keys=True, allow_nan=False).encode()).hexdigest(),
                 }
