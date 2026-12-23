@@ -445,7 +445,38 @@ class Definer {
         return std::any_of(trial.redundant.begin(), trial.redundant.end(),
                            [&](const std::string& id) { return !baseline_redundant_.count(id); });
     }
-    void accept(std::vector<json> candidates, bool allow_snap = true) {
+    void accept(std::vector<json> candidates) {
+        drop_implied(candidates);
+        add(std::move(candidates));
+    }
+    // Takes out the dimensions that follow from the sketch and the candidates before them. At
+    // their measured values they agree with it; rounded they contradict it, and each one then
+    // took several solves to find.
+    void drop_implied(std::vector<json>& candidates) {
+        if (candidates.size() < 2 || solved_.dof == 0 || !opt_.round_dimensions) return;
+        const auto count = sketch_["constraints"].size();
+        bool dimensions = false;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            auto& c = candidates[i];
+            dimensions = dimensions || c.contains("value");
+            if (c.contains("value"))
+                if (const auto value = measure_constraint(c, solved_.entities))
+                    c["value"] = {{"value", *value}};
+            name(c);
+            sketch_["constraints"].push_back(c);
+        }
+        const auto trial = dimensions ? solve_trial(candidates) : solved_;
+        sketch_["constraints"].erase(sketch_["constraints"].begin() + count, sketch_["constraints"].end());
+        if (!dimensions || !trial.converged || !trial.conflicting.empty()) return;
+        const std::set<std::string> implied(trial.redundant.begin(), trial.redundant.end());
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const json& c) {
+            return implied.count(c.at("id").get<std::string>()) != 0; }), candidates.end());
+    }
+    void name(json& candidate) {
+        do { candidate["id"] = "__fully_define_" + std::to_string(next_id_++); }
+        while (constraint_ids_.count(candidate.at("id").get<std::string>()));
+    }
+    void add(std::vector<json> candidates, bool allow_snap = true) {
         if (candidates.empty() || solved_.dof == 0) return;
         const auto count = sketch_["constraints"].size();
         std::vector<std::optional<double>> measured(candidates.size());
@@ -466,8 +497,7 @@ class Definer {
                     c["value"] = {{"value", target}};
                 }
             }
-            do { c["id"] = "__fully_define_" + std::to_string(next_id_++); }
-            while (constraint_ids_.count(c.at("id").get<std::string>()));
+            name(c);
             sketch_["constraints"].push_back(c);
         }
         auto trial = solve_trial(candidates);
@@ -509,7 +539,7 @@ class Definer {
         }
         if (candidates.size() == 1 && snapped_any) {
             // The rounded value did not fit the sketch: retry once with the exact measurement.
-            accept(std::move(candidates), false);
+            add(std::move(candidates), false);
             return;
         }
         if (candidates.size() == 1 ||
@@ -523,19 +553,19 @@ class Definer {
             for (const auto& c : candidates)
                 if (!redundant.count(c.at("id").get<std::string>())) independent.push_back(c);
             if (independent.size() < candidates.size()) {
-                accept(std::move(independent));
+                add(std::move(independent));
                 return;
             }
         }
         auto middle = candidates.begin() + candidates.size() / 2;
         std::vector<json> right(middle, candidates.end());
         candidates.erase(middle, candidates.end());
-        accept(std::move(candidates));
+        add(std::move(candidates));
         // Earlier accepted approximate relations may have changed the last few
         // microns. Verify the remaining candidates against that current geometry.
         right.erase(std::remove_if(right.begin(), right.end(),
                     [&](const json& c) { return !holds(c); }), right.end());
-        accept(std::move(right));
+        add(std::move(right));
     }
 
     using Freedom = std::map<std::string, std::set<std::string>>;

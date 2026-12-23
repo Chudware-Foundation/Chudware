@@ -294,6 +294,7 @@ class TestTapDrill:
 
     def test_unknown_thread_returns_error(self):
         """Unknown thread designation must return ok=False, not raise."""
+        assert tap_drill("M8x20")["ok"] is False
         result = tap_drill("ZQ99x99")
         assert result.get("ok") is False or "error" in result
 
@@ -329,11 +330,38 @@ class TestRelativeSpeeds:
             assert result["answer"]["rpm"]["mid"] > 0, f"{mat_id}: rpm_mid=0"
 
 
-def test_inch_tap_drills_against_a_published_chart():
-    # Drills for 75 % thread, University of Florida tap and drill chart.
-    chart = {"#4-40": .089, "#4-48": .0935, "#6-32": .1065, "#6-40": .113, "#8-32": .136, "#8-36": .136, "#10-24": .1495,
-             "#10-32": .159, "1/4-20": .201, "1/4-28": .213, "5/16-18": .257, "5/16-24": .272, "3/8-16": 5/16,
-             "3/8-24": .332, "7/16-14": .368, "7/16-20": 25/64, "1/2-13": 27/64, "1/2-20": 29/64, "5/8-11": 17/32,
-             "3/4-10": 21/32, "3/4-16": 11/16, "1-8": 7/8}
-    for thread, inch in chart.items():
-        assert tap_drill(thread)["answer"]["tap_drill_mm"] == pytest.approx(inch * 25.4, abs=0.012), thread
+class TestTapDrillAgainstPublishedChart:
+    # Drills for 75 % thread, University of Florida tap and drill chart (number, letter, fraction and mm drills).
+    CHART = {
+        "#0-80": 3/64, "#1-64": .0595, "#1-72": .0595, "#2-56": .070, "#2-64": .070, "#3-48": .0785, "#3-56": .082,
+        "#4-40": .089, "#4-48": .0935, "#5-40": .1015, "#5-44": .104, "#6-32": .1065, "#6-40": .113, "#8-32": .136,
+        "#8-36": .136, "#10-24": .1495, "#10-32": .159, "#12-24": .177, "#12-28": .182, "1/4-20": .201, "1/4-28": .213,
+        "5/16-18": .257, "5/16-24": .272, "3/8-16": 5/16, "3/8-24": .332, "7/16-14": .368, "7/16-20": 25/64,
+        "1/2-13": 27/64, "1/2-20": 29/64, "9/16-12": 31/64, "9/16-18": 33/64, "5/8-11": 17/32, "5/8-18": 37/64,
+        "3/4-10": 21/32, "3/4-16": 11/16, "7/8-9": 49/64, "7/8-14": 13/16, "1-8": 7/8,
+    }
+    CHART_MM = {"M1.6": 1.25, "M1.8": 1.45, "M2": 1.6, "M2.5": 2.05, "M3": 2.5, "M3.5": 2.9, "M4": 3.3, "M4.5": 3.75,
+                "M5": 4.2, "M6": 5.0, "M6x0.75": 5.25, "M7": 6.0, "M8": 6.8, "M8x1": 7.0, "M9": 7.8, "M10": 8.5,
+                "M10x1.25": 8.8, "M10x1": 9.0, "M11": 9.5, "M12": 10.3, "M12x1.5": 10.5, "M12x1.25": 10.8, "M14": 12.1,
+                "M14x1.5": 12.5, "M16": 14.0, "M16x1.5": 14.5, "M18": 15.5, "M18x2": 16.0, "M18x1.5": 16.5,
+                "M20": 17.5, "M20x2": 18.0, "M20x1.5": 18.5}
+
+    def test_every_chart_entry(self):
+        for thread, inch in self.CHART.items():
+            assert tap_drill(thread)["answer"]["tap_drill_mm"] == pytest.approx(inch * 25.4, abs=0.012), thread
+        for thread, mm in self.CHART_MM.items():
+            assert tap_drill(thread)["answer"]["tap_drill_mm"] == pytest.approx(mm, abs=0.101), thread
+
+    def test_every_table_row_leaves_a_sound_thread(self):
+        """Above the basic minor diameter, so the tap is not overloaded, and at least 65 % thread."""
+        import services.research.machining as machining
+        table = machining._tap_drill_table()
+        rows = [k for sub in ("metric_coarse", "metric_fine", "unified_unc", "unified_unf") for k in table[sub]]
+        assert len(rows) == 66
+        for thread in rows:
+            assert 65 <= tap_drill(thread)["answer"]["pct_thread"] <= 83, thread
+
+    def test_the_forms_the_hint_offers(self):
+        for thread, same in (("M8", "M8x1.25"), ("1/4-20 UNC", "1/4-20"), ("3/8-24 UNF", "3/8-24"),
+                             ("10-24", "#10-24"), ("M8 x 1.25-6H", "M8x1.25"), ("1/4", "1/4-20")):
+            assert tap_drill(thread)["answer"] == tap_drill(same)["answer"], thread

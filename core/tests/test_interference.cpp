@@ -1355,6 +1355,15 @@ TEST_CASE("model integrity: touching and positive volume overlap remain distinct
     CHECK(touch["pairs"][0]["relation"] == "touching");
     CHECK(touch["pairs"][0]["distance_mm"] == 0.0);
     CHECK(touch["pairs"][0]["overlap_volume_mm3"].get<double>() == doctest::Approx(0.0));
+    for (const auto& [gap, relation] : {std::pair{5e-8, "touching"}, {1e-6, "proximity"}}) {
+        Built spaced = build("IntegrityNear", json::array({
+            box("A", 10, 10, 10, {0, 0, 0}, {{"merge", false}}),
+            box("B", 10, 10, 10, {10 + gap, 0, 0}, {{"merge", false}}),
+        }));
+        const json report = doc_eval_model_integrity(spaced.id, json::object());
+        REQUIRE(report["pairs"].size() == 1);
+        CHECK(report["pairs"][0]["relation"] == relation);
+    }
     Built overlapping = build("IntegrityOverlap", json::array({
         box("A", 10, 10, 10, {0, 0, 0}, {{"merge", false}}),
         box("B", 10, 10, 10, {5, 0, 0}, {{"merge", false}}),

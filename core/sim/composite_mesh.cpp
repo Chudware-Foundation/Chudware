@@ -37,9 +37,9 @@ std::array<int, N> connectivity(const json& row, int count) {
 
 void admit(size_t n) {
     // Includes expanded nodes, topology maps, element operators and assembly triplets.
-    if (n == 0 || n > 100000 || n * 16384ULL > governor::budget_bytes())
+    if (n == 0 || n > 100000 || n * 40960ULL > governor::budget_bytes())
         throw MechError(
-            "Composite mesh outside memory or element budget (1..100000 tet4). Adjust refinement.");
+            "Composite mesh outside memory or element budget (1..100000 tetrahedra). Adjust refinement.");
 }
 
 void refine(std::vector<Vec>& points, std::vector<Tri>& tris) {
@@ -208,6 +208,24 @@ Mesh make_mesh(const json& input, const json& plies) {
     for (size_t i = 1; i < cells.size(); ++i)
         if (root(i) != root(0)) throw MechError("Disconnected tetrahedra. Use one face-connected mesh.");
     for (const auto& item : open) mesh.exterior.push_back(item.second.first);
+
+    // Nodes already belong to one ply, so an edge shared by two plies gets a mid node in each.
+    std::map<std::pair<int, int>, int> mids;
+    auto mid = [&](int a, int b) {
+        auto [it, fresh] = mids.emplace(std::minmax(a, b), static_cast<int>(mesh.points.size()));
+        if (fresh) {
+            mesh.points.push_back(((mesh.points[a] + mesh.points[b]) / 2).eval());
+            mesh.node_ply.push_back(mesh.node_ply[a]);
+        }
+        return it->second;
+    };
+    for (auto& s : mesh.solids)
+        for (int e = 0; e < 6; ++e) s.mids[e] = mid(s.nodes[tet_edges[e][0]], s.nodes[tet_edges[e][1]]);
+    auto raise = [&](Facet& f) {
+        for (int e = 0; e < 3; ++e) f.mids[e] = mid(f.nodes[e], f.nodes[(e + 1) % 3]);
+    };
+    for (auto& f : mesh.exterior) raise(f);
+    for (auto& j : mesh.joints) raise(j.lower), raise(j.upper);
     return mesh;
 }
 }  // namespace chudware::sim::composite

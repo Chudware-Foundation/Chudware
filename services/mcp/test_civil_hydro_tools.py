@@ -198,7 +198,7 @@ def test_fire_flow_limit_reaches_closed_form_residual_and_fixed_flow_fails(tools
     assert result["available_flow_m3s"] == pytest.approx(expected, abs=2e-7)
     assert result["minimum_pressure_m"] == pytest.approx(20, abs=2e-4)
     assert result["residual_min_m"] == 20 and result["limiting_node_id"] == "J"
-    assert result["pass"] is True
+    assert result["pass"] is None
     assert "timesteps" not in result["hydraulics"]
     assert "timesteps" in store.site()["results"]["fire_flow"]["hydraulics"]
     fixed = _ok(tools, "civil_fire_flow", network_id="w", node_id="J", flow_m3s=expected * 1.05,

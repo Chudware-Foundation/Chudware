@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,8 @@ struct StructuralElement {
     // Local member DOFs [ux, uy, uz, rx, ry, rz] at i then j. A true entry
     // releases that member-end force from the connected node.
     std::array<bool, 12> end_releases{};
+    // Distance between braces of the compression flange; 0 = the whole member.
+    double unbraced_length_mm = 0.0;
 };
 
 struct StructuralSupport {
@@ -69,6 +72,9 @@ struct MaterialProps {
     double E, G, nu;  // MPa
 };
 
+// Mass density in kg/m3, or 0 when none is known for the material.
+double material_density_kg_m3(const std::string& material);
+
 // (E, G, nu) for a supported material family. Unknown keys are rejected
 // rather than assigned an arbitrary softwood stiffness.
 MaterialProps material_properties(const std::string& material);
@@ -78,7 +84,12 @@ MaterialProps material_properties(const std::string& material);
 struct SectionProps {
     double E, G, nu, A, Iy, Iz, J;
     double S_major, S_minor;  // elastic section moduli paired with Iz / Iy
-    bool solid = false;       // solid bar: no thin walls that could buckle locally
+    double Z_major = 0.0, Z_minor = 0.0;  // plastic moduli (rolled shapes only)
+    double Cw = 0.0;                      // warping constant (rolled shapes only)
+    // "I" (rolled W or S), "box", "tube", "rect", "round"; empty = no strength
+    // clauses for this shape. d x bf is the envelope, tw the web or wall.
+    const char* shape = "";
+    double d = 0.0, bf = 0.0, tw = 0.0, tf = 0.0;
 };
 
 // Net section properties for AISC/lumber catalog shapes and validated solid,
@@ -92,11 +103,17 @@ SectionProps section_properties(const std::string& section_name, const std::stri
 struct LoadCombo {
     std::string name;
     double dead = 0.0, live = 0.0, wind = 0.0, snow = 0.0;
+    double load_duration = 1.0;  // NDS CD of the shortest load; wood only
 
     // kind -> factor, only the nonzero kinds, in dead/live/wind/snow order
     // (mirrors LoadCombo.factors() dict insertion order).
     std::vector<std::pair<std::string, double>> factors() const;
 };
+
+// Strength (LRFD) combinations of ASCE 7-16 2.3.1 that a structure with these load
+// kinds has to satisfy, and the allowable-stress ones of 2.4.1 for wood.
+std::vector<LoadCombo> strength_combos(const std::set<std::string>& kinds);
+std::vector<LoadCombo> allowable_stress_combos(const std::set<std::string>& kinds);
 
 // Preset ASCE 7 combos by name (case-insensitive). Throws
 // std::out_of_range on an unknown name (mirrors load_cases.get_combo).

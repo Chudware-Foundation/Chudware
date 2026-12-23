@@ -11,12 +11,15 @@ from .errors import CivilError
 WW = "GLUMRB, Recommended Standards for Wastewater Facilities (2014)"
 WATER = "GLUMRB, Recommended Standards for Water Works (2018) §8.2.1"
 PSI_TO_HEAD_M = 6894.757293168 / (1000.0 * 9.80665)
+# §33.41 gives "48 inches (1200 mm) or larger"; the smaller figure covers metric sizes.
+LARGE_SEWER_M = 1.2
 # The published table includes through 42 inches. Percent slopes -> dimensionless.
 _SLOPES = [(8, .40), (10, .28), (12, .22), (15, .15), (18, .12), (21, .10),
            (24, .08), (27, .067), (30, .058), (33, .052), (36, .046),
            (39, .041), (42, .037)]
 _BASE = {
     "gravity_min_velocity_full_ms": 2 * .3048,
+    "gravity_min_velocity_full_large_ms": 3 * .3048,
     "gravity_max_velocity_ms": 10 * .3048,
     "gravity_min_diameter_sanitary_m": 8 * .0254,
     "gravity_min_slope_by_diameter": [[d*.0254, s/100] for d, s in _SLOPES],
@@ -29,7 +32,8 @@ _BASE = {
     "fire_residual_min_m": 20*PSI_TO_HEAD_M,
     "water_max_velocity_ms": 3.0,
     "references": {
-        "gravity_min_velocity_full_ms": WW + " §33.41: 2 ft/s, Manning n=0.013; ≥48 in requires 3 ft/s separately",
+        "gravity_min_velocity_full_ms": WW + " §33.41: 2 ft/s flowing full, Manning n=0.013",
+        "gravity_min_velocity_full_large_ms": WW + " §33.41: 3 ft/s flowing full for sewers 48 in (1200 mm) or larger, Manning n=0.013",
         "gravity_max_velocity_ms": WW + " §33.45: >10 ft/s requires special protection, a screening threshold not prohibition",
         "gravity_min_diameter_sanitary_m": WW + " §33.1: 8 in nominal (exact conversion; publication also gives rounded 200 mm)",
         "gravity_min_slope_by_diameter": WW + " §33.41 recommended minimum slope table, percent; nominal inch diameters converted exactly",

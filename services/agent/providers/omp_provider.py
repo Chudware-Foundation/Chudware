@@ -121,7 +121,7 @@ def helper_provider(
     if agent_config.local_only_enabled(cfg):
         provider = agent_config.get_provider(cfg=cfg, role=role)
         if not agent_config.provider_offline_safe(provider):
-            raise agent_config.OfflineModeError(
+            raise agent_config.LocalModelOnlyError(
                 "offline helper model step requires a loopback or deterministic provider"
             )
         return provider

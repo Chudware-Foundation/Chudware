@@ -41,8 +41,7 @@ cryptographic attestation of the redaction path.
 | `redact` | AI requests go only to a model on this computer; a cloud provider is refused. A local provider is still wrapped in `RedactingProvider`. Other network features are unaffected. |
 | `local_only` | The same refusal, without the wrap. Set in `config.json` only. |
 
-`local_only_enabled` is true in `redact` and `local_only`, and always under an administrator's
-`NetworkLockdown` policy.
+`local_only_enabled` is true in `redact` and `local_only`.
 
 ## Placeholder scheme
 

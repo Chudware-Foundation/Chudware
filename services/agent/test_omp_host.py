@@ -4837,6 +4837,11 @@ def test_sdk_auth_and_project_memory_use_bridge_and_isolated_cwd(tmp_path, monke
         launched = factory.clients[1].kwargs
         assert launched["extra_args"][launched["extra_args"].index("--cwd") + 1] == str(tmp_path.resolve())
         assert factory.clients[1].stop_count == 1
+        note = {"root": str(tmp_path), "content": "note"}
+        assert host.memory_calls("memory_save", [note, note]) == [{"saved": True}] * 2
+        assert len(factory.clients) == 3
+        with pytest.raises(ValueError, match="existing directory"):
+            host.memory_calls("memory_save", [note, {**note, "root": str(tmp_path / "other")}])
         with pytest.raises(ValueError, match="unsupported"):
             host.auth_call("validate_api_key", {})
         with pytest.raises(ValueError, match="kind"):

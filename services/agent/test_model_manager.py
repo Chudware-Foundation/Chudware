@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -149,6 +150,14 @@ class TestRegistry(unittest.TestCase):
 
         assert _REGISTRY["qwen3-4b"]["quant"] == "Q4_K_M"
         assert _REGISTRY["gemma3-4b-qat"]["quant"] == "Q4_K_M"
+
+    def test_every_download_is_pinned(self) -> None:
+        from services.agent.model_manager import _REGISTRY, _hf_url
+
+        for entry in _REGISTRY.values():
+            assert re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]), entry["id"]
+            assert re.fullmatch(r"[0-9a-f]{40}", entry["revision"]), entry["id"]
+            assert entry["revision"] in _hf_url(entry)
 
     def test_fallback_quants_present(self) -> None:
         from services.agent.model_manager import _REGISTRY
@@ -311,6 +320,18 @@ class TestGetModelPath(unittest.TestCase):
 class TestProvision(unittest.TestCase):
     """Tests for provision() using a tiny dummy-GGUF served by _GGUFServer."""
 
+    def setUp(self) -> None:
+        self._expect(_DUMMY_CONTENT)
+
+    def _expect(self, content: bytes) -> None:
+        """Make *content* the published qwen3-4b file for this test."""
+        from services.agent import model_manager
+
+        entry = dict(model_manager._REGISTRY["qwen3-4b"], sha256=hashlib.sha256(content).hexdigest())
+        change = patch.dict(model_manager._REGISTRY, {"qwen3-4b": entry})
+        change.start()
+        self.addCleanup(change.stop)
+
     def test_download_200_ok(self) -> None:
         """Full 200 OK download lands correctly."""
         from services.agent import model_manager
@@ -321,7 +342,7 @@ class TestProvision(unittest.TestCase):
         with _GGUFServer(_DUMMY_CONTENT) as srv, tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
 
-            def fake_hf_url(repo, filename):
+            def fake_hf_url(_entry):
                 return srv.url
 
             with (
@@ -360,13 +381,14 @@ class TestProvision(unittest.TestCase):
 
         entry = _REGISTRY["qwen3-4b"]
         new_content = b"GGUF_NEW" + b"\x01" * 256
+        self._expect(new_content)
 
         with _GGUFServer(new_content) as srv, tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             fake = td_path / entry["file"]
             fake.write_bytes(_DUMMY_CONTENT)  # old content
 
-            def fake_hf_url(repo, filename):
+            def fake_hf_url(_entry):
                 return srv.url
 
             with (
@@ -396,7 +418,7 @@ class TestProvision(unittest.TestCase):
             part_path = td_path / (entry["file"] + ".part")
             part_path.write_bytes(first_half)
 
-            def fake_hf_url(repo, filename):
+            def fake_hf_url(_entry):
                 return srv.url
 
             with (
@@ -424,7 +446,7 @@ class TestProvision(unittest.TestCase):
             part_path = td_path / (entry["file"] + ".part")
             part_path.write_bytes(content)
 
-            def fake_hf_url(repo, filename):
+            def fake_hf_url(_entry):
                 return srv.url
 
             with (
@@ -444,7 +466,7 @@ class TestProvision(unittest.TestCase):
         with _GGUFServer(_DUMMY_CONTENT) as srv, tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
 
-            def fake_hf_url(repo, filename):
+            def fake_hf_url(_entry):
                 return srv.url
 
             # Patch registry entry to have a wrong sha256
@@ -463,23 +485,21 @@ class TestProvision(unittest.TestCase):
             dest = td_path / _REGISTRY["qwen3-4b"]["file"]
             assert not dest.exists()
 
-    def test_checksum_skipped_when_sha256_is_none(self) -> None:
-        """Registry entries with sha256=None skip verification — default for both picks."""
+    def test_a_refused_download_keeps_the_model_that_is_there(self) -> None:
         from services.agent import model_manager
+        from services.agent.model_manager import ModelProvisionError
 
-        with _GGUFServer(_DUMMY_CONTENT) as srv, tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-
-            def fake_hf_url(repo, filename):
-                return srv.url
-
+        with _GGUFServer(b"something else") as srv, tempfile.TemporaryDirectory() as td:
+            present = Path(td) / model_manager._REGISTRY["qwen3-4b"]["file"]
+            present.write_bytes(_DUMMY_CONTENT)
             with (
-                patch.object(model_manager, "_model_dir", return_value=td_path),
-                patch.object(model_manager, "_hf_url", side_effect=fake_hf_url),
+                patch.object(model_manager, "_model_dir", return_value=Path(td)),
+                patch.object(model_manager, "_hf_url", return_value=srv.url),
+                pytest.raises(ModelProvisionError, match="sha256 mismatch"),
             ):
-                result = model_manager.provision("qwen3-4b")
-
-        assert result["status"] == "ok"
+                model_manager.provision("qwen3-4b", force=True)
+            assert present.read_bytes() == _DUMMY_CONTENT
+            assert [path.name for path in Path(td).iterdir()] == [present.name]
 
     def test_unknown_model_id_raises_key_error(self) -> None:
         from services.agent.model_manager import provision

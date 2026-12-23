@@ -663,11 +663,14 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
             cancelGesture();
             canvas_.connectArmed = arm;
         }
-        const char* hint = canvas_.connectArmed ? "Click a port, then another port to connect · Esc to stop"
+        const char* hint = canvas_.connectArmed ? "Click two ports to connect · Esc to stop"
             : canvas_.stepArmed ? "Click a directional valve to add its step · Esc to stop"
             : canvas_.placement.is_object() ? "Click the canvas to place each component · Esc to stop" : nullptr;
         if (hint) {
-            const std::string text = kit::elide(hint, content.GetWidth() - 2.0f * kit::padX());
+            const float room = content.GetWidth() - 2.0f * kit::padX();
+            std::string shown = hint;
+            if (ImGui::CalcTextSize(hint).x > room) shown.resize(shown.find(" \xc2\xb7 "));
+            const std::string text = kit::elide(shown.c_str(), room);
             const float chipWidth = ImGui::CalcTextSize(text.c_str()).x + 2.0f * kit::padX();
             ImGui::SetCursorScreenPos(ImVec2((c0.x + c1.x - chipWidth) * 0.5f,
                                             cv.inner.Min.y + barSize + kit::padY()));
@@ -1275,7 +1278,8 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
             if (segHitsBox(s.a, s.b, r)) cost += kCovered;
         return cost;
     };
-    // Component names: below, above, beside, then the corners; one is always placed.
+    // Component names: below, above, beside, then the corners. With no free slot the name is left to
+    // the tooltip and the side pane.
     for (int i = 0; i < (int)comps.size(); ++i) {
         const std::string text = kit::elide(jstr(comps[i], "name", jstr(comps[i], "id")).c_str(), 10.0f * h);
         const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
@@ -1297,6 +1301,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
                 pick = k;
             }
         }
+        if (best == FLT_MAX) continue;
         labels.push_back({plateAt(cand[pick], ts), cand[pick], text,
                           ui::Palette::toU32(i == selected_ ? pal.accent : pal.textDim)});
     }
@@ -1422,8 +1427,10 @@ void HydraulicPanel::drawCentralView(AppState& st) {
                               ImGuiWindowFlags_NoBackground)) {
         drawViewToggle();
         std::string title = circuit_.is_object() ? jstr(circuit_, "name", "Hydraulic circuit") : std::string("Hydraulics");
+        const std::string name = title;
         title += central_ == CentralView::Plots ? " \xc2\xb7 simulation results" : " \xc2\xb7 ISO 1219 schematic";
         ImGui::SameLine(0.0f, 2.0f * kit::padX());
+        if (ImGui::CalcTextSize(title.c_str()).x > ImGui::GetContentRegionAvail().x) title = name;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(kit::elide(title.c_str(), ImGui::GetContentRegionAvail().x).c_str());
         kit::gapRow();

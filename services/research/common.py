@@ -1,24 +1,18 @@
-"""Shared helpers for ``services/research``: the v1 answer envelope, timestamps, and the
-offline gate. Contract: ``contracts/research_tools.md`` §1 (envelope), §5 (offline),
-§6 (degradation).
+"""Shared helpers for ``services/research``: the v1 answer envelope, and timestamps.
+Contract: ``contracts/research_tools.md`` §1 (envelope), §6 (degradation).
 
-Kept dependency-light on purpose: no network, no heavy imports at module load. The
-offline check lazily imports ``services.agent.config`` to avoid an import cycle;
-agent configuration itself imports ``services.paths``.
+Kept dependency-light on purpose: no network, no heavy imports at module load.
 """
 from __future__ import annotations
 
 import datetime as _dt
 from typing import Any
 
-from services.net import egress
-
 # confidence enum — contract §1.1
 HIGH = "high"
 MEDIUM = "medium"
 LIMITED = "limited"
 BUNDLED = "bundled"
-OFFLINE = "offline"
 
 
 def now_ts() -> str:
@@ -56,9 +50,3 @@ def envelope(
 def fail(reason: str, hint: str) -> dict:
     """Contract §6 degradation shape — never raise across the tool boundary."""
     return {"ok": False, "reason": reason, "hint": hint}
-
-
-def is_offline() -> bool:
-    """Whether an administrator's network lockdown is on. A computer that merely has no
-    connection is not "offline" here: a saved page is then served after the fetch fails."""
-    return egress.locked()

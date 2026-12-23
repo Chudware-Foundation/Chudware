@@ -1,8 +1,7 @@
 """``web_search(query, provider?)`` — contract ``contracts/research_tools.md`` §2.
 
 Returns the §1 answer envelope plus ``query``, ``provider``, ``results[]``. Search needs
-live network, so v1 does not cache search results: under network lockdown it returns the §6
-``offline`` degradation (use a cached ``fetch_page`` instead).
+live network, so v1 does not cache search results.
 """
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ import os
 import re
 from typing import Union
 
-from .common import envelope, fail, is_offline, now_ts
+from .common import envelope, fail, now_ts
 from .providers import (DDGProvider, ProviderBlocked, SearchProvider, TavilyProvider,
                         select_provider)
 
@@ -47,13 +46,6 @@ def web_search(
     query = str(query or "").strip()
     if not query:
         return fail("bad_query", "Provide a non-empty search query.")
-
-    if is_offline():
-        return fail(
-            "offline",
-            "Your organization keeps Chudware off the network, so it cannot search the web. "
-            "fetch_page still serves pages saved on this computer.",
-        )
 
     tried: list[str] = []
     blocked: list[str] = []

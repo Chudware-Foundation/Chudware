@@ -102,6 +102,7 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
 run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
+  A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
   An assembly or mixed part: omit material and each body uses the one applied to it (name one
@@ -223,9 +224,8 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
   LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
-  If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
+  Windows and Linux; on Linux a copy the user already has is used first (sourced env / system /
+  user-space conda env). If absent the tool returns an honest {ok:false} with what to do. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
@@ -564,7 +564,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       slice_part; only its passing G-code check makes a part print-ready.
 
 SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plus
-  exact numeric fields and an expandable native-parameter editor. Gestures are
+  exact numeric fields, and Advanced parameters lists the remaining settings as
+  labelled fields with units, including keys an agent added. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
       thermal FEA: click a setup tool, then each model face it applies to (click a
@@ -572,9 +573,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
-      and manufacturing controls; the complete native definition stays editable.
-    External flow / thermal CFD: fluid and surface palettes, direction/axis
-      controls and drag-adjustable operating values retain exact custom inputs.
+      and manufacturing controls; keys an agent added are kept and stay editable.
+    External flow / thermal CFD: one field per value; drag it or click to type.
+      Fluid and surface presets fill in values that stay editable.
     Motion: click or drag a mate into a driver, reorder drivers, and edit exact
       sweep/dynamics controls. Driver identity follows the mate, not its row index.
     EM: click/drop waveguide presets or an STL, then edit custom geometry,
@@ -583,7 +584,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       DC, AC and transient settings; PCB thermal and heatsink handoffs retain
       their native mesh, schedule, source and thermal-interface parameters.
     Firmware: the simulation panel and Firmware workspace share editable native
-      scenarios, event tracks and assertions; JSON files can be loaded/dropped.
+      scenarios and event tracks, and pass or fail checks (serial text, pin level, changes
+      or period) as fields; scenario files can be loaded/dropped.
     Hydraulics: choose a Start template (power unit, cylinder circuit, motor circuit)
       or blank; drag components from the canvas toolbar and click two ports to connect.
       Delete removes a selection; Ctrl+Z undoes. Ribbon Simulate runs when ready and
@@ -610,7 +612,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
     samples into one envelope. One authored force stays one force over the union.
   Setup remains editable when an optional backend is unavailable; Run reports
     that capability limit rather than changing physics. Thermal CFD needs
-    OpenFOAM; full-wave openEMS modes need openEMS. Contact/proxy, qualitative
+    OpenFOAM; antennas and metal inside waveguides need openEMS. Contact/proxy, qualitative
     flow and firmware electrical-model limitations remain explicit in results.
   Multiphysics handoffs use aicad.simhandoff/1. Worker seam:
     services/sim/multiphysics_rpc.py (sim_caps / sim_run_contact /

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "ecad_canvas.h"
 #include "ecad_mirror.h"
 #include "util/managed_tools.h"
+#include "../settings_model.h"
 
 namespace ui {
 
@@ -380,7 +382,7 @@ void drawKicadStatus() {
         return;
     }
     if (!g_kicadStatus.value("found", false)) {
-        ui::kit::chip(chudware::platform::toolNotReady("KiCad", "KiCad not found — install KiCad 10").c_str(), ui::kit::Tone::Warn, true);
+        ui::kit::inlineStatus(chudware::platform::toolNotReady("KiCad", "KiCad not found — install KiCad 10").c_str(), ui::kit::Tone::Warn);
         return;
     }
     const std::string version = g_kicadStatus.value("version", std::string());
@@ -1091,7 +1093,7 @@ void drawSimMetadata(const nlohmann::json& results) {
     }
     if (results.contains("log") && results["log"].is_array() && !results["log"].empty()) {
         const auto& last = results["log"].back();
-        std::string msg = last.is_string() ? last.get<std::string>() : last.dump();
+        std::string msg = ui::form::inlineText(last);
         ImGui::TextWrapped("%s", msg.c_str());
     }
 }
@@ -1101,7 +1103,10 @@ bool drawScalarResults(const nlohmann::json& results) {
     const char* keys[] = {"op", "dc", "tf", "noise", "four"};
     for (const char* key : keys) {
         if (!results.contains(key) || !results[key].is_object()) continue;
-        ImGui::TextColored(v4(pal.accent), "%s", key);
+        static const std::map<std::string, const char*> kTitles = {
+            {"op", "Operating point"}, {"dc", "DC sweep"}, {"tf", "Transfer function"},
+            {"noise", "Noise"}, {"four", "Harmonics"}};
+        ImGui::TextColored(v4(pal.accent), "%s", kTitles.at(key));
         if (ImGui::BeginTable("##simScalarResults", 2,
                               ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
             ImGui::TableSetupColumn("Signal");
@@ -1114,7 +1119,7 @@ bool drawScalarResults(const nlohmann::json& results) {
                 ImGui::TextUnformatted(it.key().c_str());
                 ImGui::TableSetColumnIndex(1);
                 std::string val = it.value().is_number() ? std::to_string(it.value().get<double>())
-                                                         : it.value().dump();
+                                                         : ui::form::inlineText(it.value());
                 ImGui::TextUnformatted(val.c_str());
             }
             ImGui::EndTable();

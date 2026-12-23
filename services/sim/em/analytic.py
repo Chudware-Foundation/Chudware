@@ -235,7 +235,7 @@ def uniform_section_sparams(f_hz: np.ndarray, fc_hz: float, length_m: float,
 
 
 def gaussian_pulse(t_s: np.ndarray, f0_hz: float, fc_bw_hz: float) -> np.ndarray:
-    """openEMS-style Gaussian-modulated sine: centre f0, 20 dB bandwidth ~ fc_bw."""
+    """Gaussian-modulated sine: centre f0, 20 dB bandwidth ~ fc_bw."""
     import numpy as np
     t_s = np.asarray(t_s, dtype=float)
     f0_hz = _positive_finite(f0_hz, "f0_hz")

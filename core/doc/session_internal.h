@@ -10,12 +10,15 @@
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
 #include "geom/plane.h"
+#include "geom/self_check.h"
 #include "geom/tessellate.h"
 #include "sketch/sketch.h"
 
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
@@ -300,6 +303,10 @@ struct Session {
     // or incomplete calls leave no memo; only valid solids and complete distance +
     // non-destructive Common evidence can be published.
     std::unique_ptr<IntegrityMemo> integrity_memo;
+    // Finished self-intersection checks, by solid in its own frame: the parts of an assembly
+    // that are the same solid share one, and an edit leaves those of the solids it keeps.
+    NCollection_DataMap<TopoDS_Shape, ::geom::SelfCheckResult, TopTools_ShapeMapHasher>
+        self_checks;
     std::unique_ptr<Measurements> measurements;
     // Allow the viewer to finish opening recent scalar overlays asynchronously.
     struct FieldPublication {

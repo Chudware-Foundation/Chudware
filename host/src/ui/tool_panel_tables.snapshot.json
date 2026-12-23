@@ -746,7 +746,7 @@
   "cam_audit": "Deterministic G-code verification (aicad.cam_audit/1, contracts/cam.md §4).",
   "cam_bend_plan": "Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1 `flat`): bend sequence (short flanges first, part flips …",
   "cam_check_feeds_envelope": "Check whether supplied cutting params fall within the feeds/speeds table envelope. Returns an ``aicad.advisory/1`` item …",
-  "cam_cost_estimate": "Estimate the made-part cost of a doc that has CAM operations.",
+  "cam_cost_estimate": "Estimate the made-part cost of a saved part from the CAM job that machines it.",
   "cam_extract": "Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the current part), or from a `path` to a …",
   "cam_generate": "Generate toolpaths for the job (or one setup / one op). Returns a per-toolpath DIGEST — bbox, cut length, cycle time, move count and a …",
   "cam_job_diff": "Diff a saved ``.cam+`` file against the current CAM job tree (``aicad.cam_job_diff/1``, contracts/cam.md §6).",
@@ -852,7 +852,7 @@
   "ecad_add_zone": "Add a copper pour (zone) bound to ``net`` on ``layer`` — usually a ground/power plane.",
   "ecad_airflow_handoff": "Hand the active board's thermal problem to OpenFOAM conjugate heat transfer (CHT) — the check for when convection PRESETS aren't enough …",
   "ecad_annotate": "Assign reference designators with ``sch_annotate``.",
-  "ecad_antenna_analyze": "Antenna resonance / return-loss analysis.",
+  "ecad_antenna_analyze": "Antenna match, band, gain and efficiency by full-wave simulation.",
   "ecad_antenna_design": "Parametric PCB antenna design (patch / monopole / ifa / pifa).",
   "ecad_autoplace": "Connectivity-aware placement on the active board (E1 placer).",
   "ecad_autoroute": "Auto-route the active board's ratsnest with a grid (Lee/A*) router on every signal copper layer of the board (2, 4 or 6).",
@@ -911,7 +911,7 @@
   "ecad_wire": "Auto-route an orthogonal wire from one pin to another (emits sch_connect) and return the RESULTING net plus the updated list of what is …",
   "edit_drawing_annotation": "Edit or delete one existing drawing annotation without rebuilding the sheet.",
   "edit_drawing_table": "Edit or delete an on-sheet table made by add_drawing_table (or make_drawing).",
-  "em_driven": "Driven S-parameter sweep of a uniform guide section (analytic-uniform default).",
+  "em_driven": "S-parameters of a waveguide section between two planes ``length_mm`` apart.",
   "em_eigenmode": "Waveguide eigenmode cutoffs (builtin-fdfd by default).",
   "em_status": "EM solver matrix — which backends are installed and the default per analysis.",
   "em_timedomain": "Time-domain pulse through a uniform guide (analytic dispersive IFFT default).",
@@ -1302,8 +1302,8 @@
   "steering_turning_radius": "TURNING RADIUS of a steered vehicle, from its own solved geometry.",
   "stop_capture_session": "Stop the capture session and optionally run photogrammetry reconstruction.",
   "struct_analyze": "Run member-force and deflection analysis on a structural document.",
-  "struct_check": "Screen structural members for failure; most members get \"not checked\", not a pass.",
-  "struct_estimate": "Estimate structural material and installation costs from a dated rate table.",
+  "struct_check": "Check steel and wood members against AISC 360-16 and the 2018 NDS; preliminary only.",
+  "struct_estimate": "Estimate structural material and installation costs from a table of approximate rates.",
   "submit_bug_report": "Report a suspected Chudware bug, not an ordinary correctable call error.",
   "submit_part_photos": "Register the user's real photo FILES and/or submit the measurements you read from them.",
   "suggest_dimension_scheme": "Propose which dimensions to drive in a sketch, with process-aware tolerances.",
@@ -1487,7 +1487,7 @@
    "prompt_note": "Range-checks caller-pinned rpm/feed/stepdown against the table envelope; use feeds_speeds when you want the envelope itself."
   },
   "cam_cost_estimate": {
-   "prompt_note": "Runs cam_simulate internally for cycle time — the doc just needs CAM ops, not a pre-run sim. Unknown material returns ok=false; pass material= to override.",
+   "prompt_note": "Runs cam_simulate internally for cycle time — the part needs an open CAM job, not a pre-run sim. No job, several jobs (pass cam_doc_id=) or an unknown material (pass material=) returns ok=false with the reason.",
    "timeout_s": 180
   },
   "cam_extract": {
@@ -1613,7 +1613,7 @@
    "prompt_note": "kind=profile|design_vs_existing|sight_distance|sections|earthwork; ground kinds need surface_id, sections/earthwork also a template, sight_distance the real design_speed_kmh. Sections/earthwork persist under earthwork for civil_quantities."
   },
   "civil_buried_pipe_check": {
-   "prompt_note": "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed; conduit/network/surface ids sample cover at ONE station. Next: civil_fea_handoff source='buried'."
+   "prompt_note": "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed. Buckling uses the load computed here; applied_pressure_kpa is only FURTHER external pressure; conduit/network/surface ids check the whole reach unless station_fraction is given. Wall checks need wall_m, modulus_gpa and allowables. Next: civil_fea_handoff source='buried'."
   },
   "civil_cost_estimate": {
    "prompt_note": "Prices the stored qto (no_qto -> run civil_quantities) with a USER price_book of unit/unit_price/currency/source/date; never invent rates — unpriced items are listed, not zeroed."
@@ -1634,19 +1634,19 @@
    "prompt_note": "Builds a civil_to_fea envelope from stored source='thrust'|'buried' results (kN/kPa -> N/Pa) — it never solves. Pass target_doc_id and face_selector to bind the load, then run run_fea_static."
   },
   "civil_fire_flow": {
-   "prompt_note": "Give flow_m3s (m³/s) to test a required withdrawal at junction node_id, or omit it to find the residual-limited available flow; initial-state only — it does not prove fire-duration storage."
+   "prompt_note": "Give flow_m3s (m³/s) to test a required withdrawal at junction node_id, or omit it to find the residual-limited available flow (pass null: compare it with the required flow); initial-state only — it does not prove fire-duration storage."
   },
   "civil_grade_pad": {
    "prompt_note": "cut_slope/fill_slope are positive H:V ratios (2 = 2H:1V), pad_elevation m; creates a distinct graded surface (graded_surface_id must differ from surface_id) and stores cut/fill earthwork. Recheck cover/drainage on the graded surface afterwards."
   },
   "civil_gravity_analyze": {
-   "prompt_note": "Steady HGL/EGL screening of a gravity network: flows={node|conduit id: m³/s}; catchment_peaks=True adds rational peaks (storm intensity/IDF) — never ALSO pass those flows. Pass surface_id for terrain cover; screening only, not final code acceptance."
+   "prompt_note": "Steady HGL/EGL screening of a gravity network: flows={node|conduit id: m³/s}; catchment_peaks=True adds rational peaks (storm intensity/IDF) — never ALSO pass those flows. Pass surface_id for terrain cover and node rims for the flooding check; screening only, not final code acceptance."
   },
   "civil_gravity_design": {
    "prompt_note": "Supply the real available_diameters (m) and run apply=False first; apply=True writes the sizes and clears results, so rerun civil_gravity_analyze. Larger pipes never fix an adverse slope."
   },
   "civil_hydrology": {
-   "prompt_note": "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come from the user — never invent it; rational gives a peak, not a volume."
+   "prompt_note": "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come from the user — never invent it; rational gives a peak, not a volume. Rainfall steps longer than Tc/4 understate the peak. SCS storms need dt_s of 360 or less; report the peak band each result states."
   },
   "civil_import": {
    "prompt_note": "format=landxml|geojson|geopackage|epanet|swmm|dem_ascii|dem_xyz; converts foreign units to SI and merges into the active site (merge=False replaces; id collisions need options.replace=True). Review dropped fields/provenance — an imported network is not a solved design."
@@ -1658,7 +1658,7 @@
    "prompt_note": "Stateless (nothing persisted): kind=normal_depth (n, slope)|critical_depth|standard_step (length_m, control_depth_m)|hydraulic_jump (y1_m)|capacity; shape={shape: circular|rectangular|trapezoidal, diameter|width|height, side_slope}, SI m and m³/s."
   },
   "civil_pipe_supports": {
-   "prompt_note": "Support spacing on a piping model (paths mm): supply elastic_modulus_gpa, allowable_stress_mpa (available bending budget at temperature) and pipe_density_kg_m3 — none inferred from a material name. Tributary screening, not ASME acceptance; verify with run_fea_static."
+   "prompt_note": "Support spacing on a piping model (paths mm): supply elastic_modulus_gpa, allowable_stress_mpa (available bending budget at temperature) and pipe_density_kg_m3 — none inferred from a material name. Size supports for the larger of reaction_n and reaction_continuous_n. Not ASME acceptance; verify with run_fea_static."
   },
   "civil_piping_couple": {
    "prompt_note": "Fixed-point couple of a civil water network_id with a real plant piping solve at tie-ins (civil m/m³/s, plant mm, kPa, m³/h); needs steady DDA and liquid piping. Check converged AND per-tie agreement within tol_rel; re-couple after editing either side."
@@ -1667,7 +1667,7 @@
    "prompt_note": "Run after FINAL edits/checks: measures pipes, structures, trench (needs bedding_depth_m, sample_step_m, width or clearance + physical OD — not nominal ID) and stored earthwork; persists qto for civil_cost_estimate."
   },
   "civil_requirement_evidence": {
-   "prompt_note": "Maps stored check rows of source_key (water, gravity, buried, ...) to requirement ids; requirement_ids_by_check maps each check name to one id or a list. Edits nothing — attach the evidence with req_update, and a failing row stays failing."
+   "prompt_note": "Maps stored check rows of source_key (water, gravity, buried, ...) to requirement ids; requirement_ids_by_check maps each check name to one id or a list. Edits nothing — attach the evidence with req_update; a failing row stays failing, and pass null means not checked."
   },
   "civil_schedule": {
    "prompt_note": "CPM from user tasks [{id, duration_d, predecessors [{id, type FS|SS|FF|SF, lag_d}]}] linked to model elements for 4D; start_date (ISO) enables msproject export, day returns planned state, not measured progress."
@@ -1682,13 +1682,13 @@
    "prompt_note": "Read-only check of counts, CRS, validation errors and stored result keys — run it after imports/edits before analyzing; detail=True only when you need full arrays."
   },
   "civil_surface_analyze": {
-   "prompt_note": "kind=contours (interval)|slope|profile (polyline)|volume (other_surface_id = bottom; positive = fill)|volume_to_elevation|stage_storage (polygon+stages); volume kinds persist under earthwork for civil_quantities."
+   "prompt_note": "kind=contours (interval)|slope|profile (polyline)|volume (other_surface_id = bottom; positive = fill)|volume_to_elevation (ground above = cut)|stage_storage (polygon+stages); volume kinds persist under earthwork for civil_quantities."
   },
   "civil_surface_build": {
    "prompt_note": "Build/update a TIN from EXACTLY ONE of points (XYZ m, optional breaklines/boundary) or dem_path (ESRI ASCII, dem_stride subsamples); clears stored results. Next: civil_surface_analyze or civil_grade_pad."
   },
   "civil_thrust_restraint": {
-   "prompt_note": "Fitting thrust in kPa/m/kN (angle_deg degrees); omitted pressure_kpa reads a stored civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction (global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
+   "prompt_note": "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads the highest stored civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction (global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
   },
   "civil_water_solve": {
    "prompt_note": "Solve a pressurized water network by network_id (head m, summary kPa); check convergence/residuals before reading the failing-first check rows. The stored heads feed civil_thrust_restraint; pass doc_id to persist them."
@@ -1707,7 +1707,7 @@
    "prompt_note": "Re-prove any manual rebuild/edit against the reference (doc_a). No alignment is done — a moved copy scores low; degraded:true means the boolean itself failed."
   },
   "composite_layup": {
-   "prompt_note": "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads per unit width. Verify the exact material system before relying on strengths."
+   "prompt_note": "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads per unit width. Verify the exact material system before relying on strengths. Report not_checked with the safety factor."
   },
   "confirm_dimensions": {
    "prompt_note": "The only way to close fit-critical demands: typed caliper values, not photo reads. Pass run_id so DAG gates never re-ask."
@@ -1818,11 +1818,11 @@
    "prompt_note": "Use after placement or before BOM/export. Exact dialect: ecad_annotate(scope='all'|'sheet', mode='keep'|'reset', sheet='<sheet-id>'|None, doc_id=''). 'keep' fills unresolved refs; 'reset' renumbers the selected scope. Next: ecad_status to read the assigned refs."
   },
   "ecad_antenna_analyze": {
-   "prompt_note": "Use the design inputs in Hz and mm. Arrays return an ideal array factor and isolated resonance. Only simplified single elements can use openEMS here. A null S11 means no simulated match result.",
+   "prompt_note": "Use the design inputs in Hz and mm, with the board's real ground size and loss tangent. Judge a design by fullwave, never by analytic, which repeats the design equations. Arrays are simulated with all feeds driven. A null S11 means nothing was simulated.",
    "timeout_s": 600
   },
   "ecad_antenna_design": {
-   "prompt_note": "Preview the copper and check board fit first. For a linear array set the count, spacing in mm and steering angle in degrees. To place, supply the board ID, current revision and place=True. Fill zones and run DRC afterward."
+   "prompt_note": "Preview the copper and check board fit first. For a linear array set the count, spacing in mm and steering angle in degrees. To place, supply the board ID, current revision and place=True. Fill zones and run DRC afterward. verify=True simulates the copper; give the board's real ground size."
   },
   "ecad_autoplace": {
    "prompt_note": "Run after ecad_update_from_sch and before routing; deterministic at seed 0. board_from_schematic already includes this step."
@@ -2006,7 +2006,7 @@
    "prompt_note": "Fix a placed table by table_id: set_rows/delete_rows/append_rows by row number from 1, or rows=[...] for all; delete=true removes the table."
   },
   "em_driven": {
-   "prompt_note": "Uniform-guide default is analytic-uniform: ideal matched S21 propagation, not evidence for a discontinuity or antenna. Frequencies are GHz, length is mm. Call em_status before solver='openems'; absent openEMS returns ok:false/skipped. detail=True returns full S-parameter arrays.",
+   "prompt_note": "A straight guide gets its exact lossless answer; metal inside it (geometry=STL) is simulated by openEMS. Frequencies are GHz, length is mm. Repeat an openEMS run with more cells_per_wavelength before quoting it. Absent openEMS returns ok:false/skipped. detail=True returns full S-parameter arrays.",
    "timeout_s": 600
   },
   "em_eigenmode": {
@@ -2192,7 +2192,7 @@
    "timeout_s": 300
   },
   "gear_check": {
-   "prompt_note": "SF fields stay null until you pass the allowable stresses — supply S_t/S_c for a pass/fail read; take J/I from AGMA 908 charts."
+   "prompt_note": "SF fields stay null until you pass the allowable stresses — supply S_t/S_c for a pass/fail read; take J/I from AGMA 908 charts. Give mate_teeth to check contact ratio and interference."
   },
   "get_job": {
    "prompt_note": "Poll the job_id a backgrounded heavy call returned (add_features / run_fea_* / run_cfd_flow) — never re-issue the original call."
@@ -2328,7 +2328,7 @@
    "prompt_note": "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when a targeted close-up is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows."
   },
   "inspect_model_integrity": {
-   "prompt_note": "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; a positive gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path."
+   "prompt_note": "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; touching means a gap of at most 1e-7 mm (kernel tolerance), and any larger gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path."
   },
   "inspect_native_files": {
    "prompt_note": "Inventory .step+ metadata without import/open/compile/solve. Pass absolute project-root paths and a NEW .json output_path for large inventories; full results live there, not in the bounded chat summary. document_hash is native canonical FNV, not SHA256. Unsupported dependencies and failures are evidence, not permission to unzip or hand-edit CAD containers."
@@ -2355,10 +2355,10 @@
    "prompt_note": "Raw event stream for the GUI transparency feed — agents almost always want ledger_get instead."
   },
   "ledger_get": {
-   "prompt_note": "Section names are fuzzy-matched — pass one bare name (decisions, dimensions, …) or omit for the full render; raise budget_tokens for large ledgers."
+   "prompt_note": "Section names are fuzzy-matched — pass one bare name (decisions, dimensions, …) or omit for the full render; raise budget_tokens for large ledgers. In the app any run_id gives this chat's notes, except the run_id of another chat in the project, which reads that chat's."
   },
   "ledger_note": {
-   "prompt_note": "The run's append-only memory: record every decision/dimension with provenance so later turns never re-derive a number."
+   "prompt_note": "The chat's append-only memory, shared by its later messages, helpers and mission steps, and shown to new chats in the project: record every decision/dimension with provenance so nobody re-derives a number."
   },
   "list_artifacts": {
    "prompt_note": "Newest-first artifact registry (reports/decks/workbooks); filter by run_id — an unknown run_id is count:0, not an error."
@@ -2710,7 +2710,7 @@
    "prompt_note": "Links a repo by reference only — nothing is copied in; the version pin lands at release. Use plm_item_add when the sources should be versioned in the vault."
   },
   "plm_live_join": {
-   "prompt_note": "Only for a plm-server remote registered with live_coedit — folder/ssh/https remotes use plm_lock instead. Pass item_id plus local_doc_id so the open document joins the session; the reply may return a REPLACEMENT local_doc_id when the server's authoritative snapshot supersedes local state. The bearer token comes from CHUDWARE_PLM_LIVE_TOKEN; never write it into a project file."
+   "prompt_note": "Only for a plm-server remote registered with live_coedit — folder/ssh/https remotes use plm_lock instead. Pass item_id plus local_doc_id so the open document joins the session; the reply may return a REPLACEMENT local_doc_id when the server's authoritative snapshot supersedes local state. The document you passed then stays open: replaced.state says whether it holds work that the session does not (anything but clean), so never close or discard it unasked. The bearer token comes from CHUDWARE_PLM_LIVE_TOKEN; never write it into a project file."
   },
   "plm_live_leave": {
    "prompt_note": "Idempotent — leaving when not joined is a successful no-op. When the LAST participant leaves, the server writes one vault checkpoint attributed to everyone who committed, so leave deliberately rather than abandoning the session."
@@ -3052,7 +3052,7 @@
    "timeout_s": 420
   },
   "run_fea_composite": {
-   "prompt_note": "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. Check load-step and mesh convergence and use tested fracture properties.",
+   "prompt_note": "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. Check load-step and mesh convergence and use tested fracture properties. Report not_checked with the safety factor.",
    "timeout_s": 420
   },
   "run_fea_contact": {
@@ -3227,7 +3227,7 @@
    "prompt_note": "Before slicing, load cad_skill(name='design-for-manufacturability') for the complete printing and media safety rules. The only way to make G-code: never download a slicer or hand-write .ini keys. Run dfm_check and fix fails first; report print_ready and gcode_check issues honestly. For copies=N (N>1) or parts=[{doc_id|path, copies}], check plate.objects and split jobs that cannot fit. complete_individual_objects=True prints them one at a time (clearance-spaced, height-ordered; refusals name the objects that break it)."
   },
   "slicer_status": {
-   "prompt_note": "If no slicer is installed, give the user the returned install command (Linux: per-user flatpak) instead of improvising one."
+   "prompt_note": "If no slicer is installed, pass on the returned message instead of improvising an install command."
   },
   "solve_mates": {
    "prompt_note": "Assembly docs only ('not an assembly' on a part); asm_mate already solves by default — call after bulk edits, then list_world_bodies. Over- or under-constrained mates: review the mate list and run interface_check."
@@ -3253,10 +3253,10 @@
    "timeout_s": 600
   },
   "struct_analyze": {
-   "prompt_note": "struct_check already runs this same analysis plus the member screen — use struct_analyze only when you want raw member forces, no pass/fail."
+   "prompt_note": "struct_check already runs this same analysis plus the member checks — use struct_analyze only when you want raw member forces, no pass/fail."
   },
   "struct_check": {
-   "prompt_note": "A screen that can fail a member, not a go/no-go check. Report a pass only when passed is true; status not_checked is not a pass, and missing_checks says why (every beam in bending and every wood member). Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
+   "prompt_note": "Preliminary member check, not sealed engineering. Report a pass only when passed is true; status not_checked is not a pass, and missing_checks says why. Set self_weight in a dead load case, and unbraced_length_mm only where something really braces the beam. Input is an aicad.structure/1 JSON file on disk."
   },
   "struct_estimate": {
    "prompt_note": "Rate-table budget figures, not vendor prices (those are bom_price — don't mix). Same structure doc as struct_check."

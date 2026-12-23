@@ -63,6 +63,7 @@
 #include "doc/document.h"
 #include "doc/formats.h"
 #include "doc/selectors.h"
+#include "doc/foreign_shapes.h"
 #include "doc/stepplus.h"
 #include "doc/op_error.h"
 #include "util/expr.h"
@@ -638,7 +639,7 @@ std::vector<TopoDS_Shape> load_bodies(
                         header.value("doc_hash", std::string()) ==
                             stepplus_doc_hash(source_doc) &&
                         header.value("solved", false)) {
-                        std::vector<TopoDS_Shape> bodies = brep_cache_decode(cb->second);
+                        std::vector<TopoDS_Shape> bodies = read_saved_bodies(cb->second, verified);
                         if (!bodies.empty()) {
                             if (header.contains("response") && header["response"].is_object())
                                 owner_map = header["response"].value("owner_map", json::object());
@@ -3035,7 +3036,8 @@ std::shared_ptr<CompileCache> component_saved_checkpoints(const std::string& abs
             return nullptr;
         json report;
         return compile_cache_decode(ck->second, doc, env_from_doc(doc), quality,
-                                    stepplus_cache_engine_key(), nullptr, report);
+                                    stepplus_cache_engine_key(), nullptr, report,
+                                    /*verified=*/true);
     } catch (...) {
         return nullptr;  // unreadable cache: the caller compiles cold
     }

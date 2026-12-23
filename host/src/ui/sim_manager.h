@@ -28,6 +28,7 @@
 #include "../render/aicm_loader.h"   // render::DocMesh for motion study body-transform cache
 #include "../render/face_samples.h"  // points and normals the setup glyphs stand on
 #include "hydraulic_panel.h"         // hydraulic circuit design / sizing / simulation panel (Hydraulics tab)
+#include "settings_model.h"          // form::Setting, form::Drafts
 #include "piping_panel.h"            // piping / internal-flow / industrial sizing panel (Piping tab)
 #include "sim_topology.h"            // topology capabilities / settings + results views
 #include "sim_topology_bc.h"         // topology boundary-condition editor view
@@ -405,6 +406,9 @@ public:
     void clearResultOverlay(AppState& st);
     bool probingResult() const;
     bool handleResultProbe(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
+    // Ring and value at the critical point of the shown field: its highest value, or its lowest
+    // for safety factor and life.
+    void drawResultExtreme(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
     // Reconcile the viewport with the current view: the result overlay (FEA mesh, colormap, deformed)
     // is shown ONLY while the Simulation tab + the selected study's Results node are active. The
     // moment focus moves elsewhere (another sub-node, another study, another left-pane tab) the real
@@ -421,10 +425,6 @@ public:
     bool routeSetupDrop(AppState& st, const std::string& tool,
                         const nlohmann::json& selector, uint32_t body, uint32_t topo);
     nlohmann::json activeStudyDefinition() const;
-    // Exactly the JSON the Advanced parameters editor renders for a study definition: only
-    // the keys that study's kind uses (from its "type"), floats in shortest round-trip form.
-    // Apply merges the hidden keys and exact stored floats back from the definition.
-    static nlohmann::json parameterEditorView(const nlohmann::json& definition);
     nlohmann::json activeStudyResult() const {
         return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
                studies_[sel_].advResult : nlohmann::json();
@@ -506,6 +506,7 @@ public:
     // The speed-banded streamline + slice batches for the selected flow result (world coords). Honors
     // the show-streamlines / show-slices toggles. Rebuilt lazily from the cached overlay AICM.
     void collectFlowResultLines(AppState& st, std::vector<FlowLineBatch>& out);
+    double flowLinesMaxSpeed() const { return flowLinesVmax_; }  // m/s at the top colour band
 
     // Number of studies the active document carries (mirror count after the last refresh, the
     // piping / vessel / duct / hydraulic-circuit records included). Used by the tab-switch hook
@@ -584,6 +585,12 @@ public:
     // Select a study by its engine id (false when absent). Resets the sub-node to Study.
     bool selectStudyById(AppState& st, const std::string& id);
     std::string activeStudyId() const;
+    // Whether the selected study holds a result, and its viewport field by chunk name; false when
+    // the shown result has no such field. Used by the field selector and the screenshot scenario.
+    bool activeStudySolved() const {
+        return sel_ >= 0 && sel_ < (int)studies_.size() && studies_[sel_].hasResult;
+    }
+    bool showResultField(AppState& st, const std::string& chunk);
 
     // Material lookup (singleton: built-in engine/sim/materials.json + user custom_materials.json).
     struct Material {
@@ -616,15 +623,17 @@ private:
     void drawStudyRow(AppState& st, int i);
     void drawForm(AppState& st, Study& s);
     void drawParameterEditor(AppState& st, Study& s);
-    std::string parameterDocId_, parameterStudyId_, parameterDraft_, parameterBaseText_, parameterError_;
-    nlohmann::json parameterBase_;
-    uint64_t parameterSourceGeneration_ = 0, parameterSeenGeneration_ = 0;
-    long parameterSeenRevision_ = -1;
-    std::string parameterSeenMaterial_, parameterSeenSummary_;
-    bool parameterStale_ = false, parameterWasVisible_ = false;
-    // Clean drafts follow native setup; edited drafts retain their exact transactional baseline.
-    bool parameterDraftDirty_ = false;
-    int parameterInputGeneration_ = 0;
+    // Settings without a field on the setup pages (sim_manager_settings.cpp).
+    static std::vector<std::string> studyCovered(const Study& s);
+    bool drawStudySettings(AppState& st, Study& s, const char* id,
+                           const std::vector<form::Setting>& settings);
+    void drawStudyMaterial(AppState& st, Study& s);
+    void customizeStudyMaterial(AppState& st, Study& s);
+    form::Drafts settingDrafts_;      // refused edits of the study named by settingDraftsFor_
+    std::string settingDraftsFor_;
+    uint64_t parameterSourceGeneration_ = 0;
+    bool matchingOpen_ = false;
+    int parameterScrollUntil_ = 0;    // UI time (ms) until which the opened card is kept in view
     bool parameterEditorOpen_ = false;
     // Study pane scaffold (sim_manager_forms.cpp): stepper Setup sub-chips from the readiness logic.
     struct SetupStep {
@@ -654,6 +663,11 @@ private:
     std::string probingStudyId_;
     uint64_t probeMeshGeneration_ = 0;
     bool probePressed_ = false;
+    struct ResultExtreme {
+        bool present = false;
+        std::array<float, 3> position{}, displacement{};
+        std::string text;
+    } extreme_;
     // Results step with no result: spinner while this study runs, else emptyState "Run <type>"
     // (or blockedState + "Go to <step>") — sim_manager_results.cpp.
     void drawResultsEmpty(AppState& st, Study& s);
@@ -840,10 +854,8 @@ private:
         double epsR = 1.0;
         std::string exactMode;
         nlohmann::json nativeParameters[3] = {nlohmann::json::object(), nlohmann::json::object(), nlohmann::json::object()};
-        std::string parameterDraft[3], parameterError[3];
-        bool parameterEditorOpen = false;
+        form::Drafts settingDrafts[3];
         nlohmann::json rawResults[3];
-        bool parameterDraftLoaded[3] = {false, false, false};
         std::vector<std::string> backendNames[3];
         // Eigenmode inputs.
         int   nModes = 6;
@@ -886,7 +898,7 @@ private:
     nlohmann::json emWaveguideSpec() const; // {standard:...} or {waveguide:{...}} from em_
     nlohmann::json buildEmRequest() const;
     void invalidateEmResults();
-    void drawEmParameterEditor();
+    void drawEmParameterEditor(AppState& st);
 
     // ---- Multiphysics capability doctor + panels ------------------------------
     // sim_caps probe (worker multiphysics seam): CalculiX presence (contact), the
@@ -895,6 +907,7 @@ private:
     // pattern: absent legs show doctor guidance, never dead buttons).
     int  capsStatus_ = 0;             // 0 = not probed, 1 = loaded, -1 = probe failed
     bool capsInflight_ = false;
+    double capsRetryT_ = 0.0;         // when a failed check is asked again
     nlohmann::json caps_;             // cached sim_caps payload
     unsigned toolSetupSteps_ = 0;     // AppState::toolSetupSteps at the last two probes
     bool thermalCfdCapabilityKnown_ = false;
@@ -927,8 +940,9 @@ private:
         double reltol = 1e-3, vntol = 1e-6, gmin = 1e-12, tempC = 27, tranStartMs = 0;
         int maxiter = 100, acScale = 0;
         bool tranUic = false;
-        char simParamsJson[32768] = "{}";
-        std::string simParamsError;
+        nlohmann::json simParams = nlohmann::json::object(); // named values for schematic expressions
+        form::Drafts simParamDrafts;
+        std::string newSimParam;
         // Result (transient). ok<0 unrun, 0 error, 1 ok. resultDocId/resultDocTitle
         // bind the payload to the schematic that launched it even if tabs are reordered or
         // the user selects another schematic before the async callback drains.
@@ -957,7 +971,8 @@ private:
         bool projectsLoaded = false, projectsPending = false;
         std::vector<std::string> projectIds, projectNames;
         int  projIdx = 0;
-        char asserts[256] = "";
+        nlohmann::json checks = nlohmann::json::array();  // firmware/fw_checks.h
+        form::Drafts checkDrafts;
         float durationMs = 1000.0f; // target virtual run horizon; host timeout is independent
         sim::FwScenarioEditor scenarioEditor;
         nlohmann::json scenario = nlohmann::json::object(), raw;
@@ -997,8 +1012,9 @@ private:
         bool heatsinkContextReady = false;
         bool customEnvironment = false, dryRun = false;
         double ambientC = 25, filmWm2K = 10, meshFineness = 0.35;
-        char transientJson[8192] = "";
-        std::string transientError;
+        nlohmann::json transient;     // null = steady; else {t_end_s, dt_s, schedules, ...}
+        form::Drafts timingDrafts;
+        std::string scheduleRef;      // component a power schedule is being added for
         double timThicknessMm = 0.1, timConductivityWmK = 3;
         bool heatsinkLibrary = true, heatsinkParametric = true;
         int maxCandidates = 8;
@@ -1008,6 +1024,7 @@ private:
     bool handoffPanelOpen_ = false;
     void openHandoffPanel(AppState& st, int pcbTab);
     void drawHandoffPanel(AppState& st);
+    bool drawHandoffTiming(AppState& st);
     void runEcadThermalHandoff(AppState& st);
     void runHeatsinkSelect(AppState& st);
     int resolveHandoffDocTab(const AppState& st) const;
@@ -1025,6 +1042,9 @@ private:
     bool modelBbox(AppState& st, float lo[3], float hi[3]) const;
     // Draw the results block for the multiphysics kinds (tables + line plots, no overlay).
     void drawAdvancedResults(AppState& st, Study& s);
+    void showSolvedField(AppState& st, Study& s, const nlohmann::json& res, const char* field,
+                         bool uiActive);
+    void drawViewportCard(AppState& st, Study& s);  // field/mode selector + display toggles
     // One "Provenance: <coupling> — <domain>/<tool>" line when a result carries a
     // simhandoff envelope (study provenance display).
     static void drawProvenance(const nlohmann::json& result);

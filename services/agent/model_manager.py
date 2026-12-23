@@ -12,7 +12,7 @@ qwen3-4b
     tool-calling workloads, and 4B fits comfortably in 4–6 GB VRAM/RAM at Q4.
 
 gemma3-4b-qat
-    gemma-3-4b-it-qat-Q4_K_M.gguf from bartowski's Google Gemma QAT GGUF repo.
+    google_gemma-3-4b-it-qat-Q4_K_M.gguf from bartowski's Google Gemma QAT GGUF repo.
     QAT (Quantization-Aware Training) means the model was fine-tuned to absorb
     quantization noise; at Q4 it retains quality that a post-hoc Q4 quant would
     lose.  Google publishes their own GGUF weights via bartowski's mirror.
@@ -76,6 +76,8 @@ __all__ = [
 #                      "gbnf_worker" — grammar-constrained worker roles
 #                      (gemma3-4b-qat: 100% GBNF, smallest footprint 3086 MB,
 #                      332 tok/s @ N=8).
+#   revision, sha256   the published file this entry was checked against; a download that
+#                      does not match sha256 is refused.
 #   parallel_slots     recommended llama-server --parallel for this model on the
 #                      bundled CUDA runtime (12 GB has headroom past N=8).
 #
@@ -96,13 +98,14 @@ _REGISTRY: dict[str, dict[str, Any]] = {
     "qwen3-4b": {
         "id": "qwen3-4b",
         "repo": "Qwen/Qwen3-4B-GGUF",
+        "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
         "file": "Qwen3-4B-Q4_K_M.gguf",
         "quant": "Q4_K_M",
         "fallback_file": "Qwen3-4B-Q3_K_M.gguf",
         "fallback_quant": "Q3_K_M",
         "ctx": 32768,
         "license": "Apache-2.0",
-        "sha256": None,
+        "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
         "structured_output": "prompted_json",
         "role_shape": "fanout",
         "parallel_slots": 8,
@@ -110,13 +113,14 @@ _REGISTRY: dict[str, dict[str, Any]] = {
     "gemma3-4b-qat": {
         "id": "gemma3-4b-qat",
         "repo": "bartowski/google_gemma-3-4b-it-qat-GGUF",
-        "file": "gemma-3-4b-it-qat-Q4_K_M.gguf",
+        "revision": "0e3202d4c2315e5d2796d83c476e0961e4680513",
+        "file": "google_gemma-3-4b-it-qat-Q4_K_M.gguf",
         "quant": "Q4_K_M",
-        "fallback_file": "gemma-3-4b-it-qat-Q3_K_XL.gguf",
+        "fallback_file": "google_gemma-3-4b-it-qat-Q3_K_XL.gguf",
         "fallback_quant": "Q3_K_XL",
         "ctx": 131072,
         "license": "Gemma-ToU",
-        "sha256": None,
+        "sha256": "00165396c856791d12d935d8094b360c71243abd7475390d1efe4e109035b964",
         "structured_output": "gbnf",
         "role_shape": "gbnf_worker",
         "parallel_slots": 8,
@@ -124,13 +128,14 @@ _REGISTRY: dict[str, dict[str, Any]] = {
     "gemma4-e4b": {
         "id": "gemma4-e4b",
         "repo": "unsloth/gemma-4-E4B-it-GGUF",
+        "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
         "file": "gemma-4-E4B-it-Q4_K_M.gguf",
         "quant": "Q4_K_M",
         "fallback_file": None,
         "fallback_quant": None,
         "ctx": 131072,
         "license": "Gemma-ToU",
-        "sha256": None,
+        "sha256": "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
         "structured_output": "gbnf",
         "role_shape": "",  # not a shipped default (see comment above) — comparison-only
         "parallel_slots": 8,
@@ -150,7 +155,7 @@ class ModelProvisionError(RuntimeError):
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_HF_BASE = "https://huggingface.co/{repo}/resolve/main/{filename}"
+_HF_BASE = "https://huggingface.co/{repo}/resolve/{revision}/{filename}"
 
 _USER_AGENT = (
     "Mozilla/5.0 (compatible; chudware-model-manager/1.0; "
@@ -158,8 +163,8 @@ _USER_AGENT = (
 )
 
 
-def _hf_url(repo: str, filename: str) -> str:
-    return _HF_BASE.format(repo=repo, filename=filename)
+def _hf_url(entry: dict[str, Any]) -> str:
+    return _HF_BASE.format(repo=entry["repo"], revision=entry["revision"], filename=entry["file"])
 
 
 def _model_dir() -> Path:
@@ -207,15 +212,8 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _download(url: str, dest: Path) -> None:
-    """Download *url* to *dest*, resuming via HTTP Range if a .part file exists.
-
-    The download is staged through ``dest.with_suffix(dest.suffix + '.part')``
-    and atomically renamed on completion.  The caller is responsible for passing
-    the true destination (not the .part path).
-    """
-    part = Path(str(dest) + ".part")
-
+def _download(url: str, part: Path) -> None:
+    """Download *url* to *part*, resuming via HTTP Range if it exists already."""
     existing_bytes = part.stat().st_size if part.exists() else 0
 
     headers: dict[str, str] = {"User-Agent": _USER_AGENT}
@@ -229,7 +227,6 @@ def _download(url: str, dest: Path) -> None:
         except urllib.error.HTTPError as exc:
             if exc.code == 416:
                 # Server says range not satisfiable — .part already complete.
-                os.replace(part, dest)
                 return
             raise
 
@@ -237,7 +234,6 @@ def _download(url: str, dest: Path) -> None:
             status = resp.status
             if status == 416:
                 # Some servers return 416 without raising (rare).
-                os.replace(part, dest)
                 return
             elif status == 206:
                 # Partial content — append to the existing .part file.
@@ -264,20 +260,11 @@ def _download(url: str, dest: Path) -> None:
             f"Network error fetching {url}: {exc.reason}"
         ) from exc
 
-    # Atomic rename of completed download.
-    os.replace(part, dest)
 
-
-def _verify_checksum(path: Path, expected: str | None) -> None:
-    """Verify sha256 checksum if *expected* is not None.
-
-    Raises ``ModelProvisionError`` on mismatch; is a no-op when *expected* is
-    ``None`` (checksum unknown for this registry entry).
-    """
-    if expected is None:
-        return
+def _verify_checksum(path: Path, expected: str) -> None:
+    """Raise ``ModelProvisionError`` unless *path* has the sha256 *expected*."""
     actual = _sha256_file(path)
-    if actual != expected.lower():
+    if actual != expected:
         raise ModelProvisionError(
             f"sha256 mismatch for {path.name}: "
             f"expected {expected}, got {actual}"
@@ -325,10 +312,11 @@ def provision(model_id: str, *, force: bool = False) -> dict[str, Any]:
             "model_id": model_id,
         }
 
-    url = _hf_url(entry["repo"], entry["file"])
+    url = _hf_url(entry)
+    part = _part_path(entry)
 
     try:
-        _download(url, dest)
+        _download(url, part)
     except ModelProvisionError:
         raise
     except Exception as exc:
@@ -337,11 +325,12 @@ def provision(model_id: str, *, force: bool = False) -> dict[str, Any]:
         ) from exc
 
     try:
-        _verify_checksum(dest, entry.get("sha256"))
+        _verify_checksum(part, entry["sha256"])
     except ModelProvisionError:
         # Remove the bad file so a retry starts clean.
-        dest.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
         raise
+    os.replace(part, dest)
 
     return {
         "status": "ok",

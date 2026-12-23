@@ -36,23 +36,6 @@ from services.research.providers import (
 # --------------------------------------------------------------------------- helpers
 
 
-class _OfflineToggle:
-    """Force is_offline() in the web_search + fetch_page modules (they bound the name at
-    import). Restores on exit; works under pytest and the __main__ runner alike."""
-
-    def __init__(self, value: bool):
-        self.value = value
-
-    def __enter__(self):
-        self._orig = (ws_mod.is_offline, fp_mod.is_offline)
-        ws_mod.is_offline = lambda: self.value
-        fp_mod.is_offline = lambda: self.value
-        return self
-
-    def __exit__(self, *a):
-        ws_mod.is_offline, fp_mod.is_offline = self._orig
-
-
 def _tmp_cache(td: str) -> Cache:
     return Cache(root=Path(td))
 
@@ -78,24 +61,15 @@ def test_web_search_mock_provider():
     prov = MockSearchProvider(
         results=[{"title": "6061", "url": "https://ex/6061", "snippet": "276 MPa"}],
         answer="6061-T6 yield ~276 MPa", confidence="high")
-    with _OfflineToggle(False):
-        out = research.web_search("6061 yield", provider=prov)
+    out = research.web_search("6061 yield", provider=prov)
     assert out["ok"] and out["provider"] == "mock"
     assert out["results"][0]["url"] == "https://ex/6061"
     assert out["source_url"] == "https://ex/6061"
     assert out["answer"] == "6061-T6 yield ~276 MPa"
 
 
-def test_web_search_offline_degrades():
-    with _OfflineToggle(True):
-        out = research.web_search("anything", provider=MockSearchProvider())
-    assert out == {"ok": False, "reason": "offline", "hint": out["hint"]}
-    assert out["ok"] is False and out["reason"] == "offline"
-
-
 def test_web_search_empty_query():
-    with _OfflineToggle(False):
-        out = research.web_search("   ")
+    out = research.web_search("   ")
     assert out["ok"] is False and out["reason"] == "bad_query"
 
 
@@ -104,8 +78,7 @@ def test_web_search_provider_error_degrades():
         def search(self, query, max_results=5):
             raise RuntimeError("boom")
 
-    with _OfflineToggle(False):
-        out = research.web_search("q", provider=_Boom())
+    out = research.web_search("q", provider=_Boom())
     assert out["ok"] is False and out["reason"] == "network"
 
 
@@ -121,16 +94,14 @@ def test_web_search_relaxes_empty_query_once_before_success():
             return {"results": [], "answer": None, "confidence": "limited"}
 
     query = "MG90S servo datasheet dimensions 22.8 x 12.2 mounting hole spacing 27.8 output shaft offset"
-    with _OfflineToggle(False):
-        out = research.web_search(query, provider=_Search())
+    out = research.web_search(query, provider=_Search())
     assert out["ok"] and out["source_url"] == "https://ex/servo"
     assert out["searched_query"] == "MG90S servo datasheet dimensions"
     assert calls == [query, out["searched_query"]]
 
 
 def test_web_search_zero_results_reports_provider_and_never_claims_success():
-    with _OfflineToggle(False):
-        out = research.web_search("MG90S servo datasheet", provider=MockSearchProvider())
+    out = research.web_search("MG90S servo datasheet", provider=MockSearchProvider())
     assert out["ok"] is False and out["reason"] == "no_results"
     assert out["providers_tried"] == ["mock"]
 
@@ -147,8 +118,7 @@ def test_ddg_challenge_does_not_retry_or_claim_empty_results(monkeypatch):
                                  b"<title>DuckDuckGo</title><p>Unfortunately, bots use DuckDuckGo too.</p>")
 
     monkeypatch.setattr(safe_http, "request", challenge)
-    with _OfflineToggle(False):
-        out = research.web_search("MG90S servo", provider=DDGProvider())
+    out = research.web_search("MG90S servo", provider=DDGProvider())
     assert out["ok"] is False and out["reason"] == "provider_blocked"
     assert out["providers_tried"] == ["ddg"]
     assert calls == ["MG90S servo"]
@@ -178,8 +148,7 @@ def test_blocked_provider_falls_through_to_configured_provider(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.setattr(ws_mod, "select_provider", lambda name: _Blocked())
     monkeypatch.setattr(ws_mod, "TavilyProvider", _Keyed)
-    with _OfflineToggle(False):
-        out = research.web_search("MG90S STEP model", provider="ddg")
+    out = research.web_search("MG90S STEP model", provider="ddg")
     assert out["ok"] and out["provider"] == "tavily"
     assert calls == [("ddg", "MG90S STEP model"),
                      ("tavily", "MG90S STEP model")]
@@ -202,11 +171,10 @@ def test_fetch_page_live_then_cache_hit():
     with tempfile.TemporaryDirectory() as td:
         c = _tmp_cache(td)
         fetch, calls = _counting_fetcher()
-        with _OfflineToggle(False):
-            first = research.fetch_page("https://ex/p", cache=c, _fetcher=fetch)
-            assert first["ok"] and first["cached"] is False and calls["n"] == 1
-            assert "276 MPa" in first["content"]
-            second = research.fetch_page("https://ex/p", cache=c, _fetcher=fetch)
+        first = research.fetch_page("https://ex/p", cache=c, _fetcher=fetch)
+        assert first["ok"] and first["cached"] is False and calls["n"] == 1
+        assert "276 MPa" in first["content"]
+        second = research.fetch_page("https://ex/p", cache=c, _fetcher=fetch)
         assert second["cached"] is True and calls["n"] == 1  # served from cache, no refetch
         assert second["fetched_ts"] == first["fetched_ts"]  # original fetch time preserved
 
@@ -215,30 +183,16 @@ def test_fetch_page_cache_expiry_refetches():
     with tempfile.TemporaryDirectory() as td:
         c = _tmp_cache(td)
         fetch, calls = _counting_fetcher()
-        with _OfflineToggle(False):
-            research.fetch_page("https://ex/price", cache=c, tier="pricing", _fetcher=fetch)
-            assert calls["n"] == 1
-            # age the stored record past the pricing TTL
-            p = c._path("https://ex/price")
-            import json
-            rec = json.loads(p.read_text())
-            rec["_stored_at"] = time.time() - (cache_mod.TTL_SECONDS["pricing"] + 10)
-            p.write_text(json.dumps(rec))
-            out = research.fetch_page("https://ex/price", cache=c, tier="pricing", _fetcher=fetch)
+        research.fetch_page("https://ex/price", cache=c, tier="pricing", _fetcher=fetch)
+        assert calls["n"] == 1
+        # age the stored record past the pricing TTL
+        p = c._path("https://ex/price")
+        import json
+        rec = json.loads(p.read_text())
+        rec["_stored_at"] = time.time() - (cache_mod.TTL_SECONDS["pricing"] + 10)
+        p.write_text(json.dumps(rec))
+        out = research.fetch_page("https://ex/price", cache=c, tier="pricing", _fetcher=fetch)
         assert calls["n"] == 2 and out["cached"] is False  # stale -> refetched
-
-
-def test_fetch_page_offline_serves_cache_only():
-    with tempfile.TemporaryDirectory() as td:
-        c = _tmp_cache(td)
-        fetch, _ = _counting_fetcher()
-        with _OfflineToggle(False):
-            research.fetch_page("https://ex/cached", cache=c, _fetcher=fetch)  # warm cache online
-        with _OfflineToggle(True):
-            hit = research.fetch_page("https://ex/cached", cache=c, _fetcher=fetch)
-            miss = research.fetch_page("https://ex/never", cache=c, _fetcher=fetch)
-        assert hit["ok"] and hit["cached"] is True and hit["confidence"] == "offline"
-        assert miss["ok"] is False and miss["reason"] == "offline"
 
 
 def test_fetch_page_bad_url():
@@ -251,15 +205,14 @@ def test_fetch_page_network_error_degrades():
         raise ConnectionError("down")
 
     with tempfile.TemporaryDirectory() as td:
-        with _OfflineToggle(False):
-            out = research.fetch_page("https://ex/x", cache=_tmp_cache(td), _fetcher=boom)
+        out = research.fetch_page("https://ex/x", cache=_tmp_cache(td), _fetcher=boom)
     assert out["ok"] is False and out["reason"] == "network"
 
 
 def test_fetch_page_names_http_denial_and_missing_page():
     import httpx
 
-    with tempfile.TemporaryDirectory() as td, _OfflineToggle(False):
+    with tempfile.TemporaryDirectory() as td:
         for status in (403, 404):
             url = "https://example.com/servo"
 
@@ -405,7 +358,6 @@ def test_fetch_page_reports_a_too_slow_redirect_chain_actionably(monkeypatch):
     call with "still running in the background, may still mutate state"."""
     clock = _FakeClock()
     monkeypatch.setattr(fp_mod, "time", clock)
-    monkeypatch.setattr(fp_mod, "is_offline", lambda: False)
     _stub_public_dns(monkeypatch)
     _stub_slow_redirect_chain(monkeypatch, clock, hop_cost=fp_mod._HOP_TIMEOUT_S)
 
@@ -457,7 +409,7 @@ def test_js_shell_refuses_unrestricted_rendering_before_browser_call(monkeypatch
                         lambda *a, **k: pytest.fail("unrestricted browser must not navigate"))
     monkeypatch.setattr(fp_mod, "_firecrawl_page", lambda url: None)
     _stub_public_dns(monkeypatch)
-    with tempfile.TemporaryDirectory() as td, _OfflineToggle(False):
+    with tempfile.TemporaryDirectory() as td:
         cache = _tmp_cache(td)
         out = fp_mod.fetch_page("https://grabcad.com/library/model", cache=cache,
                                 _fetcher=lambda url: (shell, url, "ignored"))
@@ -477,7 +429,7 @@ def test_js_shell_remaining_after_rendering_is_not_cached(monkeypatch):
         calls.append(url) or {"ok": True, "final_url": url, "content": shell}))
     monkeypatch.setattr(fp_mod, "_firecrawl_page", lambda url: None)
     _stub_public_dns(monkeypatch)
-    with tempfile.TemporaryDirectory() as td, _OfflineToggle(False):
+    with tempfile.TemporaryDirectory() as td:
         cache = _tmp_cache(td)
         for _ in range(2):
             out = fp_mod.fetch_page("https://makerworld.com/en/models/42", cache=cache,
@@ -499,7 +451,7 @@ def test_js_shell_uses_firecrawl_only_after_rendered_page_fails(monkeypatch):
                             "A research paper describes servo gearbox load paths and "
                             "their mechanical fatigue across repeated actuation. " * 4,
                             url, "Servo gearbox fatigue"))
-    with tempfile.TemporaryDirectory() as td, _OfflineToggle(False):
+    with tempfile.TemporaryDirectory() as td:
         result = fp_mod.fetch_page("https://researchgate.net/publication/servo",
                                    cache=_tmp_cache(td),
                                    _fetcher=lambda url: (shell, url, "ignored"))
@@ -524,7 +476,7 @@ def test_article_markdown_starts_with_content_not_site_chrome():
     assert "mounting centers" in markdown
     assert all(word not in markdown for word in (
         "Site metadata", "Projects", "Member login", "Legal Privacy"))
-    with tempfile.TemporaryDirectory() as td, _OfflineToggle(False):
+    with tempfile.TemporaryDirectory() as td:
         result = fp_mod.fetch_page("https://example.com/servo-dimensions",
                                    cache=_tmp_cache(td),
                                    _fetcher=lambda url: (article, url, "ignored"))
@@ -580,7 +532,6 @@ def test_a_saved_page_opens_without_a_connection(tmp_path, monkeypatch, age_s):
     def no_connection(*_args, **_kwargs):
         raise socket.gaierror("no connection")
 
-    monkeypatch.setattr(fp_mod, "is_offline", lambda: False)
     cache, url = Cache(tmp_path), "https://example.com/datasheet"
     cache.put(url, "saved text", meta={"title": "t", "final_url": url})
     now = time.time()

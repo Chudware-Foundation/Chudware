@@ -584,6 +584,10 @@ Consequences that are now contract, not accident:
   and GUI transports (previously two process-local dicts that could not see each other). The
   differing default is a pinned argument — the GUI pins `run_reconstruction=false`; the MCP tool
   keeps its historical `true` for agents.
+- (2026-12-22) The phone link stops working when the capture is stopped, or after 30 minutes
+  without use. `start_capture_session` on the port of an expired session then answers
+  `{ok: false, expired: true, reason, hint, photo_count}` without an `upload_url`, until
+  `stop_capture_session` returns the photos received before that.
 
 ## 12.9 Stage-event coverage — now complete
 

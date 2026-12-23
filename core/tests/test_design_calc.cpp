@@ -2,6 +2,7 @@
 // (Shigley's Mechanical Engineering Design, 10th ed.), plus the guarantees of the catalogue.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <set>
 
@@ -108,6 +109,103 @@ TEST_CASE("bolted joint: moments share out over the pattern") {
     CHECK(step(run("bolted_joint", in), "Pull on the worst bolt") == Approx(400e3 * 2 / (4 * 50)));  // 2 M / (n r)
 }
 
+TEST_CASE("clamped-part stiffness against a finite element fit") {
+    // Wileman, Choudhury and Green fitted FEA of steel plates: km = E d 0.78715 exp(0.62873 d / l)
+    // (Shigley Eq. 8-23). An independent answer to the pressure cones, for a 1.5 d head.
+    for (double ratio : {0.4, 0.6, 0.8, 1.0, 1.5}) {
+        CAPTURE(ratio);
+        const double d = 10, l = d / ratio, E = 205000;
+        CHECK(member_stiffness({{l / 2, E}, {l / 2, E}}, d, 1.5 * d) ==
+              Approx(E * d * 0.78715 * std::exp(0.62873 * ratio)).epsilon(0.1));
+    }
+}
+
+TEST_CASE("bolt group: forces balance the load and the worst bolt is found") {
+    // Statics alone: forces proportional to distance from the centroid must add up to the moment. The
+    // direction of the sideways load is not asked for, so the answer must cover every direction.
+    const double w = 120, h = 80, twist = 900e3, shear = 6000;
+    const std::array<std::array<double, 2>, 6> at = {{{-w / 2, -h / 2}, {-w / 2, h / 2}, {0, -h / 2}, {0, h / 2}, {w / 2, -h / 2}, {w / 2, h / 2}}};
+    double polar = 0, worst = 0, moment = 0;
+    for (const auto& p : at) polar += p[0] * p[0] + p[1] * p[1];
+    for (const auto& p : at) moment += std::hypot(p[0], p[1]) * twist * std::hypot(p[0], p[1]) / polar;
+    CHECK(moment == Approx(twist));
+    for (int a = 0; a < 360; ++a)
+        for (const auto& p : at)
+            worst = std::max(worst, std::hypot(shear / 6 * std::cos(a * kPi / 180) - twist * p[1] / polar,
+                                               shear / 6 * std::sin(a * kPi / 180) + twist * p[0] / polar));
+    json in = {{"size", "M12"}, {"count", 6}, {"top_thickness_mm", 10}, {"bottom_thickness_mm", 10}, {"pattern", "rectangle"},
+               {"spacing_x_mm", w}, {"spacing_y_mm", h}, {"twist_nm", twist / 1000}, {"shear_n", shear}};
+    CHECK(step(run("bolted_joint", in), "Sideways load on the worst bolt") == Approx(worst).epsilon(1e-3));
+    // Tilt about any axis through the centroid.
+    double pull = 0;
+    for (double a = 0; a < 180; a += 0.1) {
+        const double c = std::cos(a * kPi / 180), s = std::sin(a * kPi / 180);
+        double sum = 0, far = 0;
+        for (const auto& p : at) {
+            sum += std::pow(p[0] * c + p[1] * s, 2);
+            far = std::max(far, p[0] * c + p[1] * s);
+        }
+        pull = std::max(pull, twist * far / sum);
+    }
+    in.erase("twist_nm");
+    in.erase("shear_n");
+    in["tilt_nm"] = twist / 1000;
+    CHECK(step(run("bolted_joint", in), "Pull on the worst bolt") == Approx(pull).epsilon(1e-3));
+}
+
+TEST_CASE("limits of bearings, fatigue loading and spring wire") {
+    // 6206 (C0 11.2 kN) takes half of C0 along the shaft, 6006 (8.3 kN) only a quarter.
+    const json thrust = run("bearing_select", {{"radial_n", 100}, {"axial_n", 2500}, {"bore_mm", 30}, {"life_hours", 10}, {"shock_factor", 1}});
+    REQUIRE(thrust["data"]["options"].size() == 1);
+    CHECK(thrust["data"]["options"][0]["bearing"] == "6206");
+    // Shigley: axial kc = 0.85 and kb = 1. A 20 mm part has kb = 1.24 x 20^-0.107 = 0.900.
+    json part = {{"max_stress_mpa", 100}, {"min_stress_mpa", -100}, {"size_mm", 20}};
+    const double bent = result(run("fatigue", part), "fatigue_factor");
+    part["loading"] = "axial";
+    CHECK(result(run("fatigue", part), "fatigue_factor") / bent == Approx(0.85 / 0.900).epsilon(2e-3));
+    part["size_mm"] = 200;  // no size effect in pull and push
+    CHECK(result(run("fatigue", part), "fatigue_factor") / bent == Approx(0.85 / 0.900).epsilon(2e-3));
+    // Aluminum never runs forever.
+    const json alu = run("fatigue", {{"max_stress_mpa", 20}, {"min_stress_mpa", -20}, {"material", "aluminum_6061_t6"}});
+    CHECK(alu["headline"].get<std::string>().find("not forever") != std::string::npos);
+    const json thick = run("compression_spring", {{"wire", "music"}, {"wire_diameter_mm", 10}, {"outside_diameter_mm", 80}, {"force_n", 100}, {"active_coils", 6}});
+    CHECK(thick["warnings"].dump().find("it is a guess") != std::string::npos);
+}
+
+TEST_CASE("bolted joint: the limits that must not be flattered") {
+    const json base = {{"size", "M12"}, {"count", 1}, {"tension_n", 10000}, {"top_thickness_mm", 15}, {"bottom_thickness_mm", 15}};
+    const json r = run("bolted_joint", base);
+    // Load entering at the joint face takes all of its pull off the clamp.
+    CHECK(factor(r, "separation") == Approx(step(r, "Least preload after seating") / 10000));
+    CHECK(r["assumptions"].dump().find("Prying is not included") != std::string::npos);
+
+    // Aluminium parts on a steel bolt, 80 °C warmer: the bolt is stretched by the growth it blocks.
+    json hot = base;
+    hot["top_material"] = hot["bottom_material"] = "aluminum_6061_t6";
+    const json cold = run("bolted_joint", hot);
+    hot["temperature_change_c"] = 80;
+    const json warm = run("bolted_joint", hot);
+    const double kb = 1000 * step(warm, "Bolt stiffness"), km = 1000 * step(warm, "Clamped-part stiffness");
+    const double extra = 80 * 30 * (23.5e-6 - 11.7e-6) / (1 / kb + 1 / km);
+    const double before = step(cold, "Force in the bolt in service"), after = step(warm, "Force in the bolt in service");
+    CHECK(after - before == Approx(extra).epsilon(0.03));
+    CHECK(factor(warm, "overload") < 0.8 * factor(cold, "overload"));
+
+    // VDI 2230: the thread's endurance falls with size and does not rise with the grade.
+    for (const auto& [size, d] : {std::pair{"M16", 16.0}, {"M30", 30.0}})
+        for (const char* grade : {"8.8", "10.9", "12.9"}) {
+            CAPTURE(size);
+            CAPTURE(grade);
+            json rep = base;
+            rep.update({{"size", size}, {"grade", grade}, {"load_type", "repeated"}});
+            CHECK(capacity(run("bolted_joint", rep), "fatigue") <= 0.85 * (150 / d + 45) + 1e-6);
+        }
+
+    // A soft bolt in a hard part loses its own threads.
+    const json hard = {{"size", "M10"}, {"grade", "4.6"}, {"engagement_mm", 6}, {"material", {{"yield_mpa", 900}, {"ultimate_mpa", 1000}}}};
+    CHECK(result(run("tapped_hole", hard), "strip_force_n") == Approx(0.5 * kPi * 10 * 6 * 0.577 * 240).epsilon(1e-3));
+}
+
 TEST_CASE("bolt torque: both directions agree") {
     const json a = run("bolt_torque", {{"size", "M8"}, {"torque_nm", 25}});
     CHECK(result(a, "preload_n") == Approx(25000 / (0.2 * 8)));
@@ -164,7 +262,48 @@ TEST_CASE("gears: Shigley Ex. 14-1") {
     CHECK(result(r, "tooth_force_n") == Approx(365 * kLbf).epsilon(1e-3));
     CHECK(step(r, "Tooth bending, pinion") == Approx(10 * kKsi).epsilon(0.01));
     CHECK(result(r, "ratio") == 3);
+    // Shigley Ex. 14-4: grade 1 steels of 240 and 200 HB, the softer gives Sc = 644 MPa.
+    json pair = {{"module_mm", 2.5}, {"pinion_teeth", 17}, {"gear_teeth", 52}, {"face_width_mm", 38.1}, {"speed_rpm", 1800},
+                 {"torque_nm", 744.67 * 42.5 / 2000}, {"pinion_material", {{"yield_mpa", 600}, {"ultimate_mpa", 240 * 3.4}}},
+                 {"gear_material", {{"yield_mpa", 500}, {"ultimate_mpa", 200 * 3.4}}}};
+    CHECK(capacity(run("gear_pair", pair), "wear") == Approx(644).epsilon(1e-3));
+    CHECK(run("gear_pair", pair)["verdict"] == "pass");
+    // Strong enough at the root at a safety factor of 3, but the surfaces will not last: no plain pass.
+    pair["torque_nm"] = 44;
+    const json worn = run("gear_pair", pair);
+    CHECK(factor(worn, "pinion_bending") > 3);
+    CHECK(factor(worn, "wear") < 1);
+    CHECK(worn["verdict"] == "marginal");
+    // A material with no surface strength to compare with says so in the answer itself.
+    pair["gear_material"] = {{"yield_mpa", 400}, {"ultimate_mpa", 500}, {"E_mpa", 100000}};
+    CHECK(run("gear_pair", pair)["headline"].get<std::string>().find("wear is not checked") != std::string::npos);
     CHECK(result(r, "output_speed_rpm") == 400);
+}
+
+TEST_CASE("gears: tooth fatigue and tooth shape") {
+    // Shigley 10th SI Ex. 14-2: module 4, 16 teeth, 44 mm face, Sut 379 MPa. Se = 273.3 MPa and
+    // Kf = 1.42 read from charts; the closed form for Kf gives 1.40.
+    const json soft = {{"yield_mpa", 206}, {"ultimate_mpa", 379}};
+    json in = {{"module_mm", 4}, {"pinion_teeth", 16}, {"gear_teeth", 48}, {"face_width_mm", 44}, {"speed_rpm", 1500},
+               {"torque_nm", 40}, {"pinion_material", soft}, {"gear_material", soft}};
+    json r = run("gear_pair", in);
+    CHECK(step(r, "Endurance strength, pinion") == Approx(273.3 / 1.42).epsilon(0.02));
+    CHECK(capacity(r, "pinion_fatigue") == Approx(step(r, "Endurance strength, pinion")));
+    CHECK(result(r, "fewest_pinion_teeth") == 15);
+    // Between the two limits: one turn does not bend the tooth, but many turns break it.
+    in["torque_nm"] = 40 * factor(r, "pinion_fatigue") * 1.02;
+    r = run("gear_pair", in);
+    CHECK(factor(r, "pinion_bending") > 1);
+    CHECK(factor(r, "pinion_fatigue") < 1);
+    CHECK(r["verdict"] == "fail");
+    // Too few teeth: said first, and never safe, however light the load.
+    in["torque_nm"] = 1;
+    in["pinion_teeth"] = 13;
+    r = run("gear_pair", in);
+    CHECK(r["verdict"] == "fail");
+    CHECK(r["headline"].get<std::string>().find("dig into each other: the small gear needs at least 16 teeth") != std::string::npos);
+    in["gear_teeth"] = 16;
+    CHECK(run("gear_pair", in)["verdict"] != "fail");
 }
 
 TEST_CASE("beam and column: closed forms") {

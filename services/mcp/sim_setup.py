@@ -224,7 +224,10 @@ def check_material_units(material: dict) -> None:
 
 
 def material_warning(material: dict) -> Optional[str]:
-    """A dense solid softer than any metal, rock or glass: E was probably given in GPa."""
+    """What the reader must know about this material: a laminate treated as isotropic, or a dense
+    solid softer than any metal, rock or glass, whose E was probably given in GPa."""
+    if material.get("fea_note"):
+        return str(material["fea_note"])
     e, rho = material.get("E_mpa"), material.get("density_g_cm3")
     if not (isinstance(e, (int, float)) and isinstance(rho, (int, float))):
         return None

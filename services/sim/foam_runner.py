@@ -15,7 +15,7 @@ Three runners are provided:
   (an install root containing ``etc/bashrc`` OR a flat ``bin/`` layout like the
   conda-forge package), and the usual system/user install roots (``/usr/lib/openfoam``,
   ``/opt``, ``~/OpenFOAM``, ``~/openfoam*``, ``~/micromamba/envs/*``, ``~/.conda/envs/*``,
-  ``~/miniconda3/envs/*``).  No root/sudo needed — a user-space tarball or conda env works.
+  ``~/miniconda3/envs/*``), and last the copy Chudware's setup installs.  No root/sudo needed — a user-space tarball or conda env works.
 * :class:`WslRunner` — OpenFOAM installed inside a WSL2 distro (``apt install openfoam2412``).
   Used as a verified fallback on Windows when no native build is present.  Case directories
   on the Windows filesystem are reached from Linux under ``/mnt/<drive>/…`` (via ``wslpath``).
@@ -309,6 +309,7 @@ class LinuxRunner(FoamRunner):
                 b = d / "etc" / "bashrc"
                 if b.is_file():
                     cands.append(b)
+        cands += LinuxRunner._bashrc_candidates(str(tools_root() / "openfoam"))  # setup's copy
         return [c for c in cands if c.is_file()]
 
     def _probe(self, bashrc: str) -> Optional[str]:

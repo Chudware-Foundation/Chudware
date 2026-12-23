@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from services.agent.ledger import chat_ledger_id
 from services.agent.omp_events import RpcFrameState, map_rpc_frame
 from services.agent.omp_host import get_default_omp_host
 from services.agent.omp_tools import build_host_tools
@@ -627,7 +628,7 @@ def _offline_provider(
             role=role,
         )
     if not agent_config.provider_offline_safe(provider):
-        raise agent_config.OfflineModeError(
+        raise agent_config.LocalModelOnlyError(
             "explicit offline role turn requires a loopback or deterministic provider"
         )
     return provider
@@ -818,6 +819,12 @@ def run_role_turn(
     child_session = _child_session_id(
         parent_session, effective_run_id, role_name, lineage_parent
     )
+    # A mission step has no ledger of its own to hand on: it shares its chat's.
+    opts.setdefault("ledger_id", chat_ledger_id(
+        parent_session,
+        _text(opts.get("project_dir")) or _text(opts.get("workspace_dir"))
+        or tenancy.root_value("CHUDWARE_PROJECT_DIR"),
+    ))
     # Descendants resolve this actual live child session, never its run id.
     opts["session_id"] = child_session
     try:

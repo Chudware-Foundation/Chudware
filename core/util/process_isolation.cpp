@@ -31,6 +31,7 @@
 #include <thread>
 
 #include <BinTools.hxx>
+#include <BinTools_ShapeSet.hxx>
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <cerrno>
@@ -43,7 +44,14 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #if defined(__linux__)
+#include <cstddef>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sched.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
 #if defined(__APPLE__)
@@ -343,6 +351,21 @@ struct WorkerExit {
     int code = 0;
 };
 
+// Most memory one decode may take: enough for any model this computer can open, without
+// letting a damaged file push everything else out.
+std::uint64_t decode_memory_limit() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    const std::uint64_t total = ::GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
+#else
+    const long pages = ::sysconf(_SC_PHYS_PAGES), page = ::sysconf(_SC_PAGESIZE);
+    const std::uint64_t total = pages > 0 && page > 0
+        ? static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page) : 0;
+#endif
+    return total ? total / 4 * 3 : std::uint64_t{4} << 30;
+}
+
 #if defined(_WIN32)
 std::ptrdiff_t fd_read(int fd, void* data, std::size_t size) {
     return ::_read(fd, data, static_cast<unsigned>(size));
@@ -478,6 +501,54 @@ struct OwnedHandle {
     bool valid() const { return value && value != INVALID_HANDLE_VALUE; }
 };
 
+bool set_token_integrity(HANDLE token, DWORD level) {
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    SID sid{};
+    if (!::InitializeSid(&sid, &authority, 1)) return false;
+    *::GetSidSubAuthority(&sid, 0) = level;
+    TOKEN_MANDATORY_LABEL label{};
+    label.Label.Attributes = SE_GROUP_INTEGRITY;
+    label.Label.Sid = &sid;
+    return ::SetTokenInformation(token, TokenIntegrityLevel, &label,
+                                 sizeof(label) + ::GetLengthSid(&sid)) != 0;
+}
+
+// This process's own token without its privileges and administrator group, at low integrity: the
+// worker cannot write to the user's files, settings or other programs.
+HANDLE restricted_token() {
+    HANDLE raw = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(),
+                            TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY |
+                                TOKEN_ADJUST_DEFAULT, &raw))
+        return nullptr;
+    const OwnedHandle own(raw);
+    HANDLE reduced = nullptr;
+    if (!::CreateRestrictedToken(own.value, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, nullptr, 0,
+                                 nullptr, 0, nullptr, &reduced))
+        return nullptr;
+    if (set_token_integrity(reduced, SECURITY_MANDATORY_LOW_RID)) return reduced;
+    ::CloseHandle(reduced);
+    return nullptr;
+}
+
+// Only what the loader and the C runtime need: nothing a user or an agent put in the
+// environment reaches a worker that reads somebody else's file.
+std::wstring minimal_environment() {
+    std::wstring block;
+    // Windows keeps an environment block sorted by name.
+    for (const wchar_t* name : {L"CHUDWARE_TEST_DECODE_DIR", L"CHUDWARE_TEST_DECODE_FAULT",
+                                L"PATH", L"SystemRoot", L"TEMP", L"TMP"}) {
+        const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+        if (!size) continue;
+        std::wstring value(size, L'\0');
+        value.resize(::GetEnvironmentVariableW(name, value.data(), size));
+        block += std::wstring(name) + L"=" + value;
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 // Nobody else can open the file, and it goes with its last handle.
 int anonymous_temp_file() {
     wchar_t directory[MAX_PATH + 1], name[MAX_PATH + 1];
@@ -541,7 +612,7 @@ HANDLE inheritable(int fd) {
 // output, in a job that ends it at the deadline and also if this process ends first.
 WorkerExit run_worker_process(const std::filesystem::path& executable, int,
                               const std::array<std::string, 6>& args, int input, int output,
-                              std::chrono::steady_clock::time_point deadline) {
+                              std::chrono::steady_clock::time_point deadline, bool restricted) {
     OwnedHandle in(inheritable(input)), out(inheritable(output));
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     OwnedHandle quiet(::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -549,6 +620,23 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int,
     OwnedHandle job(::CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+    OwnedHandle token;
+    if (restricted) {
+        limits.BasicLimitInformation.LimitFlags |=
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        limits.ProcessMemoryLimit = static_cast<SIZE_T>(decode_memory_limit());
+        ui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+                                 JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                                 JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+                                 JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                                 JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+        token.value = restricted_token();
+        if (!token.valid() || !job.valid() ||
+            !::SetInformationJobObject(job.value, JobObjectBasicUIRestrictions, &ui, sizeof(ui)))
+            return {};
+    }
     if (!in.valid() || !out.valid() || !quiet.valid() || !job.valid() ||
         !::SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits,
                                    sizeof(limits)))
@@ -580,10 +668,16 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int,
     startup.StartupInfo.hStdError = quiet.value;
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION started{};
-    if (!::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
-                          CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-                          nullptr, nullptr, &startup.StartupInfo, &started))
-        return {};
+    const DWORD creation = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    std::wstring environment;
+    if (restricted) environment = minimal_environment();
+    const BOOL created = restricted
+        ? ::CreateProcessAsUserW(token.value, executable.c_str(), command.data(), nullptr, nullptr,
+                                 TRUE, creation | CREATE_UNICODE_ENVIRONMENT, environment.data(),
+                                 nullptr, &startup.StartupInfo, &started)
+        : ::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE, creation,
+                           nullptr, nullptr, &startup.StartupInfo, &started);
+    if (!created) return {};
     OwnedHandle process(started.hProcess), thread(started.hThread);
     if (!::AssignProcessToJobObject(job.value, process.value) ||
         ::ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
@@ -756,7 +850,7 @@ int open_verified_worker(const std::filesystem::path& worker) {
 // and ends the group at the deadline.
 WorkerExit run_worker_process(const std::filesystem::path& executable, int verified,
                               std::array<std::string, 6> args, int input, int output,
-                              std::chrono::steady_clock::time_point deadline) {
+                              std::chrono::steady_clock::time_point deadline, bool restricted) {
     std::string name = executable.string();
     std::array<char*, 8> argv{name.data()};
     for (std::size_t i = 0; i < args.size(); ++i) argv[i + 1] = args[i].data();
@@ -802,6 +896,18 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int verif
 #else
     char** environment = environ;
 #endif
+    // The worker takes the rest of its restrictions itself, before it reads anything.
+    std::vector<std::string> kept;
+    std::vector<char*> kept_pointers;
+    if (restricted) {
+        for (const char* variable : {"CHUDWARE_TEST_DECODE_DIR", "CHUDWARE_TEST_DECODE_FAULT", "HOME",
+                                     "LANG", "LC_ALL", "LD_LIBRARY_PATH", "PATH", "TMPDIR"})
+            if (const char* value = std::getenv(variable))
+                kept.push_back(std::string(variable) + "=" + value);
+        for (std::string& entry : kept) kept_pointers.push_back(entry.data());
+        kept_pointers.push_back(nullptr);
+        environment = kept_pointers.data();
+    }
 #if defined(__linux__)
     const char* spawn_path = "/proc/self/fd/5";
 #else
@@ -848,6 +954,74 @@ double bits_double(std::uint64_t bits) {
     double value = 0;
     std::memcpy(&value, &bits, sizeof(value));
     return value;
+}
+
+long own_pid() {
+#if defined(_WIN32)
+    return static_cast<long>(::GetCurrentProcessId());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+std::int64_t deadline_ns(std::chrono::steady_clock::time_point deadline) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        deadline.time_since_epoch()).count();
+}
+
+struct WorkerReply {
+    ShapeBuildFailure failure = ShapeBuildFailure::unavailable;
+    std::string sidecar;
+};
+
+// Run one job and read its answer: the sidecar, then on success what `read_result` takes from
+// the stream (it throws, or leaves the stream failed, on a bad one). A `restricted` job reads
+// somebody else's data, so an answer that does not parse counts as a crash of the worker.
+WorkerReply run_worker_job(const std::filesystem::path& worker, int worker_fd,
+                           const std::array<std::string, 6>& args, int input,
+                           std::chrono::steady_clock::time_point deadline, bool restricted,
+                           const std::function<void(std::istream&)>& read_result) {
+    using Failure = ShapeBuildFailure;
+    const auto expired = [&] { return std::chrono::steady_clock::now() >= deadline; };
+    const Failure broken = restricted ? Failure::crash : Failure::unavailable;
+    struct Output {
+        int fd;
+        ~Output() { if (fd >= 0) fd_close(fd); }
+    } const output{anonymous_temp_file()};
+    if (output.fd < 0) return {};
+    try {
+        const WorkerExit ended =
+            run_worker_process(worker, worker_fd, args, input, output.fd, deadline, restricted);
+        if (ended.end == WorkerEnd::timed_out || expired()) return {Failure::timed_out, {}};
+        if (ended.end == WorkerEnd::unavailable) return {};
+        if (ended.end == WorkerEnd::crashed) return {Failure::crash, {}};
+        if (ended.code == static_cast<int>(ExecExit::unavailable)) return {};
+        if (ended.code == static_cast<int>(ExecExit::timed_out)) return {Failure::timed_out, {}};
+        const bool construction = ended.code == static_cast<int>(ExecExit::construction);
+        if (ended.code != static_cast<int>(ExecExit::success) && !construction)
+            return {Failure::crash, {}};
+        if (fd_seek(output.fd, 0, SEEK_SET) < 0) return {broken, {}};
+        FdInputBuffer buffer(output.fd);
+        std::istream in(&buffer);
+        in.imbue(std::locale::classic());
+        std::uint64_t length = 0;
+        in.read(reinterpret_cast<char*>(&length), sizeof(length));
+        const std::int64_t size = fd_size(output.fd);
+        if (!in || size < static_cast<std::int64_t>(sizeof(length)) ||
+            length > static_cast<std::uint64_t>(size) - sizeof(length) ||
+            length > (std::uint64_t{1} << 32) ||
+            length > std::numeric_limits<std::size_t>::max() ||
+            length > static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max()))
+            return {broken, {}};
+        std::string received(static_cast<std::size_t>(length), '\0');
+        in.read(received.data(), static_cast<std::streamsize>(length));
+        if (in && !construction) read_result(in);
+        if (!in || buffer.failed()) return {broken, {}};
+        if (expired()) return {Failure::timed_out, {}};
+        return {construction ? Failure::construction : Failure::none, std::move(received)};
+    } catch (...) {
+        return {expired() ? Failure::timed_out : broken, {}};
+    }
 }
 
 template <class Integer>
@@ -934,99 +1108,231 @@ IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& par
         return {false, {}, Failure::timed_out};
     if (input_fd_ < 0 || worker_fd_ < 0 || fd_seek(input_fd_, 0, SEEK_SET) < 0) return {};
 
-    int output = -1;
-    try {
-        if ((output = anonymous_temp_file()) < 0) return {};
-        const unsigned flags = (parameters.variable ? 1u : 0u) |
-                               (parameters.unequal_requested ? 2u : 0u) |
-                               (parameters.recording ? 4u : 0u) |
-                               (parameters.document_validation ? 8u : 0u) |
-                               ((parameters.runoff & 3u) << 4) |
-                               ((parameters.sweep & 3u) << 6) |
-                               (parameters.self_check ? 256u : 0u);
-        const auto deadline_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            parameters.deadline.time_since_epoch()).count();
-#if defined(_WIN32)
-        const long owner = static_cast<long>(::GetCurrentProcessId());
-#else
-        const long owner = static_cast<long>(::getpid());
-#endif
-        const std::array<std::string, 6> args{
-            "--fillet-v1", std::to_string(double_bits(parameters.radius)),
-            std::to_string(double_bits(parameters.radius2)), std::to_string(flags),
-            std::to_string(deadline_ns), std::to_string(owner)};
-        const WorkerExit ended = run_worker_process(worker_path_, worker_fd_, args, input_fd_,
-                                                    output, parameters.deadline);
-        if (ended.end == WorkerEnd::timed_out ||
-            std::chrono::steady_clock::now() >= parameters.deadline) {
-            fd_close(output);
-            return {false, {}, Failure::timed_out};
-        }
-        const int exit_code = ended.code;
-        if (ended.end == WorkerEnd::unavailable ||
-            (ended.end == WorkerEnd::exited &&
-             exit_code == static_cast<int>(ExecExit::unavailable))) {
-            fd_close(output);
-            return {};
-        }
-        if (ended.end == WorkerEnd::exited && exit_code == static_cast<int>(ExecExit::timed_out)) {
-            fd_close(output);
-            return {false, {}, Failure::timed_out};
-        }
-        const bool construction = exit_code == static_cast<int>(ExecExit::construction);
-        if (ended.end == WorkerEnd::crashed ||
-            (exit_code != static_cast<int>(ExecExit::success) && !construction)) {
-            fd_close(output);
-            return {false, {}, Failure::crash};
-        }
-        if (fd_seek(output, 0, SEEK_SET) < 0) {
-            fd_close(output);
-            return {};
-        }
-        FdInputBuffer buffer(output);
-        std::istream in(&buffer);
-        in.imbue(std::locale::classic());
-        std::uint64_t length = 0;
-        in.read(reinterpret_cast<char*>(&length), sizeof(length));
-        const std::int64_t size = fd_size(output);
-        if (!in || size < static_cast<std::int64_t>(sizeof(length)) ||
-            length > static_cast<std::uint64_t>(size) - sizeof(length) ||
-            length > (std::uint64_t{1} << 32) ||
-            length > std::numeric_limits<std::size_t>::max() ||
-            length > static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max())) {
-            fd_close(output);
-            return {};
-        }
-        std::string received(static_cast<std::size_t>(length), '\0');
-        in.read(received.data(), static_cast<std::streamsize>(length));
-        TopoDS_Shape shape;
-        if (!in) {
-            fd_close(output);
-            return {};
-        }
-        if (!construction) BinTools::Read(shape, in);
-        if (!in || buffer.failed() || (!construction && shape.IsNull())) {
-            fd_close(output);
-            return {};
-        }
-        fd_close(output);
-        output = -1;
-        if (std::chrono::steady_clock::now() >= parameters.deadline)
-            return {false, {}, Failure::timed_out};
-        sidecar = std::move(received);
-        return construction ? IsolatedShapeResult{false, {}, Failure::construction}
-                            : IsolatedShapeResult{true, std::move(shape), Failure::none};
-    } catch (...) {
-        if (output >= 0) fd_close(output);
-        if (std::chrono::steady_clock::now() >= parameters.deadline)
-            return {false, {}, Failure::timed_out};
-        return {};
-    }
+    const unsigned flags = (parameters.variable ? 1u : 0u) |
+                           (parameters.unequal_requested ? 2u : 0u) |
+                           (parameters.recording ? 4u : 0u) |
+                           (parameters.document_validation ? 8u : 0u) |
+                           ((parameters.runoff & 3u) << 4) |
+                           ((parameters.sweep & 3u) << 6) |
+                           (parameters.self_check ? 256u : 0u);
+    const std::array<std::string, 6> args{
+        "--fillet-v1", std::to_string(double_bits(parameters.radius)),
+        std::to_string(double_bits(parameters.radius2)), std::to_string(flags),
+        std::to_string(deadline_ns(parameters.deadline)), std::to_string(own_pid())};
+    TopoDS_Shape shape;
+    WorkerReply reply = run_worker_job(worker_path_, worker_fd_, args, input_fd_,
+                                       parameters.deadline, /*restricted=*/false,
+                                       [&](std::istream& in) {
+                                           BinTools::Read(shape, in);
+                                           if (shape.IsNull())
+                                               in.setstate(std::ios::failbit);
+                                       });
+    if (reply.failure == Failure::none || reply.failure == Failure::construction)
+        sidecar = std::move(reply.sidecar);
+    if (reply.failure != Failure::none) return {false, {}, reply.failure};
+    return {true, std::move(shape), Failure::none};
 #else
     (void)parameters;
     return {};
 #endif
 }
+
+#if defined(CHUDWARE_SHAPE_WORKER)
+namespace {
+
+struct WorkerStreams {
+    int request = -1;
+    int answer = -1;
+};
+
+// What every job does first: find the request and answer files, end with the parent, and hold
+// nothing else that was open in it.
+bool enter_worker(long parent, WorkerStreams& streams) {
+#if defined(_WIN32)
+    (void)parent;
+    // The parent's job object ends this process with the parent. The request and the answer
+    // file are the standard streams; move them away so that nothing a library prints can land
+    // in the answer, and fail quietly instead of showing a crash dialog.
+    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    ::_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    streams.request = ::_dup(0);
+    streams.answer = ::_dup(1);
+    return streams.request >= 0 && streams.answer >= 0 &&
+           ::_setmode(streams.request, _O_BINARY) >= 0 &&
+           ::_setmode(streams.answer, _O_BINARY) >= 0 && ::_dup2(2, 1) == 0;
+#else
+    if (::getppid() != parent) return false;
+    streams = {kWorkerInput, kWorkerOutput};
+#if defined(__linux__)
+    // The process group was established atomically by posix_spawn.
+    chudware::platform::guardParentDeath(parent);
+#else
+    // Darwin's guardParentDeath forks a babysitter. Do not fork again before
+    // geometry: a fresh worker can monitor its owning process without cloning
+    // any library locks.
+    try {
+        std::thread([parent] {
+            while (::getppid() == parent)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            ::_exit(static_cast<int>(ExecExit::unavailable));
+        }).detach();
+    } catch (...) {
+        return false;
+    }
+#endif
+#if defined(CHUDWARE_WORKER_POST_EXEC_CLOSE)
+    if (!close_worker_descriptors()) return false;
+#endif
+    return true;
+#endif
+}
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+// Memory, threads, reading and the two files already open. No other process, no network, no
+// new or changed file; everything unlisted fails with EPERM, which libc and OCCT treat as an
+// ordinary error. clone3 answers ENOSYS so that libc uses clone, whose flags can be checked.
+bool install_decode_filter() {
+    std::vector<sock_filter> code;
+    const auto load = [&](std::size_t offset) {
+        code.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<std::uint32_t>(offset)));
+    };
+    const auto answer = [&](std::uint32_t action) {
+        code.push_back(BPF_STMT(BPF_RET | BPF_K, action));
+    };
+    const auto low_word = [](int argument) { return offsetof(seccomp_data, args) +
+                                                    static_cast<std::size_t>(argument) * 8; };
+    constexpr std::uint32_t refuse = SECCOMP_RET_ERRNO | EPERM;
+    load(offsetof(seccomp_data, arch));
+#if defined(__x86_64__)
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
+#else
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0));
+#endif
+    answer(SECCOMP_RET_KILL_PROCESS);
+    load(offsetof(seccomp_data, nr));
+#if defined(__NR_clone3)
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1));
+    answer(SECCOMP_RET_ERRNO | ENOSYS);
+#endif
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4));
+    load(low_word(0));
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_THREAD, 0, 1));
+    answer(SECCOMP_RET_ALLOW);
+    answer(refuse);
+    // Opening is for reading only.
+    constexpr std::uint32_t writes = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
+    const auto open_for_reading = [&](std::uint32_t number, int flags) {
+        code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 4));
+        load(low_word(flags));
+        code.push_back(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, writes, 0, 1));
+        answer(refuse);
+        answer(SECCOMP_RET_ALLOW);
+    };
+    open_for_reading(__NR_openat, 2);
+#if defined(__NR_open)
+    open_for_reading(__NR_open, 1);
+#endif
+    // Signals reach this process alone.
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 0, 4));
+    load(low_word(0));
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(::getpid()),
+                            1, 0));
+    answer(refuse);
+    answer(SECCOMP_RET_ALLOW);
+    // libc asks for its stack limit through prlimit64; a new limit (a non-null pointer) is refused.
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prlimit64, 0, 6));
+    load(low_word(2));
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 3));
+    load(low_word(2) + 4);
+    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1));
+    answer(SECCOMP_RET_ALLOW);
+    answer(refuse);
+    for (const long number : {
+             __NR_read, __NR_write, __NR_readv, __NR_writev, __NR_pread64, __NR_lseek,
+             __NR_close, __NR_fstat, __NR_newfstatat, __NR_faccessat, __NR_readlinkat,
+             __NR_getcwd, __NR_getdents64, __NR_fcntl, __NR_dup,
+#if defined(__NR_statx)
+             __NR_statx,
+#endif
+#if defined(__NR_stat)
+             __NR_stat, __NR_lstat, __NR_access, __NR_readlink, __NR_getrlimit,
+#endif
+#if defined(__NR_time)
+             __NR_time, __NR_arch_prctl,
+#endif
+#if defined(__NR_rseq)
+             __NR_rseq,
+#endif
+             __NR_mmap, __NR_mprotect, __NR_munmap, __NR_mremap, __NR_madvise, __NR_brk,
+             __NR_futex, __NR_set_robust_list, __NR_set_tid_address, __NR_sched_yield,
+             __NR_sched_getaffinity, __NR_getpid, __NR_gettid, __NR_getppid, __NR_getuid,
+             __NR_geteuid, __NR_getgid, __NR_getegid, __NR_getrusage,
+             __NR_sysinfo, __NR_uname, __NR_times, __NR_clock_gettime, __NR_clock_getres,
+             __NR_clock_nanosleep, __NR_nanosleep, __NR_gettimeofday, __NR_getrandom,
+             __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_sigaltstack,
+             __NR_restart_syscall, __NR_exit, __NR_exit_group}) {
+        code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(number),
+                                0, 1));
+        answer(SECCOMP_RET_ALLOW);
+    }
+    answer(refuse);
+    sock_fprog program{static_cast<unsigned short>(code.size()), code.data()};
+    return ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+           ::syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC,
+                     &program) == 0;
+}
+#endif
+
+// Give up what a decode does not need, before reading a byte of the request.
+bool restrict_decode_worker() {
+#if defined(_WIN32)
+    // The parent started this process at low integrity in a job; drop the rest of the way now
+    // that the libraries are loaded.
+    HANDLE raw = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_DEFAULT | TOKEN_QUERY, &raw))
+        return false;
+    const OwnedHandle token(raw);
+    return set_token_integrity(token.value, SECURITY_MANDATORY_UNTRUSTED_RID);
+#else
+    const rlimit none{0, 0};
+    const rlimit memory{static_cast<rlim_t>(decode_memory_limit()),
+                        static_cast<rlim_t>(decode_memory_limit())};
+    if (::setrlimit(RLIMIT_CORE, &none) != 0 || ::setrlimit(RLIMIT_DATA, &memory) != 0)
+        return false;
+#if defined(__linux__)
+#if defined(__x86_64__) || defined(__aarch64__)
+    return install_decode_filter();
+#else
+    return ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0;
+#endif
+#else
+    return true;
+#endif
+#endif
+}
+
+#if !defined(_WIN32)
+std::string descriptor_path(int fd) {
+#if defined(__linux__)
+    return "/proc/self/fd/" + std::to_string(fd);
+#else
+    return "/dev/fd/" + std::to_string(fd);
+#endif
+}
+#else
+std::string descriptor_path(int fd) {
+    std::wstring path(32768, L'\0');
+    const DWORD length = ::GetFinalPathNameByHandleW(
+        reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), path.data(),
+        static_cast<DWORD>(path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length || length >= path.size()) return {};
+    path.resize(length);
+    return std::filesystem::path(path).u8string();
+}
+#endif
+
+}  // namespace
+#endif
 
 int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build) {
 #if defined(CHUDWARE_SHAPE_WORKER)
@@ -1047,20 +1353,9 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
         !parse_integer(argv[6], parent) || (flags & ~511u) != 0 ||
         ((flags & 2u) && !(flags & 1u)) || ((flags & 256u) && flags != 256u) || parent <= 1)
         return unavailable;
-#if defined(_WIN32)
-    // The parent's job object ends this process with the parent. The request and the answer
-    // file are the standard streams; move them away so that nothing a library prints can land
-    // in the answer, and fail quietly instead of showing a crash dialog.
-    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    ::_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    const int request = ::_dup(0), answer = ::_dup(1);
-    if (request < 0 || answer < 0 || ::_setmode(request, _O_BINARY) < 0 ||
-        ::_setmode(answer, _O_BINARY) < 0 || ::_dup2(2, 1) != 0)
-        return unavailable;
-#else
-    if (::getppid() != parent) return unavailable;
-    constexpr int request = kWorkerInput, answer = kWorkerOutput;
-#endif
+    WorkerStreams streams;
+    if (!enter_worker(parent, streams)) return unavailable;
+    const int request = streams.request, answer = streams.answer;
     FilletWorkerParameters parameters;
     parameters.radius = bits_double(first_bits);
     parameters.radius2 = bits_double(second_bits);
@@ -1077,26 +1372,6 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
     if (!std::isfinite(parameters.radius) ||
         (parameters.variable && !std::isfinite(parameters.radius2))) return unavailable;
 
-#if defined(__linux__)
-    // The process group was established atomically by posix_spawn.
-    chudware::platform::guardParentDeath(parent);
-#elif !defined(_WIN32)
-    // Darwin's guardParentDeath forks a babysitter. Do not fork again before
-    // geometry: a fresh worker can monitor its owning process without cloning
-    // any library locks.
-    try {
-        std::thread([parent] {
-            while (::getppid() == parent)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            ::_exit(unavailable);
-        }).detach();
-    } catch (...) {
-        return unavailable;
-    }
-#endif
-#if defined(CHUDWARE_WORKER_POST_EXEC_CLOSE)
-    if (!close_worker_descriptors()) return unavailable;
-#endif
     if (std::chrono::steady_clock::now() >= parameters.deadline) return timed_out;
     if (const char* fault = std::getenv("CHUDWARE_TEST_BLEND_SIGSEGV");
         fault && fault[0] == '1') ::raise(SIGSEGV);
@@ -1155,6 +1430,247 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
     (void)argc;
     (void)argv;
     (void)build;
+    return 103;
+#endif
+}
+
+void write_shape_table(std::ostream& out, const std::vector<TopoDS_Shape>& shapes) {
+    BinTools_ShapeSet set;
+    set.SetWithTriangles(Standard_True);
+    set.SetWithNormals(Standard_True);
+    set.SetFormatNb(BinTools_FormatVersion_VERSION_4);
+    for (const TopoDS_Shape& shape : shapes) set.Add(shape);
+    set.Write(out);
+    for (const TopoDS_Shape& shape : shapes) set.Write(shape, out);
+}
+
+std::vector<TopoDS_Shape> read_shape_table(std::istream& in, std::uint64_t count) {
+    BinTools_ShapeSet set;
+    set.SetWithTriangles(Standard_True);  // as BinTools::Read: honors the stream's flag
+    set.Read(in);
+    std::vector<TopoDS_Shape> shapes;
+    shapes.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(count, 65536)));
+    for (std::uint64_t i = 0; i < count; ++i) {
+        TopoDS_Shape shape;
+        set.ReadSubs(shape, in, set.NbShapes());
+        if (shape.IsNull() || !in) throw std::runtime_error("truncated shape table");
+        shapes.push_back(std::move(shape));
+    }
+    return shapes;
+}
+
+namespace {
+std::atomic<long long> g_decode_limit_ms{0};
+
+#if defined(CHUDWARE_SHAPE_WORKER)
+constexpr const char* kDecodeCommand = "--decode-v1";
+
+// Far beyond what reading takes on a slow computer: it only ends a read that would never end.
+std::chrono::steady_clock::time_point decode_deadline(ShapeDecodeFormat format,
+                                                      std::int64_t bytes) {
+    long long ms = g_decode_limit_ms.load(std::memory_order_relaxed);
+    if (ms <= 0) {
+        const bool exchange = format == ShapeDecodeFormat::step || format == ShapeDecodeFormat::iges;
+        ms = exchange ? 120'000 + 30'000 * (bytes >> 20) : 60'000 + 3'000 * (bytes >> 20);
+    }
+    return std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+}
+
+IsolatedShapes decode_isolated(ShapeDecodeFormat format, int request, bool allow_partial) {
+    IsolatedShapes result;
+    const std::filesystem::path worker = worker_executable();
+    const int pinned = worker.empty() ? -1 : open_verified_worker(worker);
+    if (pinned < 0) {
+        result.notes = "{\"details\":{\"helper\":\"missing_or_changed\"}}";
+        return result;
+    }
+    const auto deadline = decode_deadline(format, fd_size(request));
+    const std::array<std::string, 6> args{
+        kDecodeCommand, std::to_string(static_cast<unsigned>(format)),
+        allow_partial ? "1" : "0", "0", std::to_string(deadline_ns(deadline)),
+        std::to_string(own_pid())};
+    WorkerReply reply = run_worker_job(worker, pinned, args, request, deadline,
+                                       /*restricted=*/true, [&](std::istream& in) {
+                                           std::uint64_t count = 0;
+                                           in.read(reinterpret_cast<char*>(&count), sizeof(count));
+                                           if (in) result.shapes = read_shape_table(in, count);
+                                       });
+    fd_close(pinned);
+    result.failure = reply.failure;
+    result.notes = std::move(reply.sidecar);
+    if (result.failure != ShapeBuildFailure::none) result.shapes.clear();
+    return result;
+}
+
+int open_request_file(const std::string& path) {
+#if defined(_WIN32)
+    OwnedHandle file(::CreateFileW(std::filesystem::u8path(path).c_str(), GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file.valid()) return -1;
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file.value), _O_BINARY | _O_RDONLY);
+    if (fd >= 0) file.value = nullptr;  // the descriptor owns it now
+    return fd;
+#else
+    const int opened = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (opened < 0 || opened >= 6) return opened;
+    const int fd = ::fcntl(opened, F_DUPFD_CLOEXEC, 6);  // 3 to 5 belong to the worker
+    ::close(opened);
+    return fd;
+#endif
+}
+#endif
+}  // namespace
+
+void set_shape_decode_limit(std::chrono::milliseconds limit) {
+    g_decode_limit_ms.store(std::max<long long>(0, limit.count()), std::memory_order_relaxed);
+}
+
+IsolatedShapes decode_shapes_isolated(ShapeDecodeFormat format, std::string_view bytes) {
+#if defined(CHUDWARE_SHAPE_WORKER)
+    const int request = anonymous_temp_file();
+    if (request < 0) return {};
+    IsolatedShapes result;
+    FdOutputBuffer buffer(request);
+    std::ostream out(&buffer);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    if (out && fd_seek(request, 0, SEEK_SET) == 0)
+        result = decode_isolated(format, request, false);
+    fd_close(request);
+    return result;
+#else
+    (void)format;
+    (void)bytes;
+    return {};
+#endif
+}
+
+IsolatedShapes decode_shape_file_isolated(ShapeDecodeFormat format, const std::string& path,
+                                          bool allow_partial) {
+#if defined(CHUDWARE_SHAPE_WORKER)
+    const int request = open_request_file(path);
+    if (request < 0)
+        return {ShapeBuildFailure::construction, {}, "{\"message\":\"the file cannot be opened\"}"};
+    IsolatedShapes result = decode_isolated(format, request, allow_partial);
+    fd_close(request);
+    return result;
+#else
+    (void)format;
+    (void)path;
+    (void)allow_partial;
+    return {};
+#endif
+}
+
+bool is_shape_decode_command(int argc, char** argv) {
+#if defined(CHUDWARE_SHAPE_WORKER)
+    return argc > 1 && std::strcmp(argv[1], kDecodeCommand) == 0;
+#else
+    (void)argc;
+    (void)argv;
+    return false;
+#endif
+}
+
+#if defined(CHUDWARE_SHAPE_WORKER)
+namespace {
+// For the test of the sandbox: which of the things a decode never needs still work here.
+std::string remaining_rights() {
+    std::string can = "can:";
+    const char* folder = std::getenv("CHUDWARE_TEST_DECODE_DIR");
+    const std::filesystem::path probe =
+        std::filesystem::path(folder ? folder : ".") / "written-by-decode-worker";
+    if (std::ofstream(probe, std::ios::binary) << 'x') can += " write";
+#if defined(_WIN32)
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    std::wstring command = L"cmd.exe /c exit";
+    if (::CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                         nullptr, nullptr, &startup, &child)) {
+        ::CloseHandle(child.hThread);
+        ::CloseHandle(child.hProcess);
+        can += " start";
+    }
+#else
+    const pid_t child = ::fork();
+    if (child == 0) ::_exit(0);
+    if (child > 0) can += " start";
+#endif
+    return can;
+}
+}  // namespace
+#endif
+
+int shape_decode_worker_main(int argc, char** argv, const ShapeWorkerDecode& decode) {
+#if defined(CHUDWARE_SHAPE_WORKER)
+    constexpr int unavailable = static_cast<int>(ExecExit::unavailable);
+#if defined(__linux__)
+    ::close(kWorkerExecutable);  // needed only for the exec
+#endif
+    unsigned format = 0, partial = 0, reserved = 0;
+    std::int64_t until = 0;
+    long parent = 0;
+    if (argc != 7 || !is_shape_decode_command(argc, argv) || !decode ||
+        !parse_integer(argv[2], format) || !parse_integer(argv[3], partial) ||
+        !parse_integer(argv[4], reserved) || !parse_integer(argv[5], until) ||
+        !parse_integer(argv[6], parent) || format < 1 || format > 5 || partial > 1 ||
+        reserved != 0 || parent <= 1)
+        return unavailable;
+    WorkerStreams streams;
+    if (!enter_worker(parent, streams)) return unavailable;
+    ShapeDecodeRequest request;
+    request.format = static_cast<ShapeDecodeFormat>(format);
+    request.allow_partial = partial != 0;
+    if (request.format == ShapeDecodeFormat::iges) {
+        request.path = descriptor_path(streams.request);
+        if (request.path.empty()) return unavailable;
+    }
+    if (!restrict_decode_worker()) return unavailable;
+    bool rights_only = false;
+    if (const char* fault = std::getenv("CHUDWARE_TEST_DECODE_FAULT")) {
+        if (std::strcmp(fault, "crash") == 0) ::raise(SIGSEGV);
+        if (std::strcmp(fault, "unavailable") == 0) return unavailable;
+        if (std::strcmp(fault, "hang") == 0)
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+        rights_only = std::strcmp(fault, "rights") == 0;
+    }
+    g_bounded_task = true;
+    std::vector<TopoDS_Shape> shapes;
+    std::string notes;
+    bool accepted = false;
+    if (rights_only) notes = "{\"message\":\"" + remaining_rights() + "\"}";
+    else try {
+        FdInputBuffer input_buffer(streams.request);
+        std::istream input(&input_buffer);
+        input.imbue(std::locale::classic());
+        request.input = &input;
+        accepted = decode(request, shapes, notes);
+    } catch (...) {
+        accepted = false;  // out of memory, or a kernel exception: the data is not usable
+    }
+    try {
+        FdOutputBuffer output_buffer(streams.answer);
+        std::ostream output(&output_buffer);
+        output.imbue(std::locale::classic());
+        const std::uint64_t length = notes.size(), count = shapes.size();
+        output.write(reinterpret_cast<const char*>(&length), sizeof(length));
+        output.write(notes.data(), static_cast<std::streamsize>(notes.size()));
+        if (accepted) {
+            output.write(reinterpret_cast<const char*>(&count), sizeof(count));
+            write_shape_table(output, shapes);
+        }
+        output.flush();
+        if (!output) return unavailable;
+    } catch (...) {
+        return unavailable;
+    }
+    return static_cast<int>(accepted ? ExecExit::success : ExecExit::construction);
+#else
+    (void)argc;
+    (void)argv;
+    (void)decode;
     return 103;
 #endif
 }

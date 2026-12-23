@@ -274,6 +274,8 @@ void trayStop() {
 #include <gtk/gtk.h>
 #include <libappindicator/app-indicator.h>
 
+#include "../../services/ipc/ipc_discovery.h"
+
 namespace fs = std::filesystem;
 
 namespace hostd {
@@ -529,10 +531,12 @@ bool trayStart(const std::string& selfBinaryPath) {
         // Still try — thread paints a solid fallback square.
     }
 
-    std::string cache = "/tmp/chudware-hostd-tray";
-    if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
-        cache = std::string(xdg) + "/chudware-hostd-tray";
+    const std::string runtime = chudware_ipc::runtimeDir();  // private to this user
+    if (runtime.empty()) {
+        g.started.store(false);
+        return false;
     }
+    const std::string cache = runtime + "/tray";
 
     try {
         g.thr = std::thread(trayThreadMain, logo.empty() ? std::string() : logo, cache);

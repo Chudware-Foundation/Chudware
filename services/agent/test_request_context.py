@@ -297,7 +297,6 @@ def test_session_rpc_foreign_and_absent_have_identical_typed_failure(
     from services.agent import omp_host, config, session_cmds, worker_rpc
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.delenv("CHUDWARE_ACTOR_SANDBOX", raising=False)
-    monkeypatch.setattr(session_cmds, "_offline_enabled", lambda: False)
     monkeypatch.setattr(config, "online_compaction_settings", lambda: ("summary", {}))
     host = omp_host.OmpSessionHost(
         client_factory=lambda **kwargs: pytest.fail("boundary failure launched a client"),

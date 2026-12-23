@@ -173,12 +173,26 @@ def persist(doc_id: Optional[str], entry: dict) -> dict:
     return out
 
 
+# Raised when a fix changes what a stored result's numbers or verdicts mean.
+RESULT_REVISION = 4
+
+
+def require_current(result: dict, key: str) -> dict:
+    """Refuse a result saved before the last change to its meaning; it must be run again."""
+    if result.get("result_revision") != RESULT_REVISION:
+        raise CivilError("stale_civil_result",
+                         f"The stored {key} result was saved by an earlier version whose checks or numbers "
+                         "have since been corrected. Run the analysis again.", result=key)
+    return result
+
+
 def store_result(entry: dict, key: str, result: dict) -> None:
     """Record ``result`` under analysis ``key`` (contract §5 keys only)."""
     if key not in RESULT_KEYS:
         raise CivilError("unknown_result_key", f"{key!r} not in {RESULT_KEYS}")
-    entry.setdefault("results", {})[key] = {k: v for k, v in result.items()
-                                            if k not in ("ok", "hint", "next_actions")}
+    entry.setdefault("results", {})[key] = {
+        **{k: v for k, v in result.items() if k not in ("ok", "hint", "next_actions")},
+        "result_revision": RESULT_REVISION}
 
 
 def set_model(entry: dict, model: dict) -> dict:
@@ -208,6 +222,8 @@ def run_tool(fn: Callable[[], dict]) -> str:
         return dumps(err("bad_argument", hint=str(exc)))
     except OSError as exc:
         return dumps(err("io_error", hint=str(exc)))
+    except (LookupError, AttributeError, ArithmeticError) as exc:
+        return dumps(err("civil_internal_error", hint=f"{type(exc).__name__}: {exc}"))
     return dumps(out)
 
 

@@ -1,7 +1,7 @@
 // AICM v1 reader (contract: contracts/mesh_format.md). C++ counterpart of the Python
 // reference writer/parser in engine/doc/tessellate.py. Parses a chunked AICM blob into a DocMesh:
 // per-body tessellation with the picking metadata (per-FACE triangle ranges, per-EDGE polyline
-// segments, B-rep VERTices) plus the SCLR/DISP/LINS overlay arrays. Unknown fourccs are skipped
+// segments, B-rep VERTices) plus the SCLR/DISP/LINS/SEGS overlay arrays. Unknown fourccs are skipped
 // by payload_len, so the loader is forward-compatible. Pure CPU — no GL here; render/id_pass and
 // render/overlays build the GPU buffers from these arrays.
 #pragma once
@@ -106,6 +106,13 @@ struct LineSet {
     std::vector<float> scalar;  // total_pts (present iff has_scalar)
 };
 
+// Line segments between a body's vertices (SEGS): the outline or element edges of a result.
+struct SegmentSet {
+    uint32_t body_id = 0;
+    std::string name;
+    std::vector<uint32_t> pairs;  // 2 vertex indices per segment
+};
+
 // The whole document tessellation.
 struct DocMesh {
     uint32_t version = 0;
@@ -113,6 +120,7 @@ struct DocMesh {
     std::vector<ScalarField> scalars;
     std::vector<DispField> displacements;
     std::vector<LineSet> lines;
+    std::vector<SegmentSet> segments;
     bool derivedReady = false;
     std::unordered_map<uint64_t, std::array<float, 6>> faceNormalCache;
     std::unordered_map<uint64_t, std::array<float, 3>> edgeCentroidCache;
@@ -121,6 +129,11 @@ struct DocMesh {
 
     bool empty() const { return bodies.empty(); }
 };
+
+// Index of the displacement drawn with scalar `field` (nullptr = the body's first one), or -1. With
+// one DISP per SCLR on the body they are pairs (contracts/mesh_format.md section 7); otherwise the
+// first DISP serves every field.
+int displacementFor(const DocMesh& mesh, uint32_t body_id, const ScalarField* field);
 
 // Parse an AICM blob already in memory. Returns false (and sets err, clears out) for
 // unsupported versions/known record sizes, truncated chunks, wide count/product

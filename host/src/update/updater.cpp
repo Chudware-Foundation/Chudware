@@ -23,7 +23,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "agent/egress.h"
 #include "agent/http.h"
 #include "security/integrity.h"
 #include "security/mldsa65.h"
@@ -634,6 +633,9 @@ struct Updater::Impl {
     std::unordered_set<std::string> reported;
     bool restart = false;
     std::filesystem::path restartDocument;
+    StoreApi store;            // set only in the Microsoft Store version
+    bool storeReady = false;   // the Store has an update to install
+    std::string storeVersion;
 
     std::filesystem::path updateDir() const { return dataDir / "updates"; }
     // Written by the installer too (packaging/windows/chudware.iss).
@@ -662,7 +664,8 @@ struct Updater::Impl {
     }
 
     static std::string readyMessage(const std::string& version) {
-        return "Update " + version + " is ready. It installs when you restart Chudware.";
+        return (version.empty() ? "An update" : "Update " + version) +
+               " is ready. Restart Chudware when you finish your work to install it.";
     }
 
     // The update waiting to be installed, or null.
@@ -677,6 +680,7 @@ struct Updater::Impl {
     // failed check, and an update that is already here is never downloaded again. Every byte
     // is verified again before it is installed, so the size is enough here.
     bool showStaged(const Manifest* offered = nullptr) {
+        if (store.check) return showStoreUpdate();
         try {
             const json value = stagedUpdate();
             if (!value.is_object()) return false;
@@ -697,6 +701,39 @@ struct Updater::Impl {
         } catch (const json::exception&) {
             return false;
         }
+    }
+
+    bool showStoreUpdate() {
+        if (!storeReady) return false;
+        Manifest offered;
+        offered.version = storeVersion;
+        setStatus(State::Staged, &offered, readyMessage(storeVersion));
+        return true;
+    }
+
+    bool checkStore() {
+        StoreOffer offer;
+        std::string error;
+        if (!store.check(offer, error)) {
+            setStatus(State::Error, nullptr, error);
+            return false;
+        }
+        if (!offer.available) {
+            storeReady = false;
+            setStatus(State::Current, nullptr, "Chudware is up to date");
+            return true;
+        }
+        Manifest manifest;
+        manifest.version = offer.version;
+        setStatus(State::Downloading, &manifest, "Downloading the update");
+        // Without a download the restart does it, so the update is on offer either way.
+        if (!store.download([this](int percent) { setProgress(percent, 100); },
+                            [this] { return stopRequested(); }, error))
+            std::fprintf(stderr, "[update] not downloaded in advance: %s\n", error.c_str());
+        if (stopRequested()) return true;
+        storeReady = true;
+        storeVersion = offer.version;
+        return showStoreUpdate();
     }
 
     // Installers and partial downloads of other versions, each several hundred MB.
@@ -914,7 +951,6 @@ struct Updater::Impl {
             error = "could not create temporary update download";
             return false;
         }
-        if (!agent::egress_allowed(manifest.url)) { error = agent::kEgressBlocked; return false; }
 #if defined(_WIN32)
         // WinHTTP streaming implementation is kept local so an installer-sized
         // artifact is never accumulated in memory by agent::http_get.
@@ -1051,10 +1087,6 @@ struct Updater::Impl {
             version = currentVersion;
             executable = executablePath;
         }
-        if (!agent::egress_allowed(manifestUrl())) {
-            setStatus(State::Idle, nullptr, agent::kEgressBlocked);
-            return true;
-        }
         const auto response = agent::http_get(manifestUrl(), {}, 8000);
         if (response.status == 404) {
             // No release manifest for this target has been published. That is
@@ -1138,7 +1170,7 @@ struct Updater::Impl {
             // the app the user is working in.
             bool ok = false;
             try {
-                ok = checkOnce();
+                ok = store.check ? checkStore() : checkOnce();
             } catch (const std::exception& e) {
                 setStatus(State::Error, nullptr, std::string("Update check failed: ") + e.what());
             } catch (...) {
@@ -1206,6 +1238,19 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     }
 }
 
+void Updater::configureStore(std::string currentVersion, std::filesystem::path dataDir,
+                             std::filesystem::path executablePath, StoreApi store) {
+    stop();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->currentVersion = std::move(currentVersion);
+    impl_->dataDir = std::move(dataDir);
+    impl_->executablePath = std::move(executablePath);
+    impl_->store = std::move(store);
+    impl_->configured = true;
+    impl_->stopping = false;
+    impl_->status = {};
+}
+
 bool Updater::hasStagedUpdate() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->configured && isRegularFile(impl_->stagedMetadata());
@@ -1228,7 +1273,16 @@ ApplyResult Updater::applyStagedAndRestart() {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         document = impl_->restartDocument;
     }
-    const ApplyResult result = applyStagedBeforeWindow(document);
+    ApplyResult result;
+    if (impl_->store.install) {
+        std::string error;
+        result = impl_->store.install(impl_->storeVersion, document, error)
+            ? ApplyResult::Relaunching : ApplyResult::Failed;
+        if (result == ApplyResult::Failed)
+            std::fprintf(stderr, "[update] not installed: %s\n", error.c_str());
+    } else {
+        result = applyStagedBeforeWindow(document);
+    }
     if (result != ApplyResult::Relaunching) relaunchApp(impl_->executablePath, document);
     return result;
 }

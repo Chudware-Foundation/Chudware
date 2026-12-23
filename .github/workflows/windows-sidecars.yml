@@ -146,6 +146,7 @@ jobs:
           }
           Get-Item "$sidecars\chudware-worker.exe", "$sidecars\chudware-mcp.exe" | Format-Table FullName, Length, LastWriteTime
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
+          python packaging/smoke_copilot.py --payload $env:PAYLOAD
 
       # What the installed-payload checks cost hostd and the GUI, with the released sidecars
       # and with these: the released manifest, then its rows outside sidecars\ plus this

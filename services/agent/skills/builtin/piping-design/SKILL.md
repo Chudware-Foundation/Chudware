@@ -158,8 +158,8 @@ How to run it:
   the resulting `fan_static_pa` — never a formula in place of the number. A velocity
   warning means a lower friction rate (bigger duct) or a split branch.
 - **Skid, rack, or supports:** build the frame with `weld_member` (cad_skill
-  `weldment-frame`) and screen it with `struct_check` (it finds failing members; `not_checked` is not a
-  pass, so say what it did not check). Space supports at or inside the
+  `weldment-frame`) and check it with `struct_check` (`not_checked` is not a pass, so say what it did
+  not check). Space supports at or inside the
   spec check's `support_span_m`.
 
 ## 7. Evidence rules (done means)

@@ -289,7 +289,7 @@ class TestRedactingProvider:
 
 class TestLocalOnlyMode:
     def test_compliance_mode_local_only_refuses_cloud(self):
-        with pytest.raises(cfg.OfflineModeError):
+        with pytest.raises(cfg.LocalModelOnlyError):
             cfg.get_provider(
                 "anthropic",
                 {"compliance_mode": "local_only", "model": "x", "api_key": "k"},
@@ -313,7 +313,7 @@ class TestLocalOnlyMode:
 
     def test_redact_mode_refuses_cloud(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "stand-in")
-        with pytest.raises(cfg.OfflineModeError, match="nothing was sent"):
+        with pytest.raises(cfg.LocalModelOnlyError, match="nothing was sent"):
             cfg.get_provider("openai", {"compliance_mode": "redact"})
 
     def test_off_mode_no_wrap(self):

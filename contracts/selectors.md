@@ -183,3 +183,12 @@ any piece suffix such as `f2#1`, and its zero-based display ordinal in `hint_ind
 Picking any face, edge or vertex of that body gives the same selector. The clicked
 subshape's `topo_id` is ignored. An obsolete document revision or an out-of-range
 body id fails before the pick can be used as a Boolean or Mirror reference.
+
+## 10. Edges on one line (additive, 2026-12-23)
+
+Two straight edges on one line (either side of a notch, say) get the same score in §3, because
+an edge's position along its line and its length are left out of it. Before `hint_index` is
+used, such a tie now goes to the edge whose centroid and length differ least from the
+selector's. The number only separates edges with the same centroid and length: any rebuild can
+renumber edges, and the number alone used to put a fillet on the wrong one.
+A feature whose edges differ from the ones the old rule chose says so in its warning.

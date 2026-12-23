@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "agent/egress.h"
 #include "agent/paths.h"
 #include "agent/auth.h"  // in-process subscription token refresh
 #include "util/config_secrets.h"
@@ -243,7 +242,7 @@ std::string compliance_mode(const json& cfg) {
 }
 
 bool local_only_enabled(const json& cfg) {
-    if (machine_network_locked() || compliance_mode(cfg) != "off") return true;
+    if (compliance_mode(cfg) != "off") return true;
     if (!cfg.is_object() || !cfg.contains("copilot") || !cfg["copilot"].is_object()) return false;
     const json& copilot = cfg["copilot"];
     return copilot.contains("location") && copilot["location"] == "this_computer_only";
@@ -302,12 +301,9 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
     };
 
     const auto cloud_refusal = [&] {
-        return refusal(machine_network_locked()
-            ? "Your organization allows only AI models on this computer, so nothing was sent to the "
-              "cloud model. Choose a local model in Accounts."
-            : "\"Sensitive data: local AI model only\" is on, so nothing was sent to the cloud "
-              "model. Choose a local model in Accounts, or turn the setting off in Settings > AI > "
-              "Behavior.");
+        return refusal("\"Sensitive data: local AI model only\" is on, so nothing was sent to the cloud "
+                       "model. Choose a local model in Accounts, or turn the setting off in Settings > "
+                       "AI > Behavior.");
     };
 
     // Refuse by name BEFORE constructing anything (security-critical path).

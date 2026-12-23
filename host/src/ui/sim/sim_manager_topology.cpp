@@ -32,6 +32,12 @@ struct TopologyPrintProcesses {
   std::vector<std::string> labels, tips;
 };
 
+// "Line width 0.45 mm"
+std::string presetLine(const std::string &key, const nlohmann::json &value) {
+  const std::string unit = value.is_number() ? kit::unitText(form::unitFromKey(key).c_str()) : "";
+  return form::labelFromKey(key) + ": " + form::valueText(value) + (unit.empty() ? "" : " " + unit);
+}
+
 const TopologyPrintProcesses &topologyPrintProcesses() {
   static const TopologyPrintProcesses data = [] {
     TopologyPrintProcesses out;
@@ -50,9 +56,9 @@ const TopologyPrintProcesses &topologyPrintProcesses() {
       std::string tip = topoStr(preset, "description");
       for (const char *key : {"process", "nozzle_mm", "line_width_mm", "layer_height_mm"})
         if (preset.contains(key))
-          tip += "\n" + std::string(key) + ": " + preset[key].dump();
+          tip += "\n" + presetLine(key, preset[key]);
       for (const auto &[key, value] : preset["topology"].items())
-        tip += "\n" + key + ": " + (value.is_null() ? "Not set" : value.dump());
+        tip += "\n" + presetLine(key, value);
       out.tips.push_back(std::move(tip));
     }
     return out;
@@ -1131,6 +1137,9 @@ void SimManager::drawTopologyResults(AppState &st, Study &s) {
                topoSetupKeyNow_)
     kit::inlineStatus("The setup was edited after the latest run; run again to see its effect.",
                       kit::Tone::Info);
+  if (const nlohmann::json *run = topoFindRun(runs, topoResultsView_.selectedRunId);
+      run && !topoResultsView_.compareMode)
+    drawEngineWarnings(sim::jarr(topoObj(*run, "result"), "warnings"));
   const topology::ResultsAction a =
       topology::drawTopologyResults(st, runs, topoCaps_, topoResultsView_, displayControls);
   if (a.kind != topology::ResultsAction::Kind::None)

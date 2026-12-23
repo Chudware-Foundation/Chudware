@@ -556,6 +556,16 @@ def _resolve_study_material(
                 used.add("cp_j_kgk")
         if assumptions is not None:
             assumptions.extend(item for item in inferred if item["property"] in used)
+        laminate = "laminate" in str(mat.get("constitutive_model", ""))
+        if laminate and assumptions is not None and mat.get("conductivity_w_mk") is not None:
+            assumptions.append({"property": "conductivity_w_mk", "value": mat["conductivity_w_mk"],
+                                "source": "caller",
+                                "note": "used as the same in every direction; a laminate's is not"})
+        if mat.get("conductivity_w_mk") is None:
+            raise ValueError(
+                f"Material {mat.get('name') or raw!r} has no recorded thermal conductivity. Pass conductivity_w_mk"
+                + (": a laminate conducts far better along its fibers than through its thickness, so use the "
+                   "supplier's value for the direction the heat flows." if laminate else "."))
     else:
         mat = _resolve_material(raw)
 
@@ -2485,8 +2495,8 @@ def _collect_static(
     # is read as a computed margin.
     if values["min_fos"] >= _FOS_CAP:
         out["fos_note"] = (
-            f"min_fos is reported at the solver's saturation cap ({_FOS_CAP}); "
-            "the true margin is at least that, not exactly that."
+            f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
+            '"15 or more", never as exactly 15.'
         )
     if not sid:
         # _persist_study is best-effort and swallows its own errors; reporting a flat True
@@ -4578,7 +4588,7 @@ def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
 
 
 def _save_composite_vtu(result: dict, path: str) -> None:
-    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    """Keep discontinuous ply fields on tetrahedra and cohesive samples on vertex cells."""
     import tempfile
     from pathlib import Path
 
@@ -4588,9 +4598,9 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     nodes, solids = result["nodes"], result["elements"]
     samples = result.get("interface_points", [])
     n, m = len(solids), len(samples)
-    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    cells = np.vstack([[len(e["nodes"]), *e["nodes"]] for e in solids]).ravel()
     vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
-    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    types = np.repeat([pv.CellType.QUADRATIC_TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
     points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
     grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
     grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
@@ -4661,6 +4671,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[list[dict]] = None,
         load_factors: Optional[list[float]] = None,
         delta_t_c: float = 0.0,
+        stress_free_c: Optional[float] = None,
+        service_c: Optional[float] = None,
         custom_cards: Optional[dict] = None,
         doc_id: Optional[str] = None,
         skin_faces: Optional[list[str]] = None,
@@ -4682,6 +4694,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        For a cured laminate give stress_free_c (near the cure temperature) and service_c: the cure
+        stress stays fixed while the loads grow. delta_t_c instead scales with load_factors.
+        ok=false with code mesh_not_converged names in raise what to increase. Report failure.safety_factor with
+        mesh_error_pct and not_checked: below_checked_limits is not a pass.
         The solve runs in its own process. A run longer than the reply budget returns a
         job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """
@@ -4711,7 +4727,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 source = {"kind": "inline"}
             study = {"mesh": mesh, "plies": plies, "reference": reference, "constraints": constraints,
                      "loads": loads, "interfaces": interfaces, "load_factors": load_factors,
-                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
+                     "delta_t_c": delta_t_c or None, "stress_free_c": stress_free_c, "service_c": service_c,
+                     "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
             payload = {"method": "sim_run_composite",
                        "params": {"study": {k: v for k, v in study.items() if v is not None}}}
             meta = {"analysis": _COMPOSITE_KIND, "geometry": source, "vtu_path": vtu_path,
@@ -6119,8 +6136,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
         not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        requires OpenFOAM — installed by Chudware's setup, or on Linux the user's own (sourced env /
+        system install / user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)

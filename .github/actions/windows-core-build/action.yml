@@ -107,5 +107,5 @@ runs:
     - name: Configure core (windows-occt, no LTO)
       shell: pwsh
       run: |
-        cmake --preset windows-occt -DCHUDWARE_LTO=OFF
+        cmake --preset windows-occt -DCHUDWARE_LTO=OFF -DCHUDWARE_DEVELOPER_BUILD=ON
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
