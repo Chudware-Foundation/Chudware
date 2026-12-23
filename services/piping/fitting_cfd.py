@@ -258,7 +258,8 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                 accuracy = raw.get("accuracy") or {}
                 if accuracy.get("rating") not in ("verified", "approximate"):
                     return _err("cfd_not_verified", f"Re {re:g}: the flow solve is rated "
-                                f"{accuracy.get('rating')}; no K model was derived")
+                                f"{accuracy.get('rating')}; no K model was derived. "
+                                "Use piping_fitting_k for the handbook loss")
                 breakdown = raw.get("one_d_breakdown") or {}
                 if geometry is None and "friction_pa" not in breakdown:
                     return _err("one_d_unavailable", "Native solve returned no straight-friction breakdown")

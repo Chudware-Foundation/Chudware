@@ -536,7 +536,8 @@ below its material's Table A-1 minimum temperature. `not_checked` lists what the
 Added: `total_loss_pa` (total-pressure loss between the end planes; `dp_pa` is the static drop
 and differs from it where the area changes), `outlet_area_mm2`, `section_area_mm2 {min, max}` along
 the path, and `accuracy {rating, dp_error_pct, basis}`. Ratings: `verified`, `approximate`,
-`transitional`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional params:
+`unchecked` (solved outside the range compared with references: `dp_error_pct` is null and
+`outside_checked_range` is among the warnings), `transitional`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional params:
 `probe_points` -> `probes`; `shells_stl_path` (writes the solved fluid volume); `survey` (measures
 the bore and the 1-D estimates only; rated `not_converged`, no loss).
 `roughness_mm` now acts on the 3-D wall.

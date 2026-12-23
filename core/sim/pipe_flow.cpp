@@ -766,6 +766,8 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         // is read between the given end planes.
         double ext_in = 0.0, ext_out = 0.0;
         bool straight = false;  // one constant section from inlet to outlet
+        bool constant = false;  // the same section all along, bends included
+        bool checked_step = false;  // the sudden round 1:2.6 expansion compared with a reference
         {
             const V3 off = outlet.p - inlet.p;
             const Section a = slice_section(shells, idx, {inlet.p + inlet.n * (1e-4 * norm(hi - lo)), inlet.n}, lo, hi);
@@ -774,10 +776,28 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                        std::abs(vol / prism - 1.0) < 0.005 &&
                        std::abs(area / (2.0 * a.area_mm2 + a.perimeter_mm * (hi.x - lo.x)) - 1.0) <
                            0.005;
+            const auto round = [](const Section& c) {
+                return 4.0 * std::acos(-1.0) * c.area_mm2 > 0.97 * c.perimeter_mm * c.perimeter_mm;
+            };
+            const Section b = slice_section(shells, idx, {outlet.p + outlet.n * (1e-4 * norm(hi - lo)), outlet.n}, lo, hi);
+            // Swept along any path, a section has the same wall area per volume (Pappus).
+            constant = straight || (std::abs(b.area_mm2 / a.area_mm2 - 1.0) < 0.02 &&
+                                    std::abs((area - a.area_mm2 - b.area_mm2) * a.area_mm2 /
+                                                 (a.perimeter_mm * vol) - 1.0) < 0.01);
+            if (!straight && outlet.n.x < -0.9999 && off.x > 0.0 && round(a)) {
+                const double ratio = std::sqrt(b.area_mm2 / a.area_mm2);
+                if (round(b) && std::hypot(off.y, off.z) < 0.01 * b.perimeter_mm &&
+                    ratio > 2.5 && ratio < 2.7) {
+                    // A step at this distance gives the volume; only a sudden one the wall area.
+                    const double first = (b.area_mm2 * off.x - vol) / (b.area_mm2 - a.area_mm2);
+                    const double sudden = a.perimeter_mm * first + b.perimeter_mm * (off.x - first) +
+                                          2.0 * b.area_mm2;
+                    checked_step = first > 0.0 && first < off.x && std::abs(area / sudden - 1.0) < 0.01;
+                }
+            }
             if (!has_piping && !straight) {
                 // No legs are known, so each end gets the full length.
                 run_d_mm = a.perimeter_mm > 0.0 ? 4.0 * a.area_mm2 / a.perimeter_mm : 0.0;
-                const Section b = slice_section(shells, idx, {outlet.p + outlet.n * (1e-4 * norm(hi - lo)), outlet.n}, lo, hi);
                 run_out_d_mm = b.perimeter_mm > 0.0 ? 4.0 * b.area_mm2 / b.perimeter_mm : 0.0;
             }
         }
@@ -1009,7 +1029,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         const pipefv::Potential pot = pipefv::path_potential(M, g, threads);
         std::vector<int32_t> slice_of(N);
         std::vector<double> slice_s, slice_vol, slice_len;  // centre distance (mm), volume, length
-        double path_mm = 0.0;
+        double path_mm = 0.0, bend_radius_mm = 1e300;  // the tightest one along the path
         {
             std::vector<int32_t> order(N);
             std::iota(order.begin(), order.end(), 0);
@@ -1067,6 +1087,13 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 }
             for (size_t c = 0; c < nodes.size(); ++c)
                 centre[c] = g.o + centre[c] * (v / std::max(weight[c], 1e-300));
+            // Over two spacings, so that the scatter of single centres does not read as a bend.
+            for (size_t c = 2; c + 2 < nodes.size(); ++c) {
+                const V3 p = centre[c] - centre[c - 2], q = centre[c + 2] - centre[c];
+                const double turn = std::atan2(norm(cross(p, q)), dot(p, q));
+                bend_radius_mm = std::min(bend_radius_mm,
+                                          0.5 * (norm(p) + norm(q)) / std::max(turn, 1e-9));
+            }
             slice_s.assign(ns, 0.0);
             slice_s[0] = std::max(0.0, dot(centre[0] - inlet.p, inlet.n));
             for (size_t c = 1; c < nodes.size(); ++c) {
@@ -1403,11 +1430,10 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         // "verified", and dp_error_pct covers the worst result found in its range.
         const double a_out = area_out_mm2 / (v * v);
         double least = std::min(a_in, a_out), most = std::max(a_in, a_out);  // sections, cells
-        for (size_t k = 1; k + 1 < slice_s.size(); ++k) {
+        for (size_t k = 1; !constant && k + 1 < slice_s.size(); ++k) {
             least = std::min(least, slice_area(k));
             most = std::max(most, slice_area(k));
         }
-        const bool area_change = bent && (least < 0.85 * a_in || most > 1.15 * a_in);
         const bool round = area_mm2 / (std::acos(-1.0) / 4.0 * dh_mm * dh_mm) < 1.05;
         const double rel_rough = roughness_mm / dh_mm;
         json accuracy;
@@ -1415,34 +1441,48 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             accuracy = {{"rating", checked ? "verified" : "approximate"},
                         {"dp_error_pct", error_pct}, {"basis", basis}};
         };
+        // Solved, but at conditions no reference was compared at: no error figure.
+        const auto unchecked = [&](const char* basis, const std::string& range) {
+            accuracy = {{"rating", "unchecked"}, {"dp_error_pct", nullptr}, {"basis", basis}};
+            warnings.push_back("outside_checked_range");
+            caveats.push_back("No error figure: " + range + ", and this case is outside that.");
+        };
         if (!turbulent && !bent && profile_used == "uniform") {
             rate(false, 10.0, "developing laminar flow against Shah's correlation; reads high");
         } else if (!turbulent && !bent) {
             rate(true, 3.0, "exact laminar friction of round, square and annular ducts");
-        } else if (!turbulent && !area_change) {
-            rate(false, 10.0,
-                 "developed laminar flow in a curved pipe, bend radius 5 diameters, against Ito");
+        } else if (!turbulent && constant) {
+            const char* basis = "developed laminar flow in a curved pipe against Ito";
+            const double radius = bend_radius_mm / dh_mm;
+            if (re_phys > 1100.0 || !round || radius < 4.0 || radius > 6.0)
+                unchecked(basis, "laminar bends were checked in round pipe at a bend radius of 5 "
+                                 "diameters, up to Re 1000");
+            else
+                rate(false, 10.0, basis);
         } else if (!turbulent) {
-            rate(false, 15.0,
-                 "laminar 1:2.6 sudden expansion at Re 4 and 60 against Miranda, Pinho & Oliveira "
-                 "2003; reads low");
-            caveats.push_back("Of the laminar area changes only a sudden expansion was checked, 3 "
-                              "to 9% low; for another shape the error figure is an estimate.");
+            const char* basis = "laminar 1:2.6 sudden expansion against Miranda, Pinho & "
+                                "Oliveira 2003; reads low";
+            if (!checked_step || re_phys < 3.6 || re_phys > 66.0)
+                unchecked(basis, "of the laminar area changes only a sudden 1:2.6 expansion was "
+                                 "checked, at Re 4 and 60");
+            else
+                rate(false, 15.0, basis);
         } else if (straight) {
             // Measured: smooth +1 to +4 % from Re 5e4, +11 % below; ks/D 0.001 -3 %, 0.01 -14 %.
             const bool smooth_enough = rel_rough <= 0.0011;
             const bool checked = round && re_phys >= 4.9e4 && re_phys <= 1.1e6 &&
                                  smooth_enough && profile_used != "uniform";
-            rate(checked, re_phys < 4.9e4 || !smooth_enough ? 16.0 : 5.0,
-                 roughness_mm > 0.0 ? "rough-pipe friction against Colebrook; reads low"
-                                    : "smooth-pipe friction against Colebrook; reads high");
+            const char* basis = roughness_mm > 0.0
+                                    ? "rough-pipe friction against Colebrook; reads low"
+                                    : "smooth-pipe friction against Colebrook; reads high";
+            if (!round || re_phys > 1.1e6 || rel_rough > 0.0105 || profile_used == "uniform")
+                unchecked(basis, "turbulent friction was checked for developed flow in round "
+                                 "pipes, Re up to 1e6 and roughness up to 0.01 of the diameter");
+            else
+                rate(checked, re_phys < 4.9e4 || !smooth_enough ? 16.0 : 5.0, basis);
             if (!smooth_enough)
                 caveats.push_back("Friction of very rough walls reads low: by 12 to 14% at a "
                                   "roughness of 0.01 of the diameter.");
-            if (!round || re_phys > 1.1e6 || rel_rough > 0.0105 || profile_used == "uniform")
-                caveats.push_back("Turbulent friction was checked for developed flow in round "
-                                  "pipes, Re up to 1e6 and roughness up to 0.01 of the diameter; "
-                                  "this case is outside that, so its error figure is an estimate.");
         } else {
             // Reached by a survey only: the loss is not solved, and not reported as one.
             accuracy = {{"rating", "not_converged"}, {"dp_error_pct", nullptr},

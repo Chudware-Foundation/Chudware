@@ -553,6 +553,9 @@ STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
 ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
 BEND_ERROR_PCT = (-27.0, 12.0)   # 90 degree bends: 26 % under Coffield, 11 % over Ito
 AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
+#: Inlet Re compared with measurements, per shape (see checked_shape).
+CHECKED_RE = {"straight": (3e4, 1e6), "bend 1.5": (3e4, 1e6), "bend 3": (1e5, 1e5),
+              "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
 SETTLED = 0.005                # the loss may move this much over a quarter of the iterations
 ITERATIONS = 600
 MAX_ROUNDS = 5
@@ -721,6 +724,42 @@ def is_straight(mesh: trimesh.Trimesh, ends: Tuple[End, End]) -> bool:
             and abs(float(mesh.area) / (2.0 * area + rim * length) - 1.0) < 0.005)
 
 
+def checked_shape(mesh: trimesh.Trimesh, ends: Tuple[End, End]) -> Optional[str]:
+    """Which of the measured shapes this bore is (a CHECKED_RE key), or None.
+
+    Read from the end planes, the volume and the wall area alone: round 90 degree bends of radius
+    1.5 to 3 diameters, and sudden 1:1.5 to 1:2 expansions and 2:1 contractions.
+    """
+    if any(4.0 * math.pi * e.area / e.perimeter ** 2 < 0.97 for e in ends):
+        return None
+    if is_straight(mesh, ends):
+        return "straight"
+    a, b = ends
+    d, ratio = a.diameter, b.diameter / a.diameter
+    along, leave, gap = -a.outward, b.outward, b.point - a.point
+    if same_size(ends):
+        turn = math.acos(max(-1.0, min(1.0, float(along @ leave))))
+        if abs(math.degrees(turn) - 90.0) > 3.0:
+            return None
+        # The end axes meet at the corner; the arc is shorter than going through it by an amount
+        # that depends on its radius only.
+        legs, miss, *_ = np.linalg.lstsq(np.array([along, leave]).T, gap, rcond=None)
+        if legs.min() <= 0.0 or (len(miss) and math.sqrt(float(miss[0])) > 0.02 * d):
+            return None
+        saved = float(legs.sum()) - float(mesh.volume) / a.area
+        radius = saved / (2.0 * math.tan(turn / 2.0) - turn) / d
+        return ("bend 1.5" if 1.4 <= radius <= 1.6 else "bend 3" if 1.6 < radius <= 3.15 else None)
+    length = float(gap @ along)
+    if along @ leave < 0.9998 or np.linalg.norm(gap - length * along) > 0.02 * d:
+        return None
+    first = (float(mesh.volume) - b.area * length) / (a.area - b.area)    # up to the step
+    wall = a.perimeter * first + b.perimeter * (length - first) + abs(b.area - a.area)
+    if not 0.0 < first < length or abs((float(mesh.area) - a.area - b.area) / wall - 1.0) > 0.01:
+        return None                                                       # tapered, not sudden
+    return ("expansion" if 1.45 <= ratio <= 2.05 else
+            "contraction" if 1.95 <= 1.0 / ratio <= 2.05 else None)
+
+
 def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: float,
                       viscosity_pas: float, mean_velocity_ms: Optional[float] = None,
                       flow_m3s: Optional[float] = None, roughness_mm: float = 0.0,
@@ -783,28 +822,31 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     if off_pct > MAX_OFF_REGIME_PCT:
         raise ValueError(f"{off_pct:.0f} % of the wall has its first cell outside y+ 30 to 300, "
                          "where the wall treatment is not valid; the result was discarded")
-    model_pct = ((ROUGH_ERROR_PCT if roughness_mm > 0.0 else STRAIGHT_ERROR_PCT) if straight else
-                 max(-BEND_ERROR_PCT[0], *map(abs, AREA_ERROR_PCT)))
     mesh_pct = 100.0 * abs(total - total_check) / max(abs(total), 1e-12)
     converged = max(best["drift"], check["drift"]) <= SETTLED
     warnings, caveats = [], []
-    tested = reynolds <= 1.1 * RE_TESTED[1] and roughness_mm / d_mm <= 0.0011
-    bend = not straight and abs(ratio - 1.0) < 0.02
-    band = BEND_ERROR_PCT if bend else (min(BEND_ERROR_PCT[0], AREA_ERROR_PCT[0]),
-                                        max(BEND_ERROR_PCT[1], AREA_ERROR_PCT[1]))
-    if not straight:
+    shape = checked_shape(mesh, ends)
+    low_re, high_re = CHECKED_RE.get(shape, (math.inf, 0.0))
+    tested = (0.99 * low_re <= reynolds <= 1.1 * high_re
+              and roughness_mm / d_mm <= (0.0011 if straight else 0.0))
+    band = BEND_ERROR_PCT if same_size(ends) else AREA_ERROR_PCT
+    model_pct = (max(map(abs, band)) if not straight else
+                 ROUGH_ERROR_PCT if roughness_mm > 0.0 else STRAIGHT_ERROR_PCT)
+    if not tested:
+        warnings.append("outside_checked_range")
+        caveats.append(
+            "No error figure: the solver was compared with measurements on round straight pipe (Re "
+            "30000 to 1e6, roughness to 0.001 of the diameter) and, smooth, on 90 degree bends of "
+            "radius 1.5 diameters (Re 30000 to 1e6) and 3 diameters, sudden 1:1.5 and 1:2 "
+            "expansions and 2:1 contractions (Re 100000). This case is outside that.")
+    elif not straight:
         warnings.append("fitting_loss_approximate")
         caveats.append(
             f"The fitting's own loss was found between {-band[0]:.0f} % low and {band[1]:.0f} % "
-            "high against published measurements, " +
-            ("which differ from each other by 20 to 42 % for a bend of radius 1.5 diameters. "
-             if bend else "bends in the same bore included. ") +
-            "Measured on 90 degree bends of radius 1.5 and 3 diameters, a 1:2 expansion and a 2:1 "
-            "contraction; for other shapes the range is an estimate. "
-            "Size a pump from the high end of the range.")
-    if not tested:
-        caveats.append(f"Checked up to Re {RE_TESTED[1]:.0f} and a roughness of 0.001 of the "
-                       "diameter; this case is outside that, so its error figure is an estimate.")
+            "high against published values. " +
+            ("The two bend measurements themselves disagree: for a radius of 1.5 diameters "
+             "Coffield (1995) reads 42 % above Ito (1960) at Re 1e5 and 20 % at 1e6. "
+             if shape.startswith("bend") else "") + "Size a pump from the high end of the range.")
     if not converged:
         warnings.append("not_converged")
         caveats.append("The loss was still moving by "
@@ -831,10 +873,10 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         "darcy_friction_factor": colebrook(reynolds, roughness_mm / d_mm),
         "accuracy": {
             "rating": ("not_converged" if not converged else
-                       "verified" if straight and tested else "approximate"),
-            "dp_error_pct": round(math.hypot(model_pct, mesh_pct), 1),
-            "mesh_difference_pct": round(mesh_pct, 1), "model_error_pct": model_pct,
-            **({} if straight else {"fitting_loss_error_pct": list(band)}),
+                       "unchecked" if not tested else "verified" if straight else "approximate"),
+            "dp_error_pct": round(math.hypot(model_pct, mesh_pct), 1) if tested else None,
+            "mesh_difference_pct": round(mesh_pct, 1),
+            **({} if straight or not tested else {"fitting_loss_error_pct": list(band)}),
             "basis": ("straight-pipe friction against Colebrook" if straight else
                       "bends against Ito (1960) and Coffield (1995); area changes against "
                       "Borda-Carnot and Idelchik")},

@@ -498,6 +498,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). "
             "Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends "
             "and area changes need OpenFOAM (several minutes, rated approximate); "
+            "rating unchecked = no reference at these conditions, do not size from it; "
             "openfoam_required means use piping_solve or piping_fitting_k instead. "
             "background=True returns job_id for get_job."
         ),

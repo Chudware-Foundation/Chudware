@@ -108,9 +108,11 @@ WORKFLOW:
   model is doubtful — close-coupled fittings, manifolds, tees with strong
   branch flow, custom transitions — and compare its total_loss_pa with the 1-D
   link dP. Read accuracy {rating, dp_error_pct} first: straight ducts are
-  'verified' on the built-in solver (laminar, and turbulent from Re 50000); laminar
-  bends and area changes are 'approximate'; turbulent bends and area
-  changes go to OpenFOAM (solver='auto', rated 'approximate'); without it, and for
+  'verified' on the built-in solver (laminar, and turbulent from Re 50000); a laminar
+  5 D bend (Re to 1000) and a sudden 1:2.6 expansion (Re 4 to 60) are 'approximate';
+  turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' for
+  90 degree bends of radius 1.5 to 3 D, sudden 1:1.5 to 1:2 expansions and 2:1
+  contractions; any other shape or Re is 'unchecked'. Without it, and for
   turbulent orifices, valves and tees, the call is refused (openfoam_required): use
   piping_solve or piping_fitting_k. Re 2300-4000 is 'transitional'. piping_cfd_handoff(doc, boundary, run_id) +
   piping_verify_cfd(solve_result, cfd_result) run the same solve on one run with a
@@ -122,7 +124,9 @@ WORKFLOW:
     Ito (1960): water, polished brass bends of radius 1.0 to 7.3 D in copper pipe.
     Coffield et al. (1995, OSTI 78568): acrylic elbows of radius 1.2 and 1.5 D in
     3 inch copper pipe, Re 1e5 to 2.5e6; bend friction, left out of their K, is added.
-  accuracy.fitting_loss_error_pct covers both.
+  accuracy.fitting_loss_error_pct covers both. 'unchecked' (warning
+  outside_checked_range) = no measurement at that shape or Re, so no error figure:
+  do not size from it; use piping_fitting_k.
 
 FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at
   junctions/bends) and adds inline valve/orifice/custom/reducer/flange fittings.

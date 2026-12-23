@@ -1615,8 +1615,9 @@ TEST_CASE("pipe_flow: a contraction costs more pressure than the straight pipe")
                          128.0 * mu * 0.030 * Q / (pi * std::pow(0.006, 4));
     CHECK(dpc > 0.9 * hp_lo);
     CHECK(dpc < 1.6 * hp_lo);
-    // No published loss was checked for it, so it may not call itself verified.
-    CHECK(rc["accuracy"]["rating"] == "approximate");
+    // No published loss was compared at this shape and Re, so it may not quote an error.
+    CHECK(rc["accuracy"]["rating"] == "unchecked");
+    CHECK(rc["accuracy"]["dp_error_pct"].is_null());
     CHECK(rs["accuracy"]["rating"] == "verified");
     CHECK(rc["section_area_mm2"]["min"].get<double>() < 0.45 * rc["section_area_mm2"]["max"].get<double>());
 }
@@ -1796,6 +1797,37 @@ TEST_CASE("pipe_flow: a turbulent bend is refused, not solved low") {
     // The flow path of the arc is its centreline.
     CHECK(r["path_length_mm"].get<double>() ==
           doctest::Approx(l_in + l_out + 0.5 * 3.14159265358979323846 * rb).epsilon(0.01).scale(0));
+}
+
+TEST_CASE("pipe_flow: a laminar fitting quotes an error only where a reference was compared") {
+    const double D = 10.0;
+    auto rating = [&](const chudware::sim::PipeFlowShell& s, nlohmann::json outlet, double re) {
+        const auto r = chudware::sim::run_pipe_flow(
+            {s}, {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+                  {"outlet", outlet}, {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3},
+                  {"mean_velocity_ms", re * 1e-4}, {"cells_across", 10}});
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        CHECK(r["accuracy"]["dp_error_pct"].is_null() == (r["accuracy"]["rating"] == "unchecked"));
+        const auto& section = r["section_area_mm2"];  // a bend alone does not change it
+        if (outlet["normal"][0] == 0)
+            CHECK(section["max"].get<double>() < 1.03 * section["min"].get<double>());
+        return r["accuracy"]["rating"].get<std::string>();
+    };
+    auto bend = [&](double radius, double re) {
+        const double end = 2.0 * D + radius;
+        return rating(bend_tube(2.0 * D, radius, 2.0 * D, 0.5 * D, 48, 48),
+                      {{"point", {end, end, 0.0}}, {"normal", {0, -1, 0}}}, re);
+    };
+    CHECK(bend(5.0 * D, 500.0) == "approximate");
+    CHECK(bend(5.0 * D, 1500.0) == "unchecked");
+    CHECK(bend(1.5 * D, 500.0) == "unchecked");
+    auto widen = [&](double from, double to, double r2, double re) {  // from < to is a cone
+        return rating(stepped_duct({{0.0, from, 5.0}, {to, 60.0, r2}}, 0.0, 0.0, 64),
+                      {{"point", {60.0, 0.0, 0.0}}, {"normal", {-1, 0, 0}}}, re);
+    };
+    CHECK(widen(20.0, 20.0, 13.0, 60.0) == "approximate");
+    CHECK(widen(20.0, 20.0, 10.0, 60.0) == "unchecked");
+    CHECK(widen(20.0, 32.0, 13.0, 60.0) == "unchecked");
 }
 
 TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {

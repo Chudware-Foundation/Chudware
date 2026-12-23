@@ -1699,7 +1699,10 @@ def register_piping_tools(mcp) -> None:
         and turbulent straight ducts run on the built-in solver. ``solver="auto"`` sends turbulent
         bends and area changes to OpenFOAM (two meshes, several
         minutes; end planes must be flat end caps; Re 30000 or more). Those losses are rated
-        ``approximate``: published bend measurements themselves disagree by 20 to 42%. Without
+        ``approximate``: the two bend measurements used (Ito 1960, Coffield 1995) themselves
+        disagree by 20 to 42%. ``unchecked`` means solved but never compared with a measurement at
+        these conditions (another bend radius or angle, a taper, another Re): no error figure, so
+        do not size from it. Without
         OpenFOAM, and for turbulent orifices, valves, tees and chambers, the call is refused
         (``openfoam_required``): use the handbook K of piping_solve or piping_fitting_k.
         ``solver="openfoam"`` refuses rather than fall back; ``"builtin"`` never leaves the engine.

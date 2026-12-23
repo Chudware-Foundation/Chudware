@@ -58,7 +58,7 @@ struct PipeFlowShell {
 //   "pipe_flow_solve", iteration.metrics {dp_pa, mass_imbalance, max_density_deviation}) go to
 //   the armed progress sink at every check and at least every 5 s.
 // Success: {ok:true, dp_pa (static), total_loss_pa (total pressure), accuracy {rating:
-//   "verified" | "approximate" | "transitional" | "not_converged",
+//   "verified" | "approximate" | "unchecked" | "transitional" | "not_converged",
 //   dp_error_pct, basis}, mean_velocity_ms, flow_m3s, reynolds, model, regime,
 //   hydraulic_diameter_mm, inlet_area_mm2, outlet_area_mm2, section_area_mm2 {min, max}, path_length_mm (extensions
 //   excluded), mass_imbalance, converged, steps, voxels, pressure_profile:[{s_mm,p_pa}] (gauge

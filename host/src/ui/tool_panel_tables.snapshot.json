@@ -3084,7 +3084,7 @@
    "timeout_s": 420
   },
   "run_pipe_flow": {
-   "prompt_note": "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends and area changes need OpenFOAM (several minutes, rated approximate); openfoam_required means use piping_solve or piping_fitting_k instead. background=True returns job_id for get_job.",
+   "prompt_note": "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends and area changes need OpenFOAM (several minutes, rated approximate); rating unchecked = no reference at these conditions, do not size from it; openfoam_required means use piping_solve or piping_fitting_k instead. background=True returns job_id for get_job.",
    "timeout_s": 300
   },
   "run_shell": {

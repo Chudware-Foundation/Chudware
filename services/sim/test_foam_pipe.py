@@ -297,11 +297,29 @@ def test_meshed_bend_keeps_every_boundary_and_its_wall_layers(tmp_path):
     expected = mesh.volume / d ** 3 + 65.0 * _ends(mesh, BEND_OUT)[0].area / d ** 2
     assert volume == pytest.approx(expected, rel=0.015)
     rows = [m for m in (re.match(r"wall\s+\d+\s+(\d+)\s+(\S+)\s", ln) for ln in log) if m]
-    assert float(rows[-1].group(2)) > 0.95 * info.layers
+    assert float(rows[-1].group(2)) > 0.95 * int(rows[-1].group(1))
+
+
+def test_only_the_measured_shapes_count_as_checked(tmp_path):
+    def shape(path, out):
+        mesh = fp.load_bore(path)
+        return fp.checked_shape(mesh, _ends(mesh, out))
+
+    for radius, name in ((10.0, None), (15.0, "bend 1.5"), (30.0, "bend 3"), (50.0, None)):
+        out = {"point": [10 + radius, 10 + radius, 0], "normal": [0, 1, 0]}
+        assert shape(_bend(tmp_path / "b.stl", radius), out) == name, radius
+    out = {"point": [20, 0, 0], "normal": [1, 0, 0]}
+    for r1, r2, name in ((5.0, 5.0, "straight"), (5.0, 10.0, "expansion"), (5.0, 7.5, "expansion"),
+                         (5.0, 15.0, None), (10.0, 5.0, "contraction"), (7.5, 5.0, None)):
+        assert shape(_straight(tmp_path / "s.stl", r1=r1, r2=r2), out) == name, (r1, r2)
+    x = (1.0, 0.0, 0.0)
+    cone = _tube([((0, 0, 0), x, 5.0), ((7, 0, 0), x, 5.0), ((13, 0, 0), x, 10.0),
+                  ((20, 0, 0), x, 10.0)])
+    assert shape(_save(tmp_path / "c.stl", cone), out) is None
 
 
 @pytest.mark.parametrize("kind,off_pct", [("bend", 2.0), ("expansion", 2.0), ("straight", 2.0),
-                                          ("straight", 40.0)])
+                                          ("straight", 40.0), ("tight bend", 2.0)])
 def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind,
                                                                  off_pct):
     class Runner:
@@ -316,20 +334,27 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
         "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "developed_friction_ratio": 1.0,
         "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": off_pct,
         "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 15.0), 1.0, 1.0)})
-    path = (_bend(tmp_path / "b.stl") if kind == "bend" else
+    path = (_bend(tmp_path / "b.stl", 15.0 if kind == "bend" else 10.0) if "bend" in kind else
             _straight(tmp_path / "s.stl", r2=10.0 if kind == "expansion" else 5.0))
-    args = (path, IN, BEND_OUT if kind == "bend" else {"point": [20, 0, 0], "normal": [1, 0, 0]},
+    end = 25 if kind == "bend" else 20
+    args = (path, IN, {"point": [end, end, 0], "normal": [0, 1, 0]} if "bend" in kind else
+            {"point": [20, 0, 0], "normal": [1, 0, 0]},
             1000.0, 1e-3, 10.0)
     if off_pct > 10.0:
         with pytest.raises(ValueError, match="outside y"):
             fp.run_openfoam_pipe(*args)
         return
     out = fp.run_openfoam_pipe(*args)
+    if kind == "tight bend":                    # radius 1 D: no measurement, so no error figure
+        assert out["accuracy"]["rating"] == "unchecked" and out["accuracy"]["dp_error_pct"] is None
+        assert "outside_checked_range" in out["warnings"]
+        assert "fitting_loss_error_pct" not in out["accuracy"]
+        return
     assert ("fitting_loss_approximate" in out["warnings"]) == (kind != "straight")
     if kind == "straight":
         assert "fitting_loss_error_pct" not in out["accuracy"]
         assert out["accuracy"]["rating"] == "verified"
         return
     low, high = out["accuracy"]["fitting_loss_error_pct"]
-    assert out["accuracy"]["rating"] == "approximate" and low < 0.0 <= high
+    assert out["accuracy"]["rating"] == "approximate" and low <= 0.0 < high
     assert f"{-low:.0f} % low and {high:.0f} % high" in out["caveats"][0]
