@@ -1344,7 +1344,7 @@ ApplyResult Updater::applyStagedBeforeWindow(const std::filesystem::path& docume
         return ApplyResult::Failed;
     }
     const ApplyResult result = applyPlatformArtifact(
-        artifact, impl_->executablePath, manifest.version, document, &error);
+        artifact, impl_->executablePath, manifest, document, &error);
     if (result != ApplyResult::Relaunching) {
         metadata["state"] = "staged";
         metadata["install_failed"] = true;

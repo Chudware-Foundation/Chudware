@@ -440,7 +440,9 @@ manifests. Updates are not a license check or support deadline.
    update installs the next time the app starts.
 3. On Windows `chudware-update-helper.exe` installs it. It shows one small "Updating Chudware"
    window from the moment the app closes until it opens again, and runs `Setup.exe` with
-   `/VERYSILENT`, so the setup wizard never appears. It keeps the old version as hard links
+   `/VERYSILENT`, so the setup wizard never appears. It checks the SHA-256 of `Setup.exe` again
+   and keeps the file open, so it cannot change before or during the install. It keeps the old
+   version as hard links
    and puts it back if the install or its verification fails. A launch during the install
    exits; the helper opens the app. Linux replaces the AppImage and restarts in place.
 4. After a failed install the old version opens again and offers a retry. It does not repeat
