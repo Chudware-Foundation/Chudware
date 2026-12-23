@@ -792,8 +792,8 @@ def test_failed_download_keeps_existing_artifact(browser_mods, tmp_path):
     assert dest.read_bytes() == b"old model"
 
 
-def test_offline_mode_closes_an_open_sign_in_window(browser_mods, monkeypatch):
-    """The window was opened before the setting was turned on; nobody closes it by hand."""
+def test_network_lockdown_closes_an_open_sign_in_window(browser_mods, monkeypatch):
+    """The window was opened before the policy was turned on; nobody closes it by hand."""
     from types import SimpleNamespace
 
     from services.browser import driver

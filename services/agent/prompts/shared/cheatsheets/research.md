@@ -43,7 +43,7 @@ MPNs with distributor credentials. A price you could not fetch is "unknown", nev
 
 Failures return `{ ok:false, reason, hint }` — never a crash. `reason` ∈
 `no_provider · offline · network · rate_limited · bad_url · bad_query · not_found`;
-follow the `hint`. In **Offline mode** the tools serve only the local cache +
+follow the `hint`. Under an administrator's **network lockdown** the tools serve only the local cache +
 bundled data (`confidence:"offline"`), and a cache miss returns `reason:"offline"` — do
 not treat that as the fact being unavailable in general, only offline right now.
 

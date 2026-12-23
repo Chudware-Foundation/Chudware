@@ -4753,6 +4753,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });
+  st.docMirror.setStudiesOnlyCallback([&st](const std::string &docId, int from, int to) {
+    if (st.committedMeshDocId == docId && st.committedMeshRevision == from)
+      st.committedMeshRevision = to;
+  });
   st.docMirror.setStaleResyncCallback([&st]() {
     st.toast(ui::ToastLevel::Warn,
              "Model changed — action was discarded, try again");
@@ -7947,7 +7951,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const ImGuiConfigFlags configFlags = io.ConfigFlags;
       if (chrome::ownsPointer())
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImVector<ImGuiInputEvent> &queued = ImGui::GetCurrentContext()->InputEventsQueue;
+      const int queuedBefore = queued.Size;
       ImGui_ImplGlfw_NewFrame();
+      // The backend reads the desk's own mouse here; moving it must not steer a scripted run.
+      if (shot)
+        queued.resize(queuedBefore);
       io.ConfigFlags = configFlags;
     }
     static ImVec2 lastDisplaySize;

@@ -2330,8 +2330,7 @@ def register_ecad_airflow_tools(mcp) -> None:
 
             reason = not_ready(
                 "OpenFOAM",
-                "OpenFOAM not available (run "
-                "`python -m tools.provision_openfoam --install`)",
+                "OpenFOAM not available (install the official v2412 package from openfoam.com)",
             )
             return _dumps(
                 sh.attach(

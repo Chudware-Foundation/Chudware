@@ -6198,7 +6198,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "skipped": True,
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           "Run `python -m tools.provision_openfoam --install`.")
+                                           "Install the official v2412 package from openfoam.com.")
                         + " The coarse LBM run_cfd_flow still works.",
                     }
                 )

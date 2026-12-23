@@ -1,4 +1,4 @@
-"""Windows process identities and descendant snapshots, without probing unrelated tokens."""
+"""Windows process identities, descendant snapshots and standard handles."""
 from __future__ import annotations
 
 import ctypes
@@ -27,11 +27,30 @@ def _kernel():
         "GetProcessTimes": (w.BOOL, [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4),
         "WaitForSingleObject": (w.DWORD, [w.HANDLE, w.DWORD]),
         "CloseHandle": (w.BOOL, [w.HANDLE]),
+        "SetStdHandle": (w.BOOL, [w.DWORD, w.HANDLE]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(kernel, name)
         function.restype, function.argtypes = result, arguments
     return kernel
+
+
+def sync_std_handle(fd: int) -> None:
+    """After ``os.dup2`` onto standard stream *fd*, point the process's standard handle at it.
+
+    The C runtime does that itself only in a program it knows to be a console one, which
+    python.exe is and the release sidecars (packaging/launcher/sidecar_launcher.c) are not.
+    There the standard handle keeps the number ``dup2`` closed, and every child started
+    without that stream named fails with "The handle is invalid", unless the number happens
+    to have been reused. Does nothing on other systems.
+    """
+    if os.name != "nt":
+        return
+    import msvcrt
+
+    # STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE are -10, -11 and -12.
+    if not _kernel().SetStdHandle((-10 - fd) & 0xFFFFFFFF, msvcrt.get_osfhandle(fd)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def process_start(pid: int) -> int | None:

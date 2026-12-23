@@ -351,7 +351,7 @@ def test_a_repository_that_uses_git_lfs_still_works(git_repo):
     assert not gitscm.status(str(git_repo))["ok"]
 
 
-def test_offline_mode_reaches_git(git_repo, monkeypatch):
+def test_network_lockdown_reaches_git(git_repo, monkeypatch):
     from services.net import egress
 
     monkeypatch.setattr(egress, "locked", lambda: True)

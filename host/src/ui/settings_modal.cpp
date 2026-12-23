@@ -4420,8 +4420,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
                 helpMarker("Local model that marks sensitive text for Chudware's own text scrub. It does not "
-                           "decide what leaves this computer: \"Sensitive data: local AI model only\" "
-                           "and Offline mode, under Behavior, do that.");
+                           "decide what leaves this computer: \"Sensitive data: local AI model only\", "
+                           "under Behavior, does that.");
             } else if (std::strcmp(key, "sketch2d") == 0) {
                 helpMarker("2D specialist: sketches, ECAD drawings, and other planar work. "
                            "Does not build 3D solids — model3d delegates sketch jobs here.");
@@ -4641,38 +4641,24 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        {
-            const bool forced = chudware::agent::machine_network_locked();
-            bool offline = forced || settings.offlineMode;
-            if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &offline,
-                                  "Chudware contacts this computer only: local models, no updates, "
-                                  "downloads, vendor sites or web pages. Restart Chudware after "
-                                  "changing it.",
-                                  !forced, "Set by your organization.",
-                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x))) {
-                settings.offlineMode = offline;
-                changed = true;
-            }
-        }
-
-        ImGui::TableNextColumn();
         sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
                           "Show the AI's reasoning steps inline in the conversation "
                           "(this session only).");
 
         ImGui::TableNextColumn();
         {
-            bool redact = std::strcmp(settings.complianceMode, "redact") == 0;
-            if (sessionFlag("h_redact", privacyLabel, &redact)) {
-                std::memset(settings.complianceMode, 0, sizeof(settings.complianceMode));
-                std::strncpy(settings.complianceMode, redact ? "redact" : "off",
-                             sizeof(settings.complianceMode) - 1);
+            const bool forced = chudware::agent::machine_network_locked();
+            bool localOnly = forced || std::strcmp(settings.complianceMode, "off") != 0;
+            if (ui::kit::checkbox("h_redact", privacyLabel, &localOnly, nullptr, !forced,
+                                  "Set by your organization.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth))) {
+                std::snprintf(settings.complianceMode, sizeof(settings.complianceMode), "%s",
+                              localOnly ? "redact" : "off");
                 saveSettings(st.settings);
             }
             helpMarker("Chudware's AI features use only a model on this computer. Without one they "
                        "stop and say so. Nothing is rewritten or removed from your text. Web and "
-                       "vendor lookups, updates and other network features still work: use Offline "
-                       "mode to stop those too.");
+                       "vendor lookups, updates and other network features still work.");
         }
         if (adv) {
             ImGui::TableNextColumn();
@@ -4908,7 +4894,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "stages (spatial awareness), while the command model above plans and emits ops "
                "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
-               "Refused under Offline mode if cloud.");
+               "A cloud model is refused while \"Sensitive data: local AI model only\" is on.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");
     if (!settings.expVisionReview) return changed;
 

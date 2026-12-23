@@ -126,13 +126,13 @@ def _contact_result(tools: dict, out: dict) -> dict:
 
 
 def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
-             plasticity: dict = None) -> dict:
+             plasticity: dict = None, mesh_size_mm: float = 6.0) -> dict:
     return json.loads(tools["run_fea_contact"](
         fixtures=["bottom"],
         load={"face": "top", "force": [0.0, 0.0, fz]},
         material="steel",
         max_gap_mm=0.2,
-        mesh_size_mm=6.0,
+        mesh_size_mm=mesh_size_mm,
         doc_id=doc,
         vtu_path=vtu,
         plasticity=plasticity,
@@ -398,13 +398,12 @@ def test_plasticity_caps_the_seat_stress_and_reports_its_state(tools, tmp_path):
     assert 0.0 < pl["plastic_fraction"] <= 1.0, pl
     assert pl["plastic_volume_mm3"] > 0.0, pl
 
-    # The observable difference from the elastic run: the stress is BOUNDED by the flow
-    # stress the law admits, where the elastic answer is not bounded by anything.
+    # The stress is BOUNDED by the flow stress the law admits. It is not compared with the
+    # elastic peak here: equilibrium alone holds a plain seat at F/A = 10 MPa, yielded or
+    # not, so the two peaks differ only by mesh noise. The drilled stack below compares them.
     flow = SOFT_YIELD_MPA + HARDENING_MPA * pl["max_equivalent_plastic_strain"]
     plastic_peak = out["summary"]["max_von_mises_raw_mpa"]
-    elastic_peak = elastic["summary"]["max_von_mises_raw_mpa"]
     assert plastic_peak <= flow * 1.02, (plastic_peak, flow)
-    assert plastic_peak < elastic_peak, (plastic_peak, elastic_peak)
     # Still a contact solve, still in equilibrium, and the load still crosses the seat.
     assert out["contact"]["converged"] is True, out["contact"]
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
@@ -415,6 +414,31 @@ def test_plasticity_caps_the_seat_stress_and_reports_its_state(tools, tmp_path):
     # engine's own sim_run_static reply is where equivalent_plastic_strain[] lives.)
     assert out["vtu_path"] == vtu, out.get("vtu_path")
     assert "equivalent_plastic_strain" in Path(vtu).read_text()
+
+
+def test_yielding_caps_a_stress_peak_the_elastic_run_overstates(tools):
+    # A hole across the upper block concentrates the stress, so yielding has a peak to cap.
+    # (Stress next to the fixture is left out of the summary, which rules out the lower one.)
+    doc = _stacked_boxes(tools, "contact_live_plastic_hole")
+    drilled = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Hole", "mode": "cut", "axis": [0, 1, 0],
+            "at": [0, 0, 10.0 + GAP_MM], "params": {"radius": 3, "height": 30}}},
+    ]))
+    assert drilled.get("ok"), drilled
+    elastic = _contact(tools, doc, -FORCE_N, mesh_size_mm=3.0)
+    assert elastic.get("ok"), elastic.get("error")
+    out = _contact(tools, doc, -FORCE_N, plasticity={
+        "yield_mpa": SOFT_YIELD_MPA, "hardening_mpa": HARDENING_MPA, "max_increments": 6,
+    }, mesh_size_mm=3.0)
+    assert out.get("ok"), out.get("error")
+    elastic_peak = elastic["summary"]["max_von_mises_raw_mpa"]
+    plastic_peak = out["summary"]["max_von_mises_raw_mpa"]
+    flow = SOFT_YIELD_MPA + HARDENING_MPA * out["plasticity"]["max_equivalent_plastic_strain"]
+    # The hole must really concentrate the stress above the net section's 4000 / (20 * 14).
+    assert elastic_peak > 1.5 * FORCE_N / (20.0 * 14.0), elastic_peak
+    assert plastic_peak <= flow * 1.02, (plastic_peak, flow)
+    assert plastic_peak < 0.85 * elastic_peak, (plastic_peak, elastic_peak)
 
 
 def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools):

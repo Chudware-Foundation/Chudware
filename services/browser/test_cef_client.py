@@ -127,7 +127,7 @@ def test_client_singleton():
     assert cef_client.client() is cef_client.client()
 
 
-def test_offline_mode_does_not_use_a_helper_that_is_already_running(monkeypatch, tmp_path):
+def test_network_lockdown_does_not_use_a_helper_that_is_already_running(monkeypatch, tmp_path):
     """The helper outlives the app that started it, and its local socket is not a
     network address the lock refuses."""
     asked = []

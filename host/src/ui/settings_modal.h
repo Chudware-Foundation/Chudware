@@ -64,7 +64,7 @@ void beginExternalProviderSignIn(AppState& state, const std::string& provider);
 ExternalProviderSignInStatus pollExternalProviderSignIn(AppState& state);
 
 // Settings -> AI -> Behavior "Session knobs": the full run-behavior grid (plan/subagent/
-// advisor preferences, proactive advisor/vision/offline/thoughts/redact flags, chat
+// advisor preferences, proactive advisor/vision/thoughts/local-model-only flags, chat
 // display). Shared verbatim by the AI-tab command center's Options view (ai_workspace.cpp) so
 // both surfaces read/write the exact same config.json fields — no duplicate widget code.
 // Returns true if any Settings field changed this frame; EVERY caller must saveSettings() on

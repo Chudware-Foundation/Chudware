@@ -77,7 +77,7 @@ def test_provider_for_tier_xai_no_creds_raises_mission_auth_error(monkeypatch):
     monkeypatch.setattr(sub_auth, "load_credential", lambda *_a, **_k: None)
 
     with pytest.raises(MissionAuthError) as ei:
-        provider_for_tier("xai:grok-4-5", cfg={"offline_mode": False})
+        provider_for_tier("xai:grok-4-5", cfg={"compliance_mode": "off"})
     err = ei.value
     assert err.code == "auth_missing"
     assert "xai-sub" in err.tried and "xai" in err.tried
