@@ -829,6 +829,39 @@ TEST_CASE("a round outline is measured to where it really ends") {
     }
 }
 
+TEST_CASE("a covered line ends exactly where the part above it begins") {
+    const auto feature = [](const char* type, json params) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type}, {"params", params}}}};
+    };
+    const std::string part = doc::doc_new("part", "Covered").at("doc_id");
+    // Above a 100 x 60 plate: a cylinder over its lower edge and a ball over its upper one.
+    doc::doc_apply_ops(part, -1, json::array({
+        feature("box", {{"length", dimv(100)}, {"width", dimv(60)}, {"height", dimv(10)}}),
+        feature("cylinder", {{"radius", dimv(7)}, {"height", dimv(10)}, {"at", {13.3, -28, 40}},
+                             {"axis", {0, 0, 1}}, {"mode", "new"}}),
+        feature("sphere", {{"radius", dimv(9)}, {"at", {-20, 31, 40}}, {"mode", "new"}})}), false);
+    const std::string did = doc::drawing_new(json::object(), json::object(), "", part).at("doc_id");
+    const std::string vid = doc::drawing_add_view(did, "base", "top", "s1", 1.0,
+                                                  json::array({150.0, 150.0}), nullptr).at("view_id");
+    const json full = doc::drawing_get(did);
+    const auto ends_at = [&](double x, double y) {
+        double nearest = 1e9;
+        for (const json& line : find_view(full, vid)->at("visible"))
+            if (line.size() == 2)
+                for (const json& at : line)
+                    nearest = std::min(nearest, std::hypot(at[0].get<double>() - 150.0 - x,
+                                                           at[1].get<double>() - 150.0 - y));
+        return nearest;
+    };
+    const double cylinder = std::sqrt(49.0 - 4.0), ball = std::sqrt(81.0 - 1.0);
+    for (const double side : {-1.0, 1.0}) {
+        CHECK(ends_at(13.3 + side * cylinder, -30.0) < 1e-4);
+        CHECK(ends_at(-20.0 + side * ball, 30.0) < 1e-4);
+    }
+    CHECK(doc::drawing_close(did));
+    CHECK(doc::doc_close(part));
+}
+
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
     CoveredPlate p;
     const std::string callout = doc::drawing_add_callout(

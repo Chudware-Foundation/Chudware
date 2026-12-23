@@ -13,6 +13,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_XY.hxx>
 
 #include <array>
 #include <vector>
@@ -25,18 +26,20 @@ struct HidingMesh {
         std::array<gp_Pnt, 3> corners;  // counter-clockwise seen from outside the solid
         int piece;
         int face;  // in `faces`
+        std::array<gp_XY, 3> uv;  // of the corners on a freeform face
     };
     std::vector<Triangle> triangles;
     std::vector<TopoDS_Face> faces;  // the exact ones
+    std::vector<int> face_piece;     // [face]
     // Each solid of each body is a piece; faces of a body outside any solid form another.
     struct Piece {
         bool solid;         // it encloses a volume
         double deflection;  // how far its triangles may be off its surfaces, mm
     };
     std::vector<Piece> pieces;
-    using Pieces = NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>;
-    std::vector<Pieces> face_piece;  // [body] of each face
-    bool complete = true;            // false when a piece could not be meshed at all
+    using Faces = NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>;
+    std::vector<Faces> face_index;  // [body] in `faces`, of each of its faces
+    bool complete = true;           // false when a piece could not be meshed at all
 };
 
 HidingMesh hiding_mesh(const std::vector<TopoDS_Shape>& shapes);
