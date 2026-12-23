@@ -1636,7 +1636,7 @@ if(CHUDWARE_WITH_OCCT)
     # was refused.
     if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
       add_test(NAME mesher_contact_reduced COMMAND test_mesher_advanced
-        "-tc=contact: a sub-mm interface*" "-sc=a plate pushed off its seat*")
+        "-tc=contact: a sub-mm interface*" "-sc=an 8 GiB*,a plate pushed off its seat*")
       set_tests_properties(mesher_contact_reduced PROPERTIES PROCESSORS 2 TIMEOUT 900
         ENVIRONMENT "CHUDWARE_FEA_SOLVER=ldlt" ENVIRONMENT_MODIFICATION "${_fea_envmod}")
     endif()

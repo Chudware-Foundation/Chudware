@@ -829,7 +829,7 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert out.get("ok"), out.get("error")
 
     joint = out["bolts"]
-    assert joint["verdict"] == "pass", joint
+    assert joint["verdict"] == "draft", joint  # linear elements: no pass from this mesh
     result, face = joint["bolts"][0], joint["clamped_faces"][0]
     preload = picked["data"]["fea_bolt"]["preload_n"]
     assert abs(result["preload_n"] - preload) < 1e-3 * preload, result

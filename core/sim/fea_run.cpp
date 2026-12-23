@@ -5945,7 +5945,7 @@ static nlohmann::json fea_run_static_impl(
                 "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, so the peak "
                 "stress there keeps rising with a finer mesh and neither it nor the factor of "
                 "safety from it is a real figure. %.4g mm away from those edges the peak is %.4g "
-                "MPa. Movement and contact forces are not affected. A real edge is rounded: model "
+                "MPa. A real edge is rounded: model "
                 "its radius to judge the stress there, or a closer fit to stop the part tilting",
                 100.0 * fraction, away, peak);
             if (!out.contains("warnings") || !out["warnings"].is_array())
