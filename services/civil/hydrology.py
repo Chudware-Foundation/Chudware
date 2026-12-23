@@ -25,8 +25,9 @@ from .schema import refuse_unknown
 
 _G = 9.80665
 _TR55 = "USDA SCS TR-55, Urban Hydrology for Small Watersheds (1986), chapters 2–3"
-_NEH16 = "USDA NRCS NEH Part 630, Chapter 16 (March 2007), Table 16-1, Appendix 16A, eqs. 16-1/16-2; https://hydrocad.net/neh/630ch16.pdf"
+_NEH16 = "USDA NRCS NEH Part 630, Chapter 16 (March 2007), Table 16-1, Appendix 16A, eqs. 16-1/16-2; https://directives.nrcs.usda.gov/sites/default/files2/1720461096/Chapter%2016%20-%20Hydrographs.pdf"
 _UH_STEP_TC = 0.133  # longest unit hydrograph duration as a fraction of Tc, NEH 630 ch. 16
+_SCS_STEP = 360  # step of the USDA storm tables, s
 CATCHMENT_KEYS = {"outlet", "area_m2", "runoff_coeff", "cn", "imperv_pct", "polygon", "tc_s", "tc_segments",
                   "ia_ratio", "peak_rate_factor", "paved", "cn_basis"}
 _OUTLET_KEYS = {"rating_curve": {"stage_discharge"}, "orifice": {"cd", "diameter_m", "invert_m"},
@@ -413,11 +414,40 @@ def nrcs_unit_hydrograph(area_m2, tc_s, dt_s, peak_rate_factor=484):
                    normalization_factor=normalization, warnings=warnings, assumptions=assumptions)
 
 
+# Percent below and above the TR-55 graphical method (Table F-1) that computed SCS storm peaks reached for
+# time of concentration under 0.2 h, 0.2 to 1 h and 1 to 10 h; the last pair is for rain steps over 6 min.
+# Measured for all four types with peak rate factor 484; benchmarks/civil/verify_civil.py repeats it.
+_SCS_BANDS = ((0.1, ((24, 8), (16, 14), (16, 11), (21, 12))),   # initial loss below 0.1 of the rain; TR-55 uses its 0.1 row
+              (0.3, ((8, 12), (4, 15), (8, 7), (14, 6))),
+              (0.5, ((7, 40), (5, 25), (6, 35), (12, 35))))
+
+
+def _scs_peak_note(tc, loss, dt, prf):
+    """How far an SCS storm peak can be from the TR-55 graphical method, or that it has no check."""
+    if tc < 360 or tc > 36000 or loss > 0.5 + 1e-9 or prf != 484:
+        return ("This SCS storm peak has no check behind it: the TR-55 graphical method covers a time of concentration of 0.1 to 10 h, "
+                "an initial loss up to 50 % of the rain and a peak rate factor of 484.")
+    bands = next(b for limit, b in _SCS_BANDS if loss < limit - 1e-9 or limit > 0.1 and loss <= limit + 1e-9)
+    low, high = bands[3 if dt > _SCS_STEP else 0 if tc < 720 else 1 if tc < 3600 else 2]
+    return (f"This SCS storm peak can be {low} % below to {high} % above the TR-55 graphical method, for a time of concentration of "
+            f"{tc / 60:.3g} min and an initial loss of {100 * loss:.3g} % of the rain. Both methods are approximate.")
+
+
+def _scs_fractions(kind, t):
+    """Cumulative share of the 24-hour rain at the times ``t``, from the USDA table."""
+    table = _tables()["storms"]
+    if kind not in table:
+        raise CivilError("unsupported_storm", kind=kind)
+    if t[-1] != table["duration_s"]:
+        raise CivilError("unsupported_scs_duration", "SCS I/IA/II/III tables are 24-hour distributions")
+    return np.interp(t, np.arange(len(table[kind])) * table["time_step_s"], table[kind])
+
+
 def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, idf=None):
     """SCS 24-hour mass curves or IDF alternating blocks (HDS-2 §6.2.2).
 
-    SCS storms require exactly 24 hours; published 30-minute ordinates are
-    interpolated linearly, not stretched or replaced by proprietary curves.
+    SCS storms require exactly 24 hours; the USDA 6-minute ordinates are
+    interpolated linearly, not stretched or replaced by fitted curves.
     IDF input is {table: <idf table>, return_period_yr: ...}; the table can also
     directly carry return_period_yr. Total block depth is scaled to the explicit
     depth_mm, and that scale is reported; this is a temporal shape assumption.
@@ -429,18 +459,13 @@ def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, 
     warnings, assumptions = [], []
     scaling = 1.0
     if kind.startswith("scs_type_"):
-        table = _tables()["storms"]
-        if kind not in table:
-            raise CivilError("unsupported_storm", kind=kind)
-        if t[-1] != table["duration_s"]:
-            raise CivilError("unsupported_scs_duration", "SCS I/IA/II/III tables are 24-hour distributions")
-        fractions = table[kind]
-        cumulative = np.interp(t, np.arange(len(fractions)) * table["time_step_s"], fractions) * depth
+        cumulative = _scs_fractions(kind, t) * depth
         incremental = np.diff(cumulative)
-        reference = _tables()["provenance"]["storms_i_ia" if kind in ("scs_type_i", "scs_type_ia") else "storms_ii_iii"]
-        assumptions.append("Linear interpolation of the published 30-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
-        warnings.append("The published table has one value per 30 min, so the peak burst inside its half hour is averaged out. "
-                        "Peak flows for short times of concentration come out too low; a runoff hydrograph states by how much.")
+        reference = _tables()["provenance"]["storms"]
+        assumptions.append("Linear interpolation of the USDA 6-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
+        if dt_s > _SCS_STEP:
+            warnings.append(f"The step of {dt_s / 60:.3g} min is longer than the 6 min of the storm table, so the burst at the peak is "
+                            "averaged out and peak flows come out too low. Use dt_s of 360 or less.")
     elif kind == "idf_alternating_block":
         if not isinstance(idf, dict):
             raise CivilError("idf_required")
@@ -530,13 +555,17 @@ def runoff_hydrograph(catchment, storm, dt_s):
         warnings.append(f"Tc of {tc / 60:.3g} min is below the 0.1 h (6 min) minimum of TR-55; peak flow is outside the range that method was checked for.")
     published = str(storm.get("kind", "")).startswith("scs_type_")
     if published:
-        # Largest shortfall against the TR-55 graphical method (Types I, IA, II, III; Tc 0.1 to 5 h; Ia/P 0.1).
-        low = next(pct for limit, pct in ((1800, 47), (3600, 22), (math.inf, 12)) if tc < limit)
-        warnings.append(f"PEAK FLOW MAY BE TOO LOW by up to {low} % for this time of concentration ({tc / 60:.3g} min): the SCS storm "
-                        "table has only one value per 30 min. For a design flow use the TR-55 graphical method, or give rainfall "
-                        f"at steps of {0.25 * tc / 60:.3g} min or less (storm_kind idf_alternating_block).")
-        if cn_result["initial_abstraction_mm"] > 0.35 * float(rainfall.sum()):
-            assumptions.append("Initial abstraction is over 35 % of the rain. Near 50 % these peaks run up to 40 % above the TR-55 graphical method.")
+        total = float(rainfall.sum())
+        if not np.allclose(rainfall, np.diff(_scs_fractions(storm["kind"], t)) * total, rtol=0, atol=1e-6 * total):
+            raise CivilError("storm_table_mismatch", "This rainfall is not the SCS storm it names: it was edited, or made by a version "
+                             "with coarser storm tables. Make it again with design_storm, or leave out kind if it is your own rainfall.")
+        if dt > _SCS_STEP and dt > 0.25 * tc:
+            raise CivilError("storm_step_too_coarse", f"A step of {dt / 60:.3g} min averages out the burst of an SCS storm and the peak flow "
+                             f"could be as low as half. For a time of concentration of {tc / 60:.3g} min use dt_s of "
+                             f"{max(_SCS_STEP, 0.25 * tc):.0f} or less.", max_dt_s=max(_SCS_STEP, 0.25 * tc))
+        loss = cn_result["initial_abstraction_mm"] / total if total else 0.0
+        if total:
+            warnings.append(_scs_peak_note(tc, loss, dt, catchment.get("peak_rate_factor", 484)))
     if dt > 0.25 * tc and not published:
         warnings.append(f"The rainfall step of {dt / 60:.3g} min is too long for a time of concentration of {tc / 60:.3g} min: short bursts "
                         "are averaged out and the peak flow is too low (by up to about 35 % when the step equals Tc, and more beyond that). "

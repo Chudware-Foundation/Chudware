@@ -1569,14 +1569,14 @@
       "name": "libredwg",
       "title": "LibreDWG",
       "platform": "linux-x86_64",
-      "version": "0.14",
+      "version": "0.15",
       "license": "GPL-3.0-or-later",
       "homepage": "https://www.gnu.org/software/libredwg/",
-      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-1/libredwg-0.14-source.tar",
-      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-1/libredwg-0.14-linux-x86_64.tar.xz",
-      "sha256": "762579c14b5d6d99fd6edaa888e933d5e315f27e0bfdbffe0b1e679be6c71b75",
-      "size": 3227248,
-      "unpacked": 14882761,
+      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-3/libredwg-0.15-source.tar",
+      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-3/libredwg-0.15-linux-x86_64.tar.xz",
+      "sha256": "028272bf16ebdeadecf36c76d212ffeccaeec9512c44c7622b5bd22b450a51f9",
+      "size": 4838004,
+      "unpacked": 21921345,
       "archive": "tar.xz",
       "bin": [
         "bin"
@@ -1585,7 +1585,7 @@
         "bin/dwg2dxf",
         "--version"
       ],
-      "check_ok": "0.14",
+      "check_ok": "0.15",
       "commands": [
         "dwg2dxf"
       ],

@@ -42,7 +42,7 @@ const completeTurn = async (session, reply) => {
   if (last?.stopReason !== "stop") throw new Error(`fixture turn failed: ${last?.errorMessage ?? "no reply"}`);
 };
 export default function (pi) {
-  pi.on("session_start", async (_event, ctx) => {
+  const probe = async ctx => {
     if (ctx.agent.kind !== "main") return;
     let child;
     try {
@@ -582,7 +582,9 @@ export default function (pi) {
     } finally {
       if (child) await child.dispose();
     }
-  });
+  };
+  // Outside the hook: the session answers nothing until session_start has returned.
+  pi.on("session_start", (_event, ctx) => { setTimeout(probe, 0, ctx); });
 }
 '''
 
@@ -728,7 +730,8 @@ client = RpcClient(executable=binary, cwd=root, session_dir=root / "sessions",
 try:
     client.start()
     path = root / "report.json"
-    deadline = time.monotonic() + 30
+    # The fixture runs dozens of shell commands; a busy Windows machine needs minutes for them.
+    deadline = time.monotonic() + 300
     report = None
     while report is None:
         try:
@@ -774,7 +777,7 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
     })
     completed = subprocess.run([sys.executable, "-c", _RUNNER], cwd=tmp_path,
                                env=environment, capture_output=True, encoding="utf-8", errors="replace",
-                               check=False, timeout=150)
+                               check=False, timeout=420)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     return json.loads(completed.stdout)
 

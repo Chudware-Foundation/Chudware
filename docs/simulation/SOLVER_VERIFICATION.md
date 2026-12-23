@@ -853,8 +853,10 @@ shapes, deep hollow sections that could twist, other steels and wood grades, woo
 
 | Case | Compared with | Result |
 |---|---|---|
-| Storm runoff peak, Types I, IA, II and III, time of concentration 0.1 to 5 h, initial loss a tenth of the rain | TR-55 graphical method (Table F-1) | **Up to 47 % low** below half an hour, 22 % low below one hour, 12 % low above; never more than 3 % high. The result says so |
-| TR-55 example 4-1 | 345 cfs | 320 cfs, 7 % low |
+| Storm tables, Types I, IA, II and III, every 6 minutes | Read from USDA's own WinTR-20 program. IA and II against the Washington State road manual, III against the Victoria, Texas, drainage manual | same to the three printed digits. No second printed table was found for Type I |
+| Storm runoff peak, all four types, time of concentration 0.1 to 10 h, initial loss 0.1 to 0.3 of the rain | TR-55 graphical method (Table F-1) | **8 % low to 15 % high** |
+| The same, initial loss 0.35 to 0.5 of the rain | same | 7 % low to 40 % high; the worst is Type I at 0.4 |
+| TR-55 example 4-1 | 345 cfs | 333 cfs, 4 % low |
 | Critical buckling pressure of a buried iron pipe | DIPRA worked example (2022) | within 0.2 % |
 | Buckling limit and total outside pressure, separate case | Hand calculation | same to four digits |
 | Water networks over time, 30 random loops, 180 hours | The pipe law on every pipe and the flow balance at every node, worked separately | head loss within 0.002 % and flows balance to 1e-13 m³/s |
@@ -865,16 +867,23 @@ shapes, deep hollow sections that could twist, other steels and wood grades, woo
 | Earthwork volume between surfaces | Random sampling | inside the sampling error |
 | Thrust on a bend | DIPRA method, over the outside diameter | same to four digits; it was up to 24 % low before, because the bore was used |
 
-The storm peaks are low because the storm tables in use have one value per half hour, which averages out
-the burst at the peak. The band is a measured spread between two approximate methods, not an error against measured
-floods, at an initial loss of a tenth of
-the rain. At three tenths the same limits hold; at half the rain the peak can instead be 40 % too high, and the result says so. The two methods differ by design: the graphical
-one is itself a curve fitted to computed hydrographs.
+The storm band is a measured spread between two approximate methods, not an error against measured floods. The
+graphical method is itself a curve fitted to computed hydrographs. In percent, for rain steps of 6 minutes or less:
+
+| Initial loss, share of the rain | Time of concentration under 0.2 h | 0.2 to 1 h | 1 to 10 h |
+|---|---|---|---|
+| Under 0.1 (TR-55 uses its 0.1 curve) | 24 low to 8 high | 16 low to 14 high | 16 low to 11 high |
+| 0.1 to 0.3 | 8 low to 12 high | 4 low to 15 high | 8 low to 7 high |
+| Over 0.3, to 0.5 | 7 low to 40 high | 5 low to 25 high | 6 low to 35 high |
+
+Each result states its own band. Longer rain steps flatten the peak: up to a quarter of the time of concentration
+they are allowed, with up to 21 % low; beyond that the run is refused. Outside the ranges above there is nothing
+to compare with, and the result says so.
 
 Until this check, several results could look safe when they were not: buckling counted only pressure the user
 typed in, a surcharged or flooded sewer raised no failure, sewers of 48 in and more were held to 2 ft/s
 instead of the 3 ft/s of the Ten States Standards, an unconverged water network could pass, and the
-thrusts above were too low. Storm peaks are still too low, but no longer without a warning. Results saved by an older version must be run again before they can
+thrusts above were too low. Storm peaks were up to 47 % low because the storm tables had one value per half hour. Results saved by an older version must be run again before they can
 be used as evidence or passed to a stress study.
 
 ### Bolts, gears, bearings, shafts and springs
@@ -988,7 +997,7 @@ How far each solver can be relied on today:
 | openEMS (full-wave S-parameters and antenna S11) | Exact guides, moment method, three measured patches, section 4 | Straight guides, irises and board antennas like those tested. Repeat an unusual shape with a finer `refine`. Set up by the Windows installer only; on Linux it must be built. Radiated emissions, vias, connectors and enclosures are not covered |
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
-| Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater. **Do not size on an SCS storm peak**: it can be 47 % low. Give your own rainfall at steps of a quarter of the time of concentration or less |
+| Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater, and the band stated in the result on an SCS storm peak. Give your own rainfall at steps of a quarter of the time of concentration or less |
 | Buried pipe, sewers and fitting thrust | Published worked examples and hand calculation, section 4 | Design work with your own soil values. Cover is checked along the whole reach. Joints, bending along the pipe and pressure rating are not checked, and a row marked "not checked" is not a pass |
 | Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
 | Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |

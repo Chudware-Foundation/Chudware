@@ -174,7 +174,7 @@ def persist(doc_id: Optional[str], entry: dict) -> dict:
 
 
 # Raised when a fix changes what a stored result's numbers or verdicts mean.
-RESULT_REVISION = 3
+RESULT_REVISION = 4
 
 
 def require_current(result: dict, key: str) -> dict:
