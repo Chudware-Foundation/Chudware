@@ -228,6 +228,47 @@ def test_a_bad_build_gives_way_to_the_one_setup_installed(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_a_build_without_the_heat_solver_gives_way_or_says_so(tmp_path, monkeypatch):
+    """The linux-tools-2 package has no chtMultiRegionSimpleFoam; the run ended in "command not found"."""
+    from services.sim import openfoam
+
+    solver, purpose = "chtMultiRegionSimpleFoam", "heat in solids and air together"
+    lacking = _stub_install(tmp_path / "tools/openfoam" / fr._MANAGED_PROJECT)
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(lacking))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    others = []
+    monkeypatch.setattr(fr.LinuxRunner, "_bashrc_candidates",
+                        staticmethod(lambda root=None: [Path(r) / "etc/bashrc" for r in ([root] if root else others)]))
+    checked = _checked_by(monkeypatch, lambda root: "wrong" not in root)
+
+    # Nothing else, and then only a copy that has the solver but computes wrongly: refuse before meshing.
+    wrong = _stub_install(tmp_path / "wrong")
+    good = _stub_install(tmp_path / "good")
+    for root in (wrong, good):
+        (root / "bin" / solver).write_text("#!/bin/sh\n")
+        (root / "bin" / solver).chmod(0o755)
+    ran = []
+    monkeypatch.setattr(fr.LinuxRunner, "run", lambda self, case, app, *a, **k: ran.append(app))
+    monkeypatch.setattr("services.sim.foam_cht.build_cht_case",
+                        lambda *a, **k: types.SimpleNamespace(app=solver, solid_regions=("s",)))
+    for found in ([], [str(wrong)]):
+        others[:] = found
+        runner = fr.LinuxRunner()
+        monkeypatch.setattr(openfoam, "get_runner", lambda: runner)
+        with pytest.raises(fr.MissingSolver, match=r"^This OpenFOAM .* has no solver for heat in solids and air"):
+            openfoam.run_openfoam_cht("part.stl", (1, 0, 0), 2.0, "coarse", None, 0.0, 0.0, "air", {})
+    assert ran == []
+
+    others[:] = [str(wrong), str(good)]
+    runner = fr.LinuxRunner()
+    chosen = runner.with_program(solver, purpose)
+    assert chosen._bashrc == str(good / "etc/bashrc") and checked[-1] == str(good)
+    assert runner._bashrc == str(lacking / "etc/bashrc")            # airflow keeps setup's copy
+    assert runner.with_program("simpleFoam", purpose) is runner
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
 def test_a_good_build_is_checked_once_until_its_library_changes(tmp_path, monkeypatch):
     root = _stub_install(tmp_path / "of")
     library = root / "libturbulenceModels.so"

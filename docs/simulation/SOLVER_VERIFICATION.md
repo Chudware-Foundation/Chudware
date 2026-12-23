@@ -688,7 +688,8 @@ program that setup installs.
 |---|---|---|
 | Decaying vortices, 16, 32 and 64 cells | Exact | 2.5, 0.63 and 0.16 %: second order, as the method predicts |
 | Force on a body | Momentum lost by the air | within 0.1 % |
-| Drag of a sphere (Re 1 to 1000), a cube (Re 5 to 200) and a long cylinder (Re 100) | Published correlations; one published value for the cylinder | -3.9 to +9.4 %. At Re 5, 20 and 50 only the finer grids were compared, not the 10 cells the tool starts from |
+| Drag of a sphere (Re 1 to 1000), a cube (Re 5 to 200) and a long cylinder (Re 100) | Published correlations; one published value for the cylinder | -3.9 to +9.4 % |
+| The same through the tool, on the cells it picks itself: sphere Re 0.64 to 50, cube Re 5 to 50 | Schiller and Naumann; Saha | +1.2 to +5.6 % |
 | Drag of two spheroids and a round-ended rod at five angles, Re 10 to 1000 | Published fits to another lattice-Boltzmann program | -5.8 to +11.8 %. At Re 1000, 6 of the 15 positions were refused and have no number |
 | Lift of the same shapes | same | -14.3 to +12.7 %. Two formulas agree for one shape; the other two have only this one |
 | Drag of discs facing the stream, Re 10 to 100 | OpenFOAM on a body-fitted mesh | -4.2 to +8.2 % |
@@ -706,6 +707,7 @@ gives no number. At 100 000 its error neither settled nor shrank with smaller ce
 | Cube, Re 10 000 | Measured, 1.05 | Cd 1.033, 1.6 % low | 24 % |
 | Car body (Ahmed, 25 degree slant), Re 4.2 million | Measured with stilts and near the ground, 0.285 to 0.299; ours has neither | Cd 0.341, 14 to 20 % high | 40 % |
 | Wing, 6:1, 4 degrees, Re 6 million | Calculated from section data and lifting line, not measured | Cd 0.021, 54 % high (35 % of our own value); lift 9 % low | 50 %; the mesh error could not be estimated, and the result says so |
+| Wing, 6:1, NACA 0012, 4.2 and 8.3 degrees, chord Re 3.2 million | Measured, NACA Report 460, read from its graph | Cd 0.018 and 0.040, 27 to 35 % high; lift 4 to 6 % low | none: its Reynolds number on the span lies just outside the checked range |
 | Flat plate 5:1 across the flow | Measured, 1.20 | 25 to 45 % high, did not settle | none |
 
 - **An error is stated only for cases like these**: the same kind of shape, the same preset, and a Reynolds number within a
@@ -1033,7 +1035,7 @@ How far each solver can be relied on today:
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
 | Pipe flow | Compared with correlations only: straight pipe 2 to 10 % low, one 90° bend loss 65 % high | Estimates. Use published loss data for sizing |
-| Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 1 to 1000 on the width of the part, within the stated 15 %. It also accepts 0.5 to 1, which was never compared. Faster flow is refused. Lift has no label: up to 14 % off on three shapes |
+| Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |
 | Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
 | Waveguide modes | Analytic cutoffs | Rectangular guides, design work. Round guides need 160 cells or more |

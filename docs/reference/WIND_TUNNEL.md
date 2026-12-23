@@ -46,12 +46,12 @@ These run in `core/tests/test_wind_tunnel.cpp`.
 | Shape | Re | Drag error (cells over the width) |
 | --- | --- | --- |
 | sphere | 1 | +0.8% (10) / +1.2% (15) / +1.9% (20) |
-| sphere | 5 | unchecked (10) / +2.6% (15) / +3.1% (20) |
-| cube | 5 | unchecked (10) / +2.9% (15) / +1.7% (20) |
-| sphere | 20 | unchecked (10) / +5.2% (15) / +5.1% (20) |
-| cube | 20 | unchecked (10) / +3.3% (15) / +0.7% (20) |
-| sphere | 50 | unchecked (10) / +4.4% (15) / +4.0% (20) |
-| cube | 50 | unchecked (10) / +3.9% (15) / +0.4% (20) |
+| sphere | 5 | +2.2% (10) / +2.6% (15) / +3.1% (20) |
+| cube | 5 | +1.2% (10) / +2.9% (15) / +1.7% (20) |
+| sphere | 20 | +7.2% (10) / +5.2% (15) / +5.1% (20) |
+| cube | 20 | +2.8% (10) / +3.3% (15) / +0.7% (20) |
+| sphere | 50 | +8.1% (10) / +4.4% (15) / +4.0% (20) |
+| cube | 50 | +3.2% (10) / +3.9% (15) / +0.4% (20) |
 | sphere | 100 | +9.0% (10) / +2.7% (15) / +1.8% (20) |
 | cube | 100 | +3.8% (10) / +5.1% (15) / +0.7% (20) |
 | sphere | 200 | +1.0% (15) / -1.8% (22) / -2.8% (29) |
@@ -61,8 +61,22 @@ These run in `core/tests/test_wind_tunnel.cpp`.
 | sphere | 1000 | -3.9% (32) / -2.6% (48) / -2.8% (64) |
 | round cylinder, 2-D | 100 | +2.6% (16) / +1.3% (24) |
 
-*Unchecked*: the grid for fewer than 12 cells over the width was changed after these were run, and they
-have not been repeated. Finer grids did not change. Vortex shedding on 16 and 24 cells: Strouhal number
+In this table the cells of a sphere are counted over its diameter. The tool counts them over the width
+defined above, 0.785 diameters, and picks the number itself. `tunnel_study tool` runs the slowest cases
+that way, on the 10 cells the tool then uses; every one is inside the 15% it states.
+
+| Shape | Re on the diameter or side | Re on the width | Cd | Reference | Error |
+|---|---|---|---|---|---|
+| sphere | 0.64 | 0.50 | 42.75 | 41.64 | +2.7% |
+| sphere | 0.7 | 0.55 | 39.25 | 38.31 | +2.4% |
+| sphere | 5 | 3.9 | 7.150 | 6.975 | +2.5% |
+| cube | 5 | 5 | 8.185 | 8.091 | +1.2% |
+| sphere | 20 | 16 | 2.756 | 2.610 | +5.6% |
+| cube | 20 | 20 | 3.299 | 3.208 | +2.8% |
+| sphere | 50 | 39 | 1.619 | 1.538 | +5.2% |
+| cube | 50 | 50 | 1.979 | 1.917 | +3.2% |
+
+Vortex shedding on 16 and 24 cells: Strouhal number
 0.164 and 0.165 against 0.166 for the round cylinder, 0.143 and 0.144 against 0.146 for the square one.
 
 References: sphere up to Re 200, Schiller and Naumann, Cd = 24/Re (1 + 0.15 Re^0.687); sphere above

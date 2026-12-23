@@ -347,7 +347,7 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
             # Multi-solid seam: optional list of solid regions with per-solid heat sources
             # [{name, stl_path, kappa_w_mk, power_w}, ...]; overrides the single-solid form.
             solids=thermal.get("solids"), n_proc=default_ranks())
-        runner = _require_runner()
+        runner = _require_runner().with_program(info.app, "heat in solids and air together")
 
         prog("mesh", 6, "blockMesh...")
         runner.run(case_dir, "blockMesh")

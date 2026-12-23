@@ -39,6 +39,7 @@ solver's residual history can drive the live progress bar) and raises
 
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import shlex
@@ -75,6 +76,14 @@ class FoamError(RuntimeError):
         self.code = code
         self.tail = tail
         super().__init__(f"OpenFOAM '{app}' failed (exit {code})" + (f": {tail}" if tail else ""))
+
+
+class MissingSolver(FoamError):
+    """No sound OpenFOAM on this computer has the program a calculation needs."""
+
+    def __init__(self, app: str, text: str):
+        super().__init__(app, -1, text)
+        self.args = (text,)
 
 
 # --------------------------------------------------------------------------- ABC
@@ -142,6 +151,28 @@ class FoamRunner(ABC):
                 fix = (not_ready("OpenFOAM", "Chudware's setup does not install it on this system.")
                        + " Another way is to install the v2412 package from openfoam.com.")
             raise FoamError("simpleFoam", -1, f"{reason} (in {place}). {fix}")
+
+    def _has(self, app: str) -> bool:
+        """Whether the install in use has the program ``app``."""
+        return True
+
+    def with_program(self, app: str, purpose: str) -> "FoamRunner":
+        """This runner, or one for another sound install, that has ``app``; ``purpose`` is what
+        it solves, in the words of the refusal. This runner keeps its install."""
+        self.require_sound()
+        runner = self
+        while not runner._has(app):
+            other = copy.copy(runner)
+            other._refused = {**runner._refused, runner._place(): f"it has no {app}"}
+            other._sound = other._checked = False
+            try:
+                other.require_sound()
+            except FoamError:
+                raise MissingSolver(app, f"This OpenFOAM ({self._place()}) has no solver for {purpose}. "
+                                    "Update Chudware to get one that has it, or install the v2412 "
+                                    "package from openfoam.com.") from None
+            runner = other
+        return runner
 
     def _check(self) -> None:
         """Run the exact-flow check, unless this very library passed it before."""
@@ -265,6 +296,10 @@ class WslRunner(FoamRunner):
     def _sourced(self, body: str) -> str:
         """Wrap a shell body so the OpenFOAM environment is sourced first."""
         return f"source {self._bashrc} >/dev/null 2>&1; {body}"
+
+    def _has(self, app: str) -> bool:
+        return subprocess.run(self._wsl_argv(self._sourced(f"which {shlex.quote(app)}")),
+                              capture_output=True, timeout=30).returncode == 0
 
     def available(self) -> bool:
         if self._checked:
@@ -449,6 +484,11 @@ class LinuxRunner(FoamRunner):
                               capture_output=True, env=outside_env(), encoding="utf-8", errors="replace", timeout=30)
         return _library_key(Path((done.stdout or "").strip() or "/nonexistent"))
 
+    def _has(self, app: str) -> bool:
+        # Beside simpleFoam: a program of the same name elsewhere on PATH is another install's.
+        beside = f'test -x "$(dirname "$(command -v simpleFoam)")"/{shlex.quote(app)}'
+        return subprocess.run(["bash", "-c", self._setup() + beside], env=outside_env(), timeout=30).returncode == 0
+
     def _setup(self) -> str:
         """Shell text that puts this install in the environment."""
         return f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; " if self._bashrc else ""
@@ -548,6 +588,9 @@ class NativeRunner(FoamRunner):
     def _build_key(self) -> Optional[str]:
         folder = Path(self._bin_dirs[0]) if self._bin_dirs else Path()
         return _library_key(folder) or _library_key(folder.parent / "lib")
+
+    def _has(self, app: str) -> bool:
+        return (Path(self._bin_dirs[0]) / f"{app}.exe").is_file()
 
     def _child_env(self) -> dict:
         env = dict(os.environ)

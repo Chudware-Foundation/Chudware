@@ -648,8 +648,10 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   FlowCaps fc = flowCaps(st);
   if (!thermalStudy) {  // airflow runs OpenFOAM through the services worker
     fc = {capsStatus_ != 0, openfoamBlocker().empty(), ""};
-    if (fc.openfoam)
+    if (fc.openfoam) {
       fc.version = caps_["openfoam"].value("version", std::string());
+      fc.version = fc.version.substr(0, fc.version.find(" (")); // without the install folder
+    }
   }
   const bool ofAvail = fc.known && fc.openfoam;
 

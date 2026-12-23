@@ -193,6 +193,30 @@ def test_the_kind_of_shape_decides_the_model_error():
         "streamlined and lifting"
 
 
+def test_a_short_wing_at_an_angle_is_not_called_blunt():
+    """Its lift alone gives it a frontal drag of 0.23, and "blunt" stated 20 % on a drag that
+    read 27 to 34 % above NACA Report 460."""
+    from services.sim.foam_post import accuracy_notes, model_error, shape_class
+
+    wing = _info((100, 600, 22), 10460, 60000)
+    fin = _info((100, 22, 600), 10460, 60000)
+    unknown = {"cd": -1.0, "cl": -1.0}
+    for info, cl, cs in ((wing, 0.573, 0.0), (fin, 0.0, -0.573), (fin, 0.405, 0.405)):
+        kind = shape_class(info, 0.0401, cl, cs)
+        assert kind == "streamlined and lifting"
+        for share in (model_error(info, kind), None):       # inside and outside the checked range
+            notes = accuracy_notes(info, {"cd": 0.0401, "cl": cl, "layer_coverage": 95.0}, None,
+                                   unknown, kind, share)
+            assert any("lifting body reads high" in note for note in notes)
+            assert not any("5:1 plate" in note for note in notes)
+    ahmed = _info((1044, 389, 288), 112000, re=4.176e6)
+    assert shape_class(ahmed, 0.341, 0.551) == "blunt" and model_error(ahmed, "blunt") == 0.20
+    kind = shape_class(ahmed, 0.341, 2.5 * 0.341)
+    assert kind == "blunt and lifting" and model_error(ahmed, kind) is None
+    # A long bar tilted a little stays what it was.
+    assert shape_class(_info((4, 300, 60), 18000), 1.2, 1.9 * 1.2) == "long and blunt"
+
+
 def test_an_error_is_stated_only_for_what_was_compared_and_covers_it():
     """Finished runs on the shipping settings: drag and mesh error, against the reference."""
     from services.sim.foam_post import accuracy_notes, model_error

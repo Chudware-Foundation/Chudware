@@ -500,6 +500,9 @@ TEST_CASE("wind tunnel: flows outside the proven range give no force") {
     CHECK(r.drag_n == 0.0);
     CHECK(r.unsupported);
     CHECK(r.error.find("No force is reported") != std::string::npos);
+    const Body cube = box(-10, -10, -10, 10, 10, 10);
+    CHECK(run_wind_tunnel({cube.first}, {cube.second}, at_reynolds(199600, 20.0, 40)).error.find(
+              "Reynolds number 200,000 on the part's 20 mm width") != std::string::npos);
     const LbmResult creeping = run_wind_tunnel({ball.first}, {ball.second}, at_reynolds(0.1, 20.0, 40));
     CHECK_FALSE(creeping.ok);
     CHECK(creeping.error.find("creeping") != std::string::npos);

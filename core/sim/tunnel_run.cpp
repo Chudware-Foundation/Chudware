@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 namespace chudware::sim {
 namespace {
@@ -31,6 +32,16 @@ double student(int dof) {
     static const double t[] = {12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23,
                                2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09};
     return dof < 1 ? t[0] : t[std::min(dof, 20) - 1];
+}
+
+// A number of 1000 or more to three digits, as people write it: 199600 -> "200,000".
+std::string grouped(double value) {
+    const double unit = std::pow(10.0, std::floor(std::log10(value)) - 2.0);
+    char text[330];
+    std::snprintf(text, sizeof text, "%.0f", std::round(value / unit) * unit);
+    std::string s = text;
+    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), ",");
+    return s;
 }
 
 struct Plan {
@@ -293,10 +304,10 @@ TunnelResult tunnel_run(const TunnelInput& in) {
         out.unsupported = true;
         char buf[480];
         std::snprintf(buf, sizeof buf,
-                      "Reynolds number %.3g on the part's %.3g mm width is above %.0f, the limit this "
+                      "Reynolds number %s on the part's %.3g mm width is above %.0f, the limit this "
                       "built-in solver is proven to: in tests beyond it blunt bodies came out up to 31%% "
                       "off, spheres up to 20%%, and wings had several times too much drag and no usable "
-                      "lift. No force is reported. Use OpenFOAM for this flow.", reynolds, width, kMaxReynolds);
+                      "lift. No force is reported. Use OpenFOAM for this flow.", grouped(reynolds).c_str(), width, kMaxReynolds);
         out.error = buf;
         return out;
     }
