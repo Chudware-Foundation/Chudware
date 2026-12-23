@@ -198,7 +198,7 @@ def same_project(ledger_id: str, other_id: str) -> bool:
     return bool(mine and re.fullmatch(re.escape(mine[0]) + r"[A-Za-z0-9_-]+", other_id or ""))
 
 
-def _chat_deleted(log: Path, transcript: Path) -> bool:
+def chat_deleted(log: Path, transcript: Path) -> bool:
     """Whether the notes in *log* are from a chat the user deleted.
 
     Its transcript is gone, or belongs to a newer chat that was given the same id: then
@@ -218,7 +218,7 @@ def drop_deleted_chat(ledger_id: str, session_id: str, sessions_dir: str) -> Non
     """Keep a new chat from continuing the notes of a deleted chat whose id it was given."""
     log = cache_root() / "runs" / ledger_id / "ledger.jsonl"
     if (ledger_id and sessions_dir and log.is_file()
-            and _chat_deleted(log, Path(sessions_dir) / f"{session_id}.json")):
+            and chat_deleted(log, Path(sessions_dir) / f"{session_id}.json")):
         log.parent.rename(log.parent.with_name(f"{ledger_id}.deleted-{uuid.uuid4().hex[:8]}"))
 
 
@@ -237,7 +237,7 @@ def earlier_notes_text(ledger_id: str, sessions_dir: str = "") -> str:
         chat = name.split("-", 2)[2]
         try:
             if ".deleted-" in name or (
-                    sessions_dir and _chat_deleted(log, Path(sessions_dir) / f"{chat}.json")):
+                    sessions_dir and chat_deleted(log, Path(sessions_dir) / f"{chat}.json")):
                 continue
             found.append((log.stat().st_mtime, name))
         except OSError:

@@ -1721,6 +1721,16 @@ bool WorkerBridge::childAlive() {
 #endif
 }
 
+bool WorkerBridge::childGone() {
+    if (!transportReady() || !childAlive()) return true;
+#ifdef _WIN32
+    return !PeekNamedPipe(childStdoutRd_, nullptr, 0, nullptr, nullptr, nullptr);
+#else
+    struct pollfd pfd{childStdoutRd_, POLLIN, 0};
+    return ::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL));
+#endif
+}
+
 namespace {
 // A child that answered and lived this long has started properly; its loss is a first one again.
 constexpr auto kWorkerSteady = std::chrono::seconds(30);
@@ -2772,6 +2782,14 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::string attemptErr;
         result = json::object();
+        // Nothing of this call has been sent yet, so a worker that ended since the last one is
+        // replaced here even for an agent turn. Once it is sent, a turn is never sent again.
+        if (running_ && childGone()) {
+            if (const std::string loss = noteChildLost("ended while idle"); !loss.empty())
+                log().line("worker_bridge: %s child lost before %s (%s)", laneName(),
+                           method.c_str(), loss.c_str());
+            reap();
+        }
         if (!running_) {
             if (!startAllowed(userStart, result, err)) return false;
             userStart = false;

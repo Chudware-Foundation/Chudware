@@ -106,8 +106,8 @@ closes a requirement:
 - **Contact:** `run_fea_contact` meshes the document's real bodies with frictionless
   unilateral contact and optional bonded pairs. Measure the clearance before setting
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
-  `contact.tangential_force_fraction` and `resolution.mode`; `closed_fit` idealizes
-  sub-mesh clearance, it does not resolve it. No large sliding/deflection;
+  `contact.tangential_force_fraction` and `resolution.mode`; clearances
+  stay open unless `closed_fit=True`, which leaves out the clearance and any tilt within it. No large sliding/deflection;
   an unsettled active set is a refusal, not a result.
 - **Bolted joints:** size them first with `bolt_select` (which bolts, how many, torque),
   then pass `bolts=[{head, nut, size, grade}]` to `run_fea_contact` for the real parts.

@@ -257,6 +257,10 @@ struct Fixture {
                 result["sessions"] = sessions;
             } else if (method == "plm_fixture_descendant" || method == "session_fixture_descendant") {
                 result["descendant"] = descendant(params.value("inherit_stdout", false));
+            } else if (method == "session_fixture_close_stdout") {
+                emit({{"id", id}, {"ok", true}, {"result", result}});
+                CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+                Sleep(INFINITE);
             } else if (method == "agent_admin_turn") {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -523,6 +527,25 @@ void standardCase() {
         lost.thread.join();
         require(!lost.ok && lost.result.value("code", "") == "worker_lost_mid_turn", "lost turn was replayed");
         eventually([&] { return !alive(ownedChild.at("descendant").get<DWORD>()); }, "worker descendant outlived death");
+    }
+    // A turn that meets a worker which ended while idle was never sent to it: a new worker runs
+    // it at once. So does one whose worker closed its stdout and can no longer answer.
+    for (const bool stdoutOnly : {false, true}) {
+        const auto idleWorker = rpc(stdoutOnly ? "session_fixture_close_stdout" : "session_fixture_info",
+                                    {{"session_id", "busy-chat"}}).at("pid").get<DWORD>();
+        for (auto& [bridge, slot] : Bridge::pool().slots)
+            bridge->childStarted_ -= std::chrono::minutes(1);  // no back-off after "lost" above
+        if (stdoutOnly) Sleep(200);  // it closes right after its answer
+        else {
+            HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, idleWorker);
+            require(process && TerminateProcess(process, 9), "could not end the idle worker");
+            WaitForSingleObject(process, 5000);
+            CloseHandle(process);
+        }
+        Turn next(stdoutOnly ? "after-close" : "after-crash", "busy-chat");
+        require(next.started().at("pid").get<DWORD>() != idleWorker, "the turn went to the ended worker");
+        require(!alive(idleWorker), "the replaced worker still runs beside the new one");
+        next.cancel();
     }
     {
         Turn ending("ending", "end-chat"); ending.started();
