@@ -1110,12 +1110,12 @@ struct Updater::Impl {
         if (compareVersions(version, manifest.version) >= 0) {
             setStatus(State::Current, &manifest, "Chudware is up to date");
             return true;
-        } else {
-            setStatus(State::Available, &manifest,
-                "Update available \xe2\x80\x94 " + manifest.version,
-                manifest.url.empty() ? manifest.notesUrl : manifest.url);
         }
-        if (manifest.url.empty()) return true;
+        if (manifest.url.empty()) {
+            setStatus(State::Available, &manifest,
+                "Update available \xe2\x80\x94 " + manifest.version, manifest.notesUrl);
+            return true;
+        }
         if (showStaged(&manifest)) return true;
         if (!canReplaceInstall(executable)) {
             setStatus(State::ManualDownload, &manifest,

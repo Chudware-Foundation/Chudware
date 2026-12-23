@@ -193,6 +193,7 @@ inline void wasmBootReady() {
 #include "ui/toast.h" // W1-B: toast notifications
 #ifndef __EMSCRIPTEN__
 #include "update/updater.h"
+#include "ui/update_prompt.h"
 #endif
 #include "ui/web_capabilities.h"
 #include "ui/viewport_panel.h"
@@ -4821,7 +4822,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     update.message = "Update available \xe2\x80\x94 1.2.0";
     update.downloadUrl = "https://github.com/Chudware-Foundation/Chudware/releases/tag/v1.2.0";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
-    std::printf("[update-shot] mode=%s chip=Update-available-1.2.0 auto_modal=0\n",
+    std::printf("[update-shot] mode=%s chip=Update-available-1.2.0 auto_modal=1\n",
                 shotMode);
     std::fflush(stdout);
   }
@@ -5707,16 +5708,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       glfwSetWindowShouldClose(win, GLFW_TRUE);
     }
 #ifndef __EMSCRIPTEN__
-    {
-      // Say once that an update is ready. The status bar keeps offering it afterwards.
-      static std::string announced;
-      const auto update = chudware::update::globalUpdater().snapshot();
-      if (update.state == chudware::update::State::Staged && announced != update.message) {
-        announced = update.message;
-        ui::toastWithAction(st, ui::ToastLevel::Info, update.message, "Restart to update",
-                            [](AppState &s) { s.wantRestartToUpdate = true; }, 30.0);
-      }
-    }
     if (st.wantRestartToUpdate) {
       st.wantRestartToUpdate = false;
       st.restartToUpdate = true;
@@ -9487,6 +9478,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.recoveryModalOpen = false; // title-bar X = Later
       }
     }
+
+#ifndef __EMSCRIPTEN__
+    ui::drawUpdatePrompt(st);
+#endif
 
     // ---------- mesh-export tessellation options ----------
     // Raised by File > Export of a mesh format. Lets the user pick a quality

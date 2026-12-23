@@ -435,9 +435,10 @@ manifests. Updates are not a license check or support deadline.
 1. The app downloads in the background. A download that is cut off, or that the user closes
    the app on, continues where it stopped, and an update that is already staged is not
    downloaded again.
-2. The status bar shows **Restart to update**. Clicking it quits through the usual save
-   prompts, installs, and reopens the app with the document that was in front. Otherwise the
-   update installs the next time the app starts.
+2. A dialog offers **Restart to update** as soon as the user pauses and no agent run is active.
+   After **Later**, an **Update** button stays in the title bar, and the status bar keeps its
+   notice. Restarting quits through the usual save prompts, installs, and reopens the app with
+   the document that was in front. Otherwise the update installs the next time the app starts.
 3. On Windows `chudware-update-helper.exe` installs it. It shows one small "Updating Chudware"
    window from the moment the app closes until it opens again, and runs `Setup.exe` with
    `/VERYSILENT`, so the setup wizard never appears. It checks the SHA-256 of `Setup.exe` again

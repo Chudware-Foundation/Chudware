@@ -41,6 +41,7 @@
 #include "settings_modal.h"    // SettingsRoute deep links
 #include "workspace_home.h"     // ui::workspaceHomeActive
 #include "tour.h"               // guided-tour anchors + File > Guided tour
+#include "update_prompt.h"      // "Update" button
 
 #include <algorithm>
 #include <filesystem>      // Recent-files menu labels
@@ -720,7 +721,26 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         const float captionZoneW = bw * 3.0f;  // min | max/restore | close
 
         // Right boundary of the usable zone (= where caption buttons begin), window-relative.
-        const float rightGroupStartRelX = winW - captionZoneW - 4.0f * s;
+        float rightGroupStartRelX = winW - captionZoneW - 4.0f * s;
+
+        // A new version stays on offer beside the window buttons until it is installed.
+        if (ui::updateOffered() && rightGroupStartRelX > 760.0f * s) {
+            ImGui::PushFont(st.fonts.medium ? st.fonts.medium : ImGui::GetFont());
+            const float w = ImGui::CalcTextSize("Update").x + 24.0f * s;
+            const float inset = 4.0f * s;
+            const float x = rightGroupStartRelX - w - inset;
+            ImGui::SetCursorScreenPos(ImVec2(winX + x, ImGui::GetWindowPos().y + inset));
+            // The bar's own padding is as tall as the bar and would push the word off centre.
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, 0.0f));
+            if (ui::kit::primaryButton("Update##title_update", true, nullptr,
+                                       ImVec2(w, barH - inset * 2.0f)))
+                ui::openUpdatePrompt();
+            ImGui::PopStyleVar();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("A new version of Chudware is available");
+            ImGui::PopFont();
+            hitLayout.addSpan((int)x, (int)(x + w));
+            rightGroupStartRelX = x - 8.0f * s;
+        }
 #endif
 
         // ---- Brand lockup (left edge): vector mark + typed wordmark -----------------

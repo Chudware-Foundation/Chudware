@@ -147,8 +147,8 @@ update.
 
 The app also tells the user about a Store update instead of waiting for the Store to close it.
 `host/src/update/store_update_windows.cpp` asks the Store at launch and once a day, has it
-download the package, and then offers "Restart to update" in a notice, in the status bar and in
-About. The restart goes through the usual save prompts, the Store installs the package, and
+download the package, and then offers "Restart to update" in a dialog, in the title bar, in the
+status bar and in About. The restart goes through the usual save prompts, the Store installs the package, and
 `chudware-update-helper.exe` opens Chudware again with the document that was in front; it runs from
 a temporary copy, because Windows ends every program of a package it updates. If the user turned the Store's
 automatic updates off, or the connection is metered, the download waits for that restart. Only a

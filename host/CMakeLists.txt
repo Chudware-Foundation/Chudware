@@ -498,6 +498,7 @@ else()
     src/core/payload_gate.cpp   # startup payload verification off the first-frame path
     ../core/security/mldsa65.cpp
     ../core/agent/http.cpp
+    src/ui/update_prompt.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
     src/update/windows_update_window.cpp
