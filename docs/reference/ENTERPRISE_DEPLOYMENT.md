@@ -188,8 +188,9 @@ know it is meant to stay offline, so it still tries, and your firewall log will 
   Copilot can ask for, so this is not a compliance control: use the firewall for that.
 - Ask and Plan modes cannot change files or run programs. Agent mode, without the policies
   above, can run any program the user can, without asking.
-- A project's own `.omp` settings and `.env` file are not used by the Copilot. `AGENTS.md` and
-  similar notes in a project still are, so text in a received project can influence it.
+- A project's own `.omp` settings and helper agents and its `.env` file are not used by the Copilot.
+  `AGENTS.md` and similar notes, rules and skills in a project still are, so text in a received
+  project can influence it.
 
 ## 5. Files from outside
 

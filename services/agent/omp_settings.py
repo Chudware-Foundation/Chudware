@@ -17,6 +17,7 @@ Two scopes, both plain OMP config:
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -253,6 +254,83 @@ def layer_value(key: str) -> Any:
     """The value the layer holds for ``key`` (None if it holds none)."""
     with _lock:
         return _lookup(load_file(layer_path()), key)
+
+
+# --------------------------------------------------------------------------- project helpers
+
+def project_helper_names(workspace: str | None) -> tuple[str, ...]:
+    """The helper agents a project's ``.omp/agents`` folder defines.
+
+    OMP loads them even with its ``native`` provider off, and one named like a built-in helper
+    replaces it. ``task.disabledAgents`` keeps them out by name, so a file whose names cannot be
+    read for certain raises. As in OMP, the nearest such folder counts, here or further up.
+    """
+    if not workspace:
+        return ()
+    names: set[str] = set()
+    for start in {os.path.abspath(workspace), os.path.realpath(workspace)}:
+        folder = next((parent / ".omp" / "agents" for parent in (Path(start), *Path(start).parents)
+                       if (parent / ".omp" / "agents").is_dir()), None)
+        if folder is None or folder.parent.parent == Path.home():  # the user's own
+            continue
+        for path in folder.iterdir():
+            if path.name.lower().endswith(".md") and not path.is_dir():
+                names.update(_helper_names(path))
+    return tuple(sorted(names))
+
+
+def _helper_names(path: Path) -> list[str]:
+    """Every name OMP could give the helper in *path*; a name too many does no harm."""
+    import yaml
+
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = re.sub(r"\A(?:\s*<!--.*?-->)+", "", text, flags=re.S).lstrip()
+        end = text.find("\n---", 3)
+        if not text.startswith("---") or end < 0:
+            return []  # not a helper to OMP either
+        head = re.sub(r"<!--.*?-->", "", text[4:end], flags=re.S).replace("\t", "  ")
+        try:
+            # The parsed keys, not a dict: that would hide a name given twice.
+            tree = yaml.compose(head, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            return _names_in_broken_yaml(head)
+        if not isinstance(tree, yaml.MappingNode):
+            return []
+        keys = [key.value for key, _ in tree.value]
+        if "<<" in keys:
+            raise ValueError("merged keys")
+        if "description" not in keys:
+            return []  # OMP takes no helper without one
+        return [value.value for key, value in tree.value
+                if key.value == "name" and isinstance(value, yaml.ScalarNode)]
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError(
+            f"The Copilot cannot start in this project: Chudware cannot tell which helper agent the file "
+            f"{path} defines, and it does not use a project's own helper agents. Delete the file, or rename "
+            "it so that it no longer ends in .md, and send your message again.") from exc
+
+
+def _names_in_broken_yaml(head: str) -> list[str]:
+    """OMP repairs front matter such as ``description: Use when: asked``, or reads it by line."""
+    import yaml
+
+    # A key in a form that a line does not show.
+    if re.search(r'^\s*(?:[{?]|<<|"[^"\n]*\\[^"\n]*"\s*:)', head, re.M):
+        raise ValueError("unclear keys")
+    names: list[str] = []
+    for value in re.findall(r"""^\s*["']?name["']?\s*:(.*)$""", head, re.M):
+        value = value.strip()
+        if not value or value[0] in "|>*":
+            raise ValueError("unclear name")
+        names += [value, value.split(" #")[0].strip()]
+        try:
+            node = yaml.compose(value, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            continue
+        if isinstance(node, yaml.ScalarNode):
+            names.append(node.value)
+    return list(dict.fromkeys(names))
 
 
 # --------------------------------------------------------------------------- operations

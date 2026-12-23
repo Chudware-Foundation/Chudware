@@ -545,6 +545,8 @@ class _Session:
     sandbox_class: str = "rw"
     # Started while only a model on this computer was allowed (_local_only).
     local_only: bool = False
+    # The project's own helper agents this runtime was started without.
+    project_helpers: tuple[str, ...] = ()
     # Clock time of the last claim or release; the idle reaper measures from it.
     last_active: float = 0.0
     # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
@@ -3292,7 +3294,7 @@ class OmpSessionHost:
         credential_identity = _credential_identity(params)
         session_key = tenancy.scoped_key(session_id)
         owner = tenancy.owner_key()
-        self._retire_other_network_policy(session_key)
+        self._retire_outdated_policy(session_key)
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
@@ -3354,6 +3356,7 @@ class OmpSessionHost:
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
                                 local_only=local_only,
+                                project_helpers=getattr(client, "_omp_project_helpers", ()),
                                 last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
@@ -3382,16 +3385,24 @@ class OmpSessionHost:
         if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
             raise RuntimeError("agent RPC session is closing")
 
-    def _retire_other_network_policy(self, session_key: str) -> None:
-        """Stop an idle runtime started before Offline or redaction mode was turned on or off.
+    def _retire_outdated_policy(self, session_key: str) -> None:
+        """Stop an idle runtime started before redaction mode was turned on or off, or before the
+        project's own helper agents changed.
 
-        Its environment decides whether it can reach the network, and that is fixed when it
-        starts. The turn that follows resumes its file, as after an idle stop."""
+        Its environment and settings decide what it can reach and load, and those are fixed when
+        it starts. The turn that follows resumes its file, as after an idle stop."""
         local_only = _local_only()
         with self._lock:
             session = self._sessions.get(session_key)
+        if session is None:
+            return
+        helpers = (omp_settings.project_helper_names(session.workspace_dir)
+                   if hasattr(session.client, "_omp_project_helpers") else ())
+        with self._lock:
+            session = self._sessions.get(session_key)
             if (session is None or session.closed or session.active_turns
-                    or not tenancy.owns(session.owner) or session.local_only == local_only):
+                    or not tenancy.owns(session.owner)
+                    or (session.local_only, session.project_helpers) == (local_only, helpers)):
                 return
             session.closed = True
             session.dispose_started = True
@@ -3625,6 +3636,7 @@ class OmpSessionHost:
         system_prompt = _nonempty_string(params.get("system_prompt"))
         if system_prompt is not None:
             kwargs["append_system_prompt"] = system_prompt
+        project_helpers: tuple[str, ...] = ()
         if not no_session:
             # Maintenance is bounded separately; control writes have shorter host bounds.
             kwargs["request_timeout"] = _MAINTENANCE_SECONDS
@@ -3646,8 +3658,10 @@ class OmpSessionHost:
                 extra += _NO_MCP_ARGS
             memory = _session_memory_backend(params, workspace)
             todo = _session_todo_policy(params)
+            if binary is not None:
+                project_helpers = omp_settings.project_helper_names(workspace)
             overlay = (
-                _cad_session_overlay(memory, todo=todo)
+                _cad_session_overlay(memory, todo=todo, blocked_helpers=project_helpers)
                 if binary is not None and _binary_supports_flag(binary, "--config")
                 else None
             )
@@ -3656,7 +3670,7 @@ class OmpSessionHost:
             if overlay is None and _turn_compaction_settings(params) and self._client_factory is None:
                 raise RuntimeError("Cannot apply the selected compaction settings: runtime --config support is required")
             if (overlay is None and binary is not None and workspace is not None
-                    and (Path(workspace) / ".omp").is_dir()):
+                    and (project_helpers or (Path(workspace) / ".omp").is_dir())):
                 raise RuntimeError(
                     "This project folder has its own agent settings (.omp), which can run programs, "
                     "and the installed Copilot runtime cannot ignore them. Update the runtime in "
@@ -3743,6 +3757,8 @@ class OmpSessionHost:
             client._omp_asset_staging_dir = asset_staging
             client._omp_asset_journal = asset_journal
             client._omp_asset_recovery_available = True
+            if binary is not None:
+                client._omp_project_helpers = project_helpers
             client._chudware_activity_owner = tenancy.owner_key()
             client._chudware_activity_sandboxed = tenancy.in_cell()
             client._chudware_activity_sdk_argv = (
@@ -4963,10 +4979,26 @@ def _ignore_project_settings() -> str:
     return "disabledProviders: " + json.dumps(["native", *kept]) + "\n"
 
 
+def _block_helpers(names: Sequence[str]) -> str:
+    """The rest of the overlay's ``task`` block: helpers OMP must not offer or start. An overlay
+    list replaces the user's, so the helpers they turned off are repeated."""
+    if not names:
+        return ""
+    root = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".omp" / "agent")
+    task = omp_settings.load_file(Path(root) / "config.yml").get("task")
+    chosen = omp_settings.layer_value("task.disabledAgents")
+    if chosen is None and isinstance(task, Mapping):
+        chosen = task.get("disabledAgents")
+    kept = [item for item in chosen if item not in names] if isinstance(chosen, list) else []
+    return "  disabledAgents: " + json.dumps([*names, *kept]) + "\n"
+
+
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
-                         todo: str = "option", extended_context: bool = False) -> str | None:
+                         todo: str = "option", extended_context: bool = False,
+                         blocked_helpers: Sequence[str] = ()) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
-    content = _CAD_SESSION_SETTINGS + _ignore_project_settings() + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    # _CAD_SESSION_SETTINGS ends inside its `task` block.
+    content = _CAD_SESSION_SETTINGS + _block_helpers(blocked_helpers) + _ignore_project_settings() + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
     if extended_context:
         content += "extendedContext: true\n"
     if tenancy.in_cell():
