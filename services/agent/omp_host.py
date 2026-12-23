@@ -134,6 +134,10 @@ class HelperCompletionError(RuntimeError):
     model rejected, provider failure or runtime error). The message is the runtime's own
     reason; callers report it rather than fabricating a model answer."""
 
+class _StoppedWhileSending(RuntimeError):
+    """Stop arrived while the prompt was on its way to OMP."""
+
+
 class SessionAssetError(RuntimeError):
     """An exact session image is unavailable; the journal remains resumable after repair."""
 
@@ -1465,13 +1469,16 @@ class OmpSessionHost:
                         if run.cancel_requested:
                             session.closed = True
                             session.client._omp_force_stop = True
-                            raise RuntimeError("OMP prompt cancelled during submission")
-                except Exception:
+                            raise _StoppedWhileSending("OMP prompt cancelled during submission")
+                except Exception as exc:
                     with self._lock:
                         session.closed = True
                         session.client._omp_force_stop = True
                         if carried:
                             self._carry_steers_locked(session_key, carried, first=True)
+                        stopped = run.cancel_requested
+                    if stopped and not isinstance(exc, _StoppedWhileSending):
+                        raise _StoppedWhileSending(str(exc)) from exc
                     raise
                 with self._lock:
                     pending_steers = tuple(run.pending_steers)
@@ -1624,6 +1631,11 @@ class OmpSessionHost:
                 return result
         except KeyError:
             return _not_found()
+        except _StoppedWhileSending:
+            # The user pressed Stop: that is a stopped turn, not a failed one.
+            emit({"type": "run_end", "status": "cancelled"})
+            return {"ok": True, "run_id": run_id, "session_id": session_id,
+                    "cancelled": True, "terminal": None, **_stop_audit(run)}
         except Exception as exc:  # noqa: BLE001 - worker RPC boundary returns failures
             emit({"type": "run_end", "status": "cancelled" if run.cancel_requested else "failed",
                   "reason": str(exc)})
