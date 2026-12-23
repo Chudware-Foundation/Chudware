@@ -408,7 +408,8 @@ report hashes matched between runs.
 All three are straight pipes, to which the solver adds no pipe, so the longer
 outlet that laminar bends have since December 23, 2026 does not change them. A
 laminar bend costs more than before: at Re 472 on 12 cells across it solves
-66,000 cells in 189 steps. The dense case is stopped on purpose; such a run now
+66,000 cells in 189 steps and 21 s, against 22,000 cells in 102 steps and 2 s
+with the short outlet (medians of three runs on one thread). The dense case is stopped on purpose; such a run now
 ends in the refusal `not_converged` and reports its steps, not a pressure drop.
 
 Do not compare them with figures from before December 22, 2026: those describe

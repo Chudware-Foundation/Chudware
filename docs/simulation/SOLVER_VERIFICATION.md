@@ -932,8 +932,9 @@ added before and after a fitting for the solve, and its friction is taken off ag
 
 **The two bend measurements disagree by 42 %.** Ito used polished brass bends, Coffield acrylic elbows; Coffield leaves
 out the bend's own friction, which is added here before comparing. The result states an error that covers both, because
-nothing here shows which one fits your bend. A third mesh, 28 cells across, gave 0.256 but had not settled, so it is
-an average and no proof that the mesh is fine enough.
+nothing here shows which one fits your bend. A third mesh, 28 cells across, had not settled after 2400 iterations: K
+averaged 0.257, 0.256 and 0.255 over three blocks of 600, swinging by 20, 19 and 17 % within them, against 0.6 % on the two
+coarser meshes. So it is no proof that the mesh is fine enough. This study is unfinished.
 
 **Where the loss of a laminar bend arises.** Mostly in the pipe after it. The loss comes within 1 % of its final value
 10 diameters after the bend at Re 100, 36 at Re 472 and 70 at Re 1000. The solver used to add 5 diameters whatever the
