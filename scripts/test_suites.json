@@ -81,6 +81,7 @@
       "fea_contact",
       "fea_plastic",
       "fea_prepare",
+      "loose_elements",
       "mesh",
       "mesh_cancel",
       "mesh_mechanism",
@@ -250,6 +251,9 @@
     ],
     "topopt": [
       "test_sim_topology"
+    ],
+    "mesh_fea": [
+      "test_loose_note"
     ],
     "cam_mfg": [
       "test_cam_mirror"
@@ -430,6 +434,7 @@
       "services/mcp/test_sim_setup.py",
       "services/mcp/test_vibration_tool.py",
       "services/sim/test_independent_references.py",
+      "services/sim/test_loose_elements.py",
       "services/sim/test_solver_proofs.py",
       "services/sim/test_thermal_transient.py",
       "services/sim/test_thermal_transient_anchors.py",

@@ -1,5 +1,6 @@
 // SimManager run pipeline: solve dispatch, static/modal/thermal/contact/FRF prep, tick, job draining.
 #include "sim_manager_internal.h"
+#include "loose_note.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1764,6 +1765,7 @@ void SimManager::drainSimClientJob(AppState &st) {
             row.globalEta = p.value("global_eta", 0.0);
             row.maxVonMisesMpa = p.value("max_von_mises_mpa", 0.0);
             row.maxDispMm = p.value("max_disp_mm", 0.0);
+            row.note = simJsonText(p, "note", "note", "");
             s.adaptPasses.push_back(row);
           }
         }
@@ -1865,16 +1867,30 @@ void SimManager::drainSimClientJob(AppState &st) {
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
+        if (loosenote::affected(sm, "crit_sigma_a")) {
+          const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]);
+          s.summary += " (on a loose mesh element" +
+                       (rest && *rest > 1e-9 ? ", elsewhere FoS " + kit::fmtValue(SeD / *rest, 3)
+                                             : std::string()) + ")";
+        }
       } else if (!s.resultSummary.empty()) {
         const auto &sm = s.resultSummary;
-        s.summary = "Max von Mises " +
-                    kit::fmtQuantity(sm.value("max_von_mises_mpa", 0.0), "MPa", 3) +
-                    " \xc2\xb7 max displacement " +
-                    kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
-                    " \xc2\xb7 min FoS " +
-                    (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
-                         ? std::string("15 or more")
-                         : kit::fmtValue(sm.value("min_fos", 0.0), 3));
+        const auto fosText = [](double fos) {
+          return fos >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(fos, 3);
+        };
+        // A value on a loose mesh element carries the value elsewhere with it.
+        const auto rest = [&](const char *key, const auto &text) {
+          if (!loosenote::affected(sm, key)) return std::string();
+          const auto value = loosenote::elsewhere(sm, key);
+          return " (on a loose mesh element" + (value ? ", elsewhere " + text(*value) : std::string()) + ")";
+        };
+        const auto mpa = [](double v) { return kit::fmtQuantity(v, "MPa", 3); };
+        const auto mm = [](double v) { return kit::fmtQuantity(v, "mm", 3); };
+        s.summary = "Max von Mises " + mpa(sm.value("max_von_mises_mpa", 0.0)) +
+                    rest("max_von_mises_mpa", mpa) + " \xc2\xb7 max displacement " +
+                    mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
+                    " \xc2\xb7 min FoS " + fosText(sm.value("min_fos", 0.0)) +
+                    rest("min_fos", fosText);
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);

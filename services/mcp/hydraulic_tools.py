@@ -53,6 +53,7 @@ from . import core_bridge as cb
 from .cad_common import _doc, _persist_study, _project_dir
 from services.mcp import simhandoff as sh
 from services.mcp._envelopes import plain_dumps as _dumps, reason_err as _err
+from services.sim import loose_elements
 
 # Session bookkeeping: the last active circuit document
 _HYD: dict = {"doc": None}
@@ -861,6 +862,7 @@ def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
         summ = fea_result.get("summary") or fea_result
         detail = {k: summ.get(k) for k in
                   ("max_von_mises_mpa", "max_disp_mm", "min_fos") if k in summ}
+        detail.update(loose_elements.marks(summ))
         if detail:
             advisories = [{"name": "fea_static_summary", "detail": detail}]
     return sh.build_verify(

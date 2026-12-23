@@ -22,6 +22,7 @@ import math
 import os
 import tempfile
 
+from services.sim import loose_elements
 from .cad_asm_tools import (
     _HandoffRefused, _MOTION_MAX_STEPS, _dynamics_duration, _mesh_fineness,
     _solve_report, component_source_file, handoff_frame, handoff_setup,
@@ -1690,6 +1691,7 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                         "max_von_mises_mpa": summary.get("max_von_mises_mpa"),
                         "max_disp_mm": summary.get("max_disp_mm"),
                         "min_fos": summary.get("min_fos"),
+                        **loose_elements.marks(summary),
                         "reactions": {
                             "applied_force_local_n":
                                 balance.get("applied_nonfixture_force_sum_local_n"),
@@ -1718,6 +1720,7 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                                                         (int, float))]
                 worst = max(solved, key=lambda r: r["max_von_mises_mpa"]) if solved else None
                 n_failed = len(rows) - len(solved)
+                marked = [r for r in solved if loose_elements.affected(r, "max_von_mises_mpa")]
                 result = {
                     "ok": bool(solved) and n_failed == 0,
                     "doc_id": d,
@@ -1736,6 +1739,19 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                         f"{len(solved)}/{len(rows)} positions solved | worst at driver "
                         f"{worst['position']:.4g}: {worst['max_von_mises_mpa']:.4g} MPa, "
                         f"min FoS {'15 or more' if worst['min_fos'] == 15 else worst['min_fos']}")
+                    if marked:
+                        # A false peak in one pose must not hide the worst real one.
+                        def part_stress(r):
+                            if r in marked:
+                                return loose_elements.elsewhere(r, "max_von_mises_mpa") or 0.0
+                            return r["max_von_mises_mpa"]
+                        rest = max(solved, key=part_stress)
+                        result["worst_without_loose_elements"] = {
+                            "position": rest["position"], "max_von_mises_mpa": part_stress(rest)}
+                        result["summary"] += (
+                            f" | {len(marked)} position(s) peak on loose mesh elements, where the "
+                            f"stress may be false; leaving those out the worst is "
+                            f"{part_stress(rest):.4g} MPa at driver {rest['position']:.4g}")
                 else:
                     result["summary"] = f"no position solved ({len(rows)} attempted)"
                     result["error"] = "every requested position failed its handoff"

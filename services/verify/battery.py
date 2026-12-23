@@ -25,6 +25,8 @@ import sys
 import time
 from typing import Any, Optional
 
+from services.sim import loose_elements
+
 # ---------------------------------------------------------------------------
 # Argument adapters for checks that require non-doc_id args.
 # Unfulfillable checks honest-SKIP (omit from scores) — never signature-zero.
@@ -1495,6 +1497,10 @@ def _extract_score(check_name: str, reward_shape: str,
                             score = min(float(val) / 100.0, 1.0)
                         elif key == "min_fos":
                             score = min(float(val) / 2.0, 1.0)  # FoS 2+ → 1.0
+                            if loose_elements.affected(src, key):
+                                findings.append({"check": check_name, "ok": False,
+                                                 "detail": f"min_fos {val}: "
+                                                 + loose_elements.note(src, key)})
                         elif key == "max_von_mises_mpa":
                             score = 1.0 if r.get("ok", True) else 0.0
                         else:

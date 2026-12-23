@@ -45,6 +45,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
   deflection and stress there belong to a different shape: re-solve finer and compare, and
   say so when you quote the result.
+  A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
+  hang on the part by their corners only; stress and movement there can be false. Read
+  <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
+  quote both, or re-solve finer. A real peak in a sharp corner is never marked this way.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.

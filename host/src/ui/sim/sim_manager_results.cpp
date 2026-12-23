@@ -10,6 +10,7 @@
 
 #include "../../renderer.h"
 #include "../viewport_panel.h"
+#include "loose_note.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -217,6 +218,34 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     extreme_.text = std::string(lowest ? "Lowest " : "Highest ") +
                     kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
   }
+  // The scale runs up to a value on a loose element: say so on it, with the value elsewhere.
+  const nlohmann::json &resultSummary =
+      s.type == StudyType::ThermalFea && s.advResult.contains("summary") ? s.advResult["summary"]
+                                                                        : s.resultSummary;
+  loosenote::FieldKey loose = loosenote::fieldKey(st.activeScalarField);
+  if (s.type == StudyType::ThermalFea && st.activeScalarField == "temperature")
+    loose = {resultSummary.contains("final_max_temp_c") ? "final_max_temp_c" : "max_temp_c", 1.0};
+  const bool fatigueLoose = s.type == StudyType::Fatigue &&
+                            loosenote::affected(resultSummary, "crit_sigma_a");
+  if (fatigueLoose || loosenote::affected(resultSummary, loose.key)) {
+    std::string note = std::string(lowest ? "Lowest" : "Highest") + " value is on a loose element";
+    std::optional<double> rest = loosenote::elsewhere(resultSummary, loose.key);
+    if (fatigueLoose) {
+      loose.factor = 0.0;
+      if (st.activeScalarField == "fatigue_fos") {
+        double se = 0.0;
+        const auto sa = loosenote::fatigueElsewhere(resultSummary, "goodman");
+        if (sa && *sa > 0.0 && finiteNumber(resultSummary, "se_corrected_mpa", se)) {
+          rest = std::min(15.0, se / *sa);
+          loose.factor = 1.0;
+        }
+      }
+    }
+    if (rest && loose.factor > 0.0)
+      note += ". Elsewhere: " + kit::fmtQuantity(*rest * loose.factor * fromSI, unit.c_str(), 4);
+    st.legendNote += (st.legendNote.empty() ? "" : "\n") + note;
+    if (extreme_.present) extreme_.text += " (loose element)";
+  }
   if (const int mode = shapeModeOf(st.activeScalarField)) {
     const std::string relative = "Relative amplitude (no unit)";
     st.legendNote = relative;
@@ -397,6 +426,10 @@ bool disclosureCardBegin(const char *id, const char *title,
   store->SetBool(key, open);
   return body;
 }
+
+constexpr const char *kLooseTip =
+    "The mesh has elements here that hang on the part by their corners only, so the value there "
+    "can be false. This is the value in the rest of the part.";
 
 // One chip of the headline outcome card: a plain status chip (empty value) or a key/value chip.
 struct OutcomeChip {
@@ -899,6 +932,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const bool fosFail = isStatic && fos > 0.0 && fos < 1.0;
   // von Mises FoS < 1 <=> the peak von Mises stress exceeds the material yield.
   const bool vmExceeds = isStatic && num("min_fos", 99.0) < 1.0;
+  // A headline value on a loose element of the mesh stays, marked, with the value elsewhere.
+  const bool fosLoose = isStatic && loosenote::affected(sm, sm.contains(fosKey) ? fosKey : "min_fos");
+  const auto fosRest = loosenote::elsewhere(sm, sm.contains(fosKey) ? fosKey : "min_fos");
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
   const double vmMpa = isStatic ? num("max_von_mises_mpa", 0.0) : 0.0;
@@ -936,20 +972,34 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     std::string verdict;
     std::string fatigueTip;
     if (isStatic) {
-      status = fosFail ? kit::Status::Failed
-               : adaptShort ? kit::Status::Retry
-                            : kit::Status::Done;
+      const bool fails = fosLoose ? fosRest && *fosRest < 1.0 : fosFail;
+      status = fails ? kit::Status::Failed
+               : adaptShort || fosLoose ? kit::Status::Retry
+                                        : kit::Status::Done;
       if (fos > 0.0) {
-        chips.push_back({"Min FoS",
+        chips.push_back({fosLoose ? "Min FoS, on a loose element" : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
-                         fosFail ? kit::Tone::Err : kit::Tone::Ok, fosTip.c_str()});
-        verdict = std::string(fosFail ? "Yields under this load ("
-                                      : "Holds under this load (") +
-                  critName + " criterion).";
+                         fosLoose ? kit::Tone::Warn : fosFail ? kit::Tone::Err : kit::Tone::Ok,
+                         fosTip.c_str()});
+        if (fosLoose && fosRest)
+          chips.push_back({"Min FoS elsewhere",
+                           *fosRest >= kFosCap - 1e-6 ? std::string("15 or more")
+                                                      : kit::fmtValue(*fosRest, 3),
+                           fails ? kit::Tone::Err : kit::Tone::Ok, kLooseTip});
+        verdict = std::string(fails ? "Yields under this load (" : "Holds under this load (") +
+                  critName + " criterion" +
+                  (fosLoose ? ", leaving out the loose elements of the mesh)." : ").");
+        if (fosLoose && !fosRest)
+          verdict = "No verdict: the whole part lies on or beside loose elements of the mesh.";
       }
-      chips.push_back({"Peak stress",
+      const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
+      if (peakLoose)
+        if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
+          chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
+                           kit::Tone::Neutral, kLooseTip});
+      chips.push_back({peakLoose ? "Peak stress, on a loose element" : "Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
-                       vmExceeds ? kit::Tone::Warn : kit::Tone::Neutral,
+                       vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked
                            ? "Highest von Mises stress, leaving out the two "
                              "element rings around fixed faces: an ideal clamp "
@@ -989,22 +1039,35 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         const double ffos = saeq > 1e-9 ? SeD / saeq : 15.0;
         const double life = sn_life(saeq, SeD, Sut);
         const bool infinite = life >= 1e6;
-        status = ffos < 1.0 ? kit::Status::Failed : kit::Status::Done;
+        const bool lifeLoose = loosenote::affected(sm, "crit_sigma_a");
+        const double saRest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]).value_or(saeq);
+        const double fosRestLife = saRest > 1e-9 ? SeD / saRest : 15.0;
+        const double lifeRest = sn_life(saRest, SeD, Sut);
+        const auto lifeText = [](double cycles) {
+          return cycles >= 1e6 ? std::string("Infinite") : kit::fmtValue(cycles, 3) + " cycles";
+        };
+        status = (lifeLoose ? fosRestLife : ffos) < 1.0 ? kit::Status::Failed
+                 : lifeLoose ? kit::Status::Retry : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
-        chips.push_back({"Fatigue FoS",
+        chips.push_back({lifeLoose ? "Fatigue FoS, on a loose element" : "Fatigue FoS",
                          saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
-                         ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
+                         lifeLoose ? kit::Tone::Warn : ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
-        chips.push_back({"Life",
-                         infinite ? std::string("Infinite")
-                                  : kit::fmtValue(life, 3) + " cycles",
-                         infinite ? kit::Tone::Ok : kit::Tone::Neutral,
+        if (lifeLoose) {
+          chips.push_back({"Fatigue FoS elsewhere", kit::fmtValue(fosRestLife, 3),
+                           fosRestLife < 1.0 ? kit::Tone::Err : kit::Tone::Ok, kLooseTip});
+          chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, kLooseTip});
+        }
+        chips.push_back({lifeLoose ? "Life, on a loose element" : "Life", lifeText(life),
+                         lifeLoose ? kit::Tone::Warn
+                                   : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
                          infinite ? "Runout: the alternating stress is below the "
                                     "endurance limit."
                                   : "Cycles to failure from the S-N curve."});
-        verdict = std::string(infinite ? "Infinite life" : "Finite life") +
-                  " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
+        verdict = std::string((lifeLoose ? lifeRest >= 1e6 : infinite) ? "Infinite life"
+                                                                       : "Finite life") +
+                  (lifeLoose ? ", leaving out the loose elements of the mesh," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
                   " reliability (" + kTheoryNames[m] + ").";
       }
     } else if (thermalFlow) {
@@ -1031,7 +1094,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   // ---- 2. warnings, inline under the headline (a yielding part is already
   // the verdict + red chip; only a von Mises exceedance under another
   // criterion needs its own line)
-  if (vmExceeds && !fosFail)
+  if (vmExceeds && !fosFail && !loosenote::affected(sm, "min_fos"))
     kit::inlineStatus("Peak von Mises stress exceeds the material yield "
                       "strength.",
                       kit::Tone::Warn);
@@ -1110,6 +1173,34 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       kit::keyValueRowId(
           "disp", "Max displacement",
           kit::fmtQuantity(num("max_disp_mm", 0.0) * u.lenFromMm, lenU).c_str());
+      static constexpr struct {
+        const char *key, *name;
+        int kind;  // 0 stress, 1 length
+      } kLoose[] = {{"max_von_mises_mpa", "Peak stress", 0},
+                    {"max_von_mises_raw_mpa", "Peak incl. fixtures", 0},
+                    {"max_shear_mpa", "Max shear stress", 0},
+                    {"max_tresca_mpa", "Tresca stress intensity", 0},
+                    {"max_principal_mpa", "Max principal (P1)", 0},
+                    {"min_principal_mpa", "Min principal (P3)", 0},
+                    {"max_disp_mm", "Max displacement", 1}};
+      bool heading = false;
+      for (const auto &row : kLoose) {
+        if (!loosenote::affected(sm, row.key)) continue;
+        if (std::string(row.key) == "max_von_mises_raw_mpa" && !peakMasked) continue;
+        if (!heading) kit::dimText("On a loose element of the mesh, and the same value elsewhere:");
+        heading = true;
+        const auto rest = loosenote::elsewhere(sm, row.key);
+        const double scale = row.kind == 0 ? u.stressFromMpa : u.lenFromMm;
+        const char *unit = row.kind == 0 ? stressU : lenU;
+        kit::keyValueRowId((std::string("loose_") + row.key).c_str(), row.name,
+                           (kit::fmtQuantity(num(row.key, 0.0) * scale, unit) + ", elsewhere " +
+                            (rest ? kit::fmtQuantity(*rest * scale, unit) : std::string("none")))
+                               .c_str(), kit::Tone::Warn);
+        if (const auto at = loosenote::placeText(sm, "at_mm", row.key); !at.empty())
+          kit::dimText(("Marked: " + at).c_str());
+        if (const auto at = loosenote::placeText(sm, "elsewhere_at_mm", row.key); !at.empty())
+          kit::dimText(("Elsewhere: " + at).c_str());
+      }
     }
     kit::cardEnd();
   } else if (s.type == StudyType::Modal) {
@@ -1474,7 +1565,12 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       const auto sm = res.value("summary", nlohmann::json::object());
       double tmax = 0.0;
       if (sm.is_object() && finiteNumber(sm, "max_temp_c", tmax))
-        chips.push_back({"Max temp", kit::fmtQuantity(tmax, degC)});
+        chips.push_back({loosenote::affected(sm, "max_temp_c") ? "Max temp, on a loose element"
+                                                               : "Max temp",
+                         kit::fmtQuantity(tmax, degC)});
+      if (const auto rest = loosenote::elsewhere(sm, "max_temp_c"))
+        chips.push_back({"Max temp elsewhere", kit::fmtQuantity(*rest, degC),
+                         kit::Tone::Neutral, kLooseTip});
     }
     addElementsChip(chips, s);
     drawOutcomeCard(status, chips, verdict);

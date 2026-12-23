@@ -21,6 +21,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from services.sim import loose_elements
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -106,6 +108,7 @@ def fea_static(result: dict, result_id: str = "fea1", ts: str | None = None) -> 
         "margin": _first(r, "margin", "margin_of_safety"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
+    payload.update(loose_elements.marks(r))
     return attach(result_id, "run_fea_static", payload, ts)
 
 

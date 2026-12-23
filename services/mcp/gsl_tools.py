@@ -35,6 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
+from services.sim import loose_elements
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1173,6 +1174,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             lines.append(f'  Max von Mises stress: {vm:.1f} MPa  (source: run_fea_static)')
         else:
             lines.append('  Max von Mises stress: not available')
+        for key in ("max_von_mises_mpa", "max_disp_mm", "min_fos"):
+            if loose_elements.affected(results, key):
+                lines.append(f'  Warning: {key}: {loose_elements.note(results, key)}')
         bc = _study_bc_faces(doc_id, study)
         if bc["fixed"]:
             lines.append(f'  Fixed at: {", ".join(bc["fixed"][:4])}  (sid join of the stored '
@@ -1208,6 +1212,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                 margin = yield_mpa - vm
                 direction = "above" if margin >= 0 else "below"
                 lines.append(f'  Margin: {abs(margin):.1f} MPa {direction} yield')
+                rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
+                if rest is not None:
+                    lines.append(f'  Margin away from the loose elements: {yield_mpa - rest:.1f} MPa')
         else:
             lines.append('  Min factor of safety: not available')
 

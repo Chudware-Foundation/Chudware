@@ -14,6 +14,7 @@ import signal
 import time
 
 from . import sim_setup as _setup
+from services.sim import loose_elements
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -2819,6 +2820,14 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         if kf < 1.0:
             raise ValueError("kf must be >= 1")
         life = fa.fatigue_summarize(theories, se, sut, theory=theory, kf=kf)
+        if loose_elements.affected(raw["summary"], "theories"):
+            rest = raw["summary"]["loose_elements"]["elsewhere"]["theories"]
+            life["loose_elements"] = {
+                "note": "The stress behind this life and safety factor lies on or beside a loose "
+                "element of the mesh and may be false. `elsewhere` is the same for the rest of "
+                "the part.",
+                "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
+            }
     except ValueError as exc:
         return {
             "ok": False,
@@ -2834,6 +2843,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "stress_basis": meta.get("stress_basis"),
             "material": mat.get("name", meta.get("material_arg")),
             **_setup_fields(meta, {}),
+            **({"warnings": raw["warnings"]} if raw.get("warnings") else {}),
         }
     )
     sid = _persist_study(
@@ -2852,7 +2862,9 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "regime": life["regime"],
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
+                **({"loose_elements": life["loose_elements"]} if "loose_elements" in life else {}),
             },
+            **({"warnings": raw["warnings"]} if raw.get("warnings") else {}),
         },
     )
     life["saved_to_study"] = bool(sid)
@@ -3931,6 +3943,7 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
                 "underresolved_wall", "resolution_caveat"):
         if key in summary:
             row[key] = summary.get(key)
+    row.update(loose_elements.marks(summary))
     if isinstance(out.get("mesh_quality"), dict):
         row["mesh_quality"] = out["mesh_quality"]
         delivered = out["mesh_quality"].get("char_len_mm")
@@ -4098,9 +4111,12 @@ def _convergence_envelope(
         None if failed or skipped or degenerate or implausible
         else _discretization_uncertainty(rows, monitor)
     )
+    # A value on a loose element belongs to that mesh, not to the part: it cannot settle.
+    loose_rows = [i for i, r in enumerate(rows) if loose_elements.affected(r, monitor)]
     converged = (
         not failed
         and not skipped
+        and not loose_rows
         and not degenerate
         and not implausible
         and len(rows) >= 2
@@ -4114,6 +4130,7 @@ def _convergence_envelope(
         trend = "stable_at_tolerance"
     elif (monitor in ("local_von_mises_mpa", "max_von_mises_mpa")
           and not failed and not skipped and not degenerate and not implausible
+          and not loose_rows
           and len(values) >= 3 and all(isinstance(v, (int, float)) for v in values)
           and all(b > a for a, b in zip(values, values[1:]))
           and isinstance(last_delta, (int, float)) and last_delta >= tol_pct):
@@ -4229,6 +4246,11 @@ def _convergence_envelope(
             f"{len(skipped)} of {len(rows)} convergence legs were skipped (rows "
             f"{skipped}); a partial ladder is NOT a convergence statement."
         )
+    if loose_rows:
+        out["loose_elements_note"] = (
+            f"{monitor} lies on loose elements of the mesh in rows {loose_rows}, so the ladder "
+            "says nothing about the part: compare loose_elements.elsewhere in each row, or use "
+            "sizes whose mesh has none.")
     if rows and rows[-1].get("study_id"):
         try:
             studies = cb.call("sim_study_list", {"doc_id": doc_id}).get("studies", [])
@@ -4900,6 +4922,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         variants). min_fos = yield / max stress; > 1 holds. min_fos saturates at a
         15.0 cap, reported in "fos_note" — a capped value means "at least this", not
         "exactly this".
+
+        summary.loose_elements appears when a scalar lies on or beside mesh elements that
+        hang on the part by their corners only, where stress and movement can be false.
+        The scalar keeps its value and gets "<key>_note" beside it; loose_elements.elsewhere
+        has the same scalar for the rest of the part and elsewhere_at_mm its place. Quote
+        both, or solve with a smaller mesh_size_mm; never sign off a marked scalar alone.
+        A fixture or load that rests only on such elements is refused.
 
         summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress at an ideal fully
         fixed constraint is a discretization singularity, so the summary reduction

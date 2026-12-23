@@ -15,6 +15,7 @@
 #include "prof/phases.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -375,6 +376,16 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         size_t crit_i = 0;
         double crit_sa = 0.0, crit_sm = 0.0;
 
+        // Largest static stress away from the mesh's loose elements, when the peak lies on
+        // one (sim/loose_elements.h). Every theory grows with the static stress, so the
+        // nodes up to that value give the same five numbers for the rest of the part.
+        const json loose = st["summary"].value("loose_elements", json::object());
+        const json rest_peak =
+            loose.value("elsewhere", json::object()).value("max_von_mises_raw_mpa", json());
+        const double rest_vm = rest_peak.is_number() ? rest_peak.get<double>() + 1e-6 : -1.0;
+        std::array<double, 5> rest{};
+        double rest_sa = 0.0, rest_sm = 0.0;
+
         std::vector<double> goodman_eq(vm.size());  // for the overlay
 
         for (size_t i = 0; i < vm.size(); ++i) {
@@ -416,6 +427,12 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                             {"error", "fatigue: mean-stress correction overflowed"}};
 
             goodman_eq[i] = sa_goodman;
+            if (sigma <= rest_vm) {
+                const double found[] = {sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow};
+                for (size_t k = 0; k < rest.size(); ++k) rest[k] = std::max(rest[k], found[k]);
+                rest_sa = std::max(rest_sa, sa);
+                rest_sm = std::max(rest_sm, sm);
+            }
 
             if (sa_goodman > max_goodman) {
                 max_goodman = sa_goodman;
@@ -522,6 +539,22 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // its mesh holds for the life computed from it.
         for (const char* key : {"warnings", "mesh_quality"})
             if (st.contains(key)) res[key] = st[key];
+        if (rest_vm >= 0.0) {
+            const json& static_summary = st["summary"];
+            static constexpr const char* kTheories[] = {"goodman", "gerber", "soderberg", "asme",
+                                                        "morrow"};
+            json elsewhere = {{"crit_sigma_a", round_nd(rest_sa, 4)},
+                              {"crit_sigma_m", round_nd(rest_sm, 4)}};
+            for (size_t k = 0; k < rest.size(); ++k)
+                elsewhere["theories"][kTheories[k]]["sa_eq_mpa"] = round_nd(rest[k], 4);
+            json affected = json::array({"crit_sigma_a", "crit_sigma_m", "theories"});
+            res["summary"]["loose_elements"] = {{"affected", std::move(affected)},
+                                                {"elsewhere", std::move(elsewhere)}};
+            for (const char* where : {"at_mm", "elsewhere_at_mm"})
+                res["summary"]["loose_elements"][where]["crit_sigma_a"] =
+                    loose[where]["max_von_mises_raw_mpa"];
+            res["summary"]["crit_sigma_a_note"] = static_summary["max_von_mises_raw_mpa_note"];
+        }
         if (!overlay_path.empty()) res["overlay_aicm"] = overlay_path;
         if (post_job.cancelled())
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};

@@ -4455,3 +4455,24 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
+
+## Loose elements (2026-12-23, additive)
+
+A mesh can hold elements that share no face with their body and hang on it by three or more
+corners. They are held, but a force or support on them acts on a few points.
+
+- `mesh_quality.loose_elements`: `elements`, `groups` and `places_mm` (up to ten group middles).
+  Absent when there are none. What counts as loose follows from how the elements are held, not
+  from the stress.
+- A fixture, load or attached mass whose whole selection lies on loose elements is refused, in the
+  static, contact, modal, buckling and thermal studies and those built on them. The error names it,
+  counted from 1, and the place. One that touches them in part gives a warning. Entries with the
+  same `selector` count as one selection.
+- `summary.loose_elements`, only when a summary value lies on a loose element or on one that
+  touches it: `affected` (the keys), `at_mm`, `elsewhere` (the same values over the rest of the
+  part, `null` when there is none) and `elsewhere_at_mm`. Each affected key also gets
+  `<key>_note`. The value itself is unchanged. For `sim_run_fatigue` the keys are `crit_sigma_a`,
+  `crit_sigma_m` and `theories`. In `sim_run_thermal` the transient `min_temp_c` is not checked.
+- `material.body_summary.<body>.note` and `adapt.passes[].note` mark the same for one body and one
+  adaptive pass.
+- The warnings start with `loose_elements:`.

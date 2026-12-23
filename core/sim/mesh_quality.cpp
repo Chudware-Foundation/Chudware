@@ -881,6 +881,7 @@ int count_lonely_nodes(MeshOut &out) {
   const int stride = out.nodes_per_elem == 10 ? 10 : 4;
   out.lonely_nodes_remaining = 0;
   out.single_element_nodes = 0;
+  out.loose_tets.clear();
   if (out.points.empty() || out.tets.empty() ||
       out.tets.size() % static_cast<size_t>(stride) != 0)
     return 0;
@@ -911,9 +912,11 @@ int count_lonely_nodes(MeshOut &out) {
     // body welded to another at a single node still reads 1 and is refused.
     if (fragments.outside_corners[static_cast<size_t>(r)] == 0)
       continue;
-    if (fragments.outside_corners[static_cast<size_t>(r)] > 2)
-      continue;
     const int *element = &out.tets[e * static_cast<size_t>(stride)];
+    if (fragments.outside_corners[static_cast<size_t>(r)] > 2) {
+      out.loose_tets.push_back({element[0], element[1], element[2], element[3]});
+      continue;
+    }
     for (int c = 0; c < 4; ++c)
       if (element[c] >= 0 && element[c] < node_count)
         mechanism_node[static_cast<size_t>(element[c])] = 1;

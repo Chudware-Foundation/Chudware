@@ -1,0 +1,107 @@
+// Headline values that lie on loose elements of the mesh (core/sim/loose_elements.h). The solver
+// keeps such a value, marks it, and gives the same value for the rest of the part. Every place
+// that shows one shows both. No GUI types: host/tests.
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+namespace ui::loosenote {
+
+inline const nlohmann::json *child(const nlohmann::json *in, const std::string &key) {
+  if (!in || !in->is_object())
+    return nullptr;
+  const auto it = in->find(key);
+  return it == in->end() ? nullptr : &*it;
+}
+
+// The value `key` of `summary` lies on or beside a loose element.
+inline bool affected(const nlohmann::json &summary, const std::string &key) {
+  const nlohmann::json *list = child(child(&summary, "loose_elements"), "affected");
+  if (list && list->is_array())
+    for (const auto &item : *list)
+      if (item.is_string() && item.get<std::string>() == key)
+        return true;
+  return false;
+}
+
+// The same value over the rest of the part.
+inline std::optional<double> elsewhere(const nlohmann::json &summary, const std::string &key) {
+  const nlohmann::json *value =
+      child(child(child(&summary, "loose_elements"), "elsewhere"), key);
+  if (!value || !value->is_number() || !std::isfinite(value->get<double>()))
+    return {};
+  return value->get<double>();
+}
+
+// The equivalent alternating stress of a fatigue theory over the rest of the part.
+inline std::optional<double> fatigueElsewhere(const nlohmann::json &summary, const char *theory) {
+  const nlohmann::json *value = child(
+      child(child(child(child(&summary, "loose_elements"), "elsewhere"), "theories"), theory),
+      "sa_eq_mpa");
+  if (!value || !value->is_number())
+    return {};
+  return value->get<double>();
+}
+
+// Place (mm) of the marked value ("at_mm") or of the one elsewhere ("elsewhere_at_mm").
+inline std::optional<std::array<double, 3>> place(const nlohmann::json &summary, const char *which,
+                                                  const std::string &key) {
+  const nlohmann::json *at = child(child(child(&summary, "loose_elements"), which), key);
+  if (!at || !at->is_array() || at->size() != 3)
+    return {};
+  std::array<double, 3> out{};
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (!(*at)[i].is_number())
+      return {};
+    out[i] = (*at)[i].get<double>();
+  }
+  return out;
+}
+
+inline std::string placeText(const nlohmann::json &summary, const char *which,
+                             const std::string &key) {
+  const auto at = place(summary, which, key);
+  if (!at)
+    return {};
+  char text[96];
+  std::snprintf(text, sizeof text, "X %.4g  Y %.4g  Z %.4g mm", (*at)[0], (*at)[1], (*at)[2]);
+  return text;
+}
+
+// The summary value that marks a plotted field, and what turns it into the field's own extreme:
+// 0 when the summary leaves the fixture rings out of it, or takes another component.
+struct FieldKey {
+  const char *key = "";
+  double factor = 0.0;
+};
+inline FieldKey fieldKey(const std::string &field) {
+  static constexpr struct {
+    const char *field;
+    FieldKey key;
+  } kFields[] = {{"von_mises", {"max_von_mises_raw_mpa", 1.0}},
+                 {"displacement_mag", {"max_disp_mm", 1.0}},
+                 {"disp_x", {"max_disp_mm", 0.0}},
+                 {"disp_y", {"max_disp_mm", 0.0}},
+                 {"disp_z", {"max_disp_mm", 0.0}},
+                 {"fos", {"min_fos_raw", 1.0}},
+                 {"fos_tresca", {"min_fos_tresca", 1.0}},
+                 {"fos_rankine", {"min_fos_rankine", 1.0}},
+                 {"tresca", {"max_tresca_mpa", 1.0}},
+                 {"max_shear", {"max_tresca_mpa", 0.5}},
+                 {"abs_principal", {"max_abs_principal_mpa", 1.0}},
+                 {"p1", {"max_principal_mpa", 0.0}},
+                 {"p3", {"min_principal_mpa", 0.0}},
+                 {"temperature_peak", {"max_temp_c", 1.0}}};
+  for (const auto &entry : kFields)
+    if (field == entry.field)
+      return entry.key;
+  return {};
+}
+
+} // namespace ui::loosenote

@@ -66,7 +66,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /11: sampled short cylinders could lose most of the loaded area.
 // /12: remesh rectangular plates with several mounting holes.
 // /13: thin orthogonal walls now keep their loaded and cooled face areas.
-constexpr const char* kCacheSchema = "chudware-simcache/13";
+// /14: headline values on loose mesh elements are marked.
+constexpr const char* kCacheSchema = "chudware-simcache/14";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

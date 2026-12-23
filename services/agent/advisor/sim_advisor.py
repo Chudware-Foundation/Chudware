@@ -29,6 +29,8 @@ import os
 import pathlib
 from typing import Optional
 
+from services.sim import loose_elements
+
 # ---------------------------------------------------------------------------
 # Margin policy loader
 # ---------------------------------------------------------------------------
@@ -1628,6 +1630,30 @@ def postcheck(
         if verdict == "PASS":
             verdict = "WARN"
 
+    if loose_elements.affected(results, "max_von_mises_mpa"):
+        # The margin above rests on a value that may be false, so it settles nothing by itself.
+        rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
+        finding = "Max stress: " + loose_elements.note(results, "max_von_mises_mpa")
+        if rest is not None and yield_mpa is not None:
+            finding += (f" The rest of the part {'exceeds' if rest >= yield_mpa else 'stays below'} "
+                        f"yield {yield_mpa:.2f} MPa.")
+            verdict = "FAIL" if rest >= yield_mpa else "WARN"
+        elif verdict == "PASS":
+            verdict = "WARN"
+        items.append({
+            "schema": "aicad.advisory/1", "check": "sim_mesh", "severity": "action",
+            "finding": finding, "refs": {},
+            "numbers": {"max_stress_mpa": vm, "max_stress_elsewhere_mpa": rest},
+            "candidate_fixes": [{
+                "action": "run_mesh_convergence_or_anchor",
+                "params": {"hint": "Solve again with a smaller mesh_size_mm."},
+                "basis": "Loose elements hang on the part by their corners only.",
+                "predicted_effect": "The peak belongs to the part, not to the mesh.",
+                "confidence": "measured",
+            }],
+            "helper_tools": ["run_fea_static", "run_fea_convergence"],
+            "source": {"kind": "calc", "detail": "summary.loose_elements"},
+        })
     spots = results.get("hot_spots") or []
     if spots and spots[0].get("at_sharp_edge") is True and spots[0].get("sharp_edge_warning"):
         peak = spots[0]

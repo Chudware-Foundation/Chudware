@@ -6,6 +6,7 @@ from html import escape
 import json
 import math
 
+from services.sim import loose_elements
 
 _STYLE = """
 *{box-sizing:border-box}
@@ -57,7 +58,7 @@ _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "
           "bar": "bar", "m3h": "m³/h", "lpm": "L/min", "ghz": "GHz", "db": "dB", "v": "V",
     "deg": "°", "pct": "%", "um": "µm", "g": "g", "mps": "m/s"}
 # Omit transport state, paths, large field data and panel-only fields from the printed report.
-_SKIP = {"driver_samples", "reduction_masked_keys", "reduction_unmasked_keys",
+_SKIP = {"driver_samples", "loose_elements", "reduction_masked_keys", "reduction_unmasked_keys",
          "max_von_mises_reduction", "reynolds_note", "overlay_aicm", "lines_aicm", "ok", "result_summary", "artifacts", "runs", "last_job", "overlay", "fields",
          "frames", "trajectory", "passes", "modes", "freqs_hz", "drag_trace", "sweep_hz",
          "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner"}
@@ -110,6 +111,13 @@ def _rows(data, prefix="", depth=0):
         if key in _SKIP or key.endswith(("_path", "_dir")) or value is None or value == "":
             continue
         name = prefix + _label(key)
+        marked = loose_elements.note(data, key)
+        if marked:
+            shown = "15 or more" if key.startswith("min_fos") and value == 15 else _value(value)
+            yield name, f"{shown}. {marked}"
+            continue
+        if key.endswith("_note") and loose_elements.affected(data, key.removesuffix("_note")):
+            continue
         if isinstance(value, dict):
             if depth < 3:
                 yield from _rows(value, name + " / ", depth + 1)
@@ -399,7 +407,8 @@ def _build(params):
                           ("ref", "refdes", "name", "power_w", "temp_c", "temperature_c")))
     if isinstance(result.get("adapt"), dict):
         parts.append(_records("Mesh refinement", result["adapt"].get("passes"),
-                              ("pass", "n_elems", "max_von_mises_mpa", "max_disp_mm", "global_eta")))
+                              ("pass", "n_elems", "max_von_mises_mpa", "max_disp_mm", "global_eta",
+                               "note")))
     if result.get("freqs_hz"):
         parts.append(_table(enumerate(result["freqs_hz"], 1), ("Mode", "Frequency (Hz)")))
     probes = params.get("probes") or []

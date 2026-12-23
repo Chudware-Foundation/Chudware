@@ -64,6 +64,7 @@ from .cad_common import (
 from .daemon_bridge import resolve_hostd_bin
 from .model_card import read_member
 from services import child_memory
+from services.sim import loose_elements
 
 
 # --------------------------------------------------------------------------------- shared
@@ -233,6 +234,10 @@ def _checklist_state(
     )
     reactions = result.get("reactions") if isinstance(result.get("reactions"), dict) else {}
     adapt = result.get("adapt") if isinstance(result.get("adapt"), dict) else {}
+    def marked(key):
+        text = loose_elements.note(summary, key)
+        return f" {text}" if text else ""
+
     # What the reported peak IS. The solver's summary max_von_mises_mpa skips the two
     # element rings around ideal fixtures (a clamp singularity), so on a case whose
     # fixture faces ARE the feature of interest the reported peak is not the peak
@@ -351,7 +356,7 @@ def _checklist_state(
             _CHECKLIST[9],
             False,
             f"max_disp_mm={summary.get('max_disp_mm')}; its LOCATION is not in the result — "
-            "state the face/node.",
+            "state the face/node." + marked("max_disp_mm"),
         ),
         item(
             _CHECKLIST[10],
@@ -359,7 +364,7 @@ def _checklist_state(
             f"max_von_mises_mpa={summary.get('max_von_mises_mpa')} is a REPORTED peak, "
             f"not a non-singular monitored value ({reduction_note}) — name the monitored "
             "location and its stress, and say which of the two peaks your monitored "
-            "value is being compared against.",
+            "value is being compared against." + marked("max_von_mises_mpa"),
         ),
         item(
             _CHECKLIST[11],
@@ -376,7 +381,7 @@ def _checklist_state(
             f"min_fos={summary.get('min_fos')} is reported against the solver's yield and "
             f"is derived from max_von_mises_mpa ({reduction_note}); state the explicit "
             "allowable (yield/SF) you release against, and whether the released FoS is "
-            "the masked one (min_fos) or the unmasked one (min_fos_raw).",
+            "the masked one (min_fos) or the unmasked one (min_fos_raw)." + marked("min_fos"),
         ),
         item(
             _CHECKLIST[13],

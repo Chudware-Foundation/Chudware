@@ -3,6 +3,7 @@
 // forms (material, fixtures, loads, mesh, study options, fatigue setup + fatigue result graphs).
 // Every widget is ui::kit vocabulary (Simulation UI standard); ids are explicit and stable.
 #include "sim_manager_internal.h"
+#include "loose_note.h"
 #include "sim_interaction.h"
 
 #include "imgui_internal.h"
@@ -1655,14 +1656,27 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
         kit::tableRow();
         kit::tableCell(kTheoryNames[t], t == m ? kit::Tone::Accent : kit::Tone::Neutral,
                        t == m ? "Headline theory" : nullptr);
+        const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[t]);
         kit::tableCell(kit::fmtValue(se * k, 3).c_str());
-        kit::tableCell(kit::fmtValue(fos, 3).c_str(), fos < 1.0 ? kit::Tone::Err : kit::Tone::Neutral);
+        kit::tableCell(kit::fmtValue(fos, 3).c_str(),
+                       rest ? kit::Tone::Warn : fos < 1.0 ? kit::Tone::Err : kit::Tone::Neutral);
         kit::tableCell(life >= 1e6 ? "inf" : kit::fmtValue(life, 3).c_str(),
                        life >= 1e6 ? kit::Tone::Ok : kit::Tone::Neutral,
                        life >= 1e6 ? "Runout: below the endurance limit." : nullptr);
+        if (!rest) continue;
+        const double restLife = sn_life(*rest, SeD, Sut);
+        kit::tableRow();
+        kit::tableCell("elsewhere", kit::Tone::Neutral, "The same theory, leaving out the loose elements.");
+        kit::tableCell(kit::fmtValue(*rest * k, 3).c_str());
+        kit::tableCell(kit::fmtValue(*rest > 1e-9 ? SeD / *rest : 15.0, 3).c_str());
+        kit::tableCell(restLife >= 1e6 ? "inf" : kit::fmtValue(restLife, 3).c_str());
       }
     }
     kit::tableEnd();
+    if (loosenote::affected(sm, "crit_sigma_a"))
+      kit::inlineStatus("The highest stress lies on a loose element of the mesh and may be false. "
+                        "The table gives the rest of the part below each theory; the graphs show "
+                        "the highest stress.", kit::Tone::Warn);
   }
 
   // ---- life band per theory (99.9 % .. 50 %, dot = design reliability) ----

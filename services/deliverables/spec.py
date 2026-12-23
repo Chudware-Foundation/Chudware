@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from services.sim import loose_elements
 from .errors import DeliverableError
 
 
@@ -82,11 +83,22 @@ def _resolve_ref(name: str, value: dict, attached: dict) -> dict:
 
     unit = value.get("unit")
     rnd = value.get("round")
+
+    def shown(number):
+        # The engine holds a static factor of safety at 15.
+        return "15 or more" if key.startswith("min_fos") and number == 15 else _fmt(number, unit, rnd)
+
+    text = shown(raw)
+    scope = payload.get("summary") if key.startswith("summary.") else payload
+    name_in_scope = key.rsplit(".", 1)[-1]
+    if loose_elements.affected(scope, name_in_scope):
+        rest = loose_elements.elsewhere(scope, name_in_scope)
+        text += " (on a loose mesh element, may be false" + (
+            f"; elsewhere {shown(rest)})" if rest is not None else ")")
     return {
         "raw": raw,
         "unit": unit,
-        # The engine holds a static factor of safety at 15.
-        "text": "15 or more" if key.startswith("min_fos") and raw == 15 else _fmt(raw, unit, rnd),
+        "text": text,
         "ref": {"tool": tool or (entry.get("tool") if isinstance(entry, dict) else None),
                 "key": key, "result": result_id},
     }

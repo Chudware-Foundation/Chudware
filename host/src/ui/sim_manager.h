@@ -306,6 +306,7 @@ struct Study {
         int pass = 0, nNodes = 0, nElems = 0, nDof = 0;
         double elementSizeMm = 0.0, globalEta = 0.0;
         double maxVonMisesMpa = 0.0, maxDispMm = 0.0;
+        std::string note;  // the stress of this pass lies on a loose mesh element
     };
     std::vector<AdaptPass> adaptPasses;
     double adaptGlobalEta = 0.0;

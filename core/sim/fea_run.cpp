@@ -76,6 +76,7 @@
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
+#include "sim/loose_elements.h"
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
 #include "sim/sim_cache.h"
@@ -198,6 +199,7 @@ struct MeshQualityFacts {
     // the counts ride with every mesh: repaired is what the mesher dissolved,
     // remaining is what it could not, and remaining > 0 is a refusal.
     int lonely_nodes_repaired = 0;
+    chudware::sim::LooseTets loose_tets;
     int lonely_nodes_remaining = 0;
     int hanging_elems_dropped = 0;
     // Thinnest wall in element sizes (mesher.h MeshOut). 0 = unavailable.
@@ -389,6 +391,29 @@ void warn_mesh_shape(json& out, const MeshQualityFacts& quality, bool thermal = 
         out["mesh_quality"]["shape"]["warning"] = text;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
     out["warnings"].push_back(text);
+}
+
+// What the loose elements of the mesh (sim/loose_elements.h) mean for this study: what is
+// fixed or loaded there, and which headline values of `out["summary"]` come from there.
+void warn_loose_elements(json& out, const MeshQualityFacts& quality,
+                         const std::vector<double>& points, const std::vector<int>& tets,
+                         int nodes_per_elem, const std::vector<std::string>& selections,
+                         const std::vector<chudware::sim::SummaryExtreme>& extremes = {}) {
+    if (quality.loose_tets.empty()) return;
+    if (out.contains("mesh_quality"))
+        out["mesh_quality"]["loose_elements"] =
+            chudware::sim::loose_elements_json(quality.loose_tets, points);
+    std::vector<std::string> texts = selections;
+    if (!extremes.empty() && out.contains("summary")) {
+        const std::string text = chudware::sim::mark_loose_extremes(
+            out["summary"],
+            chudware::sim::loose_zone(quality.loose_tets, tets, nodes_per_elem, points.size() / 3),
+            points, extremes);
+        if (!text.empty()) texts.insert(texts.begin(), text);
+    }
+    if (texts.empty()) return;
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    for (const std::string& text : texts) out["warnings"].push_back(text);
 }
 
 std::string utc_now_iso8601() {
@@ -1033,6 +1058,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
         // repaired, so a hanging fragment becomes a refusal naming it rather than
         // an edit to a mesh someone else owns.
         quality.lonely_nodes_remaining = detail::count_lonely_nodes(probe);
+        quality.loose_tets = std::move(probe.loose_tets);
         if (quality.lonely_nodes_remaining < 0) {
           err = probe.error;
           return false;
@@ -1247,6 +1273,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.governor = mesh_governor_json(*mesh);
     quality.lonely_nodes_repaired = mesh->lonely_nodes_repaired;
     quality.lonely_nodes_remaining = mesh->lonely_nodes_remaining;
+    quality.loose_tets = mesh->loose_tets;
     quality.hanging_elems_dropped = mesh->hanging_elems_dropped;
     quality.bodies = mesh->bodies;
     quality.fused_groups = mesh->fused_groups;
@@ -2824,6 +2851,21 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
     return nullptr;
 }
 
+chudware::sim::LooseSelections loose_selections(const json& study,
+                                                const chudware::sim::LooseTets& loose,
+                                                const std::vector<double>& points,
+                                                const std::vector<int>& tets,
+                                                int nodes_per_elem) {
+    return chudware::sim::check_loose_selections(
+        study, loose, points, tets, nodes_per_elem, [&](const json& faces) -> std::vector<int> {
+            try {
+                return boundary_faceset_membership(faces, points, tets, nodes_per_elem);
+            } catch (const std::exception&) {
+                return {};  // a malformed selection is named by the study's own check
+            }
+        });
+}
+
 json validate_mechanical_boundary_conditions(const json& study) {
     static const std::string kContext = "fea_static";
     static const json kAbsent;
@@ -3930,6 +3972,11 @@ static nlohmann::json fea_run_static_impl(
     // Label + resolved nodes per load selector, in study order. Only populated
     // while `contact_declared`.
     std::vector<std::pair<std::string, std::vector<int>>> load_selections;
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_static: " + loose_at.refusal}};
+
     // ── Force vector (replicate run_static's load loop EXACTLY) ──────────────
     std::vector<double> nodal_forces;
     PressureReport pressure_report;
@@ -5723,6 +5770,43 @@ static nlohmann::json fea_run_static_impl(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
+    if (!mesh_quality.loose_tets.empty()) {
+        const auto n = static_cast<std::size_t>(r.n_nodes);
+        std::vector<double> tresca(n), rankine(n), fos(n, 15.0), fos_tresca(n), fos_rankine(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double own_yield =
+                per_body_material
+                    ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa
+                    : yield_mpa;
+            tresca[i] = r.principal1[i] - r.principal3[i];
+            rankine[i] = std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]));
+            fos_tresca[i] = clamp_fos(own_yield, tresca[i]);
+            fos_rankine[i] = clamp_fos(own_yield, rankine[i]);
+        }
+        if (r.factor_of_safety.size() == n) {
+            fos = r.factor_of_safety;
+        } else {
+            for (std::size_t k = 0; k < tets.size(); ++k) {
+                double& at = fos[static_cast<std::size_t>(tets[k])];
+                at = std::min(at, r.element_factor_of_safety[k / static_cast<std::size_t>(nodes_per_elem)]);
+            }
+        }
+        const auto* counted = &r.summary_node;
+        detail::warn_loose_elements(
+            out, mesh_quality, points, tets, nodes_per_elem, loose_at.warnings,
+            {{"max_von_mises_mpa", &r.von_mises, true, counted},
+             {"max_disp_mm", &r.disp_magnitude},
+             {"min_fos", &fos, false, counted},
+             {"max_principal_mpa", &r.principal1, true, counted},
+             {"min_principal_mpa", &r.principal3, false, counted},
+             {"max_shear_mpa", &r.max_shear, true, counted},
+             {"max_von_mises_raw_mpa", &r.von_mises},
+             {"min_fos_raw", &fos, false},
+             {"max_tresca_mpa", &tresca},
+             {"max_abs_principal_mpa", &rankine},
+             {"min_fos_tresca", &fos_tresca, false},
+             {"min_fos_rankine", &fos_rankine, false}});
+    }
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
         out["summary"]["resolution_caveat"] =
@@ -5775,18 +5859,29 @@ static nlohmann::json fea_run_static_impl(
             json summaries = json::object();
             std::vector<double> peaks(mesh_quality.bodies.size(), 0.0);
             std::vector<double> safety(mesh_quality.bodies.size(), 15.0);
+            std::vector<size_t> peak_element(mesh_quality.bodies.size(), 0);
             for (size_t e = 0; e < r.element_von_mises.size(); ++e) {
                 bool selected = false;
                 for (int j = 0; j < nodes_per_elem; ++j)
                     if (r.summary_node[tets[e * nodes_per_elem + j]] > 0) { selected = true; break; }
                 if (!selected) continue;
                 const size_t b = node_body_index(tets[e * nodes_per_elem]);
+                if (r.element_von_mises[e] > peaks[b]) peak_element[b] = e;
                 peaks[b] = std::max(peaks[b], r.element_von_mises[e]);
                 safety[b] = std::min(safety[b], r.element_factor_of_safety[e]);
             }
             for (size_t b = 0; b < mesh_quality.bodies.size(); ++b)
                 for (int ordinal : mesh_quality.bodies[b].source_ordinals)
                     summaries[std::to_string(ordinal)] = {{"max_von_mises_mpa", peaks[b]}, {"min_fos", safety[b]}};
+            const auto zone = chudware::sim::loose_zone(
+                mesh_quality.loose_tets, tets, nodes_per_elem, static_cast<size_t>(r.n_nodes));
+            for (size_t b = 0; b < mesh_quality.bodies.size() && !zone.empty(); ++b) {
+                const int* corner = &tets[peak_element[b] * nodes_per_elem];
+                if (std::all_of(corner, corner + 4, [&](int n) { return zone[n] != 0; }))
+                    for (int ordinal : mesh_quality.bodies[b].source_ordinals)
+                        summaries[std::to_string(ordinal)]["note"] =
+                            "Lies on or beside a loose element of the mesh and may be false.";
+            }
             out["material"]["body_summary"] = std::move(summaries);
         }
     }
@@ -6103,6 +6198,11 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + loose_at.refusal}};
+
     // Fixtures -> fixed nodes (union, sorted unique). Modal ignores loads.
     std::vector<int> fixed_nodes;
     if (study.contains("fixtures") && study["fixtures"].is_array()) {
@@ -6265,6 +6365,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         mesh_quality, points.size() / 3,
         tets.size() / static_cast<std::size_t>(nodes_per_elem), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
+    detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem, loose_at.warnings);
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {
         std::string vtu_path, vtu_error;
@@ -6398,6 +6499,12 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 2 * chudware::governor::fea_peak_bytes(n_elems, nodes_per_elem, 3),
                 "buckling FEA solve", error))
             return fail(error);
+
+        const auto loose_at =
+            loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+        if (!loose_at.refusal.empty()) return fail("fea_buckling: " + loose_at.refusal);
+        detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                    loose_at.warnings);
 
         std::vector<std::string> notes;
         if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
@@ -7060,6 +7167,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     const double k_w_mk = k_input;
     const double k_cond = k_w_mk / 1000.0;
 
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_thermal: " + loose_at.refusal}};
+
     // ── Dirichlet fixed-temperature faces ──────────────────────────────────
     std::vector<int> fixed_nodes;
     std::vector<double> fixed_temps;
@@ -7479,6 +7591,10 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
         detail::warn_mesh_shape(out, mesh_quality, true);
+        detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                    loose_at.warnings,
+                                    {{"max_temp_c", &r.envelope_max},
+                                     {"final_max_temp_c", &r.frames.back().temperature}});
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7558,6 +7674,9 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality, true);
+    detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                loose_at.warnings,
+                                {{"max_temp_c", &r.temperature}, {"min_temp_c", &r.temperature, false}});
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";
