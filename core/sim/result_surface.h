@@ -1,7 +1,7 @@
-// Shading and edge lines of a result surface (FEA boundary, flow model): split the shared
+// Shading and edge lines of a result surface (FEA boundary, optimised part): split the shared
 // vertices where the surface folds, so a normal is never averaged across a real edge, and list
 // the lines that outline the part. Header-only and OCCT-free, shared by overlay.cpp and
-// flow_run.cpp. The geometry and the fields stay the solver's own: a split vertex is a copy of
+// topopt_surface.cpp. The geometry and the fields stay the solver's own: a split vertex is a copy of
 // one node and shows that node's value.
 #pragma once
 
