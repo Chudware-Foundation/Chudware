@@ -603,6 +603,11 @@ Two blocks that press on each other, or are glued, were tilted together and turn
 against each other. The contact force follows the joint and equals the load. Peak stress differs
 by up to 3 % between the positions, because the peak sits on a sharp edge.
 
+A stem glued to its base and bent (3 mm elements) moves the same when straight and when tilted 37
+degrees. Tilted about three axes it moved 4 to 5 % less, and the result carried the `mesh_shape`
+warning: from there the nearest right-angled position is a different one, and the grid cut the
+steps of the part differently.
+
 The orientation is the frame of right angles that carries the most flat area. Faces at other angles,
 such as a chamfer or a wedge, still cross the grid, and the warning `mesh_shape` reports what is left.
 To run it again: `test_mesh_shape`.
