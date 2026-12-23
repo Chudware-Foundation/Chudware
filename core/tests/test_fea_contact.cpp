@@ -1659,8 +1659,8 @@ TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is 
     using nlohmann::json;
     // Pushed at its free end, the pin tilts in 0.3 mm of clearance and touches at two rims.
     Mesh m;
-    add_tube(m, 2, 32, 6, 3.0, 6.0, 0.0, 18.0, 0.0, 0.0);
-    add_tube(m, 2, 32, 6, 6.3, 10.0, -6.0, 18.0, 0.0, 0.0);
+    add_tube(m, 2, 64, 12, 3.0, 6.0, 0.0, 18.0, 0.0, 0.0);
+    add_tube(m, 2, 64, 12, 6.3, 10.0, -6.0, 18.0, 0.0, 0.0);
     const auto faces = [&](double z) {
         json samples = json::array();
         for (int i : nodes_at_z(m, z))
