@@ -171,21 +171,25 @@ std::string jstr(const JsonT& j, const char* key, const std::string& d = std::st
     return it->template get<std::string>();
 }
 
-// Emit `j` into *out_json (heap) and return `rc`. On allocation failure returns 1
+// Emit the JSON `text` into *out_json (heap) and return `rc`. On allocation failure returns 1
 // with an {"error":"out of memory"} payload (or nullptr if even that fails).
-int emit(json&& j, char** out_json, int rc) {
+int emit_text(std::string text, char** out_json, int rc) {
     if (chudware::sim::cell_request_revoked()) {
-        j = json{{"code", "revoked"}, {"message", "principal revoked"}};
+        text = json{{"code", "revoked"}, {"message", "principal revoked"}}.dump();
         rc = 1;
     }
     if (!out_json) return rc;
-    char* p = dup_cstr(j.dump());
+    char* p = dup_cstr(text);
     if (p) {
         *out_json = p;
         return rc;
     }
     *out_json = dup_cstr(R"({"error":"out of memory"})");
     return 1;
+}
+
+int emit(json&& j, char** out_json, int rc) {
+    return emit_text(out_json ? j.dump() : std::string(), out_json, rc);
 }
 
 int emit_error(const std::string& msg, char** out_json) {
@@ -3712,7 +3716,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                           params.value("name", std::string())),
                             out_json, 0);
             if (m == "ecad_apply_ops")
-                return emit(chudware::ecad::ecad_apply_ops(
+                return emit_text(chudware::ecad::ecad_apply_ops_text(
                                 params.value("doc_id", std::string()),
                                 params.contains("base_revision") && params["base_revision"].is_number()
                                     ? params["base_revision"].get<long>() : -1,

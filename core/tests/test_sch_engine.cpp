@@ -527,6 +527,40 @@ TEST_CASE("large schematic history restores every ID after local text edits") {
     CHECK(ecad_close(id));
 }
 
+TEST_CASE("board edits replied to as text can be undone across a save") {
+    const std::string id = ecad_new("pcb", "Board").at("doc_id");
+    const auto via = [&](double x) {
+        return json::parse(ecad_apply_ops_text(id, -1, json::array(
+            {json{{"op", "pcb_add_via"}, {"at", {x, 1.0}}, {"net", "GND"}}})));
+    };
+    ecad_apply_ops(id, -1, json::array({
+        json{{"op", "pcb_add_zone"}, {"net", "GND"}, {"layer", "F.Cu"},
+             {"polygon", {{0, 0}, {20, 0}, {20, 10}, {0, 10}}}}}));
+    const auto reply = via(5);
+    const auto one = ecad_session_doc(id);
+    CHECK(reply.at("tree") == one);
+    CHECK(reply.at("revision") == 2);
+    CHECK(reply.at("compile").contains("drc"));
+    REQUIRE(reply.at("id_map").size() == 1);
+    REQUIRE(one.at("vias").size() == 1);
+
+    // Saving gives new copper its KiCad ID. That is part of what the next undo restores.
+    const fs::path path = fs::temp_directory_path() / (id + "-text-reply.kicad_pcb");
+    ecad_save(id, path.string());
+    const auto saved = ecad_session_doc(id);
+    CHECK(saved != one);
+    CHECK(via(8).at("tree").at("vias").size() == 2);
+    const auto two = ecad_session_doc(id);
+    ecad_undo(id);
+    CHECK(ecad_session_doc(id) == saved);
+    ecad_redo(id);
+    CHECK(ecad_session_doc(id) == two);
+    CHECK(ecad_close(id));
+    std::error_code ignored;
+    fs::remove(path, ignored);
+    fs::remove(fs::path(path).replace_extension(".kicad_pro"), ignored);
+}
+
 TEST_CASE("every schematic entity can be created, edited and deleted") {
     json created = ecad_new("sch", "Vocab");
     const std::string id = created.value("doc_id", std::string());

@@ -114,7 +114,7 @@ public:
 
     // Interactive-mode flag. Dense LM steps use LDLT-first with an SVD
     // fallback; damping trials honour the wall-clock deadline, and analyze()
-    // attributes redundant rows via a single ColPivQR instead of growing QRs.
+    // leaves out the partners of redundant rows.
     // Large sparse steps use augmented QR in either mode; dense exact steps retain
     // the Python-oracle path.
     void set_interactive(bool on) { interactive_ = on; }

@@ -105,7 +105,9 @@ std::optional<RowSpace> RowSpace::of(const Eigen::MatrixXd& J, double tol) {
         if (!x.allFinite()) return std::nullopt;
         largest = std::max(largest, x.norm());
     }
-    if (largest * (1e3 * limit) * (1e3 * limit) > 1.0) return std::nullopt;
+    // A pivot of a dense QR is at least this value over the square root of the size.
+    const double margin = std::max(100.0, 2.0 * std::sqrt(static_cast<double>(n)));
+    if (largest * (margin * limit) * (margin * limit) > 1.0) return std::nullopt;
     return out;
 }
 

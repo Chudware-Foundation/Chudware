@@ -1,5 +1,4 @@
 #include "geom/geometry_analysis.h"
-#include "geom/optimal_box.h"
 
 #include <algorithm>
 #include <cmath>
@@ -75,8 +74,7 @@ struct FreeEnd {
     gp_Pnt point;
 };
 
-json analyze_body(const TopoDS_Shape& shape, int body_id, const json& options) {
-    Bnd_Box box = ::geom::optimal_box(shape, false);
+json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const json& options) {
     box.SetGap(0);
     Standard_Real x0, y0, z0, x1, y1, z1;
     box.Get(x0, y0, z0, x1, y1, z1);
@@ -197,12 +195,15 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, const json& options) {
 } // namespace
 
 json geometry_analysis(const std::vector<TopoDS_Shape>& shapes,
-                       const std::vector<int>& body_ids, const json& options) {
-    if (!options.is_object() || body_ids.size() != shapes.size())
-        throw std::invalid_argument("geometry analysis expects options and parallel body IDs");
+                       const std::vector<int>& body_ids, const std::vector<Bnd_Box>& bounds,
+                       const json& options) {
+    if (!options.is_object() || body_ids.size() != shapes.size() ||
+        bounds.size() != shapes.size())
+        throw std::invalid_argument(
+            "geometry analysis expects options and parallel body IDs and bounds");
     json bodies = json::array();
     for (size_t i = 0; i < shapes.size(); ++i) {
-        if (!shapes[i].IsNull()) bodies.push_back(analyze_body(shapes[i], body_ids[i], options));
+        if (!shapes[i].IsNull()) bodies.push_back(analyze_body(shapes[i], body_ids[i], bounds[i], options));
     }
     return {{"bodies", std::move(bodies)}};
 }

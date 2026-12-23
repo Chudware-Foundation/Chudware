@@ -1759,6 +1759,8 @@ Native failures and timed-out checks are explicit in `pair_failures` and
 are refused. Counts distinguish possible, candidate, completed and failed checks.
 The MCP `inspect_model_integrity` tool preserves this evidence and does not mark
 placement or structural requirements verified.
+Since 2026-12-22 a gap of at most 1e-7 mm, the kernel tolerance, is reported as distance 0
+and `touching`; before, rounding noise of 1e-14 mm made such a pair `proximity`.
 
 Repeated native queries may reuse the immediately preceding complete query's
 valid-solid metrics and complete distance/Common evidence. Reuse requires the

@@ -3191,7 +3191,7 @@ VectorXd nullspace_projection(const MatrixXd& J) {
         for (int i = 0; i < n; ++i) projection(active[i]) = basis.row(i).norm();
         return projection;
     }
-    Eigen::JacobiSVD<MatrixXd> svd(*matrix, Eigen::ComputeFullV);
+    Eigen::BDCSVD<MatrixXd> svd(*matrix, Eigen::ComputeFullV);
     const VectorXd& s = svd.singularValues();
     const double s0 = s.size() ? s(0) : 1.0;
     const double thr =
