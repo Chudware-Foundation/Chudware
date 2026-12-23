@@ -56,7 +56,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | OpenCAMLib | commit `1a450b7c3d3b` | LGPL-2.1-or-later | fetched at build, compiled unmodified as the shared library `ocl.dll` / `libocl.so` beside the engine; dynamically linked. Corresponding source: the upstream repository at that commit | https://github.com/aewallin/opencamlib |
 | Boost (Polygon, Graph, Math and Foreach headers) | 1.93.0 | BSL-1.0 | upstream release archive fetched at build (SHA-256 pinned); header-only, unmodified | https://github.com/boostorg/boost |
 | doctest | 2.4.11 | MIT | fetched at build; test binaries only, not shipped | https://github.com/doctest/doctest |
-| Polyhedral-FEA (mesher and mesh advisor model) | commit `bd4e08f1c907bb422d00ce94665b79cc8d8ceb8d` | BSD-3-Clause | fetched at build and statically linked; advisor model files shipped beside the engine | repository URL recorded in `core/cmake/ProvisionPolymesh.cmake` |
+| Polyhedral-FEA (mesher and mesh advisor model) | commit `c84906d308fc29b023de69a6e293631e7d1fcdb5` | BSD-3-Clause | fetched at build and statically linked; advisor model files shipped beside the engine | repository URL recorded in `core/cmake/ProvisionPolymesh.cmake` |
 | ONNX Runtime | 1.28.0 | MIT | prebuilt, fetched at build; Windows x64 and Linux x86-64 only | https://github.com/microsoft/onnxruntime |
 | openNURBS (from rhino3dm 8.17.0) | commit `6c91d229ab561fe21c92ffdd97934c77ff945e0a` | LicenseRef-openNURBS AND Zlib | fetched at build and statically linked into the `libchudware_3dm` plugin | https://github.com/mcneel/opennurbs |
 | lib3mf | 2.5.0 | BSD-2-Clause | prebuilt, fetched at build; loaded at run time | https://github.com/3MFConsortium/lib3mf |

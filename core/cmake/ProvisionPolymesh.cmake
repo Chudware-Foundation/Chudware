@@ -18,7 +18,7 @@
 # Pin an immutable commit on the single public Polyhedral-FEA line (master). There is no
 # private fork: all polymesh work lands publicly, and CAD moves this pin to a master commit.
 # Local maintenance trees opt in through POLYMESH_SOURCE_DIR (CHUDWARE_POLYMESH_ROOT).
-set(POLYMESH_COMMIT "bd4e08f1c907bb422d00ce94665b79cc8d8ceb8d"
+set(POLYMESH_COMMIT "c84906d308fc29b023de69a6e293631e7d1fcdb5"
     CACHE STRING "Polyhedral-FEA commit to build" FORCE)
 set(POLYMESH_REPOSITORY "https://github.com/Hunter-124/Polyhedral-FEA.git"
     CACHE STRING "Polyhedral-FEA fetch repository")
