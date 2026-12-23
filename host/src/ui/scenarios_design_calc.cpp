@@ -93,7 +93,7 @@ static void contactJointsTick(AppState& st) {
         for (const auto& w : ui::audit::observedWindows())
             if (w["window"].get_ref<const std::string&>().find("SimulationManager") != std::string::npos &&
                 w.value("scroll_y", 0.0f) >= y) return true;
-        if (pipingNow() - s.since > 8.0) return true;
+        if (pipingNow() - s.since > 60.0) return true;  // a busy machine draws a few frames a second
         shotScrollTo("Joint results", nullptr, true);
         return false;
     };
@@ -248,12 +248,12 @@ static void contactJointsTick(AppState& st) {
         next(); return;
     case 18:
     case 38:
-        // On to the card under the main numbers, then to the notes at its end.
-        if (scrolledTo(300.0f)) { s.capture = s.dir + "/" + shot + "_tables.png"; next(); }
+        // On to the card under the main numbers, then to its end. The welds' stands lower, under a warning.
+        if (scrolledTo(weld ? 510.0f : 300.0f)) { s.capture = s.dir + "/" + shot + "_tables.png"; next(); }
         return;
     case 19:
     case 39:
-        if (scrolledTo(560.0f)) { s.capture = s.dir + "/" + shot + "_notes.png"; next(); }
+        if (scrolledTo(weld ? 740.0f : 560.0f)) { s.capture = s.dir + "/" + shot + "_notes.png"; next(); }
         return;
     case 40: s.done = true; return;
     }

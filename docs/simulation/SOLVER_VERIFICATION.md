@@ -999,7 +999,7 @@ on a plate with a 3 mm fillet weld on each side.
 | Stress in the weld throat, same cases | Force over throat area | 5 to 7 % high |
 | Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 3, 21 and 20 % above it |
 | Peak stress at a tightened M8 bolt, 4 and 2.5 mm mesh, and 4 mm quadratic | The pressure under its head, 167 MPa | 15 % and 7 % below, 10 % above |
-| Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 8 % and 6 % below, 5 % above |
+| Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
 
 The bolt takes less when the pull is applied away from it. On the same rings, a pull near the outer edge gave
 the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
