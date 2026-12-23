@@ -1,6 +1,6 @@
 // core/agent/egress.h — network lockdown: while it is on, native code contacts this computer
-// only. The native twin of services/net/egress.py, which documents what turns it on (the
-// user's Offline setting, or an administrator's machine policy that users cannot undo).
+// only. The native twin of services/net/egress.py, which documents what turns it on: an
+// administrator's machine policy that users cannot undo.
 #pragma once
 
 #include <string>
@@ -17,7 +17,7 @@ inline bool network_locked() { return false; }
 // /etc/chudware/policy.json. One that exists but cannot be read counts as on.
 bool machine_network_locked();
 
-// The policy or the user's setting, rechecked at most every two seconds. Thread-safe.
+// The same answer, read again at most every two seconds. Thread-safe.
 bool network_locked();
 
 // Whether `url` may be contacted now: always, unless locked and its host is not loopback.

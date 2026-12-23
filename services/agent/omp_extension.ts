@@ -849,7 +849,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
   pi.on("turn_end", () => {
     enabling.clear();
   });
-  // Ask and Plan are read-only, and Offline mode or an administrator can take the shell away.
+  // Ask and Plan are read-only, and an administrator can take the shell away.
   // CAD tools enforce that themselves; this covers the runtime's own tools, in sub-agents too.
   // The policy is read for every call because it can change while this process runs.
   pi.on("tool_call", async (event, ctx) => {

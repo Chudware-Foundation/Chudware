@@ -1585,7 +1585,7 @@ def register_shell_tools(mcp) -> None:
         """Run a shell command and capture combined stdout+stderr (byte-capped).
 
         Refuses obviously destructive commands (rm -rf /, mkfs, dd of=/dev/*, fork bombs,
-        shutdown/reboot, …), and everything (shell_disabled) in Offline mode or when an
+        shutdown/reboot, …), and everything (shell_disabled) when an
         administrator turned the shell off. When CHUDWARE_FS_ROOT is set, cwd defaults to and is jailed to
         that root (a command that ``cd``s or uses absolute paths can still reach outside it
         — this is a starting-directory jail, not a full sandbox; the destructive-pattern
@@ -1602,7 +1602,7 @@ def register_shell_tools(mcp) -> None:
             return _err("empty_command", "command is empty")
         if not in_cell() and not egress.agent_shell_allowed():
             return _err("shell_disabled",
-                        "The shell is off: Offline mode is on, or your organization turned it off.")
+                        "The shell is off: your organization turned it off.")
         for rx in _CRITICAL_SHELL_PATTERNS:
             if rx.search(command):
                 return _err("blocked",

@@ -93,6 +93,7 @@ if __name__ == "__main__":
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
+from services.windows_process import sync_std_handle
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -2182,6 +2183,7 @@ def _install_clean_stdin():
             try:
                 reader = anyio.wrap_file(pipe)
                 os.dup2(empty.fileno(), 0)
+                sync_std_handle(0)
             except Exception:
                 pipe.close()
                 raise
@@ -2213,6 +2215,7 @@ def _install_clean_stdout():
         log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.dup2(log_fd, 1)  # fd 1 -> log; sys.stdout follows, so stray prints are harmless too
+        sync_std_handle(1)
         real_stream = anyio.wrap_file(TextIOWrapper(FileIO(real_fd, mode="w"), encoding="utf-8"))
         threading.Thread(target=_watch_native_log, args=(log_fd,),
                          name="chudware-native-log-cap", daemon=True).start()

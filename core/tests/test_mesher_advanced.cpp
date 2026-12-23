@@ -746,11 +746,13 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
                 if (dx * dx + dz * dz > pin_r * pin_r * 0.81) continue;
                 fix.push_back({bore_x + dx, y, pin_z + dz});
             }
-    // Load: press the far end of the plate down, so the top of the bore bears on
-    // the pin.
-    const json load = plane_grid_z(plate_x - 10.0, plate_x, 0.0, wall, plate_z);
-    const double requested = 0.35;
-    json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/1500.0);
+    // Load: pull the plate up over the pin, so the bottom of the bore bears on the seat
+    // it already touches. Pushed down instead, the plate leaves that seat for the top of
+    // the bore, 0.7 mm away and so outside max_gap_mm, and off to one side nothing on a
+    // frictionless pin stops it turning: whether such a study settles is chance.
+    const json load = plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
+    const double requested = 0.35, force = 250.0 * wall;
+    json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/-force);
     study["contact"] = json{{"enabled", true},
                             {"max_gap_mm", 0.4},
                             {"max_iterations", 25},
@@ -784,31 +786,29 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
             << ", wall " << secs << " s, notes "
             << r.value("notes", json::array()).dump());
     if (limited) {
-        // The solid-calibrated element model does not fit 3 GiB. The study is delivered
-        // only when the factor this mesh's own graph fills does fit, by the same direct
-        // solve as the 8 GiB study. Otherwise it falls back to ICCG, whose penalty
-        // contact on this seat does not carry the load and is refused with its contact
-        // evidence, or it is refused before any solve when even ICCG's storage bound
-        // does not fit.
+        // The solid-calibrated element model does not fit 3 GiB. The study is delivered by
+        // the 8 GiB study's direct solve when the factor this mesh's own graph fills does
+        // fit, and otherwise by ICCG, which stores far less. It is refused before any solve
+        // when even ICCG's storage bound does not fit.
         const auto& admission = r.at("provenance").at("governor");
         CHECK(admission.at("estimated_elems").get<uint64_t>() > 0);
         const double budget_gb = static_cast<double>(budget) / gib;
         if (!r.value("ok", false)) {
             CHECK_FALSE(r.contains("summary"));
-            if (admission.value("solver_fallback", "") == "iccg") {
-                CHECK(admission.at("direct_reference_estimate_gb").get<double>() > budget_gb);
-                CHECK(r.contains("contact"));
-            } else {
-                CHECK(admission.at("reason") == "memory_admission");
-                CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
-                CHECK_FALSE(r.contains("contact"));
-            }
+            CHECK_MESSAGE(admission.at("reason") == "memory_admission", r.value("error", ""));
+            CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
+            CHECK_FALSE(r.contains("contact"));
             return;
         }
-        CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
-        CHECK(admission.value("admitted_on", "") == "symbolic_factor");
-        CHECK(admission.at("symbolic_estimate_gb").get<double>() <= budget_gb);
-        CHECK_FALSE(admission.contains("solver_fallback"));
+        if (admission.contains("solver_fallback")) {
+            CHECK(admission.at("solver_fallback") == "iccg");
+            CHECK(admission.at("direct_reference_estimate_gb").get<double>() > budget_gb);
+            CHECK(admission.at("estimate_gb").get<double>() <= budget_gb);
+        } else {
+            CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
+            CHECK(admission.value("admitted_on", "") == "symbolic_factor");
+            CHECK(admission.at("symbolic_estimate_gb").get<double>() <= budget_gb);
+        }
     } else {
         REQUIRE_MESSAGE(r.value("ok", false), r.dump());
         // Unlike the single-factor advanced parts, contact refactors at every
@@ -828,6 +828,11 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("contact_pressure_reliable").get<bool>());
     CHECK(resolution.at("resolved").get<bool>());
     CHECK(contact.at("contact_area_mm2").get<double>() > 0.0);
+    // The seat is the only thing holding the plate: it carries the load, no more and no
+    // less, and a plate resting on its seat hardly moves.
+    CHECK(contact.at("load_path").at("carried_n").get<double>() ==
+          doctest::Approx(force).epsilon(0.01));
+    CHECK(r.at("summary").at("max_disp_mm").get<double>() < 0.1);
 }
 
 TEST_CASE("thin fins retain the full base and cooling faces at default fineness") {

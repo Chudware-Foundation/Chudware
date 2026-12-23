@@ -174,7 +174,7 @@ bool contextItemAllowed(const std::string& name) {
 }  // namespace
 
 const std::string& runtimeProblem() {
-    static const std::string kLocked = "Offline mode is on, so the in-app browser is off.";
+    static const std::string kLocked = "Your organization keeps Chudware off the network, so the in-app browser is off.";
     if (chudware::agent::network_locked()) return kLocked;
     static std::string problem;
     static ULONGLONG checkedAt = 0;

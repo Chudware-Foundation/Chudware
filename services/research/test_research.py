@@ -6,6 +6,7 @@ services.research.test_research``) — same convention as the other services/res
 """
 from __future__ import annotations
 
+import socket
 import tempfile
 import time
 import pytest
@@ -571,6 +572,23 @@ def test_knowledge_root_env_override():
             os.environ.pop("CHUDWARE_KNOWLEDGE_DIR", None)
         else:
             os.environ["CHUDWARE_KNOWLEDGE_DIR"] = saved
+
+
+@pytest.mark.parametrize("age_s", [0, 10 * 365 * 86400])
+def test_a_saved_page_opens_without_a_connection(tmp_path, monkeypatch, age_s):
+    """Fresh or expired: the host must not have to be looked up before the saved copy is used."""
+    def no_connection(*_args, **_kwargs):
+        raise socket.gaierror("no connection")
+
+    monkeypatch.setattr(fp_mod, "is_offline", lambda: False)
+    cache, url = Cache(tmp_path), "https://example.com/datasheet"
+    cache.put(url, "saved text", meta={"title": "t", "final_url": url})
+    now = time.time()
+    monkeypatch.setattr(cache_mod.time, "time", lambda: now + age_s)
+    monkeypatch.setattr(socket, "getaddrinfo", no_connection)
+    page = fp_mod.fetch_page(url, cache=cache)
+    assert page["ok"] and page["cached"] and page["content"] == "saved text"
+    assert not fp_mod.fetch_page("https://example.com/other", cache=cache)["ok"]
 
 
 def main() -> None:

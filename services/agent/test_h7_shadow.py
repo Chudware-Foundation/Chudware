@@ -57,7 +57,6 @@ def _make_svc_agent_config_stub() -> _types.ModuleType:
     stub = _types.ModuleType("services.agent.config")
     stub.consent_tier = lambda cfg: "off"       # type: ignore[attr-defined]
     stub.load_config = lambda: {}               # type: ignore[attr-defined]
-    stub.offline_enabled = lambda: False        # type: ignore[attr-defined]
     stub.get_provider = lambda name=None: None  # type: ignore[attr-defined]  # prevents attr cascade
 
     return stub

@@ -193,7 +193,7 @@ def _settings_for_role(role: str, options: Mapping[str, Any]) -> dict[str, Any]:
     from services.agent.role_models import local_only_message, runtime_provider_is_local
 
     if resolve_preferences(cfg).local_only and _text(settings.get("provider")) and not runtime_provider_is_local(settings["provider"], cfg):
-        raise LocalOnlyRoleModelError(local_only_message(cfg))
+        raise LocalOnlyRoleModelError(local_only_message())
     if role in ("private", "redaction"):
         from services.agent.role_models import RoleModelError, assert_redaction_loopback
 
@@ -616,7 +616,7 @@ def _offline_provider(
             if isinstance(cfg_value, Mapping)
             else dict(agent_config.load_config() or {})
         )
-        cfg["offline_mode"] = True
+        cfg["compliance_mode"] = "local_only"
         provider_name = _text(settings.get("provider"))
         model = _text(settings.get("model"))
         if model:

@@ -25,26 +25,16 @@ std::vector<std::filesystem::path> managedToolDirs(const std::filesystem::path& 
 // environment. `executable` is the running program: the lock file ships in its assets/.
 void exposeManagedTools(const std::filesystem::path& executable);
 
-// Whether setup installs `tool` on this platform. On Linux it does not install these yet, under
-// the names the callers use: the gaps in scripts/release_tools.json
-// (services/installer/test_tool_setup.py checks that none of them has a Linux download).
-inline bool setUpHere([[maybe_unused]] const std::string& tool) {
-#if defined(_WIN32)
-    return true;
-#elif defined(__APPLE__)
-    return false;
-#else
-    for (const char* gap : {"CalculiX", "Git", "openocd", "qemu-system-arm"})
-        if (tool == gap) return false;
-    return true;
-#endif
-}
-
 // What to tell the user when a helper program is missing. Where setup installs it, nobody is
 // asked to find it; `elsewhere` is the text for where it does not.
 inline std::string toolNotReady(const std::string& tool, const std::string& elsewhere) {
-    if (!setUpHere(tool)) return elsewhere;
+#if defined(__APPLE__)
+    (void)tool;
+    return elsewhere;
+#else
+    (void)elsewhere;
     return tool + " is not ready yet. Chudware sets it up by itself; the status bar shows the progress.";
+#endif
 }
 
 // The same for a program that `overrideVariable` can point somewhere else. When it is set, it

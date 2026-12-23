@@ -301,9 +301,10 @@ class TestLocalOnlyMode:
         assert not isinstance(p, R.RedactingProvider)
         assert getattr(p, "name", "") in ("mock", "mock-roles") or p.name == "mock"
 
-    def test_offline_mode_still_refuses_cloud(self):
-        with pytest.raises(cfg.OfflineModeError):
-            cfg.get_provider("openrouter", {"offline_mode": True})
+    @pytest.mark.parametrize("old", [True, 1, "yes", None, [], {"a": 1}])
+    def test_a_leftover_offline_mode_entry_means_nothing(self, old):
+        assert cfg.local_only_enabled({"offline_mode": old}) is False
+        assert cfg.get_provider("mock", {"offline_mode": old}).name.startswith("mock")
 
     def test_redact_mode_wraps_provider(self):
         p = cfg.get_provider("mock", {"compliance_mode": "redact"})
@@ -324,8 +325,9 @@ class TestLocalOnlyMode:
         assert cfg.compliance_mode({"compliance_mode": "local-only"}) == "local_only"
         assert cfg.compliance_mode({}) == "off"
         assert cfg.local_only_enabled({"compliance_mode": "local_only"}) is True
-        assert cfg.local_only_enabled({"offline_mode": True}) is True
-        assert cfg.local_only_enabled({"compliance_mode": "redact"}) is False
+        assert cfg.local_only_enabled({"compliance_mode": "redact"}) is True
+        assert cfg.local_only_enabled({"copilot": {"location": "this_computer_only"}}) is True
+        assert cfg.local_only_enabled({}) is False
 
 
 class TestRedactionRoleLoopback:

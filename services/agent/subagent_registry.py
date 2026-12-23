@@ -275,30 +275,14 @@ _META_THREAD_LOCK = threading.Lock()
 def _meta_lock(subagent_id: str) -> Iterator[None]:
     """Hold one session's metadata exclusively across processes and threads.
 
-    Same lock shape as services/plm/vault.py ``_local_config_lock``: an
-    ``fcntl.flock`` (``msvcrt.locking`` on Windows) on a ``<id>.lock`` sidecar,
-    plus a process-local lock so this process's threads queue before the file.
+    ``file_lock.exclusive`` on a ``<id>.lock`` sidecar, plus a process-local lock
+    so this process's threads queue before the file.
     Not re-entrant — never acquire it while already holding it.
     """
     path = _meta_path(subagent_id).with_suffix(".lock")
     with _META_THREAD_LOCK:
-        with open(path, "a+b") as lock:
-            if os.name == "nt":
-                import msvcrt  # noqa: PLC0415 — Windows only
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-                try:
-                    yield
-                finally:
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl  # noqa: PLC0415 — POSIX only
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        with open(path, "a+b") as lock, file_lock.exclusive(lock):
+            yield
 
 
 def _update_meta(subagent_id: str, mutate: Callable[[dict], Any]) -> Optional[dict]:
