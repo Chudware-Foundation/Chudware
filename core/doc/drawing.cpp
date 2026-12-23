@@ -1,6 +1,7 @@
 // 2D drawing projection via OCCT HLR — see drawing.h. Port of engine/doc/drawing.py.
 
 #include "doc/drawing.h"
+#include "doc/drawing_hide.h"
 
 #include <algorithm>
 #include <array>
@@ -52,7 +53,6 @@
 #include <gp_Pnt.hxx>
 
 #include "doc/picks.h"
-#include "util/thread_pool.h"
 
 #ifdef _WIN32
 #include <excpt.h>
@@ -441,27 +441,11 @@ Handle(HLRBRep_Algo) load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_
     return algo;
 }
 
-// Hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
-// hardware fault only on its own thread, so one here is caught here.
-bool try_hide(HLRBRep_Algo* algo) {
-    try {
-        algo->Hide();
-        return true;
-    } catch (...) {
-        return false;
-    }
+// Work out which stretches of the lines of load_hlr(shapes, ax) are hidden.
+void hide(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, const gp_Ax2& ax) {
+    if (mesh.complete) hide_by_mesh(algo, mesh, ax);
+    else algo->Hide();
 }
-#ifdef _WIN32
-bool try_hide_guarded(HLRBRep_Algo* algo) {
-    __try {
-        return try_hide(algo);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-#else
-bool try_hide_guarded(HLRBRep_Algo* algo) { return try_hide(algo); }
-#endif
 
 // The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
 // source body).
@@ -727,7 +711,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         ViewLines own;
         if (!lines) {
             const Handle(HLRBRep_Algo) hlr = load_hlr(shapes, ax);
-            hlr->Hide();
+            hide(hlr, hiding_mesh(shapes), ax);
             own = collect_lines(hlr, traces_of(shapes), topology);
             lines = &own;
         }
@@ -740,9 +724,11 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         // silhouette the exact algo failed to emit). Retry on the triangulated mesh, which
         // robustly produces the silhouette outline as polylines, so revolved parts project
         // into proper views instead of an empty drawing.
-        if (visible.empty() && hidden.empty())
+        if (visible.empty() && hidden.empty()) {
             poly_hlr_fallback(shapes, ax, scale, position, lin_defl, ang_defl, show_hidden,
                               visible, hidden);
+            base["approximate"] = true;
+        }
         pad_sources(layers);
 
         base["visible"] = polylines_to_json(visible);
@@ -767,23 +753,19 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    std::vector<Handle(HLRBRep_Algo)> hlr(orientations.size());
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
+    const std::vector<BodyTrace> traces = traces_of(shapes);
+    std::vector<std::shared_ptr<const ViewLines>> out(orientations.size());
+    HidingMesh mesh;
+    for (std::size_t i = 0; i < out.size(); ++i) {
         Vec3 view_dir, screen_x;
         if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
         try {
-            hlr[i] = load_hlr(shapes, hlr_frame(view_dir, screen_x));
-        } catch (...) { /* left out; project_view reports it */ }
-    }
-    chudware::pool::shared().parallel_for(static_cast<int>(hlr.size()), [&](int i) {
-        if (!hlr[i].IsNull() && !try_hide_guarded(hlr[i].get())) hlr[i].Nullify();
-    });
-    const std::vector<BodyTrace> traces = traces_of(shapes);
-    std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
-        if (hlr[i].IsNull()) continue;
-        try {
-            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i], traces, topology));
+            const gp_Ax2 ax = hlr_frame(view_dir, screen_x);
+            // One view at a time: this can take 2 GB for an assembly of a hundred bodies.
+            const Handle(HLRBRep_Algo) algo = load_hlr(shapes, ax);
+            if (mesh.pieces.empty()) mesh = hiding_mesh(shapes);
+            hide(algo, mesh, ax);
+            out[i] = std::make_shared<const ViewLines>(collect_lines(algo, traces, topology));
         } catch (...) { /* left out; project_view reports it */ }
     }
     return out;
@@ -1103,7 +1085,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
         const Handle(HLRBRep_Algo) hlr = load_hlr(cut_shapes, ax);
-        hlr->Hide();
+        hide(hlr, hiding_mesh(cut_shapes), ax);
         draw_lines(collect_lines(hlr, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
@@ -1112,9 +1094,11 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         // R4 — section of a purely-curved solid: if the exact HLR produced no edges, retry
         // the cut bodies through the polygonal (triangulated) HLR so a revolved part still
         // shows its outline in the section view.
-        if (visible.empty() && hidden.empty())
+        if (visible.empty() && hidden.empty()) {
             poly_hlr_fallback(cut_shapes, ax, scale, position, lin_defl, ang_defl, show_hidden,
                               visible, hidden);
+            base["approximate"] = true;
+        }
         pad_sources(layers);
 
         // HALF section: draw the division boundary line where the sectioned half meets the
