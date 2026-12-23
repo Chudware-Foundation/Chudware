@@ -63,7 +63,8 @@ programs have to run on the same systems. Four things check that:
    [`check_helper_tool.sh`](../../packaging/linux/check_helper_tool.sh): a loaded cube in
    CalculiX, a circuit with a code model in ngspice, a DWG drawing converted in LibreDWG, a
    commit, clone and HTTPS request in Git, a board script in OpenOCD, Arm code in QEMU, a parallel
-   flow case in OpenFOAM and a sliced part in PrusaSlicer. A program that fails on one system is
+   flow case in OpenFOAM and a sliced part in PrusaSlicer. OpenFOAM also has to pass the exact
+   channel flow check that the app itself uses, which is why `test` runs from a checkout. A program that fails on one system is
    not published. The systems are the ones `smoke_distros.sh` installs the packages on, and a
    test keeps the two lists the same.
 4. **Inside the app.** Before the pull request that adds them to setup, setup installs them in

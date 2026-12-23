@@ -1,18 +1,14 @@
-"""CFD fast-path (D3Q19 LBM) physics regression tests — live in-process engine.
+"""CFD fast-path (LBM) physics regression tests — live in-process engine.
 
 Drives core/sim/lbm.cpp + core/sim/flow_run.cpp through the raw core bridge
 (``sim_lbm`` = pure kernel on a caller-supplied solid mask, ``sim_run_flow`` =
-doc geometry -> voxelize -> wind tunnel), the same RPCs MCP run_cfd_flow uses.
+doc geometry -> wind tunnel), the same RPCs MCP run_cfd_flow uses.
 
 Physics anchors (each cites its formula — no constants from memory):
 
 * Plane-Poiseuille profile: for fully developed laminar flow between parallel
   plates the exact Navier-Stokes solution is u(z) = u_max*(1 - (z/h)^2), so
   u_max / u_mean = 3/2 (White, Viscous Fluid Flow, ch. 3 exact solutions).
-  A finite parallel-plate duct is placed inside the open wind-tunnel domain
-  (a sealed duct cannot reach steady state with this kernel's BC set — the
-  fixed-equilibrium inlet plus copy outlet over-pressurizes a fully blocked
-  section; see the sealed-channel note below).
 * Low-Re sphere drag: Oseen's correction to Stokes drag gives
   Cd = 24/Re * (1 + 3*Re/16) (White, Viscous Fluid Flow, low-Re solutions).
   The measured Cd sits ABOVE that (finite ~10% blockage raises drag at low Re,
@@ -21,11 +17,8 @@ Physics anchors (each cites its formula — no constants from memory):
 * Bluff body: nonzero drag, near-zero lift (symmetric), and mass conservation
   (rho*ux flux in == flux out within a few %, steady incompressible continuity).
 
-KNOWN LIMITATION (documented, not asserted away): flow_run.cpp clamps the
-lattice viscosity (nu_lat >= cs^2/100), so high-Reynolds cases run at an
-effective lattice Re of O(100) and Cd comes out an order of magnitude above
-textbook values. These tests therefore anchor the kernel in the low-Re regime
-it can actually resolve and treat high-Re Cd as regression-only.
+* Cube drag at Re 50 through a document: Saha's published solution (Phys. Fluids 16,
+  2004, 1630), and a refusal with no force above the proven Reynolds number.
 
 Run: CHUDWARE_ENGINE_DAEMON=0 .venv-mcp/bin/python -X utf8 -m pytest \
          services/mcp/test_cfd_lbm_live.py -v
@@ -82,6 +75,16 @@ def _mass_flux(res: dict, x: int) -> float:
                for y in range(ny) for z in range(nz))
 
 
+def _assert_parabola(prof: list[float]):
+    """Exact Navier-Stokes profile between plates, u = umax (1 - (z/h)^2), at the cell
+    centres, with the walls half a cell outside the first and last fluid cells."""
+    n = len(prof)
+    exact = [1.0 - ((i + 0.5 - n / 2.0) / (n / 2.0)) ** 2 for i in range(n)]
+    scale = sum(prof) / sum(exact)
+    for u, e in zip(prof, exact):
+        assert u == pytest.approx(scale * e, abs=0.01 * scale)
+
+
 # ---------------------------------------------------------------------------
 # 1. Plane-Poiseuille profile in a finite open-domain duct
 # ---------------------------------------------------------------------------
@@ -110,31 +113,7 @@ def test_poiseuille_duct_profile():
     assert all(math.isfinite(v) for v in prof)
     assert min(prof) > 0.0, "duct flow should be everywhere downstream"
 
-    umax = max(prof)
-    umean = sum(prof) / len(prof)
-    ratio = umax / umean
-    # Plane Poiseuille (Navier-Stokes exact): u_max/u_mean = 3/2.
-    # Discrete cell-center sampling of the parabola over 12 cells biases the
-    # ratio slightly low; 10% covers that plus residual entry effects.
-    assert abs(ratio - 1.5) / 1.5 < 0.10, f"u_max/u_mean {ratio:.3f} != 1.5"
-
-    # Profile-shape L2 error vs the parabola u_max*(1-((z-zc)/h)^2) with the
-    # half-way bounce-back wall (wall plane sits half a cell into the plates).
-    zc = (zw_lo[1] + zw_hi[0]) / 2.0
-    halfw = (zw_hi[0] - zw_lo[1]) / 2.0
-    l2n = l2d = 0.0
-    for i, z in enumerate(gap):
-        ua = umax * (1.0 - ((z - zc) / halfw) ** 2)
-        l2n += (prof[i] - ua) ** 2
-        l2d += ua * ua
-    l2 = math.sqrt(l2n / l2d)
-    assert l2 < 0.15, f"profile L2 error vs parabola {l2:.3f} >= 0.15"
-
-    # Symmetry: the profile about the duct centerline (pairs off z and its mirror).
-    n = len(prof)
-    for i in range(n // 2):
-        a, b = prof[i], prof[n - 1 - i]
-        assert abs(a - b) <= 0.15 * max(abs(a), abs(b), 1e-12)
+    _assert_parabola(prof)
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +209,7 @@ def test_lbm_bad_mask_clean_error():
 
 
 # ---------------------------------------------------------------------------
-# 5. End-to-end doc -> voxelize -> wind tunnel (sim_run_flow, the MCP path)
+# 5. End-to-end doc -> wind tunnel (sim_run_flow, the MCP path)
 # ---------------------------------------------------------------------------
 
 def test_flow_doc_cube_end_to_end():
@@ -244,29 +223,24 @@ def test_flow_doc_cube_end_to_end():
         fs = (r.get("rebuild") or {}).get("feature_status", [])
         assert fs and all(f.get("ok") for f in fs), "box rebuild failed"
 
-        try:
-            res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 10.0,
-                                           "cells": 48, "n_steps": 800})
-        except CoreError as exc:
-            if "unknown method" in str(exc):
-                pytest.skip(f"build lacks sim_run_flow: {exc}")
-            raise
+        speed = 50.0 * 1.5e-5 / 0.040          # Reynolds number 50 in air
+        res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": speed, "cells": 40})
         assert res.get("ok"), res.get("error")
-        assert not res["diverged"]
-        assert res["drag_n"] > 0.0
-        assert abs(res["lift_n"]) < 0.05 * res["drag_n"]   # symmetric cube
-        assert abs(res["side_n"]) < 0.05 * res["drag_n"]
-        # Voxelized frontal area vs the true 40x40 mm face: staircase quantization
-        # at ~4.2 mm pitch allows ~15%.
-        assert abs(res["frontal_area_mm2"] - 1600.0) / 1600.0 < 0.15
-        # Reynolds = U*L/nu (definition): 10 m/s * 0.04 m / 1.5e-5 m^2/s.
-        assert res["reynolds"] == pytest.approx(10.0 * 0.040 / 1.5e-5, rel=1e-6)
+        assert res["converged"] and not res["diverged"]
+        # Cd = 24/Re (1 + 0.232 Re^0.628), Re and area on the sphere of equal volume.
+        d = (6.0 / math.pi) ** (1.0 / 3.0)
+        cd = 24.0 / (50.0 * d) * (1.0 + 0.232 * (50.0 * d) ** 0.628) * math.pi / 4.0 * d * d
+        assert res["cd"] == pytest.approx(cd, rel=0.08)
+        assert res["drag_error_pct"] >= 15.0
+        assert abs(res["lift_n"]) < 0.01 * res["drag_n"]
+        assert abs(res["side_n"]) < 0.01 * res["drag_n"]
+        assert res["frontal_area_mm2"] == pytest.approx(1600.0, rel=1e-3)
+        assert res["reynolds"] == pytest.approx(50.0, rel=1e-6)
         assert res["ref_length_mm"] == pytest.approx(40.0, rel=1e-6)
-        assert math.isfinite(res["cd"]) and res["cd"] > 0.0
-        assert 0 < res["steps_run"] <= 800
-        assert res["converged"]
-        assert "effective lattice Re" in res["warning"]
-        assert res["mass_imbalance"] < 0.02
+
+        refused = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 10.0})
+        assert refused["ok"] is False and refused["code"] == "outside_proven_range"
+        assert "drag_n" not in refused and "No force is reported" in refused["error"]
     finally:
         try:
             cb.call("doc_close", {"doc_id": doc})
@@ -275,17 +249,12 @@ def test_flow_doc_cube_end_to_end():
 
 
 # ---------------------------------------------------------------------------
-# 6. Sealed duct: documented BC limitation stays documented
+# 6. A channel that fills the tunnel
 # ---------------------------------------------------------------------------
 
-def test_sealed_channel_stagnates_not_crashes():
-    """A channel whose walls seal the lateral faces cannot vent mass with the
-    equilibrium-inlet + copy-outlet BC set: the domain over-pressurizes and the
-    flow decays toward stagnation instead of reaching Poiseuille. This test
-    pins the DOCUMENTED behavior: the solve must stay finite and conservative
-    per-plane, never NaN/diverge. If a future BC fix makes the sealed channel
-    actually flow, the (dead) stagnation assertion below flags it so the
-    open-duct test above can be tightened."""
+def test_channel_filling_the_tunnel_flows_with_the_exact_profile():
+    """Walls that seal the sides used to choke the flow between the fixed inlet and the
+    copying outlet; now the inlet pressure adjusts and the channel fills with the parabola."""
     nx, ny, nz, wall = 60, 5, 20, 2
     solid = [0] * (nx * ny * nz)
     idx = _idx(ny, nz)
@@ -296,12 +265,7 @@ def test_sealed_channel_stagnates_not_crashes():
     res = _sim_lbm(solid, nx, ny, nz, tau0=1.0, n_steps=2000)
     _skip_unless(res)
     assert not res["diverged"]
-    assert all(math.isfinite(v) for v in res["ux"])
-    # Mid-channel speed has decayed far below the 0.05 inlet (stagnation).
-    mid = res["ux"][idx(nx // 2, ny // 2, nz // 2)]
-    assert abs(mid) < 0.02, (
-        "sealed channel now sustains flow — BC behavior changed; revisit the "
-        "open-duct Poiseuille tolerances and this documented limitation")
+    _assert_parabola([res["ux"][idx(45, ny // 2, z)] for z in range(wall, nz - wall)])
 
 
 if __name__ == "__main__":

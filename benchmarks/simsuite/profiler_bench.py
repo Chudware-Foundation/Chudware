@@ -214,7 +214,7 @@ def _case_mesh_cache(cb, study_req: dict) -> dict:
 def _case_lbm(cb, doc: str, quick: bool) -> dict:
     t0 = time.perf_counter()
     cb.call("prof_phases", {"reset": True})
-    res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 10.0,
+    res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 0.02,
                                    "cells": 32 if quick else 48,
                                    "n_steps": 200 if quick else 500})
     total = time.perf_counter() - t0

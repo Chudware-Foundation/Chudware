@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwctype>
+#include <mutex>
 #include <vector>
 #include <filesystem>
 
@@ -211,6 +212,26 @@ void SingleInstance::release() {
     sock_path_.clear();
 }
 
+namespace {
+std::mutex g_spawnedMutex;
+HANDLE g_spawnedProcess = nullptr;
+}  // namespace
+
+bool spawnedDaemonRunning() {
+    std::lock_guard<std::mutex> lock(g_spawnedMutex);
+    return g_spawnedProcess && WaitForSingleObject(g_spawnedProcess, 0) == WAIT_TIMEOUT;
+}
+
+bool instanceLockHeld(const std::string& key) {
+    // The holder does not share write access (privateFile), so only it makes this open fail.
+    HANDLE h = CreateFileW(widen(lockPath(key)).c_str(), GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(h);
+    return false;
+}
+
 bool spawnDetached(const std::string& exe, const std::string& arg, std::string& err,
                    const std::atomic<bool>* cancelled) {
     if (cancelled && cancelled->load(std::memory_order_acquire)) {
@@ -290,7 +311,10 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
             DWORD e = GetLastError(); TerminateProcess(pi.hProcess, e);
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return e;
         }
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        std::lock_guard<std::mutex> lock(g_spawnedMutex);
+        if (g_spawnedProcess) CloseHandle(g_spawnedProcess);
+        g_spawnedProcess = pi.hProcess;
         return ERROR_SUCCESS;
     };
 

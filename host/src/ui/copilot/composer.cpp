@@ -5117,7 +5117,8 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     drawComposerPrelude(st, busy);
 
     const char* placeholder =
-        hasOpenAsk(st.chat)                        ? "Answer in the form above, or type a reply\xE2\x80\xA6"
+        st.workerBootPending                       ? "The engine is still starting. You can type already\xE2\x80\xA6"
+      : hasOpenAsk(st.chat)                        ? "Answer in the form above, or type a reply\xE2\x80\xA6"
       : st.aiInteraction == (int)CopilotMode::Ask  ? "Ask about this part\xE2\x80\xA6"
       : st.aiInteraction == (int)CopilotMode::Plan ? "Describe what to plan\xE2\x80\xA6"
                                                    : "Describe what to build or change\xE2\x80\xA6";

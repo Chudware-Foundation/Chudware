@@ -1,4 +1,4 @@
-"""simsuite bench — CFD: LBM fast path (D3Q19 kernel + doc wind tunnel) and the
+"""simsuite bench — CFD: LBM fast path (kernel + doc wind tunnel) and the
 OpenFOAM accurate path (case generation always; a capped live solve when foam
 binaries exist and the run is not --quick).
 
@@ -13,17 +13,15 @@ Cases (domain "cfd"):
                           incompressible continuity => 0).
   lbm_convergence_N       drag vs step count on a fixed cube (timing/convergence
                           curve; regression-only).
-  flow_doc_cube           end-to-end doc -> voxelize -> wind tunnel
-                          (sim_run_flow, the MCP run_cfd_flow path).
+  flow_doc_cube           end-to-end doc -> wind tunnel at Reynolds number 50
+                          (sim_run_flow, the MCP run_cfd_flow path) vs Saha 2004.
   foam_case_gen           OpenFOAM aero case generation (deterministic; hashes
                           of two builds must match).
   foam_cht_case_gen       conjugate-heat-transfer case generation.
   foam_solve_sphere       live coarse simpleFoam solve to convergence
                           (full mode + foam binaries only; skips otherwise).
 
-Known limitation (recorded in detail fields, not asserted away): flow_run.cpp
-clamps nu_lat >= cs^2/100, so high-Re cases run at an effective lattice Re of
-O(100) and Cd is far above textbook — high-Re Cd cases are regression-only.
+The wind tunnel's own accuracy study is core/tools/tunnel_study.cpp.
 """
 
 from __future__ import annotations
@@ -233,23 +231,23 @@ def _bench_flow_doc(cb, quick: bool) -> dict:
                 "width": {"value": 40.0, "expr": None},
                 "height": {"value": 40.0, "expr": None}}}}]})
         setup = time.time() - t0
-        cells, steps = (48, 800) if quick else (64, 2000)
+        cells = 40 if quick else 96
         t1 = time.time()
-        res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 10.0,
-                                       "cells": cells, "n_steps": steps})
+        res = cb.call("sim_run_flow", {"doc_id": doc, "velocity": 50.0 * 1.5e-5 / 0.040,
+                                       "cells": cells})
         solve = time.time() - t1
         if not res.get("ok") or res.get("diverged") or res["drag_n"] <= 0.0:
             return _case("flow_doc_cube", setup_s=setup, solve_s=solve,
                          total_s=time.time() - t0, status="fail",
                          detail=res.get("error") or "diverged or non-positive drag")
-        # Cd is regression-only here: the nu_lat clamp (flow_run.cpp) caps the
-        # effective lattice Re at O(100), so the value is far above the
-        # Re=2.7e4 textbook cube Cd (~1.05) by construction.
+        # Saha, Phys. Fluids 16 (2004) 1630: Cd = 24/Re (1 + 0.232 Re^0.628), Reynolds number
+        # and area on the sphere of equal volume.
+        d = (6.0 / math.pi) ** (1.0 / 3.0)
+        ref = 24.0 / (50.0 * d) * (1.0 + 0.232 * (50.0 * d) ** 0.628) * math.pi / 4.0 * d * d
         return _case("flow_doc_cube", setup_s=setup, solve_s=solve,
-                     total_s=time.time() - t0, metric=res["cd"], ref=None,
-                     status="ok",
-                     detail=f"cells {cells}, steps {steps}; drag {res['drag_n']:.3g} N; "
-                            f"Cd regression-only (nu_lat clamp)")
+                     total_s=time.time() - t0, metric=res["cd"], ref=ref,
+                     status="ok" if abs(res["cd"] / ref - 1.0) < 0.08 else "fail",
+                     detail=f"cells {cells}; drag {res['drag_n']:.3g} N")
     except Exception as exc:
         return _fail("flow_doc_cube", exc, t0)
     finally:
@@ -317,7 +315,7 @@ def _bench_foam_cht_case_gen() -> dict:
                                        solid_kappa=200.0, power_w=20.0)
         gen = time.time() - t1
         nfiles = sum(1 for f in Path(d).rglob("*") if f.is_file())
-        ok = info.conjugate and info.app == "chtMultiRegionFoam" and nfiles > 10
+        ok = info.conjugate and info.app == "chtMultiRegionSimpleFoam" and nfiles > 10
         return _case("foam_cht_case_gen", setup_s=setup, solve_s=gen,
                      total_s=time.time() - t0, metric=float(nfiles), ref=None,
                      status="ok" if ok else "fail",
