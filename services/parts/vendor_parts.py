@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from services import paths
+from services import file_lock, paths
 
 
 CAD_EXTS = {".step": "step", ".step+": "step+", ".stp": "step", ".igs": "iges",
@@ -37,22 +37,8 @@ _INDEX_LOCK = threading.RLock()
 def _registry_lock():
     """Serialize read/modify/write transactions with cooperating registry writers."""
     INDEX.parent.mkdir(parents=True, exist_ok=True)
-    with _INDEX_LOCK, open(str(INDEX) + ".lock", "a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with _INDEX_LOCK, open(str(INDEX) + ".lock", "a+b") as lock, file_lock.exclusive(lock):
+        yield
 
 
 @dataclass
