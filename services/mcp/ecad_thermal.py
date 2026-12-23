@@ -2299,11 +2299,6 @@ def register_ecad_airflow_tools(mcp) -> None:
         }
 
         runner_ok = _openfoam_runner() is not None
-        lbm_advisory = (
-            "run_cfd_flow(direction=[1,0,0], speed_mps=%g)  # ADVISORY "
-            "LBM flow render — qualitative airflow ONLY, NON-THERMAL, "
-            "never a temperature verdict" % float(inlet_mps)
-        )
         if dry_run:
             _AIRFLOW["last"] = None
             return _dumps(
@@ -2315,11 +2310,10 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "skip_reason": "dry run requested",
                         "openfoam_available": runner_ok,
                         "hint": "case inputs + envelope built; CHT solve skipped by request.",
-                        "next_actions": (
-                            ["ecad_airflow_handoff(dry_run=False)"]
-                            if runner_ok
-                            else [lbm_advisory]
-                        ),
+                        "next_actions": [
+                            "ecad_airflow_handoff(dry_run=False)"
+                            + ("" if runner_ok else "  # once OpenFOAM is set up")
+                        ],
                     },
                     envelope,
                 )
@@ -2345,7 +2339,9 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "skip_reason": reason,
                         "openfoam_available": False,
                         "hint": f"case inputs + envelope built; CHT solve unavailable: {reason.rstrip('.')}.",
-                        "next_actions": [lbm_advisory],
+                        "next_actions": [
+                            "ecad_airflow_handoff(dry_run=False)  # once OpenFOAM is set up"
+                        ],
                     },
                     envelope,
                 )
@@ -2383,7 +2379,6 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "openfoam_available": True,
                         "hint": "case inputs + envelope are valid; the OpenFOAM run failed.",
                         "next_actions": [
-                            lbm_advisory,
                             "set CHUDWARE_FOAM_KEEP=1 and retry to inspect the case",
                         ],
                     },
