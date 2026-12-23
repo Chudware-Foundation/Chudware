@@ -175,10 +175,9 @@ std::string slug(const std::string& site) {
 }
 
 // PANEL PERSISTENT PROFILE: one stable on-disk profile for the interactive panel,
-// shared by EVERY vendor and every app run. Under --single-process only the FIRST
-// CefRequestContext is ever created (vendor switches reuse it via LoadURL — see
-// openOrNavigate), so the old per-vendor cache dirs were already collapsed to one
-// de-facto jar, and a raw-URL open passed "" == an in-memory context wiped on every
+// shared by EVERY vendor and every app run. Only ONE CefRequestContext is ever
+// created (vendor switches reuse it via LoadURL — see openOrNavigate), so per-vendor
+// cache dirs would collapse to one de-facto jar anyway, and a raw-URL open passed "" == an in-memory context wiped on every
 // restart. A single persistent dir means Google / Cloudflare / reCAPTCHA cookies +
 // history accumulate across sessions, which lifts the challenge trust score on
 // repeat visits (a pristine empty profile scores near zero — a big reason first-time
@@ -384,8 +383,8 @@ struct CefWebView::Shared {
     bool startedAtAuth = false;        // opened on a sign-in URL → detect redirect-away
     // URL requested via open() during the async window between createBrowser() and
     // OnAfterCreated (browser_ still null). OnAfterCreated LoadURLs it so we never
-    // fire a SECOND createBrowser — which under --single-process re-inits Blink in a
-    // new renderer thread and SIGTRAPs (InitializeWtf). Guarded by mtx.
+    // fire a SECOND createBrowser: there is one browser for the whole process (see
+    // openOrNavigate). Guarded by mtx.
     std::string pendingNav;
 
     // COPY-OUT bridge (mirror of the Ctrl+V paste bridge). Chromium's own
@@ -403,7 +402,7 @@ struct CefWebView::Shared {
     // per-site CefRequestContext == a new StoragePartition == a new renderer
     // process) until this fires — see closeBrowser()'s comment for why firing
     // CreateBrowser right after the async CloseBrowser races the old process's
-    // teardown under --single-process.
+    // teardown.
     std::function<void()> onFullyClosed;
 
     // One-shot fired from Client::OnLoadEnd / OnLoadError for main-frame loads.
@@ -531,7 +530,7 @@ public:
     }
 
     // ANTI-DETECTION (Sec-CH-UA): CEF's native User-Agent header is a genuine
-    // "Chrome/149.0.0.0" string, but its Sec-CH-UA client hints advertise only
+    // "Chrome/<major>.0.0.0" string, but its Sec-CH-UA client hints advertise only
     // "Chromium" + "Not)A;Brand" — MISSING the "Google Chrome" brand that a real
     // Chrome sends. That contradiction (UA says Chrome, hints say only Chromium)
     // is the single most obvious "this is CEF, not a browser" tell. Fix it the
@@ -660,6 +659,19 @@ public:
         std::function<void(const std::string&, bool)> cb;
         { std::lock_guard<std::mutex> lk(s_->mtx); cb.swap(s_->onMainLoadEnd); }
         if (cb) cb(failedUrl.ToString(), false);
+    }
+    // The page's own process died; Chudware and the browser go on. Reload starts a new one.
+    void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int,
+                                   const CefString&) override {
+        CEF_TRACE("OnRenderProcessTerminated");
+        std::function<void(const std::string&, bool)> cb;
+        {
+            std::lock_guard<std::mutex> lk(s_->mtx);
+            s_->starting = false;
+            s_->lastError = "the page stopped working; reload it";
+            cb.swap(s_->onMainLoadEnd);
+        }
+        if (cb) cb({}, false);
     }
     void OnAddressChange(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                          const CefString& url) override {
@@ -844,19 +856,8 @@ struct CefWebView::Impl {
 
     // Open `url`, REUSING the existing browser if one is already live.
     //
-    // CRASH FIX (coredump-confirmed, SIGTRAP in RenderProcessHostImpl::
-    // GetProcessHostForSiteInstance, PID 9723 + 16517, both during the SECOND
-    // browser creation on a vendor switch): each vendor site was given its own
-    // CefRequestContext with a distinct cache_path == a distinct StoragePartition,
-    // which Chromium always assigns its OWN renderer process. Under --single-process
-    // (this box's multi-process-ICU-handoff fallback, see cef_app.cpp) only ONE
-    // renderer process may ever exist, so the second distinct context hits a fatal
-    // CHECK — regardless of teardown sequencing (the earlier close/create deferral
-    // did NOT help: the identical crash recurred after it shipped). The fix is to
-    // never create a second browser: reuse the live one and LoadURL the new site.
-    // Cross-domain navigation stays in the one process because single-process
-    // disables site isolation, so this structurally cannot hit that CHECK. The
-    // first context's cookie jar is reused for every vendor — cookies are
+    // One browser serves every vendor: switching site is a LoadURL, never a second
+    // CreateBrowser. The first context's cookie jar is reused for every vendor — cookies are
     // domain-scoped so vendors don't collide, and exportSession stages the live
     // per-domain jar into Playwright, which is where real per-vendor persistence
     // lives (CEF's jar is transient staging; see cache_root()).
@@ -891,7 +892,7 @@ struct CefWebView::Impl {
         if (client) {
             // createBrowser is in flight (browser_ not set until OnAfterCreated).
             // Stash the URL — OnAfterCreated navigates to it — instead of creating a
-            // SECOND browser (fatal under --single-process; see pendingNav).
+            // SECOND browser (see pendingNav).
             std::lock_guard<std::mutex> lk(s->mtx);
             s->startedAtAuth = startedAtAuth;
             s->pendingNav = url;
@@ -1012,9 +1013,8 @@ void CefWebView::open(AppState& st, const std::string& siteOrUrl, bool isUrl) {
         });
     };
 
-    // Reuse the live browser (LoadURL) on a vendor switch instead of close+recreate:
-    // a second per-site CefRequestContext would demand a second renderer process and
-    // crash under --single-process. open() runs on the GL/UI thread (== TID_UI under
+    // Reuse the live browser (LoadURL) on a vendor switch instead of close+recreate
+    // (see openOrNavigate). open() runs on the GL/UI thread (== TID_UI under
     // the external pump), so doOpen's CreateBrowser/LoadURL calls are thread-safe.
     doOpen();
 }
@@ -1029,16 +1029,10 @@ void CefWebView::attach(AppState& st, const std::string& embedId) {
 void CefWebView::close(AppState& /*st*/) {
     impl_->pendingUrlReq.clear();
     impl_->invalidatedOnce_ = false;   // next open() kicks its own first paint
-    // CRASH FIX (coredump PID 47211: SIGTRAP in InProcessRendererThread →
-    // InitializeBlink/InitializeWtf while the main thread is in ~CefBrowser). Under
-    // --single-process, Blink/WTF initialises exactly ONCE per process; tearing the
-    // browser down and creating another re-runs InitializeWtf in a fresh renderer
-    // thread → fatal CHECK. Vendor SWITCHES already reuse the one browser (LoadURL);
-    // the only remaining close+recreate was close()→next open(). So DON'T close:
-    // keep the single browser alive for the whole process, just park it on
-    // about:blank and mark inactive (stops frame uploads). Real teardown happens
+    // Keep the one browser alive for the whole process (see openOrNavigate): just park
+    // it on about:blank and mark inactive (stops frame uploads). Real teardown happens
     // only in ~CefWebView — the WizardState (and thus this widget) is a
-    // function-static, so that runs at process exit where re-init can't happen.
+    // function-static, so that runs at process exit.
     if (impl_->client && impl_->client->browser())
         impl_->client->browser()->GetMainFrame()->LoadURL("about:blank");
     auto& s = *impl_->s;
@@ -1534,6 +1528,10 @@ bool CefWebView::draw(AppState& /*st*/, ImVec2 avail) {
 // external message pump that IS TID_UI, so the CefBrowser calls are thread-safe
 // (same contract as openOrNavigate's LoadURL).
 void CefWebView::reload(AppState&) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->s->mtx);
+        impl_->s->lastError.clear();   // a new failure sets it again
+    }
     if (impl_->client && impl_->client->browser()) impl_->client->browser()->Reload();
 }
 void CefWebView::goBack(AppState&) {
