@@ -58,6 +58,11 @@ class PrintParams:
             if len(self.bed_size_mm) != 3 or any(not math.isfinite(x) or x <= 0 for x in self.bed_size_mm):
                 raise ValueError("bed_size_mm must contain three positive finite dimensions")
 
+    @property
+    def overhang_limit_deg(self) -> float:
+        """overhang_max_deg plus the rounding of a mesh, so a face drawn at the limit passes."""
+        return min(90.0, self.overhang_max_deg + 0.05)
+
 
 def frame_for_build_dir(build_dir, yaw_deg: float = 0.0) -> np.ndarray:
     direction = np.asarray(build_dir, dtype=np.float64)
