@@ -688,15 +688,15 @@ program that setup installs.
 |---|---|---|
 | Decaying vortices, 16, 32 and 64 cells | Exact | 2.5, 0.63 and 0.16 %: second order, as the method predicts |
 | Force on a body | Momentum lost by the air | within 0.1 % |
-| Drag of sphere, cube and long cylinder, Re 1 to 1000 | Published correlations | -3.9 to +9.4 % |
-| Drag of two spheroids and a round-ended rod at five angles, Re 10 to 1000 | Published fits to another lattice-Boltzmann program | -5.8 to +11.8 % |
+| Drag of a sphere (Re 1 to 1000), a cube (Re 5 to 200) and a long cylinder (Re 100) | Published correlations; one published value for the cylinder | -3.9 to +9.4 %. At Re 5, 20 and 50 only the finer grids were compared, not the 10 cells the tool starts from |
+| Drag of two spheroids and a round-ended rod at five angles, Re 10 to 1000 | Published fits to another lattice-Boltzmann program | -5.8 to +11.8 %. At Re 1000, 6 of the 15 positions were refused and have no number |
 | Lift of the same shapes | same | -14.3 to +12.7 %. Two formulas agree for one shape; the other two have only this one |
 | Drag of discs facing the stream, Re 10 to 100 | OpenFOAM on a body-fitted mesh | -4.2 to +8.2 % |
 
 Each result states a drag error of at least 15 %. The first version of the label was 10 %; the rod exceeded it, so the rod
 is no independent test of the present one. One published drag formula for the spheroid disagrees by up to 26 %; solving the
 end-on position with OpenFOAM showed that formula to be off there, not the tunnel. Above Reynolds number 1000 the tunnel
-gives no number, because its error there neither settles nor shrinks with smaller cells.
+gives no number. At 100 000 its error neither settled nor shrank with smaller cells; between the two nothing was measured.
 
 **OpenFOAM**, steady flow with the k-omega SST turbulence model, coarse preset:
 
@@ -1033,7 +1033,7 @@ How far each solver can be relied on today:
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
 | Pipe flow | Compared with correlations only: straight pipe 2 to 10 % low, one 90° bend loss 65 % high | Estimates. Use published loss data for sizing |
-| Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Faster flow is refused. Lift has no label: up to 14 % off on three shapes |
+| Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 1 to 1000 on the width of the part, within the stated 15 %. It also accepts 0.5 to 1, which was never compared. Faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |
 | Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
 | Waveguide modes | Analytic cutoffs | Rectangular guides, design work. Round guides need 160 cells or more |
