@@ -284,7 +284,7 @@ def openfoam(only=""):
                 show(f"{name}, {across} across ({source})", ks[-1], k,
                      f"{out['cells']} cells, y+ {out['y_plus']:.0f}, "
                      f"{out['y_plus_off_pct']:.1f} % off, friction {out['developed_friction_ratio']:.3f}, drift "
-                     f"{100 * out['drift']:.2f} %, left {2 * out['outlet_recovery_left']:.4f}, "
+                     f"{100 * out['drift']:.2f} %, swing {100 * out['swing']:.2f} %, left {2 * out['outlet_recovery_left']:.4f}, "
                      f"layers {out['layer_pct']:.0f} %")
             if name.startswith("straight"):
                 own = ks[-1] - 2 * out["developed_friction_ratio"] * colebrook(re, rough)

@@ -318,6 +318,15 @@ def test_only_the_measured_shapes_count_as_checked(tmp_path):
     assert shape(_save(tmp_path / "c.stl", cone), out) is None
 
 
+def test_a_steady_wobble_is_settled_and_a_slow_trend_is_not():
+    step = np.arange(60.0)
+    wobble = 0.145 * (1.0 + 0.003 * np.sin(2.0 * math.pi * step / 6.5))    # seen on a real bend
+    drift, swing = fp.settling(wobble, 15)
+    assert drift < 0.1 * fp.SETTLED and 0.005 < swing < fp.MAX_SWING
+    assert fp.settling(wobble * (1.0 + 0.0005 * step), 15)[0] > fp.SETTLED
+    assert fp.settling(0.145 * (1.0 + 0.03 * np.sin(step)), 15)[1] > fp.MAX_SWING
+
+
 @pytest.mark.parametrize("kind,off_pct", [("bend", 2.0), ("expansion", 2.0), ("straight", 2.0),
                                           ("straight", 40.0), ("tight bend", 2.0)])
 def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind,
@@ -331,7 +340,7 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
 
     monkeypatch.setattr("services.sim.openfoam._require_runner", Runner)
     monkeypatch.setattr(fp, "solve_case", lambda *a: {
-        "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "developed_friction_ratio": 1.0,
+        "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "swing": 0.0, "developed_friction_ratio": 1.0,
         "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": off_pct,
         "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 15.0), 1.0, 1.0)})
     path = (_bend(tmp_path / "b.stl", 15.0 if kind == "bend" else 10.0) if "bend" in kind else

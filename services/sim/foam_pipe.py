@@ -556,7 +556,8 @@ AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contract
 #: Inlet Re compared with measurements, per shape (see checked_shape).
 CHECKED_RE = {"straight": (3e4, 1e6), "bend 1.5": (3e4, 1e6), "bend 3": (1e5, 1e5),
               "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
-SETTLED = 0.005                # the loss may move this much over a quarter of the iterations
+SETTLED = 0.005                # the mean loss may move this much between quarters of a round
+MAX_SWING = 0.02               # and wobble this much, peak to peak, about its mean
 ITERATIONS = 600
 MAX_ROUNDS = 5
 MAX_OFF_REGIME_PCT = 10.0
@@ -653,6 +654,16 @@ def _split(runner, case_dir: str, ranks: int) -> int:
         return 1
 
 
+def settling(loss: np.ndarray, window: int) -> Tuple[float, float]:
+    """(change of the mean, peak-to-peak swing) of the loss over the last window, relative.
+
+    The iteration ends in a small steady wobble, so single values say little about a trend.
+    """
+    last, before = loss[-window:], loss[-2 * window:-window]
+    mean = max(abs(float(last.mean())), 1e-12)
+    return abs(float(last.mean() - before.mean())) / mean, float(np.ptp(last)) / mean
+
+
 def solve_case(runner, case_dir: str, mesh: trimesh.Trimesh, ends: Tuple[End, End],
                reynolds: float, cells_across: int, rel_rough: float,
                progress: Callable[[float, str], None]) -> dict:
@@ -688,7 +699,8 @@ def solve_case(runner, case_dir: str, mesh: trimesh.Trimesh, ends: Tuple[End, En
             progress(min(0.99, 0.15 + 0.85 * count / (ITERATIONS * 3)),
                      f"Solving, iteration {count}")
 
-    drift = math.inf
+    window = ITERATIONS // 40      # a quarter of a round: stations are written every 10
+    drift = swing = math.inf
     for k in range(1, MAX_ROUNDS + 1):
         if k > 1:
             text = control.read_text(encoding="ascii")
@@ -697,18 +709,19 @@ def solve_case(runner, case_dir: str, mesh: trimesh.Trimesh, ends: Tuple[End, En
         runner.run(case_dir, "simpleFoam", on_line=on_line, np=ranks)
         rows = {n: read_station(case_dir, n) for n in info.stations}
         length = min(len(v) for v in rows.values())
-        now = loss_from_stations(info, lambda n: rows[n][length - 1, 1])
-        window = [loss_from_stations(info, lambda n, i=i: rows[n][i, 1])["dp"]
-                  for i in range(length - max(4, ITERATIONS // 40), length)]
-        drift = (max(window) - min(window)) / max(abs(now["dp"]), 1e-12)
-        if drift <= SETTLED:
+        now = loss_from_stations(info, lambda n: rows[n][length - window:length, 1].mean())
+        drift, swing = settling(np.array(
+            [loss_from_stations(info, lambda n, i=i: rows[n][i, 1])["dp"]
+             for i in range(length - 2 * window, length)]), window)
+        if drift <= SETTLED and swing <= MAX_SWING:
             break
     y_plus = read_y_plus(case_dir)
-    now.update(cells=cells, iterations=count, drift=drift, info=info, developed_friction_ratio=(
-        2.0 * now["inlet_gradient"] / colebrook(reynolds, rel_rough)),
-        y_plus=float(y_plus.mean()) if len(y_plus) else None,
-        y_plus_off_pct=off_regime_pct(y_plus),
-        layer_pct=min(coverage.values(), default=0.0))
+    now.update(cells=cells, iterations=count, drift=drift, swing=swing, info=info,
+               developed_friction_ratio=(2.0 * now["inlet_gradient"]
+                                         / colebrook(reynolds, rel_rough)),
+               y_plus=float(y_plus.mean()) if len(y_plus) else None,
+               y_plus_off_pct=off_regime_pct(y_plus),
+               layer_pct=min(coverage.values(), default=0.0))
     return now
 
 
@@ -823,7 +836,7 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         raise ValueError(f"{off_pct:.0f} % of the wall has its first cell outside y+ 30 to 300, "
                          "where the wall treatment is not valid; the result was discarded")
     mesh_pct = 100.0 * abs(total - total_check) / max(abs(total), 1e-12)
-    converged = max(best["drift"], check["drift"]) <= SETTLED
+    converged = all(s["drift"] <= SETTLED and s["swing"] <= MAX_SWING for s in solved)
     warnings, caveats = [], []
     shape = checked_shape(mesh, ends)
     low_re, high_re = CHECKED_RE.get(shape, (math.inf, 0.0))
@@ -849,8 +862,10 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
              if shape.startswith("bend") else "") + "Size a pump from the high end of the range.")
     if not converged:
         warnings.append("not_converged")
-        caveats.append("The loss was still moving by "
-                       f"{100 * max(best['drift'], check['drift']):.1f} %; do not use this value.")
+        caveats.append(
+            f"The loss did not settle: its mean still moved by "
+            f"{100 * max(s['drift'] for s in solved):.1f} % and it swung by "
+            f"{100 * max(s['swing'] for s in solved):.1f} %; do not use this value.")
     if mesh_pct > 10.0:
         warnings.append("mesh_dependent")
         caveats.append(f"The two meshes differ by {mesh_pct:.0f} %; the loss is not resolved.")
