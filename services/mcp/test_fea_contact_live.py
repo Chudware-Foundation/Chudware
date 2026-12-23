@@ -385,6 +385,17 @@ def test_a_fixture_beside_the_contact_holds_only_its_own_body(tools, width_mm):
         max_gap_mm=0.2, mesh_size_mm=5.0, doc_id=doc)))
     assert out.get("ok"), json.dumps(out)
     assert out["contact"]["active_pairs"] > 0, out["contact"]
+    if width_mm != 40:
+        return
+    # Only the upper block is held. The edge the two sides share must not hold the lower one.
+    def lower(force_z):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[side], load={"face": "bottom", "force": [0.0, 0.0, force_z]},
+            max_gap_mm=0.2, mesh_size_mm=3.0, doc_id=doc)))
+    pushed = lower(FORCE_N)
+    assert pushed.get("ok"), json.dumps(pushed)
+    assert pushed["contact"]["pairs"][0]["contact_force_n"] == pytest.approx(FORCE_N, rel=1e-3)
+    assert not lower(-FORCE_N).get("ok")
 
 
 @pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
