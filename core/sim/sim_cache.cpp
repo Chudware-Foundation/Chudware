@@ -67,7 +67,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /12: remesh rectangular plates with several mounting holes.
 // /13: thin orthogonal walls now keep their loaded and cooled face areas.
 // /14: contact passes on moments, a clearance stays open unless closed_fit is asked for, and a
-// contact-held body that can slide is refused.
+// contact-held body that can slide is refused. Contact and bonded support end at a body edge.
 constexpr const char* kCacheSchema = "chudware-simcache/14";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;

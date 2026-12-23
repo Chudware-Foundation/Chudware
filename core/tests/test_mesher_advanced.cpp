@@ -755,7 +755,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     const json load =
         off_seat ? plane_grid_z(plate_x - 10.0, plate_x, 0.0, wall, plate_z)
                  : plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
-    const double requested = 0.35, force = 250.0 * wall;
+    const double requested = limited ? 0.32 : 0.35, force = 250.0 * wall;
     json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/off_seat ? force : -force);
     study["contact"] = json{{"enabled", true},
                             {"max_gap_mm", 0.4},

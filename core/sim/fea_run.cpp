@@ -906,7 +906,7 @@ bool declares_body_interfaces(const json& study) {
 // Share of the contact force on sharp edges above which a study is an edge bite. A flat pad
 // two elements wide still has about half of it on its rim.
 constexpr double kEdgeBiteFraction = 0.75;
-constexpr size_t kCoarseContactPairs = 200;
+constexpr size_t kCoarseContactPairs = 250;
 // A contact-held part that carries less of the load than this is below what the solve resolves.
 constexpr double kMinJudgedShare = 0.01;
 constexpr const char* kClosedFitNote =
@@ -5787,10 +5787,12 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled) {
         // A part that bites at sharp edges has no converged peak stress: it rises with every
         // refinement. Say so, and give the peak a fixed distance away from those edges.
-        double pushed = 0.0, on_edges = 0.0;
+        double pushed = 0.0, on_edges = 0.0, area = 0.0, edge_area = 0.0;
         std::vector<int> bites;
         for (size_t p = 0; p < contact_set.springs.size(); ++p) {
             const ContactSpring& s = contact_set.springs[p];
+            area += s.area_mm2;
+            if (contact_set.edge_node[p] >= 0) edge_area += s.area_mm2;
             double gap = s.gap0_mm;
             const auto move = [&](int node, double weight) {
                 for (size_t c = 0; c < 3; ++c)
@@ -5804,14 +5806,15 @@ static nlohmann::json fea_run_static_impl(
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
         }
-        // A coarse contact that only partly touches reads low. A 5 mm pin in its bore moved up to
-        // 36 % too little with 138 pairs or fewer, and within 10 % of finer meshes from 209 up.
+        // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
+        // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
+        // from 435 up both agreed with finer meshes within 4 %.
         const size_t pairs = contact_set.springs.size();
         if (pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
             char text[400];
             std::snprintf(text, sizeof(text),
                 "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can read low, by a third in one pin and bore. Set "
+                "touch, so movement can be far off: 25 % low to 76 % high for one pin and bore. Set "
                 "contact.interface_size_mm to about %.2g mm and compare",
                 static_cast<int>(pairs), contact_set.interface_h_mm *
                     std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
@@ -5821,7 +5824,9 @@ static nlohmann::json fea_run_static_impl(
         }
         const double fraction = pushed > 0.0 ? on_edges / pushed : 0.0;
         out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
-        if (fraction > kEdgeBiteFraction) {
+        // Half the force is enough where the edges are a small part of the contact; on a flat pad
+        // with a coarse mesh they are most of it.
+        if (fraction > kEdgeBiteFraction || (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
             const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
             double peak = 0.0;
             for (size_t i = 0; i < r.von_mises.size(); ++i) {

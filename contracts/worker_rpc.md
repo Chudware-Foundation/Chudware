@@ -4474,6 +4474,24 @@ evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
 
 `contact.tangential_stabilization` is now 1e-5 (it was 1e-4).
 
+## Contact support ends at the edge of a body (2026-12-23)
+
+A contact pair is kept only when its point, seen along the contact normal, lies on the other
+body's surface. Contact support no longer reaches past the edge of a body.
+
+A part that only contact holds is checked with statics before the solve: when no set of pushes
+from the surfaces that touch it balances its load, the study returns `ok:false` with an error
+saying that it tips over or slides away, and gives no stress or safety factor. Studies with
+`bolts` and bodies on rollers are not checked. A contact solve that ends with a movement larger
+than the model is refused the same way.
+
+Bonded interfaces follow the same rule in every study that uses them, vibration included: a joint
+no longer holds past its edge, so it can read softer than before.
+
+The limits below change with it: `contact_edge_peak` also starts at 0.5 when that is more than
+twice the share of the contact area on those edges, and `contact_coarse` covers fewer than 250
+point pairs.
+
 ## Contact clearance stays open by default (2026-12-22)
 
 `closed_fit` now defaults to false (it was true), so the result no longer depends on whether

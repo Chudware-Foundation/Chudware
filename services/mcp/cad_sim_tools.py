@@ -7292,7 +7292,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
-        0.75 (a loose pin tilting in its hole) a contact_edge_peak warning says the peak
+        0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
+        its hole), a contact_edge_peak warning says the peak
         stress and min_fos are not converged figures; quote
         summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
@@ -7326,7 +7327,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         plausibility.flag "suspect". Press the body onto the faces it rests on, raise
         max_gap_mm to reach the face it moves toward, or model what really holds it:
         bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
-        exactly when the interface is the load path.
+        exactly when the interface is the load path. Support ends at the edge of the touching
+        faces, so a load past the seat is refused before the solve: the part tips over.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart
         leaves nothing holding them: that is refused as a mechanism, not solved.

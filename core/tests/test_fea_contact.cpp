@@ -1282,6 +1282,80 @@ TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
           doctest::Approx(std::sin(M_PI / 18.0)).epsilon(0.02));
 }
 
+TEST_CASE("contact: support ends at the edge of the part, so a block tips when it should") {
+    using nlohmann::json;
+    // A 6 mm wide block on a wider floor. A downward load F off centre by e tips it once
+    // e passes half the width, however the two meshes meet.
+    const double width = 6.0, F = 1000.0;
+    for (const int across : {1, 2, 4})
+        for (const int floor_n : {10, 7}) {  // 3 mm floor elements match 2 across; 7 match nothing
+            const bool turned = floor_n == 7;  // 30 degrees, so nothing lines up with the axes
+            CAPTURE(across);
+            CAPTURE(floor_n);
+            Mesh m;
+            add_box(m, floor_n, 4, 2, 0.0, 0.0, 0.0, 30.0, 12.0, 6.0);
+            add_box(m, across, 4, 3, 12.0, 0.0, 6.0, width, 12.0, 12.0);
+
+            ContactCandidateOptions options;
+            options.max_gap_mm = 0.1;
+            const auto set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+            REQUIRE(set.error.empty());
+            REQUIRE_FALSE(set.springs.empty());
+            for (const auto& s : set.springs) {
+                // `opening` ends with the node the pair was found from: the force acts there.
+                const double x = m.points[s.opening.back().first * 3];
+                CHECK(x > 12.0 - 0.1);
+                CHECK(x < 12.0 + width + 0.1);
+            }
+
+            std::vector<int> fixed = nodes_at_z(m, 0.0), left, right;
+            for (int i : nodes_at_z(m, 18.0)) {
+                if (std::abs(m.points[i * 3] - 12.0) < 1e-9) left.push_back(i);
+                if (std::abs(m.points[i * 3] - 12.0 - width) < 1e-9) right.push_back(i);
+            }
+            for (std::size_t i = 0; turned && i < m.points.size(); i += 3) {
+                const double x = m.points[i], y = m.points[i + 1], c = std::sqrt(0.75);
+                m.points[i] = c * x - 0.5 * y;
+                m.points[i + 1] = 0.5 * x + c * y;
+            }
+            const auto turned_set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+            CHECK(turned_set.springs.size() == set.springs.size());
+            const auto lean = [&](double share) {  // e as a share of the tipping limit
+                std::vector<double> loads(m.points.size(), 0.0);
+                for (int i : right) loads[i * 3 + 2] = -0.5 * F * (1.0 + share) / right.size();
+                for (int i : left) loads[i * 3 + 2] = -0.5 * F * (1.0 - share) / left.size();
+                FeaContactOptions solver;
+                solver.max_iterations = 100;
+                solver.interface_h_mm = set.interface_h_mm;
+                FeaContactReport report;
+                const auto r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed,
+                    loads, 4, {}, turned_set.springs, solver, report);
+                if (!r.ok) CHECK(r.error.find("tips over") != std::string::npos);
+                return r.ok && report.converged && r.max_disp_mm < 1.0;
+            };
+            CHECK(lean(0.0));
+            CHECK(lean(0.9));
+            CHECK_FALSE(lean(1.05));
+            CHECK_FALSE(lean(1.7));
+        }
+}
+
+TEST_CASE("contact: a part that overhangs its seat is held only where the seat is") {
+    Mesh m;
+    add_box(m, 3, 3, 2, 0.0, 0.0, 0.0, 20.0, 20.0, 10.0);
+    add_box(m, 5, 3, 2, 11.0, 0.0, 10.0, 30.0, 20.0, 10.0);  // 9 of its 30 mm rest on the seat
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    const auto set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(set.error.empty());
+    REQUIRE_FALSE(set.springs.empty());
+    for (const auto& s : set.springs) {
+        const double x = m.points[s.opening.back().first * 3];
+        CHECK(x > 11.0 - 0.1);
+        CHECK(x < 20.0 + 0.1);
+    }
+}
+
 TEST_CASE("contact: a loose part is not hidden by the other parts of the study") {
     using nlohmann::json;
     // Two separate stacks, each a fixed base with two boxes bonded together resting on it.
