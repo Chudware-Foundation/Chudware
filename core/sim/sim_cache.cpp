@@ -1,5 +1,6 @@
 // sim_cache.cpp — see sim_cache.h.
 #include "sim/sim_cache.h"
+#include "sim/result_version.h"
 
 #include "doc/native_policy.h"
 #include "util/resource_governor.h"
@@ -69,6 +70,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /14: contact passes on moments, a clearance stays open unless closed_fit is asked for, and a
 // contact-held body that can slide is refused.
 // /15: a tilted part is meshed in its own orientation. Its old mesh had dents along the edges.
+// Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
+// results saved in documents, which this cache never sees.
 constexpr const char* kCacheSchema = "chudware-simcache/15";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
@@ -358,7 +361,9 @@ const char* kind_name(Kind k) {
     return "unknown";
 }
 
-std::string sim_cache_engine_key() { return std::string(kCacheSchema); }
+std::string sim_cache_engine_key() {
+    return std::string(kCacheSchema) + ";results=" + std::to_string(kResultVersion);
+}
 
 std::string hash_inputs(Kind kind, const json& inputs) {
     if (kind_tag(kind) == "unknown") return {};

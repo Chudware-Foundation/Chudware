@@ -35,6 +35,7 @@
 #include "sim/sim_cancel.h"
 #include "sim/solver_threads.h"
 #include "sim/sim_cache.h"
+#include "sim/result_version.h"
 #include "sim/spice.h"
 
 using nlohmann::json;
@@ -230,6 +231,14 @@ struct CacheSidecarGuard {
         fs::remove_all(dir, ec);
     }
 };
+
+TEST_CASE("sim_cache: a new result version clears the cache") {
+    // An entry from before the number was raised would be saved again as a current result.
+    const std::string number = ";results=" + std::to_string(chudware::sim::kResultVersion);
+    const std::string key = chudware::sim::cache::sim_cache_engine_key();
+    CHECK(key.size() > number.size());
+    CHECK(key.compare(key.size() - number.size(), number.size(), number) == 0);
+}
 
 TEST_CASE("sim_cache: FEA static HIT / MISS / wall-times") {
     chudware::sim::cache::clear();

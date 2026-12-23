@@ -905,9 +905,10 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved;
 // CHUDWARE_SHOT_RESULTS=<field,field,...> also runs it and writes one capture per result field
 // (a chunk name such as von_mises, "" = the default view) beside --ui-screenshot as
-// <stem>_<field>.png. A first field "saved" is the Results page as the document was opened. A field may end in @<scale>, the drawn deformation. CHUDWARE_SHOT_REOPEN=1
-// then solves again, saves the document beside the original, opens that file, captures the
-// study's Results page as <stem>_reopened.png and solves once more; a lost warning or a changed
+// <stem>_<field>.png. A first field "saved" is the Results page as the document was opened;
+// "refused" is the page after a run that gave no result. A field may end in @<scale>, the drawn
+// deformation. CHUDWARE_SHOT_REOPEN=1 then solves again, saves the document beside the original,
+// opens that file, captures the study's Results page as <stem>_reopened.png and solves once more; a lost warning or a changed
 // number on the way is a failure. CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run
 // instead: its result must be discarded. Fails by name, exiting non-zero, when the document never
 // loads or a hidden component does not exist.
@@ -1165,6 +1166,14 @@ void docShotTick(AppState& st) {
             ++D.reruns;
             D.settle = 10;
             st.simManager->handleCommand(st, "sim_run");
+            return;
+        }
+        if (D.capture == "refused") { D.done = true; return; }
+        if (!st.simManager->activeStudySolved() && !D.results.empty() && D.results.front() == "refused") {
+            D.results.clear();
+            D.capture = "refused";
+            D.settle = 10;
+            D.step = 6;
             return;
         }
         if (!st.simManager->activeStudySolved()) {
