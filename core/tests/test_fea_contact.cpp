@@ -466,6 +466,8 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     // The solve has no friction, so a friction value is reported as not used.
     CHECK(packet["solver_notes"].dump().find("study.contact.friction was NOT used") != std::string::npos);
     CHECK(packet["contact"]["load_path"]["fraction"].get<double>() > 0.95);
+    CHECK(packet["contact"]["edge_force_fraction"].get<double>() < 0.75);  // a flat seat
+    CHECK_FALSE(packet["summary"].contains("peak_stress_converges"));
     study["loads"][0]["vector"] = {0, 0, 4000};
     auto lifted = chudware::sim::fea_run_static(study);
     REQUIRE(lifted["ok"] == false);
@@ -1404,7 +1406,6 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
     facet_opt.max_gap_mm = 0.5;
     ContactCandidateOptions cad_opt = facet_opt;
     cad_opt.gap_probe = &probe;
-    cad_opt.closed_fit = false;  // This control tests the clearance-resolved model.
 
     const auto facet = fea_contact_candidates(m.points, m.tets, 4, kE, facet_opt);
     const auto cad = fea_contact_candidates(m.points, m.tets, 4, kE, cad_opt);
@@ -1556,6 +1557,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     ContactCandidateOptions options;
     options.max_gap_mm = 0.2;
     options.gap_probe = &probe;
+    options.closed_fit = true;
     auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, options);
     REQUIRE(candidates.error.empty());
     REQUIRE(candidates.closed_fit_pairs == static_cast<int>(candidates.springs.size()));
@@ -1618,6 +1620,71 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     CHECK(refusal.required_interface_size_mm == doctest::Approx(4 * gap));
 }
 
+TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
+    // Tight at one end, loose at the other: 0.02 mm at z = 0, 0.22 mm at z = 10.
+    Mesh m;
+    add_tube(m, 2, 32, 5, 3.0, 6.0, 0, 10.0, 0, 0);
+    add_tube(m, 2, 32, 5, 6.1, 9.0, 0, 10.0, 0, 0);
+    struct Probe : chudware::sim::ContactGapProbe {
+        bool pair_gap_mm(int, const double* a, int, const double*, double& value) const override {
+            value = 0.02 + 0.02 * a[2];
+            return true;
+        }
+    } probe;
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.4;
+    options.gap_probe = &probe;
+    const auto open = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(open.error.empty());
+    REQUIRE(open.springs.size() > 100);
+    CHECK(open.interface_h_mm * 0.25 > 0.22);  // coarse enough that the mesh could close it all
+    CHECK(open.closed_fit_pairs == 0);
+    for (const auto& s : open.springs)
+        CHECK(s.gap0_mm == doctest::Approx(0.02 + 0.02 * m.points[s.a * 3 + 2]));
+
+    // Asked for, only the end tighter than the limit closes.
+    options.closed_fit = true;
+    options.closed_fit_gap_mm = 0.1;
+    const auto closed = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(closed.springs.size() == open.springs.size());
+    CHECK(closed.closed_fit_pairs > 0);
+    CHECK(closed.closed_fit_pairs < static_cast<int>(closed.springs.size()));
+    for (std::size_t i = 0; i < closed.springs.size(); ++i) {
+        const double gap = open.springs[i].gap0_mm;
+        CHECK(closed.springs[i].gap0_mm == doctest::Approx(gap < 0.1 ? 0.0 : gap));
+    }
+}
+
+#ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is not converged") {
+    using nlohmann::json;
+    // Pushed at its free end, the pin tilts in 0.3 mm of clearance and touches at two rims.
+    Mesh m;
+    add_tube(m, 2, 64, 12, 3.0, 6.0, 0.0, 18.0, 0.0, 0.0);
+    add_tube(m, 2, 64, 12, 6.3, 10.0, -6.0, 18.0, 0.0, 0.0);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const json packet = chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+         {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+         {"fixtures", json::array({faces(-6.0)})},
+         {"loads", json::array({json{{"faces", faces(18.0)}, {"type", "force"},
+                                     {"vector", {1500, 0, 0}}}})},
+         {"contact", {{"max_gap_mm", 0.8}, {"max_iterations", 100}}}});
+    INFO(packet.dump().substr(0, 4000));
+    REQUIRE(packet["ok"] == true);
+    CHECK(packet["contact"]["edge_force_fraction"].get<double>() > 0.75);
+    CHECK(packet["summary"]["peak_stress_converges"] == false);
+    CHECK(packet["summary"]["max_von_mises_away_from_contact_edges_mpa"].get<double>() <
+          packet["summary"]["max_von_mises_raw_mpa"].get<double>());
+    CHECK(packet["warnings"].dump().find("contact_edge_peak") != std::string::npos);
+}
+#endif
+
 TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch") {
     // Nonmatching 32/31-sector surfaces, a cantilevered pin, and a 0.0038-degree
     // off-axis load. The zero-threshold loop alternated two sets at iteration 6
@@ -1637,6 +1704,7 @@ TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch
     options.max_gap_mm = 0.3;
     options.penalty_scale = 0.5;
     options.gap_probe = &probe;
+    options.closed_fit = true;
     const auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, options);
     REQUIRE(candidates.error.empty());
     REQUIRE(candidates.closed_fit_pairs == static_cast<int>(candidates.springs.size()));

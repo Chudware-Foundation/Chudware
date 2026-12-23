@@ -71,8 +71,8 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | sldprt (solidworks-converters) | 0.5.0 (commit `b0568c01ae28`) | Apache-2.0 | vendored with local Parasolid layout and B-spline evaluation changes (`extern/sldprt/SLDPRT_ARTIFACT.lock`), bundled as `sldprt/`, run out of process | https://github.com/blussyya/solidworks-converters |
 | earcut.hpp | not recorded in the vendored file | ISC | vendored (`extern/mapbox/`) | https://github.com/mapbox/earcut.hpp |
 | TweetNaCl | not recorded in the vendored file | LicenseRef-PublicDomain | vendored (`core/util/tweetnacl.{c,h}`) | https://tweetnacl.cr.yp.to/ |
-| Chromium Embedded Framework (CEF) | 149.0.6+g0d0eeb6 | BSD-3-Clause | prebuilt, fetched at build; native desktop builds only | https://bitbucket.org/chromiumembedded/cef |
-| Chromium (inside CEF) | 149.0.7827.201 | BSD-3-Clause, plus the licenses listed in the CEF distribution's `CREDITS.html` | prebuilt, fetched at build with CEF | https://www.chromium.org/ |
+| Chromium Embedded Framework (CEF) | 158.0.7+g8900448 | BSD-3-Clause | prebuilt, fetched at build; native desktop builds only | https://bitbucket.org/chromiumembedded/cef |
+| Chromium (inside CEF) | 158.0.8127.108 | BSD-3-Clause, plus the licenses listed in the CEF distribution's `CREDITS.html` | prebuilt, fetched at build with CEF | https://www.chromium.org/ |
 | Microsoft Edge WebView2 SDK (static loader) | 1.0.4314.35 | BSD-3-Clause | prebuilt, fetched at build; Microsoft Store build only | https://www.nuget.org/packages/Microsoft.Web.WebView2 |
 | coi-serviceworker | 0.1.7 | MIT | vendored (`host/wasm/coi-serviceworker.js`) | https://github.com/gzuidhof/coi-serviceworker |
 | Microsoft Visual C++ runtime | release toolchain version | LicenseRef-Microsoft-Visual-Studio-Redistributable | unmodified redistributable DLLs beside the application; Windows packages only | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |
@@ -137,7 +137,7 @@ programs, separately installed models or browser-incompatible features are provi
 | matplotlib | 3.11.0 | LicenseRef-Matplotlib (PSF-based) | metadata | |
 | reportlab | 5.0.0 | BSD-3-Clause | PyPI (BSD) | |
 | pypdfium2 | 5.11.0 | Apache-2.0 OR BSD-3-Clause, plus PDFium and its dependencies | metadata | |
-| pypdf | 6.21.4 | BSD-3-Clause | PyPI | |
+| pypdf | 7.4.2 | BSD-3-Clause | PyPI | |
 | office-oxide | 0.1.8 | MIT OR Apache-2.0 | PyPI | |
 | fluids | 1.3.1 | MIT | metadata | |
 | PyNiteFEA | 1.0.1 | MIT | repository | |
@@ -231,8 +231,9 @@ On Linux, CalculiX, Git, LibreDWG, ngspice, OpenFOAM, OpenOCD, PrusaSlicer and Q
 official build that setup can install, so Chudware compiles them from the projects' own sources and
 publishes them in its
 [`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1),
-[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2) and
-[`linux-tools-3`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-3)
+[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2),
+[`linux-tools-3`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-3) and
+[`linux-tools-4`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-4)
 releases. They are unofficial builds, not made or endorsed by the original projects. Each one's
 complete source and build scripts are on the same page as its `-source.tar`, and its license texts
 are in its `licenses` folder.

@@ -342,6 +342,7 @@ struct Session {
     std::weak_ptr<const CompileResult> saved_shapes_source;
     SavedBuildMember saved_step;
     SavedBuildMember saved_brep;
+    std::string saved_step_bodies;  // assembly: assembly_step_bodies() when saved_step was written
 
     // C20 — assembly state. asm_result is the last assembly compile; asm_warm seeds the
     // next mate solve; explode_active/explode_factor drive tessellation-time offsets.

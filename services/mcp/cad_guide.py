@@ -222,6 +222,9 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
+  Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
+  warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
+  can make movement and stress far too low.
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
   as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,

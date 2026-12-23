@@ -374,6 +374,8 @@ def test_real_queued_active_question_wait_and_pending_cancel_are_counted(isolate
         session.turn_lock.release()
         reserved_lock = False
         assert client.prompted.wait(1), output.get("turn")
+        # `prompted` fires inside the prompt call; this test stops a turn already sent.
+        wait_until(lambda: not host._runs["turn"].submitting)
         assert activity.snapshot()["by_kind"]["agent_runs"] == 1
         questions = host._runs["turn"].questions
         assert questions is not None

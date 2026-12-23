@@ -82,6 +82,7 @@
 #include "doc/op_error.h"
 
 #include "sim/sim_cache.h"
+#include "util/thread_pool.h"
 #include "util/time_local.h"
 
 namespace chudware::doc {
@@ -807,6 +808,49 @@ bool stepplus_cache_verified(const json& doc,
 }
 
 // ---------------------------------------------------------------- shared editable-container save
+// Add a deflated member. The text of a large document or geometry snapshot takes seconds to
+// compress, so its pieces are compressed side by side. Each ends on a byte boundary and refers
+// to nothing before it, so together they are one ordinary deflate stream.
+static bool add_deflated(mz_zip_archive& zip, const char* name, const std::string& data) {
+    constexpr std::size_t kPiece = 1u << 20;
+    const std::size_t count = (data.size() + kPiece - 1) / kPiece;
+    if (count < 2)
+        return mz_zip_writer_add_mem(&zip, name, data.data(), data.size(), MZ_DEFAULT_LEVEL);
+    std::vector<std::string> pieces(count);
+    chudware::pool::shared().parallel_for(static_cast<int>(count), [&](int i) {
+        const std::unique_ptr<tdefl_compressor, void (*)(tdefl_compressor*)> deflate(
+            tdefl_compressor_alloc(), tdefl_compressor_free);
+        const std::size_t from = i * kPiece;
+        const bool last = static_cast<std::size_t>(i) + 1 == count;
+        std::string& out = pieces[i];
+        const auto append = [](const void* bytes, int size, void* to) -> mz_bool {
+            static_cast<std::string*>(to)->append(static_cast<const char*>(bytes), size);
+            return MZ_TRUE;
+        };
+        if (!deflate ||
+            tdefl_init(deflate.get(), append, &out,
+                       tdefl_create_comp_flags_from_zip_params(MZ_DEFAULT_LEVEL, -15,
+                                                               MZ_DEFAULT_STRATEGY)) !=
+                TDEFL_STATUS_OKAY ||
+            tdefl_compress_buffer(deflate.get(), data.data() + from,
+                                  std::min(kPiece, data.size() - from),
+                                  last ? TDEFL_FINISH : TDEFL_SYNC_FLUSH) !=
+                (last ? TDEFL_STATUS_DONE : TDEFL_STATUS_OKAY))
+            out.clear();
+    });
+    std::string deflated;
+    for (std::string& piece : pieces) {
+        if (piece.empty()) return false;
+        deflated += piece;
+        piece = {};
+    }
+    const mz_ulong crc = mz_crc32(MZ_CRC32_INIT,
+                                  reinterpret_cast<const unsigned char*>(data.data()), data.size());
+    return mz_zip_writer_add_mem_ex(&zip, name, deflated.data(), deflated.size(), nullptr, 0,
+                                    MZ_DEFAULT_LEVEL | MZ_ZIP_FLAG_COMPRESSED_DATA, data.size(),
+                                    static_cast<mz_uint32>(crc));
+}
+
 static std::string editable_container_save_impl(const json& doc, const std::string& path,
                                     const std::map<std::string, std::string>& extra,
                                     const std::string& container, const std::string& kind,
@@ -937,8 +981,9 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     }
 
     auto add = [&](const std::string& name, const std::string& data, bool stored) {
-        mz_uint level = stored ? (mz_uint)MZ_NO_COMPRESSION : (mz_uint)MZ_DEFAULT_LEVEL;
-        if (!mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(), level)) {
+        if (!(stored ? mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(),
+                                             MZ_NO_COMPRESSION)
+                     : add_deflated(zip, name.c_str(), data))) {
             mz_zip_writer_end(&zip);
             io_error("doc_save: cannot add entry '" + name + "'");
         }
@@ -2412,8 +2457,9 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         if (!mz_zip_writer_add_from_zip_reader(&dst, &src, i))
             return abandon("io_error: cannot copy an archive member");
     auto add = [&](const std::string& name, const std::string& data, bool stored) {
-        const mz_uint level = stored ? (mz_uint)MZ_NO_COMPRESSION : (mz_uint)MZ_DEFAULT_LEVEL;
-        return mz_zip_writer_add_mem(&dst, name.c_str(), data.data(), data.size(), level) != 0;
+        return stored ? mz_zip_writer_add_mem(&dst, name.c_str(), data.data(), data.size(),
+                                              MZ_NO_COMPRESSION) != 0
+                      : add_deflated(dst, name.c_str(), data);
     };
     for (const auto& [name, data] : entries) {
         if (name == "cache.provenance") continue;

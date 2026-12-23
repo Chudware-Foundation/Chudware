@@ -221,7 +221,8 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
 - **Nothing waits behind a turn.** `WorkerBridge::stop()` cancels the active run over the
   control lane, waits up to 10 s, SIGTERMs, never respawns. A non-turn call queued behind a
   turn fails at once with `worker_lane_busy` (service-lane calls never meet one). hostd never
-  replays an `agent_admin_turn` after worker loss (`worker_lost_mid_turn`).
+  replays an `agent_admin_turn` after worker loss (`worker_lost_mid_turn`); a worker that ended
+  while idle is replaced before the turn is sent.
 - In daemon mode each GUI `agent_admin_turn` leases its own connection (up to 8) and takes no
   client mutex, so turns of different chats overlap.
 - **CEF fetch daemon** (`host/src/ui/widgets/cef/cef_daemon.cpp`): the idle watchdog is armed

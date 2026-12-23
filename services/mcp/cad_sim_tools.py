@@ -2028,7 +2028,7 @@ def _build_contact_study(
     interfaces: Optional[dict] = None,
     penalty_scale: float = 1.0,
     bond_gap_mm: Optional[float] = None,
-    closed_fit: bool = True,
+    closed_fit: bool = False,
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
@@ -2054,6 +2054,8 @@ def _build_contact_study(
         closed_fit_gap_mm = _finite_float(closed_fit_gap_mm, "closed_fit_gap_mm")
         if closed_fit_gap_mm < 0:
             raise ValueError("closed_fit_gap_mm must be non-negative")
+        if not closed_fit:
+            raise ValueError("closed_fit_gap_mm only applies with closed_fit=True")
     penalty_scale = _finite_float(penalty_scale, "penalty_scale")
     if penalty_scale <= 0.0:
         raise ValueError("penalty_scale must be finite and > 0")
@@ -7141,7 +7143,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         penalty_scale: float = 1.0,
         bond_gap_mm: Optional[float] = None,
-        closed_fit: bool = True,
+        closed_fit: bool = False,
         closed_fit_gap_mm: Optional[float] = None,
         bolts: Optional[list] = None,
         bolt_friction: Optional[float] = None,
@@ -7236,12 +7238,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    interfaces on a contact run and limits only bonded pairs (zero means
                    touching); when omitted, use the measured pair gap within max_gap_mm.
                    It does not widen the clearance-contact search.
-        closed_fit : default True: CAD-measured gaps below closed_fit_gap_mm
-                   (default one quarter of the measured interface element size) are
-                   initially closed, still compression-only and free tangentially.
-                   This does NOT resolve the clearance: resolution.mode="closed_fit"
-                   discloses the conformal-fit upper-bound pressure distribution.
-                   False preserves the clearance-resolved model and its refusals.
+        closed_fit : default False: the clearance measured on the CAD faces stays open,
+                   so a loose pin moves and tilts in it as the real one does. True starts
+                   gaps below closed_fit_gap_mm (default one quarter of the measured
+                   interface element size) closed, still compression-only and free
+                   tangentially. That leaves out the clearance and the tilt within it:
+                   movement and peak stress can both be far too low, even for a tight
+                   fit. resolution.mode="closed_fit" says it was used.
         closed_fit_gap_mm : optional non-negative closure threshold in mm. Gaps
                    without an analytic CAD measurement are never idealized.
         mesh_size_mm : explicit BACKGROUND element size in mm; omitted uses the medium
@@ -7375,6 +7378,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
+        contact.edge_force_fraction is the share of the contact force on sharp edges. Above
+        0.75 (a loose pin tilting in its hole) a contact_edge_peak warning says the peak
+        stress and min_fos are not converged figures; quote
+        summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
         unmatched declared pairs; inspect these to verify the intended mixed load path.
         contact_area_mm2 is the summed TRIBUTARY area of the pairs that carried load

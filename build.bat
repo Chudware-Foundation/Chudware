@@ -100,7 +100,7 @@ if /i not "%MODE%"=="app" (
 
   if not exist "%BUILD%\build.ninja" (
     echo [build] configuring host ^(Ninja + MSVC, Release^) ...
-    rem Auto-enable CEF when the Chromium 149 Windows SDK is under extern\cef\
+    rem Auto-enable CEF when the CEF Windows SDK is under extern\cef\
     rem (scripts\fetch_cef_windows.ps1). Forward-slash CEF_ROOT so CEF cmake
     rem macros don't choke on Windows \U path escapes.
     set "CEF_ROOT_CFG="
@@ -151,17 +151,11 @@ echo [build] syncing dist\Chudware\ ...
 if not exist "%DIST%" mkdir "%DIST%"
 
 if /i not "%MODE%"=="app" (
-  %STAGE% -Source "%BUILD%\bin" -Dest "%DIST%" -Include Chudware.exe,Chudware.pdb || goto :fail
-  rem CEF helper + runtime (libcef.dll, *.pak, locales/) when built with CHUDWARE_ENABLE_CEF
-  if exist "%BUILD%\bin\ai_cad_cef_helper.exe" (
-    %STAGE% -Source "%BUILD%\bin" -Dest "%DIST%" -Include ai_cad_cef_helper.exe || goto :fail
-  )
-  if exist "%BUILD%\Release\ai_cad_cef_helper.exe" if not exist "%DIST%\ai_cad_cef_helper.exe" (
-    copy /y "%BUILD%\Release\ai_cad_cef_helper.exe" "%DIST%\ai_cad_cef_helper.exe" >nul
-  )
+  %STAGE% -Source "%BUILD%\bin" -Dest "%DIST%" -Include Chudware.exe,Chudware.dll,Chudware.pdb || goto :fail
+  rem CEF runtime (libcef.dll, *.pak, locales/) when built with CHUDWARE_ENABLE_CEF
   if exist "%BUILD%\bin\libcef.dll" (
     echo [build] staging CEF runtime from %BUILD%\bin ...
-    %STAGE% -Source "%BUILD%\bin" -Dest "%DIST%" -Include libcef.dll,chrome_elf.dll,libEGL.dll,libGLESv2.dll,d3dcompiler_47.dll,dxcompiler.dll,dxil.dll,vk_swiftshader.dll,vulkan-1.dll,icudtl.dat,v8_context_snapshot.bin,resources.pak,chrome_100_percent.pak,chrome_200_percent.pak,vk_swiftshader_icd.json || goto :fail
+    %STAGE% -Source "%BUILD%\bin" -Dest "%DIST%" -Include chudware_cef_helper.dll,libcef.dll,chrome_elf.dll,d3dcompiler_47.dll,dxcompiler.dll,vk_swiftshader.dll,vulkan-1.dll,icudtl.dat,v8_context_snapshot.bin,resources.pak,chrome_100_percent.pak,chrome_200_percent.pak,vk_swiftshader_icd.json || goto :fail
     if exist "%BUILD%\bin\locales" (
       robocopy "%BUILD%\bin\locales" "%DIST%\locales" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul
       if errorlevel 8 goto :fail

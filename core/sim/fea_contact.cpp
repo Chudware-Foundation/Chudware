@@ -631,6 +631,14 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 }
             }
             out.support_normals.push_back(support);
+            const auto on_edge = [&](int node) {
+                const auto& dirs = node_dirs[static_cast<std::size_t>(node)];
+                for (const NodeDir& p : dirs)
+                    for (const NodeDir& q : dirs)
+                        if (p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] <= 0.5) return true;
+                return false;
+            };
+            out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
             facet_gaps.push_back(b.gap);
             analytic_gaps.push_back(measured_on_cad);
         }

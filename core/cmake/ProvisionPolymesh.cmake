@@ -487,21 +487,39 @@ function(chudware_polymesh_stage_runtime target)
       "configured without a prebuilt ONNX Runtime, so ${target} would link a library it "
       "cannot stage")
   endif()
-  # The destination NAME is load-bearing: the loader searches $ORIGIN for the SONAME
-  # (libonnxruntime.so.1), not for the archive's libonnxruntime.so symlink name.
-  add_custom_command(TARGET ${target} POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${POLYMESH_ONNXRUNTIME_STAGE_FILE}"
-            "$<TARGET_FILE_DIR:${target}>/${POLYMESH_ONNXRUNTIME_STAGE_NAME}"
-    COMMENT "Staging the ONNX Runtime + advisor model beside ${target}"
-    VERBATIM)
-  foreach(_pm_model_file IN LISTS POLYMESH_ADVISOR_MODEL_FILES)
-    add_custom_command(TARGET ${target} POST_BUILD
+  # Every consumer is built into the same bin/, so the files are copied by one target that
+  # all of them wait for. A copy step on each let two link jobs write one file at once,
+  # which fails the build on Windows.
+  if(NOT TARGET chudware_advisor_runtime)
+    # The destination NAME is load-bearing: the loader searches $ORIGIN for the SONAME
+    # (libonnxruntime.so.1), not for the archive's libonnxruntime.so symlink name.
+    set(_pm_bin "${CMAKE_BINARY_DIR}/bin")
+    set(_pm_staged "${_pm_bin}/${POLYMESH_ONNXRUNTIME_STAGE_NAME}")
+    add_custom_command(OUTPUT "${_pm_staged}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_pm_bin}/${POLYMESH_ADVISOR_PACKAGE_DIR}"
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-              "${POLYMESH_ADVISOR_SOURCE_DIR}/${_pm_model_file}"
-              "$<TARGET_FILE_DIR:${target}>/${POLYMESH_ADVISOR_PACKAGE_DIR}/${_pm_model_file}"
+              "${POLYMESH_ONNXRUNTIME_STAGE_FILE}" "${_pm_staged}"
+      DEPENDS "${POLYMESH_ONNXRUNTIME_STAGE_FILE}"
+      COMMENT "Staging the ONNX Runtime"
       VERBATIM)
-  endforeach()
+    foreach(_pm_model_file IN LISTS POLYMESH_ADVISOR_MODEL_FILES)
+      set(_pm_model_out "${_pm_bin}/${POLYMESH_ADVISOR_PACKAGE_DIR}/${_pm_model_file}")
+      add_custom_command(OUTPUT "${_pm_model_out}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_pm_bin}/${POLYMESH_ADVISOR_PACKAGE_DIR}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${POLYMESH_ADVISOR_SOURCE_DIR}/${_pm_model_file}" "${_pm_model_out}"
+        DEPENDS "${POLYMESH_ADVISOR_SOURCE_DIR}/${_pm_model_file}"
+        COMMENT "Staging the advisor's ${_pm_model_file}"
+        VERBATIM)
+      list(APPEND _pm_staged "${_pm_model_out}")
+    endforeach()
+    add_custom_target(chudware_advisor_runtime DEPENDS ${_pm_staged})
+    if(TARGET polymesh)
+      # On Windows upstream copies the same DLL beside its CLI, into this bin/ too.
+      add_dependencies(polymesh chudware_advisor_runtime)
+    endif()
+  endif()
+  add_dependencies(${target} chudware_advisor_runtime)
   if(NOT WIN32)
     # The staged runtime sits next to the consumer, so $ORIGIN covers build and install.
     set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")

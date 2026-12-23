@@ -94,13 +94,18 @@ struct ContactCandidateOptions {
     std::function<bool(const double*)> welded;
     // Named conformal-fit idealization, only for gaps measured on CAD surfaces.
     // Negative threshold selects one quarter of the measured interface size.
-    bool closed_fit = true;
+    // Off unless asked for: a loose pin tilts in its clearance, and closing it hides that.
+    // A 5 mm pin moved 0.60 mm in a 0.2 mm clearance and 0.05 mm with it closed, so a
+    // default tied to the element size let the mesh pick the answer.
+    bool closed_fit = false;
     double closed_fit_gap_mm = -1.0;
 };
 
 struct ContactCandidateSet {
     std::vector<ContactSpring> springs;
     std::vector<std::array<double, 3>> support_normals; // same order/orientation as springs
+    // Per spring, the end that sits on a sharp edge of its body (60 degrees or more), or -1.
+    std::vector<int> edge_node;
     int support_normal_analytic_pairs = 0;
     // Same geometric pairing as contact, but these ties carry all three components
     // of relative displacement, including tension, through the BondSpring kernel.

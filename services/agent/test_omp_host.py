@@ -2095,6 +2095,39 @@ def test_waits_past_nonterminal_agent_end_until_terminal_frame():
     assert [frame["isTerminal"] for frame in emitted if frame["type"] == "agent_end"] == [False, True]
 
 
+@pytest.mark.parametrize("prompt_fails", [False, True])
+def test_stop_while_the_prompt_is_being_sent_is_a_stopped_turn(prompt_fails):
+    factory = FakeFactory(block=True)
+    client = FakeClient(factory)
+    factory.clients.append(client)
+    sending, stopped = threading.Event(), threading.Event()
+
+    def prompt(message, *, images=None):
+        sending.set()
+        assert stopped.wait(5)
+        if prompt_fails:
+            raise RuntimeError("connection closed")
+        return "fake-prompt"
+
+    client.prompt = prompt
+    host = OmpSessionHost(client_factory=lambda **_kwargs: client)
+    output, frames = {}, []
+    turn = threading.Thread(target=lambda: output.setdefault("turn", host.run_turn(
+        {"request": "work", "session_id": "chat", "run_id": "turn"}, frames.append)))
+    turn.start()
+    try:
+        assert sending.wait(5)
+        assert host.cancel("turn")["cancelled"]
+        stopped.set()
+        turn.join(5)
+        assert not turn.is_alive()
+        assert output["turn"]["ok"] and output["turn"]["cancelled"]
+        assert [f["status"] for f in frames if f.get("type") == "run_end"] == ["cancelled"]
+    finally:
+        stopped.set()
+        host.shutdown()
+
+
 def test_cancel_and_steer_are_immediate_and_idempotent_during_terminal_wait():
     factory = FakeFactory(block=True)
     host = OmpSessionHost(client_factory=factory)

@@ -22,8 +22,8 @@
     {"name": "GLFW", "version": "3.4", "license": "Zlib", "url": "https://github.com/glfw/glfw", "pinned_in": "host/CMakeLists.txt", "pins": "7b6aead9fb88b3623e3b3725ebb42670cbe4c579"},
     {"name": "stb", "version": "2c980bb59875b0d32144a71867fbdebb2f77cd20", "license": "MIT OR Unlicense", "url": "https://github.com/nothings/stb", "pinned_in": "host/CMakeLists.txt", "pins": "2c980bb59875b0d32144a71867fbdebb2f77cd20"},
     {"name": "Dear ImGui", "version": "1.91.6-docking", "license": "MIT", "url": "https://github.com/ocornut/imgui", "pinned_in": "host/CMakeLists.txt", "pins": "947aa9c9722bd6ff740dd757da609ff41f4d3ba3"},
-    {"name": "Chromium Embedded Framework", "version": "149.0.6+g0d0eeb6+chromium-149.0.7827.201", "license": "BSD-3-Clause", "url": "https://bitbucket.org/chromiumembedded/cef", "pinned_in": ["scripts/fetch_cef_windows.ps1", "scripts/fetch_cef_posix.sh"], "pins": {"windows-x86_64": "a8942099a69e46c1d7243068303d21df5cab3bcdea82f55ef1aa07ee99d70ac0", "linux-x86_64": "f90dec4c5c42a7bbd4f2bd80a7a77e0ac6aacfc6627bb43572d803e77f26dfbc"}, "files": ["libcef.dll", "chrome_elf.dll", "libEGL.dll", "libGLESv2.dll", "vk_swiftshader.dll", "vulkan-1.dll", "d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "usr/bin/libcef.so", "usr/bin/libEGL.so", "usr/bin/libGLESv2.so", "usr/bin/libvk_swiftshader.so", "usr/bin/libvulkan.so.1", "usr/bin/chrome-sandbox"]},
-    {"name": "Chromium", "version": "149.0.7827.201", "license": "BSD-3-Clause", "url": "https://www.chromium.org", "cpe": "cpe:2.3:a:google:chrome:149.0.7827.201:*:*:*:*:*:*:*", "inside": "Chromium Embedded Framework", "pinned_in": ["scripts/fetch_cef_windows.ps1", "scripts/fetch_cef_posix.sh"], "pins": {"windows-x86_64": "a8942099a69e46c1d7243068303d21df5cab3bcdea82f55ef1aa07ee99d70ac0", "linux-x86_64": "f90dec4c5c42a7bbd4f2bd80a7a77e0ac6aacfc6627bb43572d803e77f26dfbc"}},
+    {"name": "Chromium Embedded Framework", "version": "158.0.7+g8900448+chromium-158.0.8127.108", "license": "BSD-3-Clause", "url": "https://bitbucket.org/chromiumembedded/cef", "pinned_in": ["scripts/fetch_cef_windows.ps1", "scripts/fetch_cef_posix.sh"], "pins": {"windows-x86_64": "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af", "linux-x86_64": "c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085"}, "files": ["libcef.dll", "chrome_elf.dll", "vk_swiftshader.dll", "vulkan-1.dll", "d3dcompiler_47.dll", "dxcompiler.dll", "usr/bin/libcef.so", "usr/bin/libvk_swiftshader.so", "usr/bin/libvulkan.so.1", "usr/bin/chrome-sandbox"]},
+    {"name": "Chromium", "version": "158.0.8127.108", "license": "BSD-3-Clause", "url": "https://www.chromium.org", "cpe": "cpe:2.3:a:google:chrome:158.0.8127.108:*:*:*:*:*:*:*", "inside": "Chromium Embedded Framework", "pinned_in": ["scripts/fetch_cef_windows.ps1", "scripts/fetch_cef_posix.sh"], "pins": {"windows-x86_64": "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af", "linux-x86_64": "c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085"}},
     {"name": "glad", "version": "2.0.8", "license": "(WTFPL OR CC0-1.0) AND Apache-2.0", "url": "https://github.com/Dav1dde/glad", "pinned_in": "extern/glad/src/gl.c"},
     {"name": "earcut.hpp", "license": "ISC", "url": "https://github.com/mapbox/earcut.hpp", "pinned_in": "extern/mapbox/earcut.hpp"},
     {"name": "TweetNaCl", "license": "LicenseRef-PublicDomain", "url": "https://tweetnacl.cr.yp.to", "pinned_in": "core/util/tweetnacl.c"},
@@ -40,8 +40,8 @@
     "1e0c80e6b9cf7ff3c1579d287e178b21634a2a6d": "rhino3dm 8.17.0, fetched only for the openNURBS commit it names",
     "ae7a13539fb71f270b87eb2e874fbac80bc8dda2": "doctest, in test programs only",
     "29e45884051e7f7d38dcc8922c0996dc8c60a3d6136d33d01976b3522e7d14eb": "lib3mf for macOS",
-    "232412125e50f61597151eba49cee4082ccde55dc900bd8fd3252662f8c230f4": "CEF for another platform",
-    "01fd96697c601c460387af8925e1bd09ad545509773e9f498f8240f036bf76f2": "CEF for another platform",
+    "45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647": "CEF for another platform",
+    "6f1e4bd48023e639dbdca3fa16beaffcefe2903fdace7cb45a1e5a0a7295acd8": "CEF for another platform",
     "90778deb1b77e36292828b4b5833c9255c27533f40e0ddd55891ae718944edc4": "the WebView2 SDK, in the Microsoft Store package only"
   }
 }
