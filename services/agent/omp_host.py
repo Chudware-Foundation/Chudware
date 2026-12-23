@@ -416,6 +416,7 @@ _MEMORY_SHAPES = {
     "memory_search": (frozenset({"root", "query"}), frozenset({"limit"})),
     "memory_save": (frozenset({"root", "content"}), frozenset({"kind", "context", "source", "importance"})),
 }
+_MEMORY_READY_SECONDS = 15.0
 _CONFIG_SHAPES = {
     "config_get": (frozenset({"keys"}), frozenset()),
     "config_list": (frozenset({"sources"}), frozenset()),
@@ -2845,22 +2846,30 @@ class OmpSessionHost:
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def memory_call(self, command, params):
+        return self.memory_calls(command, [params])[0]
+
+    def memory_calls(self, command, params_list):
+        """One result per entry of *params_list*, all for the same root and in one process."""
         if _delegate_refusal() is not None:
-            return _delegate_refusal()
+            return [_delegate_refusal() for _ in params_list]
         command_name = _nonempty_string(command)
         if command_name not in _MEMORY_SHAPES:
             raise ValueError(f"unsupported agent-service memory command: {command_name!r}")
-        payload = _validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
-        root = _nonempty_string(payload.pop("root", None))
+        payloads = [_validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
+                    for params in params_list]
+        roots = {_nonempty_string(payload.pop("root", None)) for payload in payloads}
+        root = roots.pop() if len(roots) == 1 else None
         if root is None or not Path(root).is_dir():
             raise ValueError("memory root must be an existing directory")
-        if "kind" in payload:
+        if any("kind" in payload for payload in payloads):
             raise ValueError("memory kind is not supported by OMP")
         client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True,
                                    local_only=_local_only())
         try:
             _start_client(client)
-            return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+            _wait_for_memory(client)
+            return [_json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+                    for payload in payloads]
         finally:
             _stop_client(client)
 
@@ -4868,6 +4877,20 @@ _CAD_TODO_SETTINGS = {
     "encourage": "todo:\n  enabled: true\n  eager: preferred\n",
     "require": "todo:\n  enabled: true\n  eager: always\n",
 }
+
+
+def _wait_for_memory(client: Any) -> None:
+    """Mnemopi opens its store after the process is up; until then it finds and stores nothing."""
+    from services.agent.config import memory_backend
+
+    if memory_backend() != "mnemopi":
+        return
+    deadline = _monotonic() + _MEMORY_READY_SECONDS
+    while _monotonic() < deadline:
+        status = client._omp_bridge.call("memory_status", {}, timeout=30.0)
+        if not isinstance(status, Mapping) or status.get("active") is not False:
+            return
+        time.sleep(0.1)
 
 
 def _session_memory_backend(params: Mapping[str, Any], workspace: str | None) -> str:

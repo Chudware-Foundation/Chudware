@@ -11,11 +11,15 @@ from typing import Any, Optional, Union
 
 from services.civil import culvert as culvert_engine
 from services.civil import criteria, gravity, hydrology, schema, terrain, water
+from services.civil.checks import tally
 from services.civil.errors import CivilError
 from services.mcp import civil_common as cc
 
 Site = Union[str, dict, None]
 _HEAD_TO_KPA = 9.80665  # rho=1000 kg/m3, g=9.80665 m/s2
+
+
+_STORM_KEYS = {"kind", "depth_mm", "duration_s", "dt_s", "idf", "idf_table", "return_period_yr", "intensity_mm_h"}
 
 
 def _context(site: Site, doc_id: Optional[str]) -> tuple[dict, Optional[str]]:
@@ -30,14 +34,14 @@ def _finish(entry: dict, doc: Optional[str], key: str, result: dict,
 
 
 def _checks_first(result: dict) -> None:
-    """Partition failures before passes; order within either group is not a severity rank."""
-    result["checks"] = sorted(result.get("checks", []), key=lambda row: bool(row["pass"]))
+    """Failures, then rows not checked, then passes; order within a group is not a severity rank."""
+    order = {False: 0, None: 1, True: 2}
+    result["checks"] = sorted(result.get("checks", []), key=lambda row: order[row["pass"]])
 
 
 def _extrema(pressures: list[tuple[str, float, Optional[float]]],
              velocities: list[tuple[str, float, Optional[float]]], checks: list[dict]) -> dict:
-    summary = {"checks_failed": sum(not row["pass"] for row in checks),
-               "checks_total": len(checks)}
+    summary = tally(checks)
     for label, picker in (("min", min), ("max", max)):
         node, value, t = picker(pressures, key=lambda row: row[1]) if pressures else (None, None, None)
         summary.update({f"{label}_pressure_m": value, f"{label}_pressure_kpa":
@@ -54,7 +58,7 @@ def _water_summary(result: dict, network: dict) -> dict:
                  for step in result["timesteps"] for nid, node in step["nodes"].items()
                  if nid in junctions]
     velocities = [(lid, link["velocity_ms"], step["t_s"])
-                  for step in result["timesteps"] for lid, link in step["links"].items()]
+                  for step in result["timesteps"] for lid, link in step["links"].items() if link["velocity_ms"] is not None]
     return {**_extrema(pressures, velocities, result["checks"]),
             "hydraulic_instants": len(result["timesteps"]),
             "pressure_basis": "Junction gauge pressure; fixed-head reservoirs are excluded."}
@@ -83,6 +87,8 @@ def _tc(catchment: dict) -> dict:
 def _rational(catchment: dict, storm: dict, *, c=None, area_m2=None, tc_s=None) -> dict:
     if not isinstance(storm, dict):
         raise CivilError("storm_required", "Supply intensity_mm_h or an IDF table and return_period_yr.")
+    schema.refuse_unknown(catchment, hydrology.CATCHMENT_KEYS, "catchment")
+    schema.refuse_unknown(storm, _STORM_KEYS | {"durations_s", "return_periods_yr", "intensities_mm_h"}, "storm")
     concentration = {"warnings": [], "assumptions": []}
     intensity = storm.get("intensity_mm_h")
     idf_result = None
@@ -117,6 +123,7 @@ def _storm(storm: Any, dt_s: float) -> dict:
         raise CivilError("storm_required", "Supply t_s/depth_mm hyetograph or a design-storm specification.")
     if "t_s" in spec:
         return spec
+    schema.refuse_unknown(spec, _STORM_KEYS, "storm")
     idf = spec.get("idf")
     if idf is None and spec.get("idf_table") is not None:
         table = spec["idf_table"]
@@ -140,7 +147,7 @@ def register_civil_hydro_tools(mcp) -> None:
         Returns convergence/residual, pressure extrema with node ids, maximum velocity,
         and failing checks first. detail=True includes every hydraulic-instant node/link table.
         Refuses missing site/network, disconnected nodes, unsupported hydraulics or bad inputs;
-        a non-converged solve is explicitly reported, never called converged.
+        a non-converged solve is explicitly reported, and all its check rows have pass null.
         next_actions: revise failed checks, civil_fire_flow, civil_load.
         """
         def run():
@@ -164,7 +171,8 @@ def register_civil_hydro_tools(mcp) -> None:
         UNITS: SI flow m3/s, residual head m; summary pressure kPa, velocity m/s.
         Omitting flow_m3s bisects to the limiting junction's residual boundary, using site criteria.
         Persists full fire_flow results in civil_site; baseline demands are not edited.
-        Returns available flow, limiting node, residual pressures, pass and compact hydraulics;
+        Returns available flow, limiting node, residual pressures and compact hydraulics; pass is
+        null when flow_m3s is omitted, because no needed fire flow was given to compare with;
         detail=True includes all hydraulic node/link tables; failed checks precede passes,
         without severity ranking within either group.
         Refuses non-junction targets, invalid withdrawal/residual, nonconvergence or no finite limit.
@@ -207,6 +215,8 @@ def register_civil_hydro_tools(mcp) -> None:
         flows maps node/conduit ids to added m3/s. catchment_peaks adds C*i*A at each matching
         catchment outlet; storm supplies intensity_mm_h or idf_table+return_period_yr (Tc used).
         surface_id samples ground for cover, otherwise endpoint rims are used when available.
+        Checks include node_surcharge (HGL above a crown) and node_flooding (above the rim; pass
+        null without a rim); depth ratio uses backwater depth. Sewers of 48 in/1.2 m need 3 ft/s.
         Persists full gravity results in civil_site. Returns extrema, continuity, failing checks
         first and catchment peaks; detail=True adds all node/conduit HGL/EGL and flow tables.
         Gravity summary pressure is HGL minus invert, not pipe-crown gauge pressure.
@@ -361,7 +371,10 @@ def register_civil_hydro_tools(mcp) -> None:
                     event["return_period_yr"] = return_period_yr
                 result = _rational(catchment, event, c=c, area_m2=area, tc_s=tc_s)
             elif kind == "scs_runoff":
-                result = hydrology.scs_runoff_depth(p_mm, curve_number, abstraction_ratio)
+                combined, warnings, assumptions = (cn, [], []) if cn is not None else hydrology.composite_curve_number(catchment)
+                result = hydrology.scs_runoff_depth(p_mm, combined, abstraction_ratio)
+                result["warnings"].extend(warnings)
+                result["assumptions"].extend(assumptions)
             elif kind == "tc":
                 result = hydrology.time_of_concentration(cc.as_obj(segments) if segments is not None else catchment.get("tc_segments"))
             elif kind == "unit_hydrograph":
@@ -375,6 +388,8 @@ def register_civil_hydro_tools(mcp) -> None:
             elif kind == "runoff_hydrograph":
                 inputs = {**catchment, "area_m2": area, "cn": curve_number, "ia_ratio": abstraction_ratio,
                           "peak_rate_factor": prf}
+                if cn is not None:
+                    inputs["cn_basis"] = "composite"
                 if tc_s is not None:
                     inputs["tc_s"] = tc_s
                 if segments is not None:

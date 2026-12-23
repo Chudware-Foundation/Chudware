@@ -178,3 +178,12 @@ def test_linux_runner_env_var_root(monkeypatch):
     # PATH may already carry a real OpenFOAM; only assert when the stub is what resolves.
     if not fr.LinuxRunner()._probe(""):
         assert r.available() is True
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_linux_runner_finds_the_copy_setup_installs(tmp_path, monkeypatch):
+    _stub_install(tmp_path / "openfoam" / "OpenFOAM-v2412")
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path)
+    monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
+    # Last, so a copy the user installed is used first.
+    assert fr.LinuxRunner._bashrc_candidates()[-1] == tmp_path / "openfoam/OpenFOAM-v2412/etc/bashrc"

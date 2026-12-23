@@ -4811,7 +4811,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     chudware::update::Snapshot update;
     update.state = chudware::update::State::Staged;
     update.version = "1.2.0";
-    update.message = "Update 1.2.0 is ready. It installs when you restart Chudware.";
+    update.message = "Update 1.2.0 is ready. Restart Chudware when you finish your work to install it.";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
   }
   if (shot && shotMode && std::strcmp(shotMode, "update_available") == 0) {
@@ -5707,6 +5707,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       glfwSetWindowShouldClose(win, GLFW_TRUE);
     }
 #ifndef __EMSCRIPTEN__
+    {
+      // Say once that an update is ready. The status bar keeps offering it afterwards.
+      static std::string announced;
+      const auto update = chudware::update::globalUpdater().snapshot();
+      if (update.state == chudware::update::State::Staged && announced != update.message) {
+        announced = update.message;
+        ui::toastWithAction(st, ui::ToastLevel::Info, update.message, "Restart to update",
+                            [](AppState &s) { s.wantRestartToUpdate = true; }, 30.0);
+      }
+    }
     if (st.wantRestartToUpdate) {
       st.wantRestartToUpdate = false;
       st.restartToUpdate = true;
@@ -9233,9 +9243,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         ImGui::Text("%d agent run%s still in progress.", nActive,
                     nActive == 1 ? " is" : "s are");
         ImGui::Spacing();
+        // An update replaces the daemon too, so nothing can go on in the background.
         ImGui::TextUnformatted(
-            "Continue in background keeps the work running in the\n"
-            "background daemon (tray icon); results land in the document.");
+            st.restartToUpdate
+                ? "Updating stops this work. To let it finish, cancel and\n"
+                  "restart to update later."
+                : "Continue in background keeps the work running in the\n"
+                  "background daemon (tray icon); results land in the document.");
         ImGui::Spacing();
         // After the agent choice: dirty user docs still get the save prompt,
         // otherwise the quit proceeds.
@@ -9254,14 +9268,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           }
         };
         const float bw = 190.0f * scale;
-        if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
-          st.quitAgentContinues = true;
-          s_quitAgentModalOpen = false;
-          ImGui::CloseCurrentPopup();
-          proceedQuit();
+        if (!st.restartToUpdate) {
+          if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
+            st.quitAgentContinues = true;
+            s_quitAgentModalOpen = false;
+            ImGui::CloseCurrentPopup();
+            proceedQuit();
+          }
+          ImGui::SameLine();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Stop agent & quit", ImVec2(bw, 0))) {
+        if (ImGui::Button(st.restartToUpdate ? "Stop agent & update" : "Stop agent & quit",
+                          ImVec2(bw, 0))) {
 #ifdef __EMSCRIPTEN__
           for (const auto& entry : st.runs)
             if (entry.second && entry.second->running.load())

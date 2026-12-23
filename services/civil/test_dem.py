@@ -5,6 +5,7 @@ Routing uses O'Callaghan & Mark (1984) steepest D8; filling uses the spill-level
 definition in Barnes et al. (2014); slope uses Horn's (1981) 3x3 stencil.
 """
 import json
+import math
 
 import numpy as np
 import pytest
@@ -310,3 +311,23 @@ def test_all_analysis_results_are_strict_json():
     for result in outputs:
         assert result["ok"] is True
         json.dumps(result, allow_nan=False)
+
+
+def test_an_outlet_beside_the_channel_and_a_cut_off_catchment_are_called_out():
+    # V valley draining south; the channel is column 10 of 21. One cell off it, almost no area drains.
+    z = [[abs(c-10)*.5-.1*r+20 for c in range(21)] for r in range(21)]
+    grid = {"origin_x": 0, "origin_y": 0, "cell_size": 10, "nrows": 21, "ncols": 21, "z": z, "nodata": None}
+    directions = dem.flow_direction_d8(grid)
+    channel, beside = dem.watershed(directions, [105, 5]), dem.watershed(directions, [115, 5])
+    assert channel["area_m2"] > 20*beside["area_m2"]
+    assert not any("MISS THE CHANNEL" in w for w in channel["warnings"])
+    assert any("MISS THE CHANNEL" in w and "(105, 5)" in w for w in beside["warnings"])
+    assert any("edge of the DEM" in w for w in channel["warnings"])
+
+
+def test_a_catchment_inside_its_divide_has_no_edge_warning():
+    # Cone-shaped bowl: a closed ridge at radius 6 cells around the outlet.
+    z = [[min(math.hypot(r-10, c-10), 12-math.hypot(r-10, c-10)) for c in range(21)] for r in range(21)]
+    grid = {"origin_x": 0, "origin_y": 0, "cell_size": 10, "nrows": 21, "ncols": 21, "z": z, "nodata": None}
+    result = dem.watershed(dem.flow_direction_d8(grid), [105, 105])
+    assert result["cells"] > 50 and result["warnings"] == []

@@ -4449,6 +4449,8 @@ def _material_registry_row(name: str) -> Optional[dict]:
             row[f] = mech[f]
     if rec.get("constitutive_model", "isotropic") != "isotropic":
         row["constitutive_model"] = rec["constitutive_model"]
+    if rec.get("fea_note"):
+        row["fea_note"] = rec["fea_note"]
     return row
 
 
@@ -4588,6 +4590,10 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
     """
     if isinstance(material, dict):
         mat = _canonical_material_keys(material)
+        # Studies saved before "carbon fiber" lost its isotropic row still carry these numbers.
+        if (str(mat.get("name", "")).startswith("Carbon Fiber (UD") and mat.get("E_mpa") == 135000
+                and mat.get("yield_mpa", 1500) == 1500):
+            mat["constitutive_model"] = "laminate_incomplete"
     else:
         mat = _resolve_material_name(material)
     model = mat.pop("constitutive_model", "isotropic")
@@ -4598,9 +4604,10 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
         raise ValueError(
             f"Material {material!r} has constitutive_model={model!r}: the record carries no "
             "laminate stiffness or strength, and isotropic defaults are not substituted. "
-            "Use material='quasi-isotropic carbon epoxy' (E 50.3 GPa, nu 0.31, first-ply "
-            "failure 219 MPa, derived by lamination theory from a reference carbon/epoxy "
-            "lamina; state it as an assumption), composite_layup with the real ply stack, "
+            "Use composite_layup or run_fea_composite with the real ply stack. For in-plane loads "
+            "on a plate whose stack is unknown, material='quasi-isotropic carbon epoxy' (E 50.3 GPa, "
+            "nu 0.31, first-ply failure 75 MPa in the worst direction, derived by lamination theory "
+            "from a reference carbon/epoxy lamina; state it as an assumption), "
             "or material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} from "
             "the plate supplier.")
     if model != "isotropic":

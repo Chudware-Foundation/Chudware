@@ -22,6 +22,7 @@
 #include "ui/anim.h"
 #include "ui/metrics.h"
 #include "ui/widgets/kit.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace plmgraph {
@@ -97,7 +98,7 @@ std::string jstr(const nlohmann::json& j, const char* k) {
     auto it = j.find(k);
     if (it == j.end() || it->is_null()) return std::string();
     if (it->is_string()) return it->get<std::string>();
-    return it->dump();
+    return ui::form::inlineText(*it);
 }
 
 // An older services tree simply does not have these methods; that is a permanent, non-error

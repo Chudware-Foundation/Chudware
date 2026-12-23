@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,15 @@ def test_licenses_are_read_from_a_librarys_own_archive(tmp_path):
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(folder, "lib-1")
     assert builder.archived_licenses(archive) == {"LICENSE.txt": b"terms"}
+
+
+def test_license_texts_one_folder_deeper_are_found(tmp_path):
+    for inside in ("LICENSES/LZ4.txt", "expat/COPYING"):
+        archive = tmp_path / "lib.zip"
+        with zipfile.ZipFile(archive, "w") as pack:
+            pack.writestr(f"lib-1/{inside}", "terms")
+            pack.writestr("lib-1/src/deep/LICENSE", "of something else")
+        assert builder.archived_licenses(archive) == {Path(inside).name: b"terms"}
 
 
 def test_programs_are_tried_on_the_systems_the_packages_are_tested_on():

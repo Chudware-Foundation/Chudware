@@ -18,6 +18,7 @@ criterion, so a completed reading is reported under "informational", not as a pa
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import sys
@@ -940,6 +941,7 @@ def _gap_round_trip(doc_id: str = None, threshold: float = 99.0, **_) -> str:
     d = doc_id or _cur_doc()
     from services.paths import scratch_file
     step = scratch_file(f"round_trip_{os.urandom(4).hex()}.step")
+    b_id = None
     try:
         cb.call("doc_export_step", {"doc_id": d, "path": step})
         # doc_open is the engine's import path (same op import_part / recover_parts use)
@@ -953,7 +955,6 @@ def _gap_round_trip(doc_id: str = None, threshold: float = 99.0, **_) -> str:
         chk = cb.call("eval_check", {"doc_id": b_id})
         clean = chk.get("free_edges", 0) == 0
         ok = match_pct >= threshold and clean
-        cb.call("doc_close", {"doc_id": b_id})
         return json.dumps({
             "ok": ok,
             "match_pct": match_pct,
@@ -963,6 +964,9 @@ def _gap_round_trip(doc_id: str = None, threshold: float = 99.0, **_) -> str:
     except Exception as e:  # noqa: BLE001
         return json.dumps({"ok": False, "error": str(e)})
     finally:
+        if b_id:
+            with contextlib.suppress(Exception):
+                cb.call("doc_close", {"doc_id": b_id})
         try:
             os.unlink(step)
         except OSError:

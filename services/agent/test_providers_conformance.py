@@ -73,7 +73,7 @@ def test_offline_safe_classification():
 
 
 def test_assert_offline_safe_refuses_openrouter_when_offline():
-    with pytest.raises(config.OfflineModeError):
+    with pytest.raises(config.LocalModelOnlyError):
         config.assert_offline_safe(_stub("openrouter"), {"compliance_mode": "redact"})
     # no-op when the setting is off
     config.assert_offline_safe(_stub("openrouter"), {"compliance_mode": "off"})

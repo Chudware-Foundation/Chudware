@@ -131,9 +131,10 @@ class TestMonopoleTextbook(unittest.TestCase):
         self.assertAlmostEqual(d["length_mm"], l_free, delta=0.05)
         self.assertLess(abs(d["length_mm"] - l_free) / l_free, 0.01)
 
-        for er in (2.2, 4.4, 10.2):  # the fitted factor, not the feed line's permittivity
+        # A denser laminate shortens it; the simulations went no further than the last value.
+        for er, factor in ((1.0, 0.83), (2.2, 0.7923), (4.4, 0.7233), (10.2, 0.59)):
             fitted = ant.design_monopole(f, substrate_er=er)["dimensions"]
-            self.assertAlmostEqual(fitted["length_mm"], 0.70 * l_free, delta=0.001)
+            self.assertAlmostEqual(fitted["length_mm"], factor * l_free, delta=0.005)
 
 
 class TestIFA(unittest.TestCase):
@@ -265,6 +266,22 @@ class TestDispatch(unittest.TestCase):
             self.assertIn("dimensions", d)
             self.assertTrue(callable(d["geometry"]))
         print(f"  dispatch all kinds  [{_ms(t0):.2f} ms]")
+
+
+class ResonanceTolerance(unittest.TestCase):
+    """The stated error covers the worst simulated design of each kind (EM_SIMULATION.md)."""
+
+    def test_covers_the_worst_simulated_designs(self):
+        cases = [("patch", 5.8, 2.2, 0.8, 2.5), ("patch", 5.8, 2.2, 1.6, 8.4), ("monopole", 0.868, 2.2, 0.8, 16.8),
+                 ("monopole", 5.8, 2.2, 1.6, 24.6), ("ifa", 5.8, 2.2, 0.8, 12.8), ("ifa", 5.8, 2.2, 1.6, 30.0)]
+        for kind, ghz, er, h, seen in cases:
+            dims = ant.design_antenna(kind, ghz * 1e9, substrate_er=er, substrate_h_mm=h)["dimensions"]
+            self.assertGreaterEqual(ant.resonance_tolerance_pct(dims), seen, (kind, h))
+
+    def test_states_nothing_for_a_laminate_no_simulation_covered(self):
+        for kind, ghz, h in (("patch", 10.0, 3.0), ("monopole", 10.0, 3.0), ("ifa", 5.8, 1.8)):
+            dims = ant.design_antenna(kind, ghz * 1e9, substrate_er=4.4, substrate_h_mm=h)["dimensions"]
+            self.assertIsNone(ant.resonance_tolerance_pct(dims))
 
 
 if __name__ == "__main__":

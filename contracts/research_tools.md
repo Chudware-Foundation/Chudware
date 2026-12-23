@@ -244,6 +244,7 @@ still degrades to the built-in extractor, never an error.
 
 ## Amendment (2026-12-22): Offline mode removed
 
-"Offline mode" in §5 now means the administrator's network lockdown (`providers.md`, "Offline mode
-removed"). On a computer that merely has no connection, a page saved earlier is served, however old,
-when its fetch fails; the address is looked up only after the cache.
+§5 no longer applies: there is no offline mode (`providers.md`, "Offline mode and network lockdown
+removed"), and no helper returns `confidence: "offline"` or `reason: "offline"`. Without a
+connection, bundled data and saved pages are still served. A page saved earlier is served, however
+old, when its fetch fails; the address is looked up only after the cache.

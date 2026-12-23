@@ -15,6 +15,7 @@
 #include "ui/copilot/image_lightbox.h"
 #include "util/time_local.h"
 #include "ui/file_dialog.h"
+#include "../settings_model.h"
 #include <unordered_set>
 
 namespace ui {
@@ -2178,21 +2179,18 @@ static ToolArgsView toolArgsView(const std::string& args) {
                 break;
             }
         }
+        nlohmann::json rest = nlohmann::json::object();
         for (const auto& el : j.items()) {
             if (el.key().rfind("_truncated", 0) == 0) continue;   // producer bookkeeping
             if (codeKey && el.key() == codeKey) continue;
-            const nlohmann::json& val = el.value();
-            if (!v.fields.empty()) v.fields += "\n";
-            v.fields += el.key();
-            v.fields += ": ";
-            v.fields += val.is_string() ? val.get<std::string>() : val.dump();
+            rest[el.key()] = el.value();
         }
-        if (v.code.empty() && v.fields.empty()) v.raw = args;
+        v.fields = ui::form::readableText(rest);
+        if (!v.fields.empty()) v.fields.pop_back();   // the last line break
         return v;
     }
     if (!j.is_discarded()) {
-        // Arrays / scalars: nothing better than readable JSON.
-        v.raw = j.is_string() ? j.get<std::string>() : j.dump(2);
+        v.fields = j.is_string() ? j.get<std::string>() : ui::form::readableText(j);
         return v;
     }
     // Not JSON — usually a capped object preview. Salvage the code string when one leads it.
@@ -2211,7 +2209,7 @@ static ToolArgsView toolArgsView(const std::string& args) {
             if (!v.code.empty()) return v;
         }
     }
-    v.raw = args;
+    v.raw = ui::form::readableJson(args);
     return v;
 }
 

@@ -1,8 +1,10 @@
 // core/util/config_secrets.cpp — see config_secrets.h. Twin of services/config_secrets.py.
 #include "util/config_secrets.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,8 +22,56 @@ namespace {
 using nlohmann::json;
 
 const std::string kPrefix = "dpapi:v1:";
+const std::string kSessionPrefix = "session:v1:";
+// One block. Anything else came from another sign-in.
+const std::string kSessionMagic = "chudware-session";
 
-bool isSealed(const std::string& value) { return value.compare(0, kPrefix.size(), kPrefix) == 0; }
+bool startsWith(const std::string& value, const std::string& prefix) {
+    return value.compare(0, prefix.size(), prefix) == 0;
+}
+bool isSealed(const std::string& value) { return startsWith(value, kPrefix); }
+bool isSessionOnly(const std::string& value) { return startsWith(value, kSessionPrefix); }
+
+#ifdef _WIN32
+std::string toBase64(const BYTE* data, DWORD length) {
+    constexpr DWORD kFormat = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD size = 0;
+    if (!CryptBinaryToStringA(data, length, kFormat, nullptr, &size)) return {};
+    std::string text(size, '\0');  // counts the terminator; the second call does not
+    if (!CryptBinaryToStringA(data, length, kFormat, text.data(), &size)) return {};
+    text.resize(size);
+    return text;
+}
+
+std::vector<BYTE> fromBase64(const std::string& value, size_t start) {
+    const char* text = value.c_str() + start;
+    const DWORD length = static_cast<DWORD>(value.size() - start);
+    DWORD size = 0;
+    if (length == 0 || !CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, nullptr, &size,
+                                             nullptr, nullptr))
+        return {};
+    std::vector<BYTE> blob(size);
+    if (!CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, blob.data(), &size, nullptr,
+                              nullptr))
+        return {};
+    blob.resize(size);
+    return blob;
+}
+
+std::optional<std::string> openForSession(const std::string& value) {
+    std::vector<BYTE> blob = fromBase64(value, kSessionPrefix.size());
+    const size_t start = kSessionMagic.size() + 4;
+    if (blob.size() < start || blob.size() % CRYPTPROTECTMEMORY_BLOCK_SIZE ||
+        !CryptUnprotectMemory(blob.data(), static_cast<DWORD>(blob.size()),
+                              CRYPTPROTECTMEMORY_SAME_LOGON) ||
+        !std::equal(kSessionMagic.begin(), kSessionMagic.end(), blob.begin()))
+        return std::nullopt;
+    size_t length = 0;
+    for (int i = 3; i >= 0; --i) length = length << 8 | blob[kSessionMagic.size() + i];
+    if (length > blob.size() - start) return std::nullopt;
+    return std::string(blob.begin() + start, blob.begin() + start + length);
+}
+#endif
 
 bool isSecret(const std::string& key, bool secret, bool root) {
     static const char* const kKeys[] = {
@@ -36,46 +86,35 @@ bool isSecret(const std::string& key, bool secret, bool root) {
 
 std::string encrypt(const std::string& value) {
 #ifdef _WIN32
-    if (isSealed(value)) return value;
+    if (isSealed(value) || isSessionOnly(value)) return value;
     DATA_BLOB in{static_cast<DWORD>(value.size()),
                  reinterpret_cast<BYTE*>(const_cast<char*>(value.data()))};
     DATA_BLOB out{};
     if (CryptProtectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
-        constexpr DWORD kFormat = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-        DWORD size = 0;
-        std::string text;
-        if (CryptBinaryToStringA(out.pbData, out.cbData, kFormat, nullptr, &size)) {
-            text.resize(size);  // counts the terminator; the second call does not
-            if (CryptBinaryToStringA(out.pbData, out.cbData, kFormat, text.data(), &size))
-                text.resize(size);
-            else
-                text.clear();
-        }
+        const std::string text = toBase64(out.pbData, out.cbData);
         LocalFree(out.pbData);
         if (!text.empty()) return kPrefix + text;
     }
-    // Losing a rotated sign-in would lock the user out; the next save tries again.
-    std::fprintf(stderr, "[chudware] Windows could not encrypt a saved credential; "
-                         "it was stored unencrypted\n");
-#endif
+    // The next start or save tries again.
+    const std::string kept = sealForSession(value);
+    if (kept.empty())
+        throw std::runtime_error("Windows could not encrypt a credential; nothing was saved");
+    std::fprintf(stderr, "[chudware] Windows could not encrypt a saved credential permanently; "
+                         "it is kept only until you sign out of Windows\n");
+    return kept;
+#else
     return value;
+#endif
 }
 
 // The credential, or nullopt when this user on this machine cannot decrypt it.
 std::optional<std::string> decrypt(const std::string& value) {
-    if (!isSealed(value)) return value;
+    if (!isSealed(value) && !isSessionOnly(value)) return value;
 #ifdef _WIN32
-    const char* text = value.c_str() + kPrefix.size();
-    const DWORD length = static_cast<DWORD>(value.size() - kPrefix.size());
-    DWORD size = 0;
-    if (length == 0 || !CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, nullptr, &size,
-                                             nullptr, nullptr))
-        return std::nullopt;
-    std::vector<BYTE> blob(size);
-    if (!CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, blob.data(), &size, nullptr,
-                              nullptr))
-        return std::nullopt;
-    DATA_BLOB in{size, blob.data()};
+    if (isSessionOnly(value)) return openForSession(value);
+    std::vector<BYTE> blob = fromBase64(value, kPrefix.size());
+    if (blob.empty()) return std::nullopt;
+    DATA_BLOB in{static_cast<DWORD>(blob.size()), blob.data()};
     DATA_BLOB out{};
     if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
                             &out))
@@ -125,26 +164,35 @@ void sealNode(json& node, const json* stored, bool secret, bool root) {
     } else if (secret && (node.is_null() || node == "")) {
         if (unreadable(stored)) node = *stored;
     } else if (secret && node.is_string()) {
-        node = encrypt(node.get_ref<const std::string&>());
+        const std::string& value = node.get_ref<const std::string&>();
+        // Unchanged: do not depend on Windows encrypting it again.
+        if (stored && stored->is_string() && isSealed(stored->get_ref<const std::string&>()) &&
+            decrypt(stored->get_ref<const std::string&>()) == value)
+            node = *stored;
+        else
+            node = encrypt(value);
     }
 }
 
-#ifdef _WIN32
-bool scan(const json& node, bool secret, bool root) {
+// Whether `test` holds for any stored credential in `node`.
+template <typename Test>
+bool scan(const json& node, bool secret, bool root, const Test& test) {
     if (node.is_object()) {
         for (auto it = node.begin(); it != node.end(); ++it)
-            if (scan(it.value(), isSecret(it.key(), secret, root), false)) return true;
+            if (scan(it.value(), isSecret(it.key(), secret, root), false, test)) return true;
         return false;
     }
     if (node.is_array()) {
         for (const json& item : node)
-            if (scan(item, secret, false)) return true;
+            if (scan(item, secret, false, test)) return true;
         return false;
     }
-    return secret && node.is_string() && node != "" &&
-           !isSealed(node.get_ref<const std::string&>());
+    return secret && node.is_string() && node != "" && test(node.get_ref<const std::string&>());
 }
-#endif
+
+bool readableSessionOnly(const std::string& value) {
+    return isSessionOnly(value) && decrypt(value).has_value();
+}
 
 }  // namespace
 
@@ -160,10 +208,33 @@ json seal(json config, const json& stored) {
 
 bool hasPlaintext(const json& stored) {
 #ifdef _WIN32
-    return scan(stored, false, true);
+    return scan(stored, false, true, [](const std::string& value) {
+        return (!isSealed(value) && !isSessionOnly(value)) || readableSessionOnly(value);
+    });
 #else
     (void)stored;
     return false;
+#endif
+}
+
+bool hasSessionOnly(const json& stored) { return scan(stored, false, true, readableSessionOnly); }
+
+std::string sealForSession(const std::string& value) {
+#ifdef _WIN32
+    std::string plain = kSessionMagic;
+    for (int i = 0; i < 4; ++i) plain += static_cast<char>(value.size() >> (8 * i) & 0xff);
+    plain += value;
+    plain.resize((plain.size() + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) /
+                 CRYPTPROTECTMEMORY_BLOCK_SIZE * CRYPTPROTECTMEMORY_BLOCK_SIZE);
+    if (!CryptProtectMemory(plain.data(), static_cast<DWORD>(plain.size()),
+                            CRYPTPROTECTMEMORY_SAME_LOGON))
+        return {};
+    const std::string text = toBase64(reinterpret_cast<const BYTE*>(plain.data()),
+                                      static_cast<DWORD>(plain.size()));
+    return text.empty() ? text : kSessionPrefix + text;
+#else
+    (void)value;
+    return {};
 #endif
 }
 

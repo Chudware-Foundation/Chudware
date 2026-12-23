@@ -25,6 +25,12 @@ std::vector<std::filesystem::path> managedToolDirs(const std::filesystem::path& 
 // environment. `executable` is the running program: the lock file ships in its assets/.
 void exposeManagedTools(const std::filesystem::path& executable);
 
+// What to tell the user when a part that ships inside Chudware does not load: its files are missing
+// or damaged, which a restart does not repair.
+inline std::string builtInNotLoaded(const std::string& part) {
+    return part + " is part of Chudware but could not be loaded. Repair Chudware under Settings > Diagnostics.";
+}
+
 // What to tell the user when a helper program is missing. Where setup installs it, nobody is
 // asked to find it; `elsewhere` is the text for where it does not.
 inline std::string toolNotReady(const std::string& tool, const std::string& elsewhere) {

@@ -83,8 +83,11 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
   (a disclosure control, marked `// gui-lint: allow`).
 - **ID-conflict gate.** `IMGUI_ENABLE_TEST_ENGINE` is defined for the app's ImGui sources and
   `host/src/ui/ui_audit.cpp` implements the item hooks: `CHUDWARE_SHOT=simaudit` walks every
-  simulation state and fails on duplicate IDs or clipped items; `CHUDWARE_IDAUDIT=1` adds the
-  same check to any scenario (`idaudit: done conflicts=N`, non-zero exit on conflicts).
+  simulation state and fails on duplicate IDs, clipped items, and text that is cut off without
+  "..." or drawn over other text, screenful by screenful where a pane scrolls
+  (`CHUDWARE_SIMAUDIT_ONLY=<names>` limits the states, `CHUDWARE_SIMAUDIT_PANE=min` narrows the
+  column). `CHUDWARE_IDAUDIT=1` adds the duplicate-ID
+  check to any scenario (`idaudit: done conflicts=N`, non-zero exit on conflicts).
 - `anim.h` is the motion vocabulary: duration tokens (`kInstant/kFast/kBase/kSlow/kStagger/
   kBreathe/kMarch`), easings (`easeOut/easeInOut/easeOutBack/easeSpring`), stateless per-id
   `toward(ImGuiID, target, seconds)`, `peek/forget`, ambient `pulse/phase`, `stagger`, and

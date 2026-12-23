@@ -556,6 +556,16 @@ static bool sameSaveDestination(const std::string& a, const std::string& b) {
     return std::filesystem::equivalent(std::filesystem::u8path(a), std::filesystem::u8path(b), ec) && !ec;
 }
 
+std::string fileStampText(const std::string& path) {
+    std::error_code ec;
+    const auto file = std::filesystem::u8path(path);
+    const auto size = std::filesystem::file_size(file, ec);
+    if (ec) return "missing";
+    const auto written = std::filesystem::last_write_time(file, ec);
+    if (ec) return "missing";
+    return std::to_string(size) + ":" + std::to_string(written.time_since_epoch().count());
+}
+
 TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
                               const std::string& path, bool automatic, TabSaveDone done) {
     if (docId.empty() || path.empty() || !st.workerStarted) {
@@ -571,6 +581,11 @@ TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
                               sameSaveDestination(path, tab.conflictPath);
         if (tab.diskConflict && (automatic || samePath)) {
             st.toast(ui::ToastLevel::Warn, "File changed on disk. Choose Reload or Keep mine first.");
+            return finishSave(done, TabSaveResult::Failed);
+        }
+        if (samePath && !tab.takenOverStamp.empty() && tab.takenOverStamp != fileStampText(path)) {
+            st.toast(ui::ToastLevel::Warn,
+                     "The file changed on disk, so it was not replaced. Save under another name.");
             return finishSave(done, TabSaveResult::Failed);
         }
         overwriteChanged = samePath && tab.overwriteDiskConflict;
@@ -637,6 +652,11 @@ TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
                 st.toast(ui::ToastLevel::Warn, humanConflict
                     ? "File changed on disk. Choose Reload or Keep mine first."
                     : "Automatic save could not continue because the file changed on disk.");
+            } else if (!valid && r.result.is_object() &&
+                       r.result.value("code", std::string()) == "path_bound_to_other_doc") {
+                st.addLog("[tabs] save refused: " + path + " belongs to another open document");
+                st.toast(ui::ToastLevel::Warn,
+                         "This file belongs to another open document. Save under another name.");
             } else if (!valid) {
                 const std::string message = !r.ok ? r.err : r.result.is_object()
                     ? r.result.value("message", r.result.value("code", std::string("Save returned no saved revision")))
@@ -656,6 +676,7 @@ TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
                         tab.conflictPath.clear();
                     }
                     tab.overwriteDiskConflict = false;
+                    tab.takenOverStamp.clear();
                     tab.path = saved;
                     const auto generation = humanGenerations.find(docId);
                     const bool unchanged = generation == humanGenerations.end()

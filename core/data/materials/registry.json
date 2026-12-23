@@ -448,13 +448,13 @@
         "E_mpa": 50300,
         "nu": 0.31,
         "density_g_cm3": 1.6,
-        "yield_mpa": 219
+        "yield_mpa": 75
       },
       "property_basis": {
         "E_mpa": "Classical lamination theory on ud_carbon_epoxy_55 (E1 130 GPa, E2 10 GPa, G12 4.5 GPa, nu12 0.28): in-plane laminate modulus, the same in every in-plane direction for this stack (G = E/(2(1+nu)) = 19.2 GPa)",
         "nu": "Same derivation, in-plane laminate Poisson ratio 0.313",
         "density_g_cm3": "Lamina density, as ud_carbon_epoxy_55",
-        "yield_mpa": "First-ply failure under uniaxial in-plane tension by the maximum-stress criterion: transverse matrix cracking in the 90 degree plies (lamina Yt 40 MPa). A conservative laminate allowable, not a yield point; in-plane compression first-ply failure is about 465 MPa",
+        "yield_mpa": "First-ply failure in the worst direction of in-plane load or bending, by the lowest of maximum stress, Tsai-Hill and Tsai-Wu, as von Mises stress on this stack (75.9 MPa at the worst mix of two-way bending, rounded down). The outer plies govern: bending across them cracks the matrix at 81 MPa, while in-plane tension alone reaches 201 MPa and in-plane compression 440 MPa. Cure stress is not included: cooling 100 C from cure lowers one-way bending to about 25 MPa and tension to about 62 MPa. Not a yield point",
         "bending_note": "Flexural stiffness depends on ply order: the [0/+45/-45/90]s stack has a flexural modulus of 83 GPa about one axis and 21 GPa about the other. Thick plates with many repeated sub-laminates approach the in-plane value. Use composite_layup with the real ply stack when bending governs and the stack is known.",
         "value_class": "Derived analyst estimate from a reference lamina, not a supplier datasheet. Real plates (3K twill, other fibre volume or resin) differ; confirm against the plate supplier."
       },
@@ -462,7 +462,8 @@
         "Through-thickness stiffness and strength, bearing at bolt holes, impact and fatigue",
         "Direction-dependent bending stiffness of a specific ply order"
       ],
-      "selection_status": "Ready isotropic in-plane equivalent for FEA of carbon plates (drone frames, arms) when the supplier publishes no laminate stiffness; state it as an assumption in results.",
+      "selection_status": "Isotropic equivalent for in-plane loads on carbon plates when the supplier publishes no laminate stiffness; state it as an assumption in results.",
+      "fea_note": "Carbon laminate treated as isotropic: the stiffness is for in-plane loads only. In bending the real plate can be 2.4 times softer (21 GPa instead of 50) or stiffer, depending on ply order. The 75 MPa limit is first-ply failure in the worst direction. Cure stress, delamination, bearing at holes, free edges and impact are not checked. Use composite_layup or run_fea_composite with the real ply stack.",
       "appearance": {
         "color": [
           0.06,
@@ -3215,21 +3216,21 @@
       }
     },
     "carbon_fiber_ud": {
-      "name": "Carbon Fiber (UD, iso-equivalent)",
+      "name": "Carbon fiber (layup not stated)",
       "category": "composite",
       "aliases": [
+        "Carbon Fiber (UD, iso-equivalent)",
         "carbon fiber",
         "cfrp",
         "carbon"
       ],
+      "constitutive_model": "laminate_incomplete",
       "mechanical": {
-        "E_mpa": 135000,
-        "nu": 0.3,
-        "density_g_cm3": 1.6,
-        "yield_mpa": 1500,
-        "ultimate_mpa": 1600,
-        "endurance_mpa": 640
+        "density_g_cm3": 1.6
       },
+      "constitutive_gaps": [
+        "Stiffness and strength depend on the ply angles, which a name cannot state. A unidirectional ply carries about 1800 MPa along its fibers and about 40 MPa across them, so one isotropic value is never safe."
+      ],
       "provenance": {
         "source": "Engineering handbook nominal (first-party compilation)",
         "source_type": "first_party",

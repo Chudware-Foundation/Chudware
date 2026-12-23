@@ -663,7 +663,8 @@ class MissionDispatch:
             return {"ok": False, "error": str(exc)}
         try:
             event = led.append(actor, kind, body)
-            # Best-effort project memory: durable decisions/notes for later turns.
+            # Project memory: durable decisions/notes for later turns.
+            memory = ""
             if kind in ("decision", "note", "requirement", "dimension", "brief"):
                 try:
                     from services.agent.config import (  # noqa: PLC0415
@@ -678,24 +679,22 @@ class MissionDispatch:
                             self, "workspace_dir", None
                         )
                         _path = _pm.resolve_project_root(_root) or workspace_dir()
-                        _text = str(
-                            body.get("text")
-                            or body.get("summary")
-                            or body.get("value")
-                            or ""
-                        ).strip()
-                        if not _text and body.get("id"):
-                            _text = f"{kind}: {body.get('id')}"
+                        _text = str(body.get("text") or body.get("summary") or "").strip()
+                        _name = body.get("name") or body.get("title") or body.get("id") or ""
+                        if not _text and body.get("value") not in (None, ""):
+                            _unit = body.get("unit") or body.get("units") or ""
+                            _text = f"{_name}: {body['value']} {_unit}".strip()
+                        _text = _text or str(_name)
                         if _text and _path is not None:
-                            _pm.remember(
+                            memory = _pm.remember(
                                 _path,
                                 _text,
                                 kind=kind,
                                 source=f"ledger:{actor}",
                                 importance=0.7 if kind == "decision" else 0.5,
                             )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - the ledger has the note
+                    memory = f"not saved: {exc}"
             return {
                 "ok": True,
                 "seq": event["seq"],
@@ -703,6 +702,7 @@ class MissionDispatch:
                 "kind": kind,
                 "ts": event["ts"],
                 **({"aliased_from": raw_kind} if raw_kind != kind else {}),
+                **({"project_memory": memory} if memory else {}),
             }
         except Exception as exc:  # noqa: BLE001 — error is data for the model
             return {"ok": False, "error": f"ledger write failed: {exc}"}

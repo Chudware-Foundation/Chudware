@@ -23,6 +23,7 @@
 #include "../feature_tree.h"
 #include "../file_dialog.h"
 #include "../metrics.h"
+#include "../settings_model.h"
 
 namespace ui {
 
@@ -382,7 +383,7 @@ void drawCamWarning(const nlohmann::json& warning) {
             "error", warning.value("warning", std::string("generation failed")));
         ImGui::BulletText("operation %s: %s", op.c_str(), error.c_str());
     } else {
-        ImGui::BulletText("%s", warning.dump().c_str());
+        ImGui::BulletText("%s", ui::form::inlineText(warning).c_str());
     }
 }
 

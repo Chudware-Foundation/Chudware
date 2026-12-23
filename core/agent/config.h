@@ -34,8 +34,8 @@ json load_config();
 std::string compliance_mode(const json& cfg);
 
 // Whether only an AI model on this computer may be used: the setting "Sensitive data: local AI
-// model only" (compliance_mode "redact"), its config-file-only relatives (compliance_mode
-// "local_only", copilot.location "this_computer_only"), or the administrator's network lockdown.
+// model only" (compliance_mode "redact") or its config-file-only relatives (compliance_mode
+// "local_only", copilot.location "this_computer_only").
 // resolve_provider() then refuses every non-loopback provider.
 bool local_only_enabled(const json& cfg);
 

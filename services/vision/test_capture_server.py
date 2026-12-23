@@ -188,6 +188,77 @@ def test_trickling_authenticated_body_expires_without_publishing(session, monkey
             assert not sender.is_alive()
 
 
+def _gone(session):
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", session.port), timeout=1).close()
+    return True
+
+
+def test_link_expires_when_unused_and_keeps_the_photos(session, monkeypatch):
+    headers = {"Content-Type": "multipart/form-data; boundary=fixture"}
+    monkeypatch.setattr(capture, "LINK_IDLE_S", 2.0)
+    for _ in range(3):  # each use starts the time again
+        time.sleep(0.9)
+        assert request(session, "POST", multipart(), headers)[0] == 200
+    assert not session.closed
+    time.sleep(0.9)
+    assert request(session, token="wrong")[0] == 401  # not a use
+    session._thread.join(5)
+    assert session.closed and _gone(session)
+    assert len(session.received) == 3 and all(Path(p).is_file() for p in session.received)
+    capture.stop_session(session)  # still returns at once
+
+
+def test_nothing_is_stored_after_the_capture_ends(session, monkeypatch):
+    parsed, go = threading.Event(), threading.Event()
+    parse = capture._parse_multipart_photo
+
+    def slow(*args):
+        result = parse(*args)
+        parsed.set()
+        go.wait(5)
+        return result
+    monkeypatch.setattr(capture, "_parse_multipart_photo", slow)
+
+    def upload():
+        try:
+            request(session, "POST", multipart(),
+                    {"Content-Type": "multipart/form-data; boundary=fixture"})
+        except (OSError, http.client.HTTPException):
+            pass  # the capture ended while the phone was sending
+    phone = threading.Thread(target=upload)
+    phone.start()
+    assert parsed.wait(5)
+    capture.stop_session(session)
+    go.set()
+    phone.join(5)
+    time.sleep(0.2)
+    assert _gone(session) and not session.received
+    assert not list(Path(session.work_dir).iterdir())
+
+
+def test_an_expired_session_says_so_until_it_is_stopped(session, monkeypatch):
+    import json
+
+    from services.mcp import recon_tools
+
+    tools = {}
+
+    class Server:
+        def tool(self):
+            return lambda function: tools.setdefault(function.__name__, function)
+    monkeypatch.setattr(recon_tools, "_SESSIONS", {session.port: session})
+    recon_tools.register_photo_recon_tools(Server())
+    live = json.loads(tools["start_capture_session"](port=session.port))
+    assert live["upload_url"] and "expired" not in live
+    monkeypatch.setattr(capture, "LINK_IDLE_S", 0.0)
+    session._thread.join(5)
+    late = json.loads(tools["start_capture_session"](port=session.port))
+    assert late["expired"] and not late["ok"] and "upload_url" not in late
+    stopped = json.loads(tools["stop_capture_session"](port=session.port, run_reconstruction=False))
+    assert stopped["ok"] and stopped["photo_count"] == 0
+
+
 def test_wildcard_listener_refused():
     with pytest.raises(ValueError):
         capture.start_session(0, bind_host="0.0.0.0")

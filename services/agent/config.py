@@ -41,13 +41,14 @@ _LOG = logging.getLogger("chudware.config")
 # call load_config() with cfg=None at least twice per tool call), so re-reading and
 # re-parsing the file on every call is wasted work. Cache keyed on the resolved path
 # (str(paths.CONFIG) — tests monkeypatch this to a tmp_path fixture)
-# plus its mtime_ns; either changing invalidates and reparses. Mirrors
+# plus its modification time, size and file id; any of them changing invalidates and
+# reparses. The time alone misses a second save in the same clock tick. Mirrors
 # advisor/triggers.py's _ensure_cache_fresh pattern. load_config() returns a deep copy
 # so callers (notably save_config below, which mutates its result in place) can never
 # corrupt the cached dict.
 _cfg_cache: dict | None = None
 _cfg_cache_path: str | None = None
-_cfg_cache_mtime_ns: int | None = None
+_cfg_cache_stamp: tuple[int, int, int] | None = None
 _cfg_cache_lock = threading.RLock()
 
 
@@ -67,28 +68,29 @@ def load_config_readonly() -> dict:
 
 
 def _load_config_locked() -> dict:
-    global _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns
+    global _cfg_cache, _cfg_cache_path, _cfg_cache_stamp
     path = paths.CONFIG
     path_key = str(path)
     try:
-        mtime_ns = path.stat().st_mtime_ns
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except OSError:
-        mtime_ns = None
+        stamp = None
     if (
         _cfg_cache is not None
         and _cfg_cache_path == path_key
-        and _cfg_cache_mtime_ns == mtime_ns
+        and _cfg_cache_stamp == stamp
     ):
         return _cfg_cache
     cfg: dict = {}
-    if mtime_ns is not None:
+    if stamp is not None:
         try:
             cfg = config_secrets.loads(file_lock.read_text(path))
         except OSError:
             return {}  # unreadable right now: caching this would look signed out until the next save
         except Exception:  # noqa: BLE001
             cfg = {}
-    _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns = cfg, path_key, mtime_ns
+    _cfg_cache, _cfg_cache_path, _cfg_cache_stamp = cfg, path_key, stamp
     return cfg
 
 
@@ -144,8 +146,8 @@ def config_lock():
 def read_config_uncached() -> dict:
     """Parse config.json from disk, bypassing the mtime cache.
 
-    save_config MUST NOT merge onto a cached snapshot: the cache is keyed on mtime_ns, and
-    another process can land a write whose mtime we already recorded. Inside the lock the
+    save_config MUST NOT merge onto a cached snapshot: the cache is keyed on the file stamp, and
+    another process can land a write right after we recorded it. Inside the lock the
     file is quiescent, so one honest read is both correct and cheap.
     """
     try:
@@ -1380,12 +1382,10 @@ def compliance_mode(cfg: dict | None = None) -> str:
 
 
 def local_only_enabled(cfg: dict | None = None) -> bool:
-    """Whether only an AI model on this computer may be used: the user's setting ("Sensitive data:
-    local AI model only") or the administrator's network lockdown."""
-    from services.net import egress
-
+    """Whether only an AI model on this computer may be used ("Sensitive data: local AI model
+    only")."""
     cfg = cfg if cfg is not None else load_config()
-    if egress.machine_locked() or compliance_mode(cfg) != "off":
+    if compliance_mode(cfg) != "off":
         return True
     copilot = cfg.get("copilot")
     return isinstance(copilot, dict) and copilot.get("location") == "this_computer_only"
@@ -1418,7 +1418,7 @@ def _host_is_loopback(base_url: str | None) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
-class OfflineModeError(RuntimeError):
+class LocalModelOnlyError(RuntimeError):
     """Raised when only a local AI model may be used and the resolved one is not local."""
 
 
@@ -1544,11 +1544,11 @@ def _attach_catalog_meta(provider: Provider, caps: dict) -> Provider:
 
 
 def assert_offline_safe(provider: Provider, cfg: dict | None = None) -> None:
-    """Raise :class:`OfflineModeError` when only a local model may be used and *provider* is not one."""
+    """Raise :class:`LocalModelOnlyError` when only a local model may be used and *provider* is not one."""
     if local_only_enabled(cfg) and not provider_offline_safe(provider):
         from .role_models import local_only_message
 
-        raise OfflineModeError(local_only_message())
+        raise LocalModelOnlyError(local_only_message())
 
 
 def get_provider(
@@ -1685,7 +1685,7 @@ def _resolve_provider(name: str | None, cfg: dict, role: str | None = None) -> P
                 and not _host_is_loopback(endpoint)):
             from .role_models import local_only_message
 
-            raise OfflineModeError(local_only_message())
+            raise LocalModelOnlyError(local_only_message())
 
     if not name:
         # Nothing configured: default to a local LM Studio (OpenAI-compatible) endpoint
