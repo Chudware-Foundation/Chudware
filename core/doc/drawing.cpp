@@ -753,25 +753,19 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    std::vector<Handle(HLRBRep_Algo)> hlr(orientations.size());
+    const std::vector<BodyTrace> traces = traces_of(shapes);
+    std::vector<std::shared_ptr<const ViewLines>> out(orientations.size());
     HidingMesh mesh;
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
         Vec3 view_dir, screen_x;
         if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
         try {
             const gp_Ax2 ax = hlr_frame(view_dir, screen_x);
+            // One view at a time: this can take 2 GB for an assembly of a hundred bodies.
             const Handle(HLRBRep_Algo) algo = load_hlr(shapes, ax);
             if (mesh.pieces.empty()) mesh = hiding_mesh(shapes);
             hide(algo, mesh, ax);
-            hlr[i] = algo;
-        } catch (...) { /* left out; project_view reports it */ }
-    }
-    const std::vector<BodyTrace> traces = traces_of(shapes);
-    std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
-        if (hlr[i].IsNull()) continue;
-        try {
-            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i], traces, topology));
+            out[i] = std::make_shared<const ViewLines>(collect_lines(algo, traces, topology));
         } catch (...) { /* left out; project_view reports it */ }
     }
     return out;
