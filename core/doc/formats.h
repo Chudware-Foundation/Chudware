@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <iosfwd>
 #include <string>
 #include <utility>
 #include <vector>
@@ -192,6 +193,13 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
     const std::string& path, const std::string& fmt,
     std::vector<std::string>* warnings = nullptr, int* source_units = nullptr);
 
+// The kernel's own STEP, IGES and BREP readers, in this process: for a file Chudware has just
+// written, and inside the worker import_bodies hands every other file to. With `stream`, a STEP
+// file's contents come from there and `path` only names it.
+std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
+    const std::string& path, const std::string& fmt,
+    std::vector<std::string>* warnings = nullptr, std::istream* stream = nullptr);
+
 // Keep solid body ordinals stable, then append uncovered non-solid remnants.
 // Shapes without solids retain their existing whole-shape grouping.
 std::vector<TopoDS_Shape> split_import_bodies(const TopoDS_Shape& shape);
@@ -223,8 +231,9 @@ private:
 // geometry directly into the .step+ container (document.json) so a saved assembly no
 // longer depends on the original source file surviving on disk (Bug N-8). The BREP is the
 // kernel's own lossless format, so the round-trip is exact. brep_b64_to_shape returns a
-// null shape on a malformed/empty blob.
+// null shape on a malformed/empty blob, and says why in `why`. A blob this computer did not
+// write is read by the worker (doc/foreign_shapes.h).
 std::string shape_to_brep_b64(const TopoDS_Shape& shape);
-TopoDS_Shape brep_b64_to_shape(const std::string& b64);
+TopoDS_Shape brep_b64_to_shape(const std::string& b64, std::string* why = nullptr);
 
 }  // namespace chudware::doc

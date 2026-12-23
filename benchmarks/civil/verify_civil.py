@@ -79,20 +79,25 @@ TABLE_F1 = {"i": {.1: (2.30550, -.51429, -.11750), .3: (2.10624, -.45695, -.0283
             "iii": {.1: (2.47317, -.51848, -.17083), .3: (2.39628, -.51202, -.13245), .5: (2.17772, -.36803, -.09525)}}
 
 
+# Largest shortfall and excess per initial loss for Tc under 0.2 h, 0.2 to 1 h and 1 to 10 h.
+PEAK_BANDS = {.1: ((8, 12), (4, 15), (8, 7)), .3: ((8, 12), (4, 15), (8, 7)), .5: ((7, 40), (5, 25), (6, 35))}
+
+
 def storm_peaks():
-    for ratio, top in ((.1, 1.05), (.3, 1.05), (.5, 1.40)):
-        for hours, low in (((.1, .2, .3), .53), ((.5,), .78), ((1, 1.5, 2, 3, 5), .88)):
+    for ratio, bands in PEAK_BANDS.items():
+        for hours, (low, high) in zip(((.1, .12, .15, .19), (.2, .25, .3, .4, .5, .7, .99), (1, 1.5, 2, 3, 5, 7, 10)), bands):
             found = []
             for kind, rows in TABLE_F1.items():
-                storm = hydrology.design_storm(f"scs_type_{kind}", 152.4, 86400, 300)
                 c0, c1, c2 = rows[ratio]
-                for tc in hours:
-                    run = hydrology.runoff_hydrograph({"area_m2": 250*4046.8564224, "cn": 25400/(ratio*152.4/.2+254), "tc_s": tc*3600}, storm, 300)
-                    x = math.log10(tc)
-                    published = 10**(c0+c1*x+c2*x*x)*250/640*run["runoff_depth_mm"]/25.4*.028316846592
-                    found.append(run["peak_m3s"]/published)
-            report(f"SCS peak / TR-55 graphical, Ia/P {ratio}, Tc {hours[0]}-{hours[-1]} h",
-                   f"{min(found):.2f} to {max(found):.2f}", low <= min(found) and max(found) <= top)
+                for step in (60, 180, 300, 360):
+                    storm = hydrology.design_storm(f"scs_type_{kind}", 152.4, 86400, step)
+                    for tc in hours:
+                        run = hydrology.runoff_hydrograph({"area_m2": 250*4046.8564224, "cn": 25400/(ratio*152.4/.2+254), "tc_s": tc*3600}, storm, step)
+                        x = math.log10(tc)
+                        published = 10**(c0+c1*x+c2*x*x)*250/640*run["runoff_depth_mm"]/25.4*.028316846592
+                        found.append(100*run["peak_m3s"]/published-100)
+            report(f"SCS peak against TR-55 graphical, Ia/P {ratio}, Tc {hours[0]}-{hours[-1]} h",
+                   f"{min(found):+.1f} to {max(found):+.1f} %", -low <= min(found) and max(found) <= high)
 
 
 def tin_volumes():

@@ -148,7 +148,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², "
             "time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come "
             "from the user — never invent it; rational gives a peak, not a volume. Rainfall steps longer "
-            "than Tc/4 understate the peak; SCS storm peaks come out up to 47 % too low for short Tc."
+            "than Tc/4 understate the peak. SCS storms need dt_s of 360 or less; report the peak band each result states."
         ),
     },
     "civil_detention_route": {

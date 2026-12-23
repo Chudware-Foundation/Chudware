@@ -16,7 +16,8 @@ For subsystem conventions see [developer documentation](dev/README.md).
   with `CHUDWARE_WITH_OCCT=ON`; CUDA LBM is optional (`CHUDWARE_WITH_CUDA=ON`).
   Fillet probes and the self-intersection checks of freeform bodies run in the
   [`shape-build worker`](../contracts/shape_build_worker.md), a fresh process per job, so a kernel
-  crash or stall ends that job and not the engine.
+  crash or stall ends that job and not the engine. Imported STEP, IGES and BREP files, and saved
+  geometry that this computer did not sign, are read there too, with reduced rights.
 - [`host/`](../host/) is the sole GUI source tree: the native desktop executable and the
   Emscripten/WASM client share the ribbon, PropertyManager, viewport and Copilot UI.
   [`services/worker/`](../services/worker/) and [`services/ipc/`](../services/ipc/) provide

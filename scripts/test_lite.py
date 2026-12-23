@@ -933,7 +933,10 @@ def main(argv: list[str] | None = None) -> int:
             result, elapsed, output = run_command(command, ROOT, command_env, remaining, test is not None)
             records.append((label, result, elapsed, ''))
             if result not in {'PASS', 'NO TESTS'}:
-                failed = True
+                if selection.suites and command[0] != 'ninja':
+                    incomplete = True  # a named suite run still reports the suites after this one
+                else:
+                    failed = True
                 print(f'--- {label}: {result} ---\n{output}', flush=True)
             elif not selection.suites and test in selection.python_tests and result == 'PASS':
                 # A batch wall time is not a measurement of any single file.
