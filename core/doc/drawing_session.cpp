@@ -2198,10 +2198,11 @@ json compile_table_draw(const json& table) {
                 {"arcs", json::array()}, {"texts", texts}};
 }
 
-// Component-to-view mapping is computed against the same complete HLR projection.
-// Associate each visible assembly component with its own projected outline. An
-// individual HLR alone also exposes edges hidden by OTHER components: only keep an
-// anchor when a point on that outline survives in the combined view's visible edges.
+// Component-to-view mapping reads the combined view: every line names the body it comes
+// from, and components[i] is body i + 1. A component's anchor lies on its first visible line.
+// Lines of the polygonal fallback name no body. A component without lines in such a view is
+// projected alone; that also exposes edges hidden by OTHER components, so its anchor must
+// lie on a visible edge of the combined view.
 bool on_visible_edge(const json& visible, double x, double y) {
     for (const json& poly : visible) {
         if (!poly.is_array()) continue;
@@ -2227,7 +2228,46 @@ json projected_components(const json& view, const json& combined,
     const auto pos = get_pos(view.value("position", json::array({0.0, 0.0})));
     const std::string orientation = view.value("orientation", std::string("front"));
     const double scale = view.value("scale", 1.0);
-    for (const auto& component : components) {
+    struct Traced {
+        json anchor;
+        double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    };
+    std::vector<Traced> traced(components.size());
+    bool untraced = false;
+    for (const char* layer : {"visible", "hidden"}) {
+        const json& lines = combined.at(layer);
+        const json& sources = combined.at(std::string(layer) + "_src");
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const std::size_t body = i < sources.size() && sources[i].is_object()
+                                         ? sources[i].value("body", std::size_t{0}) : 0;
+            if (body == 0 || body > traced.size()) {
+                untraced = true;
+                continue;
+            }
+            Traced& own = traced[body - 1];
+            const json& line = lines[i];
+            for (const json& p : line) {
+                own.x0 = std::min(own.x0, p[0].get<double>());
+                own.y0 = std::min(own.y0, p[1].get<double>());
+                own.x1 = std::max(own.x1, p[0].get<double>());
+                own.y1 = std::max(own.y1, p[1].get<double>());
+            }
+            if (own.anchor.is_null() && line.size() > 1 && std::string(layer) == "visible")
+                own.anchor = json::array({0.5 * (line[0][0].get<double>() + line[1][0].get<double>()),
+                                          0.5 * (line[0][1].get<double>() + line[1][1].get<double>())});
+        }
+    }
+    for (std::size_t n = 0; n < components.size(); ++n) {
+        const ComponentShape& component = components[n];
+        const Traced& own = traced[n];
+        if (!own.anchor.is_null()) {
+            result.push_back({{"component", component.id}, {"name", component.name},
+                              {"source", component.source},
+                              {"bbox", json::array({own.x0, own.y0, own.x1, own.y1})},
+                              {"anchor", own.anchor}});
+            continue;
+        }
+        if (!untraced) continue;
         json projection = project_view({component.shape}, orientation, scale, pos, false,
                                        view.value("id", std::string()));
         const json& bbox = projection.value("bbox", json(nullptr));

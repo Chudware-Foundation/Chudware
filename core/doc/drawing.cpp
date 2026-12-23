@@ -1,6 +1,7 @@
 // 2D drawing projection via OCCT HLR — see drawing.h. Port of engine/doc/drawing.py.
 
 #include "doc/drawing.h"
+#include "doc/drawing_hide.h"
 
 #include <algorithm>
 #include <array>
@@ -52,7 +53,6 @@
 #include <gp_Pnt.hxx>
 
 #include "doc/picks.h"
-#include "util/thread_pool.h"
 
 #ifdef _WIN32
 #include <excpt.h>
@@ -411,27 +411,11 @@ Handle(HLRBRep_Algo) load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_
     return algo;
 }
 
-// Hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
-// hardware fault only on its own thread, so one here is caught here.
-bool try_hide(HLRBRep_Algo* algo) {
-    try {
-        algo->Hide();
-        return true;
-    } catch (...) {
-        return false;
-    }
+// Work out which stretches of the lines of load_hlr(shapes, ax) are hidden.
+void hide(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, const gp_Ax2& ax) {
+    if (mesh.complete) hide_by_mesh(algo, mesh, ax);
+    else algo->Hide();
 }
-#ifdef _WIN32
-bool try_hide_guarded(HLRBRep_Algo* algo) {
-    __try {
-        return try_hide(algo);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-#else
-bool try_hide_guarded(HLRBRep_Algo* algo) { return try_hide(algo); }
-#endif
 
 // The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
 // source body).
@@ -701,7 +685,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         ViewLines own;
         if (!lines) {
             const Handle(HLRBRep_Algo) hlr = load_hlr(shapes, ax);
-            hlr->Hide();
+            hide(hlr, hiding_mesh(shapes), ax);
             own = collect_lines(hlr, traces_of(shapes), topology);
             lines = &own;
         }
@@ -742,16 +726,18 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
     std::vector<Handle(HLRBRep_Algo)> hlr(orientations.size());
+    HidingMesh mesh;
     for (std::size_t i = 0; i < hlr.size(); ++i) {
         Vec3 view_dir, screen_x;
         if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
         try {
-            hlr[i] = load_hlr(shapes, hlr_frame(view_dir, screen_x));
+            const gp_Ax2 ax = hlr_frame(view_dir, screen_x);
+            const Handle(HLRBRep_Algo) algo = load_hlr(shapes, ax);
+            if (mesh.pieces.empty()) mesh = hiding_mesh(shapes);
+            hide(algo, mesh, ax);
+            hlr[i] = algo;
         } catch (...) { /* left out; project_view reports it */ }
     }
-    chudware::pool::shared().parallel_for(static_cast<int>(hlr.size()), [&](int i) {
-        if (!hlr[i].IsNull() && !try_hide_guarded(hlr[i].get())) hlr[i].Nullify();
-    });
     const std::vector<BodyTrace> traces = traces_of(shapes);
     std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
     for (std::size_t i = 0; i < hlr.size(); ++i) {
@@ -1076,7 +1062,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
         const Handle(HLRBRep_Algo) hlr = load_hlr(cut_shapes, ax);
-        hlr->Hide();
+        hide(hlr, hiding_mesh(cut_shapes), ax);
         draw_lines(collect_lines(hlr, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
