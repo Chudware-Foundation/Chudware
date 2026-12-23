@@ -373,8 +373,7 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
         checked["dc_deflection"] = dc_deflection;
         checked["service_deflection_mm"] = service_deflection_mm;
         checked["deflection_limit_mm"] = deflection_limit_mm;
-        checked["deflection_limit_basis"] = "L/240 total-load preliminary; L is this element's own length, so a span drawn in "
-            "several pieces is judged more strictly";
+        checked["deflection_limit_basis"] = "L/240 total-load preliminary";
         checked["deflection_load_basis"] =
             "unfactored service components corresponding to selected strength combo";
         if (dc_deflection > checked["dc_ratio"].get<double>()) {
@@ -438,6 +437,8 @@ nlohmann::json rpc_check(const nlohmann::json& params) {
         "Loads act together and only in the direction given: wind from another side and live load "
         "on part of the structure each need their own run. Wind is the strength-level (ASCE 7-16) "
         "wind.",
+        "The L/240 deflection limit uses each element's own length, so a span drawn in several "
+        "pieces is judged more strictly.",
         "Never checked here: connections, net section at holes, bearing at supports, bases and "
         "foundations, seismic loads, and creep of wood under long-term load."};
     nlohmann::json out = {
