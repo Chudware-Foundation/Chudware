@@ -2557,6 +2557,7 @@ TEST_CASE("welds: one linear element through the rib is too few for a pass") {
     REQUIRE(out["ok"] == true);
     CHECK(out["welds"]["verdict"] != "pass");
     CHECK(out["welds"]["warnings"].dump().find("one element through") != std::string::npos);
+    CHECK(out["welds"]["headline"].get<std::string>().find("little margin") == std::string::npos);
 }
 
 TEST_CASE("welds: in parts modelled as one piece only the metal beside the weld is judged") {

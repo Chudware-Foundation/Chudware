@@ -974,8 +974,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (joint.empty())
           continue;
         const bool fails = joint == "fail", marginal = joint == "marginal";
+        const bool noted = !sim::jarr(s.advResult[bolts ? "bolts" : "welds"], "warnings").empty();
         chips.push_back({bolts ? "Bolts" : "Welds",
-                         fails ? "Fail" : marginal ? "Little margin" : "Hold",
+                         fails ? "Fail" : !marginal ? "Hold" : noted ? "See notes" : "Little margin",
                          fails ? kit::Tone::Err : marginal ? kit::Tone::Warn : kit::Tone::Ok,
                          bolts ? "The bolts, the clamp they keep on the parts, and slipping."
                                : "The welds and the heat-weakened metal beside them."});
@@ -1084,10 +1085,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
 
   if (peakMasked)
     kit::dimText(atWelds
-                     ? ("Peak stress and safety factor exclude the strip under each weld bead and the two "
-                        "element rings beside fixed faces. The mesh shows up to " +
-                        kit::fmtQuantity(vmRawMpa * u.stressFromMpa, stressU) + " there. Welds have their own check.")
-                           .c_str()
+                     ? "Peak stress and safety factor exclude the strip under each weld bead and the two "
+                       "element rings beside fixed faces. Welds have their own check."
                      : "Peak stress excludes the two element rings beside fixed faces. "
                        "The color scale and surface probes include them.");
 

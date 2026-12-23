@@ -308,7 +308,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
         if (std::find(warnings.begin(), warnings.end(), json(text)) == warnings.end()) warnings.push_back(text);
     };
     double worst_used = 0.0, worst_beside = std::numeric_limits<double>::infinity();
-    bool estimated = false, any_ties = false;
+    bool estimated = false, any_ties = false, thin = false;
     for (std::size_t i = 0; i < welds_.size(); ++i) {
         const Weld& w = welds_[i];
         const WeldSpec& s = specs_[i];
@@ -382,6 +382,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                 warn(s.name + " is overloaded" + (s.butt ? ". Use thicker parts or a longer weld." : ". It needs a leg of about " + fmt(std::ceil(2.0 * s.size * used) / 2.0) + " mm, or more length."));
             } else if (used > kMarginal) {
                 lower("marginal");
+                thin = true;
             }
         }
 
@@ -448,6 +449,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                 warn("The metal beside " + s.name + " yields. Make the part thicker there, or move the weld to where the stress is lower.");
             } else if (beside < 1.0 / mechanical::kBasePullAllowed) {
                 lower("marginal");
+                thin = true;
             }
         }
         rows.push_back(std::move(row));
@@ -455,7 +457,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
     // Without ties the parts are one piece of mesh, and only the metal beside the welds was judged.
     std::string line = verdict == "fail" ? any_ties ? "The welded joint is not strong enough." : "The metal beside the welds is not strong enough."
                                          : std::string(any_ties ? "The welds hold" : "The metal beside the welds holds") +
-                                               (verdict == "pass" ? "." : " with little margin.");
+                                               (verdict == "pass" ? "." : thin ? " with little margin." : ", apart from a spot that could not be judged.");
     if (any_ties) line += " The hardest-worked weld uses " + fmt(100.0 * worst_used, 3) + " % of what it is allowed.";
     if (std::isfinite(worst_beside)) line += " The metal beside the welds has a safety factor of " + fmt(worst_beside, 3) + ".";
     json assumptions = {"Sound welds without cracks or gaps, and no heat treatment after welding.",

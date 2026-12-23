@@ -5680,11 +5680,10 @@ static nlohmann::json fea_run_static_impl(
                       points[3 * peak], points[3 * peak + 1], points[3 * peak + 2]);
         if (under_bead)
             excluded_peak_warning =
-                "peak excluded under a weld bead: the highest nodal von Mises in this solve is " +
-                std::to_string(r.max_von_mises_raw_mpa) + " MPa at " + at +
-                ", within one weld leg of a weld line. The bead is not in the mesh and the ties there make a peak that "
-                "grows as the mesh gets finer, so summary.max_von_mises_mpa (" + std::to_string(r.max_von_mises_mpa) +
-                " MPa) and min_fos leave that strip out. The welds result judges it by the force on the weld.";
+                "weld_peak_excluded: the mesh shows " + mechanical::fmt(r.max_von_mises_raw_mpa) + " MPa at " + at +
+                ", under a weld bead. The bead is not in the mesh, so that number grows as the mesh gets finer. The "
+                "peak stress of " + mechanical::fmt(r.max_von_mises_mpa) + " MPa and the safety factor leave that "
+                "strip out. The weld there is judged by the force it carries.";
         else excluded_peak_warning =
             "peak excluded near fixtures: the highest nodal von Mises in this solve is " +
             std::to_string(r.max_von_mises_raw_mpa) + " MPa at node " +
@@ -5932,11 +5931,12 @@ static nlohmann::json fea_run_static_impl(
         // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
         // from 435 up both agreed with finer meshes within 4 %.
         const size_t pairs = contact_set.springs.size();
-        if (pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
+        const bool welds_hold = !weld_specs.empty() && held_by_contact_only.empty();
+        if (!welds_hold && pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
             char text[400];
             std::snprintf(text, sizeof(text),
                 "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can be far off: 25 % low to 76 % high for one pin and bore. Set "
+                "touch, so movement can be far off: 25 %% low to 76 %% high for one pin and bore. Set "
                 "contact.interface_size_mm to about %.2g mm and compare",
                 static_cast<int>(pairs), contact_set.interface_h_mm *
                     std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
