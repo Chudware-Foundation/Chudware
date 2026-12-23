@@ -177,61 +177,6 @@ def test_the_pinned_source_trees_name_a_file_to_check():
         assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
 
 
-def _ubuntu_package(member: str, text: str) -> bytes:
-    """A Debian package holding one file and a link to it, compressed as Ubuntu's are."""
-    try:
-        from compression.zstd import compress       # Python 3.14
-    except ImportError:
-        compress = pytest.importorskip(
-            "zstandard", reason="needs Python 3.14 or the zstandard package to write .zst").compress
-    data = io.BytesIO()
-    with tarfile.open(fileobj=data, mode="w") as files:
-        entry = tarfile.TarInfo(f"./{member}")
-        entry.size = len(text)
-        files.addfile(entry, io.BytesIO(text.encode()))
-        link = tarfile.TarInfo(f"./{member}.1")
-        link.type, link.linkname = tarfile.SYMTYPE, Path(member).name
-        files.addfile(link)
-    package = b"!<arch>\n"
-    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.zst", b"odd"),
-                       ("data.tar.zst", compress(data.getvalue()))):
-        package += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n".encode() + body + b"\n" * (len(body) % 2)
-    return package
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Debian packages are the Linux tools")
-def test_a_linux_package_is_unpacked_with_its_libraries(world):
-    """OpenFOAM comes as an official .deb plus the libraries it needs; no root, no dpkg."""
-    tool = world.add("flow")
-    pieces = [("flow.deb", _ubuntu_package("usr/bin/tool.py", "print('tool 1.0')")),
-              ("mpi.deb", _ubuntu_package("usr/lib/libmpi.so.40", "library"))]
-    parts = []
-    for name, body in pieces:
-        (world.site / name).write_bytes(body)
-        parts.append({"url": tool["url"].replace("flow.zip", name), "sha256": hashlib.sha256(body).hexdigest(),
-                      "size": len(body)})
-    tool.update(parts[0], archive="deb", check=["usr/bin/tool.py"], also=parts[1:], strip=0)
-    assert tool_setup.run()["failed"] == {}
-    root = tool_setup.tools_root()
-    assert (root / "flow/usr/lib/libmpi.so.40.1").read_text() == "library"
-    assert not list((root / ".downloads").iterdir())
-
-    # A library that is not the pinned one stops the whole tool.
-    shutil.rmtree(root / "flow")
-    (world.site / "mpi.deb").write_bytes(b"x" * parts[1]["size"])
-    assert "checksum" in tool_setup.run()["failed"]["Flow"]
-    assert not (root / "flow").exists()
-
-
-def test_a_python_that_cannot_unpack_the_package_says_so_plainly(world, tmp_path, monkeypatch):
-    package = tmp_path / "tool.deb"
-    package.write_bytes(_ubuntu_package("usr/bin/tool.py", "print('tool 1.0')"))
-    monkeypatch.delitem(tarfile.TarFile.OPEN_METH, "zst", raising=False)
-    monkeypatch.setitem(sys.modules, "zstandard", None)
-    with pytest.raises(tool_setup.ToolSetupError, match=r"^this package needs Python 3.14 or newer to unpack; "):
-        tool_setup._unpack_deb(package, tmp_path / "out")
-
-
 def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):
     """The window's software-graphics fallback sets up Mesa alone (host/src/platform/software_gl.h)."""
     alpha, beta = world.add("alpha"), world.add("beta")

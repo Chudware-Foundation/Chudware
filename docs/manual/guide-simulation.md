@@ -229,7 +229,7 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   error -1) means the steady solver found no converged answer, common for long blunt shapes: do
   not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
   shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
-  Chudware's setup installs the official OpenFOAM on Windows and Linux by itself; a build that
+  Chudware's setup installs OpenFOAM on Windows and Linux by itself; a build that
   fails an exact-flow check is refused (some published packages compute wrong forces). If none
   is ready the tool returns {ok:false} with the reason. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM

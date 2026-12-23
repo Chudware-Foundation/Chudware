@@ -27,7 +27,6 @@ import contextlib
 import faulthandler
 import glob
 import hashlib
-import io
 import json
 import logging
 import os
@@ -302,11 +301,6 @@ def _target(base: Path, member: str, strip: int) -> Path | None:
     return base.joinpath(*parts[strip:]) if len(parts) > strip else None
 
 
-def _parts(tool: dict[str, Any]) -> list[dict[str, Any]]:
-    """The tool's own download and, for a Linux package, those of the libraries it needs."""
-    return [tool, *tool.get("also", ())]
-
-
 def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     strip = int(tool.get("strip", 0))
     if tool["archive"] == "zip":
@@ -323,8 +317,6 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     elif tool["archive"].startswith("tar"):
         with tarfile.open(archive) as bundle:
             _unpack_tar(bundle, destination, strip)
-    elif tool["archive"] == "deb":
-        _unpack_deb(archive, destination)
     elif tool["archive"] == "msi":
         _unpack_msi(archive, destination)
     elif tool["archive"] == "file":
@@ -375,27 +367,17 @@ def _unpack_appimage(image: Path, destination: Path) -> None:
     unpacked.rmdir()
 
 
-def _unpack_deb(package: Path, destination: Path, folder: str = "") -> None:
-    """Unpack what a Debian package installs in ``folder`` (or all of it, in place), without dpkg
-    or root: the package is an ``ar`` archive with a tar in it. Menu entries and links elsewhere
-    are left out."""
-    prefix = folder + "/" if folder else ""
+def _unpack_deb(package: Path, destination: Path, folder: str) -> None:
+    """Unpack what a Debian package installs in ``folder``, without dpkg or root: the package is
+    an ``ar`` archive with a tar in it. Menu entries and links elsewhere are left out."""
     with open(package, "rb") as handle:
         if handle.read(8) != b"!<arch>\n":
             raise ToolSetupError(f"{package.name} is not a Debian package")
         while len(header := handle.read(60)) == 60:
             size = int(header[48:58])
             if header[:16].startswith(b"data.tar"):
-                data = io.BytesIO(handle.read(size))
-                if b".zst" in header[:16] and "zst" not in tarfile.TarFile.OPEN_METH:
-                    try:  # tarfile reads zst from Python 3.14, which releases ship
-                        import zstandard
-                    except ImportError:
-                        raise ToolSetupError("this package needs Python 3.14 or newer to unpack; "
-                                             f"this is {sys.version.split()[0]}") from None
-                    data = zstandard.ZstdDecompressor().stream_reader(data, read_across_frames=True)
-                with tarfile.open(fileobj=data, mode="r|*") as bundle:
-                    _unpack_tar(bundle, destination, prefix.count("/"), prefix)
+                with tarfile.open(fileobj=handle, mode="r|*") as bundle:
+                    _unpack_tar(bundle, destination, folder.count("/") + 1, folder + "/")
                 return
             handle.seek(size + size % 2, os.SEEK_CUR)
     raise ToolSetupError(f"{package.name} has no files in it")
@@ -654,10 +636,10 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
     """Download, check, unpack and test one tool, then put it in place in one step."""
     root = tools_root()
     root.mkdir(parents=True, exist_ok=True)
-    needed = sum(int(part["size"]) for part in _parts(tool)) + int(tool["unpacked"]) + _SPARE_BYTES
+    needed = int(tool["size"]) + int(tool["unpacked"]) + _SPARE_BYTES
     if shutil.disk_usage(root).free < needed:
         raise ToolSetupError(f"it needs {needed / 1e9:.1f} GB of free disk space")
-    archives = [download(part, on_progress) for part in _parts(tool)]
+    archive = download(tool, on_progress)
     destination, staging, old = (root / name for name in (
         tool["name"], f".new-{tool['name']}", f".old-{tool['name']}"))
     try:
@@ -665,9 +647,7 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         _remove(old)
         staging.mkdir()
-        for library in archives[1:]:  # the same kind of archive, with no steps of its own
-            unpack(library, {"archive": tool["archive"]}, staging)
-        unpack(archives[0], tool, staging)
+        unpack(archive, tool, staging)
         program, *arguments = tool["check"]
         if tool.get("data"):
             # A source tree or data set, with nothing to run: the self-test reads the file.
@@ -696,14 +676,13 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         if destination.exists():  # else the old copy is the only one left
             _remove(old)
-    for archive in archives:
-        archive.unlink(missing_ok=True)
+    archive.unlink(missing_ok=True)
     return destination
 
 
 def _drop_stale_downloads() -> None:
     """Delete partial downloads of versions that are no longer pinned."""
-    wanted = {f"{part['sha256']}.part" for tool in catalogue() for part in _parts(tool)}
+    wanted = {f"{tool['sha256']}.part" for tool in catalogue()}
     for part in (tools_root() / ".downloads").glob("*.part"):
         if part.name not in wanted:
             with contextlib.suppress(OSError):

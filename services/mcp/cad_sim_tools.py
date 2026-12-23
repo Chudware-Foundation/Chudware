@@ -6185,8 +6185,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         is the mesh error of lift alone. Check a decision against test data, above all for long
         blunt shapes across the flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent
         transition matters and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
-        exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs the
-        official OpenFOAM build by itself on Windows and Linux.
+        exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs
+        OpenFOAM by itself on Windows and Linux.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)
