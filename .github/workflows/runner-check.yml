@@ -9,54 +9,27 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Every file of ${{ matrix.file }} ${{ matrix.from && format('after {0}', matrix.from) }}
+    name: Every file of the Store package
     runs-on: windows-2025
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.11' }
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.10' }
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.9' }
-          - { file: 'Chudware-Setup-*.exe', from: '' }
-          - { file: 'Chudware-*.msi', from: '' }
+    timeout-minutes: 30
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-windows
-          path: ${{ runner.temp }}/installers
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/msix
           run-id: ${{ inputs.run-id }}
           github-token: ${{ github.token }}
-      - name: Install the earlier version first
-        if: matrix.from != ''
-        env: { FROM: '${{ matrix.from }}', GH_TOKEN: '${{ github.token }}' }
+      - name: Unpack
         run: |
-          gh release download "v$env:FROM" -R $env:GITHUB_REPOSITORY -p "Chudware-Setup-*x86_64.exe" -D old
-          $old = (Get-ChildItem old -Filter *.exe)[0].FullName
-          $p = Start-Process $old -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
-          if (-not $p.WaitForExit(1200000)) { throw 'old setup did not end' }
-          Write-Output "exit $($p.ExitCode) of $env:FROM"
-          Get-Process | Where-Object Path -like '*\Programs\Chudware\*' | Format-Table Name, Id
-      - name: Install silently
-        env: { FILE: '${{ matrix.file }}' }
-        run: |
-          $found = @(Get-ChildItem "$env:RUNNER_TEMP/installers" -Recurse -Filter $env:FILE)
-          if ($found.Count -ne 1) { throw "found $($found.Count)" }
-          $f = $found[0].FullName; Write-Output "$((Get-FileHash $f).Hash) $($found[0].Name)"
-          if ($f -like '*.msi') {
-            $p = Start-Process msiexec -ArgumentList '/a', "`"$f`"", '/qn', 'TARGETDIR=C:\unpacked' -Wait -PassThru
-            $root = (Get-ChildItem C:\unpacked -Recurse -Filter payload-manifest.v1.json | Select-Object -First 1).DirectoryName
-          } else {
-            $p = Start-Process $f -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
-            if (-not $p.WaitForExit(1200000)) { throw 'setup did not end' }
-            $root = "$env:LOCALAPPDATA\Programs\Chudware"
-          }
-          Write-Output "exit $($p.ExitCode)"
-          if ($p.ExitCode -notin 0, 3010) { exit 1 }
+          $f = @(Get-ChildItem "$env:RUNNER_TEMP/msix" -Recurse -Filter *.msix); if ($f.Count -ne 1) { throw "found $($f.Count)" }
+          Write-Output "$((Get-FileHash $f[0].FullName).Hash) $($f[0].Name) $($f[0].Length)"
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $tool.FullName unpack /p $f[0].FullName /d C:\unpacked /o | Select-Object -Last 2
+          Write-Output "exit $LASTEXITCODE"; if ($LASTEXITCODE) { exit 1 }
+          $root = (Get-ChildItem C:\unpacked -Recurse -Filter payload-manifest.v1.json | Select-Object -First 1).DirectoryName
           "ROOT=$root" >> $env:GITHUB_ENV
       - name: Compare every file with the signed list
         run: |
@@ -88,5 +61,3 @@ jobs:
           '@ | Set-Content verify.py
           $env:PYTHONPATH = '.'
           python verify.py
-      - name: Open every file format again as administrator
-        run: python packaging/smoke_sidecars.py --payload $env:ROOT
