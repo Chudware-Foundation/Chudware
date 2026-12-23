@@ -976,66 +976,6 @@ void storeUpdateTest(const fs::path& root) {
     std::cout << "store: offer, refused download, failed check, restart=ok\n";
 }
 
-// Offline mode: the Store is not asked, and an update found earlier is neither shown nor installed.
-void storeOfflineTest(const fs::path& root) {
-    fs::remove_all(root);
-    fs::create_directories(root / "Chudware");
-#if defined(_WIN32)
-    const char* const dataHome = "APPDATA";
-#else
-    const char* const dataHome = "XDG_DATA_HOME";
-#endif
-    const char* const before = std::getenv(dataHome);
-    const std::string restore = before ? before : "";
-    setEnv(dataHome, root.string().c_str());
-    const auto setOffline = [&](bool offline) {
-        writeFile(root / "Chudware/config.json", offline ? "{\"offline_mode\": true}" : "{}");
-        std::this_thread::sleep_for(std::chrono::milliseconds(2100));  // the setting is cached 2 s
-    };
-    std::atomic<int> contacts{0};
-    chudware::update::StoreApi store;
-    store.check = [&](chudware::update::StoreOffer& offer, std::string&) {
-        ++contacts;
-        offer.available = true;
-        offer.version = "2.0.0";
-        return true;
-    };
-    store.download = [&](const std::function<void(int)>&, const std::function<bool()>&,
-                         std::string&) { ++contacts; return true; };
-    store.install = [&](const std::string&, const fs::path&, std::string&) {
-        ++contacts;
-        return true;
-    };
-    const auto waitFor = [](Updater& updater, State state, const char* message) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (updater.snapshot().state != state) {
-            require(std::chrono::steady_clock::now() < deadline, message);
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-    };
-    setOffline(false);
-    Updater updater;
-    updater.configureStore("1.0.0", root, root / "app", store);
-    updater.start();
-    waitFor(updater, State::Staged, "the update must be offered while online");
-    require(contacts == 2, "online must check and download");
-    setOffline(true);
-    updater.requestCheckNow();
-    waitFor(updater, State::Idle, "offline mode must withdraw the offer");
-    require(contacts == 2, "offline mode must not contact the Store");
-    updater.stop();
-#if !defined(_WIN32)  // the fallback opens the app again, which there is a dialog for a missing file
-    updater.requestRestart({});
-    require(updater.applyStagedAndRestart() == chudware::update::ApplyResult::Failed &&
-                contacts == 2,
-            "offline mode must not install from the Store");
-#endif
-    setOffline(false);
-    setEnv(dataHome, restore.c_str());
-    fs::remove_all(root);
-    std::cout << "store offline: not contacted, offer withdrawn=ok\n";
-}
-
 #if defined(__linux__)
 // An install that did not finish is not repeated at every launch, only when the user asks.
 // "Restart to update" then installs it and replaces this process with the new version.
@@ -1068,7 +1008,6 @@ int main(int argc, char** argv) {
     stagedLifecycleTests(fs::temp_directory_path() / "chudware-updater-state-test");
     automaticChecksOffTest(fs::temp_directory_path() / "chudware-updater-off-test");
     storeUpdateTest(fs::temp_directory_path() / "chudware-updater-store-test");
-    storeOfflineTest(fs::temp_directory_path() / "chudware-updater-offline-test");
     if (argc == 5 && std::string(argv[1]) == "--served") {
         servedSecurityTest(argv[2], argv[3], argv[4]);
     } else if (argc == 4 && std::string(argv[1]) == "--check-once") {

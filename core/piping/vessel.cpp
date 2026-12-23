@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -422,7 +423,33 @@ struct NozzleCtx {
     double t_head = 0;    // available head wall (nominal − CA), mm
     double temp_c = 0;
     HeadGeom head{};
+    // External pressure (0 = none): the wall UG-28/UG-33 needs at the opening, and the
+    // neck wall, as a long tube, for a neck of outside diameter od.
+    double pe = 0;        // MPa
+    double tr_shell_ext = 0, tr_head_ext = 0;  // mm
+    std::function<double(double od)> trn_ext;  // mm
 };
+
+// Table UG-45: 87.5 % of the standard pipe wall (ASME B36.10M) of the size at or above od, mm.
+double ug45_table_wall(double od) {
+    static const std::vector<std::pair<double, double>> k = {
+        {10.3, 1.73},  {13.7, 2.24},  {17.1, 2.31},  {21.3, 2.77},  {26.7, 2.87},  {33.4, 3.38},
+        {42.2, 3.56},  {48.3, 3.68},  {60.3, 3.91},  {73.0, 5.16},  {88.9, 5.49},  {101.6, 5.74},
+        {114.3, 6.02}, {141.3, 6.55}, {168.3, 7.11}, {219.1, 8.18}, {273.0, 9.27}};
+    for (const auto& [d, t] : k)
+        if (od <= d + 0.5) return 0.875 * t;
+    return 0.875 * 9.53;  // DN 300 and larger
+}
+
+// The least wall t for which allowable(t) reaches pe; allowable rises with t.
+double wall_for_external(double pe, double t_max, const std::function<double(double)>& allowable) {
+    double lo = 0.0, hi = t_max;
+    for (int i = 0; i < 80; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        (allowable(mid) < pe ? lo : hi) = mid;
+    }
+    return hi;
+}
 
 ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) {
     if (!n.is_object()) {
@@ -502,41 +529,46 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
         return {};
     }
     const double d_corr = c.di + 2.0 * c.ca;
-    double tr = 0, t = 0;
+    double t = c.t_head;
     const char* tr_basis = "";
+    // Seamless wall at the opening for internal pressure q (MPa).
+    std::function<double(double q)> wall_for;
     if (location == "shell") {
-        tr = p * (d_corr / 2.0) / (c.s_v - 0.6 * p);
+        wall_for = [&](double q) { return q * (d_corr / 2.0) / (c.s_v - 0.6 * q); };
         t = c.t_shell;
         tr_basis = "UG-27(c)(1), E = 1";
     } else {
-        t = c.t_head;
         switch (c.head.type) {
             case HeadType::Ellipsoidal:
-                tr = p * 0.9 * d_corr / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * 0.9 * d_corr / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "seamless sphere of radius K1·D, K1 = 0.9 (opening within 0.8D)";
                 break;
             case HeadType::Hemispherical:
-                tr = p * (d_corr / 2.0) / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * (d_corr / 2.0) / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "UG-32(f), E = 1";
                 break;
             case HeadType::Torispherical:
-                tr = p * d_corr / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * d_corr / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "Appendix 1-4(d) with M = 1 (opening in the spherical crown)";
                 break;
         }
     }
-    const double trn = p * rn / (s_n - 0.6 * p);
+    const double tr = wall_for(p);
+    const double trn = p > 0 ? p * rn / (s_n - 0.6 * p) : 0.0;
     const double fr1 = std::min(s_n / c.s_v, 1.0);
     const double fr2 = fr1;
     const double fr3 = fr1;   // pad and shell are the vessel material
     const double fr4 = 1.0;
 
     const double a_req = d * tr + 2.0 * tn * tr * (1.0 - fr1);
-    const double excess = t - tr;
-    const double a1 = std::max({d * excess - 2.0 * tn * excess * (1.0 - fr1),
-                                2.0 * (t + tn) * excess - 2.0 * tn * excess * (1.0 - fr1), 0.0});
-    auto a2_for = [&](double te_) {
-        const double neck = std::max(tn - trn, 0.0);
+    auto a1_for = [&](double tr_) {
+        const double excess = t - tr_;
+        return std::max({d * excess - 2.0 * tn * excess * (1.0 - fr1),
+                         2.0 * (t + tn) * excess - 2.0 * tn * excess * (1.0 - fr1), 0.0});
+    };
+    const double a1 = a1_for(tr);
+    auto a2_for = [&](double te_, double trn_) {
+        const double neck = std::max(tn - trn_, 0.0);
         return te_ > 0 ? std::min(5.0 * neck * fr2 * t, 2.0 * neck * (2.5 * tn + te_) * fr2)
                        : std::min(5.0 * neck * fr2 * t, 5.0 * neck * fr2 * tn);
     };
@@ -545,16 +577,27 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
     auto a5_for = [&](double dp_, double te_) {
         return te_ > 0 ? std::max(std::min(dp_, limit_dia) - d - 2.0 * tn, 0.0) * te_ * fr4 : 0.0;
     };
-    const double a2 = a2_for(te);
+    const double a2 = a2_for(te, trn);
     const double a41 = leg41 * leg41 * fr3;
     const double a42 = pad ? leg42 * leg42 * fr4 : 0.0;
     const double a5 = a5_for(dp, te);
     const double a_avail = a1 + a2 + a41 + a42 + a5;
-    const bool area_ok = a_avail >= a_req - 1e-9;
+    // UG-37(d)(1): under external pressure half the area, with tr the wall UG-28 / UG-33
+    // needs there. The neck counts as a long tube, which can only ask for more.
+    const double tr_ext = location == "shell" ? c.tr_shell_ext : c.tr_head_ext;
+    const double trn_ext = c.pe > 0 && c.trn_ext ? c.trn_ext(od) : 0.0;
+    const double a_req_ext = 0.5 * (d * tr_ext + 2.0 * tn * tr_ext * (1.0 - fr1));
+    const double a1_ext = c.pe > 0 ? a1_for(tr_ext) : 0.0;
+    const double a_avail_ext = a1_ext + a2_for(te, trn_ext) + a41 + a42 + a5;
+    const bool area_ok = a_avail >= a_req - 1e-9 && (!(c.pe > 0) || a_avail_ext >= a_req_ext - 1e-9);
 
-    // UG-45 neck thickness: max(UG-45(a), UG-45(b)(1)); the standard-wall cap of
-    // UG-45(b)(4) is not applied, which can only demand more wall (conservative).
-    const double t_ug45 = std::max(trn + c.ca, tr + c.ca);
+    // UG-45: max(ta, tb), tb = min(tb3, max(tb1, tb2)). ta is the neck's own pressure
+    // wall, tb1 / tb2 the seamless wall at the opening for the internal / external
+    // pressure taken as internal (at least UG-16(b)), tb3 Table UG-45; each plus CA.
+    const double tr_e = wall_for(c.pe);
+    const double tb12 = std::max({tr, tr_e, kUg16MinMm});
+    const double tb3 = ug45_table_wall(od);
+    const double t_ug45 = std::max({trn, trn_ext, std::min(tb3, tb12)}) + c.ca;
     const double t_neck_av = wall * (1.0 - ut);
     const bool neck_ok = t_neck_av >= t_ug45 - 1e-9;
 
@@ -592,10 +635,16 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
     o["area_available_mm2"] = {{"A1_shell", pyround(a1, 1)}, {"A2_neck", pyround(a2, 1)},
                                {"A41_nozzle_weld", pyround(a41, 1)}, {"A42_pad_weld", pyround(a42, 1)},
                                {"A5_pad", pyround(a5, 1)}, {"total", pyround(a_avail, 1)}};
+    if (c.pe > 0) {
+        o["external"] = {{"tr_mm", pyround(tr_ext, 3)}, {"trn_mm", pyround(trn_ext, 3)},
+                         {"area_required_mm2", pyround(a_req_ext, 1)},
+                         {"area_available_mm2", pyround(a_avail_ext, 1)},
+                         {"basis", "UG-37(d)(1): half the area, tr from the external-pressure rules"}};
+    }
     o["reinforcement_ok"] = area_ok;
     o["ug36_c3_exempt"] = exempt;
     o["neck"] = {{"t_required_ug45_mm", pyround(t_ug45, 3)}, {"t_available_mm", pyround(t_neck_av, 3)},
-                 {"ok", neck_ok}};
+                 {"standard_wall_mm", pyround(tb3 + c.ca, 3)}, {"ok", neck_ok}};
     o["ok"] = (area_ok || exempt) && neck_ok;
 
     // A failing opening without a pad: the thinnest standard plate pad of
@@ -605,8 +654,9 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
         for (double te_s : plate_series()) {
             if (dp_s <= od) break;
             if (te_s > 2.0 * t_nom_wall) break;
-            const double total = a1 + a2_for(te_s) + a41 + a5_for(dp_s, te_s);
-            if (total >= a_req) {
+            const double total = a1 + a2_for(te_s, trn) + a41 + a5_for(dp_s, te_s);
+            const double total_ext = a1_ext + a2_for(te_s, trn_ext) + a41 + a5_for(dp_s, te_s);
+            if (total >= a_req && total_ext >= a_req_ext) {
                 o["suggested_pad"] = {{"pad_outside_diameter_mm", pyround(dp_s, 0)},
                                       {"pad_thickness_mm", te_s},
                                       {"note", "re-run with this pad and its fillet weld legs to confirm"}};
@@ -824,7 +874,12 @@ ojson vessel_size(const ojson& params) {
         return jerr("thick_head_beyond_ug32",
                     "hemispherical head thickness exceeds 0.356L; UG-32(f) is invalid — use Appendix 1-3");
     }
-    const double t_head_req = std::max(t_head_p, kUg16MinMm) + ca;
+    // UG-32: a formed head with t/L below 0.002 can buckle at its knuckle under internal pressure
+    // and needs Appendix 1-4(f) as well. Kept at or above that ratio instead (L = crown radius,
+    // 0.9D for 2:1).
+    const double crown_l = head.type == HeadType::Torispherical ? d_corr : 0.9 * d_corr;
+    const double t_head_thin = head.type == HeadType::Hemispherical ? 0.0 : 0.002 * crown_l;
+    const double t_head_req = std::max({t_head_p, kUg16MinMm, t_head_thin}) + ca;
     double t_head_nom = round_plate(t_head_req);
     if (t_head_nom < 0) {
         return jerr("plate_beyond_series", "heads need " + fmt_f(t_head_req, 2) +
@@ -833,6 +888,7 @@ ojson vessel_size(const ojson& params) {
 
     // ── external pressure / vacuum: VIII-1 UG-28/UG-33 (default) or VIII-2 4.4 ──
     ojson external = nullptr;
+    NozzleCtx ctx;
     if (p_ext_kpa > 0) {
         double sy = sy_in, ey = ey_in;
         std::string sy_source = "caller-supplied yield_mpa / elastic_modulus_mpa at the design temperature";
@@ -915,6 +971,18 @@ ojson vessel_size(const ojson& params) {
         if (!div1 && (di + 2.0 * t_shell_nom) / (t_shell_nom - ca) > 2000.0) {
             warnings.push_back("shell Do/t > 2000 is outside the VIII-2 4.4.5 buckling rules");
         }
+        ctx.pe = pe;
+        ctx.tr_shell_ext = wall_for_external(pe, t_shell_nom - ca, [&](double t) {
+            return div1 ? shell_u(t + ca).pa : shell_b(t + ca).pa;
+        });
+        ctx.tr_head_ext = wall_for_external(pe, t_head_nom - ca, [&](double t) {
+            return div1 ? head_u(t + ca).pa : head_b(t + ca).pa;
+        });
+        ctx.trn_ext = [=](double od) {
+            return wall_for_external(pe, od / 2.0, [&](double t) {
+                return ug28_cylinder(od, t, 50.0 * od, ey, sy, s, b_chart).pa;
+            });
+        };
         external = ojson::object();
         external["pressure_kpa"] = p_ext_kpa;
         external["code"] = div1 ? "ASME VIII-1 UG-28 / UG-33" : "ASME VIII-2 4.4 (Division 2 design margins)";
@@ -959,13 +1027,16 @@ ojson vessel_size(const ojson& params) {
                                        2.0 * se * t_shell_av / (r_corr - 0.4 * t_shell_av));
     const double t_head_av = t_head_nom - ca;
     const double mawp_head = head_mawp(head, t_head_av, d_corr, se);
-    if (head.type != HeadType::Hemispherical) {
-        const double crown_l = head.type == HeadType::Torispherical ? d_corr : d_corr * 0.9;  // 2:1 K-factor crown ≈ 0.9D
-        if (t_head_av / crown_l < 0.002) {
-            warnings.push_back("head t/L = " + fmt_f(t_head_av / crown_l, 5) +
-                               " < 0.002: thin-head knuckle buckling check per Appendix 1-4(f) required");
-        }
-    }
+    if (t_head_thin > std::max(t_head_p, kUg16MinMm))
+        warnings.push_back("head thickness is set by t/L >= 0.002, which keeps the knuckle clear of "
+                           "the thin-head buckling rule of Appendix 1-4(f), not by the UG-32 "
+                           "pressure formula (" + fmt_f(t_head_p, 2) + " mm)");
+    if (mat->carbon_steel && std::min(t_shell_av, t_head_av) < 2.5)
+        warnings.push_back("a wall is under 2.5 mm without its corrosion allowance: UG-16(b)(4) does "
+                           "not allow that for carbon steel in compressed air, steam or water service");
+    if (mat->carbon_steel && std::max(t_shell_nom, t_head_nom) > 10.0)
+        warnings.push_back("carbon steel over 10 mm thick can be brittle well above -29 °C: check the "
+                           "minimum design metal temperature against UCS-66 (not evaluated here)");
 
     // ── MAWP (at the top, net of static head), hydrotest ──
     const bool shell_governs = mawp_shell <= mawp_head;
@@ -978,7 +1049,6 @@ ojson vessel_size(const ojson& params) {
     ojson nozzles = ojson::array();
     bool nozzles_ok = true;
     if (!nozzles_in.empty()) {
-        NozzleCtx ctx;
         ctx.p = p_calc;
         ctx.s_v = s;
         ctx.ca = ca;
@@ -1052,6 +1122,7 @@ ojson vessel_size(const ojson& params) {
     ojson heads = ojson::object();
     heads["type"] = head.name;
     heads["t_pressure_mm"] = pyround(t_head_p, 3);
+    if (t_head_thin > 0) heads["t_thin_head_mm"] = pyround(t_head_thin, 3);
     heads["t_required_mm"] = pyround(t_head_req, 3);
     heads["t_nominal_mm"] = t_head_nom;
     heads["mawp_kpa"] = pyround(mawp_head * 1000.0 - static_kpa, 2);

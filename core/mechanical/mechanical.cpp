@@ -5,6 +5,7 @@
 
 #include "mechanical/design_calc.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 
@@ -29,7 +30,8 @@ double opt_num(const json& p, const char* key, double dflt) {
     const auto it = p.find(key);
     if (it == p.end() || it->is_null()) return dflt;
     if (it->is_number()) return it->get<double>();
-    return dflt;
+    // Falling back to the default would silently drop what was given.
+    throw MechError(std::string("missing or non-numeric value for '") + key + "'");
 }
 
 // Optional-None numeric: null/absent -> no value (Python's Optional[float] = None).
@@ -47,6 +49,19 @@ std::string opt_str(const json& p, const char* key, const std::string& dflt) {
 }
 
 }  // namespace
+
+DeepGrooveLoad deep_groove_load(double Fr, double Fa, double C0) {
+    if (Fa <= 0.0) return {Fr, 1.0, 0.0, 0.0};
+    static const double x[] = {0.014, 0.028, 0.056, 0.084, 0.11, 0.17, 0.28, 0.42, 0.56};
+    static const double e[] = {0.19, 0.22, 0.26, 0.28, 0.30, 0.34, 0.38, 0.42, 0.44};
+    static const double Y[] = {2.30, 1.99, 1.71, 1.55, 1.45, 1.31, 1.15, 1.04, 1.00};
+    const double q = std::clamp(Fa / C0, x[0], x[8]);
+    int i = 0;
+    while (i < 7 && q > x[i + 1]) ++i;
+    const double f = (q - x[i]) / (x[i + 1] - x[i]), ee = e[i] + f * (e[i + 1] - e[i]), YY = Y[i] + f * (Y[i + 1] - Y[i]);
+    if (Fr > 0.0 && Fa / Fr <= ee) return {Fr, 1.0, 0.0, ee};
+    return {std::max(Fr, 0.56 * Fr + YY * Fa), 0.56, YY, ee};
+}
 
 json gear_check(const json& params) {
     const double Wt = req_num(params, "Wt");
@@ -99,8 +114,10 @@ json bearing_life(const json& params) {
     const double Fa = opt_num(params, "Fa", 0.0);
     const double n_rpm = opt_num(params, "n_rpm", 1000.0);
     const std::string bearing_type = opt_str(params, "bearing_type", "ball");
-    const double X = opt_num(params, "X", 1.0);
-    const double Y = opt_num(params, "Y", 0.0);
+    double X = opt_num(params, "X", 0.0);
+    double Y = opt_num(params, "Y", 0.0);
+    const double C0 = opt_num(params, "C0", 0.0);
+    const auto given = [&](const char* key) { return params.contains(key) && !params[key].is_null(); };
     const std::string designation = opt_str(params, "bearing_designation", "");
 
     if (C <= 0)
@@ -109,6 +126,7 @@ json bearing_life(const json& params) {
             "Supply C from the bearing manufacturer's datasheet.");
     if (Fr <= 0 && Fa <= 0)
         throw MechError("At least one of Fr (radial) or Fa (axial) must be positive.");
+    if (Fr < 0 || Fa < 0) throw MechError("Fr and Fa are magnitudes; give them without a sign.");
 
     // btype = bearing_type.lower().strip()
     std::string btype = bearing_type;
@@ -125,9 +143,36 @@ json bearing_life(const json& params) {
     else
         throw MechError("bearing_type must be 'ball' or 'roller', got '" + bearing_type + "'.");
 
-    const double P = X * Fr + Y * Fa;
-    if (P <= 0)
-        throw MechError("Equivalent bearing load P = X*Fr + Y*Fa must be positive.");
+    double P;
+    std::string basis;
+    if (Fa > 0 && !(Y > 0)) {
+        // Y = 0 would leave the axial load out of the answer.
+        if (btype != "ball" || !(C0 > 0))
+            throw MechError(
+                "missing or non-numeric required parameter 'Y': no life is given, because without the axial "
+                "factor Y the axial load Fa would be left out. Give X and Y from the bearing's datasheet" +
+                std::string(btype == "ball" ? ", or C0 (static load rating, N) of a deep-groove ball bearing to have them computed."
+                                            : "."));
+        const DeepGrooveLoad load = deep_groove_load(Fr, Fa, C0);
+        P = load.P, X = load.X, Y = load.Y;
+        basis = "X and Y computed from Fa/C0 for a deep-groove ball bearing with normal clearance (ISO 281); " +
+                std::string(Y > 0 ? "the axial load counts because Fa/Fr is above e = "
+                                  : "the axial load does not count because Fa/Fr is not above e = ") + fmt(load.e, 3) +
+                ". Other ball bearings need X and Y from their datasheet.";
+    } else {
+        if (Fa > 0 && Fr > 0 && !given("X"))
+            throw MechError("missing or non-numeric required parameter 'X': give the radial factor X that belongs with Y "
+                            "in the bearing's datasheet.");
+        if (!given("X")) X = 1.0;
+        P = X * Fr + Y * Fa;
+        basis = Fa > 0 ? "X and Y as given" : "radial load only";
+        if (P <= 0)
+            throw MechError("Equivalent bearing load P = X*Fr + Y*Fa must be positive.");
+        if (P < Fr) {  // ISO 281: below e a radial bearing is loaded as if by Fr alone
+            basis += "; X*Fr + Y*Fa = " + fmt(P) + " N is less than Fr, so P = Fr";
+            P = Fr;
+        }
+    }
 
     const double L10_mrev = std::pow(C / P, p);
     if (n_rpm <= 0)
@@ -138,6 +183,9 @@ json bearing_life(const json& params) {
         {"L10_million_rev", L10_mrev},
         {"L10h_hours", L10h},
         {"P_equiv_N", P},
+        {"X", X},
+        {"Y", Y},
+        {"load_basis", basis},
         {"p_exponent", p},
         {"bearing_designation", designation},
         {"disclaimer", kDisclaimer},

@@ -80,7 +80,6 @@ def test_thumbnail_cache_cannot_proxy_invalid_or_oversized_body(monkeypatch, tmp
 
 def test_pdf_private_target_refused_without_request(monkeypatch):
     module = importlib.import_module("services.research.datasheet_fetch")
-    monkeypatch.setattr(module, "is_offline", lambda: False)
     monkeypatch.setattr(module, "_load_extractor", lambda: (lambda _: "fixture PDF", "fixture"))
     monkeypatch.setattr(safe_http, "_connect", lambda *_: pytest.fail("private HTTP attempted"))
     out = module.datasheet_fetch("http://127.0.0.1/audit.pdf")

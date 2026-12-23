@@ -40,7 +40,7 @@ class CefDaemonError(RuntimeError):
     """Transport-level failure talking to the CEF daemon (spawn/connect/protocol).
 
     ``reason`` names the failure: ``browser_helper_missing``, ``browser_helper_exited``,
-    ``spawn_timeout``, ``not_running`` or ``transport``. The message starts with it."""
+    ``spawn_timeout``, ``not_running``, ``offline`` or ``transport``. The message starts with it."""
 
     def __init__(self, message: str, reason: str = "transport") -> None:
         super().__init__(message)

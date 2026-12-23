@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <random>
 
 #include "tolerance/stackup.h"
 
@@ -57,6 +58,52 @@ TEST_CASE("edge cases: single dim, zero tol, assumed flag, errors") {
                          "Dimension 'd': missing or invalid 'nominal'", StackupError);
     CHECK_THROWS_WITH_AS(stackup_analyze(json::parse(R"([{"name":"d","nominal":0.1}])")),
                          "Dimension 'd': missing or invalid 'tol'", StackupError);
+}
+
+TEST_CASE("direction: text, sensitivity and values that cannot be read") {
+    // A direction sent as text used to count as +1, which made this 3 mm gap 77 mm.
+    const json text = stackup_analyze(json::parse(R"([{"name":"slot","nominal":40,"tol":0.05,"direction":"+1"},
+        {"name":"a","nominal":17,"tol":0.025,"direction":"-1"},{"name":"b","nominal":20,"tol":0.04,"direction":" -1.0 "}])"));
+    CHECK(text["nominal_gap"] == doctest::Approx(3.0));
+    // A radius from a diameter counts half.
+    const json half = stackup_analyze(json::parse(R"([{"name":"bore","nominal":20,"tol":0.02,"direction":0.5},
+        {"name":"shaft","nominal":19.9,"tol":0.01,"direction":-0.5}])"));
+    CHECK(half["nominal_gap"] == doctest::Approx(0.05));
+    CHECK(half["worst_case"]["total_tol"] == doctest::Approx(0.015));
+    for (const char* bad : {R"("minus")", R"("")", "0", "true", R"("nan")"}) {
+        CAPTURE(bad);
+        CHECK_THROWS_AS(stackup_analyze(json::parse(std::string(R"([{"name":"d","nominal":1,"tol":0.1,"direction":)") + bad + "}]")),
+                        StackupError);
+    }
+}
+
+TEST_CASE("both ranges against random assemblies") {
+    // Build 200 000 assemblies part by part and measure the gap, instead of using the formulas.
+    const double nominal[] = {40, 17, 20, 6}, tol[] = {0.05, 0.025, 0.04, 0.03}, dir[] = {1, -1, -1, 0.5};
+    json dims = json::array();
+    for (int i = 0; i < 4; ++i) dims.push_back({{"name", std::to_string(i)}, {"nominal", nominal[i]}, {"tol", tol[i]}, {"direction", dir[i]}});
+    const json r = stackup_analyze(dims);
+    std::mt19937 rng(1);
+    std::normal_distribution<double> bell(0.0, 1.0 / 3.0);  // the tolerance at 3 sigma
+    std::uniform_real_distribution<double> flat(-1.0, 1.0);
+    const int n = 200000;
+    int outside = 0;
+    double lowest = 1e9, highest = -1e9;
+    for (int k = 0; k < n; ++k) {
+        double normal = 0, any = 0;
+        for (int i = 0; i < 4; ++i) {
+            normal += dir[i] * (nominal[i] + tol[i] * bell(rng));
+            any += dir[i] * (nominal[i] + tol[i] * flat(rng));
+        }
+        if (normal < r["rss"]["gap_min"].get<double>() || normal > r["rss"]["gap_max"].get<double>()) ++outside;
+        lowest = std::min(lowest, any), highest = std::max(highest, any);
+    }
+    CHECK(static_cast<double>(outside) / n == doctest::Approx(0.0027).epsilon(0.15));
+    const double low = r["worst_case"]["gap_min"], high = r["worst_case"]["gap_max"], range = high - low;
+    CHECK(lowest >= low);
+    CHECK(highest <= high);
+    CHECK(lowest < low + 0.05 * range);
+    CHECK(highest > high - 0.05 * range);
 }
 
 TEST_CASE("dispatch: method ownership, mode scoping, error envelopes") {

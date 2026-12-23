@@ -6,6 +6,9 @@
 # built from its MIT source in that archive; no Git credentials or client are needed.
 # Keep its commit aligned with OMP_SOURCE in services/installer/wheelhouse.py.
 #
+# Releases install only what packaging/requirements-runtime.lock lists, by hash. After a change
+# here, run `python packaging/python_lock.py update`.
+#
 # Reviewed offline installs: services/installer/provision.py installs only the
 # hash-locked wheel set in extern/python/RUNTIME_WHEELS.lock (prepared with
 # scripts/prepare_runtime_wheels.py) and never consults a package index.

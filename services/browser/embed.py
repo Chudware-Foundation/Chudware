@@ -56,7 +56,7 @@ DEFAULT_QUALITY = 80
 #: Sessions with no frame() poll for this long are reaped (closed) automatically.
 IDLE_TIMEOUT_S = 600.0
 #: How often the reaper task wakes up.
-_REAP_INTERVAL_S = 30.0
+_REAP_INTERVAL_S = 5.0
 #: page.content() is expensive — login_state classification runs at most this often.
 _CLASSIFY_INTERVAL_S = 2.0
 #: Timeout for a single control-op hop onto the browser loop.

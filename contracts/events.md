@@ -116,3 +116,8 @@ watches for a stable changed stamp; a clean document is reloaded and published
 as a system `doc.changed` instead. The event is a notification, not permission to
 overwrite: the save's stamp check remains authoritative. See
 [worker_rpc.md](worker_rpc.md#hostd-document-persistence-amendment--contract-revision-21).
+
+### Amendment (2026-12-22): Offline mode removed
+
+`offline_enabled(cfg)` in the telemetry rules reads `local_only_enabled(cfg)` (`providers.md`,
+"Offline mode and network lockdown removed").

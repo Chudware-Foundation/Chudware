@@ -59,7 +59,9 @@ TEST_CASE("bearing_life: Shigley Ch. 11 worked example + validation") {
         R"({"C":50000,"Fr":10000,"Fa":2500,"n_rpm":900,"bearing_type":"roller",
             "X":0.4,"Y":1.5,"bearing_designation":"NU205"})"));
     CHECK(roller["p_exponent"] == doctest::Approx(10.0 / 3.0));
-    CHECK(roller["P_equiv_N"] == doctest::Approx(0.4 * 10000 + 1.5 * 2500));
+    // 0.4 x 10000 + 1.5 x 2500 = 7750 N is less than the radial load itself, so P = Fr.
+    CHECK(roller["P_equiv_N"] == doctest::Approx(10000));
+    CHECK(roller["load_basis"].get<std::string>().find("P = Fr") != std::string::npos);
     CHECK(roller["bearing_designation"] == "NU205");
 
     CHECK_THROWS_WITH_AS(bearing_life(json::parse(R"({"C":0,"Fr":8000})")),
@@ -76,6 +78,48 @@ TEST_CASE("bearing_life: Shigley Ch. 11 worked example + validation") {
                          "Equivalent bearing load P = X*Fr + Y*Fa must be positive.", MechError);
     CHECK_THROWS_WITH_AS(bearing_life(json::parse(R"({"C":30000,"Fr":8000,"n_rpm":0})")),
                          "Shaft speed n_rpm must be positive.", MechError);
+}
+
+TEST_CASE("bearing_life: an axial load is never left out") {
+    // JTEKT bearing knowledge, calculation examples 1 to 3: 6308, C = 50.9 kN, C0 = 24.0 kN, Fr = 3500 N,
+    // 800 rpm. With Fa = 1000 N the catalogue's f0 gives Y = 1.82, P = 3780 N and 50 900 h. The table used
+    // here has no f0; it lands 1 % above that load.
+    json in = {{"C", 50900}, {"C0", 24000}, {"Fr", 3500}, {"Fa", 1000}, {"n_rpm", 800}};
+    const json r = bearing_life(in);
+    CHECK(r["P_equiv_N"].get<double>() == doctest::Approx(3780).epsilon(0.015));
+    CHECK(r["L10h_hours"].get<double>() == doctest::Approx(50900).epsilon(0.04));
+    CHECK(r["load_basis"].get<std::string>().find("above e") != std::string::npos);
+    // The published factors, given by hand, give the published answer.
+    json given = in;
+    given.erase("C0");
+    given["X"] = 0.56;
+    given["Y"] = 1.82;
+    CHECK(bearing_life(given)["P_equiv_N"].get<double>() == doctest::Approx(3780).epsilon(1e-6));
+    CHECK(bearing_life(given)["L10h_hours"].get<double>() == doctest::Approx(50900).epsilon(1e-3));
+    // Example 6: 6309, C0 = 29.5 kN, Fr = 4000 N, Fa = 2400 N, Y = 1.54.
+    const json six = bearing_life({{"C", 58700}, {"C0", 29500}, {"Fr", 4000}, {"Fa", 2400}, {"n_rpm", 1000}});
+    CHECK(six["P_equiv_N"].get<double>() == doctest::Approx(0.56 * 4000 + 1.54 * 2400).epsilon(0.015));
+    // Below e the axial load really does not count, and the answer says so.
+    in["Fa"] = 300;
+    CHECK(bearing_life(in)["P_equiv_N"].get<double>() == doctest::Approx(3500));
+    CHECK(bearing_life(in)["load_basis"].get<std::string>().find("does not count") != std::string::npos);
+
+    // Nothing to compute the factors from: no life, and the reply names what is missing.
+    json result;
+    std::string err;
+    for (json bad : {json{{"C", 50900}, {"Fr", 1000}, {"Fa", 3000}},
+                     json{{"C", 50900}, {"Fr", 1000}, {"Fa", 3000}, {"X", 1.0}, {"Y", 0.0}},
+                     json{{"C", 50900}, {"C0", 24000}, {"Fr", 1000}, {"Fa", 3000}, {"bearing_type", "roller"}}}) {
+        CHECK(call("bearing_life", bad, result, err));
+        CHECK(result["ok"] == false);
+        CHECK(result["code"] == "invalid_input");
+        CHECK(result["error"].get<std::string>().find("'Y'") != std::string::npos);
+        CHECK_FALSE(result.contains("L10h_hours"));
+    }
+    CHECK_THROWS_WITH_AS(bearing_life({{"C", 50900}, {"Fr", 1000}, {"Fa", 3000}, {"Y", 1.5}}),
+                         doctest::Contains("'X'"), MechError);
+    CHECK_THROWS_AS(bearing_life({{"C", 50900}, {"Fr", 1000}, {"Fa", -3000}, {"X", 0.56}, {"Y", 1.5}}), MechError);
+    CHECK_THROWS_AS(bearing_life({{"C", 50900}, {"Fr", 1000}, {"Fa", "3000"}}), MechError);
 }
 
 TEST_CASE("dispatch: ownership + ok envelope") {

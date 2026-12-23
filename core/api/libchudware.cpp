@@ -476,7 +476,7 @@ static nlohmann::json apply_model_overrides(nlohmann::json desc, const nlohmann:
 // O1: params.provider may now also be a provider NAME string (the GUI picker's explicit
 // override) — resolved via resolve_provider(name, cfg, env) so it beats an ambient
 // CHUDWARE_PROVIDER env var, then params.model / params.reasoning_effort refine the descriptor.
-// The offline (ITAR) guard still applies — a refused name returns {error:...} as before.
+// The local-model-only guard still applies — a refused name returns {error:...} as before.
 nlohmann::json resolve_assist_provider(const nlohmann::json& params) {
     if (params.contains("provider") && params["provider"].is_object() &&
         !params["provider"].empty())
@@ -2219,6 +2219,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                            {"edge_mm", {{"min", r.edge_min_mm}, {"median", r.edge_median_mm},
                                         {"max", r.edge_max_mm}}},
                            {"char_len_mm", r.char_len_mm},
+                           {"shape", chudware::sim::cad_departure_json(r.departure)},
                            {"thin_wall_ratio", r.thin_wall_ratio}}},
                        {"provenance", {{"governor", chudware::sim::mesh_governor_json(r)}}},
                        {"nodes_per_elem", r.nodes_per_elem},

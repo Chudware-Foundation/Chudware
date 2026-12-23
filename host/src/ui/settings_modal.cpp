@@ -39,7 +39,6 @@
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
-#include "agent/egress.h"
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
@@ -496,7 +495,7 @@ static void helpMarker(const char* desc) {
 }
 
 // ---- label column for inline "caption [control]" rows ----
-// A group of caption-left rows (Plan preference / Subagent preference, the budget sliders, …)
+// A group of caption-left rows (Task list preference / Advisor preference, the budget sliders, …)
 // shares ONE label column sized to its widest caption, so every control in the group starts at
 // the same x. Before this each control began right after its own caption and the column read
 // ragged. The column is capped so a narrow pane still leaves the control a usable width; a
@@ -4336,7 +4335,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
 
     dimText("Choose three model sizes for the team, each with its thinking effort, or turn on "
             "per-role overrides below. Unassigned sizes follow the chat model. "
-            "Redaction remains local and is configured in Advanced overrides.");
+            "The redaction role takes only a local model and is set in Advanced overrides.");
 
     const bool ro = drawModelRolesStatus(st);
     const bool hasDraft = !s_roles.pendingPatch.is_null();
@@ -4419,7 +4418,9 @@ static void drawModelRolesSection(AppState& st, float sc) {
             } else if (std::strcmp(key, "plm") == 0) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
-                helpMarker("Local-only model that redacts sensitive data before anything leaves the machine.");
+                helpMarker("Local model that marks sensitive text for Chudware's own text scrub. It does not "
+                           "decide what leaves this computer: \"Sensitive data: local AI model only\", "
+                           "under Behavior, does that.");
             } else if (std::strcmp(key, "sketch2d") == 0) {
                 helpMarker("2D specialist: sketches, ECAD drawings, and other planar work. "
                            "Does not build 3D solids — model3d delegates sketch jobs here.");
@@ -4428,8 +4429,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
                            "profiles to sketch2d, places them on the right plane/face, and "
                            "verifies orientation with vision before committing.");
             } else if (std::strcmp(key, "memory") == 0) {
-                helpMarker("Project memory distiller — writes durable decisions/notes to "
-                           ".plm/memory.db. Does not design geometry.");
+                helpMarker("Project memory distiller — writes durable decisions and notes "
+                           "about the project. Does not design geometry.");
             } else if (std::strcmp(key, "cam") == 0) {
                 helpMarker("CAM / toolpath specialist — stock, setups, operations, post.");
             } else if (std::strcmp(key, "sim") == 0) {
@@ -4448,8 +4449,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Local only \xe2\x80\x94 the redaction stage must not leave the machine.\n"
-                        "Hard-locked to loopback providers; cloud picks are refused.");
+                        "Only a model on this computer can be chosen for this role.");
             }
 
             ImGui::TableNextColumn();
@@ -4468,7 +4468,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 setRoleAssign(st, key, next);
             if (rowRo || !hasEffort) ImGui::EndDisabled();
 
-            // Redaction ITAR note lives on the Role [local] badge tooltip — never
+            // The redaction note lives on the Role [local] badge tooltip — never
             // TextWrapped inside the fixed-width Thinking column (that blew out the row).
 
             ImGui::PopID();
@@ -4555,13 +4555,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     // in the modal.
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
     static const char* kPrefLabels[] = {"Off", "Option", "Encourage", "Require"};
-    // The preference combos form one two-column grid: each table column gets ONE label column
-    // sized to the widest caption stacked in it, so every combo down a column starts at the
-    // same x.
-    const float harnessLeftColW = ImMax(settingsLabelLeadWidth("Plan preference", true),
-                                        settingsLabelLeadWidth("Subagent preference", true));
-    const float harnessRightColW = ImMax(settingsLabelLeadWidth("Task list preference", true),
-                                         settingsLabelLeadWidth("Advisor preference", true));
+    // The preference combos share ONE label column sized to the widest caption, so they start
+    // at the same x whether they sit side by side or stack.
+    const float prefLabelW = settingsLabelLeadWidth("Task list preference", true);
 
     auto prefCombo = [&](const char* label, const char* id, int* pref, const char* help,
                          float labelColW) {
@@ -4572,31 +4568,22 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         int v = (*pref < 0 || *pref > 3) ? 0 : *pref;
         if (settingsPopupRowCombo(id, &v, kPrefLabels, 4)) {
             *pref = v;
-            if (pref == &settings.planPreference)
-                settings.planMode = (v != 0);
             changed = true;
         }
     };
 
-    // ---- Preferences (4 combos) — ADVANCED in full ----
-    // Plan / task-list / subagent / advisor preference are agent-orchestration policy. The
+    // ---- Preferences (2 combos) — ADVANCED in full ----
+    // Task-list / advisor preference are agent-orchestration policy. The
     // shipped defaults already produce the normal behavior, and a user who has not read the
     // harness docs cannot tell Encourage from Require.
     if (adv) {
-        const float prefWidth = ImMax(harnessLeftColW, harnessRightColW)
+        const float prefWidth = prefLabelW
                               + ImGui::CalcTextSize("Encourage").x + ImGui::GetFrameHeight()
                               + 2.0f * ImGui::GetStyle().CellPadding.x;
         const int prefCols = ImGui::GetContentRegionAvail().x >= 2.0f * prefWidth ? 2 : 1;
         if (ImGui::BeginTable("##harness_prefs", prefCols,
                               ImGuiTableFlags_SizingStretchSame |
                               ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableNextColumn();
-            prefCombo("Plan preference", "##h_plan_pref", &settings.planPreference,
-                      "Off = never plan first (default — agent tools directly). "
-                      "Option = model may plan. "
-                      "Encourage = plan by default. "
-                      "Require = always draft a plan before building.",
-                      harnessLeftColW);
             ImGui::TableNextColumn();
             prefCombo("Task list preference", "##h_tasklist_pref",
                       &settings.taskListPreference,
@@ -4606,18 +4593,13 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                       "Require = the first reply starts by publishing one. "
                       "Applies when a chat's agent next starts. Drives OMP's todo.enabled "
                       "and todo.eager settings.",
-                      harnessRightColW);
-            ImGui::TableNextColumn();
-            prefCombo("Subagent preference", "##h_sub_pref", &settings.subagentPreference,
-                      "How freely the main agent may spawn subagents. "
-                      "Off disables nesting; Require pushes multi-agent splits.",
-                      harnessLeftColW);
+                      prefLabelW);
             ImGui::TableNextColumn();
             prefCombo("Advisor preference", "##h_adv_pref", &settings.advisorPreference,
                       "Off = no advisor. Option = only when the model asks. "
                       "Encourage = stronger guidance tone when proactive fires. "
                       "Require = more frequent checks when proactive is on.",
-                      harnessRightColW);
+                      prefLabelW);
             ImGui::EndTable();
         }
     }
@@ -4625,7 +4607,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
     // Include the checkbox, its caption and the help chip when deciding how many cells fit.
-    const char* privacyLabel = "Redact sensitive data (local model only)";
+    const char* privacyLabel = "Sensitive data: local AI model only";
     const float helpWidth = helpMarkerGap() + helpMarkerWidth();
     const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
                           + ImGui::CalcTextSize(privacyLabel).x + helpWidth
@@ -4642,7 +4624,10 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         // (advisor injects) and ships off/lean, which is the correct normal configuration.
         if (adv) {
             ImGui::TableNextColumn();
-            if (sessionFlag("h_proactive", "Proactive advisor", &settings.proactiveAdvisor))
+            if (ui::kit::checkbox("h_proactive", "Proactive advisor", &settings.proactiveAdvisor,
+                                  nullptr, settings.advisorPreference != 0,
+                                  "Set Advisor preference above Off first.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth)))
                 changed = true;
             helpMarker("Opt-in mid-run guidance on failure streaks and thrash. "
                        "Cheap deterministic notes by default; at most one short "
@@ -4655,37 +4640,22 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        {
-            const bool forced = chudware::agent::machine_network_locked();
-            bool offline = forced || settings.offlineMode;
-            if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &offline,
-                                  "Chudware contacts this computer only: local models, no updates, "
-                                  "downloads, vendor sites or web pages. Restart Chudware after "
-                                  "changing it.",
-                                  !forced, "Set by your organization.",
-                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x))) {
-                settings.offlineMode = offline;
-                changed = true;
-            }
-        }
-
-        ImGui::TableNextColumn();
         sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
                           "Show the AI's reasoning steps inline in the conversation "
                           "(this session only).");
 
         ImGui::TableNextColumn();
         {
-            bool redact = std::strcmp(settings.complianceMode, "redact") == 0;
-            if (sessionFlag("h_redact", privacyLabel, &redact)) {
-                std::memset(settings.complianceMode, 0, sizeof(settings.complianceMode));
-                std::strncpy(settings.complianceMode, redact ? "redact" : "off",
-                             sizeof(settings.complianceMode) - 1);
+            bool localOnly = std::strcmp(settings.complianceMode, "off") != 0;
+            if (ui::kit::checkbox("h_redact", privacyLabel, &localOnly, nullptr, true, nullptr,
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth))) {
+                std::snprintf(settings.complianceMode, sizeof(settings.complianceMode), "%s",
+                              localOnly ? "redact" : "off");
                 saveSettings(st.settings);
             }
-            helpMarker("The Copilot cannot redact what it sends to a cloud model, so while this "
-                       "is on it runs on a local model only. To keep all of Chudware off the "
-                       "network, use Offline mode.");
+            helpMarker("Chudware's AI features use only a model on this computer. Without one they "
+                       "stop and say so. Nothing is rewritten or removed from your text. Web and "
+                       "vendor lookups, updates and other network features still work.");
         }
         if (adv) {
             ImGui::TableNextColumn();
@@ -4741,7 +4711,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "document ids and timings, drawers open by default.",
                                   // Same caption column as the preference combos above, so
                                   // every combo in the left column starts at one x.
-                                  adv ? harnessLeftColW : 0.0f);
+                                  adv ? prefLabelW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -4921,7 +4891,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "stages (spatial awareness), while the command model above plans and emits ops "
                "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
-               "Refused under Offline mode if cloud.");
+               "A cloud model is refused while \"Sensitive data: local AI model only\" is on.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");
     if (!settings.expVisionReview) return changed;
 
@@ -7111,10 +7081,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
-    { "Plan preference",          "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan before building",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan mode",                "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Subagent preference",      "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Task list preference",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Advisor preference",       "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Proactive advisor",        "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },

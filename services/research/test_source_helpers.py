@@ -3,7 +3,7 @@
 thread_spec, standard_section, datasheet_fetch.
 
 No network: every network-capable path (material_lookup's web_search fallback,
-datasheet_fetch's http(s) branch) is either not exercised or force-offlined via a test
+datasheet_fetch's http(s) branch) is either not exercised or replaced via a test
 seam. Runnable via ``pytest``, matching the convention in
 ``services/research/test_research.py``.
 """
@@ -19,9 +19,8 @@ from services.research.eng_calc import check_stress
 from services.research.unit_convert import normalizer_source
 from services.net import safe_http
 
-# Submodule object (not the package-level re-export) so we can monkeypatch its
-# module-bound ``is_offline`` name — same pattern as test_research.py's _OfflineToggle.
-material_lookup_mod = importlib.import_module("services.research.material_lookup")
+# Submodule objects (not the package-level re-exports) so we can monkeypatch their names.
+web_search_mod = importlib.import_module("services.research.web_search")
 datasheet_fetch_mod = importlib.import_module("services.research.datasheet_fetch")
 
 
@@ -170,10 +169,9 @@ def test_material_lookup_empty_query():
     assert out["reason"] == "bad_query"
 
 
-def test_material_lookup_miss_degrades_offline(monkeypatch):
-    # Force the module's bound is_offline() True so an unknown material never reaches
-    # web_search (keeps this test offline regardless of the ambient network state).
-    monkeypatch.setattr(material_lookup_mod, "is_offline", lambda: True)
+def test_material_lookup_miss_without_a_connection(monkeypatch):
+    monkeypatch.setattr(web_search_mod, "web_search",
+                        lambda *_a, **_k: {"ok": False, "reason": "network", "hint": "no connection"})
     out = research.material_lookup("unobtanium_xyz")
     assert out["ok"] is False
 
@@ -203,6 +201,15 @@ def test_thread_spec_unc_quarter_20():
     out = research.thread_spec("1/4-20 UNC")
     assert out["ok"] is True
     assert out["spec"]["tensile_stress_area_in2"] == pytest.approx(0.0318, abs=0.0003)
+
+
+def test_thread_spec_number_sizes_without_the_hash():
+    # Read as 10 inch and 8 inch screws before. Majors: 0.060 + 0.013 n in.
+    for text, major in (("10-24", 0.190), ("8-32 UNC", 0.164), ("4-40", 0.112), ("4-48", 0.112), ("0-80", 0.060),
+                        ("12-24", 0.216), ("#10-24", 0.190), ("1-8", 1.0), ("1-12", 1.0), ("1/4-20", 0.25)):
+        assert research.thread_spec(text)["spec"]["major_in"] == major, text
+    for text in ("10-20", "20-20"):
+        assert research.thread_spec(text)["ok"] is False, text
 
 
 def test_thread_spec_garbage():

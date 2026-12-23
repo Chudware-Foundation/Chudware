@@ -2967,6 +2967,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "total_grms": rand.get("total_grms"),
                 "verdict": verdict,
             },
+            **_evidence_fields(raw),
         },
     )
     out = {
@@ -2980,6 +2981,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
+        # The response is built on this modal solve, so what it says about its mesh holds here.
+        **_evidence_fields(raw),
         **_setup_fields(meta, {}),
     }
     top = max([max(sweep)] + [f for f, _level in (psd or [])])
@@ -3923,6 +3926,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
         delivered = out["mesh_quality"].get("char_len_mm")
         if isinstance(delivered, (int, float)) and not isinstance(delivered, bool):
             row["delivered_size_mm"] = delivered
+    if out.get("warnings"):
+        row["warnings"] = out["warnings"]
     if isinstance(out.get("reactions"), dict):
         row["equilibrium_error_pct"] = out["reactions"].get("equilibrium_error_pct")
     # The solve echoes the .vtu it wrote; the step is the fallback for an engine build
@@ -4134,7 +4139,7 @@ def _convergence_envelope(
         out["released_leg"] = released
         # The evidence packet pins the solver and mesh of the result it files, and looks for
         # them where a single solve puts them.
-        for key in ("provenance", "mesh_quality"):
+        for key in ("provenance", "mesh_quality", "warnings"):
             if rows[released["index"]].get(key):
                 out[key] = rows[released["index"]][key]
     if degenerate:
@@ -6158,25 +6163,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
             caps = capabilities()
             if not caps.get("openfoam"):
-                import os as _os
-
                 from services.installer.tool_setup import not_ready
 
-                how = (
-                    "`python -m tools.provision_openfoam --install` (user-space conda-forge "
-                    "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
-                    "set CHUDWARE_OPENFOAM to an install root"
-                    if _os.name == "posix"
-                    else "`python -m tools.provision_openfoam --install` (WSL openfoam2412) or "
-                    "install blueCFD-Core natively and set %CHUDWARE_OPENFOAM%"
-                )
                 return _dumps(
                     {
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
-                        "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           f"Provision it with {how}.")
+                        "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. Provision it with "
+                                           "`micromamba create -n openfoam -c conda-forge openfoam` "
+                                           "(user-space conda-forge env, no sudo), or unpack an openfoam.com "
+                                           "tarball under ~/OpenFOAM/, or set CHUDWARE_OPENFOAM to an install root.")
                         + " The coarse LBM run_cfd_flow still works.",
                     }
                 )

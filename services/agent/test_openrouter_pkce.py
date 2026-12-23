@@ -85,7 +85,7 @@ def test_complete_login_no_key_in_response(monkeypatch):
 
 
 def test_openrouter_refused_offline():
-    """Offline mode refuses the OpenRouter cloud provider before construction."""
+    """A local-model-only setting refuses the OpenRouter cloud provider before construction."""
     from services.agent import config
-    with pytest.raises(config.OfflineModeError):
-        config.get_provider("openrouter", {"offline_mode": True})
+    with pytest.raises(config.LocalModelOnlyError):
+        config.get_provider("openrouter", {"compliance_mode": "redact"})

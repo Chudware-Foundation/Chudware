@@ -50,7 +50,6 @@
 #ifdef _WIN32
 #include "platform/software_gl.h"
 #endif
-#include "agent/egress.h"
 #include "update/updater.h"
 #include "security/integrity.h"
 #include "update/windows_update_helper.h"
@@ -595,7 +594,6 @@ int main(int argc, char** argv) {
     }, rc);
     return rc;
 #else
-    chudware::agent::lock_down_child_environment();
 #ifdef _WIN32
     attachParentConsole();
     chudware::platform::prepareSoftwareGl();
