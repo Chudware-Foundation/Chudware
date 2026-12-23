@@ -223,9 +223,8 @@ def test_http_request_is_bounded_and_preserves_hotlink_headers(isolated, monkeyp
 
 
 def test_offline_or_denied_network_never_fetches_or_poison_cache(tmp_path, monkeypatch):
-    from services.agent import config
     monkeypatch.setattr(thumbs, "_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(config, "local_only_enabled", lambda: True)
+    monkeypatch.setattr(thumbs.egress, "locked", lambda: True)
     monkeypatch.setattr(thumbs, "_record_for_part", lambda _: None)
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", lambda *a, **kw: pytest.fail("network used"))
     item = _item("catalog:x::offline")
@@ -235,10 +234,9 @@ def test_offline_or_denied_network_never_fetches_or_poison_cache(tmp_path, monke
 
 
 def test_external_risk_denial_blocks_network(tmp_path, monkeypatch):
-    from services.agent import config
     from services.mcp import tool_registry
     monkeypatch.setattr(thumbs, "_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(config, "local_only_enabled", lambda: False)
+    monkeypatch.setattr(thumbs.egress, "locked", lambda: False)
     monkeypatch.setattr(tool_registry, "is_risk_denied", lambda risk: risk == tool_registry.RISK_EXTERNAL)
     monkeypatch.setattr(thumbs, "_record_for_part", lambda _: None)
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", lambda *a, **kw: pytest.fail("network used"))

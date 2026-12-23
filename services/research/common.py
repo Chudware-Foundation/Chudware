@@ -11,6 +11,8 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Any
 
+from services.net import egress
+
 # confidence enum — contract §1.1
 HIGH = "high"
 MEDIUM = "medium"
@@ -57,25 +59,6 @@ def fail(reason: str, hint: str) -> dict:
 
 
 def is_offline() -> bool:
-    """True when offline/ITAR mode is on — the SAME flag the agent enforces
-    (``services/agent/config.py`` ``offline_enabled`` / ``assert_offline_safe``).
-
-    Lazily imported to avoid an ``engine`` -> ``agent`` import cycle; falls back to
-    reading ``config.json`` directly if the agent package is unavailable. Fails
-    *closed to online* only when nothing is configured (default is online)."""
-    try:
-        from services.agent import config as _cfg  # type: ignore
-
-        return bool(_cfg.offline_enabled())
-    except Exception:  # noqa: BLE001 — agent package may not be importable in all contexts
-        try:
-            import json
-
-            from services import paths
-
-            if paths.CONFIG.exists():
-                data = json.loads(paths.CONFIG.read_text(encoding="utf-8"))
-                return bool(data.get("offline_mode", False))
-        except Exception:  # noqa: BLE001
-            pass
-        return False
+    """Whether an administrator's network lockdown is on. A computer that merely has no
+    connection is not "offline" here: a saved page is then served after the fetch fails."""
+    return egress.locked()

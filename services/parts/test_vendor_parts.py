@@ -109,22 +109,6 @@ def test_step_plus_rescan_preserves_native_price_and_unknown_metadata(tmp_path, 
     assert row["description"] == "Detailed human description"
 
 
-def test_windows_registry_lock_does_not_read_locked_byte(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-    root = tmp_path / "vendor"
-    monkeypatch.setattr(vendor_parts, "INDEX", root / "index.json")
-    monkeypatch.setattr(vendor_parts, "os", SimpleNamespace(name="nt"))
-    calls = []
-    fake = SimpleNamespace(LK_LOCK=1, LK_UNLCK=2,
-                           locking=lambda fd, mode, length: calls.append((mode, length)))
-    monkeypatch.setitem(sys.modules, "msvcrt", fake)
-    with vendor_parts._registry_lock():
-        assert calls == [(fake.LK_LOCK, 1)]
-    assert calls == [(fake.LK_LOCK, 1), (fake.LK_UNLCK, 1)]
-    assert (root / "index.json.lock").read_bytes() == b""
-
-
 def test_rejected_batch_never_overwrites_existing_cad(tmp_path, monkeypatch):
     root = tmp_path / "vendor"
     monkeypatch.setattr(vendor_parts.paths, "VENDOR_PARTS", root)

@@ -736,7 +736,7 @@ class EmbedManager:
     # --------------------------------------------------------------- reaper
 
     def _reap_idle(self) -> list[str]:
-        """Close sessions not polled for idle_timeout, and all of them in Offline mode.
+        """Close sessions not polled for idle_timeout, and all of them under network lockdown.
         Split out (pure clock arithmetic + stop calls) so tests can drive it with an
         injected clock."""
         now = self._clock()

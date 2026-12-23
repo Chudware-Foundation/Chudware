@@ -3391,7 +3391,7 @@ def cad_guide_text(topic: str = "") -> str:
             "GitHub login, offline) or already decided the report simply stays local. Call it\n"
             "after your other work, so any consent question comes at the end of the turn.\n"
             "Tell the user the link. github.ok:false with reason not_now, declined, disabled,\n"
-            "no_credentials, offline_mode, web_demo or rate_limited (5 per session) means the\n"
+            "no_credentials, local_only, web_demo or rate_limited (5 per session) means the\n"
             "report stayed local; that is fine, carry on.\n"
             "Same title twice in a session returns duplicate:true without filing again.\n"
             "After reporting, work around the problem; do not wait for a fix."

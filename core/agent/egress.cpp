@@ -12,13 +12,15 @@
 
 #include <nlohmann/json.hpp>
 
-#include "agent/paths.h"
-
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
+
+#ifndef CHUDWARE_POLICY_FILE  // the test names its own
+#define CHUDWARE_POLICY_FILE "/etc/chudware/policy.json"
 #endif
 
 namespace chudware {
@@ -43,27 +45,6 @@ std::optional<json> read_json(const std::filesystem::path& path) {
     return json::parse(in, nullptr, /*allow_exceptions=*/false);
 }
 
-bool config_locked(const json& cfg) {
-    if (!cfg.is_object()) return false;
-    if (const auto it = cfg.find("offline_mode");
-        it != cfg.end() && ((it->is_boolean() && it->get<bool>()) ||
-                            (it->is_number() && it->get<double>() != 0.0)))
-        return true;
-    if (const auto it = cfg.find("compliance_mode"); it != cfg.end() && it->is_string()) {
-        std::string mode = lowered(it->get<std::string>());
-        mode.erase(std::remove_if(mode.begin(), mode.end(),
-                                  [](unsigned char c) { return std::isspace(c) != 0; }),
-                   mode.end());
-        std::replace(mode.begin(), mode.end(), '-', '_');
-        if (mode == "local_only" || mode == "localonly" || mode == "local") return true;
-    }
-    const auto copilot = cfg.find("copilot");
-    if (copilot == cfg.end() || !copilot->is_object()) return false;
-    const auto location = copilot->find("location");
-    return location != copilot->end() && location->is_string() &&
-           location->get<std::string>() == "this_computer_only";
-}
-
 }  // namespace
 
 const char* const kEgressBlocked =
@@ -78,7 +59,7 @@ bool machine_network_locked() {
     if (status == ERROR_FILE_NOT_FOUND) return false;
     return status != ERROR_SUCCESS || value != 0;
 #else
-    const auto policy = read_json("/etc/chudware/policy.json");
+    const auto policy = read_json(CHUDWARE_POLICY_FILE);
     if (!policy) return false;
     if (!policy->is_object()) return true;
     const auto it = policy->find("network_lockdown");
@@ -90,19 +71,13 @@ bool network_locked() {
     using Clock = std::chrono::steady_clock;
     static std::mutex mutex;
     static std::optional<Clock::time_point> checked;
-    static std::optional<bool> user;
     static bool locked = false;
 
     std::lock_guard<std::mutex> lock(mutex);
     const auto now = Clock::now();
     if (checked && now - *checked < std::chrono::seconds(2)) return locked;
     checked = now;
-    const auto cfg = read_json(paths_config());
-    // Another process may be writing config.json. Never read that as "offline is off".
-    if (!cfg) user = false;
-    else if (!cfg->is_discarded()) user = config_locked(*cfg);
-    else if (!user) user = true;
-    locked = machine_network_locked() || *user;
+    locked = machine_network_locked();
     return locked;
 }
 
