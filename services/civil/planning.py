@@ -713,7 +713,7 @@ def requirement_evidence(check_rows, requirement_ids_by_check):
         raise CivilError("invalid_input", "Expected check list and requirement mapping")
     required = {"check", "element_id", "value", "limit", "units", "pass", "criterion", "reference"}
     for row in check_rows:
-        if not isinstance(row, dict) or not required <= row.keys() or not isinstance(row["pass"], bool):
+        if not isinstance(row, dict) or not required <= row.keys() or not (row["pass"] is None or isinstance(row["pass"], bool)):
             raise CivilError("invalid_check_row", "Check row must match civil contract §2")
         ids = requirement_ids_by_check.get(row["check"], [])
         if isinstance(ids, str):
@@ -722,10 +722,15 @@ def requirement_evidence(check_rows, requirement_ids_by_check):
             raise CivilError("invalid_input", "Requirement IDs must be string or list")
         evidence = {"source": "civil", **{key: copy.deepcopy(row[key]) for key in
                     ("check", "element_id", "value", "limit", "units", "pass", "reference")}, "study": row.get("study")}
+        if row["pass"] is None:
+            evidence["note"] = row.get("note") or "Not checked."
         if not ids:
             out["unmapped"].append(copy.deepcopy(row))
         for rid in dict.fromkeys(_id(i) for i in ids):
             out["evidence_by_requirement"].setdefault(rid, []).append(copy.deepcopy(evidence))
     if out["unmapped"]:
         out["warnings"].append("Some check rows have no requirement mapping.")
+    unchecked = sorted({row["check"] for row in check_rows if row["pass"] is None})
+    if unchecked:
+        out["warnings"].append(f"Not checked, so no evidence of compliance: {', '.join(unchecked)}.")
     return out

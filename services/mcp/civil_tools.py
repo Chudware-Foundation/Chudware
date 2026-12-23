@@ -128,7 +128,8 @@ def _compact(result, detail=False):
 
 def _earthwork(entry, key, result):
     runs = dict(entry.get("results", {}).get("earthwork") or {})
-    runs[key] = {k: v for k, v in result.items() if k not in ("ok", "hint", "next_actions")}
+    runs[key] = {**{k: v for k, v in result.items() if k not in ("ok", "hint", "next_actions")},
+                 "result_revision": cc.RESULT_REVISION}
     cc.store_result(entry, "earthwork", runs)
 
 
@@ -504,6 +505,7 @@ def register_civil_tools(mcp):
         """Analyze contours, slope, profile, volume, volume_to_elevation or stage_storage.
         UNITS: SI m; volumes m³, slopes %, contour interval/base/elevation/step in m.
         volume: selected surface is top, other_surface_id bottom; positive difference is fill.
+        volume_to_elevation: earthwork to grade the surface to elevation; ground above it is cut.
         stage_storage needs polygon+stages; profile needs polyline; contours needs interval.
         Volume runs persist full results under earthwork; read-only arrays recompute from TIN.
         Returns: engineering summary/counts; detail=True includes contour/facet/profile arrays.
@@ -706,9 +708,11 @@ def register_civil_tools(mcp):
             entry = cc.resolve_site(site, doc)
             ground = terrain.surface_sampler(schema.find(entry["model"], "surfaces", surface_id)) if surface_id else None
             volumes = []
-            for run in (entry.get("results", {}).get("earthwork") or {}).values():
+            for key, run in (entry.get("results", {}).get("earthwork") or {}).items():
                 if not isinstance(run, dict):
                     continue
+                if key.startswith("volume_to_elevation:"):
+                    cc.require_current(run, key)
                 volume = run.get("volumes", run)
                 if "total_cut_m3" in volume:
                     volume = {**volume, "cut_m3": volume["total_cut_m3"], "fill_m3": volume["total_fill_m3"]}

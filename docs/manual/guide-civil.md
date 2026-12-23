@@ -52,6 +52,7 @@ WORKFLOWS:
      breaklines/boundaries and choose DEM stride without losing critical features.
      civil_surface_analyze(kind, surface_id, ...) supports contours, slope,
      profile, volume, volume_to_elevation and stage_storage.
+     volume_to_elevation grades the surface to an elevation: ground above is cut.
      civil_grade_pad(surface_id, pad_polygon, pad_elevation, cut_slope, fill_slope,
      graded_surface_id=..., doc_id=...) uses H:V slopes and daylight to ground.
      Inspect daylight coverage and cut/fill signs: surface-surface positive
@@ -82,6 +83,7 @@ WORKFLOWS:
      checks fixed fire withdrawal; omit flow_m3s to find available flow. Residual
      pressure is checked at ALL junctions: cite the limiting node and flow.
      PDA scales base demand with pressure; DDA enforces demand even at low head.
+     A run that did not converge has pass null on every check row: fix it first.
      State which was used. Fire withdrawal itself stays fixed; the scenario uses
      initial tank levels and is NOT a duration/storage-endurance test.
      Quality, rule controls, emitters and unsupported pump/tank cases refuse.
@@ -94,8 +96,13 @@ WORKFLOWS:
      Supply local IDF tables, storm depth/distribution and return period; never
      invent rainfall. Rational peaks are not runoff volumes. Storm depth_mm is
      interval depth; hydrograph q_m3s is an instantaneous ordinate, time in s.
+     SCS storms use the 6-minute tables: keep dt_s <= 300. Peaks then agree with
+     the TR-55 graphical method within -7/+10 % (Tc 0.1-2 h). Rainfall you supply
+     needs steps of Tc/4 or less, or the peak is too low (a warning says so).
      civil_gravity_analyze(network_id, flows=..., surface_id=..., doc_id=...)
      accumulates inflows and checks slope, capacity, depth, velocity and cover.
+     node_surcharge and node_flooding compare the water level with crown and rim;
+     without a rim, flooding is not checked. 48 in (1.2 m) and up need 3 ft/s.
      catchment_peaks=True adds rational peaks at catchment outlets: simultaneous
      peaks, not network routing. Do not count the same inflow twice.
      civil_gravity_design(..., available_diameters=..., apply=False) proposes
@@ -115,8 +122,14 @@ WORKFLOWS:
      prism/Marston, explicit wheel loads, Iowa deflection, ring buckling and
      flotation. Supply OD/wall, embedment, groundwater and load/allowable basis;
      ring EI per axial length is NOT beam EI. Cite every returned check row.
+     Buckling is checked against the soil, groundwater and wheel pressure computed
+     in the same call, plus optional vacuum_kpa and any FURTHER
+     applied_pressure_kpa. No groundwater depth given = water at the surface.
+     Deflection needs material and its allowable, or it stays not checked. Wall
+     stress, bending strain and joints are never checked here.
      civil_thrust_restraint(pressure_kpa, fitting, ...) checks hydrostatic force,
-     soil bearing and restrained length; use the applicable operating/design
+     soil bearing and restrained length over the pipe's OUTSIDE diameter
+     (outside_diameter_m; the bore is refused); use the applicable operating/design
      pressure and verified soil/joint data. Live water pressure is not surge.
      civil_pipe_supports(piping=..., ...) converts piping mm geometry and returns
      beam-based spacing, support reactions and rack loads with user allowables.
@@ -159,6 +172,8 @@ WORKFLOWS:
      civil_requirement_evidence(requirement_ids_by_check, source_key, site)
      maps stored check rows to requirements evidence payloads; review and attach
      through the requirements workflow. It does not independently certify PASS.
+     pass null means not checked (note says why) and never counts as a pass.
+     stale_civil_result: the stored result predates a correction, so run it again.
      civil_export(format, path, ...) needs network_id for epanet/swmm; formats:
      landxml, geojson, geopackage, ifc, epanet, swmm, qto_csv, cost_csv, msproject.
      LandXML carries survey/TIN/alignment/networks; IFC 4.3 ADD2 is coordination

@@ -440,3 +440,13 @@ def test_no_head_boundary_and_invalid_curve_are_refused():
     with pytest.raises(CivilError) as caught:
         water.solve(net)
     assert caught.value.reason == "invalid_pump_curve"
+
+
+def test_a_solution_that_did_not_converge_passes_nothing():
+    net = _single()
+    net["junctions"].append({"id": "K", "elevation": 2.0, "demand_m3s": 0.01})
+    net["pipes"] += [_pipe("P2", "J", "K"), _pipe("P3", "R", "K")]
+    net["options"]["max_iter"] = 1
+    result = water.solve(net)
+    assert result["converged"] is False and result["checks"]
+    assert all(row["pass"] is None and "did not converge" in row["note"] for row in result["checks"])

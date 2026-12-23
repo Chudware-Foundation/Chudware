@@ -228,11 +228,11 @@ def test_partial_common_coverage_reports_the_missing_area():
     assert bounded["warnings"] == ["excluded_area"]
 
 
-def test_volume_to_elevation_has_explicit_datum_cut_fill_convention():
-    result = volume_to_elevation(plane(c=1), 3)
-    assert result["cut_m3"] == pytest.approx(200)
-    assert result["fill_m3"] == pytest.approx(0)
-    assert result["net_m3"] == pytest.approx(-200)
+def test_grading_to_an_elevation_cuts_the_ground_above_it_and_fills_below():
+    # 100 m2 of level ground at 1 m, graded to 3 m, needs 200 m3 of fill; at 5 m it needs 200 m3 of cut.
+    low, high = volume_to_elevation(plane(c=1), 3), volume_to_elevation(plane(c=5), 3)
+    assert (low["cut_m3"], low["fill_m3"], low["net_m3"]) == pytest.approx((0, 200, 200))
+    assert (high["cut_m3"], high["fill_m3"], high["net_m3"]) == pytest.approx((200, 0, -200))
 
 
 def test_pyramid_stage_storage_equals_prismoidal_formula_and_is_monotone():

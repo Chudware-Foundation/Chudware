@@ -13,6 +13,7 @@ import math
 from typing import Callable
 
 from services.mcp import simhandoff as sh
+from .checks import withhold
 from .errors import CivilError
 
 _G = 9.80665
@@ -295,6 +296,8 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
                 (f"flow:{tid}", "m3/s", applied[tid], row["civil_demand_m3s"])):
             deviation = _relative(source, target_value) * 100.0
             checks.append(sh.check(quantity, units, source, target_value, deviation, tol_rel * 100.0, deviation <= tol_rel * 100.0))
+    if not converged:
+        checks.append(sh.check("coupling_converged", "1", 1.0, 0.0, 100.0, tol_rel * 100.0, False))
     to_piping = _validated(sh.build_handoff(
         "civil_to_piping", civil, piping,
         geometry=[sh.geometry_ref("doc", "doc", inline=e["doc"], derived_by="civil_tie_in", units="mm", meta={"piping_doc_id": d}) for d, e in entries.items()],
@@ -307,7 +310,9 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
         meta={"network_id": network_id, "flow_sign": "positive withdrawal; negative civil inflow"}))
     verify = _validated(sh.build_verify(
         "civil_to_piping", civil, piping, checks,
-        ("PASS" if all(c["pass"] for c in checks) else "FAIL") + ": final tie-in head and exchanged flow agreement; convergence stability reported separately.",
+        ("PASS: final tie-in head and exchanged flow agree." if all(c["pass"] for c in checks) else
+         "FAIL: final tie-in head or exchanged flow does not agree." if converged else
+         "FAIL: the coupled iteration did not converge, so no agreement counts as a pass."),
         handoff_id=to_piping["id"], warnings=warnings,
         advisories=[{"name": "relative_error_definition", "detail": "abs(a-b)/max(abs(a),abs(b)); zero/zero=0"},
                     {"name": "iteration_stability", "detail": {"converged": converged}}]))
@@ -406,6 +411,8 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
     warnings = list(dict.fromkeys(warnings))
     civil_result = deepcopy(civil_result)
     civil_result["network_id"] = network_id
+    if not converged:
+        civil_result["checks"] = withhold(civil_result["checks"], "Not checked: the coupled iteration did not converge.")
     civil_result["density_kgm3"] = rho
     envelopes = _envelopes(network_id, ties, rows, solved_entries, applied, converged, tol_rel, warnings)
     return {"ok": True, "converged": converged, "iterations": len(history), "history": history,
@@ -450,6 +457,10 @@ def civil_to_fea_handoff(result: dict, *, target_doc_id: str | None = None,
         reason = "force_direction_required" if "thrust_kn" in result else "load_selection_required"
         raise CivilError(reason, "Supply force_vector_n or the selected buried pressure_kpa; scalar thrust and unselected Marston alternatives are insufficient")
     warnings = list(result.get("warnings", []))
+    for verdict, text in ((False, "failed"), (None, "were not made")):
+        names = sorted({row["check"] for row in result.get("checks", []) if row["pass"] is verdict})
+        if names:
+            warnings.append(f"These source checks {text}: {', '.join(names)}.")
     if face_selector is None:
         warnings.append("Loads are unbound: select the target bearing/crown face before running FEA.")
     source_tool = "civil_thrust" if "force_vector_n" in digest else "civil_buried"

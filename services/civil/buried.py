@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from numbers import Real
 
+from .checks import not_checked
 from .errors import CivilError
 
 USBR_REFERENCE = (
@@ -21,6 +22,12 @@ DIPRA_REFERENCE = (
     "DIPRA, Thrust Restraint Design for Ductile Iron Pipe, 7th ed., May 2016, "
     "pp. 4, 7, 9–11, equations 3–6; https://dipra.org/wp-content/uploads/2025/02/"
     "Thrust-Restraint-Design-for-Ductile-Iron-Pipe-English.pdf"
+)
+# Read: NRCS chapter 52 pp. 52-11 and 52-14; DIPRA pp. 9-12.
+BUCKLING_REFERENCE = (
+    "USDA NRCS, National Engineering Handbook Part 636, Chapter 52, Structural Design of Flexible "
+    "Conduits, 1st ed. (June 2005), eq. 52-43 with the AWWA (1989) coefficient B'; "
+    "DIPRA, Critical Buckling Pressure for Ductile Iron Pipe (March 2022), eqs. 3 and 5"
 )
 PSI_KPA = 6.894757293168
 FT_M = 0.3048
@@ -224,6 +231,7 @@ def iowa_deflection(earth_pressure_kpa, live_pressure_kpa, ring_stiffness_kpa,
     Δy/D=Tf*(0.1008*qearth+0.10*qlive)/(EI/r³+0.061*Fd*E').
     Tf is NOT Spangler's DL. Select explicit Tf/Fd with user E', or obtain them
     from Table 5. Earth load must be prism when using that table or M-25 method.
+    With no criteria the deflection row is returned as not checked (pass None).
     Optional criteria: {'allowable_deflection_pct_by_material': {material: limit},
     'references': {'allowable_deflection_pct_by_material': citation}}; a criteria
     request without the material/limit refuses rather than assuming an allowable.
@@ -301,21 +309,58 @@ def iowa_deflection(earth_pressure_kpa, live_pressure_kpa, ring_stiffness_kpa,
         checks.append(_check("vertical_deflection", pct, limit, "%", pct <= limit, citation,
                              f"allowable_deflection_pct_by_material.{material}"))
     warnings = ["Calculated diameter loss exceeds 100%; small-deformation method is outside its range."] if ratio >= 1 else []
+    if criteria is None:
+        checks.append(not_checked("vertical_deflection", None, pct, None, "%", "allowable_deflection_pct_by_material", reference,
+                                  "Not checked: no allowable deflection was given."))
+        warnings.append(f"Deflection of {pct:.3g} % was computed but not checked: supply material and "
+                        "criteria.allowable_deflection_pct_by_material from the pipe standard.")
     return _result(method, reference, deflection_ratio=ratio, deflection_pct=pct,
                    deflection_m=ratio*diameter, deflection_mm=ratio*diameter*1000,
                    e_prime_kpa=e_prime, ring_stiffness_kpa=stiffness, factors=factors,
                    checks=checks, assumptions=assumptions, warnings=warnings)
 
 
+def buckling_pressure(earth_kpa, live_kpa, h_m, hw_m, *, vacuum_kpa=0.0, additional_kpa=0.0,
+                      gamma_water_kn_m3=9.80665):
+    """External pressure on a buried pipe: Rw*earth + water above the crown + live + vacuum.
+
+    DIPRA (2022) eq. 5 and NEH 636 chapter 52: soil with the buoyancy factor
+    Rw=1-0.33 hw/H, hydrostatic pressure and internal vacuum. DIPRA notes that live
+    load and vacuum need not normally act together; here they are added, which is
+    on the safe side.
+    """
+    earth = _number(earth_kpa, "earth_kpa", nonnegative=True)
+    live = _number(live_kpa, "live_kpa", nonnegative=True)
+    h = _number(h_m, "h_m", positive=True)
+    hw = _number(hw_m, "hw_m", nonnegative=True)
+    if hw > h:
+        raise CivilError("groundwater_above_ground", "This formula requires 0<=hw<=cover")
+    vacuum = _number(vacuum_kpa, "vacuum_kpa", nonnegative=True)
+    if vacuum > 101.325:
+        raise CivilError("invalid_input", "vacuum_kpa cannot exceed one atmosphere (101.325 kPa)", field="vacuum_kpa")
+    extra = _number(additional_kpa, "applied_pressure_kpa", nonnegative=True)
+    water = _number(gamma_water_kn_m3, "gamma_water_kn_m3", positive=True)*hw
+    soil = (1-0.33*hw/h)*earth
+    return _result("buried_pipe_external_pressure", BUCKLING_REFERENCE,
+                   total_kpa=soil+water+live+vacuum+extra, soil_kpa=soil, groundwater_kpa=water,
+                   live_kpa=live, vacuum_kpa=vacuum, additional_kpa=extra,
+                   assumptions=["Wheel load and vacuum are added together, on the safe side."])
+
+
+def default_buckling_fs(od_m, h_m):
+    """NEH 636 chapter 52: 2.5 when cover exceeds two diameters, otherwise 3.0."""
+    return 2.5 if _number(h_m, "h_m", positive=True) > 2*_number(od_m, "od_m", positive=True) else 3.0
+
+
 def ring_buckling(diameter_m, ring_ei_kn_m, e_prime_kpa, h_m, hw_m,
                   applied_pressure_kpa, *, fs=2.5):
-    """AWWA M45/C950 soil-supported allowable qa=√(32 Rw B' E' EI/D³)/FS.
+    """Soil-supported allowable qa=√(32 Rw B' E' EI/D³)/FS (Luscher; NEH 636 eq. 52-43).
 
     Rw=1-0.33 hw/H, B'=1/(1+4 exp(-0.213 H)) with H in METRES.
     hw is groundwater height above crown, 0<=hw<=H; groundwater above
     ground needs a different loading model. EI is ring EI per axial length.
-    Reference: AWWA M45 (2013), buckling; ASTM/AWWA C950; metric exponent
-    independently documented in WSAA/Monash Theory Manual M4 Part 2 (2021), eq.7.
+    applied_pressure_kpa is the TOTAL external pressure: see buckling_pressure.
+    0.213/m is the published 0.065/ft. Newer AWWA M45 editions use another formula.
     """
     d = _number(diameter_m, "diameter_m", positive=True)
     ei = _number(ring_ei_kn_m, "ring_ei_kn_m", positive=True)
@@ -332,14 +377,14 @@ def ring_buckling(diameter_m, ring_ei_kn_m, e_prime_kpa, h_m, hw_m,
     bp = 1/(1+4*math.exp(-0.213*h))
     critical = math.sqrt(32*rw*bp*ep*ei/d**3)
     allowable = critical/sf
-    ref = "AWWA M45 (2013), soil-supported ring buckling/C950; WSAA/Monash Theory Manual M4 P2 (2021), eq.7; https://mpep.wsaa.asn.au/assets/docs/TM_M4_Part_2-Lined_pipe_analysis.pdf"
+    ref = BUCKLING_REFERENCE
     return _result("awwa_soil_supported_ring_buckling", ref, rw=rw, b_prime=bp,
                    critical_pressure_kpa=critical, allowable_pressure_kpa=allowable,
                    applied_pressure_kpa=pressure, safety_factor=sf,
                    utilization=pressure/allowable,
                    checks=[_check("ring_buckling", pressure, allowable, "kPa", pressure <= allowable, ref)],
                    assumptions=["Supported buried circular ring, not an unsupported/exposed cylinder.",
-                                "Caller supplies net applied external pressure and appropriate long-term EI/E'.",
+                                "EI and E' are the caller's long-term values.",
                                 "No ovality, construction damage, or lining enhancement factor included."])
 
 
@@ -394,6 +439,8 @@ def thrust_force(pressure_kpa, area_m2, fitting="bend", angle_rad=None, a2=None,
                  *, direction=None):
     """Static hydrostatic thrust; DIPRA 7th ed. Figure 4 (no flow momentum).
 
+    area_m2 is the area over the pipe's OUTSIDE diameter (DIPRA Table 2), because
+    pressure acts out to the joint seal. Using the bore understates the thrust.
     bend: 2PA sin(θ/2); tee: PA of branch; dead_end: PA; reducer: P|A-A2|.
     Optional direction is a caller-supplied unit global direction of the resultant;
     no global direction can be inferred from a scalar bend angle.

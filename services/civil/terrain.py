@@ -737,16 +737,19 @@ def volume_between(top, bottom, boundary=None):
 
 
 def volume_to_elevation(surface, z, boundary=None):
-    """Earthwork surface relative to a datum: above datum=fill, below=cut.
+    """Earthwork to grade the surface to elevation z: ground above z is cut, below z is fill.
 
     Reference: affine triangle integral after zero-height clipping. Use
-    ``stage_storage`` for water volume (which is the cut part in this convention).
+    ``stage_storage`` for water volume (which is the fill part).
     """
     z = _number(z, "invalid_elevation")
     _surface(surface)
     plane = {"kind": "tin", "points": [[p[0], p[1], z] for p in surface["points"]],
              "triangles": surface["triangles"]}
-    return volume_between(surface, plane, boundary)
+    out = volume_between(plane, surface, boundary)
+    out["elevation_m"] = z
+    out["assumptions"].append("The surface is graded to the given elevation: ground above it is cut, ground below it is fill.")
+    return out
 
 
 def stage_storage(surface, polygon, stages):
@@ -769,7 +772,7 @@ def stage_storage(surface, polygon, stages):
         if result["excluded_area_m2"] > 1e-9 * _area(poly):
             raise CivilError("incomplete_surface_coverage", "Pond footprint extends into unsurveyed terrain.",
                              excluded_area_m2=result["excluded_area_m2"])
-        rows.append([stage, result["cut_m3"]])
+        rows.append([stage, result["fill_m3"]])
     return _result("exact pond stage-storage", "V=integral(max(stage-z_ground,0)) dA; affine facet/prismoidal integration",
                    stage_storage=rows, area_m2=_area(poly))
 

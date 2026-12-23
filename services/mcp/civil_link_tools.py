@@ -11,6 +11,7 @@ import math
 from typing import Optional, Union
 
 from services.civil import buried, piping_link, planning, schema, supports, terrain
+from services.civil.checks import withhold
 from services.civil.errors import CivilError
 from services.mcp import civil_common as cc, core_bridge as cb
 
@@ -85,13 +86,21 @@ def _conduit_cover(model, inputs, conduit_id, network_id, surface_id):
     z2 = _number(end.get("invert") if z2 is None else z2, "outlet_invert")
     invert = z1 + fraction*(z2-z1)
     diameter = conduit["diameter"]
+    od = inputs.get("od_m")
+    if od is None:
+        od = conduit.get("outer_diameter_m")
+    if od is None:
+        raise CivilError("outside_diameter_required", "Supply inputs.od_m or the conduit's outer_diameter_m; "
+                         "the model diameter is the inside diameter", conduit_id=conduit_id, inside_diameter_m=diameter)
+    od = _number(od, "od_m", positive=True)
+    if od <= diameter:
+        raise CivilError("invalid_input", "od_m must exceed the conduit's inside diameter", od_m=od, inside_diameter_m=diameter)
     ground = terrain.surface_sampler(schema.find(model, "surfaces", surface_id))(*xy)
     if ground is None:
         raise CivilError("outside_surface", "Conduit sample is outside the surface TIN", xy=xy)
-    crown = invert + diameter
+    crown = invert + (diameter+od)/2  # outside top: inside diameter plus one wall
     inputs["cover_m"] = ground-crown
-    inputs.setdefault("od_m", diameter)
-    inputs.setdefault("diameter_m", diameter)
+    inputs["od_m"] = od
     return {"surface_id": surface_id, "network_id": network_id, "conduit_id": conduit_id,
             "station_fraction": fraction, "xy_m": xy, "ground_elevation_m": ground,
             "invert_elevation_m": invert, "crown_elevation_m": crown, "cover_m": ground-crown}
@@ -152,6 +161,9 @@ def _water_node(entry, network_id, node_id):
 def _check_rows(result):
     if not isinstance(result, dict):
         return []
+    if result.get("converged") is False:
+        return withhold(_check_rows({k: v for k, v in result.items() if k != "converged"}),
+                        "Not checked: the analysis did not converge.")
     if isinstance(result.get("checks"), list):
         return result["checks"]
     rows = []
@@ -178,12 +190,17 @@ def register_civil_link_tools(mcp) -> None:
         UNITS: SI m, kPa, kN/m, kN/m3; inputs is an object with cover_m, od_m,
         gamma_kn_m3, wheel_load_kn, contact_w_m, contact_l_m, impact_factor,
         ring_stiffness_kpa, ring_ei_kn_m, e_prime_kpa (or soil_class/compaction),
-        applied_pressure_kpa (net external), empty_weight_kn_m, gw_depth_m,
-        gamma_dry_kn_m3, gamma_sat_kn_m3, fs_required (flotation).
+        empty_weight_kn_m, gamma_dry_kn_m3, gamma_sat_kn_m3, fs_required (flotation).
+        gw_depth_m (or hw_m, water height above the crown): without either, groundwater is
+        assumed at the ground surface. Buckling is checked against the earth, groundwater and
+        wheel pressure computed here plus optional vacuum_kpa and applied_pressure_kpa
+        (any FURTHER external pressure; do not repeat the soil load in it).
         Optional diameter_m, trench_width_m/ku_prime/marston_load (flexible default),
-        distribution/lldf, buckling_fs (2.5), hw_m (cover-gw depth, clipped at zero),
+        distribution/lldf, buckling_fs (2.5, or 3.0 when cover <= 2 OD),
         and Iowa factors/method/material/criteria use the buried engine's names.
-        With conduit/network/surface IDs, cover=surface z-(invert+diameter) at
+        Without material+criteria the deflection row has pass null (not checked).
+        With conduit/network/surface IDs, od_m or the conduit's outer_diameter_m is required
+        and cover=surface z-outside crown at
         station_fraction of plan length (default 0.5); this is NOT a reach envelope.
         Returns component calculations, check rows and selected crown pressure;
         persists results.buried in civil_site when doc_id is supplied.
@@ -229,24 +246,42 @@ def register_civil_link_tools(mcp) -> None:
             deflection = buried.iowa_deflection(
                 earth_pressure, live["pressure_kpa"], _required(data, "ring_stiffness_kpa"), diameter,
                 method=data.get("method", "modified_iowa"), earth_load_basis=basis, **iowa_args)
-            gw = _required(data, "gw_depth_m")
-            hw = data.get("hw_m", max(0, cover-gw))
+            gw, hw, notes = data.get("gw_depth_m"), data.get("hw_m"), []
+            if gw is None:
+                gw = 0.0 if hw is None else max(0.0, cover-_number(hw, "hw_m"))
+                if hw is None:
+                    notes.append("No groundwater depth was given: groundwater is assumed at the ground surface.")
+            above_crown = max(0.0, cover-_number(gw, "gw_depth_m"))
+            hw = above_crown if hw is None else _number(hw, "hw_m")
+            if hw < above_crown-1e-9:
+                notes.append(f"hw_m={hw:g} m is less than gw_depth_m implies; {above_crown:g} m is used.")
+                hw = above_crown
+            external = buried.buckling_pressure(
+                earth_pressure, live["pressure_kpa"], cover, hw,
+                vacuum_kpa=data.get("vacuum_kpa", 0.0), additional_kpa=data.get("applied_pressure_kpa", 0.0),
+                gamma_water_kn_m3=data.get("gamma_water_kn_m3", _G))
+            usual_fs = buried.default_buckling_fs(od, cover)
+            buckling_fs = data.get("buckling_fs", usual_fs)
             buckling = buried.ring_buckling(diameter, _required(data, "ring_ei_kn_m"),
                                             deflection["e_prime_kpa"], cover, hw,
-                                            _required(data, "applied_pressure_kpa"),
-                                            fs=data.get("buckling_fs", 2.5))
+                                            external["total_kpa"], fs=buckling_fs)
+            if buckling_fs < usual_fs:
+                buckling["warnings"].append(f"buckling_fs {buckling_fs:g} is below the usual {usual_fs:g} for this cover (NEH 636 chapter 52).")
             flotation = buried.flotation(od, _required(data, "empty_weight_kn_m"), cover, gw,
                                          _required(data, "gamma_dry_kn_m3"), _required(data, "gamma_sat_kn_m3"),
                                          _required(data, "fs_required"),
                                          gamma_water_kn_m3=data.get("gamma_water_kn_m3", _G))
             result = _combined("Buried pipe screening", {"earth": earth, "live": live,
-                               "deflection": deflection, "buckling": buckling, "flotation": flotation},
+                               "deflection": deflection, "external_pressure": external,
+                               "buckling": buckling, "flotation": flotation},
                                inputs=data, cover_m=cover, cover_source=cover_source,
                                earth_load_basis=basis, selected_earth_load=selection,
                                pressure_kpa=earth_pressure+live["pressure_kpa"])
-            result["assumptions"].append("FEA crown pressure is selected earth plus live pressure; buckling uses the caller's separate net external applied_pressure_kpa.")
+            result["warnings"] += notes
+            result["warnings"].append("Not checked: ring wall stress or thrust, bending strain, joints, and handling loads.")
+            result["assumptions"].append("FEA crown pressure is selected earth plus live pressure; buckling uses external_pressure.total_kpa, which adds groundwater, vacuum and any further applied pressure.")
             if cover_source:
-                result["assumptions"].append("Conduit cover is a single plan-station sample, not a whole-reach envelope; model diameter locates the crown.")
+                result["assumptions"].append("Conduit cover is a single plan-station sample, not a whole-reach envelope; the outside diameter locates the crown.")
             return _saved(entry, "buried", result, target,
                           ["civil_fea_handoff(source='buried')", "civil_requirement_evidence(source_key='buried', requirement_ids_by_check=...)"])
         return cc.run_tool(work)
@@ -257,15 +292,18 @@ def register_civil_link_tools(mcp) -> None:
                                diameter_m: Optional[float] = None, network_id: Optional[str] = None,
                                node_id: Optional[str] = None, bearing_kpa: Optional[float] = None,
                                restrained: _JSON = None, site: _JSON = None,
-                               doc_id: Optional[str] = None) -> str:
+                               doc_id: Optional[str] = None,
+                               outside_diameter_m: Optional[float] = None) -> str:
         """Compute hydrostatic fitting thrust, optional bearing block and restrained legs.
 
         UNITS: m, kPa, kN; angle_deg is degrees; restrained friction_angle_rad is radians.
         Omitted pressure uses stored converged water head at node_id, timestep 0:
         p=rho*g*(head-elevation)/1000 kPa (freshwater rho=1000 unless stored).
-        diameter_m is the pressure bore; omitted requires one incident pipe size.
+        Thrust acts over the pipe's OUTSIDE diameter (DIPRA Table 2): give outside_diameter_m
+        (tee: the branch), restrained.od_m, or one outer_diameter_m on the pipes at node_id.
+        diameter_m is the bore, kept for the record only; it never sets the thrust area.
         fitting is bend|tee|dead_end|reducer, or {kind, direction:[unit global XYZ],
-        area2_m2/diameter2_m, block:{depth_m,height_max_m,fs,od_m}}. Direction
+        area2_m2/outside_diameter2_m (reducer), block:{depth_m,height_max_m,fs,od_m}}. Direction
         is REQUIRED for a later thrust FEA handoff; scalar angles cannot imply it.
         bearing_kpa requires fitting.block geometry; no soil capacity is invented.
         restrained supplies DIPRA inputs: od_m, cover_m, gamma_kn_m3,
@@ -274,7 +312,7 @@ def register_civil_link_tools(mcp) -> None:
         fs/polyethylene_encased; applies only to horizontal bends.
         Returns thrust_kn, optional force_vector_n/block/restraint; persists
         results.thrust in civil_site with doc_id. Refuses no_water_result,
-        civil_solver_failed, diameter_required, block_geometry_required and engine reasons.
+        civil_solver_failed, outside_diameter_required, block_geometry_required and engine reasons.
         next_actions: civil_fea_handoff (then run_fea_static).
         """
         def work():
@@ -287,20 +325,36 @@ def register_civil_link_tools(mcp) -> None:
                 pressure, network, source = _water_node(entry, network_id, node_id)
             elif network_id:
                 network = schema.find(entry["model"], "water_networks", network_id)
-            diameter = diameter_m
-            if diameter is None and network is not None and node_id:
-                diameters = {p["diameter"] for p in network["pipes"] if node_id in (p["from"], p["to"])}
-                if len(diameters) == 1:
-                    diameter = diameters.pop()
-            if diameter is None:
-                raise CivilError("diameter_required", "Supply the pressure bore diameter_m; incident pipe sizes are missing or ambiguous")
-            area = math.pi*_number(diameter, "diameter_m", positive=True)**2/4
+            legs = None if restrained is None else _object(restrained, "restrained")
+            incident = [p for p in network["pipes"] if node_id in (p["from"], p["to"])] if network is not None and node_id else []
+            bore = None if diameter_m is None else _number(diameter_m, "diameter_m", positive=True)
+            if bore is None and len({p["diameter"] for p in incident}) == 1:
+                bore = incident[0]["diameter"]
+            od = outside_diameter_m
+            if od is None and legs:
+                od = legs.get("od_m")
+            if od is None and incident:
+                known = {p.get("outer_diameter_m") for p in incident}
+                if len(known) == 1:
+                    od = known.pop()
+            if od is None:
+                raise CivilError("outside_diameter_required", "Supply outside_diameter_m: pressure acts over the pipe's outside "
+                                 "diameter, and the bore would understate the thrust", bore_m=bore)
+            od = _number(od, "outside_diameter_m", positive=True)
+            if bore is not None and od <= bore:
+                raise CivilError("invalid_input", "The outside diameter must exceed the bore", outside_diameter_m=od, bore_m=bore)
+            if legs and legs.get("od_m") is not None and not math.isclose(_number(legs["od_m"], "restrained.od_m"), od, rel_tol=1e-6):
+                raise CivilError("conflicting_outside_diameter", "restrained.od_m differs from outside_diameter_m",
+                                 outside_diameter_m=od, restrained_od_m=legs["od_m"])
+            area = math.pi*od**2/4
             angle = math.radians(_number(angle_deg, "angle_deg")) if angle_deg is not None else None
             a2 = spec.get("area2_m2")
             if spec.get("diameter2_m") is not None:
+                raise CivilError("outside_diameter_required", "Use fitting.outside_diameter2_m, the second pipe's outside diameter")
+            if spec.get("outside_diameter2_m") is not None:
                 if a2 is not None:
-                    raise CivilError("bad_argument", "Supply area2_m2 or diameter2_m, not both")
-                a2 = math.pi*_number(spec["diameter2_m"], "diameter2_m", positive=True)**2/4
+                    raise CivilError("bad_argument", "Supply area2_m2 or outside_diameter2_m, not both")
+                a2 = math.pi*_number(spec["outside_diameter2_m"], "outside_diameter2_m", positive=True)**2/4
             force = buried.thrust_force(pressure, area, kind, angle, a2, direction=spec.get("direction"))
             parts = {"force": force}
             if bearing_kpa is not None:
@@ -309,13 +363,13 @@ def register_civil_link_tools(mcp) -> None:
                     raise CivilError("block_geometry_required", "Supply fitting.block.depth_m and height_max_m for bearing face sizing")
                 parts["block"] = buried.thrust_block(force["thrust_kn"], bearing_kpa, block.get("fs", 1.5),
                                                      depth=block["depth_m"], height_max=block["height_max_m"], od_m=block.get("od_m"))
-            if restrained is not None:
+            if legs is not None:
                 if kind != "bend":
                     raise CivilError("unsupported_fitting", "Restrained length applies only to horizontal bends")
-                parts["restraint"] = buried.restrained_length(pressure, area, angle, **_object(restrained, "restrained"))
+                parts["restraint"] = buried.restrained_length(pressure, area, angle, **{**legs, "od_m": od})
             result = _combined("Hydrostatic thrust and restraint", parts,
                                thrust_kn=force["thrust_kn"], fitting=kind, design_pressure_kpa=pressure,
-                               diameter_m=diameter, area_m2=area, pressure_source=source)
+                               outside_diameter_m=od, bore_m=bore, area_m2=area, pressure_source=source)
             if "force_vector_n" in force:
                 result["force_vector_n"] = force["force_vector_n"]
             if source:
@@ -452,6 +506,7 @@ def register_civil_link_tools(mcp) -> None:
             result = entry.get("results", {}).get(source)
             if not isinstance(result, dict):
                 raise CivilError(f"no_{source}_result", f"Run civil_{'thrust_restraint' if source == 'thrust' else 'buried_pipe_check'} first")
+            cc.require_current(result, source)
             envelope = piping_link.civil_to_fea_handoff({**result, "ok": True},
                                                        target_doc_id=target_doc_id, face_selector=face_selector)
             return {**envelope, "next_actions": ["run_fea_static(...): apply the handoff conditions to face_selector; FEA has not been executed"]}
@@ -465,6 +520,7 @@ def register_civil_link_tools(mcp) -> None:
         UNITS: each row retains its original value/limit/units/reference unchanged.
         requirement_ids_by_check maps check name to one requirement ID or an ID list.
         source_key selects an existing stored result (water, gravity, buried, etc.).
+        Rows with pass null were not checked (or did not converge) and are never evidence of a pass.
         No requirement or civil study is edited; returns evidence_by_requirement and
         unmapped rows for explicit req_update use. Failing checks remain failing.
         Refuses no_<source_key>_result, no_check_rows or invalid_check_row; a coupling
@@ -478,6 +534,7 @@ def register_civil_link_tools(mcp) -> None:
             result = entry.get("results", {}).get(source_key)
             if not isinstance(result, dict):
                 raise CivilError(f"no_{source_key}_result", f"Run the {source_key} analysis first")
+            cc.require_current(result, source_key)
             rows = _check_rows(result)
             if not rows:
                 raise CivilError("no_check_rows", "Stored analysis has no civil criterion check rows", source_key=source_key)

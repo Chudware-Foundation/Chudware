@@ -41,7 +41,11 @@
    buckling and flotation. Supply verified OD/wall, long-term stiffness,
    embedment/compaction, wheel-load distribution, groundwater and limit/load
    basis. Do not confuse ring EI per unit axial length with beam EI.
-2. `civil_thrust_restraint` needs fitting geometry, applicable pressure and
+   Buckling uses the soil, water and wheel pressure computed in the same call:
+   give only further external pressure or vacuum. A row with `pass` null was not
+   checked; report it as open, never as passed.
+2. `civil_thrust_restraint` needs fitting geometry, the pipe's outside diameter
+   (never the bore), applicable pressure and
    verified soil bearing/joint restraint data. A stored water pressure is a
    scenario input, not automatically design/surge pressure. Cite force, bearing
    dimensions/restraint length and every applicable returned check.

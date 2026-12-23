@@ -234,3 +234,34 @@ def test_stable_refusals(call, reason):
     with pytest.raises(CivilError) as exc:
         call()
     assert exc.value.reason == reason
+
+
+def test_dipra_buckling_worked_example():
+    # DIPRA, Critical Buckling Pressure for Ductile Iron Pipe (March 2022), pp. 11-12, read in the document:
+    # 36 in class 150, 4 ft cover, water 2 ft above the pipe, E'=400 psi, 10 psi vacuum.
+    # Published: critical 53.344 psi; demand 2.783+0.867+10 = 13.65 psi; safety factor 3.91.
+    psi, inch, ft = 6.894757293168, .0254, .3048
+    wall, mean = .31 * inch, (38.3 - .31) * inch
+    ei = 24e6 * psi * wall ** 3 / 12
+    earth = 120 * 4 / 144 * psi
+    demand = buried.buckling_pressure(earth, 0, 4 * ft, 2 * ft, vacuum_kpa=10 * psi, gamma_water_kn_m3=62.4 * .157087463846246)
+    assert demand["soil_kpa"] / psi == pytest.approx(2.783, abs=.001)
+    assert demand["groundwater_kpa"] / psi == pytest.approx(.867, abs=.001)
+    assert demand["total_kpa"] / psi == pytest.approx(13.65, abs=.005)
+    result = buried.ring_buckling(mean, ei, 400 * psi, 4 * ft, 2 * ft, demand["total_kpa"], fs=2)
+    # DIPRA rounds sqrt(32 E/12) to 8000 and B' to 0.245.
+    assert result["critical_pressure_kpa"] / psi == pytest.approx(53.344, rel=.002)
+    assert result["critical_pressure_kpa"] / demand["total_kpa"] == pytest.approx(3.91, abs=.01)
+
+
+def test_buckling_safety_factor_follows_cover():
+    # NEH 636 chapter 52 p. 52-14, read in the document: 2.5 for h/D > 2, 3.0 for h/D < 2.
+    assert buried.default_buckling_fs(.6, 1.3) == 2.5
+    assert buried.default_buckling_fs(.6, 1.2) == buried.default_buckling_fs(.6, .8) == 3.0
+
+
+def test_deflection_without_a_limit_is_not_checked():
+    result = buried.iowa_deflection(100, 10, 20, .6, e_prime_kpa=2000)
+    row, = result["checks"]
+    assert row["pass"] is None and row["value"] == result["deflection_pct"] and row["limit"] is None
+    assert any("not checked" in w for w in result["warnings"])

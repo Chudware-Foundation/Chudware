@@ -293,3 +293,29 @@ Optional fields below are additive; absent means the stated default.
   stays below critical depth, is solved as inlet control: `outlet_regime` is
   `supercritical_barrel`, `outlet_control_hw_m` and `headloss_m` are null. It used to be refused
   with `partly_full_backwater_required`, which still applies to other low-head cases.
+
+## Amendment 2026-12-22: checks, buried pipe, thrust, storms and volumes (append-only)
+
+- **Check rows (§2):** `pass` may be `null`, meaning *not checked*; `note` then says why. A null
+  row is never a pass. Every row of a result with `converged: false` has `pass: null`.
+  `civil_requirement_evidence` carries the null and the note through. MCP summaries count
+  `checks_failed`, `checks_not_checked` and `checks_total`.
+- **Stored results** carry `result_revision`. Evidence, FEA handoff and `volume_to_elevation`
+  quantities refuse an older one with `stale_civil_result`: run the analysis again.
+- **Gravity:** new rows `node_surcharge` (HGL against the lowest pipe crown) and `node_flooding`
+  (HGL against the rim; null without a rim). The `maximum_depth_ratio` row uses the deepest flow in the
+  reach, including backwater; conduit `depth_ratio` stays the uniform-flow value. New criterion
+  `gravity_min_velocity_full_large_ms` (3 ft/s) applies from 1.2 m (48 in).
+- **Buried pipe:** ring buckling is checked against `external_pressure.total_kpa` = Rw x earth +
+  water above the crown + wheel load + `vacuum_kpa` + `applied_pressure_kpa`. The last is now
+  optional and means *further* external pressure. Without `gw_depth_m` or `hw_m`, groundwater is
+  taken at the ground surface. `buckling_fs` defaults to 2.5, or 3.0 when cover <= 2 OD. The
+  `vertical_deflection` row is always present (null without a limit). With a model conduit,
+  `od_m` or `conduit.outer_diameter_m` is required and locates the crown.
+- **Thrust:** the area is over the outside diameter: `outside_diameter_m`, `restrained.od_m` or a
+  pipe's `outer_diameter_m`; otherwise `outside_diameter_required`. `diameter_m` (bore) never sets
+  the area. Reducers take `outside_diameter2_m`. The result has `outside_diameter_m` and `bore_m`.
+- **SCS storms** use the 6-minute tables. `runoff_hydrograph` convolves at 0.133 Tc or finer and
+  returns ordinates at `dt_s` plus the peak, so `t_s` need not be uniform.
+- **`volume_to_elevation`** is the earthwork to grade the surface to the elevation: ground above it
+  is `cut_m3`, below it `fill_m3`. The signs used to be the other way round.

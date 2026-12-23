@@ -11,6 +11,7 @@ from typing import Any, Optional, Union
 
 from services.civil import culvert as culvert_engine
 from services.civil import criteria, gravity, hydrology, schema, terrain, water
+from services.civil.checks import tally
 from services.civil.errors import CivilError
 from services.mcp import civil_common as cc
 
@@ -30,14 +31,14 @@ def _finish(entry: dict, doc: Optional[str], key: str, result: dict,
 
 
 def _checks_first(result: dict) -> None:
-    """Partition failures before passes; order within either group is not a severity rank."""
-    result["checks"] = sorted(result.get("checks", []), key=lambda row: bool(row["pass"]))
+    """Failures, then rows not checked, then passes; order within a group is not a severity rank."""
+    order = {False: 0, None: 1, True: 2}
+    result["checks"] = sorted(result.get("checks", []), key=lambda row: order[row["pass"]])
 
 
 def _extrema(pressures: list[tuple[str, float, Optional[float]]],
              velocities: list[tuple[str, float, Optional[float]]], checks: list[dict]) -> dict:
-    summary = {"checks_failed": sum(not row["pass"] for row in checks),
-               "checks_total": len(checks)}
+    summary = tally(checks)
     for label, picker in (("min", min), ("max", max)):
         node, value, t = picker(pressures, key=lambda row: row[1]) if pressures else (None, None, None)
         summary.update({f"{label}_pressure_m": value, f"{label}_pressure_kpa":
@@ -140,7 +141,7 @@ def register_civil_hydro_tools(mcp) -> None:
         Returns convergence/residual, pressure extrema with node ids, maximum velocity,
         and failing checks first. detail=True includes every hydraulic-instant node/link table.
         Refuses missing site/network, disconnected nodes, unsupported hydraulics or bad inputs;
-        a non-converged solve is explicitly reported, never called converged.
+        a non-converged solve is explicitly reported, and all its check rows have pass null.
         next_actions: revise failed checks, civil_fire_flow, civil_load.
         """
         def run():
@@ -207,6 +208,8 @@ def register_civil_hydro_tools(mcp) -> None:
         flows maps node/conduit ids to added m3/s. catchment_peaks adds C*i*A at each matching
         catchment outlet; storm supplies intensity_mm_h or idf_table+return_period_yr (Tc used).
         surface_id samples ground for cover, otherwise endpoint rims are used when available.
+        Checks include node_surcharge (HGL above a crown) and node_flooding (above the rim; pass
+        null without a rim); depth ratio uses backwater depth. Sewers of 48 in/1.2 m need 3 ft/s.
         Persists full gravity results in civil_site. Returns extrema, continuity, failing checks
         first and catchment peaks; detail=True adds all node/conduit HGL/EGL and flow tables.
         Gravity summary pressure is HGL minus invert, not pipe-crown gauge pressure.

@@ -349,3 +349,53 @@ def test_explicit_adverse_slope_permission_does_not_invent_uniform_depth():
     assert result["conduits"]["P"]["normal_depth_m"] is None
     assert result["conduits"]["P"]["capacity_m3s"] is None
     assert any("no uniform normal depth" in w for w in result["warnings"])
+
+
+def _rows(result, name):
+    return [row for row in result["checks"] if row["check"] == name]
+
+
+def test_backwater_above_crown_and_rim_fails_its_checks():
+    # Tailwater 2.5 m over a 0.3 m pipe drowns both rims (11 and 12 m).
+    result = gravity.analyze(_network(tailwater=2.5))
+    assert all(node["flooding"] for node in result["nodes"].values())
+    for name in ("node_surcharge", "node_flooding"):
+        assert len(_rows(result, name)) == 2 and all(row["pass"] is False for row in _rows(result, name))
+    ratio, = _rows(result, "maximum_depth_ratio")
+    assert ratio["value"] == 1.0 and ratio["pass"] is False
+    assert any("above the rim at" in w for w in result["warnings"])
+
+
+def test_free_outfall_passes_surcharge_and_flooding():
+    result = gravity.analyze(_network())
+    assert all(row["pass"] is True for name in ("node_surcharge", "node_flooding") for row in _rows(result, name))
+    ratio, = _rows(result, "maximum_depth_ratio")
+    assert ratio["value"] == pytest.approx(result["conduits"]["P"]["depth_ratio"], rel=1e-6)
+
+
+def test_flooding_without_a_rim_is_not_checked():
+    network = _network()
+    network["nodes"][0]["rim"] = None
+    result = gravity.analyze(network)
+    row = next(r for r in _rows(result, "node_flooding") if r["element_id"] == "A")
+    assert row["pass"] is None and "no rim" in row["note"]
+    assert any("Flooding not checked at A" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("diameter,limit_fts", [(42 * .0254, 2.0), (1.2, 3.0), (48 * .0254, 3.0), (60 * .0254, 3.0)])
+def test_large_sewers_need_three_feet_per_second(diameter, limit_fts):
+    # Ten States Standards for Wastewater Facilities (2014) 33.41, read in the document: 2 ft/s flowing
+    # full, and 3 ft/s for sewers 48 in (1200 mm) or larger.
+    slope = (0.76 * .013 / (diameter / 4) ** (2 / 3)) ** 2  # 2.5 ft/s flowing full
+    network = _network(q=.3, slope=slope)
+    network["conduits"][0]["diameter"] = diameter
+    row, = _rows(gravity.analyze(network), "minimum_full_flow_velocity")
+    assert row["value"] == pytest.approx(0.76, rel=1e-6)
+    assert row["limit"] == pytest.approx(limit_fts * .3048) and row["pass"] is (limit_fts == 2.0)
+
+
+def test_design_applies_the_large_sewer_velocity():
+    slope = (0.76 * .013 / (1.2192 / 4) ** (2 / 3)) ** 2
+    with pytest.raises(CivilError) as error:
+        gravity.design_sizes(_network(q=.3, slope=slope), available_diameters=[1.2192])
+    assert error.value.reason == "design_no_feasible_size"

@@ -21,6 +21,7 @@ import warnings as _warnings
 
 import numpy as np
 
+from .checks import withhold
 from .errors import CivilError
 
 _G = 9.80665
@@ -671,6 +672,10 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
     for entry in net.get("epanet_passthrough", []):
         if entry.get("active"):
             warn.append(f"EPANET [{entry['section']}] preserved but not analyzed (non-hydraulic section).")
+    converged = all(s["converged"] for s in timesteps)
+    if not converged:
+        checks = withhold(checks, "Not checked: the hydraulic solution did not converge.")
+        warn.append("No limit was checked, because the solution did not converge.")
     assumptions = ["SI metres and m3/s; Darcy/minor-loss gravity 9.80665 m/s2.",
                    "Hazen–Williams uses EPANET 4.727 US coefficient converted to SI (10.66682948893); low-flow linear gradient.",
                    "Darcy–Weisbach: laminar 64/Re, EPANET Dunlop transition cubic, Swamee–Jain turbulent friction.",
@@ -679,7 +684,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
                    "Default omitted hydraulic options are the aicad.civil/1 contract values.",
                    "Pump multipoint segments extrapolate linearly at curve ends, as in EPANET; one/three-point curves use a power law.",
                    "max_residual is max of energy residual normalized by 1 m and continuity residual normalized by 1 m3/s."]
-    return {"ok": True, "converged": all(s["converged"] for s in timesteps),
+    return {"ok": True, "converged": converged,
             "iterations": sum(s["iterations"] for s in timesteps),
             "max_residual": max(s["max_residual"] for s in timesteps), "timesteps": timesteps,
             "checks": checks, "warnings": warn, "assumptions": assumptions, "method": dict(_METHOD)}

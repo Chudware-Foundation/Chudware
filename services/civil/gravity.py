@@ -14,6 +14,7 @@ from functools import lru_cache
 import math
 from typing import Callable
 
+from .checks import not_checked
 from .errors import CivilError
 
 G = 9.80665
@@ -507,6 +508,24 @@ def _table_value(table, diameter, *, upper=False):
     return selected
 
 
+def _minimum_full_velocity(limits, diameter):
+    from .criteria import LARGE_SEWER_M
+    key = "gravity_min_velocity_full_large_ms" if diameter >= LARGE_SEWER_M - 1e-9 else "gravity_min_velocity_full_ms"
+    return key, limits[key]
+
+
+def _governing_depth_ratio(result, height):
+    """Deepest flow in the reach over its height: uniform flow or backwater, 1 when full."""
+    depths = [result["depth_m"]]
+    critical = result["critical_depth_m"]
+    for hgl, invert in ((result.get("hgl_upstream_m"), result["inlet_invert_m"]),
+                        (result.get("hgl_downstream_m"), result["outlet_invert_m"])):
+        # A steep reach passes through critical depth only at its ends; that is not backwater.
+        if hgl is not None and (hgl - invert > critical + 1e-9 or result["depth_m"] >= critical):
+            depths.append(hgl - invert)
+    return min(1.0, max(depths) / height)
+
+
 def check(network: dict, results: dict, z_at: Callable | None = None, criteria: dict | None = None) -> dict:
     """Profile-driven slope/velocity/size/spacing/cover and crown-drop checks.
 
@@ -530,10 +549,12 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
         minimum = _table_value(limits["gravity_min_slope_by_diameter"], diameter)
         row("minimum_slope", pid, result["slope"], minimum, result["slope"] >= minimum, "gravity_min_slope_by_diameter", "m/m")
         vfull = result["velocity_full_ms"]
-        row("minimum_full_flow_velocity", pid, vfull, limits["gravity_min_velocity_full_ms"], vfull is not None and vfull >= limits["gravity_min_velocity_full_ms"], "gravity_min_velocity_full_ms", "m/s")
+        key, minimum = _minimum_full_velocity(limits, diameter)
+        row("minimum_full_flow_velocity", pid, vfull, minimum, vfull is not None and vfull >= minimum, key, "m/s")
         vmax = max(result["velocity_ms"], vfull or 0)
         row("maximum_velocity", pid, vmax, limits["gravity_max_velocity_ms"], vmax <= limits["gravity_max_velocity_ms"], "gravity_max_velocity_ms", "m/s")
-        row("maximum_depth_ratio", pid, result["depth_ratio"], limits["gravity_max_depth_ratio"], result["depth_ratio"] <= limits["gravity_max_depth_ratio"] and not result.get("exceeds_capacity", False), "gravity_max_depth_ratio", "1")
+        ratio = _governing_depth_ratio(result, height)
+        row("maximum_depth_ratio", pid, ratio, limits["gravity_max_depth_ratio"], ratio <= limits["gravity_max_depth_ratio"] and not result.get("exceeds_capacity", False), "gravity_max_depth_ratio", "1")
         if network.get("kind") in ("sanitary", "combined"):
             if pipe["shape"] != "circular":
                 warnings.append(f"{pid}: sanitary minimum diameter is not defined for a non-circular section.")
@@ -571,6 +592,32 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
                     cover = min(cover, ground - invert - height)
                 travelled += span
         row("minimum_cover", pid, cover, limits["min_cover_m"], cover >= limits["min_cover_m"], "min_cover_m", "m")
+    flooded, surcharged, no_rim = [], [], []
+    for nid, node in nodes.items():
+        state = results.get("nodes", {}).get(nid)
+        if state is None:
+            raise CivilError("not_found", element_id=nid, collection="results.nodes")
+        crowns = [results["conduits"][p]["outlet_invert_m"] + _shape(pipes[p])[2] for p in incoming[nid]]
+        crowns += [results["conduits"][p]["inlet_invert_m"] + _shape(pipes[p])[2] for p in outgoing[nid]]
+        hgl = state["hgl_m"]
+        if crowns:
+            row("node_surcharge", nid, hgl, min(crowns), not state["surcharged"], "hgl_at_or_below_crown", "m")
+        if state["surcharged"]:
+            surcharged.append(nid)
+        if node.get("rim") is not None:
+            row("node_flooding", nid, hgl, node["rim"], not state["flooding"], "hgl_at_or_below_rim", "m")
+        elif node.get("type") != "outfall":
+            no_rim.append(nid)
+            rows.append(not_checked("node_flooding", nid, hgl, None, "m", "hgl_at_or_below_rim", _REFERENCE,
+                                    "Not checked: the node has no rim elevation."))
+        if state["flooding"]:
+            flooded.append(nid)
+    if flooded:
+        warnings.append(f"Water level is above the rim at {', '.join(flooded)}: the network floods at this flow.")
+    if surcharged:
+        warnings.append(f"Water level is above a pipe crown at {', '.join(surcharged)}: those pipes run full under pressure.")
+    if no_rim:
+        warnings.append(f"Flooding not checked at {', '.join(no_rim)}: no rim elevation.")
     for nid in nodes:
         for pin in incoming[nid]:
             for pout in outgoing[nid]:
@@ -611,7 +658,7 @@ def design_sizes(network: dict, flows: dict | None = None, criteria: dict | None
                 continue
             candidate = {**pipe, "diameter": diameter}
             capacity = full_flow_capacity(candidate, slope, n)
-            if capacity["velocity_ms"] < limits["gravity_min_velocity_full_ms"] or capacity["velocity_ms"] > limits["gravity_max_velocity_ms"]:
+            if capacity["velocity_ms"] < _minimum_full_velocity(limits, diameter)[1] or capacity["velocity_ms"] > limits["gravity_max_velocity_ms"]:
                 continue
             try:
                 depth = normal_depth(candidate, qflows[pipe["id"]], slope, n)

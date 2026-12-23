@@ -75,7 +75,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "civil_surface_analyze": {
         "prompt_note": (
             "kind=contours (interval)|slope|profile (polyline)|volume (other_surface_id = bottom; "
-            "positive = fill)|volume_to_elevation|stage_storage (polygon+stages); volume kinds persist "
+            "positive = fill)|volume_to_elevation (ground above = cut)|stage_storage (polygon+stages); volume kinds persist "
             "under earthwork for civil_quantities."
         ),
     },
@@ -125,7 +125,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Steady HGL/EGL screening of a gravity network: flows={node|conduit id: m³/s}; "
             "catchment_peaks=True adds rational peaks (storm intensity/IDF) — never ALSO pass those "
-            "flows. Pass surface_id for terrain cover; screening only, not final code acceptance."
+            "flows. Pass surface_id for terrain cover and node rims for the flooding check; screening "
+            "only, not final code acceptance."
         ),
     },
     "civil_gravity_design": {
@@ -146,7 +147,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², "
             "time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come "
-            "from the user — never invent it; rational gives a peak, not a volume."
+            "from the user — never invent it; rational gives a peak, not a volume. Rainfall steps longer "
+            "than Tc/4 understate the peak; SCS storms want dt_s <= 300."
         ),
     },
     "civil_detention_route": {
@@ -166,14 +168,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "civil_buried_pipe_check": {
         "prompt_note": (
             "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or "
-            "soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed; "
+            "soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed. Buckling "
+            "uses the load computed here; applied_pressure_kpa is only FURTHER external pressure; "
             "conduit/network/surface ids sample cover at ONE station. Next: civil_fea_handoff "
             "source='buried'."
         ),
     },
     "civil_thrust_restraint": {
         "prompt_note": (
-            "Fitting thrust in kPa/m/kN (angle_deg degrees); omitted pressure_kpa reads a stored "
+            "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads a stored "
             "civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction "
             "(global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
         ),
@@ -204,7 +207,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Maps stored check rows of source_key (water, gravity, buried, ...) to requirement ids; "
             "requirement_ids_by_check maps each check name to one id or a list. Edits nothing — "
-            "attach the evidence with req_update, and a failing row stays failing."
+            "attach the evidence with req_update; a failing row stays failing, and pass null means not checked."
         ),
     },
     "civil_quantities": {
