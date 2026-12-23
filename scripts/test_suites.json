@@ -91,6 +91,7 @@
       "mesh_shape",
       "mesher_advanced",
       "mesher_contact",
+      "mesher_contact_reduced",
       "mesher_thin_parts",
       "modal",
       "overlay_surface",
@@ -232,6 +233,9 @@
       "test_ipc_transport_win"
     ],
     "mesher_contact": [
+      "test_mesher_advanced"
+    ],
+    "mesher_contact_reduced": [
       "test_mesher_advanced"
     ],
     "mesher_thin_parts": [

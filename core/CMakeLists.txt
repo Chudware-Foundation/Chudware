@@ -392,6 +392,7 @@ add_library(chudware_sim STATIC
   sim/tunnel_run.cpp
   sim/flow_run.cpp
   sim/pipe_flow.cpp
+  sim/pipe_fv.cpp
   sim/sim_cache.cpp
   sim/sim_cancel.cpp
   sim/spice_sweep.cpp)
@@ -1632,6 +1633,14 @@ if(CHUDWARE_WITH_OCCT)
     # solve 150k-420k element models, which the 2017 Intel iMac runner cannot finish in 900 s.
     set_tests_properties(mesher_advanced mesher_contact mesher_thin_parts PROPERTIES
       PROCESSORS 2 TIMEOUT 3600 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    # The reduced plate that builds without CHOLMOD run was once answered where the full one
+    # was refused.
+    if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
+      add_test(NAME mesher_contact_reduced COMMAND test_mesher_advanced
+        "-tc=contact: a sub-mm interface*" "-sc=an 8 GiB*,a plate pushed off its seat*")
+      set_tests_properties(mesher_contact_reduced PROPERTIES PROCESSORS 2 TIMEOUT 900
+        ENVIRONMENT "CHUDWARE_FEA_SOLVER=ldlt" ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    endif()
     # A propeller guard case needs most of its time limit even with the machine to itself.
     set_tests_properties(mesher_thin_parts PROPERTIES RUN_SERIAL TRUE)
 
@@ -2885,7 +2894,7 @@ if(TARGET test_nsolve)
   if(NOT CHUDWARE_DEVELOPER_BUILD)
     foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
             import_roundtrip export_assembly insert_component interference mesh_reference
-            simulate_motion cam_extract)
+            simulate_motion cam_extract parts_place)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()

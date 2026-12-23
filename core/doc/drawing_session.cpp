@@ -1724,6 +1724,15 @@ json drawing_whole_circle(const json& geom, const TopoDS_Edge& edge) {
                 {"closed", std::fabs(span - 2.0 * CHUDWARE_PI) < 1e-6}};
 }
 
+// Whether two places in a view are one in the model, whatever the view's scale. The holes of two bolted parts can be a few ten-thousandths of a mm apart.
+bool drawing_same_place(const json& geom, double ax, double ay, double bx, double by) {
+    return std::hypot(ax - bx, ay - by) < 0.01 * std::fabs(geom.value("scale", 1.0));
+}
+
+bool drawing_same_size(const json& geom, double ar, double br) {
+    return std::fabs(ar - br) < 1e-4 * std::fabs(geom.value("scale", 1.0));
+}
+
 // The full circles of sheet radius `radius` in a view, one for each place. A through hole's two
 // rims share one centre and count once, while a pattern of N holes counts N. A circle that
 // something covers in part counts too. `covered`: those in the model that the view does not show.
@@ -1731,17 +1740,17 @@ int count_view_holes(const json& geom, const std::vector<TopoDS_Shape>& shapes, 
                      int* covered = nullptr) {
     std::vector<std::array<double, 2>> centers;
     const auto add = [&](const json& circle) {
-        if (std::fabs(circle.value("radius", 0.0) - radius) >= 1e-4) return;
+        if (!drawing_same_size(geom, circle.value("radius", 0.0), radius)) return;
         const double x = circle["center"][0].get<double>(), y = circle["center"][1].get<double>();
         if (std::none_of(centers.begin(), centers.end(), [&](const std::array<double, 2>& c) {
-                return std::hypot(c[0] - x, c[1] - y) < 1e-3; }))
+                return drawing_same_place(geom, c[0], c[1], x, y); }))
             centers.push_back({x, y});
     };
     const bool cuts = drawing_cuts_model(geom);
     for (const json& arc : geom.value("arcs", json::array())) {
         if (arc.value("closed", false)) { add(arc); continue; }
         const json src = arc.value("src", json());
-        if (cuts || std::fabs(arc.value("radius", 0.0) - radius) >= 1e-4 || !src.is_object() ||
+        if (cuts || !drawing_same_size(geom, arc.value("radius", 0.0), radius) || !src.is_object() ||
             src.value("kind", std::string()) != "edge") continue;
         const json whole = drawing_whole_circle(
             geom, drawing_model_edge(shapes, src.value("body", 0), src.value("edge_id", 0)));
@@ -2001,8 +2010,8 @@ std::vector<json> drawing_pitch_holes(const json& geom, const json& ann) {
         if (std::fabs(std::hypot(x - cx, y - cy) - r) > 0.002 * r + 1e-3) continue;
         std::vector<json>& equal = by_size[std::llround(arc.value("radius", 0.0) * 1e3)];
         if (std::none_of(equal.begin(), equal.end(), [&](const json& hole) {
-                return std::hypot(hole["center"][0].get<double>() - x,
-                                  hole["center"][1].get<double>() - y) < 1e-3; }))
+                return drawing_same_place(geom, hole["center"][0].get<double>(),
+                                          hole["center"][1].get<double>(), x, y); }))
             equal.push_back(arc);
     }
     for (const auto& [size, equal] : by_size) {
@@ -4928,7 +4937,7 @@ std::vector<Circ> view_circles(const json& geom) {
         if (r < 0.05) continue;
         bool dup = false;
         for (const Circ& c : out)
-            if (std::hypot(c.cx - cx, c.cy - cy) < 1e-4 && std::fabs(c.r - r) < 1e-4) {
+            if (drawing_same_place(geom, c.cx, c.cy, cx, cy) && drawing_same_size(geom, c.r, r)) {
                 dup = true;
                 break;
             }
@@ -5097,7 +5106,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
     std::vector<Centre> centres;
     auto centre_idx = [&](double cx, double cy) -> int {
         for (size_t i = 0; i < centres.size(); ++i)
-            if (std::hypot(centres[i].cx - cx, centres[i].cy - cy) < 1e-3) return (int)i;
+            if (drawing_same_place(geom, centres[i].cx, centres[i].cy, cx, cy)) return (int)i;
         return -1;
     };
     for (const Circ& c : circles) {
@@ -5124,7 +5133,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
     for (const Circ& c : circles) {
         bool merged = false;
         for (DiaGroup& g : groups)
-            if (std::fabs(g.r - c.r) < 1e-4) {
+            if (drawing_same_size(geom, g.r, c.r)) {
                 g.members.push_back(c);
                 merged = true;
                 break;

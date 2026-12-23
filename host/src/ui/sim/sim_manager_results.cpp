@@ -102,7 +102,10 @@ void SimManager::applyResultField(AppState &st, Study &s) {
       return st.activeScalarField == field.chunk;
     });
   };
-  if (s.type == StudyType::Static && !supports(kStaticFields))
+  if (s.type == StudyType::Static &&
+      (!supports(kStaticFields) ||
+       (lowIsBad(st.activeScalarField) &&
+        (!draftNote(s).empty() || !loosenote::noSafetyFactor(s.resultSummary).empty()))))
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
     st.activeScalarField = loosenote::noSafetyFactor(s.resultSummary).empty() ? "fatigue_fos"
@@ -617,6 +620,8 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
   if ((!s.summary.empty() || !s.warnings.empty()) && !savedresult::noResult(s.summary)) {
     kit::inlineStatus(s.summary.empty() ? "This study was solved earlier."
                                         : ("Last run: " + s.summary).c_str(), kit::Tone::Neutral);
+    if (savedresult::old(s.resultVersion))
+      kit::inlineStatus(savedresult::kOldResult, kit::Tone::Warn);
     drawEngineWarnings(s.warnings);
     if (isFlowFamily(s.type))
       drawFlowNotes(s, true);
@@ -966,6 +971,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const auto fosRest = loosenote::elsewhere(sm, sm.contains(fosKey) ? fosKey : "min_fos");
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
+  // Contact on linear elements: the engine sends no safety factor and says why.
+  const std::string draft = draftNote(s);
   const double vmMpa = isStatic ? num("max_von_mises_mpa", 0.0) : 0.0;
   // The solver caps every factor of safety at 15 (fea_run clamp_fos); a value
   // at the cap means "15 or more", never a computed 15.
@@ -1003,9 +1010,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     if (isStatic) {
       const bool fails = fosLoose ? fosRest && *fosRest < 1.0 : fosFail;
       status = fails ? kit::Status::Failed
-               : adaptShort || fosLoose ? kit::Status::Retry
-                                        : kit::Status::Done;
-      if (fos > 0.0) {
+               : adaptShort || fosLoose || !draft.empty() ? kit::Status::Retry
+                                                          : kit::Status::Done;
+      if (!draft.empty()) {
+        chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
+        verdict = "No safety factor from this mesh.";  // the warning below says why
+      } else if (fos > 0.0) {
         chips.push_back({fosLoose ? "Min FoS, on a loose element" : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
                          fosLoose ? kit::Tone::Warn : fosFail ? kit::Tone::Err : kit::Tone::Ok,
@@ -1371,7 +1381,7 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       std::vector<const char *> labels;
       for (int i = 0; i < n; ++i)
         if (flow ? flowFieldPresent(s.flowFields, arr[i].chunk)
-                 : loosenote::noSafetyFactor(s.resultSummary).empty() ||
+                 : (draftNote(s).empty() && loosenote::noSafetyFactor(s.resultSummary).empty()) ||
                        !lowIsBad(arr[i].chunk)) {
           idx.push_back(i);
           labels.push_back(arr[i].label);

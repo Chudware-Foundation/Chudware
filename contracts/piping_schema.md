@@ -530,3 +530,34 @@ below its material's Table A-1 minimum temperature. `not_checked` lists what the
 - **Joint factor.** The app writes `spec_inputs.joint_factor` as null for "by material", or a number
   with `joint_factor_set: true` for a chosen one. 1.0 without that flag was written by an app whose
   default was 1.0; it is read as "by material".
+
+## 10. Amendment 2026-12-22: `sim_run_pipe_flow` results
+
+Added: `total_loss_pa` (total-pressure loss between the end planes; `dp_pa` is the static drop
+and differs from it where the area changes), `outlet_area_mm2`, `section_area_mm2 {min, max}` along
+the path, `dp_run_ends_pa` (built-in solver: the drop between the run's own end planes, while
+`dp_pa` counts the last fitting's whole loss, also the part in the pipe after the run), and
+`accuracy {rating, dp_error_pct, basis}`. Ratings: `verified`, `approximate`,
+`unchecked` (solved outside the range compared with references: `dp_error_pct` is null and
+`outside_checked_range` is among the warnings), `transitional`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional params:
+`probe_points` -> `probes`; `shells_stl_path` (writes the solved fluid volume); `survey` (measures
+the bore and the 1-D estimates only; rated `not_converged`, no loss). A solve that has not settled is refused with reason `not_converged`;
+the refusal carries `steps`, `voxels`, `reynolds`, `regime` and `provenance`, and no pressure drop. Warning
+`may_read_low`: a laminar bend in a bore that is not round, whose drop can read about 10 % too low.
+`roughness_mm` now acts on the 3-D wall.
+
+Removed: `bend_loss_band`, `simulated_reynolds`, and `provenance.{collision,tau}`; they described
+the lattice solver this method no longer uses. `provenance.engine` is `cpp-fv-internal`, or
+`openfoam-internal` for turbulent bends and area changes solved by OpenFOAM (those results carry
+no `pressure_profile`).
+
+Turbulent flow through anything but a straight constant duct is refused by the built-in solver with
+`openfoam_required` (plus `reynolds`, and `one_d_estimate_pa` when a run was given).
+
+`verified` is given only to a case with a reference check, and `dp_error_pct` covers the worst
+result found in its range. OpenFOAM results add `accuracy.fitting_loss_error_pct [low, high]`, the
+error found for the fitting's own loss, and `leg_friction_error_pct`, the doubt about the friction
+of the pipe added after the fitting, in % of `total_loss_pa` (included in `dp_error_pct` and in
+`K_range`). A loss too small against that doubt is `unchecked` with `loss_too_small_to_resolve`. `piping_fitting_k_cfd` accepts `verified` and `approximate`
+solves; each point carries `rating` and `K_range [low, high]`, and the result and
+`k_model.provenance` carry `accuracy {rating, K_range [{re, low, high}]}`.

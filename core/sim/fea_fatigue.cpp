@@ -246,6 +246,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         {"error", std::string("fatigue: static threw: ") + e.what()}};
         }
         if (!st.value("ok", false)) return st;  // propagate {ok:false,error}
+        if (st["summary"].contains("draft"))  // contact on linear elements
+            return json{{"ok", false}, {"error", "fatigue: " + st["summary"]["draft"].get<std::string>()}};
         if (post_job.cancelled())
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};
         // A life comes from this stress alone, so without a valid stress there is none.

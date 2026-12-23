@@ -235,6 +235,15 @@ The piping tools' pre-existing top-level fields (`solve`, `boundary_cfd`, `step_
 `cfd`, `dp_1d_kpa`, `dp_3d_kpa`, `verdict`, …) are unchanged — the envelope is a
 conformance overlay, not a replacement.
 
+### 6.1 Amendment 2026-12-22: the CFD side is an internal-flow solve
+
+`piping_cfd_handoff` solves the flow inside the bore of one run with `run_pipe_flow`, and both
+envelopes name `"tool": "run_pipe_flow"` for the CFD study (the examples above show the former
+`run_cfd_flow`, a wind tunnel around the bore solid). `piping_verify_cfd` compares
+`cfd_result.total_loss_pa`, refuses a result without it, and answers `INCONCLUSIVE` with
+`pass:false` when `cfd_result.accuracy.rating` is not `verified` or the solve did not converge.
+The envelope fields are unchanged.
+
 ## 7. Helper library (executable form)
 
 `services/mcp/simhandoff.py` — no FastMCP/engine imports; pure builders + validator so

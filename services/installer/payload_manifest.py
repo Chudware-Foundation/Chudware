@@ -720,8 +720,12 @@ def verify_manifest_payload(
         kind_for_path=lambda relative: kinds[relative],
     )
     actual_rows = [snapshot.manifest_row() for snapshot in snapshots]
-    if actual_rows != rows:
-        raise PayloadManifestError("payload files do not match the signed manifest")
+    changed = [f"{row['path']} (listed {row['size']} bytes, found {actual['size']})"
+               for row, actual in zip(rows, actual_rows) if row != actual]
+    if changed or len(actual_rows) != len(rows):
+        raise PayloadManifestError(
+            f"payload files do not match the signed manifest: {', '.join(changed[:20])}"
+        )
     # Every snapshot above is already self-consistent (the bytes hashed are proven unchanged
     # while they were read), so a second hash pass here would prove nothing new; callers
     # re-verify with verify_snapshot after they consume the payload. Only the file set is left.

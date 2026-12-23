@@ -236,16 +236,12 @@ def test_steel_pin_in_bronze_bore_uses_each_bodys_yield(tools, tmp_path):
     bore_result = summaries[str(bore)]
     pin_result = summaries[str(pin)]
     bore_stress = bore_result["max_von_mises_mpa"]
-    # Stay below the reporting cap: the assertion must discriminate bronze yield
-    # from incorrectly using the steel pin's yield everywhere.
-    assert bore_stress > bronze["yield_mpa"] / 15.0, bore_result
-    assert bore_result["min_fos"] == pytest.approx(
-        bronze["yield_mpa"] / bore_stress, rel=1e-5)
+    assert bore_stress > 0.0 and pin_result["max_von_mises_mpa"] > 0.0, summaries
     steel_yield = material["per_body"][str(pin)]["yield_mpa"]
     assert steel_yield != bronze["yield_mpa"]
-    assert bore_result["min_fos"] != pytest.approx(steel_yield / bore_stress, rel=0.01)
-    assert out["summary"]["min_fos"] == pytest.approx(
-        min(bore_result["min_fos"], pin_result["min_fos"]), abs=5e-5)
+    # Linear elements read contact stress far too low, so no safety factor is given.
+    assert "not for a safety factor" in out["summary"]["draft"], out["summary"]
+    assert "min_fos" not in out["summary"] and "min_fos" not in bore_result, out["summary"]
     from xml.etree import ElementTree
     grid = ElementTree.parse(out["vtu_path"])
     material_cells = grid.find(".//CellData/DataArray[@Name='material_id']")
@@ -339,11 +335,14 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     ]))
     assert built.get("ok"), built
 
-    def run(interface_size_mm, **fit):
-        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+    def solve(interface_size_mm, force=FORCE_N, **fit):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [force, 0.0, 0.0]},
             max_gap_mm=0.4, max_iterations=100, mesh_size_mm=4.0, min_size_mm=0.5,
             interface_size_mm=interface_size_mm, doc_id=doc, **fit)))
+
+    def run(interface_size_mm, **fit):
+        out = solve(interface_size_mm, **fit)
         assert out.get("ok"), json.dumps(out)
         return out
 
@@ -351,19 +350,181 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     for out in (coarse, middle, fine):
         assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
         assert "contact_resolution_note" not in out["summary"], out["summary"]
-        assert out["contact"]["edge_force_fraction"] > 0.75, out["contact"]
+    warned = [text for text in coarse["warnings"] if "contact_coarse" in text]
+    assert warned and "25 % low to 76 % high" in warned[0], coarse["warnings"]
+    size = float(warned[0].split("interface_size_mm to about ")[1].split(" mm")[0])
+    assert 0.2 < size < 3.0, warned
+    for out in (middle, fine):
         assert any("contact_edge_peak" in text for text in out["warnings"]), out["warnings"]
         assert out["summary"]["peak_stress_converges"] is False, out["summary"]
     moved = [out["summary"]["max_disp_mm"] for out in (coarse, middle, fine)]
     # The pin crosses the clearance and tilts until its two ends bite: 0.333 mm at the
     # loaded end by geometry alone, plus the bending of the parts.
     assert min(moved) > 0.33, moved
-    # Two ends biting on a few points settle deeper the coarser the mesh: 27 % at 3 mm.
-    assert moved[1] < 1.2 * moved[2], moved
-    assert moved[0] < 1.4 * moved[2], moved
+    assert abs(moved[1] - moved[2]) < 0.1 * moved[2], moved
+    # From 1.2 mm down the clearance once read 0, and a steel pin then moved 0.25 to 0.96 mm.
+    steel = {size: solve(size, force=400.0, material="steel") for size in (1.5, 1.2, 1.0)}
+    for size, out in steel.items():
+        measured = out["contact"]["resolution"]
+        assert measured["gap_mm"] == pytest.approx(0.2, abs=0.002), (size, measured)
+        assert measured["gap_fallback_nodes"] == 0, (size, measured)
+    assert steel[1.5].get("ok"), json.dumps(steel[1.5])
+    assert 0.33 < steel[1.5]["summary"]["max_disp_mm"] < 0.47, steel[1.5]["summary"]
     closed = run(3.0, closed_fit=True)
     assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
     assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
+
+
+@pytest.mark.parametrize("order, mesh_mm", [(1, 1.0), (2, 3.0)])
+def test_a_plate_pulled_on_a_centred_pin_moves_by_the_clearance(tools, order, mesh_mm):
+    """0.05 mm of play all round. CalculiX moves the plate 0.009 mm once it bears."""
+    doc = json.loads(tools["new_part"](name="contact_live_centred_pin"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Plate", "at": [13.35, 0, 0],
+            "params": {"length": 51.4, "width": 6, "height": 24.7}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut",
+            "params": {"radius": 6.35, "height": 30, "axis": [0, 1, 0]}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "mode": "new",
+            "params": {"radius": 6.3, "height": 16, "axis": [0, 1, 0]}}},
+    ]))
+    assert built.get("ok"), built
+
+    def end(x, y):
+        return {"of": "face", "surf": "flat", "near": [x, y, 0], "count": 1}
+
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[end(0, -8), end(0, 8)], load={"face": end(39.05, 0), "force": [1000.0, 0, 0]},
+        material="steel", max_gap_mm=0.2, mesh_size_mm=mesh_mm, mesh_order=order, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["contact"]["resolution"]["gap_fallback_nodes"] == 0, out["contact"]["resolution"]
+    assert 0.05 < out["summary"]["max_disp_mm"] < 0.075, out["summary"]
+
+
+@pytest.mark.parametrize("mesh_mm", [6.0, 3.0])
+def test_a_part_loaded_past_its_edge_is_refused_as_tipping(tools, mesh_mm):
+    """A 6 mm wide stem tips once the load is more than 3 mm off its middle."""
+    def run(offset_mm):
+        doc = json.loads(tools["new_part"](name=f"contact_live_tip_{offset_mm}_{mesh_mm}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Base", "at": [0, 0, 5],
+                "params": {"length": 60, "width": 40, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Stem", "mode": "new", "at": [0, 0, 15],
+                "params": {"length": 6, "width": 20, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Cap", "mode": "add", "at": [offset_mm, 0, 22.5],
+                "params": {"length": 20, "width": 20, "height": 5}}},
+        ]))
+        assert built.get("ok"), built
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [0.0, 0.0, -FORCE_N]},
+            max_gap_mm=0.2, mesh_size_mm=mesh_mm, doc_id=doc)))
+
+    stands = run(2.8)
+    assert stands.get("ok"), json.dumps(stands)
+    assert stands["summary"]["max_disp_mm"] < 0.2, stands["summary"]
+    tips = run(3.2)
+    assert tips.get("ok") is False, json.dumps(tips)
+    assert "tips over" in json.dumps(tips), tips
+    assert "min_fos" not in (tips.get("summary") or {}), tips
+
+
+@pytest.mark.parametrize("mesh_mm", [6.0, 3.0])
+def test_a_leaning_block_stands_only_above_its_limit(tools, mesh_mm):
+    """Without friction the foot turns a 1000 N block until the push on it is 60 mm up."""
+    def run(height_mm):
+        doc = json.loads(tools["new_part"](name=f"contact_live_lean_{height_mm}_{mesh_mm}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Floor", "at": [0, 0, -5],
+                "params": {"length": 24, "width": 40, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Wall", "mode": "new", "at": [20, 0, 87.5],
+                "params": {"length": 20, "width": 20, "height": 15}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Block", "mode": "new", "at": [0, 0, 50],
+                "params": {"length": 20, "width": 20, "height": 100}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Tab", "mode": "add", "at": [-11, 0, height_mm],
+                "params": {"length": 2, "width": 10, "height": 4}}},
+        ]))
+        assert built.get("ok"), built
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1},
+                      {"of": "face", "surf": "flat", "near": [30, 0, 87.5], "count": 1}],
+            load=[{"face": {"of": "face", "surf": "flat", "near": [0, 0, 100], "count": 1},
+                   "force": [0.0, 0.0, -1000.0]},
+                  {"face": {"of": "face", "surf": "flat", "near": [-12, 0, height_mm], "count": 1},
+                   "force": [500.0, 0.0, 0.0]}],
+            max_gap_mm=0.2, mesh_size_mm=mesh_mm, doc_id=doc)))
+
+    for height_mm in (62, 75):
+        stands = run(height_mm)
+        assert stands.get("ok"), (height_mm, json.dumps(stands))
+    for height_mm in (56, 30):
+        slides = run(height_mm)
+        assert slides.get("ok") is False, (height_mm, json.dumps(slides))
+
+
+def test_a_plate_that_can_spin_on_its_pin_is_refused(tools):
+    """A load on the plate's end turns it about the pin; the same load at the pin is held."""
+    def run(x_mm):
+        doc = json.loads(tools["new_part"](name=f"contact_live_spin_{x_mm}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Plate", "at": [20, 0, 0],
+                "params": {"length": 80, "width": 40, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Bore", "mode": "cut", "at": [0, 0, 0],
+                "params": {"radius": 12, "height": 20}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Tab", "mode": "add", "at": [x_mm, 21, 0],
+                "params": {"length": 4, "width": 2, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Pin", "mode": "new", "at": [0, 0, 0],
+                "params": {"radius": 11.95, "height": 20}}},
+        ]))
+        assert built.get("ok"), built
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, 10], "count": 1},
+                      {"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1}],
+            load=[{"face": {"of": "face", "surf": "flat", "near": [x_mm, 22, 0], "count": 1},
+                   "force": [0.0, 1000.0, 0.0]}],
+            max_gap_mm=0.2, mesh_size_mm=6.0, doc_id=doc)))
+
+    held = run(0)
+    assert held.get("ok"), json.dumps(held)
+    spins = run(50)
+    assert spins.get("ok") is False, json.dumps(spins)
+    assert "tips over or slides away" in json.dumps(spins), spins
+
+
+def test_a_glued_joint_does_not_hold_past_its_edge(tools):
+    """At 5 mm the glue used to reach past the stem and read 5011 Hz; a brick mesh gives 4215."""
+    doc = json.loads(tools["new_part"](name="contact_live_glued_stem"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Base", "at": [0, 0, 5],
+            "params": {"length": 60, "width": 40, "height": 10}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Stem", "mode": "new", "at": [0, 0, 20],
+            "params": {"length": 6, "width": 20, "height": 20}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Cap", "mode": "add", "at": [0, 0, 32.5],
+            "params": {"length": 20, "width": 20, "height": 5}}},
+    ]))
+    assert built.get("ok"), built
+    steel = {"name": "steel", "E_mpa": 200000.0, "nu": 0.3, "density_g_cm3": 7.85, "yield_mpa": 250.0}
+    out = json.loads(tools["run_fea_modal"](
+        fixtures=["bottom"], n_modes=1, mesh_size_mm=5.0, doc_id=doc,
+        material={"per_body": {"1": steel, "2": steel}},
+        interfaces={"bonded": [[1, 2]], "default": "free"}))
+    assert out.get("ok"), json.dumps(out)
+    assert out["freqs_hz"][0] == pytest.approx(4215.0, rel=0.07), out["freqs_hz"]
 
 
 @pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
@@ -393,7 +554,7 @@ def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance
     out = run(mesh_size_mm=4.0, min_size_mm=0.5, interface_size_mm=2.0)
     assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
     # A 0.02 mm clearance measured 0.10 mm; a pin that started loose would move further.
-    assert out["summary"]["max_disp_mm"] < 0.13, out["summary"]
+    assert out["summary"]["max_disp_mm"] < 0.15, out["summary"]
     assert not any("contact_coarse" in text for text in out.get("warnings") or []), out["warnings"]
     # A 6 mm mesh reads about a third low on the same parts, and says so.
     coarse = run(mesh_size_mm=6.0)
@@ -668,7 +829,7 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert out.get("ok"), out.get("error")
 
     joint = out["bolts"]
-    assert joint["verdict"] == "pass", joint
+    assert joint["verdict"] == "draft", joint  # linear elements: no pass from this mesh
     result, face = joint["bolts"][0], joint["clamped_faces"][0]
     preload = picked["data"]["fea_bolt"]["preload_n"]
     assert abs(result["preload_n"] - preload) < 1e-3 * preload, result

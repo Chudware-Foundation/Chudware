@@ -481,7 +481,8 @@ void SimManager::finishTopologyRun(AppState &st, Study &s, const std::string &ow
       {"finished_utc", unixNow()},
       {"settings", meta.settings},
       {"source", {{"geometry_key", meta.geometryKey}, {"setup_key", meta.setupKey}}},
-      {"result", std::move(result)}};
+      {"result", std::move(result)},
+      {"result_version", savedresult::kResultVersion}};
   if (!s.topo.contains("runs") || !s.topo["runs"].is_array())
     s.topo["runs"] = nlohmann::json::array();
   s.topo["runs"].push_back(std::move(record));
@@ -1137,6 +1138,12 @@ void SimManager::drawTopologyResults(AppState &st, Study &s) {
                topoSetupKeyNow_)
     kit::inlineStatus("The setup was edited after the latest run; run again to see its effect.",
                       kit::Tone::Info);
+  if (const nlohmann::json *run = topoFindRun(runs, topoResultsView_.selectedRunId);
+      topoResultsView_.compareMode
+          ? std::any_of(runs.begin(), runs.end(),
+                        [](const nlohmann::json &r) { return savedresult::old(savedresult::version(r)); })
+          : run && savedresult::old(savedresult::version(*run)))
+    kit::inlineStatus(savedresult::kOldResult, kit::Tone::Warn);
   if (const nlohmann::json *run = topoFindRun(runs, topoResultsView_.selectedRunId);
       run && !topoResultsView_.compareMode)
     drawEngineWarnings(sim::jarr(topoObj(*run, "result"), "warnings"));

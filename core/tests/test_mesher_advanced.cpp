@@ -40,6 +40,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom_Curve.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -707,10 +708,12 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     // fixture's plate envelope and axial extent; radius, clearance, curvature
     // and sub-mm delivery stay unchanged. CHUDWARE_FEA_SOLVER=ldlt replays it on Linux.
     const bool compact = scalar_direct && !limited;
-    const double plate_x = compact ? 22.0 : 30.0;
+    // The reduced plate is symmetric about the bore, so its load is centred over the pin: a
+    // load beside the pin's axis turns the plate, and that study is refused.
+    const double plate_x = compact ? 24.0 : 30.0;
     const double wall = compact ? 1.0 : 6.0, plate_z = compact ? 16.0 : 24.0;
     const double bore_r = 6.35, pin_r = 6.0;  // 0.35 mm radial clearance
-    const double bore_x = compact ? 8.0 : 9.0, bore_z = plate_z / 2.0;
+    const double bore_x = compact ? 12.0 : 9.0, bore_z = plate_z / 2.0;
     TopoDS_Shape plate =
         BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), plate_x, wall, plate_z).Shape();
     const TopoDS_Shape bore =
@@ -736,7 +739,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     builder.MakeCompound(assembly);
     builder.Add(assembly, plate);
     builder.Add(assembly, pin);
-    const std::string step = write_step(assembly, "contact_bore");
+    const std::string step = write_step(assembly, compact ? "contact_bore_reduced" : "contact_bore");
 
     // Fixture: both flat ends of the pin (a disc grid inside r = pin_r, so every
     // point lands on the face and not past its rim).
@@ -755,7 +758,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     const json load =
         off_seat ? plane_grid_z(plate_x - 10.0, plate_x, 0.0, wall, plate_z)
                  : plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
-    const double requested = 0.35, force = 250.0 * wall;
+    const double requested = limited ? 0.32 : 0.35, force = 250.0 * wall;
     json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/off_seat ? force : -force);
     study["contact"] = json{{"enabled", true},
                             {"max_gap_mm", 0.4},
@@ -792,11 +795,9 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     if (off_seat) {
         REQUIRE_FALSE(r.value("ok", true));
         CHECK_FALSE(r.contains("summary"));
-        // Whether the active set settles is chance; neither outcome may pass as an answer.
+        // Refused by the statics, not because the active set happened not to settle.
         const std::string error = r.value("error", "");
-        CHECK_MESSAGE((error.find("not held against this load") != std::string::npos ||
-                       error.find("active set did not settle") != std::string::npos),
-                      error);
+        CHECK_MESSAGE(error.find("not held against this load") != std::string::npos, error);
         return;
     }
     if (limited) {
@@ -847,6 +848,44 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("load_path").at("carried_n").get<double>() ==
           doctest::Approx(force).epsilon(0.01));
     CHECK(r.at("summary").at("max_disp_mm").get<double>() < 0.1);
+}
+
+TEST_CASE("contact: a node off its own round face still reads the true gap") {
+    // Seats of radius 6.35 with a part 0.05 mm smaller in the middle. The nodes of a curved
+    // face may lie on the chord between two others, 0.06 mm inside it: more than the gap.
+    const double seat = 6.35, gap = 0.05;
+    TopoDS_Shape inner, outer = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, -10), 20, 20, 20).Shape();
+    SUBCASE("cylinder") {
+        const gp_Ax2 low(gp_Pnt(0, 0, -11), gp_Dir(0, 0, 1));
+        inner = BRepPrimAPI_MakeCylinder(low, seat - gap, 22).Shape();
+        outer = BRepAlgoAPI_Cut(outer, BRepPrimAPI_MakeCylinder(low, seat, 22).Shape()).Shape();
+    }
+    SUBCASE("sphere") {
+        inner = BRepPrimAPI_MakeSphere(seat - gap).Shape();
+        outer = BRepAlgoAPI_Cut(outer, BRepPrimAPI_MakeSphere(seat).Shape()).Shape();
+    }
+    TopoDS_Compound assembly;
+    BRep_Builder builder;
+    builder.MakeCompound(assembly);
+    builder.Add(assembly, outer);
+    builder.Add(assembly, inner);
+    const std::string step = write_step(assembly, "round_gap");
+    std::string note;
+    const auto probe = detail::make_cad_gap_probe(step, 1.0, note,
+                                                  [](int node) { return node < 100 ? 1 : 2; });
+    REQUIRE_MESSAGE(probe, note);
+    int node = 0;
+    for (const double seat_off : {0.0, -0.06})
+        for (const double inner_off : {0.0, -0.06, 0.04}) {
+            CAPTURE(seat_off);
+            CAPTURE(inner_off);
+            const double on_seat[3] = {seat + seat_off, 0.0, 0.0};
+            const double on_inner[3] = {seat - gap + inner_off, 0.0, 0.0};
+            double read = -1.0;
+            REQUIRE(probe->pair_gap_mm(node, on_seat, 100 + node, on_inner, read));
+            CHECK(read == doctest::Approx(gap).epsilon(0.001));
+            ++node;
+        }
 }
 
 TEST_CASE("thin fins retain the full base and cooling faces at default fineness") {

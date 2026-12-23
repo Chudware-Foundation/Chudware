@@ -709,7 +709,7 @@ void SimManager::beginExportPrep(
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, docId, s);
   clearMeshPreview();
   resultShown_ = false;
@@ -1897,7 +1897,7 @@ void SimManager::drainSimClientJob(AppState &st) {
             vm <= 0.0 ||
             !finiteNumber(s.resultSummary, "max_disp_mm", disp) ||
             disp <= 0.0 ||
-            (loosenote::noSafetyFactor(s.resultSummary).empty() &&
+            (draftNote(s).empty() && loosenote::noSafetyFactor(s.resultSummary).empty() &&
              (!finiteNumber(s.resultSummary, "min_fos", fos) || fos <= 0.0))) {
           rejectResult(
               "static solver returned zero or non-finite response fields");
@@ -1960,10 +1960,12 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary = "Max von Mises " + mpa(sm.value("max_von_mises_mpa", 0.0)) +
                     rest("max_von_mises_mpa", mpa) + " \xc2\xb7 max displacement " +
                     mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
-                    " \xc2\xb7 min FoS ";
+                    " \xc2\xb7 ";
         const std::string noFos = loosenote::noSafetyFactor(sm);
-        s.summary += noFos.empty() ? fosText(sm.value("min_fos", 0.0)) + rest("min_fos", fosText)
-                                   : noFos;
+        s.summary += !noFos.empty()          ? "min FoS " + noFos
+                     : !draftNote(s).empty() ? std::string("coarse mesh, no safety factor")
+                                             : "min FoS " + fosText(sm.value("min_fos", 0.0)) +
+                                                   rest("min_fos", fosText);
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
@@ -1983,7 +1985,10 @@ void SimManager::drainSimClientJob(AppState &st) {
       bool adaptUnproven = false;
       switch (s.type) {
       case StudyType::Static:
-        if (!s.adaptEnabled) {
+        if (!draftNote(s).empty()) {
+          adaptUnproven = true;
+          st.status = "Solved on a coarse mesh: no safety factor";
+        } else if (!s.adaptEnabled) {
           st.status = "Static FEA complete";
         } else if (s.adaptEtaTargetMet) {
           st.status = "Adaptive static FEA complete (error target met)";
@@ -2078,7 +2083,7 @@ void SimManager::runContact(AppState &st, Study &s) {
   copyNativeKeys(params, canonical, {"L_mm", "b_mm", "h_mm", "E_mpa", "nu", "pressure_mpa"});
   const std::string sourceGeometryKey = topologyGeometryKey(st);
   const auto sourceMutationGen = st.docMirror.mutationGen();
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, s);
   resultShown_ = false;
   shownStudyId_.clear();

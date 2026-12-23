@@ -2374,8 +2374,10 @@ def _collect_static(
             "doc_id": d,
             "error": "static solver reported success without a result summary.",
         }
-    no_fos = part_movement.no_safety_factor(summary)
-    needed = ("max_von_mises_mpa", "max_disp_mm") + (() if no_fos else ("min_fos",))
+    # No safety factor: summary.fos_note says why, or summary.draft for contact on linear elements.
+    not_valid = part_movement.not_valid(summary)
+    needed = ("max_von_mises_mpa", "max_disp_mm") + (
+        () if not_valid or summary.get("draft") else ("min_fos",))
     try:
         values = {k: _finite_float(summary.get(k), f"summary.{k}") for k in needed}
         counts = {
@@ -2502,9 +2504,9 @@ def _collect_static(
         out.update(advisor_record)
     # min_fos saturates at 15 (core/sim/fea_static.cpp clamp_fos) — say so, otherwise a cap
     # is read as a computed margin.
-    if no_fos:
-        out["fos_note"] = no_fos
-    elif values["min_fos"] >= _FOS_CAP:
+    if not_valid:
+        out["fos_note"] = not_valid
+    elif values.get("min_fos", 0.0) >= _FOS_CAP:
         out["fos_note"] = (
             f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
             '"15 or more", never as exactly 15.'
@@ -7236,7 +7238,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         is compared with bolt_friction (default 0.15) times the clamp. Read bolts.verdict,
         bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
         bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
-        tightening alone. bolts cannot be combined with plasticity.
+        tightening alone. bolts cannot be combined with plasticity. With linear elements a
+        joint that would pass reads "draft": solve with mesh_order=2 for a verdict.
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
@@ -7329,7 +7332,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    peak plastic strain over 5 % raises a "warnings" entry: the mesh is
                    never updated, so past that the patch the solve spread the load over
                    is not the patch the part has.
-        mesh_order : 1 = tet4 (default, fastest), 2 = tet10.
+        mesh_order : 1 = linear elements (default, fast): for trying out the setup only. They
+                   read contact stress far too low (about half beside a 24 mm pin), so the
+                   reply has summary.draft and no safety factor. 2 = quadratic elements: use
+                   these before judging a part. They take minutes; keep calling wait_job.
         vtu_path : optional .vtu path for the solved fields, as for
                    run_fea_static (displacement, von_mises and the summary_node mask).
 
@@ -7414,7 +7420,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
-        0.75 (a loose pin tilting in its hole) a contact_edge_peak warning says the peak
+        0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
+        its hole), a contact_edge_peak warning says the peak
         stress and min_fos are not converged figures; quote
         summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
@@ -7448,7 +7455,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         plausibility.flag "suspect". Press the body onto the faces it rests on, raise
         max_gap_mm to reach the face it moves toward, or model what really holds it:
         bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
-        exactly when the interface is the load path.
+        exactly when the interface is the load path. Support ends at the edge of the touching
+        faces, so a load past the seat is refused before the solve: the part tips over. The
+        warning tipping_unchecked means the contact was too large for that check: do it by hand.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart
         leaves nothing holding them: that is refused as a mechanism, not solved.

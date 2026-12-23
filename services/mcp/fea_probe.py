@@ -5,6 +5,7 @@ import math
 from typing import Optional
 
 from .cad_common import _doc, _dumps, _err, cb, resolve_agent_path
+from services.sim import result_version
 
 
 def probe_vtu(path: str, point_mm: list) -> dict:
@@ -138,7 +139,17 @@ def _vtu_for_study(doc_id: Optional[str], study: Optional[str], vtu_path: Option
         rows = rows[-1:]
     if not rows or not rows[0].get("vtu_path"):
         raise ValueError("No VTU is stored for that study. Re-run FEA with vtu_path=... .")
-    return doc_id, rows[0]["vtu_path"], rows[0].get("id")
+    return doc_id, rows[0]["vtu_path"], rows[0]
+
+
+def _name_study(result: dict, stored: Optional[dict]) -> None:
+    """Say which saved study the values are from, and whether an earlier solver made them."""
+    if stored is None:
+        return
+    if stored.get("id") is not None:
+        result["study_id"] = stored["id"]
+    if result_version.is_old(stored):
+        result["warnings"] = [result_version.OLD_RESULT, *(result.get("warnings") or [])]
 
 
 def _point3(value, label):
@@ -402,7 +413,7 @@ def register_fea_probe(mcp) -> None:
         try:
             if sum(value is not None for value in (point_mm, points, face_sid, region)) != 1:
                 raise ValueError("Specify exactly one of point_mm, points, face_sid or region.")
-            d, path, study_id = _vtu_for_study(doc_id, study, vtu_path)
+            d, path, stored = _vtu_for_study(doc_id, study, vtu_path)
             if points is not None:
                 if not isinstance(points, list) or not 1 <= len(points) <= 100:
                     raise ValueError("points must be a list of 1 to 100 XYZ points.")
@@ -412,8 +423,7 @@ def register_fea_probe(mcp) -> None:
             else:
                 result = probe_region(path, region=region, doc_id=d, face_sid=face_sid,
                                       surface_tolerance_mm=surface_tolerance_mm)
-            if study_id is not None:
-                result["study_id"] = study_id
+            _name_study(result, stored)
             return _dumps(result)
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
@@ -435,12 +445,11 @@ def register_fea_probe(mcp) -> None:
         or primary_plus_secondary (range <= SPS = max(3S, 2*yield_mpa), 3S without yield).
         """
         try:
-            _d, path, study_id = _vtu_for_study(doc_id, study, vtu_path)
+            _d, path, stored = _vtu_for_study(doc_id, study, vtu_path)
             result = linearize_vtu(path, start_mm, end_mm, n_points=n_points,
                                    allowable_mpa=allowable_mpa, yield_mpa=yield_mpa,
                                    category=category)
-            if study_id is not None:
-                result["study_id"] = study_id
+            _name_study(result, stored)
             return _dumps(result)
         except Exception as exc:  # noqa: BLE001
             return _err(exc)

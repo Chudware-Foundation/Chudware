@@ -187,10 +187,13 @@ TEST_CASE("a plank that tips off its block is refused") {
   CHECK_FALSE(tips.value("ok", true));
   MESSAGE(tips.value("error", ""));
   CHECK_FALSE(tips.contains("summary"));
-  // Pushed down over the block it stays, with a safety factor.
+  // Pushed down over the block it stays. Contact on linear elements gives no safety factor, for
+  // its own reason and not because of the movement.
   json middle = json::array();
   for (const double y : {5.0, 10.0, 15.0}) middle.push_back({10.0, y, 15.0});
   const json stays = resting({{"points", middle}, {"tol_mm", 0.01}});
   REQUIRE_MESSAGE(stays.value("ok", false), stays.value("error", ""));
-  CHECK(stays["summary"]["min_fos"].is_number());
+  CHECK(times(stays) < 1.0);
+  CHECK(stays["summary"].contains("draft"));
+  CHECK_FALSE(stays["summary"].contains("fos_note"));
 }

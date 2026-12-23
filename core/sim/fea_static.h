@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -340,6 +341,9 @@ struct ContactSpring {
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
+    // Line of the push on the CAD face, for judging whether contact can hold the part.
+    std::optional<std::array<double, 3>> support;     // empty: `normal`; zero: no push here
+    std::optional<std::array<double, 3>> support_at;  // empty: node a
 };
 
 // Appends every pair of nodes the spring couples.
@@ -381,6 +385,8 @@ struct FeaContactReport {
     // the stabilizer only removed the rigid-body nullspace; a large value means the
     // model needs a real tangential fixture.
     double tangential_force_fraction = 0.0;
+    // The statics check for tipping was too large or did not settle, so it refused nothing.
+    bool tipping_unchecked = false;
     std::vector<FeaContactGroup> groups;
 };
 

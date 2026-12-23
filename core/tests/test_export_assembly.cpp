@@ -1250,6 +1250,13 @@ TEST_CASE("a STEP export carries its native source and imports as stale once the
     REQUIRE(provenance);
     CHECK(fs::path(provenance->source) == fs::absolute(part_path).lexically_normal());
     CHECK(provenance->doc_hash == stepplus_doc_hash(stepplus_read_document(part_path.string())));
+    // The file goes to other people: it names the source relative to itself, never the folders above.
+    std::ifstream written(step_path, std::ios::binary);
+    std::string text, line;
+    while (std::getline(written, line)) text += line.substr(0, line.find('\r'));  // the writer wraps lines
+    CHECK(text.find("chudware-export:source=../it%27s a part.step%2B") != std::string::npos);
+    CHECK(text.find(dir.filename().string()) == std::string::npos);
+    written.close();
 
     // Current export: no stale flag.
     const json fresh = doc_import_file(step_path.string(), "", false, "");

@@ -759,8 +759,10 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
   auto warnings = s.warnings;
   if (!s.adaptPasses.empty() && !s.adaptEtaTargetMet)
     warnings.push_back("Adaptive refinement missed the global target. Treat the stresses as under-resolved.");
-  if (s.type != StudyType::Motion)
+  if (s.type != StudyType::Motion) {
     savedresult::setWarnings(record, s.summary, warnings, s.solverNotes);
+    savedresult::setVersion(record, s.summary, s.resultVersion);
+  }
   return record;
 }
 
@@ -957,6 +959,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   if (s.type != StudyType::Motion) {
     s.warnings = savedresult::warnings(j);
     s.solverNotes = savedresult::notes(j);
+    s.resultVersion = savedresult::version(j);
     s.summary = j.value("result_summary", std::string());
     // Documents saved before the human summaries: "max 85.2 degC | min 20.1 degC" -> " · ", °C.
     for (const auto &[from, to] : {std::pair<const char *, const char *>{" | ", " \xc2\xb7 "},
@@ -1070,7 +1073,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
                           "last_run", "result_summary", "summary", "warnings", "solver_notes", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
-                          "n_dof", "freqs_hz"}) {
+                          "n_dof", "freqs_hz", "result_version"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {
       error = std::string(key) + " is managed by the study or solver and cannot be edited."; return false;
     }
@@ -1402,10 +1405,14 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.cpMax = p.cpMax;
           s.vmaxMps = p.vmaxMps;
           s.flowFields = p.flowFields;
-          if (savedresult::keepsOwn(p.hasResult, p.summary)) {
+          if (savedresult::keepsOwn(p.hasResult, p.summary,
+                                    p.typedBaseline.is_object()
+                                        ? p.typedBaseline.value("result_summary", std::string())
+                                        : std::string())) {
             s.summary = p.summary;
             s.warnings = p.warnings;
             s.solverNotes = p.solverNotes;
+            s.resultVersion = p.resultVersion;
           }
           if (s.type == StudyType::Topology && p.type == StudyType::Topology) {
             // Runs come from the document; the overlay/status/artifact checks are local.

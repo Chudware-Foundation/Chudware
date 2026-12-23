@@ -1733,6 +1733,8 @@ add_test(NAME test_loose_note COMMAND test_loose_note
 add_executable(test_saved_result tests/test_saved_result.cpp)
 target_include_directories(test_saved_result PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_saved_result PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(test_saved_result PRIVATE
+  CHUDWARE_OLD_STUDIES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/sim/studies_0_3_11.json")
 set_target_properties(test_saved_result PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_saved_result COMMAND test_saved_result

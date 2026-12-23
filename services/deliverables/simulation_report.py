@@ -37,6 +37,7 @@ _LABELS = {
     "max_disp_mm": "Maximum displacement (mm)",
     "max_tresca_mpa": "Tresca stress intensity (MPa)",
     "max_shear_mpa": "Maximum shear stress (MPa)",
+    "draft": "Not for design",
     "min_fos": "Minimum von Mises factor of safety",
     "min_fos_raw": "Unfiltered minimum factor of safety",
     "min_fos_tresca": "Minimum Tresca factor of safety",
@@ -61,7 +62,8 @@ _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "
 _SKIP = {"driver_samples", "loose_elements", "reduction_masked_keys", "reduction_unmasked_keys",
          "max_von_mises_reduction", "reynolds_note", "overlay_aicm", "lines_aicm", "ok", "result_summary", "artifacts", "runs", "last_job", "overlay", "fields",
          "frames", "trajectory", "passes", "modes", "freqs_hz", "drag_trace", "sweep_hz",
-         "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner"}
+         "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner",
+         "result_version"}
 
 
 def _label(key):

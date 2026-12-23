@@ -226,6 +226,7 @@ inline void clearTransientResult(Study &s) {
   s.flowFields.clear();
   s.warnings.clear();
   s.solverNotes.clear();
+  s.resultVersion = savedresult::kResultVersion; // of the next result: this build's solver makes it
   s.nNodes = s.nElems = s.nDof = 0;
   s.adaptPasses.clear();
   s.adaptGlobalEta = 0.0;
@@ -245,6 +246,14 @@ inline void clearTransientResult(Study &s) {
   s.motionInterference = nlohmann::json();
   s.motionResultDrivers = nlohmann::json();
   s.motionCollisionFrames.clear();
+}
+
+// A run starts: what an earlier one saved goes with it, so its numbers never stand beside the new.
+inline void dropSavedResult(Study &s) {
+  for (auto *record : {&s.definition, &s.typedBaseline})
+    if (record->is_object())
+      savedresult::erase(*record);
+  clearTransientResult(s);
 }
 
 inline bool finiteNumber(const nlohmann::json &j, const char *key, double &out) {
@@ -397,6 +406,13 @@ inline bool applyPartMaterial(AppState &st, Study &s, const std::string &key) {
 
 // ---------------------------------------------------------------- result
 // fields
+
+// Why the result of a static study carries no safety factor (contact on linear elements), or "".
+inline std::string draftNote(const Study &s) {
+  if (s.type != StudyType::Static || !s.resultSummary.is_object()) return {};
+  const auto it = s.resultSummary.find("draft");
+  return it != s.resultSummary.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
 
 // Named scalar fields a STATIC study's overlay carries (must match
 // core/sim/overlay.cpp chunk names). kind: 0 = stress, 1 = length, 2 =

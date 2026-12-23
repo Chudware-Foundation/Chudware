@@ -1475,8 +1475,12 @@ def _extract_score(check_name: str, reward_shape: str,
                 "detail": f"gouge(s) detected: {int(gouges)} (max_gouge_mm={r.get('max_gouge_mm', '?')})",
             })
         else:
-            found = False
-            if not found:
+            found = isinstance(r.get("summary"), dict) and bool(r["summary"].get("draft"))
+            if found:  # linear elements: no safety factor, so nothing is proven
+                score = 0.0
+                findings.append({"check": check_name, "ok": False,
+                                 "detail": r["summary"]["draft"]})
+            else:
                 # Scalar metrics may sit at the top level OR nested under
                 # `summary`. The sim tools (run_fea_static / _modal / cfd)
                 # return {ok, doc_id, material, summary:{min_fos, …}}, so a

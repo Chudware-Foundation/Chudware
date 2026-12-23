@@ -308,13 +308,14 @@ def test_pipe_flow_collector_persists_one_study(study_store):
     meta = {"analysis": "pipe_flow", "doc": "doc-1", "name": "Pipe flow (r1)",
             "source": {"piping_network": "plant", "run_id": "r1"},
             "params": {"mean_velocity_ms": 0.5, "fluid": "water"}}
-    raw = {"ok": True, "dp_pa": 120.0, "reynolds": 900.0, "regime": "laminar",
+    raw = {"ok": True, "dp_pa": 120.0, "reynolds": 9e4, "regime": "turbulent",
+           "provenance": {"engine": "openfoam-internal"},
            "converged": True, "caveats": [], "warnings": [], "hint": "x", "next_actions": []}
     out = pt._collect_pipe_flow({"kind": "pipe_flow", "meta": meta}, raw)
     assert out["ok"] is True and out["saved_to_study"] is True
     assert out["dp_pa"] == 120.0 and out["source"]["run_id"] == "r1"
     (st,) = study_store.studies
-    assert st["type"] == "pipe_flow" and st["engine"] == "cpp-lbm-internal"
+    assert st["type"] == "pipe_flow" and st["engine"] == "openfoam-internal"
     assert st["results"]["dp_pa"] == 120.0 and "hint" not in st["results"]
     assert st["params"]["source"] == meta["source"]
     # a re-collect of the same study name replaces it instead of piling up
@@ -710,7 +711,7 @@ def _write_cylinder_stl(path: str, d_mm: float, l_mm: float, n: int = 96) -> Non
 
 @live
 def test_run_pipe_flow_straight_duct_matches_hagen_poiseuille(tmp_path, monkeypatch):
-    """Laminar flow in a straight round duct: Δp = 32·μ·L·V / D² within 15 %.
+    """Laminar flow in a straight round duct: Δp = 32·μ·L·V / D² within 3 %.
 
     The durable job's SOLVE + COLLECT stages run in-process — the very stage function and
     collector the child/parent use, with the payload validated (and the backend probed)
@@ -738,11 +739,51 @@ def test_run_pipe_flow_straight_duct_matches_hagen_poiseuille(tmp_path, monkeypa
     dp_hp = 32.0 * mu * length * v / (d * d)
     re = rho * v * d / mu
     assert res["regime"] == "laminar"
-    assert res["reynolds"] == pytest.approx(re, rel=0.10)
-    assert res["hydraulic_diameter_mm"] == pytest.approx(d_mm, rel=0.10)
-    assert abs(res["dp_pa"] - dp_hp) <= 0.15 * dp_hp, (res["dp_pa"], dp_hp)
-    assert res["provenance"]["engine"] == "cpp-lbm-internal"
+    assert res["reynolds"] == pytest.approx(re, rel=0.01)
+    assert res["hydraulic_diameter_mm"] == pytest.approx(d_mm, rel=0.01)
+    assert abs(res["dp_pa"] - dp_hp) <= 0.03 * dp_hp, (res["dp_pa"], dp_hp)
+    assert res["accuracy"]["rating"] == "verified"
+    assert res["provenance"]["engine"] == "cpp-fv-internal"
     assert res["pressure_profile"] and res["source"] == {"stl_path": stl}
+
+
+@live
+def test_piping_cfd_handoff_solves_the_flow_inside_the_bore(tmp_path, monkeypatch):
+    """A straight laminar run handed over as is: loss = 32 mu L V / D^2, and verify agrees.
+
+    The handoff used to blow a wind tunnel around the bore solid and call its drag a loss.
+    """
+    seen = []
+
+    def _inline(kind, stage, payload, meta, *, background, doc_id):
+        payload = simjobs._resolve_tokens(payload, str(tmp_path / "progress.json"))
+        simjobs._validate_start(kind, stage, payload, meta)
+        seen.append(payload["method"])
+        return pt._collect_pipe_flow({"kind": kind, "meta": meta},
+                                     simjobs.STAGES[stage](payload, lambda snapshot: None))
+
+    monkeypatch.setattr(pt, "_run_solve", _inline)
+    rho, mu, bore, length = 1000.0, 0.1, 50.0, 400.0
+    # m3/h for 0.4 m/s: Re 200.
+    demand = 0.4 * math.pi / 4 * (bore / 1000) ** 2 * 3600
+    doc = {"schema": "aicad.piping/1", "id": "p", "name": "p", "units": {"system": "MMGS"},
+           "runs": [{"id": "r1", "nps": 2, "schedule": "40", "bore_mm": bore,
+                     "path": [[0, 0, 0], [length, 0, 0]]}], "fittings": []}
+    res = _live(_j(_tools()["piping_cfd_handoff"](
+        doc=doc, fluid={"rho": rho, "mu": mu},
+        boundary=[{"run": "r1", "end": "start", "pressure": 300.0},
+                  {"run": "r1", "end": "end", "demand": demand}])))
+    assert res["ok"] is True, res
+    cfd = res["cfd"]
+    assert seen == ["sim_run_pipe_flow"] and cfd["ok"], cfd
+    exact = 32.0 * mu * (length / 1000) * 0.4 / (bore / 1000) ** 2
+    assert cfd["reynolds"] == pytest.approx(200.0, rel=0.01)
+    assert cfd["total_loss_pa"] == pytest.approx(exact, rel=0.03)
+    assert cfd["accuracy"]["rating"] == "verified" and cfd["converged"]
+    assert res["simhandoff"]["target"]["tool"] == "run_pipe_flow"
+    verdict = _j(_tools()["piping_verify_cfd"](solve_result=res["solve"], cfd_result=cfd,
+                                                tolerance_pct=4.0))
+    assert verdict["pass"] is True, verdict
 
 
 def test_piping_edit_starts_and_remembers_network(monkeypatch):

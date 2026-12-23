@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -113,9 +114,13 @@ std::vector<Child> children() {
 
 #else
 
+// Empty when the process ends between opening and reading its file: an istreambuf_iterator
+// would throw there and end this program.
 std::string read_all(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), {}};
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
 }
 
 std::string status_field(const std::string& status, const std::string& name) {

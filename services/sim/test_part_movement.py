@@ -25,6 +25,9 @@ def test_only_a_missing_factor_counts():
     assert part_movement.no_safety_factor(None) == ""
     # Linear elements: the keys are not there at all, the reason is in draft.
     assert part_movement.no_safety_factor({"max_disp_mm": 1.0, "draft": "Draft: x"}) == "Draft: x"
+    assert part_movement.not_valid({"draft": "Draft: x"}) == ""
+    # Both at once: the stress says nothing, which is the stronger reason.
+    assert part_movement.no_safety_factor({"draft": "Draft: x", "fos_note": WHY}) == WHY
 
 
 def test_a_draft_without_the_keys_reads_the_same(monkeypatch):

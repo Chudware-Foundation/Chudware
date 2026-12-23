@@ -35,7 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
-from services.sim import loose_elements, part_movement
+from services.sim import loose_elements, part_movement, result_version
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1169,7 +1169,11 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                      f'source: {mat_src} material record)')
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
+    if results.get("draft"):
+        lines.append(results["draft"])
 
+    if result_version.is_old(study):
+        lines.append(f'\n{result_version.OLD_RESULT} Say this with any number below.')
     if warnings:
         lines.append('\nSolver warnings (state them with any number below):')
         lines.extend(f'  - {w}' for w in warnings)
@@ -1209,10 +1213,12 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         if spots:
             peak = spots[0]
             peak_fos = peak.get("factor_of_safety")
-            if part_movement.no_safety_factor(results):
+            if part_movement.not_valid(results):
                 peak_fos = "not valid"
             if peak_fos == 15:
                 peak_fos = "15 or more"
+            elif peak_fos is None:
+                peak_fos = "not available"
             lines.append(f'  Unmasked peak node: {peak.get("location_mm")} mm, '
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
                          f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '
@@ -1230,10 +1236,10 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         else:
             lines.append('  Max displacement: not available')
 
-        no_fos = part_movement.no_safety_factor(results)
+        no_fos = part_movement.not_valid(results)
         if no_fos:
             lines.append(f'  Min factor of safety: {no_fos}. Give no margin, verdict or life '
-                         'from this result; find out why the part moves so far.')
+                         'from this result; correct that and solve again.')
         elif fos is not None:
             shown = "15 or more (solver cap)" if fos == 15 else f"{fos:.2f}"
             lines.append(f'  Min factor of safety: {shown}; '
@@ -1273,13 +1279,13 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif "cfd" in stype:
         lines.append('\nCFD results:')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}  (source: run_cfd_flow)')
 
     else:
         lines.append(f'\nResults ({stype}):')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}')
 
     # Additive sim-advisor verdict (margin policy + beam anchor + suggestions).

@@ -1378,7 +1378,7 @@ def postcheck(
     material_value = study.get("material")
     mat = material_value if isinstance(material_value, dict) else {}
     vm = _finite_float(results.get("max_von_mises_mpa"), nonnegative=True)
-    no_fos = part_movement.no_safety_factor(results)
+    no_fos = part_movement.not_valid(results)
     yield_mpa = _finite_float(mat.get("yield_mpa"), positive=True)
     ultimate_mpa = _finite_float(mat.get("ultimate_mpa"), positive=True)
     mat_name = mat.get("name") or "unknown"
@@ -1507,6 +1507,11 @@ def postcheck(
             )
             sev = "action"
             fix = _margin_fix(verdict, mat_class, sf)
+        elif results.get("draft"):
+            verdict = "WARN"
+            verdict_detail = f"No margin can be given. {results['draft']}"
+            sev = "action"
+            fix = None
         else:
             verdict = "PASS" if confidence_supported else "WARN"
             verdict_detail = (

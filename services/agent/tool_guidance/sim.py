@@ -389,7 +389,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "piping_fitting_k_cfd": {
         "prompt_note": (
-            "Shared GUI/agent CFD K pipeline: quick=2 Re points at 12 cells across. "
+            "Shared GUI/agent CFD K pipeline: quick=2 Re points on two meshes each. "
+            "Turbulent points need OpenFOAM: openfoam_required means use piping_fitting_k. "
+            "Fitting K is rated approximate: always quote it with its K_range. "
             "Use background=True; poll this tool with job_id, cancel=True to stop. "
             "apply=True + fitting_id writes params.k_model; doc_id saves the network. "
             "Only elbows generate bores; other fittings require a closed fluid-volume geometry."
@@ -398,8 +400,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "piping_cfd_handoff": {
         "prompt_note": (
-            "Solve -> bore STEP -> LBM CFD in one call; use background=True "
-            "on big grids. RANS accuracy needs a manual run_cfd_accurate + "
+            "Solve -> bore STEP -> run_pipe_flow of one run (run_id) in one call; "
+            "background=True returns the CFD job id. Read cfd.accuracy, then "
             "piping_verify_cfd."
         ),
         "timeout_s": 600,
@@ -421,9 +423,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "piping_internal_volume": {
         "prompt_note": (
-            "Geometry bridge to CFD: import the STEP as a part, then "
-            "run_cfd_flow. piping_cfd_handoff already does this whole "
-            "chain."
+            "Bore solid as STEP. For the flow inside it use run_pipe_flow (it extracts the "
+            "bore itself) or piping_cfd_handoff, never run_cfd_flow: that is a wind tunnel."
         ),
     },
     "piping_load": {
@@ -465,7 +466,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Verify node after piping_cfd_handoff (reuses its stored "
             "result with no args); compares dP budgets at tolerance_pct, "
-            "not flow fields."
+            "not flow fields. INCONCLUSIVE means the CFD is not rated verified."
         ),
     },
     "piping_route": {
@@ -497,11 +498,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_pipe_flow": {
         "prompt_note": (
-            "Native D3Q19 internal flow through a fluid-volume solid (pipe bore, "
-            "e.g. piping + run_id derives it); inlet/outlet normals point INTO the "
-            "domain. Quote dp_pa only with converged:true and read caveats when "
-            "physical Re is under-resolved; compare against darcy_estimate_pa and "
-            "re-run at a higher cells_across (default 20) before trusting a fitting dP. "
+            "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). "
+            "Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends "
+            "and area changes need OpenFOAM (several minutes, rated approximate); "
+            "rating unchecked = no reference at these conditions, do not size from it; "
+            "openfoam_required means use piping_solve or piping_fitting_k instead. "
             "background=True returns job_id for get_job."
         ),
         "timeout_s": 300,

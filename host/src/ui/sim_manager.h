@@ -301,6 +301,7 @@ struct Study {
     double cpMin = 0, cpMax = 0, vmaxMps = 0;  // legend ranges for the Cp / velocity plots
     std::vector<std::string> flowFields;       // scalar_fields available to plot (pressure_cp, velocity)
     std::vector<std::string> warnings;         // engine warnings, shown under the headline
+    int resultVersion = 0;                     // savedresult::kResultVersion of the solver that made it
     std::vector<std::string> solverNotes;      // solver_notes echoed verbatim (pressure area, fallbacks…)
     // Adaptive static convergence history (transient; never persisted).
     struct AdaptPass {

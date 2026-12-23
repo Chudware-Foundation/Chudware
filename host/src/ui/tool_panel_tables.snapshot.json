@@ -1101,7 +1101,7 @@
   "part_source": "Source candidate parts for a plain-language need — deterministic fan-out (no LLM inside): taxonomy match -> facet extraction -> routed …",
   "parts_taxonomy": "Browse the parts-library category taxonomy (Parts Library V2).",
   "piping_bom": "Piping line list + bill of materials (pipe, elbows, tees, reducers, flanges with masses) + shop spools.",
-  "piping_cfd_handoff": "One-click 3D CFD handoff for pipe internals.",
+  "piping_cfd_handoff": "One-click 3D CFD handoff for the flow inside one pipe run.",
   "piping_edit": "Draw and edit a 3-D pipe network atomically, including connected branches and inline fittings.",
   "piping_fitting_k": "Preview a fitting's deterministic loss coefficient K and Reynolds curve without a CFD solve.",
   "piping_fitting_k_cfd": "Compute a fitting's CFD loss curve K(Re), optionally apply it to the saved network.",
@@ -1246,7 +1246,7 @@
   "run_fea_modal": "Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.",
   "run_fea_static": "Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.",
   "run_fea_thermal": "Thermal conduction on the real part tet mesh using the C++ engine.",
-  "run_pipe_flow": "3-D internal-flow CFD (LBM) through a pipe bore / duct / manifold: pressure drop, Re, regime, profile.",
+  "run_pipe_flow": "3-D internal-flow CFD through a pipe bore / duct / manifold: pressure drop, Re, regime, profile.",
   "run_shell": "Run a shell command and capture combined stdout+stderr (byte-capped).",
   "run_topology_optimization": "Mutating. Run topology optimization on the active part as a persisted, GUI-visible study.",
   "save_part": "Save the part as Chudware's NATIVE .step+ — the editable, reopenable format. PREFER THIS.",
@@ -2611,7 +2611,7 @@
    "prompt_note": "Line list, pipe/fitting/flange quantities with masses, and shop spools broken at flanges and max_spool_length_mm; pass the routed piping (or a session network name) and doc_id to merge the BOM into the doc's piping_network study."
   },
   "piping_cfd_handoff": {
-   "prompt_note": "Solve -> bore STEP -> LBM CFD in one call; use background=True on big grids. RANS accuracy needs a manual run_cfd_accurate + piping_verify_cfd.",
+   "prompt_note": "Solve -> bore STEP -> run_pipe_flow of one run (run_id) in one call; background=True returns the CFD job id. Read cfd.accuracy, then piping_verify_cfd.",
    "timeout_s": 600
   },
   "piping_edit": {
@@ -2621,14 +2621,14 @@
    "prompt_note": "Deterministic K preview and Reynolds curve. Quote the returned method; custom fittings need a k_model, not an invented default."
   },
   "piping_fitting_k_cfd": {
-   "prompt_note": "Shared GUI/agent CFD K pipeline: quick=2 Re points at 12 cells across. Use background=True; poll this tool with job_id, cancel=True to stop. apply=True + fitting_id writes params.k_model; doc_id saves the network. Only elbows generate bores; other fittings require a closed fluid-volume geometry.",
+   "prompt_note": "Shared GUI/agent CFD K pipeline: quick=2 Re points on two meshes each. Turbulent points need OpenFOAM: openfoam_required means use piping_fitting_k. Fitting K is rated approximate: always quote it with its K_range. Use background=True; poll this tool with job_id, cancel=True to stop. apply=True + fitting_id writes params.k_model; doc_id saves the network. Only elbows generate bores; other fittings require a closed fluid-volume geometry.",
    "timeout_s": 60
   },
   "piping_fluid": {
    "prompt_note": "Pre-flight the fluid before piping_solve — same sourced values the solver uses; unknown names return ok:false with a hint, never invented numbers."
   },
   "piping_internal_volume": {
-   "prompt_note": "Geometry bridge to CFD: import the STEP as a part, then run_cfd_flow. piping_cfd_handoff already does this whole chain."
+   "prompt_note": "Bore solid as STEP. For the flow inside it use run_pipe_flow (it extracts the bore itself) or piping_cfd_handoff, never run_cfd_flow: that is a wind tunnel."
   },
   "piping_load": {
    "prompt_note": "Restore a piping_network study persisted in a doc (doc_id, optional network name) into the session before re-solving or re-checking; a doc with several networks refuses and lists their names."
@@ -2652,7 +2652,7 @@
    "prompt_note": "ASME B31.3 eq. 3a wall check per run plus B16.5 flange rating and support span; design_pressure_kpa is gauge, design_temp_c in °C. Cite t_required_mm/mawp_kpa/utilization per run; all_pass:false is a finding to fix (schedule, material, class), not a warning."
   },
   "piping_verify_cfd": {
-   "prompt_note": "Verify node after piping_cfd_handoff (reuses its stored result with no args); compares dP budgets at tolerance_pct, not flow fields."
+   "prompt_note": "Verify node after piping_cfd_handoff (reuses its stored result with no args); compares dP budgets at tolerance_pct, not flow fields. INCONCLUSIVE means the CFD is not rated verified."
   },
   "plm_add_remote": {
    "prompt_note": "Register before plm_sync/plm_lock. folder/ssh/https work via the url string. Folder remotes take a bare repo path in url."
@@ -3084,7 +3084,7 @@
    "timeout_s": 420
   },
   "run_pipe_flow": {
-   "prompt_note": "Native D3Q19 internal flow through a fluid-volume solid (pipe bore, e.g. piping + run_id derives it); inlet/outlet normals point INTO the domain. Quote dp_pa only with converged:true and read caveats when physical Re is under-resolved; compare against darcy_estimate_pa and re-run at a higher cells_across (default 20) before trusting a fitting dP. background=True returns job_id for get_job.",
+   "prompt_note": "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends and area changes need OpenFOAM (several minutes, rated approximate); rating unchecked = no reference at these conditions, do not size from it; openfoam_required means use piping_solve or piping_fitting_k instead. background=True returns job_id for get_job.",
    "timeout_s": 300
   },
   "run_shell": {

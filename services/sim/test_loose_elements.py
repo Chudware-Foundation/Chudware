@@ -8,7 +8,7 @@ from services.agent.advisor import sim_advisor
 from services.deliverables import joins, spec
 from services.deliverables.worker_rpc import WORKER_METHODS
 from services.mcp import cad_sim_tools, gsl_tools, sim_evidence_tools
-from services.sim import loose_elements
+from services.sim import loose_elements, result_version
 
 # The turned L with 100 N over a whole face: 31 MPa shown, 6.6 MPa in the part.
 SUMMARY = {
@@ -128,6 +128,8 @@ def test_study_description_and_evidence_checklist_name_it(monkeypatch):
     text = gsl_tools._describe_results_text("d")
     assert "Warning: max_von_mises_mpa: Lies on or beside" in text
     assert "Margin away from the loose elements: 240.4 MPa" in text
+    # This record has no result_version: that notice comes first, then the loose element.
+    assert 0 <= text.find(result_version.OLD_RESULT) < text.find("Lies on or beside")
     items = sim_evidence_tools._checklist_state(
         case_id="c", requirement_id="r", result={"summary": SUMMARY, "ok": True}, geometry=None,
         vtu=None, material_source="", load_rationale="", notes="", image=None, rows=[],
