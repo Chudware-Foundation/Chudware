@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
-from services.sim.foam_case import _header, _w
+from services.sim.foam_files import _header, _w
 from services.sim.foam_runner import FoamError
 
 # Channel of height 1 m, unit density, driven by dp = 0.12 Pa over 1 m at mu = 0.01 Pa.s:
