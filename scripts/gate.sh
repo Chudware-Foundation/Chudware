@@ -639,8 +639,8 @@ stage_pytest() {
             [ -f "$f" ] && dirs+=("$f")
         done
     fi
-    # The rest of PYTEST_ROOTS in scripts/test_suites.py.
-    dirs+=("tools" "scripts" "assets" "packaging" "testdata/samples" "benchmarks/artifact_validity" "web")
+    # The rest of PYTEST_ROOTS in scripts/test_suites.py, except web: linux-gate.yml gives it its own venv.
+    dirs+=("tools" "scripts" "assets" "packaging" "testdata/samples" "benchmarks/artifact_validity")
 
     # Coverage guard: every test file under services/ must be reachable from exactly
     # one unit above. If the glob enumeration ever loses a suite (renamed subpackage,
