@@ -183,6 +183,33 @@ def test_control_correlation_and_timeout_are_scoped(tmp_path):
     assert bridge._handle("poll", {})["command"] is None
 
 
+def test_a_command_is_handed_out_until_the_extension_has_it(tmp_path):
+    # The reply that carries a command is lost when this process stalls while sending it.
+    bridge = ExtensionBridge(tmp_path, lambda *_: None)
+    errors = []
+
+    def call():
+        try:
+            bridge.call("settings_set", {"compaction": {}}, timeout=1)
+        except BridgeError as exc:
+            errors.append(str(exc))
+
+    for take in (False, True):
+        worker = threading.Thread(target=call)
+        worker.start()
+        deadline = time.monotonic() + 1
+        while not (command := bridge._handle("poll", {})["command"]):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert bridge._handle("poll", {"received": "an earlier one"})["command"] == command
+        if take:
+            assert bridge._handle("poll", {"received": command["id"]})["command"] is None
+            assert bridge._handle("poll", {"received": command["id"]})["command"] is None
+        worker.join(5)
+    assert errors == ["extension settings_set request timed out after 1 s (never received)",
+                      "extension settings_set request timed out after 1 s (received, no answer)"]
+
+
 def test_tool_state_control_preserves_runtime_rows(tmp_path):
     bridge = ExtensionBridge(tmp_path, lambda *_: None)
     output = []
@@ -238,10 +265,10 @@ def test_a_failed_extension_request_says_which_one_and_why(tmp_path):
     while not (command := bridge._handle("poll", {})["command"]):
         assert time.monotonic() < deadline
         time.sleep(0.001)
-    bridge._handle("result", {"id": command["id"], "error": "busy"})
+    bridge._handle("result", {"id": command["id"], "error": "busy", "detail": "the store is locked"})
     worker.join(5)
     assert errors[0].code == "busy"
-    assert "memory_status" in str(errors[0]) and "busy" in str(errors[0])
+    assert str(errors[0]) == "extension memory_status request failed (busy): the store is locked"
 
 
 def test_child_keyless_policy_updates_immediately(tmp_path):

@@ -143,7 +143,7 @@ bubblewrap `--die-with-parent`) and two properties are load-bearing:
   that forked the child exits, not when its process does. `omp_host._start_client` therefore
   runs `client.start()` on a thread that stays parked until `_stop_client` releases it; a
   launch thread that returns with `start()` gets the sandbox killed right after its extension
-  loads, and the turn then waits out a bridge timeout (`extension operation timed out`).
+  loads, and the turn then waits out a bridge timeout (`extension ... request timed out after N s`).
 - The extension bridge socket lives beneath `/actor/run` (shared by every nested sandbox of
   the actor) and is authenticated only by its per-runtime token. It carries no hostd request
   context, so `ControlServer` binds one only for worker controls; its CAD tool bindings
@@ -555,6 +555,11 @@ it also starves every other agent's calls. Keep such work off the GIL (array ope
 that release it, no per-vertex Python objects, no `np.unique(axis=...)` on mesh tables);
 `render_part`'s `shot_planner._edge_faces` held it for 7-10 s on a 2.6M-vertex assembly and
 surfaced as `bridge timeout` on the render and on an unrelated render queued behind it.
+
+The app's own requests to the runtime (`settings_set`, `memory_save`, ...) survive such a stall,
+and a PC too busy to run the worker at all: `poll` hands a command out until the extension names
+it as `received`, and the extension sends its `result` again for up to 30 s. Each command still
+runs once.
 
 A CAD call is `tool_start`, then `tool_poll` until done, each request on its own connection.
 The bridge holds a poll open until the call finishes, reports progress or is cancelled, for
