@@ -221,7 +221,7 @@ call :install_shortcut
 :done
 echo.
 echo [build] DONE (%MODE%).  Run: "%DIST%\Chudware.exe"
-echo [build]        Start Menu: Chudware
+echo [build]        Start Menu: Chudware local build
 endlocal & exit /b 0
 
 :fail
@@ -254,7 +254,8 @@ goto :done
 
 :install_shortcut
 set "PROGRAMS=%APPDATA%\Microsoft\Windows\Start Menu\Programs"
-set "LNK=%PROGRAMS%\Chudware.lnk"
+rem Its own name: "Chudware" is the installed app, and a build must not take it over.
+set "LNK=%PROGRAMS%\Chudware local build.lnk"
 set "TARGET=%DIST%\Chudware.exe"
 if not exist "%TARGET%" set "TARGET=%EXE%"
 if not exist "%TARGET%" (
