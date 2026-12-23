@@ -5369,9 +5369,19 @@ static nlohmann::json fea_run_static_impl(
                                            applied[1] * applied[1] +
                                            applied[2] * applied[2]);
         if (!weld_specs.empty()) contact_resolution.resolved = true;
-        if (bolts.empty() && weld_specs.empty()) {
-            fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
-                                             !held_by_contact_only.empty());
+        if (bolts.empty() && (weld_specs.empty() || !held.empty())) {
+            // Faces that are welded or bonded together press on each other too, but that
+            // holds nothing up.
+            std::set<std::pair<int, int>> joined;
+            for (const BondSpring& s : bond_springs)
+                joined.insert(std::minmax(contact_set.component[static_cast<size_t>(s.a)],
+                                          contact_set.component[static_cast<size_t>(s.b)]));
+            double carried = 0.0;
+            for (const FeaContactGroup& g : contact_report.groups) {
+                const auto& pair = contact_set.group_components.at(static_cast<size_t>(g.group));
+                if (joined.count(std::minmax(pair[0], pair[1])) == 0) carried += g.contact_force_n;
+            }
+            fea_contact_resolution_load_path(contact_resolution, applied_n, carried, !held.empty());
         } else {  // bolts or welds share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;

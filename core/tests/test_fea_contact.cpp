@@ -2010,9 +2010,9 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    explicit BoltedRings(int upper_segments = 32) {
+    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10) {
         Mesh m;
-        add_tube(m, 10, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
+        add_tube(m, lower_radial, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
         add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
@@ -2113,8 +2113,8 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
 }
 
 TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {
-    const auto friction_needed = [](int upper_segments) {
-        BoltedRings rings(upper_segments);
+    const auto friction_needed = [](int upper_segments, int lower_radial) {
+        BoltedRings rings(upper_segments, lower_radial);
         auto loads = nlohmann::json::array();
         for (const double side : {-1.0, 1.0})
             loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
@@ -2126,11 +2126,13 @@ TEST_CASE("bolts: a twist about the bolt needs friction although its net force i
         return out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
     };
     const double torque = 400.0 * 40.0;  // held somewhere between the hole and the rim
-    const double need = friction_needed(32);
+    const double need = friction_needed(32, 10);
     CHECK(need > torque / 20.0);
     CHECK(need < torque / 5.5);
     // The answer belongs to the joint, not to how the two meshes meet.
-    CHECK(friction_needed(44) == doctest::Approx(need).epsilon(0.02));
+    CHECK(friction_needed(44, 10) == doctest::Approx(need).epsilon(0.015));
+    // 1.0 % apart; 2.1 % when the lever arm is measured to the wrong node of each pair.
+    CHECK(friction_needed(32, 4) == doctest::Approx(need).epsilon(0.015));
 }
 
 TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
@@ -2195,6 +2197,41 @@ TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
         CHECK(out["welds"]["verdict"] == "pass");
         CHECK(out["material_id"].empty() == false);
     }
+}
+
+TEST_CASE("welds: a welded assembly that only rests on something still has to be held") {
+    Mesh m;
+    add_box(m, 12, 8, 2, -30, 0, -10, 60, 40, 10);  // the fixed block it stands on
+    add_box(m, 20, 10, 4, -30, 0, 0, 60, 40, 10);
+    add_box(m, 2, 10, 8, -3, 0, 10, 6, 40, 30);
+    const auto at = [&](double z, double x_min) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] >= x_min) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto weld = [](double x) {
+        return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
+    };
+    const auto run = [&](double sideways, double down) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", kMildSteel},
+             {"fixtures", nlohmann::json::array({at(-10, -100)})},
+             {"loads", nlohmann::json::array(
+                 {{{"faces", at(40, -100)}, {"type", "force"}, {"vector", {0, 0, -down}}},
+                  {{"faces", at(10, 29.9)}, {"type", "force"}, {"vector", {sideways, 0, 0}}}})},
+             {"contact", {{"max_gap_mm", 0.05}}},
+             {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
+    };
+    const auto pressed = run(1, 8000);
+    INFO(pressed.value("error", std::string()));
+    REQUIRE(pressed["ok"] == true);
+    CHECK(pressed["contact"]["contact_carries_load"] == true);
+    CHECK(pressed["contact"]["load_path"]["fraction"].get<double>() == doctest::Approx(1.0).epsilon(0.02));
+    // Nothing but friction, which is not modelled, would stop this one from sliding away.
+    const auto sliding = run(4000, 1700);
+    CHECK(sliding["ok"] == false);
+    CHECK(sliding.value("error", std::string()).find("did not carry the load") != std::string::npos);
 }
 
 TEST_CASE("welds: parts with different meshes pass on force and moment") {
