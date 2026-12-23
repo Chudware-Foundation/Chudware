@@ -217,5 +217,13 @@ TEST_CASE("shape check: every study type reports it, and warns when the mesh lea
         REQUIRE(shape.contains("matches_cad"));
         CHECK(says_shape(result) == !shape["matches_cad"].get<bool>());
         CHECK(shape["at_mm"].size() == 3);
+        if (shape["matches_cad"].get<bool>()) continue;
+        // The warning names what this study computes.
+        const bool heat = std::string(name) == "thermal";
+        const std::string text = result["warnings"].dump(), own = shape.value("warning", std::string());
+        for (const std::string& said : {text, own}) {
+            CHECK((said.find("temperatures and heat flow there") != std::string::npos) == heat);
+            CHECK((said.find("stiffness, frequencies and stress there") != std::string::npos) == !heat);
+        }
     }
 }

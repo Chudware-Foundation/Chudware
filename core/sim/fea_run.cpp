@@ -378,10 +378,14 @@ void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
 }
 
 // Both ways a mesh can be a different part from the CAD model it stands for.
-void warn_mesh_shape(json& out, const MeshQualityFacts& quality) {
+void warn_mesh_shape(json& out, const MeshQualityFacts& quality, bool thermal = false) {
     warn_closed_gap(out, quality);
-    const std::string text = chudware::sim::cad_departure_warning(quality.departure);
+    const std::string text = thermal
+        ? chudware::sim::cad_departure_warning(quality.departure, "temperatures and heat flow there belong")
+        : chudware::sim::cad_departure_warning(quality.departure);
     if (text.empty()) return;
+    if (out.contains("mesh_quality") && out["mesh_quality"].contains("shape"))
+        out["mesh_quality"]["shape"]["warning"] = text;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
     out["warnings"].push_back(text);
 }
@@ -7463,7 +7467,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-        detail::warn_mesh_shape(out, mesh_quality);
+        detail::warn_mesh_shape(out, mesh_quality, true);
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7542,7 +7546,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-    detail::warn_mesh_shape(out, mesh_quality);
+    detail::warn_mesh_shape(out, mesh_quality, true);
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";
