@@ -367,8 +367,11 @@ TEST_CASE("adding to bodies that overlap each other keeps all of them") {
     const CompileResult wide = build(box("post", 42, 100, 26, -9, "add"));
     REQUIRE(wide.ok);
     CHECK(wide.body_count == 1);
-    // Each of the four bar ends keeps what lies more than 21 mm out in x.
-    CHECK(wide.volume == doctest::Approx(42 * 100 * 26 + 4 * 9 * (20 * 76 - 20 * 21 * std::sqrt(2.0))));
+    // Each of the four bar ends keeps what lies more than 21 mm out in x, and the bars stand
+    // 0.5 mm above the post in between.
+    const double inside = 20 * 21 * std::sqrt(2.0);
+    CHECK(wide.volume == doctest::Approx(42 * 100 * 26 + 4 * 9 * (20 * 76 - inside) +
+                                         0.5 * (4 * inside - 20 * 20)));
 }
 
 TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pair") {
