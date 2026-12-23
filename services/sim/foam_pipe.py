@@ -551,7 +551,9 @@ def read_station(case_dir: str, name: str) -> np.ndarray:
 #: Measured error of the reported loss (benchmarks/pipe_flow/verify_pipe_flow.py openfoam), in % of it.
 STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
 ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
-BEND_ERROR_PCT = (-27.0, 12.0)   # 90 degree bends: 26 % under Coffield, 11 % over Ito
+# 90 degree bends: 26 % under Coffield on 14 cells; 12 % over Ito on 20, 13 % on 28 and 15 % when
+# extrapolated to a zero cell size.
+BEND_ERROR_PCT = (-27.0, 16.0)
 AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
 #: Inlet Re compared with measurements, per shape (see checked_shape).
 CHECKED_RE = {"bend 1.5": (1e5, 1e5), "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
