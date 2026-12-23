@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "copilot_internal.h"
+#include "message_clipboard.h"
 #include "subrun_usage.h"
 #include "ui/web_capabilities.h"  // ui::openExternalHttpUrl
 #include "ui/tesseract.h"  // ui::drawTesseractSpinner — the brand mark doubles as the busy art
@@ -435,9 +436,12 @@ static void chatNotifyCopied() {
     s_copyFlash.pos  = ImGui::GetIO().MousePos;
 }
 
-static void chatCopyToClipboard(const std::string& text) {
-    if (text.empty()) return;
-    ImGui::SetClipboardText(text.c_str());
+static void chatCopyToClipboard(const std::string& text,
+                                const std::vector<std::string>& images = {}) {
+    if (text.empty() && images.empty()) return;
+    if (images.empty() || !ui::copilot::copyMessageWithPictures(text, images))
+        ImGui::SetClipboardText(text.c_str());
+    ui::copilot::rememberCopiedMessage(text, images);
     chatNotifyCopied();
 }
 
@@ -705,7 +709,7 @@ std::string chatInputSelection(ImGuiID id) {
 // focused selectable InputText keep the bubble's right-click menu reachable.
 void chatCopyContext(const ImRect& rect, const char* popupId,
                             const std::function<std::string()>& copyText,
-                            const std::string& copyAll,
+                            const std::vector<std::string>& images,
                             const std::string& selText) {
     const ImGuiHoveredFlags hovFlags =
         ImGuiHoveredFlags_AllowWhenBlockedByPopup |
@@ -719,17 +723,17 @@ void chatCopyContext(const ImRect& rect, const char* popupId,
     ui::pushContextMenuStyle();
     if (ImGui::BeginPopup(popupId)) {
         const std::string text = copyText ? copyText() : std::string();
-        const std::string& all = copyAll.empty() ? text : copyAll;
-        auto copyRow = [](const char* label, const std::string& text) {
-            if (ImGui::MenuItem(label, nullptr, false, !text.empty()))
-                chatCopyToClipboard(text);
+        auto copyRow = [](const char* label, const std::string& text,
+                          const std::vector<std::string>& images = {}) {
+            if (ImGui::MenuItem(label, nullptr, false, !text.empty() || !images.empty()))
+                chatCopyToClipboard(text, images);
         };
         if (!selText.empty()) {
             copyRow("Copy", selText);
             ImGui::Separator();
         }
         copyRow("Copy text", text);
-        copyRow("Copy all", all);
+        copyRow("Copy all", text, images);
         ImGui::Separator();
         // Opens the contact page only. The user decides what to send.
         if (ImGui::MenuItem("Report AI content..."))
@@ -991,7 +995,8 @@ void chatShimmerText(const char* text, const ImVec4& base, const ImVec4& glint, 
 }
 
 // Tiny top-right "copy" glyph on hover of assistant/error bubbles (cheap, no atlas dependency).
-void chatHoverCopyGlyph(const ImRect& rect, const std::function<std::string()>& text) {
+void chatHoverCopyGlyph(const ImRect& rect, const std::function<std::string()>& text,
+                        const std::vector<std::string>& images) {
     if (!ImGui::IsMouseHoveringRect(rect.Min, rect.Max, /*clip=*/false)) return;
     const float sc = ui::uiScale;
     const float sz = 14.0f * sc;
@@ -1025,12 +1030,13 @@ void chatHoverCopyGlyph(const ImRect& rect, const std::function<std::string()>& 
                 ImVec2(mx.x - inset - 1.2f * sc, mx.y - inset + 0.8f * sc), col, r, 0,
                 ui::metrics::stroke(1.1f));
     if (hov) ImGui::SetTooltip("Copy");
-    if (clk && text) chatCopyToClipboard(text());
+    if (clk && text) chatCopyToClipboard(text(), images);
     ImGui::SetCursorScreenPos(saved);
 }
 
-void chatHoverCopyGlyph(const ImRect& rect, const std::string& text) {
-    if (!text.empty()) chatHoverCopyGlyph(rect, [&] { return text; });
+void chatHoverCopyGlyph(const ImRect& rect, const std::string& text,
+                        const std::vector<std::string>& images) {
+    if (!text.empty() || !images.empty()) chatHoverCopyGlyph(rect, [&] { return text; }, images);
 }
 
 // Compose a flat copy string for an activity / tool card. Tool/artifact rows pack

@@ -1824,6 +1824,18 @@ void chatInlineTick(AppState& st) {
         P.keys = std::move(k); P.keyIndex = 0; P.keyDown = false; P.settle = 2;
     };
     auto next = [&](int step, int settle = 6) { P.step = step; P.settle = settle; };
+    auto itemCentre = [](const char* label, const char* window, float& x, float& y) {
+        const auto& items = ui::audit::observedItems();
+        const auto item = std::find_if(items.begin(), items.end(), [&](const auto& i) {
+            return i.value("label", "") == label && i.value("visible", false) &&
+                   i.value("window", "").find(window) != std::string::npos;
+        });
+        if (item == items.end()) return false;
+        const auto& rect = (*item)["rect"];
+        x = (rect[0].template get<float>() + rect[2].template get<float>()) * 0.5f;
+        y = (rect[1].template get<float>() + rect[3].template get<float>()) * 0.5f;
+        return true;
+    };
     auto restoreImages = [&](const std::string& text) {
         st.pendingInlineImagePaths = P.paths;
         st.pendingAttachments.clear();
@@ -1964,19 +1976,64 @@ void chatInlineTick(AppState& st) {
                 st.chat[0].text == "Before [Image #1]TAIL After[Image #2] End",
                 {{"messages", st.chat.size()}})) return;
         P.capture = "scratch/chat_inline_shots/transcript.png";
-        next(13);
+        next(120);
         break;
     }
+    // "Copy all" on the sent message, then Ctrl+V: the pictures come along with the text.
+    case 120: {
+        float x, y;
+        if (!itemCentre("##attach_thumb", "##umsg", x, y)) return;
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        next(121, 0);
+        break;
+    }
+    case 121:
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        next(122);
+        break;
+    case 122: {
+        float x, y;
+        if (!itemCentre("Copy all", "", x, y)) return;
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        next(123, 0);
+        break;
+    }
+    case 123:
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        next(124);
+        break;
+    case 124:
+        st.pendingInlineImagePaths.clear();
+        ui::composerSetText(st, "");
+        next(125);
+        break;
+    case 125:
+        keys({{ImGuiKey_V, true}});
+        next(126, 0);
+        break;
+    case 126:
+        next(127);  // the paste lands in the box a frame later
+        break;
+    case 127: {
+        if (!chatInlineCheck("copy_all_pastes_back_with_its_images",
+                ui::composerText(st) == "Before [Image #1]TAIL After[Image #2] End" &&
+                st.pendingInlineImagePaths == P.paths,
+                {{"text", ui::composerText(st)}, {"paths", st.pendingInlineImagePaths}})) return;
+        P.capture = "scratch/chat_inline_shots/copied.png";
+        next(128);
+        break;
+    }
+    case 128:
+        st.pendingInlineImagePaths.clear();
+        ui::composerSetText(st, "");
+        next(13);
+        break;
     case 13: {
-        const auto& items = ui::audit::observedItems();
-        const auto item = std::find_if(items.begin(), items.end(), [](const auto& i) {
-            return i.value("label", "") == "##attach_thumb" && i.value("visible", false) &&
-                   i.value("window", "").find("##umsg") != std::string::npos;
-        });
-        if (item == items.end()) return;
-        const auto& rect = (*item)["rect"];
-        io.AddMousePosEvent((rect[0].template get<float>() + rect[2].template get<float>()) * 0.5f,
-                            (rect[1].template get<float>() + rect[3].template get<float>()) * 0.5f);
+        float x, y;
+        if (!itemCentre("##attach_thumb", "##umsg", x, y)) return;
+        io.AddMousePosEvent(x, y);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
         next(14, 0);
         break;

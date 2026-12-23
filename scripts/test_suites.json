@@ -324,6 +324,7 @@
     "gui": [
       "test_background_read",
       "test_clipboard_image",
+      "test_message_clipboard",
       "test_command_capability",
       "test_command_match",
       "test_idle_wait",

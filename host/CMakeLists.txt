@@ -169,6 +169,7 @@ set(CHUDWARE_CORE_SOURCES
   src/core/context_ref.cpp  # context-picker chip record + wire/prompt forms (GL-free; unit-tested)
   src/core/mcp_clients.cpp  # Settings -> AI -> Connect: MCP registration with external clients
   # --- AI Copilot (one chat impl, two hosts) ---
+  src/ui/copilot/message_clipboard.cpp  # a message and its pictures on the system clipboard
   src/ui/copilot/ui_common.cpp          # glass/bubble toolkit + shared small-UI helpers
   src/ui/copilot/chat_log.cpp           # message list rendering + stick-to-bottom
   src/ui/copilot/activity_timeline.cpp  # per-turn typed-block activity timeline
@@ -1633,6 +1634,24 @@ add_test(NAME test_clipboard_image
   COMMAND test_clipboard_image
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end pasted-image attachment naming ---
+
+# --- copying a chat message with its pictures ---
+add_executable(test_message_clipboard
+  src/ui/copilot/message_clipboard.cpp
+  src/stb_impl.cpp
+  tests/test_message_clipboard.cpp)
+target_include_directories(test_message_clipboard PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${stb_SOURCE_DIR})
+if(WIN32)
+  target_link_libraries(test_message_clipboard PRIVATE user32 shell32)
+endif()
+set_target_properties(test_message_clipboard PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_message_clipboard
+  COMMAND test_message_clipboard
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+# --- end copying a chat message with its pictures ---
 
 # --- transcript context estimate (GL-free) ---
 # The context meter has to answer "what will continuing this session cost me?" for a transcript

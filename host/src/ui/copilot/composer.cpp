@@ -10,6 +10,7 @@
 #include "ui/provider_logos.h"   // brand mark for the model chip (same art as Settings->Providers)
 #include "ui/copilot/text_wrap.h"   // hard-break bookkeeping the rewrapper must not eat
 #include "ui/copilot/inline_image_refs.h"
+#include "ui/copilot/message_clipboard.h"  // a copied message brings its pictures back
 #include "ui/copilot/video_attachment.h"
 #include "ui/clipboard_image.h"          // image-kind probe / mime / clipboard->PNG capture
 #include "ui/settings_modal.h"           // SettingsRoute deep links (/rule opens Rules)
@@ -5230,9 +5231,19 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     std::snprintf(inputId, sizeof(inputId), "##aiprompt%d", s_composerGen);
     {
         const ImGuiIO& pio = ImGui::GetIO();
-        if (s_composerInputActive &&
+        const bool pasting = s_composerInputActive &&
             ImGui::GetActiveID() == ImGui::GetID(inputId) && (pio.KeyCtrl || pio.KeySuper) &&
-            ImGui::IsKeyPressed(ImGuiKey_V, false) && ui::clipboardHasImage()) {
+            ImGui::IsKeyPressed(ImGuiKey_V, false);
+        const char* clipText = pasting ? ImGui::GetClipboardText() : nullptr;
+        std::vector<std::string> copiedImages;
+        if (clipText && ui::copilot::copiedMessageForPaste(
+                clipText, st.pendingInlineImagePaths.size(), g_composerInsert, copiedImages)) {
+            // A message copied from the chat: its pictures come back with the text.
+            ImGui::SetKeyOwner(ImGuiKey_V, ImGui::GetID("##aipromptimagepaste"));
+            st.pendingInlineImagePaths.insert(st.pendingInlineImagePaths.end(),
+                                              copiedImages.begin(), copiedImages.end());
+            g_insertAtRememberedSelection = false;
+        } else if (pasting && ui::clipboardHasImage()) {
             // Image clipboard always owns V, even if capture fails: never paste stale text.
             ImGui::SetKeyOwner(ImGuiKey_V, ImGui::GetID("##aipromptimagepaste"));
             std::string imgPath, imgErr;

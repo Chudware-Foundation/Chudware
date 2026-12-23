@@ -152,7 +152,7 @@ void        chatDrawCopyFlash();
 std::string chatInputSelection(ImGuiID id);
 void        chatCopyContext(const ImRect& rect, const char* popupId,
                             const std::function<std::string()>& copyText,
-                            const std::string& copyAll = {},
+                            const std::vector<std::string>& images = {},
                             const std::string& selText = {});
 // `keywords`: magic-keyword byte ranges into `plain` to paint with their static gradient
 // (sent user bubbles — the composer animates the same words; see chatPaintMagicKeywords).
@@ -176,8 +176,10 @@ void        chatShimmerText(const char* text, const ImVec4& base, const ImVec4& 
 // Narrowest wrap width at which chatDrawSelectableText keeps every hard line of `text` whole
 // (measured exactly as its soft-wrapper measures) — for shrink-to-fit bubbles.
 float       chatSoftWrapNaturalWidth(const std::string& text);
-void        chatHoverCopyGlyph(const ImRect& rect, const std::string& text);
-void        chatHoverCopyGlyph(const ImRect& rect, const std::function<std::string()>& text);
+void        chatHoverCopyGlyph(const ImRect& rect, const std::string& text,
+                               const std::vector<std::string>& images = {});
+void        chatHoverCopyGlyph(const ImRect& rect, const std::function<std::string()>& text,
+                               const std::vector<std::string>& images = {});
 std::string chatActivityCopyText(const ActivityItem& a);
 
 // ---- plan progress one-liner (cards) ----

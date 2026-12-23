@@ -376,7 +376,7 @@ void drawUserBlock(AppState& st, const ChatMsg& m, const ui::Fonts& fonts,
     {
         const ImVec2 wp = ImGui::GetWindowPos();
         const ImVec2 ws = ImGui::GetWindowSize();
-        chatHoverCopyGlyph(ImRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y)), m.text);
+        chatHoverCopyGlyph(ImRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y)), m.text, m.imagePaths);
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();   // ##umsg WindowPadding -- pushed before BeginChild, pops after
@@ -385,7 +385,7 @@ void drawUserBlock(AppState& st, const ChatMsg& m, const ui::Fonts& fonts,
     // A soft pill: the tint carries "you", so the same-hue edge stays a whisper, not an outline.
     const ImRect bubble = endTintBubble(gb, tint, surf.darkText ? 0.16f : 0.24f,
                                         surf.darkText ? 0.16f : 0.18f);
-    chatCopyContext(bubble, "##umsg_copy", [&] { return m.text; }, {}, selection);
+    chatCopyContext(bubble, "##umsg_copy", [&] { return m.text; }, m.imagePaths, selection);
 
     // ---- meta row under the bubble, right-aligned: [delivery state]  age ----
     const float gap = 4.0f * sc;
