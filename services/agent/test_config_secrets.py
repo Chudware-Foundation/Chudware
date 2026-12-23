@@ -1,9 +1,11 @@
 """config.json credentials: encrypted for the Windows user on disk, plain in memory."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,6 +85,15 @@ def test_plain_text_file_still_loads_and_is_encrypted_by_the_next_save(config_fi
     assert agent_config.load_config()["keys"] == _sample()["keys"]
 
 
+def test_a_save_in_the_same_clock_tick_is_seen(config_file):
+    agent_config.save_config({"api_key": "fake-1"})
+    first = config_file.stat().st_mtime_ns
+    assert agent_config.load_config()["api_key"] == "fake-1"
+    agent_config.save_config({"api_key": "fake-2"})
+    os.utime(config_file, ns=(first, first))
+    assert agent_config.load_config()["api_key"] == "fake-2"
+
+
 @windows_only
 def test_startup_encrypts_a_plain_text_file_once(config_file):
     agent_config.protect_saved_secrets()
@@ -151,13 +162,80 @@ def test_vendor_credentials_save_keeps_other_entries(config_file):
         assert "fake-" not in config_file.read_text(encoding="utf-8")
 
 
-def test_windows_refusing_to_encrypt_never_loses_or_logs_the_credential(config_file, monkeypatch, caplog):
-    if os.name != "nt":
-        pytest.skip("credentials are encrypted on Windows only")
-    monkeypatch.setattr(config_secrets, "_dpapi", lambda data, protect: None)
-    agent_config.save_config({"api_key": "fake-top"})
-    assert json.loads(config_file.read_text(encoding="utf-8"))["api_key"] == "fake-top"
-    assert "could not encrypt" in caplog.text and "fake-top" not in caplog.text
+@pytest.fixture
+def dpapi_refuses(monkeypatch):
+    real = config_secrets._dpapi
+    monkeypatch.setattr(config_secrets, "_dpapi",
+                        lambda data, *, protect: None if protect else real(data, protect=False))
+    return real
+
+
+@windows_only
+def test_a_key_windows_cannot_encrypt_is_kept_for_this_sign_in_only(config_file, monkeypatch, caplog,
+                                                                    dpapi_refuses):
+    agent_config.save_config(_sample())
+    text = config_file.read_text(encoding="utf-8")
+    assert "fake-" not in text and json.loads(text)["api_key"].startswith("session:v1:")
+    assert "until you sign out" in caplog.text and "fake-" not in caplog.text
+    assert agent_config.load_config() == _sample()
+    other = subprocess.run([sys.executable, "-c", (
+        "import sys; from services import config_secrets as c;"
+        "print(c.loads(open(sys.argv[1], encoding='utf-8').read())['api_key'])"), str(config_file)],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60)
+    assert other.stdout.strip() == "fake-top", other.stderr
+
+    # The next start tries again, and then it is permanent.
+    monkeypatch.setattr(config_secrets, "_dpapi", dpapi_refuses)
+    agent_config.protect_saved_secrets()
+    assert "session:v1:" not in config_file.read_text(encoding="utf-8")
+    assert agent_config.load_config() == _sample()
+
+
+@windows_only
+@pytest.mark.parametrize("change", ["other sign-in", "cut short", "not base64"])
+def test_a_key_of_another_sign_in_reads_as_signed_out(config_file, dpapi_refuses, change):
+    sealed = config_secrets.encrypt("fake-top")
+    blob = bytearray(base64.b64decode(sealed.removeprefix("session:v1:")))
+    blob[0] ^= 1  # Windows then "decrypts" it to noise, as it does after a restart
+    bad = {"other sign-in": "session:v1:" + base64.b64encode(blob).decode(),
+           "cut short": "session:v1:" + base64.b64encode(blob[:15]).decode(),
+           "not base64": "session:v1:?"}[change]
+    _write(config_file, {"api_key": bad})
+    assert agent_config.load_config()["api_key"] == ""
+    assert not config_secrets.has_plaintext(config_file.read_text(encoding="utf-8"))
+    agent_config.save_config({"api_key": "fake-new"})
+    assert agent_config.load_config()["api_key"] == "fake-new"
+
+
+@windows_only
+def test_an_unchanged_key_stays_permanent_when_windows_starts_refusing(config_file, monkeypatch):
+    agent_config.save_config(_sample())
+    before = json.loads(config_file.read_text(encoding="utf-8"))
+    real = config_secrets._dpapi
+    monkeypatch.setattr(config_secrets, "_dpapi",
+                        lambda data, *, protect: None if protect else real(data, protect=False))
+    agent_config.save_config({"theme": "dark", "keys": {"xai": "fake-xai"}})
+    after = json.loads(config_file.read_text(encoding="utf-8"))
+    assert after["api_key"] == before["api_key"] and after["keys"]["gemini"] == before["keys"]["gemini"]
+    assert after["keys"]["xai"].startswith("session:v1:")
+
+
+@windows_only
+def test_a_key_windows_cannot_encrypt_at_all_fails_the_save(config_file, monkeypatch):
+    agent_config.save_config(_sample())
+    before = config_file.read_bytes()
+    real = config_secrets._dpapi
+    monkeypatch.setattr(config_secrets, "_dpapi",
+                        lambda data, *, protect: None if protect else real(data, protect=False))
+    monkeypatch.setattr(config_secrets, "_session", lambda data, *, protect: None)
+    with pytest.raises(OSError, match="could not encrypt") as refused:
+        agent_config.save_config({"api_key": "fake-new"})
+    assert "fake-" not in str(refused.value) and config_file.read_bytes() == before
+    with pytest.raises(OSError):
+        sub_auth.save_credential("xai-sub", {"access_token": "fake-2"}, "me")
+    assert config_file.read_bytes() == before
+    agent_config.save_config({"theme": "dark"})  # other settings still save
+    assert agent_config.load_config() == {**_sample(), "theme": "dark"}
 
 
 def _native_tool() -> Path:
@@ -183,3 +261,14 @@ def test_native_code_reads_the_python_file_and_the_reverse(config_file, tmp_path
     assert config_secrets.loads(text) == _sample()
     if os.name == "nt":
         assert "fake-" not in text
+
+
+@windows_only
+def test_native_code_reads_a_python_key_kept_for_this_sign_in(config_file, tmp_path, dpapi_refuses):
+    tool = _native_tool()
+    plain = tmp_path / "plain.json"
+    agent_config.save_config(_sample())
+    subprocess.run([tool, "reveal", config_file, plain], check=True, timeout=60)
+    assert json.loads(plain.read_text(encoding="utf-8")) == _sample()
+    kept = subprocess.run([tool, "session", "fake-top"], check=True, timeout=60, capture_output=True)
+    assert config_secrets.decrypt(kept.stdout.decode().strip()) == "fake-top"
