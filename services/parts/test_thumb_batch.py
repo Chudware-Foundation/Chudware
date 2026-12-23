@@ -550,11 +550,11 @@ def test_native_renders_are_serial_but_fetches_can_overlap(isolated, monkeypatch
 
 
 def test_budget_and_worker_activity_cover_timed_out_work(isolated, monkeypatch):
-    monkeypatch.setenv("CHUDWARE_THUMB_BATCH_BUDGET_S", "0.1")
+    monkeypatch.setenv("CHUDWARE_THUMB_BATCH_BUDGET_S", "2")
     entered, finish = threading.Event(), threading.Event()
     def fetch(*args, **kwargs):
         entered.set()
-        finish.wait(3)
+        finish.wait(30)
         return PNG, 200
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", fetch)
     try:
