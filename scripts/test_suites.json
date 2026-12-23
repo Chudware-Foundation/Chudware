@@ -293,6 +293,7 @@
     "platform": [
       "test_async_rpc",
       "test_camera_backend",
+      "test_cef_sandbox",
       "test_cef_spool_reaper",
       "test_cef_trace_bounds",
       "test_cef_trace_disabled",
@@ -338,8 +339,7 @@
     "test_utf8_manifest": [
       "Chudware",
       "chudware-update-helper",
-      "chudware-uninstall-helper",
-      "chudware_cef_helper"
+      "chudware-uninstall-helper"
     ]
   },
   "pytest": {

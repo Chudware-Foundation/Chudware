@@ -576,7 +576,7 @@ def pytest_command(files: list[str], fail_fast: bool = False) -> list[str]:
     test. Workers never exceed the file count (an idle worker only pays collection),
     and a lone file runs in-process.
     """
-    command = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
+    command = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q', '-rfEs']
     workers = min(parallel_jobs(), len(files))
     if workers > 1 and has_xdist():
         command += ['-n', str(workers), '--dist', 'loadfile']
@@ -941,6 +941,10 @@ def main(argv: list[str] | None = None) -> int:
             elif not selection.suites and test in selection.python_tests and result == 'PASS':
                 # A batch wall time is not a measurement of any single file.
                 timings[test] = elapsed
+            if test is not None and result == 'PASS':
+                for line in output.splitlines():
+                    if line.startswith('SKIPPED ['):
+                        print(f'  {line}', flush=True)
     print('\nSuite                                      Result       Seconds')
     for label, result, elapsed, reason in records:
         print(f'{label:<42} {result:<12} {elapsed:7.2f}' + (f'  {reason}' if reason else ''))
