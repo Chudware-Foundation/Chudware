@@ -18,6 +18,7 @@
 
 #include "agent/providers.h"
 #include "agent/config.h"
+#include "agent/egress.h"
 #include "agent/ask.h"
 #include "agent/pm_assist.h"
 
@@ -221,34 +222,32 @@ TEST_CASE("a vendor content refusal is not a transport failure") {
               .find("Could not reach") != std::string::npos);
 }
 
-TEST_CASE("cloud OpenAI-compatible (DashScope/DeepSeek): offline ITAR refuses, online resolves") {
+TEST_CASE("cloud OpenAI-compatible (DashScope/DeepSeek): refused when only a local model is allowed") {
     // The cloud Qwen/DeepSeek slot serializes as provider "openai" + a non-loopback base_url.
-    auto cfg = [](bool offline) {
+    auto cfg = [](const char* mode) {
         return json{{"provider", "openai"},
                     {"model", "qwen-vl-max"},
                     {"api_key", "sk-test"},
-                    {"offline_mode", offline},
+                    {"compliance_mode", mode},
                     {"openai",
                      {{"base_url", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
                       {"vision", true}}}};
     };
-    // Offline (ITAR) mode => refused before any network use.
-    json off = resolve_provider(std::string("openai"), cfg(true), json::object());
+    json off = resolve_provider(std::string("openai"), cfg("redact"), json::object());
     REQUIRE(off.is_object());
     CHECK(off.contains("error"));
-    // Online => resolves to a cloud (NOT offline-safe) descriptor with vision on.
-    json on = resolve_provider(std::string("openai"), cfg(false), json::object());
+    // Setting off => resolves to a cloud (NOT offline-safe) descriptor with vision on.
+    json on = resolve_provider(std::string("openai"), cfg("off"), json::object());
     REQUIRE(on.is_object());
     CHECK_FALSE(on.contains("error"));
     CHECK(on.value("model", std::string()) == "qwen-vl-max");
     CHECK(on.value("supports_vision", false) == true);
     CHECK(on.value("offline_safe", true) == false);  // cloud host => never offline-safe
 
-    // A LOCAL open-weight endpoint stays allowed under the SAME offline flag (the user's policy:
-    // local fine under ITAR, only the cloud Alibaba/DeepSeek APIs are blocked).
+    // A LOCAL open-weight endpoint stays allowed under the same setting.
     json local = resolve_provider(
         std::string("openai"),
-        json{{"provider", "openai"}, {"model", "qwen2.5-vl-7b-instruct"}, {"offline_mode", true},
+        json{{"provider", "openai"}, {"model", "qwen2.5-vl-7b-instruct"}, {"compliance_mode", "redact"},
              {"openai", {{"base_url", "http://localhost:1234/v1"}, {"vision", true}}}},
         json::object());
     REQUIRE(local.is_object());
@@ -259,7 +258,7 @@ TEST_CASE("cloud OpenAI-compatible (DashScope/DeepSeek): offline ITAR refuses, o
 TEST_CASE("unsupported OMP identities are rejected before subscription refresh") {
     ScratchConfig scratch;
     FakeSubscriptionRefresh refresh;
-    const json cfg{{"offline_mode", false},
+    const json cfg{{"compliance_mode", "off"},
                    {"subscription_auth",
                     {{"openai-codex", {{"access_token", "fake-expired"},
                                        {"refresh_token", "fake-refresh"},
@@ -267,11 +266,11 @@ TEST_CASE("unsupported OMP identities are rejected before subscription refresh")
                                        {"account_id", "fake-account"}}}}}};
     scratch.write(cfg);
     json native_cfg = cfg;
-    native_cfg["offline_mode"] = true;
+    native_cfg["compliance_mode"] = "redact";
     for (const std::string id : {"openai-codex", "codex-sub", "codex"}) {
         const json ambient = resolve_provider(id, native_cfg, json::object());
         REQUIRE(ambient.contains("error"));
-        CHECK(ambient["error"].get<std::string>().find(id) != std::string::npos);
+        CHECK(ambient["error"].get<std::string>().find("nothing was sent") != std::string::npos);
     }
     CHECK(refresh.calls == 0);
 }
@@ -456,8 +455,11 @@ TEST_CASE("compliance_mode normalization") {
     CHECK(compliance_mode(json{{"compliance_mode", "localonly"}}) == "local_only");
     CHECK(compliance_mode(json{{"compliance_mode", "garbage"}}) == "off");
     CHECK(local_only_enabled(json{{"compliance_mode", "local_only"}}));
-    CHECK(local_only_enabled(json{{"offline_mode", true}}));
-    CHECK_FALSE(local_only_enabled(json{{"compliance_mode", "redact"}}));
+    CHECK(local_only_enabled(json{{"compliance_mode", "redact"}}));
+    CHECK(local_only_enabled(json{{"copilot", {{"location", "this_computer_only"}}}}));
+    // A leftover from the removed Offline mode means nothing, whatever it holds.
+    for (const json& old : {json(true), json("yes"), json(nullptr), json::array({1})})
+        if (!machine_network_locked()) CHECK_FALSE(local_only_enabled(json{{"offline_mode", old}}));
 }
 
 TEST_CASE("redaction scrub: dimension + part number round-trip") {
@@ -540,8 +542,8 @@ TEST_CASE("redaction scrub_messages blocks images outbound") {
     CHECK(content[1].value("text", std::string()).find("/tmp/shot.png") == std::string::npos);
 }
 
-TEST_CASE("compliance_mode=local_only refuses non-loopback, redact threads descriptor") {
-    // local_only reuses the offline machinery: cloud refused before any network use.
+TEST_CASE("compliance_mode=local_only and redact refuse non-loopback providers") {
+    // Cloud refused before any network use.
     json refused = resolve_provider(std::string("anthropic"),
                                     json{{"compliance_mode", "local_only"},
                                          {"api_key", "sk-test"}},
@@ -556,15 +558,40 @@ TEST_CASE("compliance_mode=local_only refuses non-loopback, redact threads descr
     REQUIRE(local.is_object());
     CHECK_FALSE(local.contains("error"));
     CHECK(local.value("offline_safe", false) == true);
-    // redact mode does NOT refuse cloud — it threads the mode so complete() wraps traffic.
+    // redact refuses a cloud model too: the scrub cannot make one acceptable.
     json redact = resolve_provider(std::string("anthropic"),
                                    json{{"compliance_mode", "redact"},
                                         {"api_key", "sk-test"}},
                                    json::object());
-    REQUIRE(redact.is_object());
-    CHECK_FALSE(redact.contains("error"));
-    CHECK(redact.value("compliance_mode", std::string()) == "redact");
-    CHECK(redact.value("offline_safe", true) == false);
+    REQUIRE(redact.contains("error"));
+    CHECK(redact["error"].get<std::string>().find("nothing was sent") != std::string::npos);
+    CHECK_FALSE(resolve_provider(std::string("mock"), json{{"compliance_mode", "redact"}},
+                                 json::object()).contains("error"));
+}
+
+TEST_CASE("property-panel assist uses only a local model while the setting is on") {
+    // agent_pm_assist (core/api/libchudware.cpp) resolves the app's own config.json this way and
+    // falls back to its built-in plan on an error.
+    for (const char* cloud : {"anthropic", "anthropic-sub", "gemini", "openai", "xai", "xai-sub",
+                              "moonshot", "freellmapi", "openrouter", "openai-codex"}) {
+        const json out = resolve_provider(
+            std::nullopt, json{{"provider", cloud}, {"api_key", "sk-test"}, {"compliance_mode", "redact"}},
+            json::object());
+        CHECK_MESSAGE(out.contains("error"), cloud);
+    }
+    for (const char* local : {"ollama", "lm-studio", "llama.cpp"})
+        for (const char* mode : {"redact", "off"}) {
+            const json out = resolve_provider(
+                std::nullopt, json{{"provider", local}, {"model", "qwen3"}, {"compliance_mode", mode}},
+                json::object());
+            CHECK_MESSAGE(!out.contains("error"), local);
+            CHECK(out.value("model", std::string()) == "qwen3");
+            CHECK(host_is_loopback(out.value("base_url", std::string())));
+            CHECK(out.value("offline_safe", false));
+        }
+    CHECK_FALSE(resolve_provider(std::nullopt,
+                                 json{{"provider", "anthropic"}, {"api_key", "sk-test"}},
+                                 json::object()).contains("error"));
 }
 
 TEST_CASE("assist prompt retains numeric form values and document context") {

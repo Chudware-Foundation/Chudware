@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from services import worker_main
+from services.agent import omp_control
 from services.agent.omp_control import MAX_AUTH_FAILURES, ControlServer
 
 
@@ -359,6 +360,45 @@ def test_stale_socket_cleanup_and_distinct_live_instances(
         first.stop()
         second.stop()
     assert not a.exists() and not b.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX short socket directories")
+def test_short_socket_directories_of_killed_workers_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short = Path(tempfile.mkdtemp(prefix="cwt-", dir="/tmp"))
+    monkeypatch.setattr(omp_control, "_SHORT_TEMP_DIR", str(short))
+
+    def directory(name: str, *, listening: bool | None, extra: bool = False):
+        path = Path(tempfile.mkdtemp(prefix=f"cwctl-{name}-", dir=short))
+        sock = None
+        if listening is not None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(path / "omp-worker-1-2-ab.sock"))
+            if listening:
+                sock.listen(1)
+            else:
+                sock.close()
+        if extra:
+            (path / "notes.txt").write_text("keep", encoding="utf-8")
+        os.utime(path, (time.time() - 3600,) * 2)
+        return path, sock
+
+    killed, _ = directory("killed", listening=False)
+    empty, _ = directory("empty", listening=None)
+    live, live_socket = directory("live", listening=True)
+    unknown, _ = directory("unknown", listening=None, extra=True)
+    starting = Path(tempfile.mkdtemp(prefix="cwctl-starting-", dir=short))
+    long_runtime_dir = tmp_path / ("long" * 30)
+    server = ControlServer(lambda _action, _params: {}, long_runtime_dir).start()
+    try:
+        assert not killed.exists() and not empty.exists()
+        assert live.exists() and starting.exists()
+        assert (unknown / "notes.txt").exists()
+    finally:
+        server.stop()
+        live_socket.close()
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def test_response_size_and_error_details_are_bounded_and_secret_free(
@@ -842,6 +882,50 @@ def test_background_imports_run_while_the_worker_waits_for_a_request():
         worker.kill()
         worker.wait(timeout=30)
         reader.join(timeout=30)
+
+
+_CHILD_AFTER_REDIRECT = r"""
+import ctypes, msvcrt, os, subprocess, sys
+
+output = os.dup(1)
+result = "ok"
+try:
+    if sys.argv[1] == "worker":
+        from services import worker_main
+        moved = worker_main._request_stream()
+    else:
+        from services.mcp import server
+        moved = server._install_clean_stdin(), server._install_clean_stdout()
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    for fd in (0, 1):
+        assert kernel.GetStdHandle(-10 - fd) == msvcrt.get_osfhandle(fd), "stale standard handle %d" % fd
+    # As the runtime probe starts it: nothing said about standard input.
+    done = subprocess.run([sys.executable, "-c", "pass"], capture_output=True, timeout=60)
+    assert done.returncode == 0
+except BaseException as exc:
+    result = repr(exc)
+os.write(output, result.encode())
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="standard handles are separate from descriptors on Windows only")
+@pytest.mark.parametrize("program", ["worker", "mcp"])
+def test_children_start_after_the_request_pipe_is_moved(program, tmp_path):
+    """About half of the packaged app's chat workers could not ask the copilot runtime anything.
+
+    pythonw.exe stands in for the release sidecar: the C runtime knows neither as a console
+    program, so it leaves their standard handles alone.
+    """
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.is_file():
+        pytest.skip("this Python has no pythonw.exe")
+    done = subprocess.run(
+        [str(pythonw), "-c", _CHILD_AFTER_REDIRECT, program], cwd=Path(__file__).resolve().parents[2],
+        input=b"", capture_output=True, timeout=120,
+        env={**os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path), "CHUDWARE_ORPHAN_WATCHDOG": "0"})
+    assert done.stdout.decode() == "ok", done.stderr[-2000:]
 
 
 @pytest.mark.parametrize("max_connections", [1, 4])

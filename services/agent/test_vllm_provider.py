@@ -40,8 +40,8 @@ def test_vllm_default_endpoint_is_loopback_safe():
     assert cfg.provider_offline_safe(_StubVLLM(None)) is True
 
 
-def test_offline_mode_refuses_remote_vllm():
-    conf = {"provider": "vllm", "offline_mode": True,
+def test_local_model_only_refuses_remote_vllm():
+    conf = {"provider": "vllm", "compliance_mode": "local_only",
             "vllm": {"base_url": "http://gpu-box.internal:8000/v1"}}
     with pytest.raises(cfg.OfflineModeError):
         cfg.get_provider(cfg=conf)
@@ -90,10 +90,10 @@ def test_get_provider_builds_vllm_with_adapter():
     assert p.model == "IP-13/v3"
 
 
-def test_offline_mode_allows_loopback_vllm():
+def test_local_model_only_allows_loopback_vllm():
     pytest.importorskip("openai")
     from services.agent.providers.vllm_provider import VLLMProvider
-    conf = {"provider": "vllm", "offline_mode": True,
+    conf = {"provider": "vllm", "compliance_mode": "local_only",
             "vllm": {"base_url": "http://localhost:8000/v1", "adapter": "IP-13/v3"}}
     p = cfg.get_provider(cfg=conf)        # no raise
     assert isinstance(p, VLLMProvider)

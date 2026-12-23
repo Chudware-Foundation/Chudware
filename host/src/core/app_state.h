@@ -120,17 +120,11 @@ struct Settings {
     char reasoningEffort[16] = "";  // Empty uses the runtime default.
     char baseUrl[256] = "http://localhost:1234/v1";
     bool vision = true;
-    bool offlineMode = false;    // C35: local-only mode — refuse any non-loopback provider (ITAR)
     // PreferenceMode 0=Off 1=Option 2=Encourage 3=Require. Serialized as
-    // plan_preference / task_list_preference / subagent_preference / advisor_preference strings.
-    // planMode stays as the binary gate (planPreference != 0) for legacy call sites
-    // and plan_mode bool in config.json (Python still reads it).
-    int planPreference = 0;      // default Off — direct tool use in main chat (no forced plan/intake)
+    // task_list_preference / advisor_preference strings.
     // Gates whether the agent publishes the live task list rendered by the copilot Task list panel.
     int taskListPreference = 2;  // default Encourage
-    int subagentPreference = 1;  // default Option — model may spawn subagents
-    int advisorPreference = 2;   // default Encourage — pull advisor + tone for guidance
-    bool planMode = false;       // binary: planPreference != 0 (Supervised vs Autopilot)
+    int advisorPreference = 0;   // default Off
     bool proactiveAdvisor = false; // opt-in mid-run proactive advisor (cheap gates; not every turn)
     // Project-scoped OMP memory backend. Known legacy mnemo values migrate to mnemopi.
     // memoryEnabled mirrors backend != off for older offline readers.
@@ -199,10 +193,8 @@ struct Settings {
     // Serialized as "disabled_providers".
     std::set<std::string> disabledProviders;
 
-    // ITAR/IP outbound redaction (WS3 compliance_mode). "off" | "redact" | "local_only".
-    // "redact" wraps cloud traffic: deterministic scrub (+ optional local-LLM residual pass) with
-    // inbound rehydrate, images blocked. "local_only" refuses non-loopback (== offlineMode).
-    // Enforced in the native C++ provider path (core/agent). Serialized top-level "compliance_mode".
+    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". Both of the
+    // others send AI requests only to a model on this computer; the app writes "redact".
     char complianceMode[16] = "off";
 
     // ---- Experimental AI features (Settings → Experimental) -> config.json "experimental" ----
@@ -2076,6 +2068,10 @@ struct AppState {
     // Quit-without-saving so the next close request falls straight through to the real exit.
     bool wantQuitConfirm = false;     // raise the "unsaved changes on exit" modal next frame
     bool quitConfirmed   = false;     // user approved the quit (after saving or discarding)
+    // "Restart to update": quits through the same guards, then installs the staged update and
+    // comes back. Cancelling either quit prompt cancels it.
+    bool restartToUpdate = false;
+    bool wantRestartToUpdate = false;  // the click; the main loop turns it into that quit
     // Agent-work quit guard: raised by the same close intercept when a copilot run is in flight.
     // The modal offers "Continue in background" (the run is daemon-side and survives the GUI) or
     // "Stop agent & quit" (agent_cancel). This prompt comes FIRST; the dirty-doc prompt above

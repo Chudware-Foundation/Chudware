@@ -125,6 +125,12 @@ set_source_files_properties(
   src/ui/widgets/cef/cef_platform_windows.cpp
   PROPERTIES COMPILE_OPTIONS "${_CEF_CXX20}")
 
+# cef_app.cpp asks this whether the network is locked down. A library of its own, because CEF
+# compiles the sources of its programs without exceptions.
+add_library(chudware_cef_egress STATIC ../core/agent/egress.cpp ../core/agent/paths.cpp)
+target_include_directories(chudware_cef_egress PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+target_link_libraries(chudware_cef_egress PRIVATE nlohmann_json::nlohmann_json)
+
 # --- mandatory subprocess helper (its own executable) ---------------------------
 # CEF's render/GPU/utility processes re-exec this; CefExecuteProcess() dispatches
 # them. Must sit next to Chudware at runtime.
@@ -156,7 +162,8 @@ chudware_version_resource(chudware_cef_helper chudware_cef_helper.exe "Chudware 
 target_compile_definitions(chudware_cef_helper PRIVATE CHUDWARE_ENABLE_CEF=1)
 target_include_directories(chudware_cef_helper PRIVATE
   "${CEF_ROOT}" ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-target_link_libraries(chudware_cef_helper libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+target_link_libraries(chudware_cef_helper
+  libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} chudware_cef_egress)
 # Helper TUs also include CEF headers (C++20 concepts on CEF 149+).
 set_source_files_properties(
   src/ui/widgets/cef/cef_helper_main.cpp

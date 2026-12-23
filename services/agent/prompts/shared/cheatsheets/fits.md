@@ -6,24 +6,25 @@ work as the user intends — slide, locate, or lock together.
 
 ## 1. Common fit classes — clearance/interference by nominal size (mm, machined parts)
 
-Values are the ISO 286 tolerance-zone range for the size bracket (min…max clearance is positive
-= gap, negative = interference i.e. press). Pick the row matching your nominal Ø, then add that
-range as the shaft's deviation from the hole's basic size.
+Values are the smallest and largest clearance between hole and shaft, on diameter, when both parts are
+within tolerance (positive = gap, negative = interference i.e. press). c11 is for the lower half of
+the 30–50 bracket (up to 40 mm). For the size limits of each part, call `fit_calc`.
 
 | Fit (Hole/Shaft) | Intent | 3–6 mm | 6–10 mm | 10–18 mm | 18–30 mm | 30–50 mm |
 |---|---|---|---|---|---|---|
-| H11/c11 | loose running (dirty, high tol) | +0.070…+0.145 | +0.080…+0.170 | +0.095…+0.205 | +0.110…+0.240 | +0.130…+0.280 |
-| H9/d9 | free running, no accuracy needed | +0.030…+0.078 | +0.040…+0.098 | +0.050…+0.120 | +0.065…+0.149 | +0.080…+0.180 |
-| H7/g6 | sliding / accurate location | +0.004…+0.016 | +0.005…+0.020 | +0.006…+0.024 | +0.007…+0.028 | +0.009…+0.034 |
-| H7/k6 | transition — light tap to seat, locates | −0.009…+0.010 | −0.010…+0.013 | −0.012…+0.016 | −0.015…+0.019 | −0.018…+0.023 |
-| H7/p6 | press — light interference, needs press/heat | −0.020…−0.008 | −0.024…−0.009 | −0.029…−0.011 | −0.035…−0.014 | −0.042…−0.017 |
-| H7/s6 | heavy press — permanent, high interference | −0.027…−0.015 | −0.032…−0.017 | −0.039…−0.021 | −0.048…−0.027 | −0.059…−0.034 |
+| H11/c11 | loose running (dirty, high tol) | +0.070…+0.220 | +0.080…+0.260 | +0.095…+0.315 | +0.110…+0.370 | +0.120…+0.440 |
+| H9/d9 | free running, no accuracy needed | +0.030…+0.090 | +0.040…+0.112 | +0.050…+0.136 | +0.065…+0.169 | +0.080…+0.204 |
+| H7/g6 | sliding / accurate location | +0.004…+0.024 | +0.005…+0.029 | +0.006…+0.035 | +0.007…+0.041 | +0.009…+0.050 |
+| H7/k6 | transition — light tap to seat, locates | −0.009…+0.011 | −0.010…+0.014 | −0.012…+0.017 | −0.015…+0.019 | −0.018…+0.023 |
+| H7/p6 | press — light interference, needs press/heat | −0.020…0 | −0.024…0 | −0.029…0 | −0.035…−0.001 | −0.042…−0.001 |
+| H7/s6 | heavy press — permanent, high interference | −0.027…−0.007 | −0.032…−0.008 | −0.039…−0.010 | −0.048…−0.014 | −0.059…−0.018 |
 
 - Positive value = shaft is smaller than hole (a gap you can feel/slide); negative = shaft is
   larger than hole (interference — needs force or a temperature differential to assemble).
 - H7/g6 is the default "this pin should locate and turn/slide freely" choice.
 - H7/k6 is the default "this should seat with a firm tap and stay put without glue" choice
   (matches the bearing-shaft guidance in `bearings.md`).
+- A press fit has to hold at its LOOSEST, the right-hand number: H7/p6 may have almost no grip.
 - H7/p6 and H7/s6 assume rigid isotropic metal; do not use on plastic or printed parts (creep
   relaxes interference over weeks — see §2).
 

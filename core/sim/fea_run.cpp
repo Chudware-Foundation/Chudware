@@ -3844,9 +3844,12 @@ static nlohmann::json fea_run_static_impl(
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(study, points, tets, nodes_per_elem, mesh_type_used,
                           mesh_note, mesh_advisor, mesh_quality, err,
-                          fea_static_uses_iccg()))
+                          fea_static_uses_iccg())) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_static: cancelled"}};
             return json{{"ok", false}, {"error", err},
                         {"provenance", {{"governor", mesh_quality.governor}}}};
+        }
     }
     report_progress("setup", tets.size() / static_cast<std::size_t>(nodes_per_elem));
     if (job.cancelled())
@@ -4925,7 +4928,7 @@ static nlohmann::json fea_run_static_impl(
             coupled.reserve(bond_springs.size() + contact_set.springs.size());
             for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
             if (contact_enabled)
-                for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
+                for (const auto& s : contact_set.springs) append_couplings(s, coupled);
             for (const FeaBolt& b : bolts)
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
                     for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
@@ -5114,7 +5117,8 @@ static nlohmann::json fea_run_static_impl(
                                     {"gap0_mm", s.gap0_mm},
                                     {"normal", s.normal},
                                     {"area_mm2", s.area_mm2},
-                                    {"group", s.group}});
+                                    {"group", s.group},
+                                    {"opening", s.opening}});
         dump["contact_springs"] = std::move(contacts);
         if (!bolts.empty()) dump["bolts"] = study["bolts"];
         std::error_code ec;
@@ -6050,8 +6054,11 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     {
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(modal_study, points, tets, nodes_per_elem,
-                          mesh_type_used, mesh_note, mesh_advisor, mesh_quality, err))
+                          mesh_type_used, mesh_note, mesh_advisor, mesh_quality, err)) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
             return json{{"ok", false}, {"error", err}};
+        }
     }
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
@@ -6349,7 +6356,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             chudware::prof::phases::PhaseScope phase("mesh");
             if (!resolve_mesh(mesh_study, points, tets, nodes_per_elem,
                               mesh_type_used, mesh_note, mesh_advisor, mesh_quality, error))
-                return fail(error);
+                return fail(job.cancelled() ? "fea_buckling: cancelled" : error);
         }
         if (nodes_per_elem != 4 && nodes_per_elem != 10)
             return fail("fea_buckling: only tet4 and tet10 meshes are supported");
@@ -7012,8 +7019,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     {
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(study, points, tets, nodes_per_elem, mesh_type_used,
-                          mesh_note, mesh_advisor, mesh_quality, err))
+                          mesh_note, mesh_advisor, mesh_quality, err)) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
             return json{{"ok", false}, {"error", err}};
+        }
     }
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};

@@ -1,0 +1,322 @@
+{
+  "glibc": "2.43",
+  "sources": {
+    "libredwg": {
+      "version": "0.14",
+      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz",
+      "sha256": "62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275",
+      "license": "GPL-3.0-or-later",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "calculix": {
+      "version": "2.24",
+      "url": "https://www.dhondt.de/ccx_2.24.src.tar.bz2",
+      "sha256": "aacf7a861a3612f742171dfbe6e3dbecf4b1b59ddd1188f3a45fd51b25639005",
+      "license": "GPL-2.0-only",
+      "license_files": []
+    },
+    "spooles": {
+      "version": "2.2",
+      "url": "https://netlib.org/linalg/spooles/spooles.2.2.tgz",
+      "sha256": "a84559a0e987a1e423055ef4fdf3035d55b65bbe4bf915efaa1a35bef7f8c5dd",
+      "license": "LicenseRef-PublicDomain",
+      "license_files": [
+        "spooles.2.2.html"
+      ]
+    },
+    "openblas": {
+      "version": "0.3.34",
+      "url": "https://github.com/OpenMathLib/OpenBLAS/releases/download/v0.3.34/OpenBLAS-0.3.34.tar.gz",
+      "sha256": "cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE",
+        "lapack-netlib/LICENSE"
+      ]
+    },
+    "arpack-ng": {
+      "version": "3.9.1",
+      "url": "https://github.com/opencollab/arpack-ng/archive/refs/tags/3.9.1.tar.gz",
+      "sha256": "f6641deb07fa69165b7815de9008af3ea47eb39b2bb97521fbf74c97aba6e844",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "ngspice": {
+      "version": "47",
+      "url": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/47/ngspice-47.tar.gz",
+      "sha256": "894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f",
+      "license": "BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-or-later AND MPL-2.0",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "qemu": {
+      "version": "11.1.0",
+      "url": "https://download.qemu.org/qemu-11.1.0.tar.xz",
+      "sha256": "6ee1d1a61f68212476b27108c26da5f449dc09b626d42f8279ba0dc2e08fa858",
+      "license": "GPL-2.0-only",
+      "license_files": [
+        "COPYING",
+        "COPYING.LIB",
+        "LICENSE"
+      ]
+    },
+    "glib": {
+      "version": "2.90.3",
+      "url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz",
+      "sha256": "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574",
+      "license": "LGPL-2.1-or-later",
+      "license_files": [
+        "COPYING",
+        "LICENSES"
+      ]
+    },
+    "pcre2": {
+      "version": "10.50",
+      "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
+      "sha256": "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENCE*"
+      ]
+    },
+    "libffi": {
+      "version": "3.8.3",
+      "url": "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz",
+      "sha256": "ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "zlib": {
+      "version": "1.4",
+      "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz",
+      "sha256": "4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c",
+      "license": "Zlib",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "dtc": {
+      "version": "1.8.1",
+      "url": "https://mirrors.edge.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz",
+      "sha256": "23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d",
+      "license": "GPL-2.0-or-later OR BSD-2-Clause",
+      "license_files": [
+        "GPL",
+        "BSD-2-Clause"
+      ]
+    },
+    "meson": {
+      "version": "1.13.1",
+      "url": "https://github.com/mesonbuild/meson/releases/download/1.13.1/meson-1.13.1.tar.gz",
+      "sha256": "5d9174368bcbd90902a8283311ac28f8d8a4aca7e0a01a8da4d547917add3cf2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "openocd": {
+      "version": "0.12.0",
+      "url": "https://downloads.sourceforge.net/project/openocd/openocd/0.12.0/openocd-0.12.0.tar.bz2",
+      "sha256": "af254788be98861f2bd9103fe6e60a774ec96a8c374744eef9197f6043075afa",
+      "license": "GPL-2.0-or-later",
+      "license_files": [
+        "COPYING",
+        "LICENSES",
+        "jimtcl/LICENSE",
+        "src/jtag/drivers/libjaylink/COPYING"
+      ]
+    },
+    "libusb": {
+      "version": "1.0.30",
+      "url": "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2",
+      "sha256": "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf",
+      "license": "LGPL-2.1-or-later",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "hidapi": {
+      "version": "0.16.0",
+      "url": "https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.16.0.tar.gz",
+      "sha256": "bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf",
+      "license": "GPL-3.0-only OR BSD-3-Clause OR LicenseRef-HIDAPI",
+      "license_files": [
+        "LICENSE.txt",
+        "LICENSE-bsd.txt"
+      ]
+    },
+    "git": {
+      "version": "2.56.1",
+      "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
+      "sha256": "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
+      "license": "GPL-2.0-only",
+      "license_files": [
+        "COPYING",
+        "LGPL-2.1"
+      ]
+    },
+    "mbedtls": {
+      "version": "3.6.8",
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+      "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+      "license": "Apache-2.0 OR GPL-2.0-or-later",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "curl": {
+      "version": "8.24.0",
+      "url": "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz",
+      "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174",
+      "license": "curl",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "openfoam": {
+      "version": "v2412",
+      "url": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412.tgz",
+      "sha256": "c353930105c39b75dac7fa7cfbfc346390caa633a868130fd8c9816ef5f732cd",
+      "license": "GPL-3.0-or-later",
+      "license_files": [
+        "COPYING"
+      ]
+    },
+    "openfoam-thirdparty": {
+      "version": "v2412",
+      "url": "https://dl.openfoam.com/source/v2412/ThirdParty-v2412.tgz",
+      "sha256": "a55f7f1401e227bf59fbfa318924e73db4069d61b937639d6031f23f58de7575",
+      "license": "GPL-3.0-or-later AND BSD-3-Clause AND CECILL-C",
+      "license_files": [
+        "COPYING",
+        "sources/openmpi/openmpi-4.1.2/LICENSE",
+        "sources/scotch/scotch_6.1.0/LICENSE_en.txt"
+      ]
+    },
+    "prusa-slicer": {
+      "version": "2.9.6",
+      "url": "https://github.com/prusa3d/PrusaSlicer/archive/refs/tags/version_2.9.6.tar.gz",
+      "sha256": "8f9f40d93838b912bd9ed35e598c0b7eabd08024cb18aa620c6aa9f9d49d0b57",
+      "license": "AGPL-3.0-only",
+      "license_files": [
+        "LICENSE"
+      ]
+    }
+  },
+  "tools": {
+    "libredwg": {
+      "sources": [
+        "libredwg"
+      ]
+    },
+    "calculix": {
+      "sources": [
+        "calculix",
+        "spooles",
+        "openblas",
+        "arpack-ng"
+      ],
+      "host": [
+        "gfortran",
+        "cmake"
+      ],
+      "license_text": {
+        "GPL-2.0.txt": "git/COPYING"
+      }
+    },
+    "ngspice": {
+      "sources": [
+        "ngspice"
+      ],
+      "host": [
+        "bison",
+        "flex"
+      ],
+      "license_text": {
+        "GPL-2.0.txt": "git/COPYING"
+      }
+    },
+    "git": {
+      "sources": [
+        "git",
+        "curl",
+        "mbedtls",
+        "zlib"
+      ],
+      "host": [
+        "cmake",
+        "pkg-config"
+      ]
+    },
+    "openocd": {
+      "sources": [
+        "openocd",
+        "libusb",
+        "hidapi"
+      ],
+      "host": [
+        "cmake",
+        "pkg-config"
+      ]
+    },
+    "qemu": {
+      "sources": [
+        "qemu",
+        "glib",
+        "pcre2",
+        "libffi",
+        "zlib",
+        "dtc",
+        "meson"
+      ],
+      "host": [
+        "ninja",
+        "pkg-config",
+        "bison",
+        "flex"
+      ],
+      "build_only": [
+        "meson"
+      ]
+    },
+    "openfoam": {
+      "sources": [
+        "openfoam",
+        "openfoam-thirdparty",
+        "zlib"
+      ],
+      "host": [
+        "flex",
+        "bison",
+        "m4"
+      ],
+      "system": [
+        "libstdc++.so.6",
+        "libgcc_s.so.1"
+      ]
+    },
+    "prusa-slicer": {
+      "sources": [
+        "prusa-slicer"
+      ],
+      "host": [
+        "cmake",
+        "pkg-config",
+        "m4",
+        "perl"
+      ]
+    }
+  },
+  "systems": {
+    "fedora:44": "true",
+    "ubuntu:26.04": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates",
+    "archlinux:latest": "true"
+  }
+}

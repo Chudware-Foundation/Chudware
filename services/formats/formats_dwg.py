@@ -131,7 +131,7 @@ def _read_dwg_via_dwg2dxf(path: Path):
     exe = _dwg2dxf_path()
     if not exe:
         raise RuntimeError(
-            "dwg2dxf not found (run `python3 scripts/provision_libredwg.py`)")
+            "dwg2dxf not found (install LibreDWG and put `dwg2dxf` on PATH)")
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / (path.stem + ".dxf")
         # dwg2dxf writes DXF to -o <out>; keep it a plain subprocess (mere aggregation, GPL-safe).
@@ -167,8 +167,7 @@ def _select_converter() -> Optional[Callable[[Path], Any]]:
 
 _NO_CONVERTER_HINT = (
     "DWG import needs an external DWG→DXF converter (none found). Provide ONE of:\n"
-    "  • LibreDWG `dwg2dxf`: run `python3 scripts/provision_libredwg.py` to build the pinned "
-    "release into Chudware's per-user tools folder, or put `dwg2dxf` on your PATH, or\n"
+    "  • LibreDWG: install it and put its `dwg2dxf` on your PATH, or\n"
     "  • ODA File Converter (free, preferred when installed): "
     "https://www.opendesign.com/guestfiles/oda_file_converter "
     "(ezdxf.addons.odafc finds it automatically).\n"

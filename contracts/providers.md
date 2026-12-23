@@ -301,3 +301,40 @@ Role thinking resolution (`services/agent/role_models.py`): an enabled override'
 dispatcher may pass `effort` and with none nothing is sent. Contract of record:
 `worker_rpc.md` "Model assignment settings: advanced overrides, size references, tier
 thinking".
+
+## Network lockdown (additive, 2026-12-22)
+
+Extends "Offline / ITAR mode" (§5) beyond the choice of provider; the classification there is
+unchanged.
+
+- `services/net/egress.py` and its native twin `core/agent/egress.cpp` refuse every connection
+  except loopback while lockdown is on. It is on with `offline_mode: true`,
+  `compliance_mode: "local_only"` or `copilot.location: "this_computer_only"`, or when an
+  administrator sets the machine policy `NetworkLockdown` (Windows
+  `HKLM\Software\Policies\Chudware`) / `network_lockdown` (Linux `/etc/chudware/policy.json`).
+  A policy or a config.json that exists but cannot be read counts as on.
+- `DisableAgentShell` / `disable_agent_shell` removes the Copilot's general shell, code cells and
+  file-writing built-ins. Lockdown implies it. `run_shell` then answers `shell_disabled`.
+- `compliance_mode: "redact"` allows online turns with a local model only. The runtime process
+  then starts with `egress.LOCAL_ONLY_ENV`, a chat's process is replaced when the mode changes,
+  and `model_policy` answers `refused` for a cloud provider before every model call.
+- Online, a provider is local only when the agent runtime will reach it on loopback: `openai`
+  never is, and `OLLAMA_BASE_URL`, `OLLAMA_HOST`, `LLAMA_CPP_BASE_URL` and `LM_STUDIO_BASE_URL`
+  must name this computer when set.
+- New code that opens a network connection or starts a networked program must go through one of
+  the two modules.
+
+## Offline mode removed (contract revision 2, 2026-12-22)
+
+Supersedes the `offline_mode` parts of §5 and of "Network lockdown". The classification table in §5
+is unchanged.
+
+- The `offline_mode` key has no meaning. Readers ignore it, whatever it holds.
+- Network lockdown is on only through the administrator's machine policy. `compliance_mode:
+  "local_only"` and `copilot.location: "this_computer_only"` no longer turn it on.
+- `local_only_enabled` (`services/agent/config.py`, `core/agent/config.cpp`) is true with
+  `compliance_mode` `"redact"` or `"local_only"`, with `copilot.location: "this_computer_only"`, and
+  under network lockdown. Every provider that is not offline-safe is then refused before
+  construction and checked again after, for online turns and for the native property-panel assist.
+- The native resolver accepts the runtime's names `ollama`, `lm-studio` and `lmstudio` and reaches
+  them on their default loopback address.

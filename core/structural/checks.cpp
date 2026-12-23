@@ -19,6 +19,12 @@ const char* kCheckDisclaimer =
 
 namespace {
 
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kSteelE = 200000.0;  // MPa, ANSI/AISC 360-16 E3
+
+// Demand this small a part of capacity is rounding, not load.
+constexpr double kNegligible = 1e-6;
+
 // Steel Fy values (MPa) — public-domain reference values.
 const std::pair<const char*, double> kSteelFy[] = {
     {"steel", 248.0},       // A36 (Fy = 36 ksi)
@@ -57,8 +63,12 @@ bool starts_with(const std::string& s, const std::string& prefix) {
     return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }
 
+// Only grades with a known yield stress: "steel_1018" is not A36.
 bool is_steel(const std::string& key) {
-    return starts_with(key, "steel") || starts_with(key, "a36") || starts_with(key, "a992");
+    for (const auto& entry : kSteelFy) {
+        if (key == entry.first) return true;
+    }
+    return false;
 }
 
 bool is_wood(const std::string& key) {
@@ -118,6 +128,30 @@ double dc_ratio_bending_wood(double moment_nmm, double sx_mm3, double fb_mpa) {
     return std::abs(moment_nmm) / (fb_mpa * sx_mm3);
 }
 
+double steel_column_strength_n(double area_mm2, double radius_of_gyration_mm,
+                               double effective_length_mm, double fy_mpa) {
+    for (double v : {area_mm2, radius_of_gyration_mm, effective_length_mm, fy_mpa}) {
+        if (!std::isfinite(v) || v <= 0.0) {
+            throw std::invalid_argument("column inputs must be finite and positive");
+        }
+    }
+    const double slenderness = effective_length_mm / radius_of_gyration_mm;
+    const double fe = kPi * kPi * kSteelE / (slenderness * slenderness);  // E3-4
+    const double fcr = fy_mpa / fe <= 2.25 ? std::pow(0.658, fy_mpa / fe) * fy_mpa  // E3-2
+                                           : 0.877 * fe;                            // E3-3
+    return 0.90 * fcr * area_mm2;
+}
+
+double steel_i_shear_strength_n(double depth_mm, double web_mm, double flange_mm, double fy_mpa) {
+    // Clear web height without the fillets, so slightly too tall: the safe side.
+    const double h_tw = (depth_mm - 2.0 * flange_mm) / web_mm;
+    const double root = std::sqrt(kSteelE / fy_mpa);
+    const double phi = h_tw <= 2.24 * root ? 1.00 : 0.90;                 // G2.1(a), G1(a)
+    const double limit = 1.10 * std::sqrt(5.34) * root;                   // G2-3
+    const double cv1 = phi == 1.00 || h_tw <= limit ? 1.0 : limit / h_tw;  // G2-4
+    return phi * 0.6 * fy_mpa * depth_mm * web_mm * cv1;                  // G2-1
+}
+
 nlohmann::json CheckResult::to_dict() const {
     return {{"element_id", element_id},
             {"combo", combo},
@@ -129,6 +163,9 @@ nlohmann::json CheckResult::to_dict() const {
             {"dc_bending_major", dc_bending_major},
             {"dc_bending_minor", dc_bending_minor},
             {"dc_strength", dc_strength},
+            {"dc_shear", dc_shear},
+            {"dc_buckling", dc_buckling},
+            {"missing_checks", missing_checks},
             {"disclaimer", kCheckDisclaimer}};
 }
 
@@ -159,44 +196,114 @@ CheckResult check_member(const nlohmann::json& member_result, const nlohmann::js
     r.element_id = member_result.value("element_id", std::string(""));
     r.combo = member_result.value("combo", std::string(""));
 
+    const double tension_n = std::max(member_result.value("axial_max_n", axial_n), 0.0);
+    const double compression_n = std::max(-member_result.value("axial_min_n", axial_n), 0.0);
+    const double shear_y = std::abs(member_result.value("shear_y_n", 0.0));
+    const double shear_z = std::abs(member_result.value("shear_z_n", 0.0));
+    const double torsion = std::abs(member_result.value("torsion_nmm", 0.0));
+    const double length = section.value("length_mm", 0.0);
+    const double inertia_min =
+        std::min(section.value("Ix", 0.0), section.value("Iy", 0.0));
+    const bool rolled_i = section.contains("tw");
+    const bool solid = section.value("solid", false);
+    auto missing = [&r](const char* what) { r.missing_checks.emplace_back(what); };
+
     std::string lim_ax, lim_bm, lim_combined;
+    double fy_ref = 0.0;
     if (is_steel(key)) {
         const double fy = table_lookup(kSteelFy, key, 248.0);
-        r.dc_axial = dc_ratio_axial(axial_n, area_mm2, fy);
+        fy_ref = fy;
+        r.dc_axial = dc_ratio_axial(std::max(tension_n, compression_n), area_mm2, fy);
+        lim_ax = "axial_yield_LRFD";
+        if (compression_n > kNegligible * area_mm2 * fy) {
+            if (length > 0.0 && inertia_min > 0.0) {
+                r.dc_buckling = compression_n /
+                    steel_column_strength_n(area_mm2, std::sqrt(inertia_min / area_mm2), length, fy);
+                if (r.dc_buckling > r.dc_axial) {
+                    r.dc_axial = r.dc_buckling;
+                    lim_ax = "column_buckling_LRFD";
+                }
+            } else {
+                missing("column buckling (member length or section not known)");
+            }
+            if (!section.value("ends_laterally_supported", false)) {
+                missing("sidesway and second-order effects of the frame on this column");
+            }
+            bool stocky = solid;
+            if (rolled_i) {  // Table B4.1a cases 1 and 5
+                const double root = std::sqrt(kSteelE / fy);
+                const double tf = section["tf"].get<double>();
+                stocky = section["bf"].get<double>() / (2.0 * tf) <= 0.56 * root &&
+                         (section["d"].get<double>() - 2.0 * tf) / section["tw"].get<double>() <=
+                             1.49 * root;
+            }
+            if (!stocky) missing("local buckling of the section walls in compression");
+        }
         r.dc_bending_major = dc_ratio_bending(moment_z, sx_mm3, fy);
         r.dc_bending_minor = dc_ratio_bending(moment_y, sy_mm3, fy);
         r.dc_bending = r.dc_bending_major + r.dc_bending_minor;
+        if (r.dc_bending > kNegligible) {
+            missing("lateral-torsional and local buckling in bending");
+        }
+        if (rolled_i) {
+            r.dc_shear = shear_y / steel_i_shear_strength_n(
+                section["d"].get<double>(), section["tw"].get<double>(),
+                section["tf"].get<double>(), fy);
+        }
+        const double unchecked_shear = rolled_i ? shear_z : std::max(shear_y, shear_z);
+        if (unchecked_shear > kNegligible * area_mm2 * fy) missing("shear");
         // AISC H1-1 interaction plus the independent axial/bending limits.
         const double interaction = r.dc_axial >= 0.2
                                        ? r.dc_axial + (8.0 / 9.0) * r.dc_bending
                                        : 0.5 * r.dc_axial + r.dc_bending;
-        r.dc_strength = std::max({r.dc_axial, r.dc_bending, interaction});
-        lim_ax = "axial_yield_LRFD";
+        r.dc_strength = std::max({r.dc_axial, r.dc_bending, r.dc_shear, interaction});
         lim_bm = "bending_yield_LRFD";
         lim_combined = "combined_axial_bending_LRFD";
     } else {
         const double fb = table_lookup(kWoodFb, key, 6.205);
-        const double axial_allowable =
-            axial_n > 0.0 ? table_lookup(kWoodFt, key, 3.964)
-                          : table_lookup(kWoodFc, key, 9.307);
-        r.dc_axial = dc_ratio_axial_wood(axial_n, area_mm2, axial_allowable);
+        fy_ref = fb;
+        const double fc = table_lookup(kWoodFc, key, 9.307);
+        const double dc_tension =
+            dc_ratio_axial_wood(tension_n, area_mm2, table_lookup(kWoodFt, key, 3.964));
+        const double dc_compression = dc_ratio_axial_wood(compression_n, area_mm2, fc);
+        r.dc_axial = std::max(dc_tension, dc_compression);
+        lim_ax = dc_tension > dc_compression ? "axial_tension_ASD_NDS"
+                                             : "axial_compression_ASD_NDS";
+        missing("wood strength for the actual species, grade, size and service conditions");
+        if (compression_n > kNegligible * area_mm2 * fc) {
+            const double e = section.value("E", 0.0);
+            if (length > 0.0 && inertia_min > 0.0 && e > 0.0) {
+                r.dc_buckling =
+                    compression_n * length * length / (kPi * kPi * e * inertia_min);
+                if (r.dc_buckling > r.dc_axial) {
+                    r.dc_axial = r.dc_buckling;
+                    lim_ax = "column_buckling_euler";
+                }
+            }
+            missing("wood column stability (NDS 3.7)");
+        }
         r.dc_bending_major = dc_ratio_bending_wood(moment_z, sx_mm3, fb);
         r.dc_bending_minor = dc_ratio_bending_wood(moment_y, sy_mm3, fb);
         r.dc_bending = r.dc_bending_major + r.dc_bending_minor;
+        if (r.dc_bending > kNegligible) missing("wood beam stability (NDS 3.3.3)");
+        if (std::max(shear_y, shear_z) > kNegligible * area_mm2 * fb) missing("shear");
         r.dc_strength = r.dc_axial + r.dc_bending;
-        lim_ax = axial_n > 0.0 ? "axial_tension_ASD_NDS" : "axial_compression_ASD_NDS";
         lim_bm = "bending_ASD_NDS";
         lim_combined = "combined_axial_bending_ASD_NDS";
     }
+    if (torsion > kNegligible * std::min(sx_mm3, sy_mm3) * fy_ref) missing("torsion");
+
     r.dc_ratio = r.dc_strength;
-    if (r.dc_strength == r.dc_axial && r.dc_axial >= r.dc_bending) {
+    if (r.dc_shear > 0.0 && r.dc_strength == r.dc_shear) {
+        r.governing_limit = "shear_LRFD";
+    } else if (r.dc_strength == r.dc_axial && r.dc_axial >= r.dc_bending) {
         r.governing_limit = lim_ax;
     } else if (r.dc_strength == r.dc_bending && r.dc_bending >= r.dc_axial) {
         r.governing_limit = lim_bm;
     } else {
         r.governing_limit = lim_combined;
     }
-    r.passed = r.dc_ratio <= 1.0;
+    r.passed = r.dc_ratio <= 1.0 && r.missing_checks.empty();
     return r;
 }
 

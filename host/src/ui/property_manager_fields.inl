@@ -104,27 +104,6 @@ static std::vector<std::string> comboOptionsList(const PMFieldDef& def) {
     return out;
 }
 
-static bool hasString(const std::vector<std::string>& xs, const char* key) {
-    if (!key) return false;
-    for (const auto& x : xs)
-        if (x == key) return true;
-    return false;
-}
-
-static const char* aiKindName(PMFieldKind k) {
-    switch (k) {
-        case PMFieldKind::Dim: return "dim";
-        case PMFieldKind::SelectorWell: return "selector";
-        case PMFieldKind::Combo: return "combo";
-        case PMFieldKind::Check: return "check";
-        case PMFieldKind::Int: return "int";
-        case PMFieldKind::DatumRef: return "datum_ref";
-        case PMFieldKind::FeatureWell: return "feature_well";
-        case PMFieldKind::Text: return "text";
-    }
-    return "unknown";
-}
-
 // Conditional fields are hidden entirely until their controlling combo makes them relevant.
 // This keeps reference wells/offsets out of the user's way and prevents inactive params/refs from
 // being serialized into preview ops. comingSoon rows remain visible but disabled when ungated.
@@ -464,26 +443,6 @@ static void syncAcceptedDimText(PMField& f, bool ips) {
         std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", display.c_str());
     }
     f.dimInputIps = ips;
-}
-
-static bool applyAiDimPatch(PMField& f, const nlohmann::json& value, bool ips) {
-    std::string text;
-    if (value.is_number()) text = value.dump(); // preserve numeric precision
-    else if (value.is_string()) text = value.get<std::string>();
-    else if (value.is_object() && value.contains("expr") && value["expr"].is_string())
-        text = "=" + value["expr"].get<std::string>();
-    else return false;
-    if (text.empty()) return false;
-    if (f.dimBuf.size() <= text.size()) f.dimBuf.resize(text.size() + 1, 0);
-    std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", text.c_str());
-    f.dimInputIps = ips;
-    f.dimTextDirty = true;
-    const bool valid = parseFieldText(f, ips);
-    if (valid && f.dimExpr.empty()) {
-        const std::string display = pmFieldValueText(f.def, f.dimValue, ips);
-        std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", display.c_str());
-    }
-    return valid;
 }
 
 // A dim value object {value, expr} for an op.

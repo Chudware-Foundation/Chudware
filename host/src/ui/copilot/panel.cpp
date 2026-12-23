@@ -2754,7 +2754,7 @@ void drawCopilotHelp(AppState& st) {
          "In the editor, select a swatch or finish and use Apply to save it or Cancel to discard it."},
         {"Connect a chat provider",
          "Open Provider settings to connect an account, then choose a model in Chat. "
-         "Offline mode limits chat to local providers. These help topics work without a connection."}
+         "These help topics work without a connection."}
     };
     const float footer = ImGui::GetFrameHeightWithSpacing() * 3.0f;
     ImGui::BeginChild("##help_topics", ImVec2(0, -footer));
@@ -2775,8 +2775,7 @@ void drawCopilotHelp(AppState& st) {
     if (!found) ImGui::TextWrapped("No matches. Try a shorter phrase or clear the search.");
     ImGui::EndChild();
 
-    if (st.settings.offlineMode) ui::kit::dimText("Offline mode is on. Chat requires a local model.");
-    else if (!st.workerStarted) ui::kit::dimText("Chat is waiting for the local runtime. You can still search help.");
+    if (!st.workerStarted) ui::kit::dimText("Chat is waiting for the local runtime. You can still search help.");
     else if (st.settings.ompProvider.empty())
         ui::kit::dimText("No chat provider selected. Choose one in Provider settings.");
     else ui::kit::dimText("Ask AI opens a new chat. Your current conversation stays in Sessions.");

@@ -6163,25 +6163,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
             caps = capabilities()
             if not caps.get("openfoam"):
-                import os as _os
-
                 from services.installer.tool_setup import not_ready
 
-                how = (
-                    "`python -m tools.provision_openfoam --install` (user-space conda-forge "
-                    "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
-                    "set CHUDWARE_OPENFOAM to an install root"
-                    if _os.name == "posix"
-                    else "`python -m tools.provision_openfoam --install` (WSL openfoam2412) or "
-                    "install blueCFD-Core natively and set %CHUDWARE_OPENFOAM%"
-                )
                 return _dumps(
                     {
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
-                        "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           f"Provision it with {how}.")
+                        "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. Provision it with "
+                                           "`micromamba create -n openfoam -c conda-forge openfoam` "
+                                           "(user-space conda-forge env, no sudo), or unpack an openfoam.com "
+                                           "tarball under ~/OpenFOAM/, or set CHUDWARE_OPENFOAM to an install root.")
                         + " The coarse LBM run_cfd_flow still works.",
                     }
                 )

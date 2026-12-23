@@ -3864,6 +3864,9 @@ missing and keeps current with omp's own `omp update`.
   while the user picks a provider.
 - Revised 2026-12-15: the onboarding page polls without `setup` and sends `setup:true` only
   when the user presses its install button. No start-up or catalog path installs a missing omp.
+- Revised 2026-12-22: under an administrator's `CopilotRuntimeVersion` policy, `required` is the
+  approved version, `outdated` means any other version, older or newer, and `outdated` then also
+  carries `error`. `help` names the administrator instead of the manual install.
 
 ## Hosted cells: mesh reads, component paths, saved-file announcements (append-only, 2026-12-10)
 

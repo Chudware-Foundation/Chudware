@@ -1,6 +1,7 @@
 #include "geom/booleans.h"
 
 #include <BOPAlgo_PaveFiller.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_ListIteratorOfListOfStatus.hxx>
@@ -40,6 +41,7 @@
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -55,10 +57,13 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS.hxx>
 #include <gp_Lin.hxx>
+#include <gp_Trsf.hxx>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <map>
+#include <vector>
 
 #include "geom/op_history.h"
 #include "util/thread_pool.h"
@@ -513,7 +518,101 @@ TopoDS_Shape without_old_cavities(const TopoDS_Shape& solid, const TopTools_MapO
     }
     return out;
 }
+
+// BRepCheck compares every two wires of a face, which took seconds on a circuit board with a
+// thousand holes. Only a face with more holes than this is checked in parts.
+constexpr int kManyHoles = 64;
+
+bool has_many_holes(const TopoDS_Face& face) {
+    return face.NbChildren() > kManyHoles &&
+           !Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face)).IsNull();
+}
+
+// Faces that are all valid only if the flat `face` is: each has the outer wire and some of the
+// holes. Holes whose boxes in the plane do not touch cannot cross or enclose each other, so
+// only those that do have to be checked together.
+void add_in_parts(const TopoDS_Face& face, TopoDS_Compound& out) {
+    gp_Trsf flat;
+    flat.SetTransformation(Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face))->Position());
+    struct Wire {
+        TopoDS_Shape shape;
+        double x0, y0, x1, y1;
+        std::size_t group;
+    };
+    std::vector<Wire> wires;
+    const TopoDS_Shape forward = face.Oriented(TopAbs_FORWARD);
+    for (TopoDS_Iterator it(forward); it.More(); it.Next()) {
+        Bnd_Box box;
+        BRepBndLib::Add(it.Value().Moved(TopLoc_Location(flat)), box, Standard_False);
+        double z0, z1;
+        Wire& w = wires.emplace_back();
+        w.shape = it.Value();
+        box.Get(w.x0, w.y0, z0, w.x1, w.y1, z1);  // throws when void: then all is checked
+    }
+    const auto size = [](const Wire& w) { return (w.x1 - w.x0) * (w.y1 - w.y0); };
+    std::iter_swap(wires.begin(), std::max_element(wires.begin(), wires.end(),
+        [&](const Wire& a, const Wire& b) { return size(a) < size(b); }));  // the outer wire
+    std::sort(wires.begin() + 1, wires.end(),
+              [](const Wire& a, const Wire& b) { return a.x0 < b.x0; });
+    for (std::size_t i = 0; i < wires.size(); ++i) wires[i].group = i;
+    const auto group_of = [&](std::size_t i) {
+        while (wires[i].group != i) i = wires[i].group = wires[wires[i].group].group;
+        return i;
+    };
+    for (std::size_t i = 1; i < wires.size(); ++i)
+        for (std::size_t k = i + 1; k < wires.size() && wires[k].x0 <= wires[i].x1; ++k)
+            if (wires[k].y0 <= wires[i].y1 && wires[k].y1 >= wires[i].y0)
+                wires[group_of(k)].group = group_of(i);
+    std::map<std::size_t, std::vector<std::size_t>> groups;
+    for (std::size_t i = 1; i < wires.size(); ++i) groups[group_of(i)].push_back(i);
+
+    BRep_Builder builder;
+    TopoDS_Shape part;
+    int holes = 0;
+    const auto finish = [&] {
+        if (holes) builder.Add(out, part.Oriented(face.Orientation()));
+        holes = 0;
+    };
+    for (const auto& [first, members] : groups) {
+        if (holes == 0) {
+            part = forward.EmptyCopied();
+            builder.Add(part, wires[0].shape);
+        }
+        for (const std::size_t i : members) builder.Add(part, wires[i].shape);
+        holes += static_cast<int>(members.size());
+        if (holes >= kManyHoles / 4) finish();
+    }
+    finish();
+}
+
+// BRepCheck of a compound of faces.
+bool faces_valid(const TopoDS_Compound& faces) {
+    BRep_Builder builder;
+    TopoDS_Compound parts;
+    builder.MakeCompound(parts);
+    for (TopoDS_Iterator it(faces); it.More(); it.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(it.Value());
+        if (has_many_holes(face))
+            add_in_parts(face, parts);
+        else
+            builder.Add(parts, face);
+    }
+    return BRepCheck_Analyzer(parts).IsValid();
+}
 }  // namespace
+
+bool brep_valid(const TopoDS_Shape& s) {
+    bool many = false;
+    for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More() && !many; ex.Next())
+        many = has_many_holes(TopoDS::Face(ex.Current()));
+    if (many) {
+        BRep_Builder builder;
+        TopoDS_Compound none;
+        builder.MakeCompound(none);
+        if (valid_except_shared_faces(s, none)) return true;
+    }
+    return BRepCheck_Analyzer(s).IsValid();
+}
 
 bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& target) {
     if (result.IsNull() || target.IsNull()) return false;
@@ -558,7 +657,7 @@ bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& t
         } else {
             return false;
         }
-        return BRepCheck_Analyzer(fresh).IsValid();
+        return faces_valid(fresh);
     } catch (const Standard_Failure&) {
         return false;
     }
@@ -597,7 +696,7 @@ TopoDS_Shape unify(const TopoDS_Shape& s, const TopoDS_Shape* target, TopTools_M
     // An invalid shape is returned as it is; callers that care report it as invalid.
     const bool checked =
         valid && valid->Contains(*target) && valid_except_shared_faces(s, *target);
-    if (!checked && !BRepCheck_Analyzer(s).IsValid()) return s;
+    if (!checked && !brep_valid(s)) return s;
     try {
         // UnifySameDomain edits sub-shapes of its INPUT in place even in its default "safe
         // input" mode: it hangs temporary pcurves on the existing edges of the faces it

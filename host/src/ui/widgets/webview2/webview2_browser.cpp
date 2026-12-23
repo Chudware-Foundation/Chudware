@@ -3,6 +3,7 @@
 // Callbacks hold weak references: a Browser may be destroyed while WebView2 still has work
 // in flight, and late results are then dropped.
 #include "webview2_browser.h"
+#include "agent/egress.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -173,6 +174,8 @@ bool contextItemAllowed(const std::string& name) {
 }  // namespace
 
 const std::string& runtimeProblem() {
+    static const std::string kLocked = "Your organization keeps Chudware off the network, so the in-app browser is off.";
+    if (chudware::agent::network_locked()) return kLocked;
     static std::string problem;
     static ULONGLONG checkedAt = 0;
     const ULONGLONG now = GetTickCount64();

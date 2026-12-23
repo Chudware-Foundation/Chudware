@@ -23,7 +23,7 @@ PREFERENCES = {
         ("model", "thinking", "ladder", "delegation_depth", "compaction", "roster_width")),
     "location": Preference("cloud", "This computer only keeps technical data on this PC.",
         ("cloud", "this_computer_only"),
-        ("offline_mode", "compliance_mode", "provider_filter", "vision_routing", "private_seat")),
+        ("compliance_mode", "provider_filter", "vision_routing", "private_seat")),
     "double_check": Preference(True, "Measures and reviews before done; verification remains a floor.",
         (True, False), ("advisor", "verify_battery", "interference", "reviewer")),
 }
@@ -66,6 +66,12 @@ def resolve_preferences(cfg: Mapping[str, Any] | None = None, *,
     if local_only_enabled(dict(cfg or {})):
         values["location"] = "this_computer_only"
     return CopilotPreferences(**values)
+
+
+def local_model_only(cfg: Mapping[str, Any] | None = None) -> bool:
+    """Whether the Copilot may use only a model on this computer (their setting or the
+    administrator's network lockdown)."""
+    return resolve_preferences(cfg).local_only
 
 
 TASK_RULES = {

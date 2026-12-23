@@ -40,6 +40,7 @@ from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
 from services.agent import request_context as tenancy
+from services.net import egress
 
 _DEFAULT_MAX_SESSIONS = 8
 _MAX_MAX_SESSIONS = 32
@@ -170,6 +171,11 @@ def _require_runtime_model(client: Any, state: Mapping[str, Any], *, timeout: fl
     model_id = _nonempty_string(model.get("id")) if isinstance(model, Mapping) else None
     if not provider or not model_id:
         raise RuntimeError("No active OMP model is selected; choose a provider and model in Settings.")
+    from services.agent.role_models import cloud_refusal
+
+    refusal = cloud_refusal(provider)
+    if refusal is not None:
+        raise RuntimeError(refusal)
     bridge = getattr(client, "_omp_bridge", None)
     if bridge is None:
         raise RuntimeError("Cannot verify the active OMP provider authentication.")
@@ -201,6 +207,13 @@ _BYOK_PROVIDER_ENV = {
 
 def byok_provider_env(provider: str) -> str | None:
     return _BYOK_PROVIDER_ENV.get(provider.strip().lower())
+
+
+def _local_only() -> bool:
+    """Whether a model process must stay on this computer. A cell has its own egress broker."""
+    from services.agent.preferences import local_model_only
+
+    return not tenancy.in_cell() and local_model_only()
 
 
 def _credential_scope(params: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
@@ -525,6 +538,8 @@ class _Session:
     owner: tuple[str, str] | None = field(default_factory=tenancy.owner_key)
     registry_key: str = ""
     sandbox_class: str = "rw"
+    # Started while only a model on this computer was allowed (_local_only).
+    local_only: bool = False
     # Clock time of the last claim or release; the idle reaper measures from it.
     last_active: float = 0.0
     # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
@@ -2841,7 +2856,8 @@ class OmpSessionHost:
             raise ValueError("memory root must be an existing directory")
         if "kind" in payload:
             raise ValueError("memory kind is not supported by OMP")
-        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True)
+        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True,
+                                   local_only=_local_only())
         try:
             _start_client(client)
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
@@ -2971,6 +2987,8 @@ class OmpSessionHost:
                         # omp's Auto QA re-adds its report_issue tool after the extension
                         # clears the helper's tools.
                         "PI_AUTO_QA": "0"})
+            if _local_only():
+                env.update(egress.LOCAL_ONLY_ENV)
             kwargs["env"] = env
             _sandbox_client_kwargs(kwargs, {**scoped_params, "mode": "ask"})
             client = factory(**kwargs)
@@ -3253,6 +3271,7 @@ class OmpSessionHost:
         credential_identity = _credential_identity(params)
         session_key = tenancy.scoped_key(session_id)
         owner = tenancy.owner_key()
+        self._retire_other_network_policy(session_key)
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
@@ -3281,8 +3300,9 @@ class OmpSessionHost:
                         reserved = True
                     if victim is not None:
                         self._finish_session_disposal(victim)
+                    local_only = _local_only()
                     client = self._make_client(
-                        params, no_session=False, resume_file=resume_file
+                        params, no_session=False, resume_file=resume_file, local_only=local_only
                     )
                     try:
                         _start_client(client)
@@ -3312,6 +3332,7 @@ class OmpSessionHost:
                                 launch_params=_client_launch_params(params),
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
+                                local_only=local_only,
                                 last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
@@ -3339,6 +3360,29 @@ class OmpSessionHost:
             pending = existing.idle_disposal if existing is not None else None
         if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
             raise RuntimeError("agent RPC session is closing")
+
+    def _retire_other_network_policy(self, session_key: str) -> None:
+        """Stop an idle runtime started before Offline or redaction mode was turned on or off.
+
+        Its environment decides whether it can reach the network, and that is fixed when it
+        starts. The turn that follows resumes its file, as after an idle stop."""
+        local_only = _local_only()
+        with self._lock:
+            session = self._sessions.get(session_key)
+            if (session is None or session.closed or session.active_turns
+                    or not tenancy.owns(session.owner) or session.local_only == local_only):
+                return
+            session.closed = True
+            session.dispose_started = True
+            session.idle_disposal = disposal = threading.Event()
+        try:
+            self._finish_session_disposal(session)
+        except Exception:
+            with self._lock:
+                session.idle_disposal = None
+            raise
+        finally:
+            disposal.set()
 
     def _start_idle_reaper_locked(self) -> None:
         if not self._idle_seconds or self._shutdown:
@@ -3497,6 +3541,7 @@ class OmpSessionHost:
         resume_file: str | None = None,
         catalog: bool = False,
         model_selectors: bool = True,
+        local_only: bool = False,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3549,6 +3594,13 @@ class OmpSessionHost:
         workspace = _nonempty_string(params.get("workspace_dir"))
         if workspace is not None:
             kwargs["cwd"] = workspace
+            if binary is not None and not tenancy.in_cell():
+                # The runtime reads `.env` files from the folder it starts in, and a project
+                # may come from anyone. Start in our own folder, then switch.
+                neutral = omp_settings.omp_dir()
+                neutral.mkdir(parents=True, exist_ok=True)
+                kwargs["cwd"] = str(neutral)
+                kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--cwd", workspace)
         system_prompt = _nonempty_string(params.get("system_prompt"))
         if system_prompt is not None:
             kwargs["append_system_prompt"] = system_prompt
@@ -3564,7 +3616,7 @@ class OmpSessionHost:
             # LSP is off in Chudware's settings layer, where the user can turn it on.
             kwargs["no_skills"] = True
             # The user's own OMP MCP servers are not CAD tools.
-            extra: tuple[str, ...] = ()
+            extra: tuple[str, ...] = kwargs.get("extra_args", ())
             if binary is not None:
                 template = _cad_system_prompt_template(binary)
                 if template is not None:
@@ -3582,6 +3634,12 @@ class OmpSessionHost:
                 raise RuntimeError("cell_refused")
             if overlay is None and _turn_compaction_settings(params) and self._client_factory is None:
                 raise RuntimeError("Cannot apply the selected compaction settings: runtime --config support is required")
+            if (overlay is None and binary is not None and workspace is not None
+                    and (Path(workspace) / ".omp").is_dir()):
+                raise RuntimeError(
+                    "This project folder has its own agent settings (.omp), which can run programs, "
+                    "and the installed Copilot runtime cannot ignore them. Update the runtime in "
+                    "Settings, or remove that folder.")
             tools = list(CAD_SESSION_TOOLS)
             if overlay is not None:
                 extra += _cad_config_args(overlay)
@@ -3650,6 +3708,10 @@ class OmpSessionHost:
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
                     "OMP_CAD_ASSET_STAGING_DIR": str(asset_staging) if asset_staging else "",
                     "OMP_CAD_ASSET_JOURNAL": str(asset_journal) if asset_journal else ""})
+        if local_only:
+            # The runtime makes calls of its own (retry fallback, memory, image descriptions)
+            # with models no turn chose, so only its environment keeps all of them local.
+            env.update(egress.LOCAL_ONLY_ENV)
         kwargs["env"] = env
         try:
             _sandbox_client_kwargs(kwargs, params)
@@ -3850,6 +3912,9 @@ class OmpSessionHost:
                 if name is not None
             }
             publish_host_tools(client, host_tools, session.host_tool_names)
+        bridge = getattr(client, "_omp_bridge", None)
+        if bridge is not None:
+            bridge.set_read_only(_read_only_turn(params))
         host_uris = params.get("host_uris")
         if isinstance(host_uris, Sequence) and not isinstance(host_uris, (str, bytes)):
             client.set_host_uris(host_uris)
@@ -4699,8 +4764,8 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
 def _binary_probe(path: str, args: tuple[str, ...]) -> str:
     """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
 
-    A probe that ran out of time says nothing about the binary, so it is not remembered:
-    one slow start used to refuse every later turn as an unsupported runtime.
+    A probe that ran out of time or could not start says nothing about the binary, so it is
+    not remembered: one such failure used to refuse every later turn as an unsupported runtime.
     """
     key = (path, _binary_identity(path), args)
     if key[1] is None:  # nothing on disk to ask
@@ -4713,10 +4778,9 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
                                   encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.SubprocessError) as exc:
+            _LOG.warning("Could not ask the copilot runtime for %s: %s", " ".join(args), exc)
             return ""
-        except (OSError, subprocess.SubprocessError):
-            text = ""
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
@@ -4854,10 +4918,20 @@ def _turn_compaction_settings(params: Mapping[str, Any]) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _ignore_project_settings() -> str:
+    """Overlay line that makes OMP skip a project's own ``.omp`` settings, which can name programs
+    to run and servers to send the conversation to. An overlay list replaces the user's, so the
+    providers they turned off are repeated."""
+    root = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".omp" / "agent")
+    chosen = omp_settings.load_file(Path(root) / "config.yml").get("disabledProviders")
+    kept = [item for item in chosen if item != "native"] if isinstance(chosen, list) else []
+    return "disabledProviders: " + json.dumps(["native", *kept]) + "\n"
+
+
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
                          todo: str = "option", extended_context: bool = False) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
-    content = _CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    content = _CAD_SESSION_SETTINGS + _ignore_project_settings() + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
     if extended_context:
         content += "extendedContext: true\n"
     if tenancy.in_cell():
@@ -5620,11 +5694,14 @@ def _set_default_omp_host_for_tests(
         _DEFAULT_OMP_HOST = host
         return previous
 
-def _sandbox_class(params: Mapping[str, Any]) -> str:
+def _read_only_turn(params: Mapping[str, Any]) -> bool:
     preferences = params.get("turn_preferences")
-    readonly = (params.get("plan_only") or params.get("mode") in ("ask", "plan")
+    return bool(params.get("plan_only") or params.get("mode") in ("ask", "plan")
                 or getattr(preferences, "mode", None) in ("ask", "plan"))
-    return "ro" if tenancy.in_cell() and readonly else "rw"
+
+
+def _sandbox_class(params: Mapping[str, Any]) -> str:
+    return "ro" if tenancy.in_cell() and _read_only_turn(params) else "rw"
 
 
 def _context_callback(callback):

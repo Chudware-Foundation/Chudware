@@ -156,6 +156,18 @@ Mesh seated_pad(int plate_n, int pad_n, double gap, double pad) {
     return m;
 }
 
+// How far a pair's two sides moved apart along its normal (ContactSpring::opening).
+double opening_along_normal(const chudware::sim::ContactSpring& s,
+                            const std::vector<double>& displacement) {
+    auto opening = s.opening;
+    if (opening.empty()) opening = {{s.a, -1.0}, {s.b, 1.0}};
+    double rel = 0.0;
+    for (const auto& [node, weight] : opening)
+        for (std::size_t d = 0; d < 3; ++d)
+            rel += weight * s.normal[d] * displacement[static_cast<std::size_t>(node) * 3 + d];
+    return rel;
+}
+
 // The active set the converged displacement field implies, and the tributary area
 // it carries: a pair is pressed together when its gap has closed. The area is
 // summed per NODE, not per pair — the candidate search pairs from both sides of
@@ -166,17 +178,12 @@ struct ActivePatch {
     double area_mm2 = 0.0;
 };
 ActivePatch active_patch(const std::vector<chudware::sim::ContactSpring>& springs,
-                         const std::vector<double>& displacement) {
+                         const std::vector<double>& displacement, double tolerance = 0.0) {
     ActivePatch out;
     std::set<int> counted, counted_b;
     double area_b = 0.0;
     for (const auto& s : springs) {
-        double rel = 0.0;
-        for (int d = 0; d < 3; ++d)
-            rel += s.normal[static_cast<std::size_t>(d)] *
-                   (displacement[static_cast<std::size_t>(s.b) * 3 + d] -
-                    displacement[static_cast<std::size_t>(s.a) * 3 + d]);
-        if (s.gap0_mm + rel >= 0.0) continue;
+        if (s.gap0_mm + opening_along_normal(s, displacement) >= -tolerance) continue;
         ++out.pairs;
         if (counted.insert(s.a).second) out.area_mm2 += s.area_mm2;
         if (counted_b.insert(s.b).second) area_b += s.area_b_mm2;
@@ -527,6 +534,40 @@ TEST_CASE("bonded faces with different meshes pass on moments as well as forces"
     MESSAGE("tilt mm: one piece " << expected << ", bonded " << tilt << ", nearest node " << stuck);
 }
 
+TEST_CASE("touching faces with different meshes pass on moments as well as forces") {
+    Mesh m;
+    add_box(m, 4, 4, 4, 0, 0, 0, 10, 10, 20);
+    add_box(m, 3, 5, 4, 0, 0, 20, 10, 10, 20);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    auto joint = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(joint.error.empty());
+    REQUIRE_FALSE(joint.springs.empty());
+    for (const auto& s : joint.springs) {
+        double sum = 0;
+        for (const auto& [node, weight] : s.opening) sum += weight;
+        CHECK(sum == doctest::Approx(0.0).epsilon(1e-9));
+    }
+    // An off-centre push that keeps the whole seat pressed.
+    std::vector<double> force(m.points.size(), 0);
+    for (int i : nodes_at_z(m, 40))
+        force[i * 3 + 2] = m.points[i * 3] > 5 ? -30 : -10;
+    const auto push = [&] {
+        chudware::sim::FeaContactReport report;
+        auto r = chudware::sim::fea_static_solve_contact(
+            m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), force, 4, {}, joint.springs,
+            chudware::sim::FeaContactOptions{}, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(report.converged);
+        CHECK(r.equilibrium_error_pct < 1e-4);
+        return r.moment_error_pct;
+    };
+    CHECK(push() < 1e-4);
+    // Node on nearest node, the seat swallows part of the moment.
+    for (auto& s : joint.springs) s.opening.clear();
+    CHECK(push() > 1.0);
+}
+
 TEST_CASE("a bond tie does not resist rigid motion, on curved tet10 edges too") {
     std::vector<double> points{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10};
     const int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
@@ -660,11 +701,7 @@ TEST_CASE("contact: a pin in a 0.1 mm clearance bore touches on one side only") 
     // Every active pair really is on the loaded side; no pair on the far side carries load.
     int active_plus_x = 0, active_minus_x = 0;
     for (const auto& s : cand.springs) {
-        double rel = 0.0;
-        for (int d = 0; d < 3; ++d)
-            rel += s.normal[d] * (r.displacement[static_cast<std::size_t>(s.b) * 3 + d] -
-                                  r.displacement[static_cast<std::size_t>(s.a) * 3 + d]);
-        if (s.gap0_mm + rel >= 0.0) continue;  // separated
+        if (s.gap0_mm + opening_along_normal(s, r.displacement) >= 0.0) continue;  // separated
         (s.normal[0] > 0.0 ? active_plus_x : active_minus_x)++;
     }
     CHECK(active_plus_x > 0);
@@ -809,7 +846,10 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
     CHECK(g.contact_area_mm2 <= pad * pad * (1.0 + 1e-9));
     CHECK(g.contact_area_mm2 > 0.8 * pad * pad);
     const ActivePatch patch = active_patch(cand.springs, r.displacement);
-    CHECK(patch.pairs == report.active_pairs);
+    // A pair that opened may stay open until it closes by more than the solver's tolerance.
+    CHECK(report.active_pairs <= patch.pairs);
+    CHECK(report.active_pairs >=
+          active_patch(cand.springs, r.displacement, report.hysteresis_tol_g_mm).pairs);
     CHECK(patch.area_mm2 == doctest::Approx(g.contact_area_mm2).epsilon(1e-9));
     const double mean_pressure = g.contact_force_n / g.contact_area_mm2;
     const double seat_pressure = F / (pad * pad);
@@ -1550,11 +1590,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
         CHECK(report.groups[0].force_n[0] * direction > 0);
         int wrong_side = 0;
         for (const auto& spring : candidates.springs) {
-            double relative = 0;
-            for (int axis = 0; axis < 3; ++axis)
-                relative += spring.normal[axis] *
-                    (solved.displacement[spring.b * 3 + axis] -
-                     solved.displacement[spring.a * 3 + axis]);
+            const double relative = opening_along_normal(spring, solved.displacement);
             if (relative < -1e-10 && spring.normal[0] * direction < -0.1)
                 ++wrong_side;
         }
@@ -1973,10 +2009,10 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    BoltedRings() {
+    explicit BoltedRings(int upper_segments = 32) {
         Mesh m;
         add_tube(m, 10, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
-        add_tube(m, 10, 32, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
@@ -2023,6 +2059,14 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     const double cone = c * M_PI * kE * d /
                         (2.0 * std::log(5.0 * (c * t + 0.5 * d) / (c * t + 2.5 * d)));
     CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.35));
+}
+
+TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
+    auto out = BoltedRings(44).run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
+          doctest::Approx(20000).epsilon(1e-3));
 }
 
 TEST_CASE("bolts: a pull is shared between the bolt and the joint") {

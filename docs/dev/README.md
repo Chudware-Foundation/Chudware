@@ -8,6 +8,7 @@ repository layout; reference material lives in [`docs/reference/`](../reference/
 |---|---|
 | [engineering-notes.md](engineering-notes.md) | Build/gate/smoke commands, testing and memory-cap conventions, engine, daemon, document, simulation and manufacturing invariants |
 | [fast-builds.md](fast-builds.md) | Keeping the compiler cache warm, keeping releases optimized, and which machine builds what |
+| [linux-helper-builds.md](linux-helper-builds.md) | Compiling the Linux helper programs that have no usable official build: pins, order, checks and publishing |
 | [runtime-performance.md](runtime-performance.md) | Measuring interactive latency, peak and retained memory, mesh lifetimes and tab switching |
 | [omp-integration.md](omp-integration.md) | Official OMP boundary, session lifecycle, CAD tools, events, and runtime pins |
 | [gui-architecture.md](gui-architecture.md) | GUI subsystem map, shared files, `CHUDWARE_SHOT` scenario harness, ribbon/commands, viewport, sketcher and icons |

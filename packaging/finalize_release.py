@@ -6,7 +6,9 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,20 +31,13 @@ from services.installer.payload_manifest import (  # noqa: E402
     PayloadManifestError,
     canonical_manifest_bytes,
 )
+from scripts.run_release_ctest import parse_junit_counts  # noqa: E402
 try:
-    from packaging.generate_release_evidence import validated_test_results
+    from packaging.platform_publishers import PublisherPolicyError, load_policy, read_bounded, verify_artifact
 except ImportError:
-    from generate_release_evidence import validated_test_results
-try:
-    from packaging.platform_publishers import PublisherPolicyError, load_policy, verify_artifact
-except ImportError:
-    from platform_publishers import PublisherPolicyError, load_policy, verify_artifact
+    from platform_publishers import PublisherPolicyError, load_policy, read_bounded, verify_artifact
 
-_DOMAINS = {
-    "sbom.cdx.json": b"chudware-sbom-v1\0",
-    "provenance.slsa.json": b"chudware-provenance-v1\0",
-    "platform-test.v1.json": b"chudware-platform-test-v1\0",
-}
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class FinalizeError(RuntimeError):
@@ -106,6 +101,71 @@ def _parse_payload_manifest(raw: bytes) -> dict[str, Any]:
     except PayloadManifestError as exc:
         raise FinalizeError(f"payload manifest is invalid: {exc}") from exc
     return parsed
+
+
+def validated_test_results(path: Path) -> tuple[list[str], dict[str, bytes]]:
+    """Consume successful native CTest records and their exact retained bytes."""
+    if path.is_symlink():
+        raise ValueError("retained test results must not be a symlink")
+    raw = read_bounded(path)
+    document = parse_canonical_json_bytes(raw, "retained test results")
+    if (set(document) != {"schema", "passed", "commands"}
+            or document.get("schema") != "chudware-ctest-results-v1"
+            or document.get("passed") is not True):
+        raise ValueError("retained test results must record passed native suites")
+    entries = document.get("commands")
+    if not isinstance(entries, list) or len(entries) != 2:
+        raise ValueError("retained test results require exactly core and host suites")
+    by_command = {}
+    retained = {"test-results.json": raw}
+    fields = {"command", "argv", "exit_code", "tests", "failures", "errors", "skipped",
+              "passed", "junit", "log", "junit_sha256", "log_sha256"}
+    root = path.parent.resolve()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != fields:
+            raise ValueError("retained native test record has invalid fields")
+        command = entry["command"]
+        if command not in ("ctest core", "ctest host") or command in by_command:
+            raise ValueError("retained test results require distinct core and host suites")
+        suite = command.split()[1]
+        for field in ("exit_code", "tests", "failures", "errors", "skipped"):
+            if type(entry[field]) is not int or entry[field] < 0:
+                raise ValueError(f"retained {command} has invalid {field}")
+        if (entry["passed"] is not True or entry["exit_code"] != 0
+                or entry["failures"] != 0 or entry["errors"] != 0
+                or entry["tests"] <= entry["skipped"]):
+            raise ValueError(f"retained {command} did not pass executed tests")
+        argv = entry["argv"]
+        if (not isinstance(argv, list) or len(argv) != 9
+                or not all(isinstance(value, str) and value.strip() for value in argv)
+                or argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower() not in ("ctest", "ctest.exe")
+                or argv[1] != "--test-dir" or argv[3] != "--timeout"
+                or argv[5:8] != ["--no-tests=error", "--output-on-failure", "--output-junit"]
+                or argv[8].replace("\\", "/").rsplit("/", 1)[-1] != f"{suite}-junit.xml"):
+            raise ValueError(f"retained {command} does not record a native test invocation")
+        try:
+            timeout = float(argv[4])
+        except ValueError as exc:
+            raise ValueError(f"retained {command} has invalid native timeout") from exc
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"retained {command} has invalid native timeout")
+        for field, name in (("junit", f"{suite}-junit.xml"), ("log", f"{suite}-ctest.log")):
+            if entry[field] != name:
+                raise ValueError(f"retained {command} has an unsafe {field} basename")
+            source = path.parent / name
+            if source.is_symlink() or source.resolve().parent != root:
+                raise ValueError(f"retained {command} has an unsafe {field} path")
+            body = read_bounded(source)
+            expected_digest = entry[field + "_sha256"]
+            if (not isinstance(expected_digest, str) or _SHA256.fullmatch(expected_digest) is None
+                    or hashlib.sha256(body).hexdigest() != expected_digest):
+                raise ValueError(f"retained {command} {field} bytes were replaced")
+            retained[name] = body
+        counts = parse_junit_counts(retained[f"{suite}-junit.xml"])
+        if any(entry[field] != counts[field] for field in ("tests", "failures", "errors", "skipped")):
+            raise ValueError(f"retained {command} counts differ from JUnit")
+        by_command[command] = entry
+    return ["ctest core", "ctest host"], retained
 
 
 def load_handoff(args: argparse.Namespace, staging: Path) -> tuple[dict[str, Any], Path, str]:
@@ -212,7 +272,7 @@ def _copy_portable_inputs(args: argparse.Namespace, staging: Path) -> tuple[Path
         if source.is_file():
             shutil.copyfile(source, support / name)
     snapshot = args.out / "builder"
-    for relative in ("packaging/finalize_release.py", "packaging/generate_release_evidence.py", "packaging/release_json.py", "packaging/platform_publishers.py", "scripts/run_release_ctest.py", "packaging/macos/build_app.sh", "packaging/macos/Chudware.icns", "packaging/macos/RELEASE_NOTES.md", "packaging/windows/chudware.iss", "packaging/windows/chudware.wxs", "services/installer/build_release.py", "services/installer/build_msi.py", "services/installer/payload_manifest.py", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for relative in ("packaging/finalize_release.py", "packaging/release_json.py", "packaging/platform_publishers.py", "scripts/run_release_ctest.py", "packaging/macos/build_app.sh", "packaging/macos/Chudware.icns", "packaging/macos/RELEASE_NOTES.md", "packaging/windows/chudware.iss", "packaging/windows/chudware.wxs", "services/installer/build_release.py", "services/installer/build_msi.py", "services/installer/payload_manifest.py", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         source = REPO / relative
         destination = snapshot / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -310,30 +370,6 @@ def finalize_linux(args: argparse.Namespace, handoff_dir: Path) -> Path:
     return artifacts[0]
 
 
-def evidence_requests(args: argparse.Namespace, artifact: Path, locked_inputs: list[Path]) -> list[Path]:
-    evidence = args.out / "evidence"
-    command = [sys.executable, str(REPO / "packaging/generate_release_evidence.py"), str(artifact),
-               "--artifact-sha256", digest(artifact), "--version", args.version,
-               "--platform", args.platform, "--arch", args.arch, "--commit", args.commit,
-               "--test-results", str(args.test_results), "--out", str(evidence)]
-    for locked in locked_inputs:
-        command += ["--locked-input", str(locked)]
-    platform_report = getattr(args, "platform_signing_evidence", None)
-    if platform_report is not None:
-        handoff = args.bundle_root.resolve() / "handoff"
-        command += ["--platform-signing-evidence", str(platform_report),
-                    "--platform-publisher-policy", str(handoff / "platform-publishers.v1.json"),
-                    "--platform-publisher-policy-signature", str(handoff / "platform-publishers.v1.sig")]
-    subprocess.run(command, cwd=REPO, check=True)
-    requests = []
-    for name, domain in _DOMAINS.items():
-        body = evidence / name
-        request = evidence / (name + ".signing-request.bin")
-        request.write_bytes(domain + body.read_bytes())
-        requests.append(request)
-    return requests
-
-
 def _stable_platform_evidence(args: argparse.Namespace) -> None:
     if args.channel != "stable":
         return
@@ -361,13 +397,10 @@ def _stable_platform_evidence(args: argparse.Namespace) -> None:
 def complete(args: argparse.Namespace) -> int:
     root = args.bundle_root.resolve()
     handoff = root / "handoff"
-    metadata, manifest_path, key_id = load_handoff(args, handoff)
+    _metadata, manifest_path, key_id = load_handoff(args, handoff)
     args.out = root
     args.artifact = args.artifact.resolve()
     _stable_platform_evidence(args)
-    args.test_results = handoff / "test-results.json"
-    locks = [handoff / item["path"] for item in metadata["locked_inputs"]]
-    requests = evidence_requests(args, args.artifact, locks)
     artifact_request = args.artifact.with_name(args.artifact.name + ".artifact-signing-request.bin")
     artifact_request.write_bytes(b"\0".join((
         b"chudware-artifact-v1", key_id.encode("ascii"), args.version.encode("ascii"),
@@ -377,12 +410,11 @@ def complete(args: argparse.Namespace) -> int:
     manifest = {
         "schema": "publish-bundle.v1", "artifact": _relative(args.artifact, root, "artifact"),
         "artifact_sha256": digest(args.artifact), "artifact_signing_request": _relative(artifact_request, root, "artifact request"),
-        "evidence_signing_requests": [_relative(path, root, "evidence request") for path in requests],
         "payload_manifest": _relative(manifest_path, root, "payload manifest"), "key_id": key_id,
         "platform": args.platform, "arch": args.arch, "version": args.version,
         "commit": args.commit, "channel": args.channel,
-        "test_results": _relative(root / "evidence/retained-test-results/test-results.json", root, "test results"),
-        "test_results_sha256": digest(root / "evidence/retained-test-results/test-results.json"),
+        "test_results": "handoff/test-results.json",
+        "test_results_sha256": digest(handoff / "test-results.json"),
     }
     path = root / "publish-bundle.v1.json"
     path.write_bytes(canonical_json_bytes(manifest))
@@ -391,19 +423,16 @@ def complete(args: argparse.Namespace) -> int:
 
 
 def complete_windows_msi(args: argparse.Namespace) -> int:
-    """Generate isolated evidence/signing requests for the tagged MSI."""
+    """Write the publish bundle and signing request for the MSI."""
     root = args.bundle_root.resolve()
     handoff = root / "handoff"
-    metadata, manifest_path, key_id = load_handoff(args, handoff)
+    _metadata, manifest_path, key_id = load_handoff(args, handoff)
     if args.platform != "windows" or args.arch != "x86_64":
         raise FinalizeError("windows-msi-complete requires a windows/x86_64 handoff")
     args.artifact = args.artifact.resolve()
     args.out = root / "msi"
     args.out.mkdir(exist_ok=True)
     _stable_platform_evidence(args)
-    args.test_results = handoff / "test-results.json"
-    locks = [handoff / item["path"] for item in metadata["locked_inputs"]]
-    requests = evidence_requests(args, args.artifact, locks)
     artifact_request = args.artifact.with_name(
         args.artifact.name + ".artifact-signing-request.bin"
     )
@@ -419,9 +448,6 @@ def complete_windows_msi(args: argparse.Namespace) -> int:
         "artifact_signing_request": _relative(
             artifact_request, root, "artifact request"
         ),
-        "evidence_signing_requests": [
-            _relative(path, root, "evidence request") for path in requests
-        ],
         "payload_manifest": _relative(manifest_path, root, "payload manifest"),
         "key_id": key_id,
         "platform": "windows",
@@ -429,8 +455,8 @@ def complete_windows_msi(args: argparse.Namespace) -> int:
         "version": args.version,
         "commit": args.commit,
         "channel": args.channel,
-        "test_results": _relative(args.out / "evidence/retained-test-results/test-results.json", root, "test results"),
-        "test_results_sha256": digest(args.out / "evidence/retained-test-results/test-results.json"),
+        "test_results": "handoff/test-results.json",
+        "test_results_sha256": digest(handoff / "test-results.json"),
     }
     path = root / "publish-bundle-msi.v1.json"
     path.write_bytes(canonical_json_bytes(manifest))
@@ -456,7 +482,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def complete_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Complete evidence and publish bundle generation on the platform host")
+    ap = argparse.ArgumentParser(description="Write the publish bundle on the platform host")
     ap.add_argument("artifact", type=Path)
     ap.add_argument("--bundle-root", type=Path, required=True)
     ap.add_argument("--platform-signing-evidence", type=Path)

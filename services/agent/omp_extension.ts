@@ -714,6 +714,29 @@ function commandNames(script: string): string[] {
   return names;
 }
 
+// Built-in tools that neither change anything nor start a program. Every other built-in is
+// refused while the turn is restricted, so one a later runtime adds starts out refused.
+const HARMLESS_BUILTINS = new Set(["read", "glob", "grep", "find", "task", "wait", "todo", "ask", "yield",
+  "web_search", "checkpoint", "rewind", "context_notes", "new_context", "retain", "recall", "reflect"]);
+const LOCAL_SCHEMES = /^(?:local|memory|skill|agent|artifact|rule|omp|history):\/\//i;
+
+// Whether a bash script does nothing but run the mounted CAD commands: plain or quoted
+// arguments, a quoted heredoc for stdin, joined by `;`, `&&` or new lines. No other program,
+// expansion, pipe or redirection. Anything it does not recognize is refused.
+export function onlyCadCommands(script: string, mounted: ReadonlySet<string>): boolean {
+  const word = String.raw`(?:[\w./:=,@%+\[\]{}-]|'[^']*'|"(?:[^"\\$\x60]|\\["\\])*")+`;
+  const step = new RegExp(String.raw`[ \t\r\n]*([A-Za-z_][\w-]*)((?:[ \t]+${word})*)[ \t]*` +
+    String.raw`(?:<<[ \t]*(['"])([A-Za-z_]\w*)\3[ \t]*\r?\n(?:[\s\S]*?\n)??\4[ \t]*(?=\r?\n|$)|(?=\r?\n|;|&&|$))[ \t]*(?:\r?\n|;|&&|$)`, "y");
+  let ran = false;
+  while (step.lastIndex < script.length) {
+    if (!script.slice(step.lastIndex).trim()) break;
+    const match = step.exec(script);
+    if (!match || !mounted.has(match[1])) return false;
+    ran = true;
+  }
+  return ran;
+}
+
 export default async function cadExtension(pi: ExtensionAPI) {
   if (helperOnly) {
     pi.on("session_start", async () => { await pi.setActiveTools([]); });
@@ -825,6 +848,39 @@ export default async function cadExtension(pi: ExtensionAPI) {
   }
   pi.on("turn_end", () => {
     enabling.clear();
+  });
+  // Ask and Plan are read-only, and an administrator can take the shell away.
+  // CAD tools enforce that themselves; this covers the runtime's own tools, in sub-agents too.
+  // The policy is read for every call because it can change while this process runs.
+  pi.on("tool_call", async (event, ctx) => {
+    if (registered.has(event.toolName) || helperOnly) return;
+    let policy: { restricted?: boolean; network?: boolean; reason?: string };
+    try {
+      policy = await request("builtin_policy");
+    } catch {
+      return { block: true, reason: "Chudware could not confirm what this turn may do." };
+    }
+    const input = event.input as Record<string, unknown>;
+    if (policy.network !== true) {
+      const targets = [input.path, input.paths, input.url].flat().filter(item => typeof item === "string");
+      if (event.toolName === "web_search" || targets.some(target => /^\s*(?:[\\/]{2}|www\.)/i.test(target) ||
+          (/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(target) && !LOCAL_SCHEMES.test(target.trim())))) {
+        return { block: true, reason: "Offline or redaction mode is on: nothing outside this computer can be reached." };
+      }
+    }
+    if (policy.restricted === false || HARMLESS_BUILTINS.has(event.toolName)) return;
+    const why = policy.reason || "this turn is restricted";
+    if (event.toolName !== "bash") {
+      return { block: true, reason: `${event.toolName} is not available: ${why}. Use the CAD tools.` };
+    }
+    const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
+    const mounted = new Set<string>((session?.getMountedToolCommandNames() ?? [])
+      .filter((name: string) => registered.has(name)));
+    if (typeof input.command !== "string" || input.env !== undefined || !onlyCadCommands(input.command, mounted)) {
+      return { block: true, reason: `bash can only run enabled CAD tool commands now: ${why}. Call each as ` +
+        "`<tool> <args>`, with JSON on stdin through a quoted heredoc (<<'EOF'), and no pipes, redirections, " +
+        "variables or other programs. enable_tools adds a tool that is not enabled yet." };
+    }
   });
   // OMP's omitted Eval deadline is 30s, shorter than CAD's 45s synchronous
   // solve-to-job handoff. Use the supported input-revision hook so the effective
@@ -1054,13 +1110,14 @@ export default async function cadExtension(pi: ExtensionAPI) {
         const initialRevision = revision;
         const credentialProvider = getOAuthCredentialProvider(model.provider);
         const keys = ctx.modelRegistry.authStorage.keys;
-        let policy: { allowed: boolean };
+        let policy: { allowed: boolean; refused?: string };
         try {
-          policy = await request<{ allowed: boolean }>("model_policy", { provider: model.provider });
+          policy = await request<{ allowed: boolean; refused?: string }>("model_policy", { provider: model.provider });
         } catch {
           throw new Error("Cannot verify child model authorization");
         }
         if (typeof policy.allowed !== "boolean") throw new Error("Cannot verify child model authorization");
+        if (policy.refused) throw new Error(policy.refused);
         if (revision !== initialRevision || session.agent.state.model !== model) throw new Error("Model changed during admission");
         if (!keys.source(credentialProvider, { env: "aliases" }) && !policy.allowed) {
           throw new Error(`Provider ${model.provider} has no configured authentication or keyless opt-in`);
@@ -1154,7 +1211,16 @@ export default async function cadExtension(pi: ExtensionAPI) {
     // a new bridge generation. Check it at every model boundary, not just on a
     // timer, so a prompt never observes a stale catalog or an empty device set.
     disposeRefresh?.();
-    disposeRefresh = session.agent.addBeforeModelCallHook(async () => { await refreshTools!(true); });
+    disposeRefresh = session.agent.addBeforeModelCallHook(async () => {
+      // OMP can move a session to another model by itself (a retry fallback), and Offline or
+      // redaction mode can be turned on during a turn: ask before every call.
+      const provider = session.agent.state.model?.provider;
+      if (provider) {
+        const policy = await request<{ refused?: string }>("model_policy", { provider });
+        if (policy.refused) throw new Error(policy.refused);
+      }
+      await refreshTools!(true);
+    });
     ctx.setInterval(() => {
       void refreshTools?.().catch(() => { /* retry at the next tick or model boundary */ });
     }, 200);
