@@ -1,0 +1,441 @@
+{
+ "bolts, pull 5000 N": {
+  "ok": true,
+  "seconds": 87,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 141.5478,
+   "max_von_mises_raw_mpa": 141.5478,
+   "max_disp_mm": 0.010064,
+   "min_fos": 1.7662
+  },
+  "n_elems": 65184,
+  "contact": {
+   "converged": true,
+   "active_pairs": 400,
+   "candidate_pairs": 1073,
+   "contact_iterations": 6,
+   "tangential_force_fraction": 0.106204
+  },
+  "pairs": [
+   {
+    "contact_force_n": 26788.1151,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 5000.0,
+   "carried_n": 26788.1151,
+   "fraction": 0.0,
+   "note": "",
+   "unsupported_along_load": 0.0,
+   "unsupported_fraction": 0.0
+  },
+  "warnings": [],
+  "bolts": {
+   "verdict": "pass",
+   "headline": "The bolted joint holds. The hardest-worked bolt uses 74.86 % of its proof load, 84.11 % of the clamp is left, and the slip safety factor is 60.99.",
+   "bolts": [
+    {
+     "bolt_force_n": 15893.916103715446,
+     "added_by_load_n": -30.765232587969876,
+     "side_force_n": 0.5550681006607168,
+     "proof_used": 0.7485510589534764,
+     "head_pressure_mpa": 166.99034627563776,
+     "load_share": 0.15605697559568335
+    },
+    {
+     "bolt_force_n": 15894.199011214056,
+     "added_by_load_n": -30.48232508936053,
+     "side_force_n": 0.4977466584776581,
+     "proof_used": 0.7485643829641411,
+     "head_pressure_mpa": 166.99331865958942,
+     "load_share": 0.15603332227189726
+    }
+   ],
+   "faces": [
+    {
+     "clamp_in_service_n": 26788.115114930057,
+     "clamp_kept": 0.8410879486128618,
+     "friction_needed_n": 65.88485836881895,
+     "slip_safety_factor": 60.98847848690516
+    }
+   ]
+  }
+ },
+ "bolts, side load 4000 N": {
+  "ok": true,
+  "seconds": 93,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 141.7456,
+   "max_von_mises_raw_mpa": 141.7456,
+   "max_disp_mm": 0.00751,
+   "min_fos": 1.7637
+  },
+  "n_elems": 65184,
+  "contact": {
+   "converged": true,
+   "active_pairs": 467,
+   "candidate_pairs": 1073,
+   "contact_iterations": 6,
+   "tangential_force_fraction": 0.172906
+  },
+  "pairs": [
+   {
+    "contact_force_n": 31850.4689,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 4000.0,
+   "carried_n": 31850.4689,
+   "fraction": 0.0,
+   "note": "",
+   "unsupported_along_load": 0.0,
+   "unsupported_fraction": 0.0
+  },
+  "warnings": [],
+  "bolts": {
+   "verdict": "marginal",
+   "headline": "The bolted joint holds with little margin. The hardest-worked bolt uses 75.07 % of its proof load, 100 % of the clamp is left, and the slip safety factor is 1.199.",
+   "bolts": [
+    {
+     "bolt_force_n": 15910.389151894571,
+     "added_by_load_n": -14.29218440884506,
+     "side_force_n": 8.585827316229249,
+     "proof_used": 0.7493268852242463,
+     "head_pressure_mpa": 167.16342130646697,
+     "load_share": 0.15605697559568335
+    },
+    {
+     "bolt_force_n": 15940.079748438633,
+     "added_by_load_n": 15.398412135216859,
+     "side_force_n": 8.31749125884581,
+     "proof_used": 0.7507252144553175,
+     "head_pressure_mpa": 167.47536727155625,
+     "load_share": 0.15603332227189726
+    }
+   ],
+   "faces": [
+    {
+     "clamp_in_service_n": 31850.468900333286,
+     "clamp_kept": 1.0000347331197075,
+     "friction_needed_n": 3983.130602276464,
+     "slip_safety_factor": 1.1994510881263811
+    }
+   ]
+  }
+ },
+ "bolts, pull 10 N": {
+  "ok": true,
+  "seconds": 90,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 139.3691,
+   "max_von_mises_raw_mpa": 139.3691,
+   "max_disp_mm": 0.006246,
+   "min_fos": 1.7938
+  },
+  "n_elems": 65184,
+  "contact": {
+   "converged": true,
+   "active_pairs": 468,
+   "candidate_pairs": 1073,
+   "contact_iterations": 5,
+   "tangential_force_fraction": 0.105909
+  },
+  "pairs": [
+   {
+    "contact_force_n": 31839.2118,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 10.0,
+   "carried_n": 31839.2118,
+   "fraction": 0.0,
+   "note": "",
+   "unsupported_along_load": 0.0,
+   "unsupported_fraction": 0.0
+  },
+  "warnings": [],
+  "bolts": {
+   "verdict": "pass",
+   "headline": "The bolted joint holds. The hardest-worked bolt uses 75 % of its proof load, 99.97 % of the clamp is left.",
+   "bolts": [
+    {
+     "bolt_force_n": 15924.605633409828,
+     "added_by_load_n": -0.07570289358773152,
+     "side_force_n": 0.0014580899221715224,
+     "proof_used": 0.7499964346432438,
+     "head_pressure_mpa": 167.3127875894876,
+     "load_share": 0.15605697559568335
+    },
+    {
+     "bolt_force_n": 15924.606208590263,
+     "added_by_load_n": -0.07512771315305145,
+     "side_force_n": 0.0014857353160147248,
+     "proof_used": 0.7499964617323465,
+     "head_pressure_mpa": 167.31279363265395,
+     "load_share": 0.15603332227189726
+    }
+   ],
+   "faces": [
+    {
+     "clamp_in_service_n": 31839.211842000237,
+     "clamp_kept": 0.9996812862250626,
+     "friction_needed_n": 0.2603973267249674,
+     "slip_safety_factor": null
+    }
+   ]
+  }
+ },
+ "bolts, tightening only": {
+  "ok": true,
+  "seconds": 48,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 139.3668,
+   "max_von_mises_raw_mpa": 139.3668,
+   "max_disp_mm": 0.006239,
+   "min_fos": 1.7938
+  },
+  "n_elems": 65184,
+  "contact": {
+   "converged": true,
+   "active_pairs": 468,
+   "candidate_pairs": 1073,
+   "contact_iterations": 5,
+   "tangential_force_fraction": 0.105934
+  },
+  "pairs": [
+   {
+    "contact_force_n": 31849.3627,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 0.0,
+   "carried_n": 31849.3627,
+   "fraction": 0.0,
+   "note": "",
+   "unsupported_along_load": 0.0,
+   "unsupported_fraction": 0.0
+  },
+  "warnings": [],
+  "bolts": {
+   "verdict": "pass",
+   "headline": "The bolted joint holds. The hardest-worked bolt uses 75 % of its proof load, 100 % of the clamp is left.",
+   "bolts": [
+    {
+     "bolt_force_n": 15924.681336303418,
+     "added_by_load_n": 1.8189894035458565e-12,
+     "side_force_n": 0.0,
+     "proof_used": 0.75,
+     "head_pressure_mpa": 167.31358296630552,
+     "load_share": 0.15605697559568335
+    },
+    {
+     "bolt_force_n": 15924.681336303416,
+     "added_by_load_n": 0.0,
+     "side_force_n": 0.0,
+     "proof_used": 0.75,
+     "head_pressure_mpa": 167.3135829663054,
+     "load_share": 0.15603332227189726
+    }
+   ],
+   "faces": [
+    {
+     "clamp_in_service_n": 31849.362672606974,
+     "clamp_kept": 1.0,
+     "friction_needed_n": 0.0,
+     "slip_safety_factor": null
+    }
+   ]
+  }
+ },
+ "pin that fills its hole": {
+  "ok": true,
+  "seconds": 162,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 113.9748,
+   "max_von_mises_raw_mpa": 113.9748,
+   "max_disp_mm": 0.003874,
+   "min_fos": 2.1935
+  },
+  "n_elems": 250449,
+  "contact": {
+   "converged": true,
+   "active_pairs": 516,
+   "candidate_pairs": 3036,
+   "contact_iterations": 6,
+   "tangential_force_fraction": 0.000341
+  },
+  "pairs": [
+   {
+    "contact_force_n": 399.9718,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 400.0,
+   "carried_n": 399.9718,
+   "fraction": 0.999929,
+   "note": "",
+   "unsupported_along_load": 7.1e-05,
+   "unsupported_fraction": 0.000294
+  },
+  "warnings": [
+   "mesh_shape: the mesh does not follow the CAD part everywhere. It is 0.12 mm away from a face of the part near [-4.847, -1.229, -4.96] mm, so stiffness, frequenc"
+  ]
+ },
+ "pin with 0.2 mm clearance": {
+  "ok": true,
+  "seconds": 248,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 1324.7973,
+   "max_von_mises_raw_mpa": 1324.7973,
+   "max_disp_mm": 0.258957,
+   "min_fos": 0.1887
+  },
+  "n_elems": 239173,
+  "contact": {
+   "converged": true,
+   "active_pairs": 10,
+   "candidate_pairs": 2959,
+   "contact_iterations": 17,
+   "tangential_force_fraction": 0.001045
+  },
+  "pairs": [
+   {
+    "contact_force_n": 399.9778,
+    "touching_area_mm2": null,
+    "active_area_mm2": null
+   }
+  ],
+  "load_path": {
+   "applied_n": 400.0,
+   "carried_n": 399.9778,
+   "fraction": 0.999945,
+   "note": "",
+   "unsupported_along_load": 5.7e-05,
+   "unsupported_fraction": 0.001595
+  },
+  "warnings": [
+   "contact_edge_peak: 99 % of the contact force sits on sharp edges, so the peak stress there keeps rising with a finer mesh and neither it nor the factor of safet",
+   "mesh_shape: the mesh does not follow the CAD part everywhere. It is 0.226 mm away from an edge of the part near [-5.159, 0.6517, -10] mm, so stiffness, frequenc"
+  ]
+ },
+ "bolts and a dowel in a hole, side load 4000 N": {
+  "ok": true,
+  "seconds": 435,
+  "error": null,
+  "summary": {
+   "max_von_mises_mpa": 145.1864,
+   "max_von_mises_raw_mpa": 145.1864,
+   "max_disp_mm": 0.008069,
+   "min_fos": 1.7219
+  },
+  "n_elems": 547945,
+  "contact": {
+   "converged": true,
+   "active_pairs": 1603,
+   "candidate_pairs": 6522,
+   "contact_iterations": 13,
+   "tangential_force_fraction": 0.174631
+  },
+  "pairs": [
+   {
+    "bodies": [
+     0,
+     2
+    ],
+    "contact_force_n": 153.5138,
+    "contact_area_mm2": 29.851083,
+    "max_contact_pressure_mpa": 18.3716,
+    "force_vector_n": [
+     -152.7604,
+     15.1014,
+     -1.6356
+    ]
+   },
+   {
+    "bodies": [
+     0,
+     1
+    ],
+    "contact_force_n": 31897.2621,
+    "contact_area_mm2": 1149.757369,
+    "max_contact_pressure_mpa": 125.4927,
+    "force_vector_n": [
+     -1.7649,
+     -8.8591,
+     31897.2609
+    ]
+   },
+   {
+    "bodies": [
+     1,
+     2
+    ],
+    "contact_force_n": 160.1121,
+    "contact_area_mm2": 14.0226,
+    "max_contact_pressure_mpa": 18.1101,
+    "force_vector_n": [
+     159.8411,
+     1.7611,
+     -9.1425
+    ]
+   }
+  ],
+  "load_path": {
+   "applied_n": 4000.0,
+   "carried_n": 32210.888,
+   "fraction": 0.0,
+   "note": "",
+   "unsupported_along_load": 0.0,
+   "unsupported_fraction": 0.0
+  },
+  "warnings": [
+   "mesh_shape: the mesh does not follow the CAD part everywhere. It is 0.592 mm away from an edge of the part near [-25.5, 0, 22] mm, so stiffness, frequencies and"
+  ],
+  "bolts": {
+   "verdict": "marginal",
+   "headline": "The bolted joint holds with little margin. The hardest-worked bolt uses 75.08 % of its proof load, 99.32 % of the clamp is left, and the slip safety factor is 1.231.",
+   "bolts": [
+    {
+     "bolt_force_n": 15905.736059180252,
+     "added_by_load_n": -18.945277123164487,
+     "side_force_n": 9.043835481524122,
+     "proof_used": 0.7491077398949276,
+     "head_pressure_mpa": 167.0770016901854,
+     "load_share": 0.15780860928431875
+    },
+    {
+     "bolt_force_n": 15940.6459248697,
+     "added_by_load_n": 15.964588566283055,
+     "side_force_n": 8.710404508631102,
+     "proof_used": 0.7507518794989898,
+     "head_pressure_mpa": 167.4437018332722,
+     "load_share": 0.15767432164612888
+    }
+   ],
+   "faces": [
+    {
+     "clamp_in_service_n": 31910.49810483926,
+     "clamp_kept": 0.9931579671054678,
+     "friction_needed_n": 3889.128702325851,
+     "slip_safety_factor": 1.2307576020467847
+    }
+   ]
+  }
+ }
+}
