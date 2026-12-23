@@ -54,6 +54,10 @@ bool is_structure(const nlohmann::json& doc);
 // container shape. Throws std::invalid_argument for invalid setup.
 StructureDoc structure_doc_from_dict(const nlohmann::json& d);
 
+// Lower-case load kind (dead | live | wind | snow); "dead" when not given.
+// Throws std::invalid_argument for any other kind.
+std::string load_case_kind(const nlohmann::json& load_case);
+
 // Global coordinates of the element's local (0,0,0) and (0,0,length_mm)
 // through its row-major 4x4 transform (mirrors analysis.element_endpoints).
 std::pair<std::array<double, 3>, std::array<double, 3>> element_endpoints(
@@ -74,6 +78,7 @@ MaterialProps material_properties(const std::string& material);
 struct SectionProps {
     double E, G, nu, A, Iy, Iz, J;
     double S_major, S_minor;  // elastic section moduli paired with Iz / Iy
+    bool solid = false;       // solid bar: no thin walls that could buckle locally
 };
 
 // Net section properties for AISC/lumber catalog shapes and validated solid,

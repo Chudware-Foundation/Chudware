@@ -691,8 +691,8 @@ add_test(NAME drc_geometry COMMAND test_drc_geometry)
 # the direct-stiffness 3D frame solver (PyNite-equivalent subset: global-
 # direction point/distributed member loads, fully-fixed supports, ASCE 7
 # combos, beam-segmentation member-force/deflection extraction), the AISC +
-# lumber section libraries (embedded curated tables), the AISC-LRFD / NDS-ASD
-# D/C checks, the ENR-rate cost takeoff, and the struct_* RPC dispatch
+# lumber section libraries (embedded curated tables), the member
+# failure screen, the ENR-rate cost takeoff, and the struct_* RPC dispatch
 # (structural/structural_rpc.cpp). Pure Eigen + JSON like chudware_sim; OCCT-free.
 add_library(chudware_structural STATIC
   structural/model.cpp
@@ -1399,6 +1399,7 @@ if(CHUDWARE_WITH_OCCT)
 
     add_library(chudware_mesh STATIC
       sim/mesher.cpp
+      sim/mesh_departure.cpp
       sim/mesh_quality.cpp
       sim/mesh_size_band.cpp
       sim/fea_run.cpp
@@ -1579,6 +1580,17 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME mesh_quality COMMAND test_mesh_quality)
     set_tests_properties(mesh_quality PROPERTIES
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    add_executable(test_mesh_shape tests/test_mesh_shape.cpp)
+    target_include_directories(test_mesh_shape PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_mesh_shape PRIVATE
+      chudware_mesh chudware_geom_occt polymesh::geom)
+    set_target_properties(test_mesh_shape PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME mesh_shape COMMAND test_mesh_shape)
+    set_tests_properties(mesh_shape PROPERTIES
+      PROCESSORS 2 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     add_executable(test_mesher_advanced tests/test_mesher_advanced.cpp)
     target_include_directories(test_mesher_advanced PRIVATE ${OpenCASCADE_INCLUDE_DIR})

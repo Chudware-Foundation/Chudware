@@ -454,7 +454,7 @@ TEST_CASE("check_member steel LRFD hand-calc (W8x31 A992 acceptance case)") {
     const CheckResult cr = check_member(row, *section, "steel_a992");
     CHECK(cr.dc_bending == doctest::Approx(0.80).epsilon(1e-9));
     CHECK(cr.governing_limit == "bending_yield_LRFD");
-    CHECK(cr.passed);
+    CHECK(!cr.passed);  // lateral-torsional buckling is not checked
     CHECK(cr.to_dict()["disclaimer"] == kCheckDisclaimer);
     CHECK_THROWS_AS(dc_ratio_axial(1000.0, 0.0, 248.0), std::invalid_argument);
     CHECK_THROWS_AS(dc_ratio_bending(1000.0, 100.0,
@@ -486,6 +486,7 @@ TEST_CASE("struct_check reports deflection and unavailable footing checks honest
     REQUIRE(b1 != nullptr);
     REQUIRE(f1 != nullptr);
     CHECK((*p1)["status"] == "evaluated");
+    CHECK((*p1)["passed"] == false);
     CHECK((*p1)["dc_ratio"].get<double>() >= (*p1)["dc_strength"].get<double>());
     CHECK((*p1)["dc_deflection"].is_number());
     CHECK((*b1)["deflection_limit_basis"] == "L/240 total-load preliminary");
@@ -500,12 +501,196 @@ TEST_CASE("struct_check steel frame uses AISC biaxial interaction") {
     const json* b1 = row_for(out["results"], "b1");
     REQUIRE(c1 != nullptr);
     REQUIRE(b1 != nullptr);
-    CHECK((*c1)["status"] == "evaluated");
-    CHECK((*b1)["status"] == "evaluated");
     CHECK((*c1)["dc_bending"].get<double>() ==
           doctest::Approx((*c1)["dc_bending_major"].get<double>() +
                           (*c1)["dc_bending_minor"].get<double>()));
-    CHECK((*b1)["dc_ratio"].get<double>() >= (*b1)["dc_strength"].get<double>());
+}
+
+// ---------------------------------------------------------------------------
+// a member that was not fully checked never passes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const json kUpright = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+const json kAlongX = {0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1};  // depth vertical
+
+json one_member(const char* section, const char* material, double length, const json& transform,
+                const json& supports_i, const json& supports_j, const json& load_cases) {
+    return {{"schema", kSchema}, {"units", "mm"},
+            {"elements", {{{"element_type", "beam"}, {"id", "m"}, {"section_name", section},
+                           {"material", material}, {"length_mm", length},
+                           {"transform", transform}}}},
+            {"supports", {{{"element_id", "m"}, {"end", "i"}, {"restraints", supports_i}},
+                          {{"element_id", "m"}, {"end", "j"}, {"restraints", supports_j}}}},
+            {"load_cases", load_cases}};
+}
+
+// Pin-ended column with a factored (1.4D) axial load at its top.
+json column(const char* section, const char* material, double length, double factored_n) {
+    return one_member(section, material, length, kUpright, {"ux", "uy", "uz", "rz"}, {"ux", "uy"},
+                      {{{"kind", "dead"}, {"point", {{"p_n", factored_n / 1.4}}}}});
+}
+
+json beam(const char* section, const char* material, double length, const json& load_cases) {
+    return one_member(section, material, length, kAlongX, {"ux", "uy", "uz", "rx"},
+                      {"uy", "uz", "rx"}, load_cases);
+}
+
+json udl(const char* kind, double w) {
+    return {{"kind", kind}, {"distributed", {{"w_n_per_mm", w}}}};
+}
+
+json check_one(const json& doc) {
+    return rpc("struct_check", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}});
+}
+
+bool names(const json& row, const std::string& text) {
+    for (const json& item : row["missing_checks"]) {
+        if (item.get<std::string>().find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("column strength matches published AISC examples") {
+    constexpr double kip = 4448.2216152605, in = 25.4, ksi = 6.894757293168;
+    // AISC Design Examples v15.1, E.1A: W14x132 A992, 30 ft pinned, 893 kips.
+    CHECK(steel_column_strength_n(38.8 * in * in, 3.76 * in, 360.0 * in, 50.0 * ksi) / kip ==
+          doctest::Approx(893.0).epsilon(0.005));
+    // Example H.4: W10x33 A992, 14 ft, 168 kips allowable, so 168 x 1.67 x 0.90 here.
+    const auto w10 = get_aisc_section("W10X33");
+    REQUIRE(w10.has_value());
+    const double area = (*w10)["A"].get<double>();
+    CHECK(steel_column_strength_n(area, std::sqrt((*w10)["Iy"].get<double>() / area), 168.0 * in,
+                                  50.0 * ksi) / kip ==
+          doctest::Approx(168.0 * 1.67 * 0.90).epsilon(0.005));
+    // Hand value: 0.6 x 50 ksi x 16.0 in x 0.305 in, phi = 1.0 (AISC 360-16 G2.1a).
+    CHECK(steel_i_shear_strength_n(16.0 * in, 0.305 * in, 0.505 * in, 50.0 * ksi) / kip ==
+          doctest::Approx(146.4).epsilon(0.001));
+}
+
+TEST_CASE("a column loaded far past its buckling strength fails") {
+    // Euler load 305 kN, E3 design strength about 240 kN, yield 1827 kN: 1500 kN passed once.
+    const json out = check_one(column("W8X31", "steel_a992", 10000.0, 1.5e6));
+    const json& row = out["results"][0];
+    CHECK(row["status"] == "evaluated");
+    CHECK(row["passed"] == false);
+    CHECK(row["governing_limit"] == "column_buckling_LRFD");
+    const double euler = 3.14159265358979 * 3.14159265358979 * 200000.0 * 15442185.9 / 1e8;
+    CHECK(row["dc_ratio"].get<double>() == doctest::Approx(1.5e6 / (0.9 * 0.877 * euler)).epsilon(1e-3));
+    CHECK(out["passed"] == false);
+    CHECK(out["reason"].get<std::string>().find("fail") != std::string::npos);
+}
+
+TEST_CASE("a fully checked column passes just below its strength and fails just above") {
+    const json ok = check_one(column("W8X31", "steel_a992", 10000.0, 0.98 * 240.6e3));
+    CHECK(ok["results"][0]["status"] == "evaluated");
+    CHECK(ok["results"][0]["missing_checks"].empty());
+    CHECK(ok["complete"] == true);
+    CHECK(ok["passed"] == true);
+    CHECK(check_one(column("W8X31", "steel_a992", 10000.0, 1.02 * 240.6e3))["passed"] == false);
+    // The same load on a column whose top is free to sway is not a pass.
+    json sway = column("W8X31", "steel_a992", 10000.0, 100e3);
+    sway["supports"] = {{{"element_id", "m"}, {"end", "i"},
+                         {"restraints", {true, true, true, true, true, true}}}};
+    const json out = check_one(sway);
+    CHECK(out["results"][0]["status"] == "not_checked");
+    CHECK(out["results"][0]["dc_ratio"].is_null());
+    CHECK(names(out["results"][0], "sidesway"));
+    CHECK(out["passed"] == false);
+}
+
+TEST_CASE("a short beam over its shear strength fails") {
+    // W16x40 on 600 mm: bending at 95 percent of yield, shear 3.2 times 651 kN.
+    const double moment = 0.95 * 0.9 * 1060243.0 * 344.7;
+    const double w = 8.0 * moment / (600.0 * 600.0) / 1.4;
+    const json row = check_one(beam("W16X40", "steel_a992", 600.0, json::array({udl("dead", w)})))["results"][0];
+    CHECK(row["passed"] == false);
+    CHECK(row["status"] == "evaluated");
+    CHECK(row["governing_limit"] == "shear_LRFD");
+    CHECK(row["dc_ratio"].get<double>() == doctest::Approx(2083070.0 / 651148.0).epsilon(0.001));
+    // A hollow section has no shear check, so it says so.
+    CHECK(names(check_one(beam("RHS100x50x4", "steel", 2000.0, json::array({udl("dead", 0.5)})))["results"][0],
+                "shear"));
+}
+
+TEST_CASE("a beam in bending is not a pass without a lateral buckling check") {
+    const json out = check_one(beam("W16X40", "steel_a992", 9000.0, json::array({udl("dead", 2.0)})));
+    const json& row = out["results"][0];
+    CHECK(row["status"] == "not_checked");
+    CHECK(row["passed"] == false);
+    CHECK(row["dc_ratio"].is_null());
+    CHECK(row["partial_dc_ratio"].get<double>() < 1.0);
+    CHECK(names(row, "lateral-torsional"));
+    CHECK(out["complete"] == false);
+    CHECK(out["passed"] == false);
+}
+
+TEST_CASE("wood is not a pass without its stability and grade data") {
+    // 2x4 stud, 2.4 m, 20 kN: Euler load 8.4 kN about the weak axis.
+    const json stud = check_one(column("2x4", "cedar", 2400.0, 20000.0))["results"][0];
+    CHECK(stud["passed"] == false);
+    CHECK(stud["status"] == "evaluated");
+    CHECK(stud["governing_limit"] == "column_buckling_euler");
+    const json light = check_one(column("2x4", "df_no2", 2400.0, 1000.0))["results"][0];
+    CHECK(light["passed"] == false);
+    CHECK(light["status"] == "not_checked");
+    CHECK(names(light, "NDS 3.7"));
+    CHECK(names(light, "grade"));
+}
+
+TEST_CASE("a load in no combination is named and blocks the pass") {
+    const json doc = beam("W8X31", "steel_a992", 4000.0, json::array({udl("dead", 1.0), udl("snow", 500.0)}));
+    const json checked = rpc("struct_check", {{"doc", doc}});
+    REQUIRE(checked["loads_not_included"].size() == 1);
+    CHECK(checked["loads_not_included"][0]["kind"] == "snow");
+    CHECK(names(checked["results"][0], "snow"));
+    CHECK(checked["results"][0]["passed"] == false);
+    CHECK(checked["self_weight_included"] == false);
+    CHECK(rpc("struct_analyze", {{"doc", doc}})["loads_not_included"].size() == 1);
+    // A column that passes on its own does not pass with a left-out live load.
+    json column_doc = column("W8X31", "steel_a992", 3000.0, 100e3);
+    CHECK(check_one(column_doc)["passed"] == true);
+    column_doc["load_cases"].push_back({{"kind", "live"}, {"point", {{"p_n", 1e7}}}});
+    CHECK(check_one(column_doc)["passed"] == false);
+}
+
+TEST_CASE("1.4D is checked even when another combination is asked for") {
+    // Passes 1.2D, fails 1.4D.
+    json doc = column("W8X31", "steel_a992", 10000.0, 1.1 * 240.6e3);
+    const json out = rpc("struct_check", {{"doc", doc}, {"load_combo", "DEAD_LIVE"}});
+    CHECK(out["load_combos_checked"] == json({"DEAD_LIVE", "DEAD_ONLY"}));
+    CHECK(out["passed"] == false);
+}
+
+TEST_CASE("torsion and grades without a known yield stress are not passes") {
+    // A transverse arm at the end of a member twists it.
+    json doc = beam("W8X31", "steel_a992", 3000.0, json::array({udl("dead", 0.1)}));
+    doc["supports"] = {{{"element_id", "m"}, {"end", "i"},
+                        {"restraints", {true, true, true, true, true, true}}}};
+    doc["elements"].push_back({{"element_type", "beam"}, {"id", "arm"}, {"section_name", "W8X31"},
+                               {"material", "steel_a992"}, {"length_mm", 1000.0},
+                               {"transform", {1, 0, 0, 3000, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1}}});
+    const json analyzed = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}});
+    // Torque = 1.4 x 0.1 N/mm x 1000 mm x 500 mm.
+    CHECK(std::abs(analyzed["results"][0]["torsion_nmm"].get<double>()) ==
+          doctest::Approx(70000.0).epsilon(1e-6));
+    CHECK(names(check_one(doc)["results"][0], "torsion"));
+    const json plain = check_one(column("ROUND 25.4", "steel_1018", 500.0, 1000.0))["results"][0];
+    CHECK(plain["status"] == "unavailable");
+    CHECK(plain["passed"] == false);
+}
+
+TEST_CASE("axial force is reported at its largest point along the member") {
+    // Fixed at both ends with a load at mid-height: half in tension, half in compression.
+    const json all = {true, true, true, true, true, true};
+    const json doc = one_member("W8X31", "steel", 4000.0, kUpright, all, all,
+                                {{{"kind", "dead"}, {"point", {{"p_n", 1000.0}, {"at_mm", 1000.0}}}}});
+    const json row = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}})["results"][0];
+    CHECK(row["axial_min_n"].get<double>() == doctest::Approx(-1050.0));
+    CHECK(row["axial_max_n"].get<double>() == doctest::Approx(350.0));
 }
 
 // ---------------------------------------------------------------------------

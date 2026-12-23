@@ -396,7 +396,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "code_check": {
         "prompt_note": (
             "doc_path must be an aicad.structure/1 JSON doc; post_size/connection_type "
-            "run standalone without it. Preliminary check — not sealed engineering."
+            "run standalone without it, but can only fail or return not_checked, never "
+            "pass. Preliminary check — not sealed engineering."
         ),
         "timeout_s": 300,
     },

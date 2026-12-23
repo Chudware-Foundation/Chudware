@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from services.net import egress
+
 if sys.platform != "win32":  # POSIX-only client (see module docstring)
     import fcntl
 
@@ -40,7 +42,7 @@ class CefDaemonError(RuntimeError):
     """Transport-level failure talking to the CEF daemon (spawn/connect/protocol).
 
     ``reason`` names the failure: ``browser_helper_missing``, ``browser_helper_exited``,
-    ``spawn_timeout``, ``not_running`` or ``transport``. The message starts with it."""
+    ``spawn_timeout``, ``not_running``, ``offline`` or ``transport``. The message starts with it."""
 
     def __init__(self, message: str, reason: str = "transport") -> None:
         super().__init__(message)
@@ -222,6 +224,9 @@ class CefDaemon:
         self._next_id = 1
 
     def _connect(self, spawn: bool = True, budget_s: float = SPAWN_BUDGET_S) -> socket.socket:
+        # A helper from before Offline mode was turned on still answers on its local socket.
+        if egress.locked():
+            raise CefDaemonError(f"offline: {egress.BROWSER_OFF}", "offline")
         cef_bin = resolve_cef_bin()
         if sys.platform == "win32" and cef_bin:  # POSIX-only for now (see module docstring)
             raise CefDaemonError("CEF daemon client is POSIX-only pending named-pipe parity")

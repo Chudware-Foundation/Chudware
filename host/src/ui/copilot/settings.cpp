@@ -1060,12 +1060,11 @@ void drawAISettingsBody(AppState& st, bool busy) {
     // so the control keeps most of the row), control right. Small enumerations are kit segmented
     // controls; when the remainder cannot hold every segment unelided the control drops under its
     // caption at full width — decided per row from the measured need. Segments are equal width,
-    // so a narrow column can still be too small for {"Off","Option","Encourage","Require"} even at
+    // so a narrow column can still be too small for the Project memory choices even at
     // full width; then the row becomes a full-width combo under its caption (popup bounded by
     // kit::constrainNextComboPopup, so it never grows past its frame or flips left). An option
     // name is never elided.
-    static const char* kRowLabels[] = {"Plan", "Task list", "Subagents", "Advisor",
-                                       "Max nesting", "Project memory"};
+    static const char* kRowLabels[] = {"Max nesting", "Project memory"};
     float labelCol = 0.0f;
     for (const char* l : kRowLabels) labelCol = std::max(labelCol, ImGui::CalcTextSize(l).x);
     auto segRow = [&](const char* id, const char* label, const char* tip,
@@ -1115,30 +1114,6 @@ void drawAISettingsBody(AppState& st, bool busy) {
         }
         return ui::kit::checkbox(id, label, v, tip);
     };
-
-    // ---- Autonomy ----
-    if (ui::kit::cardBegin("q_card_autonomy", "Autonomy", "ai_panel")) {
-        static const char* kPrefLabels[] = {"Off", "Option", "Encourage", "Require"};
-        auto prefRow = [&](const char* label, const char* id, const char* tip, int* pref) {
-            int v = (*pref < 0 || *pref > 3) ? 0 : *pref;
-            if (segRow(id, label, tip, kPrefLabels, 4, &v)) {
-                *pref = v;
-                if (pref == &s.planPreference) s.planMode = (v != 0);
-                changed = true;
-            }
-        };
-        prefRow("Plan", "##q_plan_pref", "Plan preference", &s.planPreference);
-        prefRow("Task list", "##q_tasklist_pref", "Task list preference",
-                &s.taskListPreference);
-        prefRow("Subagents", "##q_sub_pref", "Subagent preference", &s.subagentPreference);
-        prefRow("Advisor", "##q_adv_pref", "Advisor preference", &s.advisorPreference);
-        if (ui::kit::checkbox("q_proactive", "Proactive advisor", &s.proactiveAdvisor,
-                              "Opt-in mid-run guidance on failures. Cheap notes by default; "
-                              "rare short advisor call only on severe streaks."))
-            changed = true;
-    }
-    ui::kit::cardEnd();
-    ui::kit::gapRow();
 
     // ---- Session ----
     if (ui::kit::cardBegin("q_card_session", "Session", "activity")) {
