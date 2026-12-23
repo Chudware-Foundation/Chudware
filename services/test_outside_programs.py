@@ -28,7 +28,7 @@ INHERITS = {
     "mcp/fs_tools.py": "taskkill on Windows",
     "mcp/sim_evidence_tools.py": "our mesher",
     "reveng/gaussian_jobs.py": "our own module",
-    "sim/foam_runner.py": "OpenFOAM: covered by its own tests",
+    "sim/foam_runner.py": "WSL on Windows; the Linux launches pass env=",
 }
 
 

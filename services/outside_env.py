@@ -2,7 +2,7 @@
 
 The Linux launcher (AppRun) puts the app's own libraries first on ``LD_LIBRARY_PATH``. A program
 built against other versions of them can crash or fail to start. This is the Python side of
-``host/src/platform/host_tool_env.h`` and follows the same rule.
+``core/util/host_tool_env.h`` and follows the same rule.
 """
 from __future__ import annotations
 
