@@ -134,10 +134,10 @@ def test_office_edit_pdf_page_operations_keep_the_right_pages(tmp_path):
 
 def test_office_edit_pdf_reports_a_damaged_file(tmp_path):
     good, bad = _tiny_pdf(tmp_path), tmp_path / "bad.pdf"
-    # The page list names an object that is not a page.
-    bad.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-                    b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj 7 endobj\n"
-                    b"trailer<</Root 1 0 R>>\n%%EOF")
+    # Opens, but its catalog has no list of pages. Same length, so every offset still holds.
+    raw = Path(good).read_bytes()
+    assert b"/Pages " in raw
+    bad.write_bytes(raw.replace(b"/Pages ", b"/Pagez "))
     for path, ops in ((str(bad), []), (good, [{"op": "merge", "with_path": str(bad)}])):
         got = _call(_mcp(), "office_edit_pdf",
                     {"path": path, "ops": ops, "out_path": str(tmp_path / "out.pdf")})
