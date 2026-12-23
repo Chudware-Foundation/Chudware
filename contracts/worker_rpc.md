@@ -4482,6 +4482,8 @@ mesh of the bodies instead of by `HLRBRep_Algo::Hide()`. The reply's shape is un
 end of a visible stretch is where the mesh puts it, off by the mesh deflection: 1/5000 of the
 body's size, between 0.002 and 0.1 mm in the model.
 
+- Where only the faces right beside a line may hide it, as in a groove finer than the mesh,
+  the exact faces decide.
 - Of lines that coincide in the view, more than one may be in `visible`.
 - A visible stretch shorter than 1/3000 of the view is drawn as hidden.
 - When a body cannot be meshed at all, `Hide()` still decides.
