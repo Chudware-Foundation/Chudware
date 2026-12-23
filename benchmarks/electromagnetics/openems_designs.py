@@ -5,7 +5,7 @@
     python benchmarks/electromagnetics/openems_designs.py --refine 1.5 patch
 
 The designs are those of ``antennas.py``, on the same bare square boards, so the two solvers can be
-compared line by line. Here the copper has its resistance too.
+compared line by line, and then those in ``REVIEW``. Here the copper has its resistance too.
 ``array`` drives two to four elements together to measure what the ideal array factor leaves out.
 """
 from __future__ import annotations
@@ -24,6 +24,16 @@ from services.ecad.antenna import design_antenna, design_geometry, linear_array 
 from services.sim.em import antenna_model  # noqa: E402
 
 C0 = 299_792_458.0
+THIRD = 1 / 3
+# Chosen in review after the size rules were set: other laminates, grounds and thicknesses.
+REVIEW = {
+    "patch": ((3.6, 3.5, 0.8), (5.8, 2.2, 1.6), (8.0, 3.5, 1.5), (1.575, 4.4, 3.2)),
+    "monopole": ((0.868, 2.2, 0.8, 0, THIRD), (2.45, 2.2, 0.5, 0, THIRD), (3.5, 2.2, 1.6, 0, THIRD),
+                 (5.8, 2.2, 0.8, 0, THIRD), (5.8, 2.2, 1.6, 0, THIRD), (5.8, 2.2, 1.6, 0, 0.5),
+                 (5.8, 4.4, 1.6, 0, THIRD), (5.8, 4.4, 1.6, 0, 0.25), (2.45, 4.4, 1.6, 0, 0.42),
+                 (3.5, 4.4, 0.8, 0, 0.2), (2.45, 4.4, 0.4, 0, 0.5)),
+    "ifa": ((5.8, 4.4, 1.6, 0, THIRD, 0), (5.8, 2.2, 1.6, 0, THIRD, 0), (5.8, 2.2, 0.8, 0, THIRD, 0)),
+}
 ARRAYS = (("patch", 2.45, 4.4, 1.6, 2, 0.0, 0.0), ("patch", 2.45, 4.4, 1.6, 4, 0.0, 0.0),  # .., count, mm, degrees
           ("patch", 2.45, 4.4, 1.6, 4, 0.0, 30.0), ("patch", 2.45, 2.2, 1.6, 4, 74.0, 0.0),
           ("monopole", 2.45, 4.4, 1.6, 2, 0.0, 0.0), ("monopole", 2.45, 4.4, 1.6, 4, 0.0, 30.0))
@@ -88,7 +98,7 @@ def main() -> None:
             for case in ARRAYS:
                 array(*case)
             continue
-        for case in CASES[kind]:
+        for case in (*CASES[kind], *REVIEW[kind]):
             single(kind, case, args.refine)
 
 

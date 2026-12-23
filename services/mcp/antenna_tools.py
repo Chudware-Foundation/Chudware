@@ -76,20 +76,25 @@ def _warnings(design, array):
         warnings.append("Add the coplanar side grounds and verify the gap before routing.")
     if design["kind"] in ("ifa", "pifa"):
         warnings.append("The intentional feed-to-ground short requires a net tie and DRC review.")
+    d = design["dimensions"]
+    thick = d["substrate_h_mm"] * d["freq_hz"] / antenna_mod.C0_MM_S
+    tolerance = antenna_mod.resonance_tolerance_pct(d)
+    off = (f"can be {tolerance:g} % off" if tolerance else
+           f"has not been checked on laminate {thick:.3f} wavelengths thick")
     if design["kind"] == "patch":
         warnings.append("A patch is narrow-band: 1 % of error in the real er moves it 0.5 %. "
                         "Leave copper to trim.")
-        d = design["dimensions"]
-        thick = d["substrate_h_mm"] * d["freq_hz"] / antenna_mod.C0_MM_S
-        if thick > antenna_mod.PATCH_THICKNESS_LIMIT:
-            warnings.append(f"The laminate is {thick:.3f} wavelengths thick. Past {antenna_mod.PATCH_THICKNESS_LIMIT} the feed "
-                            "adds reactance that this design ignores: simulated designs matched 1 to 8 % above the target, "
+        if thick > antenna_mod.THIN_LAMINATE:
+            warnings.append(f"The laminate is {thick:.3f} wavelengths thick. Past {antenna_mod.THIN_LAMINATE} the feed "
+                            "adds reactance that this design ignores: simulated designs matched up to 8 % above the target, "
                             "one with only -2.4 dB there. Use a thinner laminate, or simulate and retune.")
     else:
         warnings.append("Join the antenna's ground to the board's. The length assumes a ground a "
-                        "fifth to a half of a wavelength on a side and can be "
-                        f"{antenna_mod.RESONANCE_TOLERANCE_PCT[design['kind']]:g} % off: leave room "
+                        f"fifth to a half of a wavelength on a side and {off}: leave room "
                         "for a matching network and trim against a measurement.")
+        if thick > antenna_mod.THIN_LAMINATE:
+            warnings.append(f"The laminate is {thick:.3f} wavelengths thick. Past {antenna_mod.THIN_LAMINATE} these lengths miss "
+                            "by up to 31 %, most on low permittivity. Use a thinner laminate, or simulate and retune.")
     if array:
         warnings.append("Drive each feed separately. array.pattern_db is the ideal array factor, which excludes "
                         "element coupling; only the full-wave result includes it.")

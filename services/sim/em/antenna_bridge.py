@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Optional, Sequence, Union
 
-from ...ecad.antenna import RESONANCE_TOLERANCE_PCT, design_geometry
+from ...ecad.antenna import design_geometry, resonance_tolerance_pct
 from ...sim.em import openems
 from ...sim.em.analytic import C0
 
@@ -49,7 +49,8 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
 
     This inverts the equations that chose the sizes, so it returns close to the target by
     construction and is not an independent check. ``tolerance_pct`` is how far the resonance of
-    these designs was from the target in independent wave simulations.
+    such designs was from the target in independent wave simulations, or None when none had a laminate
+    as thick.
     """
     d = _as_dimensions(spec)
     kind = str(d.get("kind") or "unknown").lower()
@@ -90,7 +91,7 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
         "s11_est_db": None,
         "eeff": eeff,
         "substrate_er": er,
-        "tolerance_pct": RESONANCE_TOLERANCE_PCT.get(kind),
+        "tolerance_pct": resonance_tolerance_pct({**d, "kind": kind}),
         "note": ("inverts the design equations, so it is close to the target by construction; "
                  "not an independent check and not a full-wave solve"),
     }

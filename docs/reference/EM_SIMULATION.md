@@ -148,11 +148,17 @@ unexplained. No monopole, inverted F, gain or efficiency has been compared with 
 
 | Design | Cases | Best match | S11 at the target |
 |---|---|---|---|
-| Patch, laminate up to 0.02 wavelengths thick | 6 | −1.4 to +0.8 % | −9 to −32 dB |
-| Patch, 0.025 to 0.045 wavelengths | 4 | +1.0 to +8.4 % | −14 to −2 dB; the tool warns |
+| Patch, laminate up to 0.02 wavelengths thick | 8 | −1.4 to +0.8 % | −9 to −32 dB |
+| Patch, 0.025 to 0.045 wavelengths | 6 | +1.0 to +8.4 % | −14 to −2 dB; the tool warns |
 | Monopole, ground a quarter to a third of a wavelength, not used to set the rule | 3 | −8.8 to +11.6 % | −12 to −17 dB |
-| Monopole on εr 2.2, ground a third of a wavelength, the worst case known | 1 | +16.8 % | −9 dB |
-| Inverted F, 0 to 3 folds, ground a fifth to a half | 13 | −0.2 to +8.4 % | −9 to −24 dB |
+| Monopole on εr 4.4, laminate up to 0.02 wavelengths, ground a fifth to a half | 7 | −4.8 to +9.6 % | −11 to −18 dB |
+| Monopole on εr 2.2, laminate up to 0.02 wavelengths, ground a third | 5 | +15.2 to +16.8 % | −9 to −10 dB |
+| Monopole, laminate 0.031 wavelengths | 4 | −24.6 to +22.0 % | −7 to −12 dB; the tool warns |
+| Inverted F, 0 to 3 folds, laminate up to 0.02 wavelengths, ground a fifth to a half | 14 | −0.2 to +12.8 % | −9 to −24 dB |
+| Inverted F, laminate 0.031 wavelengths | 2 | +5.8 and +30.0 % | −12 and −6 dB; the tool warns |
+
+`tolerance_pct` in a result is the worst case of the matching rows, rounded up, and is empty for a thicker laminate than
+these. Above εr 4.4 only one monopole (εr 10.2) and one patch were run, and no inverted F.
 
 One inverted F was repeated on a 1.5 times finer mesh and moved 0.2 %; the others were run on one mesh. The
 second solver, `antennas.py`, puts monopoles up to 19 % and inverted Fs up to 10 % lower; its monopole moves towards openEMS as its own
@@ -163,6 +169,7 @@ factor, and each reflected −27.5 dB against −32.4 alone.
 
 **Not checked:** larger, steered or monopole arrays, and any array against a measurement; bandwidth against measurement, the `retune` advice carried through
 to a second design, sloped or curved metal in a guide, and the Windows build of openEMS.
+
 ## Install recipes
 
 openEMS has no wheel, and its project publishes binaries for Windows only. Chudware's setup downloads

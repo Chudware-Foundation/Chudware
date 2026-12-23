@@ -586,7 +586,7 @@ different board.
 | E4 | Laminate has one permittivity in every direction, as entered | Woven glass varies by a few percent. Usually the largest error in real work |
 | E5 | A power network carries steady current, in copper at 20 °C | Copper gains 0.39 % resistance per degree. Decoupling and ripple are not modelled |
 | E6 | A waveguide is straight, lossless and perfectly matched | Any real joint. S11 is zero by assumption, not a result |
-| E7 | An antenna sits on a bare board with ground about a third of a wavelength square | Enclosures, batteries, cables, hands and other board sizes all detune it |
+| E7 | An antenna sits on a bare board with ground a fifth to a half of a wavelength square | Enclosures, batteries, cables, hands and other board sizes all detune it |
 
 **How each was checked.** The formulas are compared with a field solver, and the field solver with exact
 theory and other vendors' published results, so the chain ends outside Chudware.
@@ -612,51 +612,46 @@ theory and other vendors' published results, so the chain ends outside Chudware.
 | Waveguide cutoffs, WR-90, square, round | Exact | 0.13, 0.03 and 1.4 % (0.5 % with 200 cells) |
 | Waveguide pulse, 0.05 to 30 m | Nothing may arrive before light; energy in = energy out | 0.002 % arrives early; 0.13 % of the energy unaccounted for |
 
-**Antennas.** The copper each calculator returns was laid on a grid and Maxwell's equations stepped
-through a pulse by a separate program
-([`benchmarks/electromagnetics`](../../benchmarks/electromagnetics/antennas.py)), which uses none of the
-calculators' formulas. That program was first checked on a thin half-wave dipole: resonant at 0.460 and
-0.466 wavelengths with 72 Ω on two grids, where textbooks give 0.46 to 0.48 and 70 to 73 Ω. S11 is in dB
-at a 50 Ω feed: −10 dB reflects a tenth of the power, −6 dB a quarter.
+**openEMS**, an established open-source field solver that Chudware starts as a separate program, was checked before
+it was used to judge anything:
 
-| Antenna | GHz | εr | Laminate mm | Ground side, wavelengths | Best match against target | S11 at target |
-|---|---|---|---|---|---|---|
-| Patch | 2.45 | 4.4 | 1.6 | full | −2.2 % | −5.7 |
-| Patch | 2.45 | 2.2 | 1.6 | full | +0.8 % | −14.6 |
-| Patch | 5.8 | 4.4 | 0.8 | full | −1.5 % | −9.3 |
-| Patch | 5.8 | 4.4 | 1.6 | full | +0.5 % | −8.4 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.33 | +8.7 % | −12.5 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.20 | −6.0 % | −13.5 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.50 | −5.8 % | −9.7 |
-| Monopole | 2.45 | 2.2 | 1.6 | 0.33 | +22.2 % | −7.5 |
-| Monopole | 2.45 | 10.2 | 1.27 | 0.33 | −8.0 % | −13.0 |
-| Monopole | 5.8 | 4.4 | 0.8 | 0.33 | −0.7 % | −20.5 |
-| Monopole | 1.575 | 4.4 | 1.6 | 0.33 | +9.0 % | −12.9 |
-| Monopole | 0.915 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
-| Inverted-F | 2.45 | 4.4 | 0.8 | 0.33 | −0.2 % | −13.4 |
-| Inverted-F | 2.45 | 2.2 | 1.6 | 0.33 | +1.8 % | −19.8 |
-| Inverted-F | 2.45 | 4.4 | 1.6 | 0.33 | +0.5 % | −33.1 |
-| Inverted-F | 5.8 | 4.4 | 0.8 | 0.33 | −1.7 % | −17.5 |
-| Inverted-F, 1 fold | 2.45 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
-| Inverted-F, 2 folds | 2.45 | 4.4 | 1.6 | 0.33 | +2.2 % | −15.0 |
-| Inverted-F, 3 folds | 2.45 | 4.4 | 1.6 | 0.33 | −2.0 % | −17.2 |
-| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.20 | −0.5 % | −13.4 |
-| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.50 | −2.0 % | −14.4 |
-| Inverted-F † | 0.915 | 4.4 | 1.6 | 0.33 | −2.0 % | −12.2 |
-| Inverted-F † | 2.45 | 3.5 | 1.0 | 0.33 | −7.8 % | −10.7 |
-| Inverted-F † | 1.575 | 4.4 | 1.6 | 0.33 | −3.5 % | −15.8 |
-| Inverted-F, 2 folds † | 2.45 | 4.4 | 0.8 | 0.33 | −4.2 % | −14.2 |
+| Case | Reference | Largest difference |
+|---|---|---|
+| Straight WR-90 guide, 100 mm, empty and filled | Exact | Phase 0.4° of 639°, transmission 0.05 dB |
+| WR-62 guide, εr 1 and 3, chosen and run separately in review | Exact | Phase 0.3° of 653°, transmission 0.2 % |
+| Guide narrowed to 9 mm, too small for the wave to pass | Exact decay | 0.5 % |
+| Metal iris in WR-90 | Mode matching | 0.012 in S11 and S21 |
+| Half-wave dipole | Moment method | Length 0.1 %, resistance 72.2 against 72.2 Ω |
+| Three microstrip lines, εr 2.2 to 9.8 | Hammerstad and Jensen | Impedance 1.2 % |
+| Three patch antennas that others built and measured | Published measurements | Resonance +1.8, +0.7 and −0.8 % |
 
-† Not used to set the inverted-F rule, so these test it. The monopole's single factor is an average of
-its cases.
+The feed resistance of the third patch was 99 Ω against 73 measured; the cause is not known.
 
-What this says: a patch lands within about 2.5 % of the target, but its whole band is only about that wide,
-so expect to trim it. On 1.6 mm laminate at 5.8 GHz its best match is only −8.7 dB: use thinner laminate. A monopole can land 22 % off on low-permittivity laminate and still reflect less than a
-fifth of the power at the target, because its band is wide. An inverted-F stays within 8 %. The runs used
-copper with no thickness or loss, and square boards with nothing else on them. The simulation has its own
-error: the 2.45 GHz patch moved 0.3 % on a 1.5 times finer grid, but the 5.8 GHz patches moved about 5 %, so
-the finer runs are listed for those. The monopoles and inverted-Fs were run on one grid each, and a few
-percent of their error may be the simulation's. Nothing here has been measured on a real board.
+**Antenna sizes.** The calculators' copper was then simulated in openEMS on bare square boards. "Best match" is how
+far from the target the antenna reflects least. S11 is in dB at a 50 Ω feed: −10 dB reflects a tenth of the power,
+−6 dB a quarter. Laminate thickness is given in wavelengths in air: 1.6 mm is 0.013 at 2.45 GHz and 0.031 at 5.8 GHz.
+
+| Antenna | Laminate | Cases | Best match against target | Error the tool states |
+|---|---|---|---|---|
+| Patch | Up to 0.02 | 8 | −1.4 to +0.8 % | 2.5 % |
+| Patch | 0.025 to 0.045 | 6 | +1.0 to +8.4 % | 9 %, with a warning |
+| Monopole | Up to 0.02 | 15 | −8.8 to +16.8 % | 17 % |
+| Monopole | 0.031 | 4 | −24.6 to +22.0 % | 25 %, with a warning |
+| Inverted-F, 0 to 3 folds | Up to 0.02 | 14 | −0.2 to +12.8 % | 13 % |
+| Inverted-F | 0.031 | 2 | +5.8 and +30.0 % | 31 %, with a warning |
+
+On thicker laminate than this the tool states no error, because nothing was simulated there. The worst cases are all
+on low permittivity (2.2). The full list is in [EM_SIMULATION.md](../reference/EM_SIMULATION.md#how-far-to-trust-it).
+
+What this says: the calculators give a starting size. A patch is close, but its band is only about 2.5 % wide, so
+expect to trim it. A monopole or inverted-F on thin laminate usually still works at the target, because its band is
+wide. On thick, low-permittivity laminate do not build one without simulating it.
+
+A second solver written for this work
+([`antennas.py`](../../benchmarks/electromagnetics/antennas.py)) puts monopoles up to 19 % and inverted-Fs up to 10 %
+lower than openEMS. It moves towards openEMS as its grid is refined, so openEMS is the one used here, but this
+disagreement is not fully explained. No monopole, inverted-F, gain, efficiency or bandwidth has been compared with
+a measured board, and openEMS has not been run on Windows.
 
 **Defects found by the electromagnetic work, and fixed:**
 
@@ -667,7 +662,8 @@ percent of their error may be the simulation's. Nothing here has been measured o
 | Power network | Tracks off the grid's axes read 15 to 58 % too resistive and up to twice the current density. Arc tracks counted as open. Long pads and wide copper were cut off at the edge of the grid |
 | Waveguide modes | Modes missing from the tables were mislabelled or left without a name |
 | Waveguide pulse | In guides longer than a few metres the late part of the pulse appeared at the start; past 10 m the whole pulse did |
-| Monopole antenna | Tuned 36 to 43 % above the target, because it was sized as if ground ran under it |
+| Monopole antenna | Tuned 36 to 43 % above the target, because it was sized as if ground ran under it. One fixed factor replaced that, and was still up to 18 % off on ordinary laminate; the size now depends on the laminate |
+| Antenna error stated by the tool | One figure for all laminates. Thick laminates were up to 8 % off for patches, 25 % for monopoles and 30 % for inverted-Fs |
 | Inverted-F antenna | No usable resonance near the target |
 | Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
 | Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
@@ -841,9 +837,9 @@ How far each solver can be relied on today:
 | Trace loss and crosstalk | Current solved inside the metal; exact modes | Design work below E2's limit. Roughness uses Hammerstad's factor, which is not checked here and is too low above about 5 GHz on rough foil |
 | Power network, DC | Exact resistances and corner | Design work. Add 0.39 % per degree above 20 °C. AC impedance and decoupling are **not modelled** |
 | Waveguide driven and pulse | Exact, with energy and causality checks | An ideal straight guide only (E6) |
-| Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A first prototype, never a final design. Leave copper to trim and room for a matching network, and measure |
+| Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A starting size, never a final design. Simulate it, leave copper to trim and room for a matching network, and measure |
 | Antenna arrays | Definition of the array factor | Beam direction. Coupling between elements is ignored |
-| openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
+| openEMS (full-wave S-parameters and antenna S11) | Exact guides, moment method, three measured patches, section 4 | Straight guides, irises and board antennas like those tested. Repeat an unusual shape with a finer `refine`. Set up by the Windows installer only; on Linux it must be built. Radiated emissions, vias, connectors and enclosures are not covered |
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
 | Culverts and runoff | Published worked examples | Design work where it does not refuse; allow 10 % on headwater |
@@ -911,6 +907,8 @@ python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs 
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
+python benchmarks/electromagnetics/openems_checks.py           # needs openEMS; set CHUDWARE_OPENEMS to its folder
+python benchmarks/electromagnetics/openems_designs.py          # the same
 ```
 
 The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.

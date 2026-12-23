@@ -387,10 +387,22 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
 _MONOPOLE_BAND = 0.10
 _IFA_BAND = 0.09
 _IFA_FOLDS = (1.0, 1.21, 1.36, 1.47)  # by meander turns; more were not simulated
-# How far those simulations resonated from the target, worst case.
-RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 17.0, "ifa": 9.0, "pifa": 9.0}
-# Past this thickness in free-space wavelengths the feed no longer matches a patch at its target.
-PATCH_THICKNESS_LIMIT = 0.02
+# Laminate thickness in free-space wavelengths up to which the designs keep their closer tolerance.
+THIN_LAMINATE = 0.02
+# How far simulated designs resonated from the target, worst case: (on thin laminate, on thicker
+# laminate, thickest laminate simulated in free-space wavelengths).
+_RESONANCE_ERROR = {"patch": (2.5, 9.0, 0.046), "monopole": (17.0, 25.0, 0.032), "ifa": (13.0, 31.0, 0.032)}
+
+
+def resonance_tolerance_pct(dims: dict) -> Optional[float]:
+    """Largest distance from the target seen in simulations of such a design; None if none was as thick."""
+    kind = str(dims.get("kind") or "").lower()
+    f, h_mm = float(dims.get("freq_hz") or 0.0), float(dims.get("substrate_h_mm") or 0.0)
+    if f <= 0 or h_mm <= 0 or (kind != "pifa" and kind not in _RESONANCE_ERROR):
+        return None
+    thin, thick, limit = _RESONANCE_ERROR["ifa" if kind == "pifa" else kind]
+    waves = h_mm * f / C0_MM_S
+    return thin if waves <= THIN_LAMINATE else thick if waves <= limit else None
 
 
 def _loading(f: float, er: float, h_mm: float) -> float:
@@ -399,8 +411,8 @@ def _loading(f: float, er: float, h_mm: float) -> float:
 
 
 def _monopole_factor(f: float, er: float, h_mm: float) -> float:
-    """A compromise between boards a third of a wavelength on a side, where it resonates high (17 % at worst,
-    on permittivity 2.2), and boards of a quarter, where it resonated 9 % low."""
+    """A compromise between boards a third of a wavelength on a side, where it resonates high (17 % at worst
+    on thin laminate, on permittivity 2.2), and boards of a quarter, where it resonated 9 % low."""
     return 0.83 - 2.4 * min(_loading(f, er, h_mm), 0.1)
 
 
