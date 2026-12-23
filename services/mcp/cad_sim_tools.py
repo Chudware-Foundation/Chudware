@@ -7295,6 +7295,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         mesh_order : 2 = quadratic elements (default). 1 = linear elements, a fast draft only:
                    measured 34 to 75 % too low in stress, so the reply has summary.draft and
                    no safety factor. Never judge a part on it.
+                   A quadratic contact solve takes minutes, on a slow computer 10 to 20. Tell
+                   the user, then keep calling wait_job: progress counts the contact steps
+                   (phase solve.contact). Do not cancel it to try linear elements instead.
         vtu_path : optional .vtu path for the solved fields, as for
                    run_fea_static (displacement, von_mises and the summary_node mask).
 

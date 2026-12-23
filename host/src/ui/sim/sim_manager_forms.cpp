@@ -1181,6 +1181,8 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       persist(st, s);
       clearMeshPreview();
     }
+    if (s.meshFineness < 0.2f && !topologyStudy)
+      kit::dimText("Coarse mesh: use it to try out the setup, not for a safety factor.");
     if (topologyStudy) {
       // Forced, not a choice: a read-only value with the reason, never a greyed combo.
       const char *why = "Topology optimization always solves on linear tetrahedra.";

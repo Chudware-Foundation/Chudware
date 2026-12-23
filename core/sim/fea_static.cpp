@@ -49,6 +49,7 @@
 #include <omp.h>
 #endif
 
+#include "sim/progress.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
 
@@ -3370,6 +3371,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int iter = 1; iter <= max_it; ++iter) {
                 if (cancelled()) return cancel_result();
                 if (contact_report) contact_report->contact_iterations = iter;
+                // No maximum: it is a limit, and most studies settle in a fraction of it.
+                IterationProgress progress;
+                progress.index = iter;
+                report_iteration_progress("solve.contact", progress);
                 const int n_active = static_cast<int>(
                     std::count(contact_active.begin(), contact_active.end(), char{1}));
                 const double tol_f = force_band / std::max(1, n_active);

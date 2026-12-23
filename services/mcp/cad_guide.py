@@ -224,6 +224,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
   mesh_order defaults to 2 (quadratic elements). 1 (linear) is a draft that reads stress 34 to
   75 % too low: summary.draft, no safety factor. Fatigue and buckling refuse it.
+  A coarse mesh is for trying out the setup, not for a safety factor. Quadratic contact takes
+  minutes (10 to 20 on a slow computer): say so and keep waiting, never retry it with linear.
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.

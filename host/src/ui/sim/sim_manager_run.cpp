@@ -201,6 +201,7 @@ std::string simStageLabel(const std::string &stage, const std::string &detail) {
       {"cache.hit", "Loading the cached result"},
       {"assemble", "Assembling"},
       {"solve", "Solving"},
+      {"solve.contact", "Solving \xc2\xb7 contact"},
       {"solve.transient", "Solving \xc2\xb7 time steps"},
       {"solve.complete", "Finishing the solve"},
       {"stream", "Streaming results"},
@@ -260,6 +261,8 @@ static const char *const kSimPreparingStatus = "Preparing model\xe2\x80\xa6";
 // Footer stage line of one progress event: the iteration counter while iterating, else the
 // shared stage label (legacy free text when the event names no stage).
 static std::string stageDisplay(const core::SimProgress &ev) {
+  if (ev.hasIteration && ev.stage == "solve.contact")
+    return "Solving \xc2\xb7 contact step " + std::to_string(ev.iteration.index);
   if (ev.hasIteration) {
     std::string s = "Iteration " + std::to_string(ev.iteration.index);
     if (ev.iteration.maxIterations > 0)
