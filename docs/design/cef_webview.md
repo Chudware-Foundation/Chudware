@@ -69,6 +69,14 @@ handled by sandboxed children that cannot open files, the network or windows
 themselves. `host/tests/test_cef_sandbox.cpp` starts the real browser and checks what the
 operating system says about those children, not the setting.
 
+When the system or security software does not let those children run, the Web tab says so
+and offers to open the page in the user's normal browser. A blocked child is never retried
+without the sandbox. Chromium would end the whole program after several failed starts of
+its graphics process; `cef_app.cpp` turns that off for the application, not for the daemon.
+Instead the Web view closes its page and stops the browser until Chudware is restarted.
+`test_cef_blocked` ends the children right after their start and checks that the browser
+process lives on.
+
 The CEF release is pinned by SHA-256 in `scripts/fetch_cef_posix.sh` and
 `scripts/fetch_cef_windows.ps1`. To update it, take the newest stable version from
 <https://cef-builds.spotifycdn.com/index.json> (sort by `chromium_version`; the list is
@@ -102,8 +110,9 @@ Chromium uses user namespaces when the system lets an ordinary user create them,
 otherwise the helper `chrome-sandbox`, which must belong to root with mode 4755. The deb,
 rpm and tar packages install it that way; an AppImage cannot. Chromium ends the whole
 process when neither works, so `cef_platform_linux.cpp` tests both first and starts the
-browser without the sandbox, with a line on stderr, when the system allows neither (an
-AppImage on a distribution that restricts user namespaces, or Chudware run as root).
+browser without the sandbox, with a line on stderr and in the Web tab, when the system
+allows neither (an AppImage on a distribution that restricts user namespaces, or Chudware
+run as root).
 
 ## Architecture (OSR)
 
