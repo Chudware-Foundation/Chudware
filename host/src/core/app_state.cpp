@@ -564,7 +564,7 @@ void loadSettings(Settings& s) {
     } catch (...) {
     }
     try {
-        // Preference enums (off|option|encourage|require). Migrate legacy plan_mode bool.
+        // Preference enums (off|option|encourage|require).
         auto parsePref = [](const nlohmann::json& jn, const char* key, int def) -> int {
             if (!jn.contains(key)) return def;
             const auto& v = jn[key];
@@ -582,21 +582,11 @@ void loadSettings(Settings& s) {
             if (v.is_boolean()) return v.get<bool>() ? 2 : 0;
             return def;
         };
-        if (j.contains("plan_preference"))
-            s.planPreference = parsePref(j, "plan_preference", 0);
-        else if (j.contains("plan_mode"))
-            s.planPreference = j.value("plan_mode", false) ? 2 : 0;
-        else
-            s.planPreference = 0;  // default Off — direct agent, no forced plan/intake
-        s.planMode = (s.planPreference != 0);
-        s.subagentPreference = parsePref(j, "subagent_preference", 1);
         s.taskListPreference = parsePref(j, "task_list_preference", 2);
-        s.advisorPreference = parsePref(j, "advisor_preference", 2);
+        s.advisorPreference = parsePref(j, "advisor_preference", 0);
         // Nested agent.* also accepted (overlay / Python write path).
         if (j.contains("agent") && j["agent"].is_object()) {
             const auto& ag = j["agent"];
-            if (ag.contains("subagent_preference"))
-                s.subagentPreference = parsePref(ag, "subagent_preference", s.subagentPreference);
             if (ag.contains("task_list_preference"))
                 s.taskListPreference = parsePref(ag, "task_list_preference", s.taskListPreference);
             if (ag.contains("advisor_preference"))
@@ -612,6 +602,10 @@ void loadSettings(Settings& s) {
         }
         if (j.contains("proactive_advisor"))
             s.proactiveAdvisor = j.value("proactive_advisor", false);
+        // Every save used to write the old default, Encourage. Without the proactive advisor
+        // that was not a choice anyone made, so it moves once to the current default.
+        if (!j.contains("advisor_default_off") && s.advisorPreference == 2 && !s.proactiveAdvisor)
+            s.advisorPreference = 0;
         if (j.contains("memory_enabled"))
             s.memoryEnabled = j.value("memory_enabled", true);
         if (j.contains("memory_token_budget")) {
@@ -1389,14 +1383,11 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
             if (p < 0 || p > 3) p = 0;
             return kPrefNames[p];
         };
-        // planPreference is authoritative; planMode is the derived binary gate.
-        const int planPref = (s.planPreference < 0 || s.planPreference > 3) ? 0 : s.planPreference;
-        // (const Settings& — do not write back; callers keep planMode in sync on UI change)
-        j["plan_preference"] = prefName(planPref);
-        j["plan_mode"] = (planPref != 0);  // Python / older readers
-        j["subagent_preference"] = prefName(s.subagentPreference);
+        // Retired: nothing ever read them.
+        for (const char* key : {"plan_preference", "plan_mode", "subagent_preference"}) j.erase(key);
         j["task_list_preference"] = prefName(s.taskListPreference);
         j["advisor_preference"] = prefName(s.advisorPreference);
+        j["advisor_default_off"] = true;  // the one-time move in loadSettings is done
         j["proactive_advisor"] = s.proactiveAdvisor;
         j.erase("corporate_mode");
         j["memory_backend"] = s.memoryBackend;
@@ -1406,11 +1397,11 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         nlohmann::json agent = nlohmann::json::object();
         if (j.contains("agent") && j["agent"].is_object()) agent = j["agent"];
         agent.erase("role_adoption");
+        agent.erase("subagent_preference");
         agent.erase("corporate_mode");
         agent["advisor"] = (s.advisorPreference != 0);
         agent["advisor_preference"] = prefName(s.advisorPreference);
         agent["proactive_advisor"] = s.proactiveAdvisor;
-        agent["subagent_preference"] = prefName(s.subagentPreference);
         agent["task_list_preference"] = prefName(s.taskListPreference);
         agent["memory_backend"] = s.memoryBackend;
         agent["memory_enabled"] = s.memoryBackend != "off";

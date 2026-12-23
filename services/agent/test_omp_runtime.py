@@ -218,7 +218,7 @@ class _Download(io.BytesIO):
 @pytest.mark.parametrize("tampered", [False, True], ids=["verified", "tampered"])
 def test_install_verifies_the_published_sha256_before_replacing_anything(runtime, monkeypatch, tampered):
     payload = b"MZ the official omp build"
-    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+    monkeypatch.setattr(omp_runtime, "published_build", lambda target=None, version=None: {
         "version": "19.8.8", "name": "omp-windows-x64.exe", "size": len(payload),
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
@@ -240,7 +240,7 @@ def test_install_verifies_the_published_sha256_before_replacing_anything(runtime
 
 def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
     payload = b"MZ wrong architecture"
-    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+    monkeypatch.setattr(omp_runtime, "published_build", lambda target=None, version=None: {
         "version": "19.8.8", "name": "omp", "size": 0, "download": "https://example.invalid/omp",
         "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
@@ -252,7 +252,7 @@ def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
 
 def test_an_install_cut_off_earlier_leaves_no_download_behind(runtime, monkeypatch):
     payload = b"MZ the official omp build"
-    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+    monkeypatch.setattr(omp_runtime, "published_build", lambda target=None, version=None: {
         "version": "19.8.8", "name": "omp", "size": len(payload), "download": "https://example.invalid/omp",
         "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
@@ -372,7 +372,7 @@ def test_build_service_requests_name_a_user_agent(monkeypatch):
         return _Download(payload)
 
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", urlopen)
-    assert omp_runtime.latest_build("linux-x86_64")["version"] == "19.8.8"
+    assert omp_runtime.published_build("linux-x86_64")["version"] == "19.8.8"
     assert seen[0].get_header("User-agent") == "Chudware"
     assert seen[0].full_url.endswith("/omp/latest/linux-x86_64?channel=stable")
 
@@ -408,7 +408,7 @@ def test_setup_reports_progress_from_the_moment_it_starts_and_always_settles(run
 
 def test_a_fresh_install_counts_as_the_update_check(runtime, monkeypatch):
     payload = b"MZ the official omp build"
-    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+    monkeypatch.setattr(omp_runtime, "published_build", lambda target=None, version=None: {
         "version": "19.8.8", "name": "omp", "size": len(payload),
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
@@ -474,4 +474,84 @@ def test_a_download_that_is_not_https_is_refused(monkeypatch, download):
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
                         lambda request, timeout: _Download(payload))
     with pytest.raises(omp_runtime.OmpRuntimeError, match="not https"):
-        omp_runtime.latest_build("linux-x86_64")
+        omp_runtime.published_build("linux-x86_64")
+
+
+# ------------------------------------------------------- held at one approved version
+
+@pytest.fixture()
+def held(runtime, monkeypatch):
+    """The administrator approved 19.8.9; the build service serves any version asked for."""
+    monkeypatch.setattr(omp_runtime.egress, "copilot_runtime_version", lambda: "19.8.9")
+    monkeypatch.setattr(omp_runtime, "host_target", lambda: "linux-x86_64")
+    monkeypatch.setattr(omp_runtime, "update", lambda path: pytest.fail("a held omp ran its own updater"))
+    monkeypatch.setattr(omp_runtime, "update_in_background", lambda path: pytest.fail("a held omp was updated"))
+    asked = []
+
+    def urlopen(request, timeout):
+        url = request.full_url
+        asked.append(url)
+        if "/api/" not in url:
+            return _Download(b"MZ omp " + url.rsplit("/", 1)[1].encode())
+        version = url.split("/versions/")[1].split("/")[0]
+        return _Download(json.dumps({
+            "build": {"version": version}, "download": f"https://build.example/{version}",
+            "file": {"name": "omp", "sha256": hashlib.sha256(b"MZ omp " + version.encode()).hexdigest()},
+        }).encode())
+
+    def run_version(path, timeout=0):
+        return "omp " + Path(path).read_bytes().decode().removeprefix("MZ omp ")
+
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(omp_runtime, "_run_version", run_version)
+    monkeypatch.setattr(omp_runtime, "binary_version",
+                        lambda path: omp_runtime.parse_version(run_version(path)))
+    return {**runtime, "asked": asked, "omp": runtime["dir"] / omp_runtime.executable_name()}
+
+
+@pytest.mark.parametrize("installed", [None, b"MZ omp 19.8.8", b"MZ omp 19.9.0"],
+                         ids=["missing", "older", "newer"])
+def test_a_held_machine_gets_exactly_the_approved_version(held, installed):
+    if installed:
+        _binary(held["omp"], installed)
+        shown = omp_runtime.status()
+        assert (shown["state"], shown["required"]) == ("outdated", "19.8.9")
+        assert "organization approved omp 19.8.9" in shown["error"]
+    assert omp_runtime.ensure() == str(held["omp"].resolve())
+    assert held["omp"].read_bytes() == b"MZ omp 19.8.9"
+    assert held["asked"][0] == f"{omp_runtime.BUILD_SERVICE}/api/products/omp/versions/19.8.9/linux-x86_64"
+    assert omp_runtime.status()["state"] == "ready"
+    held["asked"].clear()
+    omp_runtime.ensure()  # and it stays there, with nothing downloaded
+    assert held["asked"] == []
+
+
+def test_a_users_own_binary_cannot_replace_the_approved_version(held, monkeypatch):
+    own = _binary(held["tmp"] / "own" / omp_runtime.executable_name(), b"MZ omp 19.9.0")
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(own))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="organization approved omp 19.8.9"):
+        omp_runtime.ensure()
+    assert held["asked"] == []
+    own.write_bytes(b"MZ omp 19.8.9")
+    assert omp_runtime.ensure() == str(own.resolve())
+
+
+def test_the_wrong_version_from_the_build_service_is_not_installed(held, monkeypatch):
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.9.0")
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="says it is 19.9.0"):
+        omp_runtime.ensure()
+    assert not held["omp"].exists()
+
+
+@pytest.mark.parametrize("policy, message", [
+    (lambda: "19.0.0", "has to approve a newer version"),
+    (lambda: (_ for _ in ()).throw(ValueError("must be a version")), "policy is not valid"),
+])
+def test_an_unusable_hold_stops_the_copilot_instead_of_lifting_it(held, monkeypatch, policy, message):
+    monkeypatch.setattr(omp_runtime.egress, "copilot_runtime_version", policy)
+    _binary(held["omp"], b"MZ omp 19.9.0")
+    with pytest.raises(omp_runtime.OmpRuntimeError, match=message):
+        omp_runtime.ensure()
+    assert omp_runtime.status()["state"] == "failed"
+    assert held["asked"] == []
+    assert "administrator" in omp_runtime.manual_help()

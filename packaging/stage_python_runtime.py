@@ -9,8 +9,9 @@
    (python-build-standalone's stripped install_only build) into --runtime, after checking
    its SHA-256. --archive names an already downloaded copy; otherwise it is downloaded
    into --download-dir.
-2. Installs requirements.txt and packaging/requirements-sidecar.txt into it with its own
-   pip, from PyPI or, with --wheelhouse, only from that folder.
+2. Installs packaging/requirements-runtime.lock into it with its own pip, which accepts only
+   files with the locked hashes (packaging/python_lock.py), from PyPI or, with --wheelhouse,
+   only from that folder.
 3. Adds Chudware's own Python as sourceless bytecode in <runtime>/app (no .py file), the
    data files it opens at run time (packaging/sidecar_data.py), and a .pth file that puts
    <runtime>/app on sys.path.
@@ -45,11 +46,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "packaging"))
 
+import python_lock  # noqa: E402
 from sidecar_data import data_files  # noqa: E402
 
 LOCK = REPO / "packaging" / "python-runtime.lock.json"
 IMPORTER = REPO / "packaging" / "launcher" / "chudware_code.py"
-REQUIREMENTS = (REPO / "requirements.txt", REPO / "packaging" / "requirements-sidecar.txt")
 # Top-level first-party packages the sidecars import.
 FIRST_PARTY = ("services", "tools")
 # Folders of the CPython build no sidecar uses: its own test suite, IDLE, Tk and the
@@ -134,14 +135,9 @@ def site_packages(runtime: Path) -> Path:
 
 
 def install_packages(python: Path, wheelhouse: Path | None) -> None:
-    argv = [str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check",
-            "--no-warn-script-location", "--no-compile", "--no-cache-dir"]
-    if wheelhouse is not None:
-        argv += ["--no-index", "--find-links", str(wheelhouse)]
-    for requirements in REQUIREMENTS:
-        argv += ["-r", str(requirements)]
     log("installing the runtime packages")
-    run(argv)
+    python_lock.install(python, wheelhouse=wheelhouse, options=(
+        "--no-warn-script-location", "--no-compile", "--no-cache-dir"))
 
 
 def import_line() -> str:

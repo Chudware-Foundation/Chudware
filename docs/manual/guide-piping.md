@@ -53,15 +53,23 @@ WORKFLOW:
      exist AFTER a solve (result.node_menu lists them). Address the first
      boundary by {'run','end'}; a failed reference returns
      addressable_endpoints. At least one node must fix pressure or head.
+     Optional on a run: roughness_mm (aged pipe), bore_mm. A check valve needs
+     params.flow_direction 'a_to_b'|'b_to_a' (along its run) to stop reverse
+     flow. Tee losses follow the solved flow split. READ warnings: below vapour
+     pressure (boiling), pump past its curve or run backwards, Re 2100-4000,
+     gas treated as liquid, choked gas. Surge (water hammer) is not computed;
+     add entrance K 0.5 / exit K 1 as fittings where they matter.
   4. piping_report()                     Per-segment K-factor + dP table (no args
                                          = report on the last solve).
   5. piping_spec_check(design_pressure_kpa, piping=None, design_temp_c=40,
                        corrosion_allowance_mm=1.5, mill_tolerance_frac=0.125,
-                       joint_factor=1.0, fluid_density_kgm3=1000,
+                       joint_factor=None, fluid_density_kgm3=1000,
                        insulation_kgm=0, doc_id=None, network=None)
      ASME B31.3 eq. 3a wall t = PD/(2(SEW+PY)), Y=0.4, allowable stress vs
      temperature (A106-B, A53-B, A312-TP304/316), B16.5 flange P-T rating and
      support span (2.5 mm sag / bending limit, pipe+fluid+insulation weight).
+     joint_factor omitted = welded value for grades sold welded (A53/A333 0.85,
+     A312 0.80); 1 only for seamless. Quote not_checked with the verdict.
      Per run: t_required_mm vs t_nominal_mm, mawp_kpa, utilization,
      support_span_m, pass. all_pass:false -> raise the schedule, change
      material or flange class and re-check; never ship a failing line.
@@ -82,8 +90,12 @@ WORKFLOW:
      unresolvable physical Re is stated, never hidden). doc_id+name persist a
      pipe_flow study.
   8. piping_operating_point(pump_curve=<CSV text/path>,
-                           system={'static_head_m':h0,'k':k})
+                           system={'static_head_m':h0,'k':k}, bep=None)
                                         Pump duty point + NPSH margin.
+     Above ~10 cSt pass bep={'flow_m3h','head_m','speed_rpm'} (water best point)
+     to derate the curve by ANSI/HI 9.6.7; piping_solve pumps take bep too.
+     suction.atm_kpa defaults to sea level. In piping_solve one run holds one
+     pump: series = consecutive runs, parallel = parallel runs.
   9. piping_pump_drive(network=<name>, run_id=None, speed_rpm=1500,
                        standard='IEC'|'NEMA', doc_id=...)
      Electric motor for the pump from the last solve's pump run (flow_m3h +
@@ -106,7 +118,7 @@ FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at
   params={'k_model_run':{'kind':'constant','K':kr},
           'k_model_branch':{'kind':'constant','K':kb}}) -- straight-through K on
   each run_ids leg carrying flow away, branch K on branch_run, each on that
-  pipe's velocity. Never add a
+  pipe's velocity; it replaces the flow-split loss. Never add a
   custom fitting as a stand-in for a tee or bend loss: every fitting is a
   piping_bom item. Unknown params keys refuse unknown_param and list the accepted
   keys. piping_fitting_k previews K (tees return paths.run / paths.branch).

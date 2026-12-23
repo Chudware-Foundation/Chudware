@@ -33,6 +33,7 @@ from typing import Any, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 
+from services.net import egress
 from services.research.common import fail, now_ts
 
 from . import challenge, profiles, ratelimit, stealth
@@ -648,7 +649,7 @@ def _browser_login_native_chrome(site: str, *, timeout: float) -> dict:
     saw_success = False
     deadline = time.monotonic() + timeout
     try:
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not egress.locked():
             if proc.poll() is not None:
                 break  # user closed the browser
             try:
@@ -832,7 +833,7 @@ def _browser_login_locked(site: str, *, timeout: float, sync_playwright: Callabl
                 announced: set[str] = set()
                 magento_hop_done = False
                 deadline = time.monotonic() + timeout
-                while time.monotonic() < deadline:
+                while time.monotonic() < deadline and not egress.locked():
                     try:
                         last_content, last_url = page.content(), page.url
                         kind = challenge.classify_challenge(last_content, last_url)

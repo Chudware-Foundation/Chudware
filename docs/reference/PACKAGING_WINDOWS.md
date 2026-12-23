@@ -18,11 +18,11 @@ from the same generated version header.
   `chudware-worker.exe` and `chudware-mcp.exe` (one small launcher, `packaging/launcher/`,
   under both names) beside the CPython DLLs, and `sidecars\python`, the pinned
   python-build-standalone runtime (`packaging/python-runtime.lock.json`) with
-  `requirements.txt` and `packaging/requirements-sidecar.txt` installed and Chudware's own
+  the packages of `packaging/requirements-runtime.lock` installed and Chudware's own
   modules as bytecode only (`packaging/stage_python_runtime.py`). The launcher embeds the
   interpreter and runs `services/compiled_entry.py`. The script also stages the trusted
   `omp_extension.ts` and generates the protected prompt/role assets. It needs a release
-  Python with `packaging/requirements-release.txt` installed (PyYAML, cryptography), CMake
+  Python with the build's packages installed (`packaging\python_lock.py install --tools`), CMake
   and the MSVC x64 toolset, and host/hostd trees configured with
   `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
 - **`services/installer/build_release.py`** — copies the GUI runtime tree (rejecting source,
@@ -46,9 +46,10 @@ from the same generated version header.
   user) so the first launch is not where the setup happens: the worker's service modules load, the copilot runtime (omp) is installed at its official location
   (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
   installs every helper program. It starts no new download after 45 minutes and stops after
-  75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
-  the in-app updater uses) passes `--skip-tools`: it stops after 15 minutes and leaves the
-  helper programs to the app, so an update never waits for them.
+  75; the app finishes whatever is left at its next start. A silent install passes
+  `--skip-tools`: it stops after 15 minutes and leaves the helper programs to the app. A
+  silent install over an existing one is the in-app updater: it skips this setup, so the app
+  comes back sooner and finishes it in the background.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
   `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
   `wix extension add --global WixToolset.UI.wixext/5.0.2` and
@@ -71,8 +72,8 @@ from the same generated version header.
 ## Prerequisites on the Windows build host
 
 1. Visual Studio Build Tools with the MSVC x64 toolchain, CMake ≥ 3.24 and Ninja.
-2. A release Python venv (`CHUDWARE_RELEASE_PYTHON`, else `.venv\Scripts\python.exe`) with
-   `requirements.txt` and `packaging/requirements-release.txt` installed. Optionally set
+2. A release Python venv (`CHUDWARE_RELEASE_PYTHON`, else `.venv\Scripts\python.exe`) prepared
+   with `<venv python> packaging\python_lock.py install --tools`. Optionally set
    `CHUDWARE_WHEELHOUSE` (reviewed offline wheelhouse) and `CHUDWARE_BASE_PYTHON` (separate
    base interpreter); `build_sidecars.ps1` then authenticates the venv against
    `extern/python/RUNTIME_WHEELS.lock` before compiling.
@@ -232,6 +233,9 @@ results for engineering use.
 - [ ] The Start Menu has "Chudware" and "Uninstall Chudware" entries.
 - [ ] Uninstalling via "Apps & Features" runs `chudware-uninstall-helper.exe`, removes the
       manifest-owned files, and refuses (removing nothing) if the helper was modified.
+- [ ] Uninstalling also removes `%APPDATA%\Chudware\tools`, downloaded updates and update
+      backups (`updates` under `%APPDATA%\Chudware` and `%LOCALAPPDATA%\Chudware`) and
+      `%LOCALAPPDATA%\Chudware\cache`. Settings, chats and projects stay.
 - [ ] Developer path only: `install.ps1` from an unpacked payload provisions
       `%APPDATA%\Chudware\runtime\venv` and `python -m services.installer.provision --check`
       reports `"ready": true`.

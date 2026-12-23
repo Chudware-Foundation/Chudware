@@ -66,6 +66,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 3.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 3.06873864,
@@ -221,6 +224,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 3.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 3.06873864,
@@ -259,6 +265,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 10.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 10.1,
@@ -273,7 +282,7 @@
     }
   },
   {
-    "name": "mixed_assumed_ref_clamp",
+    "name": "mixed_assumed_ref_sensitivity",
     "params": {
       "dims": [
         {
@@ -294,12 +303,6 @@
           "name": "cover",
           "nominal": 1.5,
           "tol": 0.1
-        },
-        {
-          "direction": 0,
-          "name": "zero_dir",
-          "nominal": 3.25,
-          "tol": 0.02
         }
       ],
       "mode": "both"
@@ -311,27 +314,27 @@
       "contributors": [
         {
           "assumed": false,
+          "contrib_rss_sq": 0.0625,
+          "contrib_wc": 0.25,
+          "direction": 2.5,
+          "name": "cover",
+          "nominal": 1.5,
+          "pct_rss": 59.5238,
+          "pct_wc": 50.0,
+          "ref": null,
+          "tol_half": 0.1
+        },
+        {
+          "assumed": false,
           "contrib_rss_sq": 0.04,
           "contrib_wc": 0.2,
           "direction": -1.0,
           "name": "gasket",
           "nominal": 2.0,
-          "pct_rss": 75.6144,
-          "pct_wc": 54.0541,
+          "pct_rss": 38.0952,
+          "pct_wc": 40.0,
           "ref": null,
           "tol_half": 0.2
-        },
-        {
-          "assumed": false,
-          "contrib_rss_sq": 0.01,
-          "contrib_wc": 0.1,
-          "direction": 1.0,
-          "name": "cover",
-          "nominal": 1.5,
-          "pct_rss": 18.9036,
-          "pct_wc": 27.027,
-          "ref": null,
-          "tol_half": 0.1
         },
         {
           "assumed": true,
@@ -340,36 +343,27 @@
           "direction": 1.0,
           "name": "housing",
           "nominal": 50.0,
-          "pct_rss": 4.7259,
-          "pct_wc": 13.5135,
+          "pct_rss": 2.381,
+          "pct_wc": 10.0,
           "ref": "F12",
           "tol_half": 0.05
-        },
-        {
-          "assumed": false,
-          "contrib_rss_sq": 0.0004,
-          "contrib_wc": 0.02,
-          "direction": 1.0,
-          "name": "zero_dir",
-          "nominal": 3.25,
-          "pct_rss": 0.7561,
-          "pct_wc": 5.4054,
-          "ref": null,
-          "tol_half": 0.02
         }
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
-      "nominal_gap": 52.75,
+      "nominal_gap": 51.75,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
-        "gap_max": 52.98,
-        "gap_min": 52.52,
-        "total_tol": 0.23
+        "gap_max": 52.07403703,
+        "gap_min": 51.42596297,
+        "total_tol": 0.32403703
       },
       "worst_case": {
-        "gap_max": 53.12,
-        "gap_min": 52.38,
-        "total_tol": 0.37
+        "gap_max": 52.25,
+        "gap_min": 51.25,
+        "total_tol": 0.5
       }
     }
   },
@@ -420,6 +414,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 10.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 10.1,
@@ -514,6 +511,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 4.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 4.2,
@@ -574,6 +574,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 3.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 3.14142136,
@@ -618,6 +621,9 @@
       ],
       "disclaimer": "Preliminary stack-up — not a certified tolerance analysis. Verify with a qualified dimensional-metrology engineer before release.",
       "nominal_gap": 40.0,
+      "notes": [
+        "The rss range holds about 99.7 % of assemblies only when every dimension varies independently, is centred on its nominal and has its tolerance at 3 sigma. With few dimensions, sorted or off-centre parts, use worst_case."
+      ],
       "ok": true,
       "rss": {
         "gap_max": 41.0,
@@ -723,6 +729,25 @@
     "result": {
       "code": "invalid_mode",
       "error": "Invalid mode 'wc'. Choose: ['both', 'rss', 'worst_case']",
+      "ok": false
+    }
+  },
+  {
+    "name": "err_zero_direction",
+    "params": {
+      "dims": [
+        {
+          "direction": 0,
+          "name": "zero_dir",
+          "nominal": 3.25,
+          "tol": 0.1
+        }
+      ],
+      "mode": "both"
+    },
+    "result": {
+      "code": "invalid_input",
+      "error": "Dimension 'zero_dir': 'direction' must be 1 (adds to the gap), -1 (takes away) or another number that is not 0, got 0",
       "ok": false
     }
   }

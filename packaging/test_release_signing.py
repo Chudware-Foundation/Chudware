@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,10 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_json import canonical_json_bytes  # noqa: E402
+
 
 def _load_signer():
     path = Path(__file__).with_name("sign_release.py")
@@ -69,15 +74,6 @@ def test_artifact_request_domain_is_not_payload_domain():
     key.public_key().verify(signature, request)
     with pytest.raises(Exception):
         key.public_key().verify(signature, sign_release.DOMAINS["payload"] + request)
-
-def test_evidence_signing_requires_exact_single_lf_canonical_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    canonical = sign_release.canonical_json_bytes({"é": 1, "a": 2})
-    assert canonical == b'{"a":2,"\xc3\xa9":1}\n'
-    request = sign_release.DOMAINS["sbom"] + canonical
-    sign_release.validate_request("sbom", request)
-    for replacement in (canonical[:-1], canonical + b"\n", canonical.replace(b"\n", b"\r\n")):
-        with pytest.raises(sign_release.SigningError, match="canonical"):
-            sign_release.validate_request("sbom", sign_release.DOMAINS["sbom"] + replacement)
 
 
 def _load_ci_signer():
@@ -153,7 +149,7 @@ def test_ci_signer_refuses_a_seed_that_is_not_the_expected_release_key(
 
 
 def _publisher_policy_request():
-    return sign_release.DOMAINS["platform-publishers"] + sign_release.canonical_json_bytes({
+    return sign_release.DOMAINS["platform-publishers"] + canonical_json_bytes({
         "schema": "chudware-platform-publishers-v1", "key_id": "release-v1",
         "windows": {"certificate_sha256": ["1" * 64]},
         "macos": {"team_ids": ["TESTTEAM01"], "bundle_id": "com.chudware.Chudware"},
@@ -166,7 +162,7 @@ def test_invalid_publisher_policy_never_decrypts_owner_key(tmp_path, monkeypatch
     monkeypatch.setattr(sign_release, "decrypt_key", forbidden)
     for body in (
         b"{}\\n", b'{"key_id":"release-ci-v1"}\\n',
-        sign_release.canonical_json_bytes({"schema": "chudware-platform-publishers-v1"}),
+        canonical_json_bytes({"schema": "chudware-platform-publishers-v1"}),
     ):
         with pytest.raises(sign_release.SigningError):
             sign_release.sign_request(

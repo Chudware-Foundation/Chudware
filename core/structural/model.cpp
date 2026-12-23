@@ -256,6 +256,14 @@ StructureDoc structure_doc_from_dict(const nlohmann::json& d) {
     return doc;
 }
 
+std::string load_case_kind(const nlohmann::json& load_case) {
+    const std::string kind = lower(load_case.value("kind", std::string("dead")));
+    if (kind != "dead" && kind != "live" && kind != "wind" && kind != "snow") {
+        throw std::invalid_argument("unsupported load-case kind '" + kind + "'");
+    }
+    return kind;
+}
+
 std::pair<std::array<double, 3>, std::array<double, 3>> element_endpoints(
     const StructuralElement& el) {
     const auto& m = el.transform;
@@ -478,6 +486,7 @@ SectionProps section_properties(const std::string& section_name, const std::stri
 
     std::array<double, 6> p{};
     bool have = false;
+    bool solid = false;
     for (const auto& [name, dims] : kNamedIShapes) {
         if (key == name) {
             p = i_props(dims[0], dims[1], dims[2], dims[3], section_name);
@@ -515,6 +524,8 @@ SectionProps section_properties(const std::string& section_name, const std::stri
                                         "' requires valid dimensional section values in mm");
         }
         require_dims(d, section_name);
+        solid = shape == Shape::round || shape == Shape::hex || shape == Shape::rect ||
+                (shape == Shape::generic && d.size() == 2);
         switch (shape) {
             case Shape::round: p = circular_solid_props(d[0]); break;
             case Shape::hex: p = hex_solid_props(d[0]); break;
@@ -534,7 +545,7 @@ SectionProps section_properties(const std::string& section_name, const std::stri
             }
         }
     }
-    return {mp.E, mp.G, mp.nu, p[0], p[1], p[2], p[3], p[4], p[5]};
+    return {mp.E, mp.G, mp.nu, p[0], p[1], p[2], p[3], p[4], p[5], solid};
 }
 
 // ---------------------------------------------------------------- load combos

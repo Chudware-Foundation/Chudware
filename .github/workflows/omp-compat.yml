@@ -71,4 +71,5 @@ jobs:
           services/agent/test_project_root_propagation.py
           services/agent/test_omp_session_assets.py
           services/agent/test_omp_host.py
+          services/agent/test_redaction_local_only.py
           -k "official or installed"

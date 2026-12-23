@@ -1,6 +1,7 @@
 """The unattended setup of the helper programs, against a local download server."""
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
 import http.server
@@ -587,6 +588,30 @@ def test_no_message_says_linux_setup_brings_a_program_it_does_not():
     windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
                for name in (tool["title"], *tool["commands"])}
     assert listed and listed <= windows and not listed & linux
+
+
+def test_no_message_sends_the_user_to_a_script_the_packages_leave_out():
+    """Packages hold no scripts/ folder, and tools/ only as bytecode inside the bundled runtime."""
+    repo = Path(__file__).resolve().parents[2]
+    developer_only = re.compile(r"(scripts/|-m tools\.|tools/)provision_\w+")
+    found = []
+    for path in sorted((repo / "services").rglob("*.py")):
+        # provision.py sets up a source checkout; its messages are for one.
+        if path.name.startswith("test_") or path == repo / "services/installer/provision.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)}
+        found += [f"{path.relative_to(repo).as_posix()}:{node.lineno}: {match[0]}" for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs
+                  for match in developer_only.finditer(node.value)]
+    for path in sorted((repo / "services/agent/prompts").rglob("*.md")):
+        found += [f"{path.relative_to(repo).as_posix()}: {match[0]}"
+                  for match in developer_only.finditer(path.read_text(encoding="utf-8"))]
+    hint = (repo / "core/doc/dwg.cpp").read_text(encoding="utf-8").split("kLibredwgInstallHint =")[1].split("#endif")[0]
+    found += [f"core/doc/dwg.cpp: {match[0]}" for match in developer_only.finditer(hint)]
+    assert not found, "\n".join(found)
 
 
 def _tar(files: dict[str, bytes], mode: str = "w:xz") -> bytes:

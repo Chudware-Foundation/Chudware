@@ -184,6 +184,10 @@ json fea_run_adaptive(const json& study) {
                 if (mesh.thin_wall_ratio > 0.0)
                     quality["thin_wall_ratio"] = mesh.thin_wall_ratio;
                 quality["char_len_mm"] = mesh.char_len_mm;
+                if (mesh.departure.measured)
+                    quality["shape"] = cad_departure_json(mesh.departure);
+                if (mesh.departure.reportable())
+                    result["warnings"].push_back(cad_departure_warning(mesh.departure));
                 quality["size_band"] = {{"applied_floor_mm", mesh.size_band_applied_floor_mm},
                                          {"reason", mesh.size_band_reason}};
                 quality["edge_mm"] = {{"min", mesh.edge_min_mm},

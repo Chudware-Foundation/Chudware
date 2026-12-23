@@ -7,6 +7,7 @@
 // TLS, refused) yields status==0 with a human-readable `error`; an HTTP-level
 // response yields the numeric status + full body.
 #include "agent/http.h"
+#include "agent/egress.h"
 
 #include <atomic>
 #include <string>
@@ -208,6 +209,7 @@ HttpResponse http_post(const std::string& url,
                        const std::vector<std::pair<std::string, std::string>>& headers,
                        const std::string& body, int timeout_ms) {
     HttpResponse out;
+    if (!egress_allowed(url)) { out.error = kEgressBlocked; return out; }
 
     std::wstring wurl = widen(url);
 
@@ -335,6 +337,7 @@ HttpResponse http_get(const std::string& url,
                       const std::vector<std::pair<std::string, std::string>>& headers,
                       int timeout_ms) {
     HttpResponse out;
+    if (!egress_allowed(url)) { out.error = kEgressBlocked; return out; }
     std::wstring wurl = widen(url);
 
     URL_COMPONENTS uc;
@@ -512,6 +515,7 @@ HttpResponse curl_request(const std::string& url,
                           const std::vector<std::pair<std::string, std::string>>& headers,
                           const std::string* body, int timeout_ms) {
     HttpResponse out;
+    if (!egress_allowed(url)) { out.error = kEgressBlocked; return out; }
     (void)curl_global();  // ensure curl_global_init ran before curl_easy_init.
 
     CURL* curl = curl_easy_init();
@@ -596,6 +600,7 @@ HttpResponse curl_stream_request(const std::string& url,
                                  const std::string& body, const HttpChunkCb& on_chunk,
                                  int idle_timeout_ms) {
     HttpResponse out;
+    if (!egress_allowed(url)) { out.error = kEgressBlocked; return out; }
     (void)curl_global();
     CURL* curl = curl_easy_init();
     if (!curl) { out.error = "curl_easy_init failed"; return out; }

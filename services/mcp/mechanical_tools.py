@@ -191,9 +191,10 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         Fa: float = 0.0,
         n_rpm: float = 1000.0,
         bearing_type: str = "ball",
-        X: float = 1.0,
-        Y: float = 0.0,
+        X: Optional[float] = None,
+        Y: Optional[float] = None,
         bearing_designation: str = "",
+        C0: Optional[float] = None,
     ) -> str:
         """ISO 281 rolling-element bearing L10 fatigue life estimate.
 
@@ -204,17 +205,21 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                or catalog specification. The parts catalog (bearing:ISO 15:*) carries
                geometry (bore/od/width) only -- it does NOT carry C. Do not fabricate a rating.
             Fr: Radial load, N.
-            Fa: Axial load, N (default 0).
+            Fa: Axial load, N (default 0). With an axial load, give X and Y, or C0 for a
+                deep-groove ball bearing; without them no life is returned.
             n_rpm: Shaft speed, rpm.
             bearing_type: "ball" (p=3, default) or "roller" (p=10/3).
-            X: Radial load factor (default 1.0 for pure radial).
-            Y: Axial load factor (default 0.0 for pure radial).
+            X: Radial load factor from the datasheet (not needed when Fa is 0).
+            Y: Axial load factor from the datasheet (not needed when Fa is 0).
             bearing_designation: Optional bearing designation (e.g. "6205") for reference only.
                                   Geometry is looked up for context, but C is NOT taken from
                                   the catalog -- always pass C explicitly.
+            C0: Static load rating, N, from the datasheet. For a deep-groove ball bearing X and
+                Y are then computed from Fa/C0 (ISO 281).
 
-        Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, p_exponent,
-                      bearing_designation, disclaimer}.
+        Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, X, Y, load_basis, p_exponent,
+                      bearing_designation, disclaimer}. load_basis says how the axial load was
+        counted; P_equiv_N is never less than Fr.
 
         Reference: ISO 281:2007 (life equation); Shigley's Mechanical Engineering Design,
         10th ed., Ch. 11 (Budynas & Nisbett). Formula is published in open textbooks;
@@ -227,7 +232,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         try:
             return _dumps(cb.call("bearing_life", {
                 "C": C, "Fr": Fr, "Fa": Fa, "n_rpm": n_rpm,
-                "bearing_type": bearing_type, "X": X, "Y": Y,
+                "bearing_type": bearing_type, "X": X, "Y": Y, "C0": C0,
                 "bearing_designation": bearing_designation,
             }))
         except Exception as e:

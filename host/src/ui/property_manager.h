@@ -324,13 +324,10 @@ public:
     // (the LeftPane container child, or draw()'s dock/floating window). No-op unless active().
     void drawBody(AppState& st);
 
-    // OK / Cancel command buttons, relocated ABOVE the PM into the left-pane top row
-    // (between the Configurations tab and the collapse chevron). layout.cpp calls this from that row
-    // while a form is active; the cluster is right-aligned so it ENDS at `rightX` and is vertically
-    // centered on `centerY` (both screen-space px). Clicking OK commits (commit() guards readiness);
-    // Cancel reverts every preview batch. No-op unless active(). Returns the cluster's pixel width so
-    // the caller can reserve space / avoid the chevron.
-    float drawChromeButtons(AppState& st, float rightX, float centerY);
+    // OK / Cancel for the open form, centred between `leftX` and `rightX` on `centerY` (screen px)
+    // in the left pane's top row. OK commits (commit() guards readiness); Cancel reverts every
+    // preview batch. No-op unless active().
+    void drawChromeButtons(AppState& st, float leftX, float rightX, float centerY);
 
     // Feed a resolved viewport pick into the active selector well (called from the selection
     // observer). Returns true if the pick was consumed (an active well accepted it). pickBody/
@@ -526,9 +523,6 @@ private:
     bool applyPreview(AppState& st);  // add (first) or edit_feature; debounced
     // Reject stale form state and reload the target before accepting another user edit.
     bool formSourceCurrent(AppState& st);
-    nlohmann::json buildAiAssistPayload(AppState& st) const;
-    void requestAiAssist(AppState& st);
-    void applyAiAssistResult(AppState& st, const nlohmann::json& result, int requestSeq);
     void loadFromTree(const nlohmann::json& feature);  // edit-path populate
     PMField* activeWell();
     // After a single-ref well gets a pick, hand focus to the next empty visible selector well
@@ -635,13 +629,6 @@ private:
     int hoverPick_ = -1;
     int hoverShape_ = -1;
 
-
-    // Select-with-AI state. Responses are request-sequenced so a late result from a closed or
-    // superseded form cannot patch the wrong command.
-    bool aiBusy_ = false;
-    int aiRequestSeq_ = 0;
-    std::string aiMessage_;
-    std::vector<std::string> aiHighlights_;
 
     // Guest form (assembly tools in the left PM column). When guestActive_, drawBody renders the
     // guest header + body callback instead of a feature form; drawChromeButtons routes OK/Cancel

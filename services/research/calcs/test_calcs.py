@@ -371,6 +371,66 @@ class TestPressFit:
         r = press_fit(50, 80, 0.05)
         assert any("diametral" in n.lower() for n in r["notes"])
 
+    def test_published_fn4_example(self):
+        # Shrink-fit example after Shigley (1 in FN4, hub 2 in outside, E = 30e6 psi, nu = 0.292):
+        # tightest fit 0.0023 in on diameter gives p = 25 875 psi, hub hoop 43 125, radial -25 875.
+        r = press_fit_raw(1.0, 2.0, 0.0, 0.0023, 30e6, 0.292, 30e6, 0.292)
+        assert r["p_mpa"] == pytest.approx(25875, rel=1e-6)
+        assert r["sigma_t_hub_mpa"] == pytest.approx(43125, rel=1e-6)
+        # Those two published stresses combined.
+        vm = math.sqrt(43125**2 + 43125 * 25875 + 25875**2)
+        assert r["sigma_vm_hub_mpa"] == pytest.approx(vm, rel=1e-6)
+
+    @pytest.mark.parametrize("bore", [0.0, 20.0, 40.0])
+    def test_von_mises_against_solved_cylinders(self, bore):
+        """Solve sr = A - B/r^2, st = A + B/r^2 for both parts from the boundary conditions
+        alone, then search the whole section for the highest von Mises stress."""
+        np = pytest.importorskip("numpy")
+        r0, r1, r2, half = bore / 2, 25.0, 40.0, 0.025
+        Es, ns, Eh, nh = 200000.0, 0.29, 71000.0, 0.33
+
+        def radial(r):
+            return [1.0, -1.0 / r**2]
+
+        def displacement(r, E, nu):  # u = r (st - nu sr) / E
+            return [r * (1 - nu) / E, (1 + nu) / (E * r)]
+
+        inner = [0.0, 1.0] if r0 == 0 else radial(r0)  # solid: B = 0; hollow: free bore
+        system = np.array([
+            inner + [0.0, 0.0],
+            [0.0, 0.0] + radial(r2),
+            radial(r1) + [-x for x in radial(r1)],
+            [-x for x in displacement(r1, Es, ns)] + displacement(r1, Eh, nh)])
+        As, Bs, Ah, Bh = np.linalg.solve(system, [0, 0, 0, half])
+
+        def peak(A, B, lo, hi):
+            r = np.linspace(max(lo, 1e-3), hi, 2001)
+            sr, st = A - B / r**2, A + B / r**2
+            return float(np.sqrt(sr**2 - sr * st + st**2).max())
+
+        out = press_fit_raw(50, 80, bore, 0.05, Eh, nh, Es, ns)
+        assert out["p_mpa"] == pytest.approx(-(As - Bs / r1**2), rel=1e-9)
+        assert out["sigma_vm_hub_mpa"] == pytest.approx(peak(Ah, Bh, r1, r2), rel=1e-6)
+        assert out["sigma_vm_shaft_mpa"] == pytest.approx(peak(As, Bs, r0, r1), rel=1e-6)
+
+    def test_hub_that_only_von_mises_catches(self):
+        from ...research.calcs.press_fit import press_fit
+        # 1018 (370 MPa yield), 40 mm hub on 20 mm shaft: hoop 312.5 MPa looks safe, von Mises does not.
+        r = press_fit(20, 40, 0.05)
+        a = r["answer"]
+        assert a["sigma_t_hub_mpa"] < a["hub_yield_mpa"] < a["sigma_vm_hub_mpa"]
+        assert a["yields"] is True and a["hub_yield_safety_factor"] < 1
+        assert any("Hub von Mises" in n and "yields" in n for n in r["notes"])
+
+    def test_thin_hollow_shaft_yield_is_reported(self):
+        from ...research.calcs.press_fit import press_fit
+        r = press_fit(20, 60, 0.04, d_i_mm=16)
+        a = r["answer"]
+        assert a["shaft_yield_safety_factor"] < 1 < a["hub_yield_safety_factor"]
+        assert a["yields"] is True
+        assert any(n.startswith("Shaft von Mises") for n in r["notes"])
+        assert press_fit(20, 60, 0.01)["answer"]["yields"] is False
+
     def test_invalid_hub_diameter_fails(self):
         from ...research.calcs.press_fit import press_fit
         r = press_fit(50, 40, 0.05)  # d_o < d

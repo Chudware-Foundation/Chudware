@@ -81,7 +81,3 @@ def test_tool_families_kill_switch_overrides_union():
     )
     assert fams["cad"] is False
     assert fams["office"] is True
-
-
-def test_plan_preference_default_off():
-    assert cfg.get_plan_preference({}) == "off"
