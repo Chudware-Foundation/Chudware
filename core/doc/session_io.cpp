@@ -343,7 +343,7 @@ std::string doc_find_open_by_path(const std::string& path) {
     return find_open_by_path_except(path, {});
 }
 
-json doc_open_embedded(const json& document) {
+json doc_open_embedded(const json& document, const std::string& folder) {
     const std::string schema =
         document.is_object() ? document.value("schema", std::string()) : std::string();
     if (schema != "aicad.part/1" && schema != "aicad.asm/1")
@@ -356,6 +356,7 @@ json doc_open_embedded(const json& document) {
     sp->doc_id = new_doc_id();
     sp->doc = document;
     sp->doc["id"] = sp->doc_id;
+    sp->project_dir = folder;
     sp->revision = 0;
     sp->dirty = false;
     const std::string sid = sp->doc_id;
