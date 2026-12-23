@@ -65,6 +65,9 @@ uniform vec3 uColor;      // sRGB part color
 uniform int  uUseScalar;  // C19: 1 = sample the LUT by the per-vertex scalar
 uniform float uScalarMin, uScalarMax;
 uniform int uScalarReversed;
+uniform float uFailBelow;   // result_ramp::Display::failBelow, 0 = off
+uniform vec3 uFailColor;
+uniform float uFailRampTop;
 uniform sampler2D uLut;   // 256x1 jet ramp
 uniform int   uClipCount;              // C28-C: 0 = off; 1..3 active planes
 uniform vec3  uClipN[3];               // plane normals
@@ -137,7 +140,9 @@ void main(){
         if (vScalar == vScalar) {
             float t = clamp((vScalar - uScalarMin) / max(uScalarMax - uScalarMin, 1e-30), 0.0, 1.0);
             if (uScalarReversed == 1) t = 1.0 - t;
-            rgb = texture(uLut, vec2(t, 0.5)).rgb;
+            if (uFailBelow > 0.0)  // result_ramp::color
+                t = uFailRampTop * (1.0 - clamp((vScalar - uFailBelow) / (uScalarMax - uFailBelow), 0.0, 1.0));
+            rgb = uFailBelow > 0.0 && vScalar < uFailBelow ? uFailColor : texture(uLut, vec2(t, 0.5)).rgb;
         }
         float facing = max(dot(N, normalize(V + 0.45 * uKeyDir)), 0.0);
         frag = vec4(rgb * min(1.0, 0.70 + 0.36 * facing), uAlpha);
@@ -809,6 +814,9 @@ void Renderer::cacheUniformLocations() {
     uFace_.scalarMin  = glGetUniformLocation(prog_, "uScalarMin");
     uFace_.scalarMax  = glGetUniformLocation(prog_, "uScalarMax");
     uFace_.scalarReversed = glGetUniformLocation(prog_, "uScalarReversed");
+    uFace_.failBelow = glGetUniformLocation(prog_, "uFailBelow");
+    uFace_.failColor = glGetUniformLocation(prog_, "uFailColor");
+    uFace_.failRampTop = glGetUniformLocation(prog_, "uFailRampTop");
     uFace_.metallic   = glGetUniformLocation(prog_, "uMetallic");
     uFace_.roughness  = glGetUniformLocation(prog_, "uRoughness");
     uFace_.lut        = glGetUniformLocation(prog_, "uLut");
@@ -2326,6 +2334,9 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
                 glUniform1f(sminLoc, scalarDisplay_.fixedRange ? scalarDisplay_.min : s.scalarMin);
                 glUniform1f(smaxLoc, scalarDisplay_.fixedRange ? scalarDisplay_.max : s.scalarMax);
                 glUniform1i(uFace_.scalarReversed, scalarDisplay_.reversed ? 1 : 0);
+                glUniform1f(uFace_.failBelow, scalarDisplay_.failBelow);
+                glUniform3fv(uFace_.failColor, 1, result_ramp::kFail);
+                glUniform1f(uFace_.failRampTop, result_ramp::kFailRampTop);
             }
             glBindVertexArray(s.vao);
             if (!hlr && !useScalar) {

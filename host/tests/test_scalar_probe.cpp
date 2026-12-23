@@ -1,12 +1,54 @@
 #include "render/result_shape.h"
 #include "render/scalar_probe.h"
+#include "result_ramp.h"
 
 #include <cmath>
 #include <cstdio>
 
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "Failed: %s\n", #test); return 1; } } while (0)
 
+// Largest channel difference between two colours once each is scaled to the same brightness: what
+// is left to tell them apart on a face that lighting darkens.
+static float hueGap(const float a[3], const float b[3]) {
+    const float ma = std::fmax(a[0], std::fmax(a[1], a[2])), mb = std::fmax(b[0], std::fmax(b[1], b[2]));
+    float gap = 0.0f;
+    for (int c = 0; c < 3; ++c) gap = std::fmax(gap, std::fabs(a[c] / ma - b[c] / mb));
+    return gap;
+}
+
+static int safetyColours() {
+    result_ramp::Display fos{true, true, 0.0f, 5.0f};
+    fos.failBelow = 1.0f;
+    float fail[3], other[3];
+    result_ramp::color(fos, 0.0f, 0, 5, fail);
+    for (float v : {0.5f, 0.87f, 0.9999f}) {
+        result_ramp::color(fos, v, 0, 5, other);
+        CHECK(other[0] == fail[0] && other[1] == fail[1] && other[2] == fail[2]);
+    }
+    for (float v = 1.0f; v <= 15.0f; v += 0.01f) {  // no value that holds looks like a failure
+        result_ramp::color(fos, v, 0, 5, other);
+        CHECK(hueGap(fail, other) > 0.3f);
+    }
+    float two[3], three[3], five[3], fifteen[3], bottom[3];
+    result_ramp::color(fos, 1.0f, 0, 5, other);
+    result_ramp::color(fos, 2.0f, 0, 5, two);
+    result_ramp::color(fos, 3.0f, 0, 5, three);
+    result_ramp::color(fos, 5.0f, 0, 5, five);
+    result_ramp::color(fos, 15.0f, 0, 5, fifteen);
+    CHECK(hueGap(other, two) > 0.3f && hueGap(two, three) > 0.3f && hueGap(three, five) > 0.3f);
+    CHECK(five[2] == fifteen[2] && five[0] == fifteen[0]);
+    // Without a limit the ramp is unchanged, either way round.
+    result_ramp::color({}, 3.0f, 2, 6, other);
+    result_ramp::sample(0.25f, bottom);
+    CHECK(other[0] == bottom[0] && other[1] == bottom[1] && other[2] == bottom[2]);
+    result_ramp::color({true}, 9.0f, 2, 6, other);
+    result_ramp::sample(0.0f, bottom);
+    CHECK(other[2] == bottom[2]);
+    return 0;
+}
+
 int main() {
+    CHECK(safetyColours() == 0);
     // Surface translated +2 mm in x and +1 mm in z by a 2x display exaggeration.
     const std::vector<float> xyz{0,0,0, 1,0,0, 0,1,0}, disp{1,0,.5f, 1,0,.5f, 1,0,.5f};
     const std::vector<float> values{0,4,8};

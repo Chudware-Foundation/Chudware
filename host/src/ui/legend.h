@@ -21,4 +21,7 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
 // framing rect so a fitted model sits beside the legend, never under it.
 float legendReserveWidth();
 
+// The legend is on screen with none of its text cut off (screenshot checks).
+bool legendWhole();
+
 }  // namespace ui

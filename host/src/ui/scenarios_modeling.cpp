@@ -17,6 +17,7 @@
 #include "ui_audit.h"
 #include "viewport_panel.h"
 #include "layout.h"
+#include "legend.h"
 #include "metrics.h"
 #include "sim/sim_scene.h"
 #include "firmware/fw_workspace.h"
@@ -955,8 +956,8 @@ static std::string docShotColorCheck(AppState& st, const std::string& field) {
             Vec3 point, shift;
             float value = 0.0f;
             if (!st.renderer->probeScalar(field, at, cam.dir * -1.0f, point, shift, value)) continue;
-            float t = std::clamp((value - lo) / (hi - lo), 0.0f, 1.0f), want[3];
-            result_ramp::sample(st.renderer->scalarDisplay().reversed ? 1.0f - t : t, want);
+            float want[3];
+            result_ramp::color(st.renderer->scalarDisplay(), value, lo, hi, want);
             const unsigned char* p = &image[((size_t)y * w + x) * 4];
             float dot = 0.0f, len = 0.0f, off = 0.0f;
             for (int k = 0; k < 3; ++k) { dot += want[k] * p[k] / 255.0f; len += want[k] * want[k]; }
@@ -1092,7 +1093,7 @@ void docShotTick(AppState& st) {
         if (run.running || !idle()) return;
         if (!st.simManager->activeStudySolved()) { docShotFail("solve_failed", saRunRefusal(st)); return; }
         if (D.results.empty()) {
-            if (!D.mismatch.empty()) docShotFail("colour_mismatch", D.mismatch);
+            if (!D.mismatch.empty()) docShotFail("result_plot", D.mismatch);
             D.done = true;
             return;
         }
@@ -1135,6 +1136,8 @@ bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
         if (st.colormapOn && st.docMeshHasScalar)
             if (const std::string why = docShotColorCheck(st, st.activeScalarField); !why.empty())
                 D.mismatch += (D.mismatch.empty() ? "" : "; ") + D.capture + ": " + why;
+        if (st.legendOn && !ui::legendWhole())
+            D.mismatch += (D.mismatch.empty() ? "" : "; ") + D.capture + ": legend text is cut off or missing";
         std::fflush(stdout);
         D.step = 5;
     }

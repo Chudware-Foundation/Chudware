@@ -44,18 +44,19 @@ void applyColormapToggle(AppState &st) {
   st.legendMaxOpen = false;
   if (st.renderer) {
     st.renderer->setColormapMode(st.colormapOn, display);
-    // Safety factors are stored as they are, so a probe gives the real number. The colours stop at
-    // 15 to keep the critical end readable, and the legend then says "15+". A life of 10^6 cycles
-    // is the engine's run-out value, so it reads "6+".
-    constexpr float kFosTop = 15.0f;
+    // Safety factors are stored as they are, so a probe gives the real number. The colours answer
+    // "does it hold, and with how much margin": one flat colour below 1, the ramp from 1 to 5, and
+    // "5+" for the rest. A life of 10^6 cycles is the engine's run-out value, so it reads "6+".
+    constexpr float kFosTop = 5.0f;
     float lo = 0.0f, hi = 0.0f;
     if (display.reversed && st.renderer->scalarRange(lo, hi)) {
       const bool life = st.activeScalarField == "life_log10";
-      st.legendMaxOpen = life ? hi >= 6.0f : hi >= kFosTop;  // older results were cut at 15
-      if (!life && hi > kFosTop) {
+      st.legendMaxOpen = life ? hi >= 6.0f : hi >= kFosTop;
+      if (!life) {
         display.fixedRange = true;
-        display.min = lo < kFosTop ? lo : 0.0f;
+        display.min = 0.0f;
         display.max = kFosTop;
+        display.failBelow = 1.0f;
         st.legendValueScale = 1.0f;
         st.renderer->setColormapMode(st.colormapOn, display);
       }
@@ -197,7 +198,11 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     st.legendMax = (float)(vmax * fromSI);
   }
   const bool lowest = lowIsBad(st.activeScalarField);
-  st.legendNote = lowest ? "Red is lowest" : "";
+  // Fatigue compares with the endurance limit: below 1 the part has a finite life. The static
+  // factors compare with yield.
+  st.legendNote = !lowest ? "" : st.activeScalarField == "life_log10" ? "Red is lowest"
+                  : st.activeScalarField == "fatigue_fos" ? "Dark red, below 1: limited life"
+                                                          : "Dark red, below 1: yields";
   Vec3 at, shift;
   float extreme = 0.0f;
   if (!isFlowFamily(s.type) && s.type != StudyType::Topology &&

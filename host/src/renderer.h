@@ -624,6 +624,7 @@ private:
     struct FaceUniforms {
         int mvp = -1, keyDir = -1, fillDir = -1, rimDir = -1, camPos = -1, color = -1;
         int useScalar = -1, scalarMin = -1, scalarMax = -1, scalarReversed = -1;
+        int failBelow = -1, failColor = -1, failRampTop = -1;
         int metallic = -1, roughness = -1;
         int lut = -1, clipCount = -1, clipN = -1, clipOff = -1, realView = -1;
         int zebra = -1, zebraFreq = -1, alpha = -1, offset = -1;
