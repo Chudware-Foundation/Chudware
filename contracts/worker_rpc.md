@@ -4530,9 +4530,11 @@ the peak outside a tenth of the square root of the candidate contact area from t
 
 Drawing views keep their exact lines (edges, silhouettes, cut edges, and the provenance of
 each), but which stretches are `visible` and which `hidden` is now decided against a triangle
-mesh of the bodies instead of by `HLRBRep_Algo::Hide()`. The reply's shape is unchanged. The
-end of a visible stretch is where the mesh puts it, off by the mesh deflection: 1/5000 of the
-body's size, between 0.002 and 0.1 mm in the model.
+mesh of the bodies instead of by `HLRBRep_Algo::Hide()`. The reply's shape is unchanged. A
+visible stretch ends where the line crosses the outline of the face that covers it, or runs into
+that face, on the exact curves and surfaces. Where neither can be told, as along a line that
+touches the outline, it ends where the mesh puts it, off by about the mesh deflection: 1/5000 of
+the body's size, between 0.002 and 0.1 mm in the model.
 
 - Where only the faces right beside a line may hide it, as in a groove finer than the mesh,
   the exact faces decide.
