@@ -17,6 +17,7 @@ from typing import Any
 from services.ecad import antenna as antenna_mod  # STAYS: no C++ counterpart
 from services.mcp._envelopes import analysis_envelope
 from services.sim.em import antenna_bridge as bridge
+from services.sim.em import openems
 
 # Antenna payloads can carry bound bridge callables; render them as a marker.
 _dumps, _err, _ok = analysis_envelope(mark_callables=True)
@@ -121,14 +122,17 @@ def _fullwave(design, array, ground_w_mm, ground_l_mm, refine, detail, report) -
     if not 0.5 <= refine <= 3:
         raise ValueError("refine must be in [0.5, 3]")
 
+    progress: dict = {}
+
     def solve() -> dict:
-        out = bridge.fullwave(design, array, ground_mm=ground, refine=refine)
+        with openems.cancellable(progress):
+            out = bridge.fullwave(design, array, ground_mm=ground, refine=refine)
         return out if detail else {k: v for k, v in out.items() if k not in ("freq_ghz", "s11_db")}
 
-    out = _solve_sync_or_handoff("antenna_fullwave", solve)
+    out = _solve_sync_or_handoff("antenna_fullwave", solve, progress)
     if out.get("job_id"):
         return {"ok": False, "skipped": False, "solver": "openems", "status": "running", "job_id": out["job_id"],
-                "reason": f"still simulating: wait_job('{out['job_id']}') returns this block"}
+                "reason": f"still simulating: wait_job('{out['job_id']}') returns this block, sim_cancel stops it"}
     if out.get("ok"):
         report += _verdict(design, array, out)
     elif out.get("reason"):

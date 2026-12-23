@@ -199,7 +199,7 @@ def test_unmeasured_kinds_say_so(simulated, tool):
 
 def test_a_long_run_goes_on_as_a_job(simulated, monkeypatch):
     monkeypatch.setattr("services.mcp.cad_common._solve_sync_or_handoff",
-                        lambda kind, fn: {"ok": True, "status": "running", "job_id": "job-1"})
+                        lambda kind, fn, progress: {"ok": True, "status": "running", "job_id": "job-1"})
     r = _call(_load(), "ecad_antenna_analyze", kind="patch")
     assert r["source"] == "analytic" and r["fullwave"]["job_id"] == "job-1" and "wait_job" in r["hint"]
 

@@ -909,6 +909,7 @@ python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 python benchmarks/electromagnetics/openems_checks.py           # needs openEMS; set CHUDWARE_OPENEMS to its folder
 python benchmarks/electromagnetics/openems_designs.py          # the same
+python benchmarks/electromagnetics/openems_install_check.py    # Windows: installs it first, then compares with Linux
 ```
 
 The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.

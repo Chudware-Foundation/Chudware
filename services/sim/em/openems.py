@@ -9,13 +9,16 @@ and VTK files it leaves; none of its code is imported or linked (contracts/licen
 from __future__ import annotations
 
 import atexit
+import contextlib
 import functools
 import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -36,6 +39,20 @@ MISSING = "openEMS, the full-wave solver, is not installed on this computer"
 
 class OpenEmsError(RuntimeError):
     """openEMS is missing, refused a case or did not finish it."""
+
+
+_caller = threading.local()
+
+
+@contextlib.contextmanager
+def cancellable(progress: dict):
+    """While openEMS runs on this thread, keep its process id in ``progress["solver_pid"]``, which is what
+    ``sim_cancel`` ends."""
+    _caller.progress = progress
+    try:
+        yield
+    finally:
+        del _caller.progress
 
 
 def find() -> Optional[str]:
@@ -256,10 +273,13 @@ class Case:
                          "--exact-endcriteria"], cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                         stderr=subprocess.STDOUT, env=_environment(),
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    progress = getattr(_caller, "progress", {})
+                    progress["solver_pid"] = solver.pid
                     atexit.register(solver.kill)  # a run handed to a background job must not outlive us
                     try:
                         code = solver.wait(timeout_s)
                     finally:
+                        progress.pop("solver_pid", None)
                         solver.kill()
                         solver.wait()
                         atexit.unregister(solver.kill)
@@ -269,6 +289,8 @@ class Case:
                 except OSError as exc:
                     raise OpenEmsError(f"openEMS did not start: {exc}") from exc
             text = log.read_text(encoding="utf-8", errors="replace")
+            if code in (-signal.SIGTERM, signal.SIGTERM):  # what os.kill leaves on Linux, and on Windows
+                raise OpenEmsError("the simulation was cancelled before it finished; there is no result")
             if code or "Time for" not in text:
                 raise OpenEmsError(f"openEMS stopped with code {code}: {' '.join(text.split())[-400:]}")
             return Run(self, Path(folder), text, time.monotonic() - begun)

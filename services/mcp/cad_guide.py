@@ -2909,7 +2909,7 @@ def cad_guide_text(topic: str = "") -> str:
             "gives match, band, impedance, gain and efficiency. Give ground_w_mm and ground_l_mm, the "
             "board's real ground, and the laminate's loss_tangent. If the match misses the target, design "
             "again with the argument in fullwave.retune and simulate again; repeat with refine=1.5 and trust "
-            "the figures that stay put. A run over the call's budget goes on as a job: wait_job(fullwave.job_id). "
+            "the figures that stay put. A run over the call's budget goes on as a job: wait_job(fullwave.job_id), or sim_cancel to stop it. "
             "Arrays are driven with all feeds at their phases, so active_s11_at_target_db and the beam "
             "include coupling (array runs are not yet checked against a reference); array.pattern_db is the ideal array "
             "factor and does not. fullwave.note says what the model was compared with. Enclosure, parts, "

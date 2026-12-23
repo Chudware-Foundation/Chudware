@@ -169,6 +169,41 @@ def test_live_iris_against_mode_matching(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uses a shell script as the solver")
+def test_sim_cancel_ends_the_solver(tmp_path, monkeypatch):
+    """A simulation handed to a job could not be stopped: the job did not say which process was its own."""
+    from services.mcp import cad_common, cad_sim_tools
+
+    solver = tmp_path / "openEMS"
+    solver.write_text("#!/bin/sh\nexec sleep 60\n")
+    solver.chmod(0o755)
+    monkeypatch.setattr(openems, "find", lambda: str(solver))
+    case = openems.Case(1e9, 1e8, ["PEC"] * 6)
+    case.lines = [[0.0, 1.0, 2.0]] * 3
+    progress = {}
+
+    def solve():
+        with openems.cancellable(progress):
+            return case.run(60)
+
+    job_id = cad_common._start_job("antenna_fullwave", solve, progress)
+
+    def wait_for(ready):
+        for _ in range(500):
+            if ready(cad_sim_tools._thread_job(job_id)):
+                return
+            time.sleep(0.02)
+        pytest.fail("timed out")
+
+    wait_for(lambda job: job["progress"].get("solver_pid"))
+    reply = cad_sim_tools._thread_job_cancel(cad_sim_tools._thread_job(job_id))
+    wait_for(lambda job: job["state"] != "running")
+    job = cad_sim_tools._thread_job(job_id)
+    assert reply["ok"] and "was cancelled" in job["error"] and "solver_pid" not in job["progress"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(reply["pid"], 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a shell script as the solver")
 def test_the_solver_does_not_outlive_chudware(tmp_path):
     """A run handed to a background thread used to go on computing after the program had exited."""
     solver = tmp_path / "openEMS"

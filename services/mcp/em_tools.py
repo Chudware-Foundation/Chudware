@@ -17,7 +17,7 @@ import math
 from typing import Any, Optional
 
 from services.mcp._envelopes import analysis_envelope
-from services.sim.em import analytic
+from services.sim.em import analytic, openems
 from services.sim.em.worker_rpc import WORKER_METHODS
 
 _dumps, _err, _ok = analysis_envelope()
@@ -41,7 +41,12 @@ def _in_time(tool):
     @functools.wraps(tool)
     def run(*args, **kwargs) -> str:
         from services.mcp.cad_common import _solve_sync_or_handoff
-        return _dumps(_solve_sync_or_handoff(tool.__name__, lambda: json.loads(tool(*args, **kwargs))))
+        progress: dict = {}
+
+        def solve() -> dict:
+            with openems.cancellable(progress):
+                return json.loads(tool(*args, **kwargs))
+        return _dumps(_solve_sync_or_handoff(tool.__name__, solve, progress))
     return run
 
 
