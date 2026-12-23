@@ -3,10 +3,13 @@
 #include "sim_common.h"
 #include "sim_scene.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 
 #include "../../renderer.h"
+#include "../viewport_panel.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -579,14 +582,26 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
     p[axis] = extreme_.position[axis] + st.renderer->deformScale() * extreme_.displacement[axis];
   ImVec2 at;
   if (!simscene::worldToScreen(vp, p, at)) return;
-  const float r = ImGui::GetTextLineHeight() * 0.4f, pad = metrics::px(4);
+  // An open ring, so the colour at the point itself stays visible, and the value well clear of it
+  // on a leader: outwards from the middle of the view and up, or down where the view ends.
+  const float line = ImGui::GetTextLineHeight(), r = line * 0.6f, pad = metrics::px(4);
   const ImVec2 size = ImGui::CalcTextSize(extreme_.text.c_str());
-  // To the right of the point, or to its left where the view ends.
-  const bool left = at.x + r + pad * 3.0f + size.x > vp.imgMax.x;
-  const ImVec2 box0(left ? at.x - r - pad * 3.0f - size.x : at.x + r + pad, at.y - size.y * 0.5f - pad);
-  const ImVec2 box1(box0.x + size.x + pad * 2.0f, box0.y + size.y + pad * 2.0f);
+  const ImVec2 box(size.x + pad * 2.0f, size.y + pad * 2.0f);
+  ImVec2 lo = vp.imgMin, hi = vp.imgMax;
+  ui::viewportClearRect(lo, hi);
+  const float side = at.x < (lo.x + hi.x) * 0.5f ? -1.0f : 1.0f;
+  const float up = at.y - line * 5.0f - box.y > lo.y ? -1.0f : 1.0f;
+  const ImVec2 middle(
+      std::max(lo.x + pad + box.x * 0.5f, std::min(hi.x - pad - box.x * 0.5f, at.x + side * line * 3.0f)),
+      at.y + up * (line * 5.0f + box.y * 0.5f));
+  const ImVec2 box0(middle.x - box.x * 0.5f, middle.y - box.y * 0.5f);
+  const ImVec2 box1(box0.x + box.x, box0.y + box.y);
+  const float dx = middle.x - at.x, dy = middle.y - at.y, length = std::sqrt(dx * dx + dy * dy);
+  const ImVec2 start(at.x + dx / length * r, at.y + dy / length * r);
   const ImU32 ink = Palette::toU32(palette.text), paper = Palette::toU32(palette.panelBg);
   dl->PushClipRect(vp.imgMin, vp.imgMax, true);
+  dl->AddLine(start, middle, paper, metrics::stroke(3.0f));
+  dl->AddLine(start, middle, ink, metrics::stroke(1.0f));
   dl->AddCircle(at, r, paper, 0, metrics::stroke(3.5f));
   dl->AddCircle(at, r, ink, 0, metrics::stroke(1.5f));
   dl->AddRectFilled(box0, box1, paper, metrics::px(3));
