@@ -1323,7 +1323,7 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
       valid = elastic(material["default"]) && valid;
   }
   if (oldCarbon) {
-    blocker = "Old carbon fiber values, true only along fibers. Pick another material or change the yield.";
+    blocker = "Old carbon fiber values, true only along fibers. Pick another material.";
     return false;
   }
   if (!valid) {
