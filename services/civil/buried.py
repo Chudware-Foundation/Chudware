@@ -393,12 +393,12 @@ def ring_buckling(diameter_m, ring_ei_kn_m, e_prime_kpa, h_m, hw_m,
                                 " or lining enhancement factor included."])
 
 
-# Read: NRCS chapter 52, Table 52-4 (laying condition: E' psi, Kb, Kx) and eq. 52-56.
+# Read: NRCS chapter 52, Table 52-4 (laying condition: E' psi, Kb, Kx) and eq. 52-53.
 _LAYING_CONDITIONS = {1: (150, .235, .108), 2: (300, .210, .105), 3: (400, .189, .103),
                       4: (500, .157, .096), 5: (700, .128, .085)}
 WALL_REFERENCE = ("USDA NRCS, National Engineering Handbook Part 636, Chapter 52 (June 2005), "
                   "eqs. 52-25 to 52-28 (wall thrust) and 52-35 to 52-39 (wall strain)")
-DUCTILE_REFERENCE = ("USDA NRCS, National Engineering Handbook Part 636, Chapter 52 (June 2005), eq. 52-56 and Table 52-4: "
+DUCTILE_REFERENCE = ("USDA NRCS, National Engineering Handbook Part 636, Chapter 52 (June 2005), eq. 52-53 and Table 52-4: "
                      "ring bending stress of ductile iron pipe, design value 48,000 psi")
 
 
@@ -440,7 +440,7 @@ def wall_stress(external_kpa, od_m, deflection_pct, *, wall_m=None, modulus_gpa=
         stress = None
         if wall is not None:
             ratio = od/wall
-            modulus = 24e6  # psi, ductile iron, as printed with eq. 52-56
+            modulus = 24e6  # psi, ductile iron, as printed with eq. 52-53
             stress = p/1000*3*ratio*(ratio-1)*(kb-kx/(8*modulus/(soil*(ratio-1)**3)+0.732))
         row("ring_bending_stress", stress, limit, "MPa", "allowable_wall_stress_mpa", DUCTILE_REFERENCE,
             [] if wall is not None else ["wall_m (net wall)"])
