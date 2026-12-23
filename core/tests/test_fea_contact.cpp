@@ -1281,6 +1281,46 @@ TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
     CHECK(slope["contact"]["load_path"]["unsupported_fraction"].get<double>() ==
           doctest::Approx(std::sin(M_PI / 18.0)).epsilon(0.02));
 }
+
+TEST_CASE("contact: a loose part is not hidden by the other parts of the study") {
+    using nlohmann::json;
+    // Two separate stacks, each a fixed base with two boxes bonded together resting on it.
+    Mesh m;
+    for (const double x : {0.0, 40.0})
+        for (const double z : {0.0, 10.0, 20.0}) add_box(m, 3, 3, 2, x, 0.0, z, 20.0, 20.0, 10.0);
+    const auto faces = [&](double z, double from, double to) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] > from && m.points[i * 3] < to)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto push = [&](std::array<double, 3> first, std::array<double, 3> second) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0, -1.0, 61.0)})},
+             {"loads", json::array({
+                 json{{"faces", faces(30.0, -1.0, 21.0)}, {"type", "force"}, {"vector", first}},
+                 json{{"faces", faces(30.0, 39.0, 61.0)}, {"type", "force"}, {"vector", second}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}},
+             {"interfaces", {{"bonded", {{2, 3}, {5, 6}}}, {"contact", {{1, 2}, {4, 5}}},
+                             {"default", "free"}}}});
+    };
+    const json held = push({0, 0, -4000}, {0, 0, -200});
+    INFO(held.dump());
+    REQUIRE(held["ok"] == true);
+    CHECK(held["plausibility"]["flag"] == "ok");
+    // Equal and opposite sideways pushes: the leftovers cancel in the sum of both stacks.
+    const json opposed = push({700, 0, -4000}, {-700, 0, -4000});
+    INFO(opposed.dump());
+    CHECK(opposed["ok"] == false);
+    // A small part that slides beside one that carries twenty times its load.
+    const json small = push({0, 0, -4000}, {35, 0, -200});
+    INFO(small.dump());
+    CHECK(small["ok"] == false);
+    CHECK(small["contact"]["load_path"]["unsupported_fraction"].get<double>() > 0.1);
+}
 #endif
 
 TEST_CASE("contact: the load path decides whether the pressure is reliable") {
