@@ -301,7 +301,8 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
 }
 
 // Real clicks on the named controls, one after the other. "=text" types into the field clicked before
-// it and presses Enter. `window` is where a control that has not been drawn yet is looked for.
+// it and presses Enter; "?name" is skipped where the layout has no such control. `window` is where a
+// control that has not been drawn yet is looked for.
 static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimManager&)> open,
                       std::vector<std::string> controls, const char* window = nullptr) {
     SaStep s;
@@ -321,7 +322,12 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
         const size_t at = static_cast<size_t>(A.sub - 1) / kPhases;
         const int phase = (A.sub - 1) % kPhases;
         if (at >= controls.size()) return SaEnter::Done;
-        const std::string& control = controls[at];
+        const bool optional = controls[at][0] == '?';
+        const std::string control = controls[at].substr(optional ? 1 : 0);
+        if (optional && phase == 0 && !shotItem(control.c_str())) {
+            A.sub += kPhases;
+            return SaEnter::Again;
+        }
         if (control[0] == '=') {
             if (phase == 0 && !io.WantTextInput) {  // the click before did not reach the field
                 if (++A.retypes > 5) {
@@ -1015,7 +1021,7 @@ static void saBuildSteps(SimAuditShot& A) {
         return SaEnter::Done;
     });
     S.push_back(saPress("board_thermal_over_time", nullptr,
-                        {"Over time", "/transient/frame_times_s/add", "/transient/frame_times_s/add"},
+                        {"?/transient", "Over time", "/transient/frame_times_s/add", "/transient/frame_times_s/add"},
                         "SimulationManager"));
     custom("firmware_workspace_interactive_setup", VP, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
         ui::firmware::seedFirmwareShotFixture();

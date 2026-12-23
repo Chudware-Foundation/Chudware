@@ -230,7 +230,7 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
     const auto* target = exact ? exact : shotItem(label, false, window);
     const nlohmann::json* pane = nullptr;
     size_t depth = 0;
-    float range = 0.0f;
+    std::vector<const nlohmann::json*> scan;
     // An open popup holds the control when the page under it does not.
     const auto& windows = ui::audit::observedWindows();
     const auto isPopup = [](const nlohmann::json& w) {
@@ -260,14 +260,20 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
         } else if (name.find("SimulationManager") == std::string::npos &&
                    name.find("Firmware") == std::string::npos &&
                    name.find("firmware") == std::string::npos) continue;
-        // With a submitted target use its nearest scrolling ancestor. Without one, scan the pane
-        // with the most to scroll: at a large text size the form scrolls inside a pane that does too.
-        const float most = w.value("scroll_max_y", 0.0f);
-        if (!pane || (target ? name.size() > depth : most > range)) {
+        // With a submitted target use its nearest scrolling ancestor.
+        if (!target) scan.push_back(&w);
+        else if (!pane || name.size() > depth) {
             pane = &w;
             depth = name.size();
-            range = most;
         }
+    }
+    // Without one, scan the panes in turn, the one with the most to scroll first: at a large text
+    // size a form scrolls inside a pane that does too.
+    if (!scan.empty()) {
+        std::stable_sort(scan.begin(), scan.end(), [](const nlohmann::json* a, const nlohmann::json* b) {
+            return a->value("scroll_max_y", 0.0f) > b->value("scroll_max_y", 0.0f);
+        });
+        pane = scan[(size_t)(N.wheels / 40) % scan.size()];
     }
     if (!pane) return;
     const ImGuiID id = (*pane)["id"].get<ImGuiID>();
