@@ -1883,8 +1883,9 @@ void refresh_leader_annotation(const DrawingSession& s, const std::vector<TopoDS
 }
 
 // Whether the width and height of a view's picture are sizes of the part. Those of a detail are
-// its circle's, and a view that looks at an angle foreshortens.
+// its circle's, a view that looks at an angle foreshortens, and an approximate one is triangles.
 bool drawing_shows_overall_size(const json& geom) {
+    if (geom.value("approximate", false)) return false;
     if (geom.value("orientation", json()) == "detail") return false;
     if (geom.value("orientation", json()) == "section" || !geom.contains("sheet_axes")) return true;
     for (const json& axis : geom["sheet_axes"]) {

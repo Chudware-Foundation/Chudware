@@ -4583,6 +4583,8 @@ the model origin lies on the sheet, in mm).
 - An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
   the drawing is refreshed. It has no `model_anchors`. Detail views and views that look at an angle
   (isometric) do not show a size of the part and get none; one from an older version is `lost`.
+  The same goes for a view with `approximate`: its lines come from triangles, because the exact
+  outline came out empty.
 - `ordinate_dim` gains `model_anchors` with `origin` and `a`, each a list of `{line}` or
   `{arc, center}` anchors that agree on the measured coordinate, and `stale`/`stale_reason`.
 - An anchor is stored only when it leads back to the point it was made for, so an annotation is

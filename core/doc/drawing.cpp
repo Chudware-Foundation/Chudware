@@ -724,9 +724,11 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         // silhouette the exact algo failed to emit). Retry on the triangulated mesh, which
         // robustly produces the silhouette outline as polylines, so revolved parts project
         // into proper views instead of an empty drawing.
-        if (visible.empty() && hidden.empty())
+        if (visible.empty() && hidden.empty()) {
             poly_hlr_fallback(shapes, ax, scale, position, lin_defl, ang_defl, show_hidden,
                               visible, hidden);
+            base["approximate"] = true;
+        }
         pad_sources(layers);
 
         base["visible"] = polylines_to_json(visible);
@@ -1098,9 +1100,11 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         // R4 — section of a purely-curved solid: if the exact HLR produced no edges, retry
         // the cut bodies through the polygonal (triangulated) HLR so a revolved part still
         // shows its outline in the section view.
-        if (visible.empty() && hidden.empty())
+        if (visible.empty() && hidden.empty()) {
             poly_hlr_fallback(cut_shapes, ax, scale, position, lin_defl, ang_defl, show_hidden,
                               visible, hidden);
+            base["approximate"] = true;
+        }
         pad_sources(layers);
 
         // HALF section: draw the division boundary line where the sectioned half meets the
