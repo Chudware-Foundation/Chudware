@@ -94,7 +94,8 @@ A parallel run lasts at least as long as its longest piece.
   tests do not depend on each other or on their order.
 - `scripts/test_lite.py` gives each worker's solvers an equal share of the CPUs.
 - The `mesher_advanced` cases run as three CTest tests: `mesher_advanced`, `mesher_contact`
-  and `mesher_thin_parts`.
+  and `mesher_thin_parts`. `mesher_contact_reduced` repeats one contact case on the smaller
+  model that builds without CHOLMOD run.
 - When a test does not check mesh resolution, use the coarsest mesh that keeps its
   assertions meaningful. Windows builds have no CHOLMOD, so large contact solves cost far
   more there than on Linux.

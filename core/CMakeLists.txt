@@ -1632,6 +1632,14 @@ if(CHUDWARE_WITH_OCCT)
     # solve 150k-420k element models, which the 2017 Intel iMac runner cannot finish in 900 s.
     set_tests_properties(mesher_advanced mesher_contact mesher_thin_parts PROPERTIES
       PROCESSORS 2 TIMEOUT 3600 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    # The reduced plate that builds without CHOLMOD run was once answered where the full one
+    # was refused.
+    if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
+      add_test(NAME mesher_contact_reduced COMMAND test_mesher_advanced
+        "-tc=contact: a sub-mm interface*" "-sc=a plate pushed off its seat*")
+      set_tests_properties(mesher_contact_reduced PROPERTIES PROCESSORS 2 TIMEOUT 900
+        ENVIRONMENT "CHUDWARE_FEA_SOLVER=ldlt" ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    endif()
     # A propeller guard case needs most of its time limit even with the machine to itself.
     set_tests_properties(mesher_thin_parts PROPERTIES RUN_SERIAL TRUE)
 
