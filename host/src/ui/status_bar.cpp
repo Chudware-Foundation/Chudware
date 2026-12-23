@@ -32,6 +32,7 @@
 
 #include "util/managed_tools.h"
 #include "../update/updater.h"
+#include "engine_backend.h"
 #include "web_capabilities.h"
 #endif
 
@@ -303,6 +304,20 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                     "Agent/shared docs reappear automatically on reconnect.");
         }
     }
+#ifndef __EMSCRIPTEN__
+    // Lasts for the session, so it stays after its toast. Screenshots may run without hostd.
+    if (!st.suppressToasts && engine::daemonUnavailable()) {
+        ImGui::SameLine();
+        ImGui::TextColored(
+            ImVec4(pal.statusWarn[0], pal.statusWarn[1], pal.statusWarn[2], 1),
+            "Copilot uses another engine \xe2\x80\x94 restart Chudware");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "The shared engine did not start in time, so this window uses its own.\n"
+                "Parts the Copilot makes do not appear here. Save your work, then\n"
+                "restart Chudware.");
+    }
+#endif
 #ifndef __EMSCRIPTEN__
     {
         const auto update = chudware::update::globalUpdater().snapshot();

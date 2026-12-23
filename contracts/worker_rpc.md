@@ -4464,6 +4464,76 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
 
+## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
+
+`sim_run_flow` (both forms) solves Reynolds numbers from 0.5 to 1000 on the part's width
+(`width_mm`: the smaller of the root of the frontal area and the frontal area over the longest
+span across the stream). Above that, or when the machine cannot run the cells the flow needs, it
+returns `{ok:false, code:"outside_proven_range", error}` and no force.
+
+- Added: `drag_error_pct`, `sampling_error_pct`, `grid_change_pct`, `reynolds_width`, `width_mm`,
+  `cells_across`, `averaged_widths`, `drag_pressure_n`, `moment_nm:[x,y,z]` (about the document
+  origin, on the axes downstream, side, lift), `drag_rms_n`, `lift_rms_n`, `backend`. The document
+  form also returns `side_n`.
+- Removed: `mass_imbalance` (forces come from the momentum the fluid loses, not from a flow balance).
+- `cells` is five times the cells across `width_mm`, raised when the Reynolds number needs more.
+  `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
+- `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
+- A positive `aoa` in the document form pitches the nose up (it used to pitch it down).
+- `cp_min`, `cp_max` and the plot's `pressure_cp` field hold the real pressure coefficients on the
+  surface. They used to be cut off at -3 and 1.5.
+
+## Airflow on OpenFOAM from the Simulate panel (append-only, 2026-12-22)
+
+Three services-worker methods run the panel's airflow study on OpenFOAM as a background job. Tenant
+cells refuse them.
+
+- `sim_openfoam_start`: the STL form of `sim_run_flow` (`stl_path`, `direction`, `speed_mps`, `preset`,
+  `aoa_deg?`, `sideslip_deg?`, `ref_area_mm2?`, `fluid:{density_kgm3, kinematic_visc_m2s}`) ->
+  `{ok, job_id}`, or `{ok:false, code:"openfoam_not_installed"|"unsupported", error}`. A `thermal`
+  setup is refused.
+- `sim_openfoam_status` `{job_id}` -> `{ok, job_id, state, stage, pct, text}` with `state` one of
+  `queued`, `running`, `done`, `failed`, `cancelled`; `result` when done (the force, coefficient and
+  overlay fields of `sim_run_flow`), `error` when failed.
+- `sim_openfoam_cancel` `{job_id}` ends the solver processes.
+- `sim_caps` adds `openfoam:{available, version, hint}`.
+
+## Contact unheld-body refusal (2026-12-22)
+
+Contact is frictionless, so on a body it alone holds the contact pushes must balance the
+applied load. Every contact packet carries `contact.load_path.unsupported_fraction`: the
+largest share they leave unbalanced on such a body, of the force that body carries.
+`contact.load_path.unsupported_along_load` is the part of it along that body's own
+load. Bodies bonded together count as one, and separate bodies are judged separately. A body
+that carries under 0.01 of the load on all such bodies is not judged. Both are 0 for studies with `bolts`, for bodies on
+rollers, and when every body is grounded, since other supports carry load there.
+
+Above 0.05 in all, or 0.005 along the load, the result carries a warning starting with `contact_unheld:`,
+`plausibility.flag` is `"suspect"` and `contact_pressure_reliable` is false.
+
+Above 0.10 in all, or 0.01 along the load, the study returns `ok:false`. The error gives both, `contact` keeps the full
+evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
+
+`contact.tangential_stabilization` is now 1e-5 (it was 1e-4).
+
+## Contact support ends at the edge of a body (2026-12-23)
+
+A contact pair is kept only when its point, seen along the contact normal, lies on the other
+body's surface. Contact support no longer reaches past the edge of a body.
+
+A part that only contact holds is checked with statics before the solve: when no set of pushes
+from the surfaces that touch it balances its load, the study returns `ok:false` with an error
+saying that it tips over or slides away, and gives no stress or safety factor. Studies with
+`bolts` and bodies on rollers are not checked. A contact solve that ends with a movement larger
+than the model is refused the same way.
+
+Bonded interfaces follow the same rule in every study that uses them, vibration included: a joint
+no longer holds past its edge, so it can read softer than before.
+
+The limits below change with it: `contact_edge_peak` also starts at 0.5 when that is more than
+twice the share of the contact area on those edges, and `contact_coarse` covers fewer than 250
+point pairs.
+
 ## Contact clearance stays open by default (2026-12-22)
 
 `closed_fit` now defaults to false (it was true), so the result no longer depends on whether
@@ -4481,3 +4551,11 @@ starting with `contact_coarse:` that names an `interface_size_mm`.
 more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
 `summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
 the peak outside a tenth of the square root of the candidate contact area from those edges.
+
+## A project's own instructions (additive)
+
+`agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
+rules and skills the Copilot leaves out. It is never read from the project. A run whose runtime
+cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
+finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
+files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.

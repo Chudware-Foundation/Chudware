@@ -958,7 +958,8 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "model_settings") == 0 ||
                                       std::strcmp(shot, "model_history") == 0 ||
                                       std::strcmp(shot, "toolnest") == 0 ||
-                                      std::strcmp(shot, "dwgopen") == 0);
+                                      std::strcmp(shot, "dwgopen") == 0 ||
+                                      std::strcmp(shot, "flow") == 0);
     if (ctx && (R.active || pointerShot)) {
         installHooks(ctx);
         gObserve = true;

@@ -496,23 +496,45 @@ bool EngineClient::connectInner(const Options& opts, std::string& err, bool& spa
     }
 #endif
     if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
-    if (!spawnDetached(bin, "", err, opts.cancelled)) return false;
-    spawned = true;
+    // A daemon this process started earlier may still be checking its files: wait for that
+    // one. Another would repeat the same check on the same disk and then lose the lock.
+    if (!spawnedDaemonRunning()) {
+        if (!spawnDetached(bin, "", err, opts.cancelled)) return false;
+        spawned = true;
+    }
 
     // Retry-connect: 10 ms doubling capped at 40 ms, until the budget runs out. A connect
     // to an endpoint that does not exist yet fails at once, so a short interval costs
     // nothing, while a long one adds up to its own length to every cold start.
     // The daemon binds BEFORE loading the engine, so this only needs to cover
-    // process start + bind, not the (slow) OCCT load.
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.spawnBudgetMs);
+    // process start, payload check and bind, not the (slow) OCCT load.
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const auto deadline = started + std::chrono::milliseconds(opts.spawnBudgetMs);
+    // If ours ended because another daemon holds the lock, that one gets the rest of 15 s.
+    const auto otherDeadline = std::min(deadline, started + std::chrono::seconds(15));
+    Clock::time_point ended{};
     int backoff = 10;
     for (;;) {
         std::string e;
-        if (tryConnect(e, opts.cancelled))
-            return hello(opts.clientKind, err, refusal, opts.cancelled);
+        const bool running = spawnedDaemonRunning();
+        if (tryConnect(e, opts.cancelled)) {
+            if (hello(opts.clientKind, err, refusal, opts.cancelled)) return true;
+            // A refusal is an answer. A running daemon that said nothing is not serving yet.
+            if (!refusal.is_null() || !running || Clock::now() >= deadline) return false;
+            e = err;
+        }
         if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
-        if (std::chrono::steady_clock::now() >= deadline) {
+        const auto now = Clock::now();
+        if (!running) {
+            if (ended == Clock::time_point{}) ended = now;
+            if (now - ended >= std::chrono::milliseconds(500) &&
+                (now >= otherDeadline || !instanceLockHeld(key))) {
+                err = "hostd ended while starting: " + e;
+                return false;
+            }
+        }
+        if (now >= deadline) {
             err = "hostd spawn timed out: " + e;
             return false;
         }

@@ -421,9 +421,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                 "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "
                 "bolted_joint calculator checks the loosest and tightest bolt.",
                 "The pressure under a head or nut is even over the ring it covers.",
-                "Contact reaches up to one mesh element past the edge of a part. This study "
-                "cannot show that a part tips over: check tipping by hand. Use at least 4 elements across a "
-                "part that bends."}}};
+                "With bolts, this study does not check whether a part tips over: check tipping by hand. Use at "
+                "least 4 elements across a part that bends."}}};
     return last;
 }
 

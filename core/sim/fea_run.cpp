@@ -907,7 +907,9 @@ bool declares_body_interfaces(const json& study) {
 // Share of the contact force on sharp edges above which a study is an edge bite. A flat pad
 // two elements wide still has about half of it on its rim.
 constexpr double kEdgeBiteFraction = 0.75;
-constexpr size_t kCoarseContactPairs = 200;
+constexpr size_t kCoarseContactPairs = 250;
+// A contact-held part that carries less of the load than this is below what the solve resolves.
+constexpr double kMinJudgedShare = 0.01;
 constexpr const char* kClosedFitNote =
     "The clearance was closed as asked, so the parts start in contact. The movement leaves out "
     "the clearance and any tilt within it, and the load spreads wider than in the real fit: "
@@ -5353,6 +5355,10 @@ static nlohmann::json fea_run_static_impl(
                       json{{"applied_n", round_nd(contact_resolution.applied_load_n, 4)},
                            {"carried_n", round_nd(contact_resolution.carried_load_n, 4)},
                            {"fraction", round_nd(contact_resolution.load_fraction, 6)},
+                           {"unsupported_fraction",
+                            round_nd(contact_resolution.unsupported.total, 6)},
+                           {"unsupported_along_load",
+                            round_nd(contact_resolution.unsupported.along_load, 6)},
                            {"note", contact_resolution.load_path_note}}},
                      {"pairs", json::array()}};
         body["penalty_stiffness_range_n_per_mm"] = json::array();
@@ -5417,18 +5423,74 @@ static nlohmann::json fea_run_static_impl(
                                            applied[2] * applied[2]);
         if (!weld_specs.empty()) contact_resolution.resolved = true;
         if (bolts.empty() && (weld_specs.empty() || !held.empty())) {
-            // Faces that are welded or bonded together press on each other too, but that
-            // holds nothing up.
-            std::set<std::pair<int, int>> joined;
+            // What the contact normals leave unbalanced on each contact-held part, as a share of
+            // the force that part carries, so parts can neither cancel nor hide each other.
+            // Bodies bonded together are one part. A roller also carries load, so a part on
+            // rollers is not judged.
+            std::vector<int> part(static_cast<size_t>(contact_set.n_components));
+            std::iota(part.begin(), part.end(), 0);
+            const auto part_of = [&](int component) {
+                while (part[static_cast<size_t>(component)] != component)
+                    component = part[static_cast<size_t>(component)];
+                return component;
+            };
+            const auto component_at = [&](int node) {
+                return contact_set.component[static_cast<size_t>(node)];
+            };
             for (const BondSpring& s : bond_springs)
-                joined.insert(std::minmax(contact_set.component[static_cast<size_t>(s.a)],
-                                          contact_set.component[static_cast<size_t>(s.b)]));
-            double carried = 0.0;
+                part[static_cast<size_t>(part_of(component_at(s.a)))] = part_of(component_at(s.b));
+            std::unordered_set<int> on_roller;
+            for (int nid : roller_nodes) on_roller.insert(part_of(component_at(nid)));
+            struct Forces {
+                std::array<double, 3> left{}, load{};
+                double loads = 0.0, pushes = 0.0;  // magnitudes, so opposed forces do not cancel
+            };
+            std::map<int, Forces> parts;
+            double loads = 0.0;
+            double between_parts = 0.0;  // welded or bonded faces press on each other too
+            for (size_t i = 0; i < n_comp && i * 3 + 2 < nodal_forces.size(); ++i) {
+                if (held.count(contact_set.component[i]) == 0) continue;
+                Forces& f = parts[part_of(contact_set.component[i])];
+                for (size_t d = 0; d < 3; ++d) {
+                    f.left[d] += nodal_forces[i * 3 + d];
+                    f.load[d] += nodal_forces[i * 3 + d];
+                }
+                const double force = std::hypot(nodal_forces[i * 3], nodal_forces[i * 3 + 1],
+                                                nodal_forces[i * 3 + 2]);
+                f.loads += force;
+                loads += force;
+            }
             for (const FeaContactGroup& g : contact_report.groups) {
                 const auto& pair = contact_set.group_components.at(static_cast<size_t>(g.group));
-                if (joined.count(std::minmax(pair[0], pair[1])) == 0) carried += g.contact_force_n;
+                const std::array<int, 2> sides{part_of(pair[0]), part_of(pair[1])};
+                if (sides[0] == sides[1]) continue;  // inside one part: no support
+                between_parts += g.contact_force_n;
+                for (size_t side = 0; side < 2; ++side) {
+                    if (held.count(pair[side]) == 0) continue;
+                    Forces& f = parts[sides[side]];
+                    for (size_t d = 0; d < 3; ++d) f.left[d] += side == 0 ? -g.force_n[d] : g.force_n[d];
+                    f.pushes += g.contact_force_n;
+                }
             }
-            fea_contact_resolution_load_path(contact_resolution, applied_n, carried, !held.empty());
+            ContactUnsupported unsupported;
+            for (const auto& [id, f] : parts) {
+                // A part between two others carries the force one passes to the other.
+                const double carried = std::max(f.loads, 0.5 * f.pushes);
+                if (on_roller.count(id) != 0 || !(loads > kLoadPathMinAppliedN) ||
+                    carried < kMinJudgedShare * loads)
+                    continue;
+                unsupported.total = std::max(
+                    unsupported.total, std::hypot(f.left[0], f.left[1], f.left[2]) / carried);
+                const double net = std::hypot(f.load[0], f.load[1], f.load[2]);
+                if (net > kLoadPathMinAppliedN)
+                    unsupported.along_load = std::max(
+                        unsupported.along_load,
+                        std::abs(f.left[0] * f.load[0] + f.left[1] * f.load[1] +
+                                 f.left[2] * f.load[2]) / net / carried);
+            }
+            fea_contact_resolution_load_path(
+                contact_resolution, applied_n, between_parts, !held_by_contact_only.empty(),
+                unsupported);
         } else {  // bolts or welds share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;
@@ -5833,10 +5895,12 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled) {
         // A part that bites at sharp edges has no converged peak stress: it rises with every
         // refinement. Say so, and give the peak a fixed distance away from those edges.
-        double pushed = 0.0, on_edges = 0.0;
+        double pushed = 0.0, on_edges = 0.0, area = 0.0, edge_area = 0.0;
         std::vector<int> bites;
         for (size_t p = 0; p < contact_set.springs.size(); ++p) {
             const ContactSpring& s = contact_set.springs[p];
+            area += s.area_mm2;
+            if (contact_set.edge_node[p] >= 0) edge_area += s.area_mm2;
             double gap = s.gap0_mm;
             const auto move = [&](int node, double weight) {
                 for (size_t c = 0; c < 3; ++c)
@@ -5850,14 +5914,15 @@ static nlohmann::json fea_run_static_impl(
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
         }
-        // A coarse contact that only partly touches reads low. A 5 mm pin in its bore moved up to
-        // 36 % too little with 138 pairs or fewer, and within 10 % of finer meshes from 209 up.
+        // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
+        // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
+        // from 435 up both agreed with finer meshes within 4 %.
         const size_t pairs = contact_set.springs.size();
         if (pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
             char text[400];
             std::snprintf(text, sizeof(text),
                 "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can read low, by a third in one pin and bore. Set "
+                "touch, so movement can be far off: 25 % low to 76 % high for one pin and bore. Set "
                 "contact.interface_size_mm to about %.2g mm and compare",
                 static_cast<int>(pairs), contact_set.interface_h_mm *
                     std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
@@ -5867,7 +5932,9 @@ static nlohmann::json fea_run_static_impl(
         }
         const double fraction = pushed > 0.0 ? on_edges / pushed : 0.0;
         out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
-        if (fraction > kEdgeBiteFraction) {
+        // Half the force is enough where the edges are a small part of the contact; on a flat pad
+        // with a coarse mesh they are most of it.
+        if (fraction > kEdgeBiteFraction || (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
             const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
             double peak = 0.0;
             for (size_t i = 0; i < r.von_mises.size(); ++i) {
@@ -6003,12 +6070,20 @@ static nlohmann::json fea_run_static_impl(
         const bool measurable = bbox_diag > 0.0 && std::isfinite(r.max_disp_mm);
         const double ratio = measurable ? r.max_disp_mm / bbox_diag : 0.0;
         const bool implausible = measurable && ratio > 1.0;
+        const bool unheld =
+            contact_resolution.unsupported.total > kWarnUnsupported.total ||
+            contact_resolution.unsupported.along_load > kWarnUnsupported.along_load;
         out["plausibility"] =
             json{{"max_disp_over_bbox_diag",
                   measurable ? json(round_nd(ratio, 6)) : json(nullptr)},
                  {"bbox_diag_mm", measurable ? json(round_nd(bbox_diag, 6))
                                              : json(nullptr)},
-                 {"flag", implausible ? "implausible" : "ok"}};
+                 {"flag", implausible ? "implausible" : unheld ? "suspect" : "ok"}};
+        if (unheld) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
+        }
         if (implausible) {
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();

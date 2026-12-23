@@ -550,8 +550,7 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 | Cure stress and safety factor, cooling first and then load | Separate laminate theory, 200 random stacks | none to 13 digits; 52 of the 200 fail from cooling alone, and the tool says so |
 | Stated rounding error of the 3-D solve | Same part at four or five places in space, 36 cases of five shapes | the real change was always below the stated error, by a factor of 1.3 or more |
 | "Quasi-isotropic carbon epoxy" limit, 75 MPa | Separate search over every load direction, in plane and bending | lowest first-ply failure 75.2 MPa |
-| OpenFOAM drag, sphere at Re 10 000 | Experiment, about 0.47 | 0.33, 0.38, 0.53 on three finer meshes: 30 % low to 12 % high, not settled |
-| OpenFOAM drag, cube at Re 10 000 | Experiment, about 1.05 | 1.70, 1.74, 1.71: 61 to 66 % high, and refining does not help |
+| OpenFOAM drag | See [Airflow](#airflow) | |
 
 At a single hot spot two programs can differ much more than the rms figure: on one bracket the peak
 was 35.0 MPa here and 29.3 in CalculiX. Refining the mesh gave 32 to 35.
@@ -579,7 +578,7 @@ Found in the second round, and fixed:
 | Fatigue | A load cycled −1 to 0 got no mean-stress penalty, though it is the same cycle as 0 to 1 |
 | Large models, Linux | A factor past 2³¹ entries (about 1.4 million unknowns in a solid) crashed the program |
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
-| Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment. It is not |
+| Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
 
 ### Electromagnetics
 
@@ -675,6 +674,54 @@ a measured board, and openEMS has not been run on Windows.
 | Inverted-F antenna | No usable resonance near the target |
 | Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
 | Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
+
+### Airflow
+
+Two solvers share the work by Reynolds number, which is speed times width divided by viscosity. The built-in wind
+tunnel (a lattice-Boltzmann method) is for slow, small or viscous flow. OpenFOAM is for ordinary speeds; it is a separate
+program that setup installs.
+
+**Built-in wind tunnel.** All cases, references and failed attempts are in
+[WIND_TUNNEL.md](../reference/WIND_TUNNEL.md).
+
+| Check | Reference | Result |
+|---|---|---|
+| Decaying vortices, 16, 32 and 64 cells | Exact | 2.5, 0.63 and 0.16 %: second order, as the method predicts |
+| Force on a body | Momentum lost by the air | within 0.1 % |
+| Drag of a sphere (Re 1 to 1000), a cube (Re 5 to 200) and a long cylinder (Re 100) | Published correlations; one published value for the cylinder | -3.9 to +9.4 % |
+| The same through the tool, on the cells it picks itself: sphere Re 0.64 to 50, cube Re 5 to 50 | Schiller and Naumann; Saha | +1.2 to +5.6 % |
+| Drag of two spheroids and a round-ended rod at five angles, Re 10 to 1000 | Published fits to another lattice-Boltzmann program | -5.8 to +11.8 %. At Re 1000, 6 of the 15 positions were refused and have no number |
+| Lift of the same shapes | same | -14.3 to +12.7 %. Two formulas agree for one shape; the other two have only this one |
+| Drag of discs facing the stream, Re 10 to 100 | OpenFOAM on a body-fitted mesh | -4.2 to +8.2 % |
+
+Each result states a drag error of at least 15 %. The first version of the label was 10 %; the rod exceeded it, so the rod
+is no independent test of the present one. One published drag formula for the spheroid disagrees by up to 26 %; solving the
+end-on position with OpenFOAM showed that formula to be off there, not the tunnel. Above Reynolds number 1000 the tunnel
+gives no number. At 100 000 its error neither settled nor shrank with smaller cells; between the two nothing was measured.
+
+**OpenFOAM**, steady flow with the k-omega SST turbulence model, coarse preset:
+
+| Shape | Reference | Result | Error the tool states |
+|---|---|---|---|
+| Sphere, Re 10 000 | Fit to measurements, 6 % scatter | Cd 0.432, 3.5 % high | 20 % |
+| Cube, Re 10 000 | Measured, 1.05 | Cd 1.033, 1.6 % low | 24 % |
+| Car body (Ahmed, 25 degree slant), Re 4.2 million | Measured with stilts and near the ground, 0.285 to 0.299; ours has neither | Cd 0.341, 14 to 20 % high | 40 % |
+| Wing, 6:1, 4 degrees, Re 6 million | Calculated from section data and lifting line, not measured | Cd 0.021, 54 % high (35 % of our own value); lift 9 % low | 50 %; the mesh error could not be estimated, and the result says so |
+| Wing, 6:1, NACA 0012, 4.2 and 8.3 degrees, chord Re 3.2 million | Measured, NACA Report 460, read from its graph | Cd 0.018 and 0.040, 27 to 35 % high; lift 4 to 6 % low | none: its Reynolds number on the span lies just outside the checked range |
+| Flat plate 5:1 across the flow | Measured, 1.20 | 25 to 45 % high, did not settle | none |
+
+- **An error is stated only for cases like these**: the same kind of shape, the same preset, and a Reynolds number within a
+  factor of three. Everything else reads "Unchecked". That includes all heat transfer.
+- **No settled answer, no number to rely on.** Long blunt shapes shed vortices that a steady solver cannot follow. Such a
+  result says that it is not settled and gets no error figure.
+- **Lifting shapes read too high** on practical meshes. A NACA 0012 section was 5 to 15 % high at 10 degrees and 25 % high at
+  15 degrees. Stall was not checked for wings.
+- **Flat plates across the flow read too high**, by 12 to 45 % in our runs (10:1 plate 12 and 36 % on two meshes).
+- **The program itself is checked before use.** Channel flow has an exact solution; the installed OpenFOAM must reproduce
+  it in all six directions and with both flow solvers, or it is refused. One public package (conda-forge v2412) fails: it
+  computed 0.55 and 1.10 where 1.008 is right. The official v2412 package and the build that Chudware installs on Linux give 1.007,
+  and their drag for the sphere and the cube agrees within 0.01 %. The car body, the wing and the plates were run on the official
+  package only.
 
 ### Hydraulic circuits and sizing
 
@@ -950,16 +997,16 @@ on a plate with a 3 mm fillet weld on each side.
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
 | Force in each weld, rib pulled off with 8 kN, three meshes | Half of the pull | 1.3 to 2.3 % high |
 | Stress in the weld throat, same cases | Force over throat area | 5 to 7 % high |
-| Force in the pulled weld, rib pushed sideways, 4 elements across | The least that statics allows, 2512 N | 2.7 % below it |
-| The same, 2 elements across | The same | 19 % below it |
+| Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 3, 21 and 20 % above it |
+| Peak stress at a tightened M8 bolt, 4 and 2.5 mm mesh, and 4 mm quadratic | The pressure under its head, 167 MPa | 15 % and 7 % below, 10 % above |
+| Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 8 % and 6 % below, 5 % above |
 
 The bolt takes less when the pull is applied away from it. On the same rings, a pull near the outer edge gave
 the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
 
-A force below that least value is an open fault. Contact reaches up to one element past the edge of a part, so the
-rib finds support beside itself. Use at least 4 elements across a part that is bent. A finer mesh is not enough for
-tipping: a 6 mm wide block that tips above 100 N still counted as standing at 115 N, with 2, 4 and 6 elements across.
-Check tipping by hand. The results say both.
+Use at least 4 elements across a part that is bent. The 8 mm rib with 8 mm linear elements read half of the hand
+value. A weld on a part with only one linear element through it does not get a pass. A study with bolts is not checked
+for tipping: check that by hand. The results say both.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
 along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
@@ -1029,8 +1076,8 @@ How far each solver can be relied on today:
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
 | Pipe flow | Compared with correlations only: straight pipe 2 to 10 % low, one 90° bend loss 65 % high | Estimates. Use published loss data for sizing |
-| External airflow (LBM) | Sphere drag 23 % high; viscosity is limited, so the real Reynolds number is not reached | Comparing shapes only. Not for drag or lift values |
-| OpenFOAM external airflow | Sphere and cube against experiment, section 4 | Comparing shapes. Drag of blunt shapes is wrong by tens of percent; streamlined shapes not measured |
+| Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
+| OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |
 | Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
 | Waveguide modes | Analytic cutoffs | Rectangular guides, design work. Round guides need 160 cells or more |
 | Trace impedance, board check (2D field solver) | Exact theory, other vendors' tools | Design work within E1 to E4. The laminate's real permittivity is the main error: ask the fab, and order a test coupon if it matters |
@@ -1106,6 +1153,10 @@ core/build-occt-linux/bin/test_fea_verification
 python -m pytest services/sim/test_solver_proofs.py
 python -m pytest services/sim/test_independent_references.py   # the CalculiX part needs ccx
 python -m tools.foam_validation                                # needs OpenFOAM
+core/build-occt-linux/bin/test_wind_tunnel                     # built-in wind tunnel, exact flows
+core/build-occt-linux/bin/tunnel_study                         # its drag table; add holdout or fast; hours on a CPU
+python -m benchmarks.openfoam.axisymmetric                     # body-fitted references for it; needs OpenFOAM
+python -m pytest services/sim/test_foam_runner.py              # OpenFOAM against the exact channel flow
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
 core/build-occt-linux/bin/test_structural                      # frames and member checks

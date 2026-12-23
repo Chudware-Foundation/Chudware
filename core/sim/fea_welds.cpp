@@ -463,9 +463,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                         "The metal beside a weld keeps its stiffness and gets the yield strength of welded metal.",
                         "The stress and warping that a weld leaves as it cools are not included."};
     if (any_ties) assumptions.push_back("Each weld ties the parts along its line.");
-    if (any_ties) assumptions.push_back("Contact reaches up to one mesh element past the edge of a part. This study "
-                                           "cannot show that a part tips over: check tipping by hand. Use at least 4 elements across a "
-                                           "part that bends.");
+    if (any_ties) assumptions.push_back("Use at least 4 elements across a part that bends.");
     if (estimated) assumptions.push_back("The strength beside the welds is an estimate for this metal, not a tested value.");
     json not_checked = json::array();
     if (any_ties) not_checked.push_back("a weld on one side only being bent open");

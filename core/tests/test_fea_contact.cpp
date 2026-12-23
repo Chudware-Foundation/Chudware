@@ -1242,6 +1242,162 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
 // the contact (the interface IS the load path, fraction ~ 1), once with the pad's
 // own seat face fixtured too, so both bodies are grounded independently and the
 // interface is a redundant parallel spring.
+#ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
+    using nlohmann::json;
+    const Mesh m = stacked_boxes(0.0);
+    double top = 0.0;
+    for (size_t i = 2; i < m.points.size(); i += 3) top = std::max(top, m.points[i]);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    // Weight on a slope, seen from the slope: the load tilts by the slope angle.
+    const auto rest_on = [&](double degrees) {
+        const double a = degrees * M_PI / 180.0;
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0)})},
+             {"loads", json::array({json{{"faces", faces(top)}, {"type", "force"},
+                 {"vector", {4000.0 * std::sin(a), 0, -4000.0 * std::cos(a)}}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}}});
+    };
+    const json flat = rest_on(0.0);
+    INFO(flat.dump());
+    REQUIRE(flat["ok"] == true);
+    CHECK(flat["plausibility"]["flag"] == "ok");
+    CHECK(flat["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
+    const json slight = rest_on(4.0);  // sin = 7.0 %: answered, with a warning
+    INFO(slight.dump());
+    REQUIRE(slight["ok"] == true);
+    CHECK(slight["plausibility"]["flag"] == "suspect");
+    CHECK(slight["warnings"].dump().find("contact_unheld") != std::string::npos);
+    const json slope = rest_on(10.0);  // sin = 17.4 %
+    INFO(slope.dump());
+    REQUIRE(slope["ok"] == false);
+    CHECK(slope["error"].get<std::string>().find("not held against this load") != std::string::npos);
+    CHECK(slope["contact"]["load_path"]["unsupported_fraction"].get<double>() ==
+          doctest::Approx(std::sin(M_PI / 18.0)).epsilon(0.02));
+}
+
+TEST_CASE("contact: support ends at the edge of the part, so a block tips when it should") {
+    using nlohmann::json;
+    // A 6 mm wide block on a wider floor. A downward load F off centre by e tips it once
+    // e passes half the width, however the two meshes meet.
+    const double width = 6.0, F = 1000.0;
+    for (const int across : {1, 2, 4})
+        for (const int floor_n : {10, 7}) {  // 3 mm floor elements match 2 across; 7 match nothing
+            const bool turned = floor_n == 7;  // 30 degrees, so nothing lines up with the axes
+            CAPTURE(across);
+            CAPTURE(floor_n);
+            Mesh m;
+            add_box(m, floor_n, 4, 2, 0.0, 0.0, 0.0, 30.0, 12.0, 6.0);
+            add_box(m, across, 4, 3, 12.0, 0.0, 6.0, width, 12.0, 12.0);
+
+            ContactCandidateOptions options;
+            options.max_gap_mm = 0.1;
+            const auto set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+            REQUIRE(set.error.empty());
+            REQUIRE_FALSE(set.springs.empty());
+            for (const auto& s : set.springs) {
+                // `opening` ends with the node the pair was found from: the force acts there.
+                const double x = m.points[s.opening.back().first * 3];
+                CHECK(x > 12.0 - 0.1);
+                CHECK(x < 12.0 + width + 0.1);
+            }
+
+            std::vector<int> fixed = nodes_at_z(m, 0.0), left, right;
+            for (int i : nodes_at_z(m, 18.0)) {
+                if (std::abs(m.points[i * 3] - 12.0) < 1e-9) left.push_back(i);
+                if (std::abs(m.points[i * 3] - 12.0 - width) < 1e-9) right.push_back(i);
+            }
+            for (std::size_t i = 0; turned && i < m.points.size(); i += 3) {
+                const double x = m.points[i], y = m.points[i + 1], c = std::sqrt(0.75);
+                m.points[i] = c * x - 0.5 * y;
+                m.points[i + 1] = 0.5 * x + c * y;
+            }
+            const auto turned_set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+            CHECK(turned_set.springs.size() == set.springs.size());
+            const auto lean = [&](double share) {  // e as a share of the tipping limit
+                std::vector<double> loads(m.points.size(), 0.0);
+                for (int i : right) loads[i * 3 + 2] = -0.5 * F * (1.0 + share) / right.size();
+                for (int i : left) loads[i * 3 + 2] = -0.5 * F * (1.0 - share) / left.size();
+                FeaContactOptions solver;
+                solver.max_iterations = 100;
+                solver.interface_h_mm = set.interface_h_mm;
+                FeaContactReport report;
+                const auto r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed,
+                    loads, 4, {}, turned_set.springs, solver, report);
+                if (!r.ok) CHECK(r.error.find("tips over") != std::string::npos);
+                return r.ok && report.converged && r.max_disp_mm < 1.0;
+            };
+            CHECK(lean(0.0));
+            CHECK(lean(0.9));
+            CHECK_FALSE(lean(1.05));
+            CHECK_FALSE(lean(1.7));
+        }
+}
+
+TEST_CASE("contact: a part that overhangs its seat is held only where the seat is") {
+    Mesh m;
+    add_box(m, 3, 3, 2, 0.0, 0.0, 0.0, 20.0, 20.0, 10.0);
+    add_box(m, 5, 3, 2, 11.0, 0.0, 10.0, 30.0, 20.0, 10.0);  // 9 of its 30 mm rest on the seat
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    const auto set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(set.error.empty());
+    REQUIRE_FALSE(set.springs.empty());
+    for (const auto& s : set.springs) {
+        const double x = m.points[s.opening.back().first * 3];
+        CHECK(x > 11.0 - 0.1);
+        CHECK(x < 20.0 + 0.1);
+    }
+}
+
+TEST_CASE("contact: a loose part is not hidden by the other parts of the study") {
+    using nlohmann::json;
+    // Two separate stacks, each a fixed base with two boxes bonded together resting on it.
+    Mesh m;
+    for (const double x : {0.0, 40.0})
+        for (const double z : {0.0, 10.0, 20.0}) add_box(m, 3, 3, 2, x, 0.0, z, 20.0, 20.0, 10.0);
+    const auto faces = [&](double z, double from, double to) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] > from && m.points[i * 3] < to)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto push = [&](std::array<double, 3> first, std::array<double, 3> second) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0, -1.0, 61.0)})},
+             {"loads", json::array({
+                 json{{"faces", faces(30.0, -1.0, 21.0)}, {"type", "force"}, {"vector", first}},
+                 json{{"faces", faces(30.0, 39.0, 61.0)}, {"type", "force"}, {"vector", second}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}},
+             {"interfaces", {{"bonded", {{2, 3}, {5, 6}}}, {"contact", {{1, 2}, {4, 5}}},
+                             {"default", "free"}}}});
+    };
+    const json held = push({0, 0, -4000}, {0, 0, -200});
+    INFO(held.dump());
+    REQUIRE(held["ok"] == true);
+    CHECK(held["plausibility"]["flag"] == "ok");
+    // Equal and opposite sideways pushes: the leftovers cancel in the sum of both stacks.
+    const json opposed = push({700, 0, -4000}, {-700, 0, -4000});
+    INFO(opposed.dump());
+    CHECK(opposed["ok"] == false);
+    // A small part that slides beside one that carries twenty times its load.
+    const json small = push({0, 0, -4000}, {35, 0, -200});
+    INFO(small.dump());
+    CHECK(small["ok"] == false);
+    CHECK(small["contact"]["load_path"]["unsupported_fraction"].get<double>() > 0.1);
+}
+#endif
+
 TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     const double gap = 0.35, pad = 4.0;
     Mesh m = seated_pad(/*plate_n=*/20, /*pad_n=*/8, gap, pad);
@@ -1337,6 +1493,31 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     CHECK(miss.load_fraction == doctest::Approx(9.9 / 1500.0).epsilon(1e-6));
     CHECK(miss.load_fraction < chudware::sim::kMinLoadFraction);
     CHECK(miss.reason == miss.load_path_note);
+
+    // ── Most of the load crosses, but the body is still free to slide ───────────
+    chudware::sim::ContactResolution loose = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        loose, held_rep.active_pairs, 0.88 * F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(loose, F, 0.88 * F,
+                                                    /*held_by_contact_only=*/true, {0.12, 0.12});
+    CHECK(loose.load_fraction > chudware::sim::kMinLoadFraction);
+    CHECK_FALSE(loose.contact_carries_load);
+    CHECK_FALSE(loose.pressure_reliable);
+    CHECK_FALSE(loose.resolved);
+    CHECK(loose.reason.find("not held against this load") != std::string::npos);
+    chudware::sim::ContactResolution doubtful = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        doubtful, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, {0.06, 0.0});
+    CHECK(doubtful.resolved);
+    CHECK_FALSE(doubtful.pressure_reliable);
+    CHECK(doubtful.load_path_note.find("doubtful") != std::string::npos);
+    chudware::sim::ContactResolution levered = res;  // a pin held only by its bore
+    chudware::sim::fea_contact_resolution_after_solve(
+        levered, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(levered, F, F, true, {0.03, 0.001});
+    CHECK(levered.pressure_reliable);
+    CHECK(levered.load_path_note.empty());
 
     std::printf("(j) seated pad: pad held by contact -> %.1f N of %.0f N crosses "
                 "(fraction %.3f, %d active pairs) reliable=%d; both bodies grounded "
@@ -2327,6 +2508,21 @@ TEST_CASE("welds: a rib welded on both sides is not judged on the peak at the ot
     }
 }
 
+TEST_CASE("welds: a rib pushed sideways pulls on its weld as hard as statics asks") {
+    // The rib can only push on the plate within its own 6 mm. So the pulled weld carries at least
+    // 500 x 30 / 6 = 2500 N upward, and half of the 500 N sideways: 2512 N.
+    for (const int across : {2, 4, 6}) {
+        const auto out = welded_rib(across, 500, 0, kMildSteel);
+        INFO(across, " elements across: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        double pulled = 0.0;
+        for (const auto& w : out["welds"]["welds"]) pulled = std::max(pulled, w["force_n"].get<double>());
+        MESSAGE(across, " elements across: the pulled weld carries ", pulled, " N");
+        CHECK(pulled > 0.99 * 2512);
+        CHECK(pulled < 1.6 * 2512);
+    }
+}
+
 TEST_CASE("welds: one linear element through the rib is too few for a pass") {
     const auto out = welded_rib(1, 500, 0, kMildSteel);
     INFO(out.value("error", std::string()));
@@ -2387,7 +2583,8 @@ TEST_CASE("welds: a welded assembly that only rests on something still has to be
     // Nothing but friction, which is not modelled, would stop this one from sliding away.
     const auto sliding = run(4000, 1700);
     CHECK(sliding["ok"] == false);
-    CHECK(sliding.value("error", std::string()).find("did not carry the load") != std::string::npos);
+    INFO(sliding.value("error", std::string()));
+    CHECK(sliding.value("error", std::string()).find("not held against this load") != std::string::npos);
 }
 
 TEST_CASE("welds: parts with different meshes pass on force and moment") {

@@ -76,4 +76,12 @@ private:
 bool spawnDetached(const std::string& exe, const std::string& arg, std::string& err,
                    const std::atomic<bool>* cancelled = nullptr);
 
+// True while the daemon this process last spawned is still running. An installed hostd
+// checks its payload before it takes the lock and binds, which can take minutes on a slow
+// disk; a second one started meanwhile only repeats that check on the same disk.
+bool spawnedDaemonRunning();
+
+// True while a daemon holds the instance lock for `key`. Never takes the lock over.
+bool instanceLockHeld(const std::string& key);
+
 }  // namespace chudware_ipc

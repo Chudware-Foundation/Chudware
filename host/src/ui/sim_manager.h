@@ -300,6 +300,7 @@ struct Study {
     int nNodes = 0, nElems = 0, nDof = 0;  // mesh / system size from the last run
     std::vector<float> freqs;       // modal natural frequencies (Hz)
     double dragN = 0, cd = 0, frontalMm2 = 0;  // parsed CFD numbers for the metric table
+    std::string dragError;          // the solver's stated drag error as shown, or "Unchecked"
     // Extended flow results: full force/coefficient set + legend ranges (transient).
     double liftN = 0, sideN = 0, cl = 0, ld = 0, reynolds = 0, refAreaMm2 = 0;
     double cpMin = 0, cpMax = 0, vmaxMps = 0;  // legend ranges for the Cp / velocity plots
@@ -572,11 +573,14 @@ public:
     // Scripted-shot helper: set the selected motion study's dimensional sweep.
     void configureActiveMotion(AppState& st, float start, float stop, int steps);
     // Scripted-shot helper (CHUDWARE_SHOT=flow): set the active flow study's fluid / angles / resolution.
-    void configureActiveFlow(AppState& st, int fluid, float aoaDeg, float sideslipDeg, int preset);
+    void configureActiveFlow(AppState& st, int fluid, float aoaDeg, float sideslipDeg, int preset,
+                             float refAreaMm2 = 0.0f, float speedMps = 10.0f);
     // True when the selected flow study has a successful numeric result.  The fast
     // C++ LBM route may legitimately have no contour overlay, so scripted/live
     // verification must not equate "no colormap" with solver failure.
     bool flowHasResult() const;
+    // The Fast solver refused the selected flow study as too fast for it: OpenFOAM is offered.
+    bool openfoamOffered() const { return !openfoamOfferFor_.empty() && openfoamOfferFor_ == activeStudyId(); }
 
     // ---- topology (human UI + scripted scenarios share these) ----
     // Deep-merge `patch` into the SELECTED topology study (objects merge recursively, arrays and
@@ -920,6 +924,12 @@ private:
     bool capsInflight_ = false;
     double capsRetryT_ = 0.0;         // when a failed check is asked again
     nlohmann::json caps_;             // cached sim_caps payload
+    std::string openfoamOfferFor_;    // study the Fast solver just refused as too fast for it
+    std::pair<std::string, std::string> openfoamStartFor_; // document and study of a taken offer
+    void takeOpenfoamOffer(AppState& st);
+    void startOpenfoamWhenSaved(AppState& st);             // starts it, or says why it cannot
+    // Why airflow cannot run on OpenFOAM now; "" when it can.
+    std::string openfoamBlocker() const;
     unsigned toolSetupSteps_ = 0;     // AppState::toolSetupSteps at the last two probes
     bool thermalCfdCapabilityKnown_ = false;
     bool thermalCfdCapabilityAvailable_ = false;

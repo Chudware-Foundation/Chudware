@@ -226,7 +226,12 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
-  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  as a mechanism, and so is a part that can slide or turn: contact.load_path.
+  unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
+  they alone hold and unsupported_along_load the part of it along the load (warned above
+  0.05 or 0.005, refused above 0.10 or 0.01). Support ends at the edge of the seat: a load past
+  it is refused as tipping over. Press the part onto the faces it rests on, or fix the
+  direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
   Model the holes, not the bolts, and size them first with bolt_select. {"face": the hole's
@@ -268,28 +273,34 @@ HUMAN HYDRAULICS (Simulate -> Hydraulics):
   Positions persist in params.layout3d; moving a component preserves simulation results.
   Agents share that layout through hydraulic_layout_3d. Glyphs are not manufactured CAD.
 
-run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assembly.
-  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag (N), lift (N), Cd, frontal
-  area, and Reynolds number. Coarse grid by default — a directional estimate, raise `cells`
-  for more resolution.
-  CONVENTIONS (Z-up): freestream +X, lift +Z, span Y; +aoa pitches nose up. `reynolds`/`cd`
-  use the part's LONGEST span as reference length (reported as `ref_length_mm`).
-  TRUST THE DIAGNOSTICS: the result reports `voxel_mm` / `min_feature_voxels` (thin features
-  under ~8 voxels are unresolved → lift reads ~0, a `warning` is set — raise `cells` or run the
-  thin part alone) and `converged` / `residual` (a non-converged run is under-iterated, not
-  physically zero). For heavy runs pass background=True and poll get_job(job_id).
+run_cfd_flow(velocity, aoa, fluid) — built-in LBM tunnel for slow, small or viscous external flow.
+  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag, lift and side force (N), Cd,
+  frontal area, moments about the origin and Reynolds numbers.
+  RANGE: proven up to Reynolds number 1000 on the part's width (air: 0.3 m/s on 50 mm). Above it
+  the tool returns ok:false, code "outside_proven_range", no force, and next_actions with the
+  run_cfd_accurate call (or that OpenFOAM is missing). Never report a guess in its place.
+  CONVENTIONS (Z-up): freestream +X, lift +Z, side and span Y; +aoa pitches nose up.
+  `drag_error_pct` is the expected drag error (at least 15%; lift is no better), `grid_change_pct` the change from a
+  coarser grid. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
+  background=True and poll get_job(job_id). Flow inside a pipe or duct: run_pipe_flow.
 
 run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
-  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
-  12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows and Linux; on Linux a copy the user already has is used first (sourced env / system /
-  user-space conda env). If absent the tool returns an honest {ok:false} with what to do. Runs for
+  subprocesses (GPL isolation — never linked). The solver for ordinary speeds,
+  where run_cfd_flow refuses. Solves in free air on two meshes and returns
+  cd_error, the total drag error: cd_mesh_error (-1 = could not be estimated) plus
+  cd_model_error, which covers the worst comparable case checked against a reference. Both are -1
+  = unchecked for a kind of shape, preset or Reynolds number that was not compared: say so when
+  you quote that drag. settled=false (then converged=false and every
+  error -1) means the steady solver found no converged answer, common for long blunt shapes: do
+  not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
+  shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
+  Chudware's setup installs OpenFOAM on Windows and Linux by itself; a build that
+  fails an exact-flow check is refused (some published packages compute wrong forces). If none
+  is ready the tool returns {ok:false} with the reason. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
-  path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
-  Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
+  path). preset coarse|medium|fine|xfine. Refine while cd_mesh_error matters, and confirm a
+  decision with test data. Conjugate-heat-transfer variant (steady chtMultiRegionSimpleFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid
   volumetric heat sources (board + components handoff).
@@ -359,15 +370,14 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   ECAD → CHT airflow (LIVE, coupling ecad_to_cht): when the convection PRESETS
   aren't enough (enclosures, fans), ecad_airflow_handoff(inlet_mps=…, inlet_temp_c=…,
   enclosure={"clearance_mm":10,"wall_mm":2}?) exports the board slab + every POWERED
-  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionFoam via
+  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionSimpleFoam via
   the multi-solid CHT seam (per-region volumetric heat sources; optional passive
   4-wall enclosure duct open along the flow axis), mapping per-region mean/peak °C back
   to component refs. ecad_verify_airflow() then answers "was the film-coefficient
   assumption sane?" — a per-component preset-h vs CHT rise deviation table with
   guidance + an effective-h re-run suggestion whenever the preset was OPTIMISTIC.
   Without OpenFOAM the handoff degrades honestly (skipped:true + full envelope) and
-  offers the LBM wind tunnel as a qualitative-flow ADVISORY, clearly labeled
-  NON-THERMAL. Budget: even the 'coarse' preset is minutes of meshing + solving.
+  names the LBM wind tunnel as a NON-THERMAL advisory (creeping to Reynolds number 1000 only). Budget: even the 'coarse' preset is minutes of meshing + solving.
   ECAD → structural FEA (LIVE): ecad_vibe_check(band_lo_hz=20, band_hi_hz=2000,
   psd_breakpoints=…, mount_holes=…) — vibration reliability screen of the mounted board:
   reuses the ecad_thermal_handoff fused board+components solid with a mass-corrected effective

@@ -577,7 +577,7 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
               {"drag_trace", s.dragTrace}, {"drag_stride", s.dragTraceStride}};
     if (std::find(s.flowFields.begin(), s.flowFields.end(), "temperature") == s.flowFields.end())
       result.update(json{{"drag_n", s.dragN}, {"lift_n", s.liftN}, {"side_n", s.sideN},
-                     {"cd", s.cd}, {"cl", s.cl}});
+                     {"cd", s.cd}, {"cl", s.cl}, {"drag_error", s.dragError}});
   } else {
     if (s.resultSummary.is_object()) result["summary"] = s.resultSummary;
     if (!s.freqs.empty()) result["freqs_hz"] = s.freqs;
@@ -1396,6 +1396,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.liftN = p.liftN;
           s.sideN = p.sideN;
           s.cd = p.cd;
+          s.dragError = p.dragError;
           s.cl = p.cl;
           s.ld = p.ld;
           s.reynolds = p.reynolds;

@@ -39,7 +39,9 @@ public:
         // as params.user = {id, display} when userId is non-empty.
         std::string userId;
         std::string userDisplay;
-        int spawnBudgetMs = 15000;        // total connect-or-spawn budget
+        // How long a daemon that is still starting is waited for. One that ends before it
+        // answers is reported at once, unless another daemon holds the instance lock.
+        int spawnBudgetMs = 15000;
         bool allowSpawn = true;           // false = attach-only (never spawn)
         // Private lanes nobody drains (engine_backend's simulation connection): drop every
         // push the caller does not consume live instead of queueing it for drainEvents().

@@ -67,6 +67,25 @@ struct UnionFind {
 // interface stays a single direction whatever its triangulation.
 constexpr double kSameDirection = 0.98;
 
+// How far outside a facet, in its own barycentric coordinates, a point still lies on it.
+constexpr double kOnFacet = 0.02;
+
+// Does the line through `p` along `n` meet the facet?
+bool facet_covers(const std::vector<double>& points, const std::array<int, 3>& facet,
+                  const double p[3], const double n[3]) {
+    const auto at = [&](int k) {
+        const double* q = &points[static_cast<std::size_t>(facet[static_cast<std::size_t>(k)]) * 3];
+        return Eigen::Vector3d(q[0], q[1], q[2]);
+    };
+    const Eigen::Vector3d o = at(0), a = at(1) - o, b = at(2) - o, line(n[0], n[1], n[2]);
+    const Eigen::Vector3d normal = a.cross(b);
+    const double across = normal.dot(line);
+    if (!(std::abs(across) > 0.1 * normal.norm())) return false;
+    const Eigen::Vector3d q = Eigen::Vector3d(p[0], p[1], p[2]) - o;
+    const double u = q.cross(b).dot(line) / across, v = a.cross(q).dot(line) / across;
+    return u >= -kOnFacet && v >= -kOnFacet && u + v <= 1.0 + kOnFacet;
+}
+
 void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area,
                    double pressure_area) {
     for (NodeDir& d : dirs) {
@@ -356,6 +375,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     // feature, and a mid node placed on it does not make the element smaller.
     std::vector<double> node_surface_h(static_cast<std::size_t>(n_nodes), 0.0);
     std::vector<int> node_surface_faces(static_cast<std::size_t>(n_nodes), 0);
+    std::vector<std::array<int, 3>> facets;
+    std::vector<std::vector<int>> node_facets(static_cast<std::size_t>(n_nodes));
     for (int e = 0; e < n_el; ++e) {
         const int* el = &tets[static_cast<std::size_t>(e) * stride];
         for (int f = 0; f < n_faces; ++f) {
@@ -402,6 +423,12 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 for (int i = 0; i < 3; ++i) fn[3 + i] = el[kTetFaceMids[f][i]];
                 n_fn = 6;
             }
+            for (int t = 1; t < fk - 1; ++t) {
+                for (int i = 0; i < n_fn; ++i)
+                    node_facets[static_cast<std::size_t>(fn[i])].push_back(
+                        static_cast<int>(facets.size()));
+                facets.push_back({cn[0], cn[t], cn[t + 1]});
+            }
             const double share = area / static_cast<double>(n_fn);
             double edge_sum = 0.0;
             for (int i = 0; i < fk; ++i) {
@@ -446,7 +473,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     // separated by max_gap_mm along the NORMAL but their nodes are a node spacing apart
     // LATERALLY, so a plain 3D max_gap_mm ball would find nothing on any real mesh. A
     // candidate must satisfy both separately: |gap| <= max_gap_mm along n̂, and a lateral
-    // offset within one element.
+    // offset within one element. The node must also face the other body's surface itself,
+    // not just a node near its edge.
     const double lateral_tol = out.char_len_mm;
     const double radius = options.max_gap_mm + lateral_tol;
     const double cell = std::max(radius, 1e-6);
@@ -461,8 +489,27 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     for (int i : surface)
         grid[cell_key(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])].push_back(i);
 
+    // Does the surface around node `partner` cover point `p`, seen along `n`? A point beside
+    // the other body is not held by it: that support would reach past the body's own edge.
+    const auto covered = [&](const double p[3], const double n[3], int partner) {
+        const std::vector<int>& around = node_facets[static_cast<std::size_t>(partner)];
+        for (int f : around)
+            if (facet_covers(points, facets[static_cast<std::size_t>(f)], p, n)) return true;
+        for (int f : around)
+            for (int corner : facets[static_cast<std::size_t>(f)])
+                for (int g : node_facets[static_cast<std::size_t>(corner)])
+                    if (facet_covers(points, facets[static_cast<std::size_t>(g)], p, n)) return true;
+        return false;
+    };
     std::map<std::array<int, 2>, int> group_of;
     std::map<std::array<int, 2>, char> paired;  // (min node, max node) dedupe
+    const auto on_edge = [&](int node) {
+        const auto& dirs = node_dirs[static_cast<std::size_t>(node)];
+        for (const NodeDir& p : dirs)
+            for (const NodeDir& q : dirs)
+                if (p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] <= 0.5) return true;
+        return false;
+    };
     struct Best {
         double score = 0.0;
         int node = -1;
@@ -529,8 +576,12 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 }
         for (const auto& kv : best) {
             const Best& b = kv.second;
+            if (!covered(pi, dirs_i[static_cast<std::size_t>(b.dir)].n, b.node)) continue;
+            // Each two nodes pair once, except beside an edge: the push acts at the node that
+            // found the pair, and the seat must reach the edge itself.
             const std::array<int, 2> dedupe{std::min(i, b.node), std::max(i, b.node)};
-            if (!paired.emplace(dedupe, 1).second) continue;
+            const bool beside = b.score - b.gap * b.gap > 1e-4 * out.char_len_mm * out.char_len_mm;
+            if (!paired.emplace(dedupe, 1).second && !(beside && on_edge(i))) continue;
             const int cj = out.component[static_cast<std::size_t>(b.node)];
             // ── The gap the physics uses: the CAD surfaces', not the facets' ────
             // The PAIRING stays a mesh question (which nodes face each other, and
@@ -631,13 +682,6 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 }
             }
             out.support_normals.push_back(support);
-            const auto on_edge = [&](int node) {
-                const auto& dirs = node_dirs[static_cast<std::size_t>(node)];
-                for (const NodeDir& p : dirs)
-                    for (const NodeDir& q : dirs)
-                        if (p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] <= 0.5) return true;
-                return false;
-            };
             out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
             facet_gaps.push_back(b.gap);
             analytic_gaps.push_back(measured_on_cad);
@@ -970,7 +1014,8 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only) {
+                                      bool held_by_contact_only,
+                                      const ContactUnsupported& unsupported) {
     resolution.applied_load_n = applied_load_n;
     resolution.carried_load_n = carried_load_n;
     resolution.load_fraction = 0.0;
@@ -1010,9 +1055,24 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         return;
     }
     resolution.load_fraction = carried_load_n / applied_load_n;
-    resolution.contact_carries_load = resolution.load_fraction >= kMinLoadFraction;
-    if (resolution.contact_carries_load) return;
-    std::snprintf(
+    resolution.unsupported = unsupported;
+    const auto over = [&](const ContactUnsupported& limit) {
+        return unsupported.total > limit.total || unsupported.along_load > limit.along_load;
+    };
+    const bool held = !over(kMaxUnsupported);
+    resolution.contact_carries_load = held && resolution.load_fraction >= kMinLoadFraction;
+    if (resolution.contact_carries_load && !over(kWarnUnsupported)) return;
+    if (!held || resolution.contact_carries_load) std::snprintf(
+        text, sizeof(text),
+        "a body held only by contact %s held against this load: the contact pushes leave "
+        "%.3g %% of it unbalanced (%.3g %% along the load itself), so without friction the "
+        "body slides or turns and its displacement and stress %s. Press it onto the faces it "
+        "rests on, or raise max_gap_mm to reach the face it moves toward. If something else "
+        "holds it in the real assembly, model that: bolts=[...], a fixture, or a bonded "
+        "interface. Friction is not modelled",
+        held ? "may not be" : "is not", 100.0 * unsupported.total,
+        100.0 * unsupported.along_load, held ? "are doubtful" : "mean nothing");
+    else std::snprintf(
         text, sizeof(text),
         "the contact did not carry the load: %.4g N of the %.4g N applied to the "
         "body(ies) held only by this interface crossed it (%.3g %%, bar %.0f %%). A "
@@ -1026,7 +1086,7 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         100.0 * kMinLoadFraction);
     resolution.load_path_note = text;
     resolution.pressure_reliable = false;
-    if (resolution.resolved) {
+    if (resolution.resolved && !resolution.contact_carries_load) {
         resolution.reason = resolution.load_path_note;
         resolution.resolved = false;
     }

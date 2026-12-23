@@ -1401,6 +1401,50 @@ struct ContactPair {
     std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
 };
 
+// What is left of `load` after the best pushes x >= 0 in A x = load (Lawson-Hanson; the
+// columns of A have length 1). 0 when it does not settle, so that nothing is refused on it.
+double unbalanced_by_pushes(const Eigen::MatrixXd& A, const Eigen::VectorXd& load) {
+    std::vector<Eigen::Index> used;
+    Eigen::VectorXd x = Eigen::VectorXd::Zero(A.cols()), left = load;
+    for (Eigen::Index round = 0; round < 30 * A.rows(); ++round) {
+        Eigen::VectorXd gain = A.transpose() * left;
+        for (Eigen::Index j : used) gain(j) = 0.0;
+        Eigen::Index next = 0;
+        if (A.cols() == 0 || gain.maxCoeff(&next) <= 1e-9 * load.norm()) return left.norm();
+        used.push_back(next);
+        while (!used.empty()) {
+            Eigen::MatrixXd part(A.rows(), static_cast<Eigen::Index>(used.size()));
+            for (std::size_t i = 0; i < used.size(); ++i)
+                part.col(static_cast<Eigen::Index>(i)) = A.col(used[i]);
+            const Eigen::VectorXd best = part.colPivHouseholderQr().solve(load);
+            double step = 1.0;
+            for (std::size_t i = 0; i < used.size(); ++i) {
+                const double now = x(used[i]), to = best(static_cast<Eigen::Index>(i));
+                if (to <= 0.0) step = std::min(step, now > to ? now / (now - to) : 0.0);
+            }
+            std::vector<Eigen::Index> kept;
+            for (std::size_t i = 0; i < used.size(); ++i) {
+                double& at = x(used[i]);
+                at += step * (best(static_cast<Eigen::Index>(i)) - at);
+                if (at > 1e-12 * load.norm()) kept.push_back(used[i]);
+                else at = 0.0;
+            }
+            const bool done = kept.size() == used.size();
+            used.swap(kept);
+            if (done) break;
+        }
+        left = load - A * x;
+        if (left.norm() <= 1e-9 * load.norm()) return left.norm();
+    }
+    return 0.0;
+}
+
+constexpr const char* kTipsOver =
+    "fea_static: this part is not held against this load: it tips over or slides away. "
+    "Contact can only push, and no pushes from the surfaces that touch it balance the load. "
+    "Move the load over the seat, widen the seat, or model the bolts, fixture or bond that "
+    "really hold the part.";
+
 // How far the pair's two sides moved apart, all three components.
 template <class Motion>
 std::array<double, 3> pair_opening(const ContactPair& cp, const Motion& u) {
@@ -2590,6 +2634,87 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             prof.note("contact seed: %d of %d pair(s) start active — %s", n_seeded,
                       n_pairs, seed_rung);
+
+            // Statics first: a part that only contact holds tips when no set of pushes balances
+            // its load, however the solve ends. Parts that lean on each other are judged
+            // together. Each push may lean 10 % sideways, the leftover a study may have.
+            std::vector<int> group_parent = base_parent;
+            std::set<int> held = fixed_roots;
+            for (int d : roller_dofs) held.insert(uf_find(base_parent, d / 3));
+            const auto is_free = [&](int node) { return !held.count(uf_find(base_parent, node)); };
+            for (const ContactPair& cp : pairs)
+                if (is_free(cp.a) && is_free(cp.b)) uf_unite(group_parent, cp.a, cp.b);
+            std::map<int, std::vector<const ContactPair*>> groups;
+            if (bolts.empty())
+                for (const ContactPair& cp : pairs)
+                    if (is_free(cp.a) || is_free(cp.b))
+                        groups[uf_find(group_parent, is_free(cp.a) ? cp.a : cp.b)].push_back(&cp);
+            for (const auto& [group, touching] : groups) {
+                struct Part { int row; Eigen::Vector3d low, high; };
+                std::map<int, Part> parts;
+                for (const ContactPair* cp : touching)
+                    for (const auto& [node, weight] : cp->opening) {
+                        if (!is_free(node)) continue;
+                        const Eigen::Vector3d x = node_pt(node);
+                        const auto it = parts.try_emplace(uf_find(base_parent, node),
+                            Part{static_cast<int>(parts.size()) * 6, x, x}).first;
+                        it->second.low = it->second.low.cwiseMin(x);
+                        it->second.high = it->second.high.cwiseMax(x);
+                    }
+                const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
+                const Eigen::Index cols = static_cast<Eigen::Index>(touching.size()) * 5;
+                if (rows * cols > 50000000) continue;
+                // Force and moment about the middle of the seat, in units of its half size.
+                const auto add_force = [&](auto&& to, int node, const Eigen::Vector3d& f) {
+                    const auto it = parts.find(uf_find(base_parent, node));
+                    if (it == parts.end()) return;
+                    const Part& part = it->second;
+                    const double size = std::max(0.5 * (part.high - part.low).norm(), 1e-9);
+                    to.template segment<3>(part.row) += f;
+                    to.template segment<3>(part.row + 3) +=
+                        (node_pt(node) - 0.5 * (part.low + part.high)).cross(f) / size;
+                };
+                Eigen::VectorXd load = Eigen::VectorXd::Zero(rows);
+                double total = 0.0;
+                for (int i = 0; i < n_nodes; ++i) {
+                    const Eigen::Vector3d f(nodal_forces[i * 3ull], nodal_forces[i * 3ull + 1],
+                                            nodal_forces[i * 3ull + 2]);
+                    if (f.isZero(0.0) || !parts.count(uf_find(base_parent, i))) continue;
+                    add_force(load, i, -f);
+                    total += f.norm();
+                }
+                if (!(total > 0.0)) continue;
+                load /= total;
+                Eigen::MatrixXd push = Eigen::MatrixXd::Zero(rows, cols);
+                for (Eigen::Index p = 0; p < static_cast<Eigen::Index>(touching.size()); ++p) {
+                    const ContactPair& cp = *touching[static_cast<std::size_t>(p)];
+                    const Eigen::Vector3d n(cp.n[0], cp.n[1], cp.n[2]);
+                    const Eigen::Vector3d side = n.unitOrthogonal(), other = n.cross(side);
+                    const Eigen::Vector3d ways[5] = {n, n + 0.1 * side, n - 0.1 * side,
+                                                     n + 0.1 * other, n - 0.1 * other};
+                    for (int w = 0; w < 5; ++w) {
+                        for (const auto& [node, weight] : cp.opening)
+                            add_force(push.col(p * 5 + w), node, weight * ways[w]);
+                        const double length = push.col(p * 5 + w).norm();
+                        if (length > 0.0) push.col(p * 5 + w) /= length;
+                    }
+                }
+                // A load that pulls the parts apart has its own refusal below.
+                Eigen::MatrixXd forces(rows / 2, cols);
+                Eigen::VectorXd force_load(rows / 2);
+                for (Eigen::Index r = 0; r < rows / 6; ++r) {
+                    forces.middleRows<3>(r * 3) = push.middleRows<3>(r * 6);
+                    force_load.segment<3>(r * 3) = load.segment<3>(r * 6);
+                }
+                const double tipping = unbalanced_by_pushes(push, load);
+                prof.note("contact statics: %.4g of the load is left on the parts at node %d",
+                          tipping, group);
+                if (tipping <= 0.01) continue;
+                if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load) > 0.01)
+                    continue;
+                res.error = kTipsOver;
+                return res;
+            }
         }
 
         if (plastic_mode) {
@@ -3480,6 +3605,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 contact_active.swap(next_active);
             }
             if (contact_report) contact_report->converged = set_stable;
+            Eigen::Vector3d low = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
+            Eigen::Vector3d high = -low;
+            for (int i = 0; i < n_nodes; ++i) {
+                if (!meshed[static_cast<std::size_t>(i)]) continue;
+                low = low.cwiseMin(node_pt(i));
+                high = high.cwiseMax(node_pt(i));
+            }
+            if (!(uf.lpNorm<Eigen::Infinity>() <= (high - low).norm())) {
+                res.error = kTipsOver;
+                return res;
+            }
             res.solver = solver_label;
         } else {
             // ── One factorization path for every element order ────────────────
