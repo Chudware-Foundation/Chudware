@@ -46,6 +46,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from services.outside_env import outside_env
+
 REPO = "Chudware-Foundation/Chudware"
 LABEL = "agent-report"
 MAX_PER_SESSION = 5
@@ -134,7 +136,7 @@ def _version() -> str:
         try:
             res = subprocess.run([git, "-C", str(repo), "describe", "--always", "--tags", "--dirty"],
                                  capture_output=True,
-                                 encoding="utf-8", errors="replace", timeout=3, **_no_window())
+                                 encoding="utf-8", errors="replace", timeout=3, env=outside_env(), **_no_window())
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -261,7 +263,7 @@ def _gh_login_token() -> str:
             res = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
                                  capture_output=True,
                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                                 timeout=GH_TIMEOUT_S, **_no_window())
+                                 timeout=GH_TIMEOUT_S, env=outside_env(), **_no_window())
             if res.returncode == 0:
                 token = res.stdout.strip()
         except (OSError, subprocess.SubprocessError):

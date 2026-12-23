@@ -4,13 +4,13 @@ from __future__ import annotations
 import contextlib
 import os
 from pathlib import Path
-import webbrowser
 from typing import Any, Iterator, Optional
 
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp.cad_tools import _dumps, _err
 from services.mcp import cam_tools, core_bridge as cb
+from services.open_url import open_url
 from services.parts.fabrication import SITES as _QUOTE_SITES, valid_export, _export
 
 
@@ -215,7 +215,7 @@ def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_br
     spec = {"quantity": quantity, "material": material, "finish": finish}
     if fmt == "zip":
         spec["layers"] = layers
-    opened = bool(open_browser and webbrowser.open_new_tab(url))
+    opened = bool(open_browser and open_url(url))
     quote = {"ok": False, "provider": site, "reason": "upload_handoff_required",
              "upload_url": url, "browser_opened": opened, "geometry_export": {"path": str(path), "format": fmt},
              **spec, "hint": "Review the file, units, material, finish and quantities on the supplier site. "

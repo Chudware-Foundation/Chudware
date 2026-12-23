@@ -32,6 +32,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from services.outside_env import outside_env
+
 _CONVERTER_TIMEOUT_S = 120
 _ODA_RUN_LOCK = threading.Lock()
 
@@ -66,7 +68,7 @@ def _run_odafc_bounded(system: str, command: str, arguments: list[str]):
     argv = [command, *arguments]
     if system == "Linux":
         with odafc._linux_dummy_display() as display:
-            env = os.environ.copy()
+            env = outside_env()
             env["DISPLAY"] = display
             return subprocess.run(
                 argv,
@@ -141,6 +143,7 @@ def _read_dwg_via_dwg2dxf(path: Path):
                 capture_output=True,
                 encoding="utf-8", errors="replace",
                 timeout=_CONVERTER_TIMEOUT_S,
+                env=outside_env(),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(

@@ -11,6 +11,8 @@ import os
 import subprocess
 from typing import Optional
 
+from services.outside_env import outside_env
+
 
 class PhotogrammetryUnavailable(RuntimeError):
     """Raised when neither MESHROOM_BIN nor COLMAP_BIN is configured."""
@@ -87,6 +89,7 @@ def reconstruct(
             capture_output=True,
             encoding="utf-8", errors="replace",
             check=False,
+            env=outside_env(),
         )
     except FileNotFoundError as exc:
         return {

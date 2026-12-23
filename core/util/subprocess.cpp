@@ -26,11 +26,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <crt_externs.h>
-#else
-extern char** environ;
-#endif
+
+#include "util/host_tool_env.h"
 #endif
 
 namespace chudware::util {
@@ -241,12 +238,8 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
         result.exit_code = static_cast<int>(code);
 #else
     std::map<std::string, std::string> env;
-#ifdef __APPLE__
-    char** inherited = *_NSGetEnviron();
-#else
-    char** inherited = environ;
-#endif
-    for (char** p = inherited; p && *p; ++p) {
+    const HostToolEnv inherited;
+    for (char* const* p = inherited.data(); *p; ++p) {
         std::string item(*p);
         const auto equal = item.find('=');
         if (equal != std::string::npos) env[item.substr(0, equal)] = item.substr(equal + 1);

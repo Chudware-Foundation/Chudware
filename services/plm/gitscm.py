@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Any
 
+from services.outside_env import outside_env
 from services.plm.git_security import (
     git_argv, git_env, program_setting, valid_name, validate_location)
 
@@ -67,7 +68,7 @@ def _run(args: list[str], cwd: str, *, timeout: int = _TIMEOUT,
     if check_repo and not os.path.isdir(cwd):
         return {"ok": False, "code": 2, "out": "", "err": "no such folder"}
     try:
-        env = git_env() if binary == "git" else dict(os.environ)
+        env = git_env() if binary == "git" else outside_env()
         p = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=env)
         return {"ok": p.returncode == 0, "code": p.returncode,
@@ -559,7 +560,7 @@ def gh_auth_login(path: str = ".", hostname: str = "") -> dict:
     if hostname:
         args += ["--hostname", hostname]
     try:
-        env = dict(os.environ)
+        env = outside_env()
         proc = subprocess.Popen(args, cwd=path if os.path.isdir(path) else None,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace", env=env)

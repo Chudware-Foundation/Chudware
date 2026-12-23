@@ -38,6 +38,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from services.outside_env import outside_env
+
 from ._envelopes import compact_err as _err, sorted_ok as _ok
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 
@@ -434,6 +436,7 @@ def _soffice_convert(binary: str, src: Path, outdir: Path, target: str) -> Path 
             capture_output=True,
             encoding="utf-8", errors="replace",
             timeout=120,
+            env=outside_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
