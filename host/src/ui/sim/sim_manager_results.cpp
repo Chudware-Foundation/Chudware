@@ -1136,7 +1136,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                         kit::fmtQuantity(s.cpMin, degC)}});
   } else if (flow) {
     // Drag, Cd and L/D are headline chips; Reynolds is in the verdict line.
-    std::vector<kit::KeyValueItem> rows = {{"Lift", kit::fmtQuantity(s.liftN, "N")}};
+    std::vector<kit::KeyValueItem> rows;
+    if (!s.dragError.empty())
+      rows.push_back({"Drag error", s.dragError});
+    rows.push_back({"Lift", kit::fmtQuantity(s.liftN, "N")});
     if (std::fabs(s.sideN) > 1e-9)
       rows.push_back({"Side force", kit::fmtQuantity(s.sideN, "N")});
     rows.push_back({"Lift coefficient (Cl)", kit::fmtValue(s.cl, 3)});

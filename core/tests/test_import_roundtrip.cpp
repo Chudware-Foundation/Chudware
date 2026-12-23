@@ -11,6 +11,7 @@
 #include <array>
 #include <map>
 #include <limits>
+#include <optional>
 
 #include <filesystem>
 #include <string>
@@ -239,13 +240,17 @@ fs::path write_modern_solidworks(const std::string& name, bool assembly) {
 }  // namespace
 
 #ifndef _WIN32
-struct PathGuard {
-    std::string old = std::getenv("PATH") ? std::getenv("PATH") : "";
-    explicit PathGuard(const fs::path& prepend) {
-        const std::string value = prepend.string() + ":" + old;
-        ::setenv("PATH", value.c_str(), 1);
+struct EnvGuard {
+    std::string name;
+    std::optional<std::string> old;
+    EnvGuard(std::string variable, const std::string& value) : name(std::move(variable)) {
+        if (const char* now = std::getenv(name.c_str())) old = now;
+        ::setenv(name.c_str(), value.c_str(), 1);
     }
-    ~PathGuard() { ::setenv("PATH", old.c_str(), 1); }
+    ~EnvGuard() {
+        if (old) ::setenv(name.c_str(), old->c_str(), 1);
+        else ::unsetenv(name.c_str());
+    }
 };
 #endif
 
@@ -273,7 +278,10 @@ TEST_CASE("DWG converter receives hostile path literally without shell execution
                   "printf '%s' \"$4\" > \"$3.argv\"\n";
     }
     REQUIRE(::chmod(converter.c_str(), 0700) == 0);
-    PathGuard path_guard(dir);
+    const char* const path = std::getenv("PATH");
+    const EnvGuard path_guard("PATH", dir.string() + ":" + (path ? path : ""));
+    // The converter the app installed goes before PATH; look for it where there is none.
+    const EnvGuard data_guard("XDG_DATA_HOME", dir.string());
     const fs::path marker = dir / "INJECTION_MARKER";
     const fs::path hostile = dir / "drawing;touch INJECTION_MARKER.dwg";
     std::ofstream(hostile).put('\0');

@@ -61,7 +61,7 @@ SKILL_BODY_CHAR_LIMIT = 12_000
 SKILL_INJECTION_CHAR_LIMIT = 24_000
 _OMISSION_REPORT_RESERVE = 1_024
 # Catalogs are isolated by their fully resolved project/user/builtin roots.
-_catalog_cache: dict[tuple[Path, Path, Path], "_Catalog"] = {}
+_catalog_cache: dict[tuple[Path | None, Path, Path], "_Catalog"] = {}
 _catalog_lock = threading.Lock()
 
 
@@ -111,9 +111,13 @@ def _resolved_path(path: Path) -> Path:
 
 def _resolved_roots(
     project_root: Path | str | None = None,
-) -> tuple[Path, Path, Path]:
+) -> tuple[Path | None, Path, Path]:
+    from services.agent.config import project_notes_on  # noqa: PLC0415
+
+    project = project_skills_dir(project_root)
     return (
-        _resolved_path(project_skills_dir(project_root)),
+        # None where the user turned the project's own instructions off.
+        _resolved_path(project) if project_notes_on(project.parent.parent) else None,
         _resolved_path(user_skills_dir()),
         _resolved_path(builtin_skills_dir()),
     )
@@ -512,6 +516,8 @@ def _discover_catalog(
         diagnostics: list[SkillLoadDiagnostic] = []
         reserved: set[str] = set()
         for root, source in zip(roots, ("project", "user", "builtin")):
+            if root is None:
+                continue
             records, root_diagnostics = _scan_root(root, source)
             diagnostics.extend(root_diagnostics)
             for record in records:

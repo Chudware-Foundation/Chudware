@@ -244,7 +244,7 @@ are in its `licenses` folder.
 | OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
 | CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows and Linux, else user install, `PATH` or `CHUDWARE_CCX` |
 | openEMS 0.37.0 (with CSXCAD, fparser) | GPL-3.0-or-later AND LGPL-3.0-or-later | setup on Windows; else `PATH` or `CHUDWARE_OPENEMS`, or `tools/provision_em.py --install` builds the pinned source on the user's machine |
-| OpenFOAM | GPL-3.0-or-later | setup on Windows and Linux, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
+| OpenFOAM | GPL-3.0-or-later | setup on Windows and Linux, else user install |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
 | LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows and Linux; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.15 release on the user's machine |
 | ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows and Linux; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |

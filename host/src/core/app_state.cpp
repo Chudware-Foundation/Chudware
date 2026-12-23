@@ -2133,6 +2133,12 @@ bool AppState::pollWorkerStartup() {
     workerBootPending = false;
     workerStarted = result.started;
     werr = std::move(result.workerError);
+    if (engine::daemonUnavailable()) {
+        toast(ui::ToastLevel::Warn,
+              "The Copilot and this window are not using the same engine. Restart Chudware.");
+        addLog("[daemon] the shared engine did not start in time; this window uses its own. "
+               "Restart Chudware to see the Copilot's documents here.");
+    }
     if (workerStarted) {
         status = "Ready.";
         statusKind = 0;

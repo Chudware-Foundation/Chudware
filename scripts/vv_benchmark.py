@@ -1067,11 +1067,11 @@ def bench_thermal_transient() -> None:
 # ===========================================================================
 
 def _lbm_drag_ratio(cb) -> tuple[float, float]:
-    """Compare air and water at Re=8 on the same grid, below the viscosity limit.
+    """Compare air and water at Re=8 on the same grid.
 
     Changing velocity alone also changes Reynolds number and hence potentially
     Cd. Match Re = V L / nu across fluids so the drag ratio is set by rho V².
-    This checks dimensional scaling through voxelization, not absolute Cd.
+    This checks dimensional scaling, not absolute Cd.
     """
     doc = cb.call("doc_new", {"kind": "part", "name": "VV_LBM_cube"})["doc_id"]
     try:
@@ -1110,7 +1110,7 @@ def bench_cfd_lbm_trend() -> None:
         _record("cfd-lbm", case, "PRECISE", "FAIL", None, None, str(exc), citation)
         return
     _check("cfd-lbm", case, "PRECISE", got, ref, citation,
-           note="water/air force ratio at Re=8 on a 40 mm cube. Absolute Cd is uncalibrated.")
+           note="water/air force ratio at Re=8 on a 40 mm cube. Absolute Cd is checked in core/tools/tunnel_study.cpp.")
 
 
 # ===========================================================================

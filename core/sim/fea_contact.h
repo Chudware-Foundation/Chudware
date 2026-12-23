@@ -262,6 +262,13 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
 //
 // The refusal names the element size that WOULD resolve it, which is what
 // contact.interface_size_mm applies as LOCAL refinement on the candidate faces.
+// Share of the load the contact normals leave unbalanced on a contact-held body, which
+// only the solve's tangential stabilization is left to hold: in all, and along the load.
+struct ContactUnsupported {
+    double total = 0.0;
+    double along_load = 0.0;
+};
+
 struct ContactResolution {
     double h_interface_mm = 0.0;   // measured interface element size
     // The clearance it has to resolve (0 = touching). ANALYTIC — the CAD surfaces'
@@ -326,6 +333,7 @@ struct ContactResolution {
     double applied_load_n = 0.0;
     double carried_load_n = 0.0;
     double load_fraction = 0.0;
+    ContactUnsupported unsupported;
     bool contact_carries_load = false;
     // Why the load path is not proven — empty exactly when it is. Populated for
     // both non-carrying shapes: the redundant interface (nothing is held by
@@ -384,6 +392,16 @@ inline bool criterion_is(const char* criterion, const char* expected) {
 // seat shares load with a second interface or a bolted tie, and still refuses the
 // 9.9-of-1500-N shape (fraction 0.0066) that a doubly-grounded fixture produces.
 inline constexpr double kMinLoadFraction = 0.5;
+// Frictionless contact pushes along its normals only, so on a body it alone holds those
+// pushes must balance the load. What they leave over rests on the tangential
+// stabilization, a numerical aid and not a support: the body slides until the aid is
+// stretched far enough, and every stress after that is fiction. Along the load, sound
+// studies leave under 0.2 % and a plate pushed off its pin 2.3 to 11.7 % (while reporting
+// a converged 13,300 MPa). Across it a sound pin levered in its bore leaves up to 3 %,
+// from the facets of the bore, so that limit is wider. The distance slid is no guide: it
+// scales with the load and the mesh.
+inline constexpr ContactUnsupported kWarnUnsupported{0.05, 0.005};
+inline constexpr ContactUnsupported kMaxUnsupported{0.10, 0.01};
 // Below this the applied resultant on the contact-held bodies is treated as
 // absent rather than small: there is no load to trace, so no fraction to judge.
 inline constexpr double kLoadPathMinAppliedN = 1e-9;
@@ -432,8 +450,12 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 //     resultant, and the interface picks up less than kMinLoadFraction of it. That
 //     is a broken model (over-constrained fixtures, or an interface that separated)
 //     dressed as a converged answer, so it REFUSES: resolved false with a reason.
+// `unsupported` above kMaxUnsupported refuses the same way: the body is
+// not held, whatever share of the load the interface shows. Above kWarnUnsupported
+// the result stands, with a note and pressure_reliable false.
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only);
+                                      bool held_by_contact_only,
+                                      const ContactUnsupported& unsupported = {});
 
 }  // namespace chudware::sim

@@ -91,8 +91,8 @@ interface samples with a VTU viewer. Progressive ply failure requires fracture d
 ## Fluid simulation and piping / industrial design
 
 - For fluid setup, solver choices and their limitations, see the generated
-  [simulation guide](manual/guide-simulation.md): coarse LBM external-flow
-  estimates and the separately provisioned OpenFOAM path have different
+  [simulation guide](manual/guide-simulation.md): the built-in LBM tunnel for slow flow
+  (Reynolds numbers up to 1000) and the OpenFOAM path for ordinary speeds have different
   assumptions and dependencies. Implementation entry points include
   [simulation jobs](../services/sim/jobs.py) and the
   [OpenFOAM subprocess runner](../services/sim/foam_runner.py). The

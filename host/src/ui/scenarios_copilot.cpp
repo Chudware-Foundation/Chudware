@@ -3074,6 +3074,9 @@ static void cscSeedTranscript(AppState& st) {
         if (artifacts.is_array()) ev["artifacts"] = artifacts;
         ::feedTurnActivity(A, "agent.tool_call", ev);
     };
+    ::feedTurnActivity(A, "status", {{"phase", "notice"}, {"lasting", true},
+        {"text", "The Copilot follows instructions that come with the project Pump housing: AGENTS.md, "
+                 ".agent/rules/units.md and 1 more. Turn off: Settings > AI > Memory."}});
     ::feedTurnActivity(A, "agent.thought", {{"parent_id", "th-1"},
         {"text", "The MG996R body is 40.7 x 19.7 x 42.9 mm and its mounting ears sit 10 mm off the shaft "
                  "axis. The bracket needs a 3 mm base with four M3 clearance holes on the 49.5 mm ear "

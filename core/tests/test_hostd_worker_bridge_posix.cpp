@@ -63,8 +63,10 @@ int worker() {
         const std::string method = request.at("method");
         const auto params = request.value("params", Json::object());
         if (method == "shutdown") break;
-        if (method == "fixture_crash") ::_exit(23);
+        if (method == "fixture_crash" || params.value("crash", false)) ::_exit(23);
         Json result{{"pid", ::getpid()}};
+        if (method == "worker_control_info")
+            result = {{"transport", "unix"}, {"endpoint", "/unused"}, {"token", std::string(64, 'a')}};
         if (method == "fixture_helper") {
             const pid_t helper = ::fork();
             if (helper == 0) {
@@ -106,6 +108,18 @@ void stragglers() {
     ::kill(idle.at("pid").get<pid_t>(), SIGKILL);
     require(call("fixture").at("pid") != idle.at("pid"), "the lost worker was not replaced");
     require(endsWithin(idle.at("helper"), 2000), "a helper outlived its idle worker's crash");
+    // So does an agent turn, which was never sent to the ended worker. One that a worker had
+    // received before it ended is not sent again.
+    lane.quickLosses_ = 0;
+    const pid_t gone = call("fixture").at("pid");
+    ::kill(gone, SIGKILL);
+    require(endsWithin(gone, 2000), "the idle worker did not end");
+    require(call("agent_admin_turn", {{"run_id", "after-crash"}}).at("pid") != gone,
+            "the turn went to the ended worker");
+    lane.quickLosses_ = 0;
+    require(!lane.call("agent_admin_turn", {{"run_id", "lost"}, {"crash", true}}, result, error, 5000) &&
+                result.value("code", "") == "worker_lost_mid_turn", "a lost turn was sent again");
+    lane.nextStart_ = {};
     // Long jobs run in a session of their own, and must survive.
     lane.quickLosses_ = 0;
     const pid_t job = call("fixture_helper", {{"own_session", true}}).at("helper");
