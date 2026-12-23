@@ -5382,6 +5382,17 @@ static void drawMemorySection(AppState& st, float sc) {
     }
     static const char* backends[] = {"off", "sharpshooter", "mnemopi", "local", "hindsight"};
     static const char* backendLabels[] = {"Off", "Decisions", "Full recall", "Local", "Hindsight"};
+    static const char* backendKeeps[] = {
+        "Kept: each chat's own mission notes. A new chat is told nothing about earlier chats.",
+        "Kept for new chats: mission notes, and project decisions found in what you write. "
+        "Not kept: the rest of the chat.",
+        "Kept for new chats: mission notes, and what the Copilot stores from the chat. It can "
+        "search all of it. Everything stays on this computer.",
+        "Kept for new chats: mission notes, and a summary of earlier chats. There is no search. "
+        "Everything stays on this computer.",
+        "Kept for new chats: mission notes, and what your Hindsight server stores from the chat. "
+        "Chat content is sent to that server, which you have to set up.",
+    };
     int backend = -1;
     for (int i = 0; i < 5; ++i)
         if (st.settings.memoryBackend == backends[i]) backend = i;
@@ -5390,9 +5401,7 @@ static void drawMemorySection(AppState& st, float sc) {
     helpMarker("Chudware's project memory. It sets OMP's memory.backend (with "
                "mnemopi.scoping per-project) when a chat's agent next starts. Off = none, "
                "Decisions = sharpshooter, Full recall = mnemopi, Local = local, "
-               "Hindsight = hindsight. Mission notes and Auto-Learn are saved only with "
-               "Full recall or Local; Decisions and Hindsight choose themselves what to "
-               "remember from the chat.");
+               "Hindsight = hindsight.");
     const char* memoryPreview = backend >= 0 ? backendLabels[backend] : st.settings.memoryBackend.c_str();
     if (settingsBeginPopupRowCombo("##memory_backend", memoryPreview, 220.0f * sc,
                                    ImGuiComboFlags_HeightLarge)) {
@@ -5405,15 +5414,21 @@ static void drawMemorySection(AppState& st, float sc) {
         }
         settingsEndPopupRowCombo();
     }
-    dimText("Memory is scoped to the project. Backends may require additional setup.");
+    if (backend >= 0) dimText(backendKeeps[backend]);
+    dimText("Memory stays within the project.");
     if (!st.settings.showAdvanced) return;
     aiAnchor("autolearn");
 
     // ---- Auto-Learn (experimental) ----
     settingsSectionHeader("Auto-Learn (experimental)");
-    dimText("After substantive turns, capture lessons into project memory. Standing "
-            "guidance is prompt-cache neutral; auto-run capture uses an extra private "
-            "write when enabled.");
+    dimText("Asks the Copilot to note lessons as it works. Auto-run capture also saves one "
+            "short note to project memory after a longer turn.");
+    // The other choices take no notes from Chudware (services/agent/project_memory.py).
+    const bool takesNotes = st.settings.memoryBackend == "mnemopi" ||
+                            st.settings.memoryBackend == "local";
+    if (!takesNotes)
+        dimText("Auto-run capture saves nothing with the Project memory chosen above. It needs "
+                "Full recall or Local.");
     if (ImGui::BeginTable("##autolearn", 2,
                           ImGuiTableFlags_SizingStretchSame |
                           ImGuiTableFlags_NoPadOuterX)) {
@@ -5424,13 +5439,14 @@ static void drawMemorySection(AppState& st, float sc) {
                    "(agent.autolearn_enabled). Standing guidance is injected into "
                    "the system prompt when on. Default off.");
         ImGui::TableNextColumn();
-        if (!s_autolearn) ImGui::BeginDisabled();
+        const bool captureOff = !s_autolearn || !takesNotes;
+        if (captureOff) ImGui::BeginDisabled();
         if (ui::kit::checkbox("mem_autocontinue", "Auto-run capture at stop", &s_autoContinue))
             saveAgentConfigValue("autolearn_auto_continue", s_autoContinue);
         helpMarker("When on, auto-write one project-memory note after a turn with "
                    "enough tool calls (agent.autolearn_auto_continue). Uses a little "
                    "extra work. When off, only standing Auto-Learn guidance remains.");
-        if (!s_autolearn) ImGui::EndDisabled();
+        if (captureOff) ImGui::EndDisabled();
 
         ImGui::TableNextColumn();
         ImGui::Dummy(ImVec2(1, ImGui::GetFrameHeight()));
