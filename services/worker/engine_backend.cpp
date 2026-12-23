@@ -332,7 +332,7 @@ void initOnce() {
     // harness want so startup stays instant when no hostd is expected.
     //
     // A daemon that is still starting is waited for instead, up to kStartBudget in all:
-    // the installed one checks every program file before it binds, which took 68-85 s on a
+    // the installed one checks its program files before it binds, which took 68-85 s on a
     // busy PC. The Python bridge waits as long on Windows (CONNECT_BUDGET_S).
     constexpr auto kStartBudget = std::chrono::seconds(160);
     const auto startDeadline = std::chrono::steady_clock::now() + kStartBudget;

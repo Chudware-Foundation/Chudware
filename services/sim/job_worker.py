@@ -32,18 +32,11 @@ from services.sim import jobs as J
 from services.agent import request_context as _rc
 
 
-# Windows refuses to replace a file another process holds open (a get_job poller
-# reading partial.json/result.json) with PermissionError; the reader closes within
-# milliseconds, so retry briefly instead of failing a solve that may have run for
-# half an hour.
-_REPLACE_RETRY_S = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
-
-
 def _atomic_write(path: Path, obj: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
     if sys.platform == "win32":
-        for delay in _REPLACE_RETRY_S:
+        for delay in J.SHARING_RETRY_S:
             try:
                 os.replace(tmp, path)
                 return
@@ -136,7 +129,10 @@ class _Progress:
                         cpu_s=round(cpu, 1),
                         _last_cpu_active_monotonic=self.last_cpu_active,
                         last_cpu_active_s=round(now - self.last_cpu_active, 3))
-            _atomic_write(self.path, body)
+            try:
+                _atomic_write(self.path, body)
+            except PermissionError:
+                pass  # still held: the next snapshot replaces it, the solve goes on
             print(json.dumps(body, allow_nan=False), flush=True)
             self.last_write = now
 

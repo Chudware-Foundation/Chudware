@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -54,6 +55,11 @@ struct IntegrityResult {
 };
 
 inline constexpr int kIntegrityFailureExitCode = 78;
+
+// How much of a payload file is read at once. Up to 64 files are open at a time, so on a hard
+// disk every read is a seek: 64 KiB pieces took twice as long there or more. An SSD and
+// cached files are as fast with either.
+inline constexpr std::size_t kPayloadPieceBytes = 512u << 10;
 
 std::filesystem::path installedPayloadRoot(const std::filesystem::path& executable);
 

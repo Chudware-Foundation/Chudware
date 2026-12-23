@@ -2017,6 +2017,8 @@ async def _default_project_dir_from_roots(server) -> None:
     for root in roots:
         uri = urlparse(str(root.uri))
         path = unquote(uri.path) if uri.scheme == "file" else ""
+        if os.name == "nt":  # file:///C:/x has the path /C:/x, file://server/share its host apart
+            path = f"//{uri.netloc}{path}" if uri.netloc not in ("", "localhost") else path.lstrip("/")
         if path and _project_candidate(path):
             _adopt_project_dir(os.path.normpath(path))
             return
