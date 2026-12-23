@@ -1138,8 +1138,16 @@ void SimManager::drawTopologyResults(AppState &st, Study &s) {
     kit::inlineStatus("The setup was edited after the latest run; run again to see its effect.",
                       kit::Tone::Info);
   if (const nlohmann::json *run = topoFindRun(runs, topoResultsView_.selectedRunId);
-      run && !topoResultsView_.compareMode)
+      run && !topoResultsView_.compareMode) {
+    std::string physics = topoStr(topoObj(*run, "result"), "physics");
+    if (physics.empty())
+      physics = topoStr(topoObj(*run, "settings"), "physics");
+    if (draftnote::checkOptimized(physics))
+      kit::inlineStatus("Check the final part with a static study: topology optimization uses "
+                        "linear elements, which read stress and movement too low.",
+                        kit::Tone::Neutral);
     drawEngineWarnings(sim::jarr(topoObj(*run, "result"), "warnings"));
+  }
   const topology::ResultsAction a =
       topology::drawTopologyResults(st, runs, topoCaps_, topoResultsView_, displayControls);
   if (a.kind != topology::ResultsAction::Kind::None)

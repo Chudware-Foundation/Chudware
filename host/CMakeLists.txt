@@ -1661,6 +1661,11 @@ add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
 
+add_executable(test_draft_note tests/test_draft_note.cpp)
+target_include_directories(test_draft_note PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_draft_note PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME test_draft_note COMMAND test_draft_note)
+
 # Every settings form: no stored value may be lost or hidden, and an edit changes one value.
 add_executable(test_settings_model
   src/ui/settings_model.cpp

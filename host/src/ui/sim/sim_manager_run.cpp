@@ -104,7 +104,7 @@ void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
 }
 
 nlohmann::json nativeSetup(nlohmann::json record) {
-  for (const char *key : {"id", "name", "result_summary", "results", "result", "runs",
+  for (const char *key : {"id", "name", "result_summary", "result_mesh_type", "results", "result", "runs",
                           "last_job", "last_run", "summary", "provenance", "mesh_quality",
                           "reactions", "advisor"})
     record.erase(key);
@@ -717,6 +717,7 @@ void SimManager::beginExportPrep(
   staticModalPrep_ = prep;
   prepInFlight_ = true;
   clearTransientResult(s);
+  draftnote::forget(s.definition);
   persist(st, docId, s);
   clearMeshPreview();
   resultShown_ = false;
@@ -1867,6 +1868,9 @@ void SimManager::drainSimClientJob(AppState &st) {
         rejectResult("structural solver returned an incomplete result");
         return;
       }
+      s.draft = draftnote::text(s.resultSummary);
+      // The panel shows the draft note with the numbers: not again as a warning.
+      s.warnings.erase(std::remove(s.warnings.begin(), s.warnings.end(), s.draft), s.warnings.end());
       if (s.type == StudyType::Modal) {
         for (const auto &v : res["freqs_hz"]) {
           if (!v.is_number() || !std::isfinite(v.get<double>()) ||
@@ -1905,8 +1909,9 @@ void SimManager::drainSimClientJob(AppState &st) {
         if (!finiteNumber(s.resultSummary, "max_von_mises_mpa", vm) ||
             vm <= 0.0 ||
             !finiteNumber(s.resultSummary, "max_disp_mm", disp) ||
-            disp <= 0.0 || !finiteNumber(s.resultSummary, "min_fos", fos) ||
-            fos <= 0.0) {
+            disp <= 0.0 ||
+            (s.draft.empty() &&
+             (!finiteNumber(s.resultSummary, "min_fos", fos) || fos <= 0.0))) {
           rejectResult(
               "static solver returned zero or non-finite response fields");
           return;
@@ -1949,14 +1954,15 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary = "Max von Mises " +
                     kit::fmtQuantity(sm.value("max_von_mises_mpa", 0.0), "MPa", 3) +
                     " \xc2\xb7 max displacement " +
-                    kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
-                    " \xc2\xb7 min FoS " +
-                    (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
-                         ? std::string("15 or more")
-                         : kit::fmtValue(sm.value("min_fos", 0.0), 3));
+                    kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3);
+        if (s.draft.empty())
+          s.summary += " \xc2\xb7 min FoS " +
+                       (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
+                            ? std::string("15 or more")
+                            : kit::fmtValue(sm.value("min_fos", 0.0), 3));
       }
       s.hasResult = true;
-      st.addLog("[sim] FEA done: " + s.summary);
+      st.addLog("[sim] FEA done: " + s.summary + (s.draft.empty() ? "" : ". " + s.draft));
       showSolvedField(st, s, res,
                       s.type == StudyType::Modal     ? "mode_amplitude"
                       : s.type == StudyType::Fatigue ? "fatigue_fos"
@@ -1971,7 +1977,9 @@ void SimManager::drainSimClientJob(AppState &st) {
       bool adaptUnproven = false;
       switch (s.type) {
       case StudyType::Static:
-        if (!s.adaptEnabled) {
+        if (!s.draft.empty()) {
+          st.status = "Draft solved: solve with quadratic elements before using it";
+        } else if (!s.adaptEnabled) {
           st.status = "Static FEA complete";
         } else if (s.adaptEtaTargetMet) {
           st.status = "Adaptive static FEA complete (error target met)";
@@ -2004,10 +2012,12 @@ void SimManager::drainSimClientJob(AppState &st) {
       if (s.type == StudyType::Static || s.type == StudyType::Modal ||
           s.type == StudyType::Fatigue || s.type == StudyType::ThermalFea ||
           s.type == StudyType::Buckling)
-        st.statusKind = adaptUnproven ? 1 : 0;
+        st.statusKind = adaptUnproven || !s.draft.empty() ? 1 : 0;
     }
     // Cache the summary into the document so it reopens with the last-run
-    // headline.
+    // headline, and with it the elements it was solved with.
+    if (s.type == StudyType::Static || s.type == StudyType::Fatigue || s.type == StudyType::Buckling)
+      draftnote::keep(s.definition, res.value("mesh_type_used", std::string()), s.draft);
     persist(st, ownerDocId, s);
     node_ = SimNode::Results;
   }

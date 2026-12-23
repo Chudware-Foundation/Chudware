@@ -475,8 +475,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
                     s.meshMinMm >= 0.0f &&
                     !(s.meshTargetMm > 0.0f && s.meshMinMm > s.meshTargetMm) &&
                     (s.meshOrder == 1 || s.meshOrder == 2);
-    add("Mesh", "Mesh", SimNode::Mesh, ok ? kStepReady : kStepAttention,
-        ok ? std::string()
+    const bool linear = s.meshOrder == 1 && needsQuadratic(s.type);
+    add("Mesh", "Mesh", SimNode::Mesh, ok && !linear ? kStepReady : kStepAttention,
+        linear ? std::string(kNeedsQuadratic)
+        : ok ? std::string()
            : std::string("Fix the mesh sizes: minimum exceeds target."));
   }
 
@@ -1162,6 +1164,13 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       "better but take longer.";
   (void)takeFocus("mesh");
   if (kit::cardBegin("mesh", "Mesh", "mesh")) {
+    // The footer names the problem; the way out comes first.
+    if (needsQuadratic(s.type) && s.meshOrder == 1 &&
+        kit::secondaryButton("Use quadratic elements###quadratic")) {
+      s.meshOrder = 2;
+      persist(st, s);
+      clearMeshPreview();
+    }
     kit::FieldGroup g("mesh", "Element order");
     if (kit::fieldSlider("fine", "Fineness", &s.meshFineness, 0.0f, 1.0f,
                          kit::FieldOpts()
@@ -1178,6 +1187,14 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       kit::fieldReadout("order", "Element order", "Linear tetrahedra",
                         kit::FieldOpts().withTip(why));
       kit::dimText(why);
+      if (draftnote::checkOptimized(topology::studyPhysics(s.topo)))
+        kit::dimText("They read stress and movement too low. Check the final part with a static "
+                     "study.");
+    } else if (needsQuadratic(s.type)) {
+      kit::fieldReadout("order", "Element order",
+                        s.meshOrder == 2 ? "Quadratic tetrahedra" : "Linear tetrahedra",
+                        kit::FieldOpts().withTip("This study is always solved with quadratic "
+                                                 "elements: linear ones are too inaccurate."));
     } else {
       static const char *const kOrder[2] = {"Linear", "Quadratic"};
       static const char *const kOrderTips[2] = {
@@ -1189,6 +1206,12 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
         s.meshOrder = orderIndex ? 2 : 1;
         persist(st, s);
         clearMeshPreview();
+      }
+      if (s.type == StudyType::Static) {
+        const char *note = "Linear is a draft without a safety factor: stress and movement read "
+                           "too low.";
+        if (s.meshOrder == 1) kit::inlineStatus(note, kit::Tone::Warn);
+        else kit::dimText(note);
       }
     }
     // The card's own action, right under its fields so it is never below the fold.
@@ -2020,11 +2043,13 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
     if (kit::cardBegin("last_run", "Last run", nullptr)) {
       if (hasResults) {
         // A recorded topology run can stop short (iteration limit): its glyph says so.
-        kit::statusGlyphInline(s.type == StudyType::Topology && s.topoStatusKind == 1
+        kit::statusGlyphInline((s.type == StudyType::Topology && s.topoStatusKind == 1) ||
+                                       !s.draft.empty()
                                    ? kit::Status::Retry
                                    : kit::Status::Done);
         ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x);
         ImGui::TextUnformatted(s.summary.c_str());
+        if (!s.draft.empty()) kit::dimText(s.draft.c_str());
         if (kit::secondaryButton("View results###view_results")) {
           node_ = SimNode::Results;
           armedWell_ = -1;
@@ -2032,6 +2057,7 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
         }
       } else {
         kit::inlineStatus(s.summary.c_str(), kit::Tone::Warn);
+        if (!s.draft.empty()) kit::dimText(s.draft.c_str());
         if (openfoamOffered()) {
           const std::string missing = openfoamBlocker();
           if (!missing.empty())
@@ -2137,7 +2163,9 @@ void SimManager::drawForm(AppState &st, Study &s) {
                                  : kit::Status::Pending;
   track[1].tooltip = "Live progress and the last run.";
   track[2].label = "Results";
-  track[2].status = hasResults ? kit::Status::Done : kit::Status::Pending;
+  track[2].status = !hasResults        ? kit::Status::Pending
+                    : s.draft.empty() ? kit::Status::Done
+                                      : kit::Status::Retry;
   track[2].enabled = hasResults || node_ == SimNode::Results;
   track[2].tooltip = hasResults ? "Inspect the results." : "Run the study first.";
   int step = runPage ? 1 : node_ == SimNode::Results ? 2 : 0;

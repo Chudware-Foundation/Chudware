@@ -284,6 +284,7 @@ struct Study {
 
     // Rich result payload (transient) so the Results panel can show a full metric table, switch
     // colormapped fields with no re-solve, and surface what the solver actually did (transparency).
+    std::string draft;              // why the result is only a draft (sim/draft_note.h); "" = it counts
     nlohmann::json resultSummary;   // solver "summary" object (von Mises / principals / shear / disp / fos)
     struct Probe {
         std::string field, label, unit;

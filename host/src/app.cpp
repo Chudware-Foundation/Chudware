@@ -7881,7 +7881,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.shot && shotMode &&
         (std::strcmp(shotMode, "siminteractive") == 0 ||
          std::strcmp(shotMode, "uxquality") == 0 ||
-         (st.wantFea && std::getenv("CHUDWARE_FEA_PROBE")) ||
+         (st.wantFea && (std::getenv("CHUDWARE_FEA_PROBE") || std::getenv("CHUDWARE_FEA_PAGE"))) ||
          (st.wantDrawing && std::getenv("CHUDWARE_SHOT_DRAWING_DIMENSION")) ||
          std::strcmp(shotMode, "agentlock") == 0 ||
          std::strcmp(shotMode, "scad_edit") == 0 ||

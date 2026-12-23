@@ -48,6 +48,14 @@ StudyStatusView studyStatusView(const Study &s, bool running, const std::string 
     }
     return v;
   }
+  // A draft is no answer, whether it was solved now or saved earlier.
+  if (!s.draft.empty()) {
+    v.status = kit::Status::Retry;
+    v.chip = draftnote::chip(s.draft);
+    v.tone = kit::Tone::Warn;
+    v.tip = s.draft;
+    return v;
+  }
   if (s.hasResult || s.motionHasResult) {
     v.status = kit::Status::Done;
     v.chip = "Solved";

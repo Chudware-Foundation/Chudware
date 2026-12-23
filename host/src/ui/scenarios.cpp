@@ -1321,6 +1321,8 @@ void ScenarioRunner::tick(AppState& st) {
     // idle waits as simaudit's static states (newStudy / run refuse while an engine RPC is in
     // flight, which is how the old frame-0 sequence silently ended with no study). Prints
     // "fea: PASS ..." or "fea: FAILED [code] ..." and exits non-zero on failure.
+    // CHUDWARE_FEA_ORDER=1 chooses linear elements first; CHUDWARE_FEA_PAGE=mesh|run|results|quadratic stops
+    // on that page without a run, quadratic after a click on "Use quadratic elements" there; CHUDWARE_FEA_SAVE=<new .step+ path> saves the solved part.
     if (st.wantFea && st.workerStarted && !st.feaShotDone && st.frame >= 5) {
         StudyShot& F = g_feaShot;
         constexpr float kDensity = 0.2f;
@@ -1330,6 +1332,61 @@ void ScenarioRunner::tick(AppState& st) {
         if (st.simManager) st.simManager->tick(st);  // pump so completion lands while we wait
         if (feaSettle > 0) { --feaSettle; }
         else switch (feaStep) {
+            case 60: {  // the setup is ready: choose the elements, open the asked page or run
+                if (!studyShotReady(st, F, "fea", kReadyTimeoutS)) {
+                    if (F.failed) feaStep = 99;
+                    break;
+                }
+                ui::SimManager& sm = *st.simManager;
+                const char* order = std::getenv("CHUDWARE_FEA_ORDER");
+                nlohmann::json study = sm.activeStudyDefinition();
+                if (order && study.value("mesh_order", 2) != std::atoi(order)) {
+                    study["mesh_order"] = std::atoi(order);
+                    std::string error;
+                    if (!sm.configureActiveStudy(st, study, error) &&
+                        pipingNow() - F.stepStart > kReadyTimeoutS) {
+                        studyShotFail(F, "fea", "order", error);
+                        feaStep = 99;
+                    }
+                    break;
+                }
+                const char* page = std::getenv("CHUDWARE_FEA_PAGE");
+                F.stepStart = pipingNow();
+                F.lastTry = 0.0;
+                feaSettle = page ? 30 : 2;
+                if (page) sm.handleCommand(st, std::strcmp(page, "run") == 0 || std::strcmp(page, "results") == 0
+                                                         ? "sim_results" : "sim_mesh");
+                feaStep = !page ? 2 : std::strcmp(page, "run") == 0 || std::strcmp(page, "quadratic") == 0 ? 62 : 99;
+                break;
+            }
+            case 62: case 63: case 64: {  // click the second of the panel's steps (Run) or the button
+                static ImVec2 target;
+                const bool run = std::strcmp(std::getenv("CHUDWARE_FEA_PAGE"), "run") == 0;
+                const char* label = run ? "##step" : "Use quadratic elements";
+                auto& io = ImGui::GetIO();
+                if (feaStep == 62) {
+                    target = ImVec2(0.0f, 0.0f);
+                    int skip = run ? 1 : 0;
+                    for (const auto& item : ui::audit::observedItems())
+                        if (shotLabel(item, label) && skip-- == 0) target = shotPoint(item);
+                    if (target.y == 0.0f) {
+                        if (pipingNow() - F.stepStart <= kReadyTimeoutS) break;
+                        studyShotFail(F, "fea", "page", std::string("no \"") + label + "\" in the panel");
+                        feaStep = 99; break;
+                    }
+                }
+                io.AddMousePosEvent(target.x, target.y);
+                if (feaStep != 62) io.AddMouseButtonEvent(0, feaStep == 63);
+                feaSettle = feaStep == 64 ? 20 : 1;
+                feaStep = feaStep == 64 ? 99 : feaStep + 1; break;
+            }
+            case 61: {  // keep the solved part once its result line is saved
+                if (st.rpc.busy() || st.rpc.interactionBusy()) break;
+                std::string error;
+                if (!st.docMirror.save(st.worker, std::getenv("CHUDWARE_FEA_SAVE"), error))
+                    studyShotFail(F, "fea", "save", error);
+                feaStep = 99; break;
+            }
             case 0: {  // New part + box, or $CHUDWARE_SHOT_DOC's own saved static study
                 F.t0 = pipingNow();
                 if (const char* doc = std::getenv("CHUDWARE_SHOT_DOC"); doc && *doc) {
@@ -1425,7 +1482,7 @@ void ScenarioRunner::tick(AppState& st) {
                 std::fflush(stdout);
                 F.stepStart = pipingNow();
                 F.lastTry = 0.0;
-                feaSettle = 2; feaStep = 2; break;
+                feaSettle = 2; feaStep = 60; break;
             }
             case 50: {  // saved doc: opened, meshed, and its studies listed in the Simulate workspace
                 if (pipingNow() - F.stepStart > 300.0) {
@@ -1453,7 +1510,7 @@ void ScenarioRunner::tick(AppState& st) {
                 std::fflush(stdout);
                 F.stepStart = pipingNow();
                 F.lastTry = 0.0;
-                feaSettle = 10; feaStep = 2; break;
+                feaSettle = 10; feaStep = 60; break;
             }
             case 2: {  // Run (retried while the engine finishes the setup saves)
                 if (st.docMirror.docId() != F.docId || !st.simManager) {
@@ -1480,7 +1537,7 @@ void ScenarioRunner::tick(AppState& st) {
                     std::fflush(stdout);
                     feaSettle = 8;  // let the legend + overlay settle before the capture
                     F.stepStart = now;
-                    feaStep = std::getenv("CHUDWARE_FEA_PROBE") ? 4 : 99;
+                    feaStep = std::getenv("CHUDWARE_FEA_PROBE") ? 4 : std::getenv("CHUDWARE_FEA_SAVE") ? 61 : 99;
                     break;
                 }
                 const bool running = st.simManager && st.simManager->runUi().running;

@@ -398,7 +398,7 @@ void applyTypedChanges(nlohmann::json& native, const nlohmann::json& before,
   }
 }
 nlohmann::json setupDefinition(nlohmann::json value) {
-  for (const char* key : {"id", "type", "name", "result_summary", "results", "result",
+  for (const char* key : {"id", "type", "name", "result_summary", "result_mesh_type", "results", "result",
                           "runs", "last_job", "last_run", "summary", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
                           "n_dof", "freqs_hz"})
@@ -597,6 +597,14 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
     }
   }
   if (!s.warnings.empty()) result["warnings"] = s.warnings;
+  if (!s.draft.empty()) {
+    // The note heads the report, above every number.
+    auto warnings = nlohmann::json::array({s.draft});
+    for (const auto &warning : s.warnings) warnings.push_back(warning);
+    result["warnings"] = std::move(warnings);
+    if (result.contains("summary")) result["summary"].erase("draft");
+    study.erase("results");
+  }
   if (!s.solverNotes.empty()) result["solver_notes"] = s.solverNotes;
   sim::exportReport(st, study, result, probes, plots);
 }
@@ -947,7 +955,9 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
     s.motionMinClearance = mo.value("min_clearance", 0.0);
   }
   if (s.type != StudyType::Motion) {
+    s.draft = draftnote::ofStudy(j);
     s.summary = j.value("result_summary", std::string());
+    if (!s.draft.empty()) s.summary = draftnote::withoutSafety(s.summary);
     // Documents saved before the human summaries: "max 85.2 degC | min 20.1 degC" -> " · ", °C.
     for (const auto &[from, to] : {std::pair<const char *, const char *>{" | ", " \xc2\xb7 "},
                                    {" degC", " \xc2\xb0" "C"},
@@ -1058,7 +1068,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   const auto before = studyToJson(current);
   auto definition = candidate;
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
-                          "last_run", "result_summary", "summary", "provenance",
+                          "last_run", "result_summary", "result_mesh_type", "summary", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
                           "n_dof", "freqs_hz"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {
@@ -1175,7 +1185,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   }
   const bool changed = setupDefinition(definition) != setupDefinition(before);
   if (changed && current.type != StudyType::Topology) {
-    for (const char* key : {"results", "result", "result_summary", "summary",
+    for (const char* key : {"results", "result", "result_summary", "result_mesh_type", "summary",
                             "mesh_quality", "reactions", "provenance", "advisor",
                             "n_nodes", "n_elems", "n_dof", "freqs_hz"})
       definition.erase(key);
@@ -1397,8 +1407,10 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.flowFields = p.flowFields;
           s.warnings = p.warnings;
           s.solverNotes = p.solverNotes;
-          if (!p.summary.empty())
+          if (!p.summary.empty()) {
             s.summary = p.summary;
+            s.draft = p.draft;
+          }
           if (s.type == StudyType::Topology && p.type == StudyType::Topology) {
             // Runs come from the document; the overlay/status/artifact checks are local.
             s.hasResult = p.hasResult || (s.topo.contains("runs") && s.topo["runs"].is_array() &&
@@ -1498,7 +1510,7 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
     }
     // Retained topology runs are immutable evidence; other cached results describe old setup.
     if (s.type != StudyType::Topology) {
-      for (const char* key : {"results", "result", "result_summary", "summary",
+      for (const char* key : {"results", "result", "result_summary", "result_mesh_type", "summary",
                               "mesh_quality", "reactions", "provenance", "advisor",
                               "n_nodes", "n_elems", "n_dof", "freqs_hz"})
         definition.erase(key);

@@ -27,6 +27,7 @@
 #include "../metrics.h"
 #include "../sim_manager.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
+#include "draft_note.h"
 #include "materials/isotropic_refusal.h"
 
 namespace ui {
@@ -86,6 +87,13 @@ inline bool isFlowFamily(StudyType t) {
   return t == StudyType::Flow || t == StudyType::Thermal;
 }
 
+// Fatigue life and buckling load are verdicts, and linear elements put both on the unsafe side.
+inline bool needsQuadratic(StudyType t) {
+  return t == StudyType::Fatigue || t == StudyType::Buckling;
+}
+inline constexpr const char *kNeedsQuadratic =
+    "This study is set to linear elements, which are too inaccurate for it. Switch to quadratic "
+    "elements.";
 inline bool supportsLearnedAdvisor(StudyType t) {
   return t == StudyType::Static || t == StudyType::Modal ||
          t == StudyType::ThermalFea || t == StudyType::Buckling;
@@ -206,6 +214,7 @@ inline void clearTransientResult(Study &s) {
   s.resultProbes.clear();
   s.hasResult = false;
   s.summary.clear();
+  s.draft.clear();
   s.banner.clear();
   s.resultSummary = nlohmann::json::object();
   s.advResult = nlohmann::json::object();
@@ -1479,6 +1488,10 @@ inline bool studyReady(const Study &s, std::string &blocker) {
         (s.meshTargetMm > 0.0f && s.meshMinMm > s.meshTargetMm) ||
         (s.meshOrder != 1 && s.meshOrder != 2)) {
       blocker = "Fix the mesh sizes: minimum exceeds target.";
+      return false;
+    }
+    if (needsQuadratic(s.type) && s.meshOrder == 1) {
+      blocker = kNeedsQuadratic;
       return false;
     }
   }

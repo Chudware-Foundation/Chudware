@@ -384,6 +384,7 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
   std::vector<std::string> out = {
       "/id",           "/type",       "/name",      "/results", "/result",
       "/runs",         "/last_job",   "/last_run",  "/summary", "/result_summary",
+      "/result_mesh_type",
       "/provenance",   "/advisor",    "/reactions", "/n_dof",   "/mesh_quality",
       "/n_nodes",      "/n_elems",    "/freqs_hz",  "/material", "/fixtures",
       "/loads/*/faces", "/loads/*/face"};

@@ -101,7 +101,8 @@ void SimManager::applyResultField(AppState &st, Study &s) {
       return st.activeScalarField == field.chunk;
     });
   };
-  if (s.type == StudyType::Static && !supports(kStaticFields))
+  if (s.type == StudyType::Static &&
+      (!supports(kStaticFields) || (!s.draft.empty() && draftnote::judges(st.activeScalarField))))
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
     st.activeScalarField = "fatigue_fos";
@@ -564,6 +565,14 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
     kit::spinner(ru.stage.empty() ? "Solving\xe2\x80\xa6" : ru.stage.c_str());
     return;
   }
+  if (!s.draft.empty()) { // saved earlier: only the numbers and their note are kept
+    if (kit::cardBegin("last_run", "Last run", nullptr)) {
+      kit::inlineStatus(s.summary.c_str(), kit::Tone::Warn);
+      ImGui::TextUnformatted(s.draft.c_str());
+    }
+    kit::cardEnd();
+    return;
+  }
   const char *body = runBlocker(s).empty() ? "Run the study to see results."
                                            : "Results appear here once the study runs.";
   kit::emptyState(studyTypeIcon(s.type), "No results yet", body);
@@ -887,6 +896,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   // ---- static: headline factor of safety per the selected failure criterion
   // (fall back to von Mises if the engine build lacks the criterion keys).
   const bool isStatic = s.type == StudyType::Static;
+  const bool draft = !s.draft.empty(); // linear elements: no safety factor, no verdict
   const char *fosKey =
       (s.criterion == FailureCriterion::Tresca)      ? "min_fos_tresca"
       : (s.criterion == FailureCriterion::MaxNormal) ? "min_fos_rankine"
@@ -937,9 +947,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     std::string fatigueTip;
     if (isStatic) {
       status = fosFail ? kit::Status::Failed
-               : adaptShort ? kit::Status::Retry
-                            : kit::Status::Done;
-      if (fos > 0.0) {
+               : adaptShort || fos <= 0.0 ? kit::Status::Retry
+                                          : kit::Status::Done;
+      if (draft) {
+        chips.push_back({draftnote::chip(s.draft), "", kit::Tone::Warn});
+        verdict = s.draft;
+      } else if (fos > 0.0) {
         chips.push_back({"Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
                          fosFail ? kit::Tone::Err : kit::Tone::Ok, fosTip.c_str()});
@@ -957,6 +970,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                              "color legend and 'Peak incl. fixtures' include those "
                              "nodes, so they read higher."
                            : "Highest von Mises stress in the part."});
+      if (draft)
+        chips.push_back({"Max displacement",
+                         kit::fmtQuantity(num("max_disp_mm", 0.0) * u.lenFromMm, lenU)});
       if (!s.adaptPasses.empty())
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
@@ -1039,7 +1055,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     kit::inlineStatus("Adaptive refinement missed the global target. Treat the "
                       "stresses as under-resolved.",
                       kit::Tone::Warn);
-  else if (isStatic && !s.adaptPasses.empty())
+  else if (isStatic && !draft && !s.adaptPasses.empty())
     kit::inlineStatus("The global indicator can miss local stress peaks. "
                       "Compare peak stress on finer meshes before relying on "
                       "the safety factor.",
@@ -1107,7 +1123,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (sm.contains("min_principal_mpa"))
         kit::keyValueRowId("p3", "Min principal (P3)",
                            stress("min_principal_mpa").c_str());
-      kit::keyValueRowId(
+      if (!draft) kit::keyValueRowId(
           "disp", "Max displacement",
           kit::fmtQuantity(num("max_disp_mm", 0.0) * u.lenFromMm, lenU).c_str());
     }
@@ -1236,7 +1252,8 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       std::vector<int> idx;
       std::vector<const char *> labels;
       for (int i = 0; i < n; ++i)
-        if (!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) {
+        if ((!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) &&
+            (s.draft.empty() || !draftnote::judges(arr[i].chunk))) {
           idx.push_back(i);
           labels.push_back(arr[i].label);
         }
