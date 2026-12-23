@@ -82,9 +82,11 @@
       "fea_plastic",
       "fea_prepare",
       "mesh",
+      "mesh_cancel",
       "mesh_mechanism",
       "mesh_quality",
       "mesh_sector",
+      "mesh_shape",
       "mesher_advanced",
       "mesher_contact",
       "mesher_thin_parts",
@@ -103,7 +105,8 @@
       "piping",
       "sim",
       "sim_cache",
-      "studies"
+      "studies",
+      "wind_tunnel"
     ],
     "topopt": [
       "topopt_cht",
@@ -153,6 +156,7 @@
       "dwg_write",
       "dxf_r2000",
       "export_assembly",
+      "foreign_shapes",
       "formats_registry",
       "import_roundtrip",
       "nx_import",
@@ -196,6 +200,7 @@
       "hostd_cell_ownership",
       "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
+      "hostd_slow_start",
       "hostd_turn_streams",
       "hostd_worker_bridge_posix",
       "hostd_worker_bridge_windows",
@@ -290,6 +295,8 @@
     "platform": [
       "test_async_rpc",
       "test_camera_backend",
+      "test_cef_blocked",
+      "test_cef_sandbox",
       "test_cef_spool_reaper",
       "test_cef_trace_bounds",
       "test_cef_trace_disabled",
@@ -316,12 +323,16 @@
       "test_model_probe_schedule",
       "test_property_manager",
       "test_restored_layout",
+      "test_settings_model",
       "test_spell_check",
       "test_text_wrap",
       "test_win_chrome"
     ]
   },
   "host_targets": {
+    "test_cef_blocked": [
+      "test_cef_sandbox"
+    ],
     "test_cef_trace_disabled": [
       "test_cef_trace_bounds"
     ],
@@ -334,8 +345,7 @@
     "test_utf8_manifest": [
       "Chudware",
       "chudware-update-helper",
-      "chudware-uninstall-helper",
-      "chudware_cef_helper"
+      "chudware-uninstall-helper"
     ]
   },
   "pytest": {
@@ -433,6 +443,7 @@
       "services/structural"
     ],
     "sim": [
+      "scripts/test_cpu_flag_objects.py",
       "services/civil",
       "services/mcp/test_cfd_lbm_live.py",
       "services/mcp/test_civil_hydro_tools.py",
@@ -524,6 +535,7 @@
       "services/mcp/test_recon_nx.py",
       "services/mcp/test_sw_feature_import.py",
       "services/sim/test_aicm.py",
+      "services/sim/test_mesh_wire_edges.py",
       "services/sw_export",
       "services/nx_export",
       "services/sw_import"
@@ -579,6 +591,8 @@
       "services/net",
       "services/test_aicm_handoff.py",
       "services/test_blas_threads.py",
+      "services/test_outside_env.py",
+      "services/test_outside_programs.py",
       "services/test_paths_alias.py",
       "services/test_portable_ref.py",
       "services/test_tool_output_encoding.py",

@@ -738,6 +738,50 @@ def test_primary_agent_worker_no_longer_warms_the_omp_service(
     ]
 
 
+def test_a_stopping_worker_loads_nothing_it_never_used(tmp_path: Path) -> None:
+    # Loading a module only to stop it held an idle worker's exit for seconds on a busy disk.
+    code = """
+import io, sys
+from services import worker_main as w
+w._warm_prompt_cache = w._warm_omp_service = w._reconcile_bench = lambda: None
+def closed():
+    seen.update(sys.modules)
+    return iter(())
+seen = set()
+w._request_stream = closed
+w.serve()
+print(*sorted(m for m in set(sys.modules) - seen if m.startswith("services.")))
+"""
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "APPDATA": str(tmp_path), "LOCALAPPDATA": str(tmp_path),
+           "CHUDWARE_HOSTD_WORKER_LANE": "agent"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[2], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == ""
+
+
+def test_a_stopping_worker_shuts_down_what_it_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services.agent import worker_rpc
+    from services.plm import box_mirror
+    from services.reveng import gaussian_jobs
+
+    order: list[str] = []
+    monkeypatch.setattr(worker_rpc, "_shutdown_bench", lambda: order.append("bench"))
+    monkeypatch.setattr(gaussian_jobs, "shutdown", lambda: order.append("gaussian"))
+    monkeypatch.setattr(worker_rpc, "omp_shutdown", lambda: order.append("omp"))
+    monkeypatch.setattr(box_mirror, "is_enabled", lambda: True)
+    monkeypatch.setattr(box_mirror, "status", lambda: {"pending": 1})
+    monkeypatch.setattr(box_mirror, "drain", lambda **_kwargs: order.append("box"))
+    for name in ("_reconcile_bench", "_warm_omp_service", "_warm_prompt_cache"):
+        monkeypatch.setattr(worker_main, name, lambda: None)
+    monkeypatch.setenv("CHUDWARE_HOSTD_WORKER_LANE", "agent")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    worker_main.serve()
+    assert order == ["bench", "gaussian", "omp", "box"]
+
+
 def test_signal_stops_control_and_session_host(monkeypatch: pytest.MonkeyPatch) -> None:
     order: list[str] = []
     installed: dict[int, object] = {}
@@ -882,6 +926,50 @@ def test_background_imports_run_while_the_worker_waits_for_a_request():
         worker.kill()
         worker.wait(timeout=30)
         reader.join(timeout=30)
+
+
+_CHILD_AFTER_REDIRECT = r"""
+import ctypes, msvcrt, os, subprocess, sys
+
+output = os.dup(1)
+result = "ok"
+try:
+    if sys.argv[1] == "worker":
+        from services import worker_main
+        moved = worker_main._request_stream()
+    else:
+        from services.mcp import server
+        moved = server._install_clean_stdin(), server._install_clean_stdout()
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    for fd in (0, 1):
+        assert kernel.GetStdHandle(-10 - fd) == msvcrt.get_osfhandle(fd), "stale standard handle %d" % fd
+    # As the runtime probe starts it: nothing said about standard input.
+    done = subprocess.run([sys.executable, "-c", "pass"], capture_output=True, timeout=60)
+    assert done.returncode == 0
+except BaseException as exc:
+    result = repr(exc)
+os.write(output, result.encode())
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="standard handles are separate from descriptors on Windows only")
+@pytest.mark.parametrize("program", ["worker", "mcp"])
+def test_children_start_after_the_request_pipe_is_moved(program, tmp_path):
+    """About half of the packaged app's chat workers could not ask the copilot runtime anything.
+
+    pythonw.exe stands in for the release sidecar: the C runtime knows neither as a console
+    program, so it leaves their standard handles alone.
+    """
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.is_file():
+        pytest.skip("this Python has no pythonw.exe")
+    done = subprocess.run(
+        [str(pythonw), "-c", _CHILD_AFTER_REDIRECT, program], cwd=Path(__file__).resolve().parents[2],
+        input=b"", capture_output=True, timeout=120,
+        env={**os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path), "CHUDWARE_ORPHAN_WATCHDOG": "0"})
+    assert done.stdout.decode() == "ok", done.stderr[-2000:]
 
 
 @pytest.mark.parametrize("max_connections", [1, 4])

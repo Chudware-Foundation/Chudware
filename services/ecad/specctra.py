@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from services.outside_env import outside_env
+
 _EXPORT_TIMEOUT_S = 300.0
 
 # Run by KiCad's interpreter, never imported here. KiCad's DSN leaves out netless copper
@@ -33,6 +35,7 @@ _EXPORT_SCRIPT = """\
 import json
 import sys
 import pcbnew
+
 board = pcbnew.LoadBoard(sys.argv[1])
 if not pcbnew.ExportSpecctraDSN(board, sys.argv[2]):
     sys.exit("KiCad could not write the Specctra DSN")
@@ -233,7 +236,7 @@ def _has_pcbnew(python: str) -> bool:
     if python not in _PROBED:
         try:
             done = subprocess.run([python, "-I", "-c", "import pcbnew"], capture_output=True,
-                                  timeout=60, stdin=subprocess.DEVNULL, **_quiet())
+                                  timeout=60, stdin=subprocess.DEVNULL, env=outside_env(), **_quiet())
             _PROBED[python] = done.returncode == 0
         except (OSError, subprocess.SubprocessError):
             _PROBED[python] = False
@@ -264,7 +267,7 @@ def export_dsn(pcb_path: str, dsn_path: str, *, planes: Iterable[str] = (),
         try:
             done = subprocess.run([python, "-I", str(script), pcb_path, str(raw), str(extra)], cwd=work,
                                   capture_output=True, timeout=_EXPORT_TIMEOUT_S,
-                                  stdin=subprocess.DEVNULL, **_quiet())
+                                  stdin=subprocess.DEVNULL, env=outside_env(), **_quiet())
         except subprocess.TimeoutExpired as exc:
             raise SpecctraError("dsn_failed", f"KiCad took over {_EXPORT_TIMEOUT_S:.0f} s "
                                               "to write the DSN") from exc

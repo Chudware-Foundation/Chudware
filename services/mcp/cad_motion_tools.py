@@ -1735,7 +1735,7 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                     result["summary"] = (
                         f"{len(solved)}/{len(rows)} positions solved | worst at driver "
                         f"{worst['position']:.4g}: {worst['max_von_mises_mpa']:.4g} MPa, "
-                        f"min FoS {worst['min_fos']}")
+                        f"min FoS {'15 or more' if worst['min_fos'] == 15 else worst['min_fos']}")
                 else:
                     result["summary"] = f"no position solved ({len(rows)} attempted)"
                     result["error"] = "every requested position failed its handoff"

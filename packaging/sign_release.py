@@ -3,8 +3,8 @@
 
 The release private key must be an age-encrypted file.  It is decrypted directly to
 this process over stdout and is never written to disk or accepted through an
-environment variable.  Requests are exact preimages emitted by trusted builders or
-evidence generators; the signer only signs recognized, domain-separated requests.
+environment variable.  Requests are exact preimages emitted by trusted
+builders; the signer only signs recognized, domain-separated requests.
 """
 from __future__ import annotations
 
@@ -13,15 +13,12 @@ import base64
 import binascii
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-try:
-    from packaging.release_json import canonical_json_bytes, parse_canonical_json_bytes
-except ImportError:  # direct execution from packaging/
-    from release_json import canonical_json_bytes, parse_canonical_json_bytes
 try:
     from packaging.platform_publishers import (
         POLICY_DOMAIN, PublisherPolicyError, require_owner_signing_key, validate_policy_document,
@@ -34,11 +31,12 @@ except ImportError:
 DOMAINS = {
     "payload": b"chudware-payload-v1\0",
     "artifact": b"chudware-artifact-v1\0",
-    "sbom": b"chudware-sbom-v1\0",
-    "provenance": b"chudware-provenance-v1\0",
-    "platform-test": b"chudware-platform-test-v1\0",
     "platform-publishers": POLICY_DOMAIN,
+    # SHA256SUMS is signed as published, so that plain OpenSSL can verify it. It needs no
+    # prefix: every other request starts with "chudware-", this one with a hex digest.
+    "checksums": b"",
 }
+_CHECKSUM_LINE = re.compile(rb"[0-9a-f]{64}  ([0-9A-Za-z][0-9A-Za-z._+-]*)")
 
 class SigningError(RuntimeError):
     pass
@@ -108,19 +106,16 @@ def validate_request(kind: str, request: bytes) -> None:
             raise SigningError("artifact digest is not lowercase SHA-256")
         if any(ch in "\r\n" for ch in identity):
             raise SigningError("artifact request identity contains a line break")
+    elif kind == "checksums":
+        lines = request.split(b"\n")
+        names = [match[1] for match in map(_CHECKSUM_LINE.fullmatch, lines[:-1]) if match]
+        if lines[-1] or len(names) != len(lines) - 1 or len(set(names)) != len(names):
+            raise SigningError("checksums request must be sha256sum lines, one per file name")
     elif kind == "platform-publishers":
         try:
             validate_policy_document(request[len(domain):])
         except PublisherPolicyError as exc:
             raise SigningError(str(exc)) from exc
-    elif kind in {"sbom", "provenance", "platform-test"}:
-        body = request[len(domain):]
-        try:
-            parsed = parse_canonical_json_bytes(body, f"{kind} request body")
-        except ValueError as exc:
-            raise SigningError(str(exc)) from exc
-        if body != canonical_json_bytes(parsed):
-            raise SigningError(f"{kind} request body is not canonical JSON")
 
 
 def sign_request_with_key(kind: str, request: bytes, key: Any) -> str:

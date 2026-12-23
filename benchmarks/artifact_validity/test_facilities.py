@@ -278,7 +278,7 @@ def build_f1(tools, out: Path, *, bore: float = 50.0, duration: float = 4.0,
 
 
 def build_f2(tools, out: Path, *, design_kpa: float = 1000.0, demand_key: str = "demand",
-             valves: bool = True, persist: bool = True) -> Path:
+             valves: bool = True, tee_k: bool = True, persist: bool = True) -> Path:
     """Cooling-water tree S–T–A/B with tee + balancing valves, solve, B31.3 check, BOM."""
     _reset_sessions()
     doc = _new_doc(tools, "f2_cw")
@@ -292,6 +292,12 @@ def build_f2(tools, out: Path, *, design_kpa: float = 1000.0, demand_key: str = 
         {"op": "add_run", "path": [list(n["T"]), list(n["B"])], "name": "Branch B", **spec},
     ], network=net, doc_id=target), "piping_edit runs")
     run_a, run_b = built["piping"]["runs"][1]["id"], built["piping"]["runs"][2]["id"]
+    if tee_k:  # the task prescribes constants; by default a tee's loss follows its flow split
+        tee = next(ft["id"] for ft in built["piping"]["fittings"] if ft["type"] == "tee")
+        _ok(tools["piping_edit"](ops=[{"op": "update_fitting", "id": tee, "params": {
+            "k_model_run": {"kind": "constant", "K": 0.38},
+            "k_model_branch": {"kind": "constant", "K": 1.14}}}],
+            network=net, doc_id=target), "piping_edit tee")
     if valves:
         valve = {"k_model": {"kind": "constant", "K": 5.0}}
         _ok(tools["piping_edit"](ops=[
@@ -482,6 +488,8 @@ ADVERSARIAL = [
     ("F2", "demand_in_wrong_units", {"demand_key": "demand_lps"},
      {"F2.boundary", "F2.mass_balance", "F2.hydraulics", "F2.node_pressures"}),
     ("F2", "missing_balancing_valves", {"valves": False},
+     {"F2.fittings", "F2.hydraulics", "F2.node_pressures"}),
+    ("F2", "tee_k_not_prescribed", {"tee_k": False},
      {"F2.fittings", "F2.hydraulics", "F2.node_pressures"}),
     ("F2", "study_not_saved", {"persist": False}, set(check_ids(fac.F2_TASK))),
     ("F3", "wrong_corrosion_allowance", {"ca": 1.5},

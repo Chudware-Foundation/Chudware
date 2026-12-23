@@ -158,7 +158,9 @@ void finishJob(const std::string &key, bool ok) {
 void startJob(AppState &st, const ThumbJob &job) {
   inFlight() = true;
   const std::string key = job.key;
-  st.rpc.call("doc_open", nlohmann::json{{"path", job.path}, {"with_exact", false}},
+  // Detached: a copy bound to the file would refuse a save of the open part meanwhile.
+  st.rpc.call("doc_open", nlohmann::json{{"path", job.path}, {"with_exact", false},
+                                         {"detach_path", true}},
               [&st, job, key](const core::RpcResult &r) {
                 const std::string docId =
                     (r.ok && r.result.is_object())

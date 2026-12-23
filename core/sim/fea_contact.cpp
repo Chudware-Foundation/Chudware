@@ -109,7 +109,7 @@ BondTies::BondTies(const std::vector<double>& points, const std::vector<int>& el
             static_cast<int>(i / static_cast<std::size_t>(stride_));
 }
 
-void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out) const {
+std::vector<std::pair<int, double>> BondTies::weights(int node, int partner) const {
     const auto at = [&](int n) {
         const double* p = &points_[static_cast<std::size_t>(n) * 3];
         return Eigen::Vector3d(p[0], p[1], p[2]);
@@ -167,8 +167,7 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
         Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
         for (int n : nodes) spread += (at(n) - centre) * (at(n) - centre).transpose();
         if (!(spread.determinant() > 1e-12 * std::pow(spread.trace(), 3))) {
-            out.push_back({node, partner, k});
-            return;
+            return {{partner, 1.0}};
         }
         const Eigen::Vector3d slope = spread.inverse() * (target - centre);
         weight.clear();
@@ -192,14 +191,21 @@ void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out
         weight[0] -= shift.sum();
         for (std::size_t c = 0; c < 3; ++c) weight[c + 1] += shift(static_cast<int>(c));
     }
+    std::vector<std::pair<int, double>> out;
+    for (std::size_t n = 0; n < nodes.size(); ++n)
+        if (std::abs(weight[n]) >= 1e-9) out.emplace_back(nodes[n], weight[n]);
+    return out;
+}
+
+void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out) const {
     // k*(u_node - sum w_n u_n)^2 written as springs between pairs of nodes, which it
     // equals because the weights sum to one.
-    for (std::size_t a = 0; a < nodes.size(); ++a) {
-        if (std::abs(weight[a]) < 1e-9) continue;
-        out.push_back({node, nodes[a], k * weight[a]});
-        for (std::size_t b = a + 1; b < nodes.size(); ++b)
-            if (std::abs(weight[b]) >= 1e-9)
-                out.push_back({nodes[a], nodes[b], -k * weight[a] * weight[b]});
+    const auto point = weights(node, partner);
+    for (std::size_t a = 0; a < point.size(); ++a) {
+        out.push_back({node, point[a].first, k * point[a].second});
+        for (std::size_t b = a + 1; b < point.size(); ++b)
+            out.push_back({point[a].first, point[b].first,
+                           -k * point[a].second * point[b].second});
     }
 }
 
@@ -606,6 +612,10 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 continue;
             }
             s.group = git->second;
+            s.opening = ties.weights(i, b.node);
+            for (auto& [node, weight] : s.opening)
+                if (flip) weight = -weight;
+            s.opening.emplace_back(i, flip ? 1.0 : -1.0);
             out.springs.push_back(s);
             std::array<double, 3> support = s.normal;
             if (options.gap_probe != nullptr) {
@@ -618,6 +628,14 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 }
             }
             out.support_normals.push_back(support);
+            const auto on_edge = [&](int node) {
+                const auto& dirs = node_dirs[static_cast<std::size_t>(node)];
+                for (const NodeDir& p : dirs)
+                    for (const NodeDir& q : dirs)
+                        if (p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] <= 0.5) return true;
+                return false;
+            };
+            out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
             facet_gaps.push_back(b.gap);
             analytic_gaps.push_back(measured_on_cad);
         }
@@ -949,7 +967,8 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only) {
+                                      bool held_by_contact_only,
+                                      const ContactUnsupported& unsupported) {
     resolution.applied_load_n = applied_load_n;
     resolution.carried_load_n = carried_load_n;
     resolution.load_fraction = 0.0;
@@ -989,9 +1008,24 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         return;
     }
     resolution.load_fraction = carried_load_n / applied_load_n;
-    resolution.contact_carries_load = resolution.load_fraction >= kMinLoadFraction;
-    if (resolution.contact_carries_load) return;
-    std::snprintf(
+    resolution.unsupported = unsupported;
+    const auto over = [&](const ContactUnsupported& limit) {
+        return unsupported.total > limit.total || unsupported.along_load > limit.along_load;
+    };
+    const bool held = !over(kMaxUnsupported);
+    resolution.contact_carries_load = held && resolution.load_fraction >= kMinLoadFraction;
+    if (resolution.contact_carries_load && !over(kWarnUnsupported)) return;
+    if (!held || resolution.contact_carries_load) std::snprintf(
+        text, sizeof(text),
+        "a body held only by contact %s held against this load: the contact pushes leave "
+        "%.3g %% of it unbalanced (%.3g %% along the load itself), so without friction the "
+        "body slides or turns and its displacement and stress %s. Press it onto the faces it "
+        "rests on, or raise max_gap_mm to reach the face it moves toward. If something else "
+        "holds it in the real assembly, model that: bolts=[...], a fixture, or a bonded "
+        "interface. Friction is not modelled",
+        held ? "may not be" : "is not", 100.0 * unsupported.total,
+        100.0 * unsupported.along_load, held ? "are doubtful" : "mean nothing");
+    else std::snprintf(
         text, sizeof(text),
         "the contact did not carry the load: %.4g N of the %.4g N applied to the "
         "body(ies) held only by this interface crossed it (%.3g %%, bar %.0f %%). A "
@@ -1005,7 +1039,7 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         100.0 * kMinLoadFraction);
     resolution.load_path_note = text;
     resolution.pressure_reliable = false;
-    if (resolution.resolved) {
+    if (resolution.resolved && !resolution.contact_carries_load) {
         resolution.reason = resolution.load_path_note;
         resolution.resolved = false;
     }

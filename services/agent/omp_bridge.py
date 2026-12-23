@@ -34,7 +34,7 @@ _MAX_POLL_WAITERS = _MAX_CONNECTIONS // 2
 # The extension gives a poll 60 s of silence. A tool that pins the GIL stalls the waiting
 # handler as well, which must still answer when the tool lets go instead of being timed out.
 _HANDLER_TIMEOUT_SECONDS = _POLL_WAIT_SECONDS + 60.0
-_OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs"})
+_OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs", "project_notes"})
 _ACTIONS = frozenset({"bootstrap", "tool_ack", "poll", "is_pending", "model_policy", "builtin_policy", "result", "tool_start", "tool_poll", "tool_cancel"})
 
 
@@ -51,6 +51,7 @@ class _Control:
     ready: threading.Event = field(default_factory=threading.Event)
     result: Any = None
     error: str | None = None
+    detail: str = ""
 
 
 class _ToolContext:
@@ -229,9 +230,13 @@ class ExtensionBridge:
                 if cancel_event is not None and cancel_event.is_set():
                     raise BridgeError("cancelled", "extension operation cancelled")
                 if time.monotonic() >= deadline:
-                    raise BridgeError("timeout", "extension operation timed out")
+                    with self._lock:
+                        taken = request_id not in self._queue
+                    raise BridgeError("timeout", f"extension {operation} request timed out after {timeout:g} s "
+                                      f"({'received, no answer' if taken else 'never received'})")
             if pending.error:
-                raise BridgeError(pending.error, f"extension {operation} request failed ({pending.error})")
+                raise BridgeError(pending.error, f"extension {operation} request failed ({pending.error})"
+                                  + (f": {pending.detail}" if pending.detail else ""))
             return pending.result
         finally:
             with self._lock:
@@ -258,16 +263,25 @@ class ExtensionBridge:
             provider = data.get("provider")
             if not isinstance(provider, str) or not provider or len(provider) > 256:
                 return {"error": "invalid_request"}
+            from services.agent.role_models import cloud_refusal
+
+            refusal = cloud_refusal(provider)
+            if refusal is not None:
+                return {"allowed": False, "refused": refusal}
             with self._lock:
                 return {"allowed": not self._stopped and provider in self._keyless_providers}
         if action == "builtin_policy":
-            # Asked for every call: the mode and Offline can both change under a live process.
+            # Asked for every call: the mode and the policy can both change under a live process.
+            from services.agent.preferences import local_model_only
+
             with self._lock:
                 read_only = self._read_only
             return {"restricted": read_only or not egress.agent_shell_allowed(),
-                    "network": not egress.locked(),
-                    "reason": "Ask and Plan modes are read-only" if read_only
-                    else "the general shell is off (Offline mode or your organization's policy)"}
+                    "network": not local_model_only(),
+                    "reason": "this chat is in Ask or Plan mode, which changes nothing; if the user "
+                              "wants changes made, tell them to switch to Agent in the mode menu "
+                              "by the message box" if read_only
+                    else "the general shell is off (your organization's policy)"}
         if action == "bootstrap":
             with self._lock:
                 return {"tools": self._definitions, "generation": self._generation}
@@ -281,10 +295,16 @@ class ExtensionBridge:
             return {"accepted": False}
         if action == "poll":
             with self._lock:
+                # A command leaves the queue once the extension names it as received: the reply
+                # that carries it is lost when this process stalls longer than the extension waits.
+                if self._queue and self._queue[0] == data.get("received"):
+                    self._queue.popleft()
                 while self._queue:
-                    request_id = self._queue.popleft()
+                    request_id = self._queue[0]
                     pending = self._commands.get(request_id)
-                    if pending:
+                    if pending is None:
+                        self._queue.popleft()
+                    else:
                         return {"command": {"id": request_id, "operation": pending.operation, "arguments": pending.arguments}}
             return {"command": None}
         if action == "is_pending":
@@ -304,9 +324,12 @@ class ExtensionBridge:
                              else _CONTROL_LIMIT)
                     if _encoded_size(result) > limit:
                         pending.error = "failed"
+                        pending.detail = "the answer is too large"
                     else:
                         pending.result = result
                         pending.error = error if isinstance(error, str) and error in {"unsupported", "invalid_request", "failed", "cancelled", "busy", "timeout"} else ("failed" if error else None)
+                        detail = data.get("detail")
+                        pending.detail = detail[:300] if error and isinstance(detail, str) else ""
                     pending.ready.set()
             return {"accepted": bool(pending)}
         if action == "tool_start":

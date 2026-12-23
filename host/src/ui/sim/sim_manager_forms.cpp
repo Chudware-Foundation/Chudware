@@ -48,7 +48,6 @@ bool thermalCfdUnavailable(AppState &st, const Study &s) {
 }
 
 // Density in the display system: g/cm³ (SI) or lb/in³ (US customary).
-constexpr double kLbIn3PerGcm3 = 0.0361273;
 const char *densityUnit(const SimManager::UnitSys &u) {
   return kit::unitText(u.us ? kit::Unit::lb_in3 : kit::Unit::g_cm3);
 }
@@ -649,17 +648,15 @@ void SimManager::drawMaterialCombo(AppState &st, Study &s) {
   if (kit::cardBegin("material", "Material", "material")) {
     kit::FieldGroup g("material", "Material");
     if (nativeMaterial) {
-      kit::fieldReadout("native_material", "Native material", "Configured in parameters");
-      if (kit::secondaryButton("Edit material parameters###native_material_edit"))
-        handleCommand(st, "sim_parameters");
-      kit::dimText("Selecting a library material below explicitly replaces the native material.");
+      kit::dimText("This study has its own material values, listed below. Picking a library "
+                   "material replaces them.");
     }
     int sel = mi;
     if (kit::fieldCombo(
             "mat", "Material", &sel, names,
             kit::FieldOpts()
                 .withRequired(!nativeMaterial)
-                .withHint(nativeMaterial ? "Native material" : "Select a material")
+                .withHint(nativeMaterial ? "Own values" : "Select a material")
                 .withIssue(issue.empty() ? nullptr : issue.c_str(), kit::Tone::Warn)
                 .withTip("Stiffness, Poisson ratio, density and strengths for the solve. "
                          "Changing it updates the part's active material (FeatureManager "
@@ -682,8 +679,18 @@ void SimManager::drawMaterialCombo(AppState &st, Study &s) {
       ImGui::OpenPopup("New material###sim_new_material");
     }
     kit::itemTooltip("Define a custom material, saved to your library.");
+    if (!nativeMaterial && mi >= 0) {
+      if (kit::secondaryButton("Change values for this study###own_values"))
+        customizeStudyMaterial(st, s);
+      kit::itemTooltip("Start from this material and edit its values for this study only.");
+    }
   }
   kit::cardEnd();
+  if (nativeMaterial) {
+    if (kit::cardBegin("own_material", "Material values", nullptr))
+      drawStudyMaterial(st, s);
+    kit::cardEnd();
+  }
   drawCustomMaterialPopup(st, s);
 
   if (mi >= 0) {
@@ -1109,10 +1116,9 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
                            "Remove this load", &removed)) {
       kit::FieldGroup g("ld", "Film coefficient h");
       if (nativeFacesetLoad(ld)) {
-        kit::fieldReadout("native_faces", "Faces", "Native faceset");
-        kit::dimText("Resolved geometry and region settings are retained in parameters.");
-        if (kit::secondaryButton("Edit faceset parameters###native_faces_edit"))
-          handleCommand(st, "sim_parameters");
+        kit::fieldReadout("native_faces", "Faces", "Set outside this form");
+        kit::dimText("An agent or script chose where this load acts. Remove the load and add a "
+                     "new one to pick faces yourself.");
       } else {
         const std::size_t count = s.loads.size();
         drawWellRow(st, "Faces", ld.faces, li + 1, "Faces this load acts on.");
@@ -1141,9 +1147,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
 // =================================================================================================
 void SimManager::drawMeshForm(AppState &st, Study &s) {
   const UnitSys u = unitSys(st);
-  const bool modal = s.type == StudyType::Modal;
   const bool topologyStudy = s.type == StudyType::Topology;
-  const bool linearOnly = modal || topologyStudy;
 
   // Fineness tip names the resolution band the slider sits in (no separate readout row).
   const char *fineWord = s.meshFineness < 0.2f   ? "Coarse"
@@ -1168,10 +1172,9 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       persist(st, s);
       clearMeshPreview();
     }
-    if (linearOnly) {
+    if (topologyStudy) {
       // Forced, not a choice: a read-only value with the reason, never a greyed combo.
-      const char *why = modal ? "Modal studies always solve on linear tetrahedra."
-                              : "Topology optimization always solves on linear tetrahedra.";
+      const char *why = "Topology optimization always solves on linear tetrahedra.";
       kit::fieldReadout("order", "Element order", "Linear tetrahedra",
                         kit::FieldOpts().withTip(why));
       kit::dimText(why);
@@ -1316,9 +1319,9 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
     if (!s.meshTypeUsed.empty())
       rows.push_back({"Element type", s.meshTypeUsed});
     rows.push_back({"Mesher", "Polyhedral-FEA"});
-    if (!s.meshNote.empty())
-      rows.push_back({"Note", s.meshNote});
     kit::keyValueCard("meshstats", "Mesh statistics", "mesh", rows);
+    if (!s.meshNote.empty())
+      kit::dimText(("Mesh note: " + s.meshNote + ".").c_str());
     if (!meshPreviewSegs_.empty() && meshPreviewStudyId_ == s.id) {
       // Honest LOD disclosure: the preview may be decimated; the solve never is.
       if (meshPreviewEdgesShown_ < meshPreviewEdgesTotal_ || meshPreviewCoarse_) {
@@ -1544,6 +1547,8 @@ void SimManager::drawFatigueForm(AppState &st, Study &s) {
                                       "thickness or diameter). The correlation holds for "
                                       "about 2-250 mm.")))
       persist(st, s);
+    kit::dimText(("Not measured from the part: " + kit::fmtQuantity(25.0 * u.lenFromMm, kit::unitText(u.len)) +
+                  " is only the starting value. Enter the section where the part would crack.").c_str());
     if (kit::fieldNumber("temp", "Temperature", &s.fatigueTempC,
                          kit::FieldOpts()
                              .withUnit(kit::Unit::DegC)
@@ -1814,6 +1819,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                             "How many natural frequencies and mode shapes to compute.")))
         persist(st, s);
     }
+    kit::dimText("Loads and preload do not change the frequencies here.");
     kit::cardEnd();
     return;
   case StudyType::Buckling:
@@ -1909,6 +1915,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
   case StudyType::FreqResponse:
     (void)takeFocus("excitation");
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
+      kit::dimText("Loads and preload do not change the frequencies here.");
       kit::FieldGroup g("fr", "Damping ratio");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
       int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;
@@ -2025,6 +2032,13 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
         }
       } else {
         kit::inlineStatus(s.summary.c_str(), kit::Tone::Warn);
+        if (openfoamOffered()) {
+          const std::string missing = openfoamBlocker();
+          if (!missing.empty())
+            kit::dimText(missing.c_str());
+          else if (kit::secondaryButton("Run with OpenFOAM###run_openfoam"))
+            takeOpenfoamOffer(st);
+        }
       }
     }
     kit::cardEnd();
@@ -2258,8 +2272,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
           const SetupStep &setupStep = steps[i];
           ImGui::PushID(i);
           kit::RowStyle row;
-          // The row's second column is narrow: optional steps say just "Optional" and every
-          // explanation is in full in the tooltip, so nothing is only readable truncated.
+          row.wrapSecondary = true;
           const bool optional = setupStep.status == kStepOptional;
           row.secondary = optional                   ? "Optional"
                           : !setupStep.issue.empty() ? setupStep.issue.c_str()

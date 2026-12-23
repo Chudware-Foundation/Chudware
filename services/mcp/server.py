@@ -93,6 +93,7 @@ if __name__ == "__main__":
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
+from services.windows_process import sync_std_handle
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -357,7 +358,7 @@ _LITE_INSTRUCTIONS = (
     "submit_bug_report, after your other work; never ask the user about filing first (where "
     "GitHub filing is unavailable or decided it just saves locally - say so). It files a public "
     "GitHub issue only with the user's OK - on "
-    "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+    "github.reason needs_consent only they can allow it, in the app's Settings > AI > Tools; "
     "give the user github.url (cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
@@ -491,7 +492,7 @@ _FULL_INSTRUCTIONS = (
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
         "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
         "submit_bug_report; it files a public GitHub issue only with the user's OK - on "
-        "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+        "github.reason needs_consent only they can allow it, in the app's Settings > AI > Tools; "
         "give the user github.url (cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
@@ -561,9 +562,10 @@ _FULL_INSTRUCTIONS = (
         "stacks, delamination and progressive damage. "
         "For flat composite parts use composite_layup (cad_guide('composites')) for "
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
-        "FEA cannot establish laminate strength. For the stiffness of a carbon plate with an "
-        "unknown laminate, material='quasi-isotropic carbon epoxy' is a derived in-plane "
-        "equivalent; report it as an assumption.\n"
+        "FEA cannot establish laminate strength and refuses 'carbon fiber'. For in-plane loads on a "
+        "carbon plate with an unknown laminate, material='quasi-isotropic carbon epoxy' is a derived "
+        "equivalent; report it as an assumption. Give cured laminates stress_free_c and service_c. Always report what a composite result lists in "
+        "not_checked.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
         "describe_part before editing; simple side words work but prose is not a precise "
@@ -852,7 +854,9 @@ _FULL_INSTRUCTIONS = (
         "DESIGN LEDGER: ledger_get(run_id, budget_tokens) / ledger_note(run_id, kind, "
         "payload) persist mission state (brief, decisions, dimensions, requirements, questions, "
         "stage_log, artifacts) across role handoffs — the anti-context-loss mechanism for "
-        "24k-context local models. Every role should cold-start from ledger_get, not chat history.\n"
+        "24k-context local models. Every role should cold-start from ledger_get, not chat history. "
+        "Notes stay on disk under their run_id: pass the same run_id in a later session to "
+        "continue. In the app's own chat every message shares one ledger, whatever run_id says.\n"
         "Common cad_guide topics: overview, edit_part, simulation, review, intake, gsl, cam, narration, parts, "
         "reverse, reveng, video_to_part, splats, deliverables, requirements, dag, verify, interaction, sourcing, cost, "
         "spec, piping, industrial, hydraulic, firmware, structural, regen, code_compliance, "
@@ -896,7 +900,8 @@ _FULL_INSTRUCTIONS = (
         "Quick clearance messages name pads as REF.PAD. "
         "Preview PCB antennas with ecad_antenna_design. Set array_count, spacing_mm and "
         "steer_deg for a linear array. Only place=True with doc_id writes copper. "
-        "ecad_antenna_analyze repeats the design resonance (not a check) and gives the ideal array factor. "
+        "ecad_antenna_analyze (or verify=True) simulates the copper with openEMS: judge a design by its "
+        "fullwave block, with the board's real ground size, not by analytic. "
         "Antenna sizes need trimming against a measurement. "
         "Missing S11 means no match result. See cad_guide('antenna'). "
         "Enter the board "
@@ -1017,7 +1022,7 @@ mcp = FastMCP(
         "set_view x/y are a view's geometry centre for base, section and detail views alike; "
         "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
-        "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
+        "annotations whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "
         "review again. Audit all sheets and inspect "
         "model-derived missing dimensions, hole callouts, and mismatched text overrides. "
@@ -1313,8 +1318,7 @@ from services.mcp.em_tools import register_em_tools
 register_em_tools(_reg.view(mcp, "em"))
 
 # PCB antenna design + EM bridge (mission master): ecad_antenna_design (patch/monopole/IFA/PIFA
-# calculators + board copper geometry) + ecad_antenna_analyze (analytic resonance always, openEMS
-# full-wave S11 when installed).
+# calculators + board copper geometry) + ecad_antenna_analyze (the same copper simulated by openEMS).
 from services.mcp.antenna_tools import register_antenna_tools
 register_antenna_tools(_reg.view(mcp, "em"))
 
@@ -2013,6 +2017,8 @@ async def _default_project_dir_from_roots(server) -> None:
     for root in roots:
         uri = urlparse(str(root.uri))
         path = unquote(uri.path) if uri.scheme == "file" else ""
+        if os.name == "nt":  # file:///C:/x has the path /C:/x, file://server/share its host apart
+            path = f"//{uri.netloc}{path}" if uri.netloc not in ("", "localhost") else path.lstrip("/")
         if path and _project_candidate(path):
             _adopt_project_dir(os.path.normpath(path))
             return
@@ -2181,6 +2187,7 @@ def _install_clean_stdin():
             try:
                 reader = anyio.wrap_file(pipe)
                 os.dup2(empty.fileno(), 0)
+                sync_std_handle(0)
             except Exception:
                 pipe.close()
                 raise
@@ -2212,6 +2219,7 @@ def _install_clean_stdout():
         log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.dup2(log_fd, 1)  # fd 1 -> log; sys.stdout follows, so stray prints are harmless too
+        sync_std_handle(1)
         real_stream = anyio.wrap_file(TextIOWrapper(FileIO(real_fd, mode="w"), encoding="utf-8"))
         threading.Thread(target=_watch_native_log, args=(log_fd,),
                          name="chudware-native-log-cap", daemon=True).start()
@@ -2477,6 +2485,8 @@ def _exit_now_after_engine_drain() -> None:
 
 def main() -> None:
     _reexec_with_fast_malloc()  # fast-allocator preload (best-effort, before any core alloc)
+    from services.paths import use_private_temp_folder
+    use_private_temp_folder()
     # Arm the sweeps AFTER the possible re-exec (execve does not run atexit handlers)
     # and BEFORE anything can build geometry.
     _install_shutdown_savers()

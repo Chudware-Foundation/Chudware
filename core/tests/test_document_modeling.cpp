@@ -343,6 +343,37 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     CHECK_FALSE(build("subtract", both, both, false).ok);
 }
 
+TEST_CASE("adding to bodies that overlap each other keeps all of them") {
+    // Two crossed bars stay separate bodies until a post touches both. One case used to
+    // return a broken solid and the other lost a bar without saying so.
+    auto box = [](const char* id, double l, double w, double h, double z, const char* mode) {
+        return json{{"id", id}, {"type", "box"}, {"length", l}, {"width", w}, {"height", h},
+                    {"at", {0, 0, z}}, {"mode", mode}};
+    };
+    auto turn = [](const char* id, const char* body, double angle) {
+        return json{{"id", id}, {"type", "transform"}, {"body", body},
+                    {"params", {{"rotate", {0, 0, 1}}, {"angle", angle}}}};
+    };
+    auto build = [&](const json& post) {
+        return compile_document({{"features", {
+            box("a", 152, 20, 9, 0, "new"), turn("a45", "a", 45),
+            box("b", 152, 20, 9, 0, "new"), turn("b45", "b", -45), post}}}, json::object());
+    };
+    const double bars = 2 * 152 * 20 * 9 - 20 * 20 * 9;
+    const CompileResult small = build(box("post", 10, 10, 20, -9, "add"));
+    REQUIRE(small.ok);
+    CHECK(small.body_count == 1);
+    CHECK(small.volume == doctest::Approx(bars + 10 * 10 * 14.5));
+    const CompileResult wide = build(box("post", 42, 100, 26, -9, "add"));
+    REQUIRE(wide.ok);
+    CHECK(wide.body_count == 1);
+    // Each of the four bar ends keeps what lies more than 21 mm out in x, and the bars stand
+    // 0.5 mm above the post in between.
+    const double inside = 20 * 21 * std::sqrt(2.0);
+    CHECK(wide.volume == doctest::Approx(42 * 100 * 26 + 4 * 9 * (20 * 76 - inside) +
+                                         0.5 * (4 * inside - 20 * 20)));
+}
+
 TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pair") {
     auto block = [](const char* id, double x, double length) {
         return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},

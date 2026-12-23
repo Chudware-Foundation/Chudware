@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -35,6 +37,7 @@ struct Rec {
     ImGuiItemStatusFlags status = 0;
     ImRect overflowClip{};  // content or chrome bounds captured at submission, before clips change
     int nativeLabelOff = -1;  // first primitive label retains stable IDs behind semantic captions
+    std::array<ImGuiID, 4> scope{};  // innermost ID-stack levels at submission, outermost first
 };
 
 struct KeyInfo {
@@ -84,6 +87,13 @@ struct Over {
     std::string label;
 };
 
+// Rendered text that is cut off, collides with other text, or was shortened with "...".
+struct TextFinding {
+    const char* kind = "";
+    int frames = 0, lastFrame = -1;
+    json entry;
+};
+
 struct Run {
     bool active = false;
     int gen = 0;
@@ -95,6 +105,8 @@ struct Run {
     std::unordered_map<std::uint64_t, int> conflictIdx;
     std::unordered_map<std::uint64_t, Over> overs;
     std::vector<std::uint64_t> overOrder;
+    std::unordered_map<std::uint64_t, TextFinding> texts;
+    std::vector<std::uint64_t> textOrder;
     std::unordered_set<std::uint64_t> items;
     std::unordered_map<const ImGuiWindow*, unsigned> cls;  // window -> region of its root
     std::vector<const ImGuiWindow*> roots;
@@ -151,7 +163,7 @@ json observedRecord(const Rec& r) {
             {"native_label", r.nativeLabelOff < 0 ? recLabel(r) :
                              F.labels.c_str() + r.nativeLabelOff},
             {"window", r.win->Name}, {"visible", shown}, {"enabled", r.enabled},
-            {"text_only", r.id == 0}, {"rect", rectJson(shown ? visible : r.rect)},
+            {"text_only", r.id == 0}, {"scope", r.scope}, {"rect", rectJson(shown ? visible : r.rect)},
             {"full_rect", rectJson(r.rect)}, {"clip", rectJson(r.clip)},
             {"openable", (r.status & ImGuiItemStatusFlags_Openable) != 0},
             {"opened", (r.status & ImGuiItemStatusFlags_Opened) != 0},
@@ -185,7 +197,8 @@ std::string displayLabel(const std::string& raw, const std::string& path) {
 unsigned classify(const ImGuiWindow* w) {
     const ImGuiWindow* root = w->RootWindow ? w->RootWindow : w;
     if (root->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Modal)) return RegionFloating;
-    if (std::strncmp(root->Name, "FeatureManager##LeftPane", 24) == 0) return RegionLeftPane;
+    if (std::strcmp(root->Name, "FeatureManager##LeftPane") == 0 ||
+        std::strcmp(root->Name, "SimulationManager##LeftPane") == 0) return RegionLeftPane;
     if (std::strcmp(root->Name, "##RibbonBar") == 0) return RegionRibbon;
     if (std::strstr(root->Name, "###Viewport")) return RegionViewport;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -258,6 +271,11 @@ void onItemAdd(ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastI
     const int idx = (int)F.recs.size();
     F.recs.push_back({w, id, alt ? bb : item->Rect, alt, allowDup, -1,
                       w->ClipRect, (flags & ImGuiItemFlags_Disabled) == 0});
+    if (gObserve) {
+        auto& scope = F.recs.back().scope;
+        const int n = ImMin(w->IDStack.Size, (int)scope.size());
+        for (int i = 0; i < n; ++i) scope[scope.size() - n + i] = w->IDStack[w->IDStack.Size - n + i];
+    }
     const std::uint64_t k = itemKey(w->ID, id);
     KeyInfo& ki = F.keys.try_emplace(k, KeyInfo{idx, idx, 0, 0}).first->second;
     ki.last = idx;
@@ -396,8 +414,214 @@ void recordConflicts() {
     }
 }
 
-void recordRunFrame() {
+// ---- rendered text (cut / overlapping) ----
+//
+// Item hooks never see plain text (id 0) or draw-list text, so this reads what was actually drawn:
+// every glyph quad in a window's draw list is matched back to its font glyph by atlas UV, glyphs are
+// joined into lines, and each line is compared with the clip rectangle it was drawn under.
+
+// A glyph by one corner of its atlas rectangle. ImGui's fine clipping moves the cut edge's UV, so a
+// clipped glyph still matches on the corner that was left alone.
+struct GlyphRef {
+    ImFont* font;
+    const ImFontGlyph* glyph;
+};
+struct GlyphIndex {
+    const ImFontAtlas* atlas = nullptr;
+    int glyphs = 0;
+    std::unordered_map<std::uint64_t, GlyphRef> corner[4];  // TL, TR, BR, BL (ImGui's quad order)
+};
+GlyphIndex gGlyphs;
+
+std::uint64_t uvKey(float u, float v) {
+    std::uint32_t a, b;
+    std::memcpy(&a, &u, sizeof(a));
+    std::memcpy(&b, &v, sizeof(b));
+    return (std::uint64_t(a) << 32) | b;
+}
+
+void indexGlyphs(const ImFontAtlas* atlas) {
+    int count = 0;
+    for (const ImFont* font : atlas->Fonts) count += font->Glyphs.Size;
+    if (gGlyphs.atlas == atlas && gGlyphs.glyphs == count) return;
+    gGlyphs = GlyphIndex();
+    gGlyphs.atlas = atlas;
+    gGlyphs.glyphs = count;
+    for (ImFont* font : atlas->Fonts)
+        for (const ImFontGlyph& g : font->Glyphs) {
+            if (!g.Visible) continue;
+            const GlyphRef ref{font, &g};
+            gGlyphs.corner[0].try_emplace(uvKey(g.U0, g.V0), ref);
+            gGlyphs.corner[1].try_emplace(uvKey(g.U1, g.V0), ref);
+            gGlyphs.corner[2].try_emplace(uvKey(g.U1, g.V1), ref);
+            gGlyphs.corner[3].try_emplace(uvKey(g.U0, g.V1), ref);
+        }
+}
+
+struct TextLine {
+    std::string text;
+    ImRect rect{FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};  // ink bounds as submitted
+    ImRect clip;
+    float top = 0.0f, penX = 0.0f, scale = 1.0f, space = 0.0f;
+    float cutX = 0.0f, cutY = 0.0f;  // px hidden by the clip (or by ImGui's fine clip)
+};
+
+void appendUtf8(std::string& out, unsigned int c) {
+    char b[5];
+    out += ImTextCharToUtf8(b, c);
+}
+
+// The lines of text drawn into `dl`, in submission order.
+std::vector<TextLine> textLines(const ImDrawList& dl, ImTextureID fontTex) {
+    std::vector<TextLine> lines;
+    for (const ImDrawCmd& cmd : dl.CmdBuffer) {
+        if (cmd.UserCallback || cmd.GetTexID() != fontTex || cmd.ElemCount < 6) continue;
+        const ImRect clip(cmd.ClipRect);
+        bool open = false;  // lines never continue across commands with different clips
+        const unsigned end = cmd.IdxOffset + cmd.ElemCount;
+        for (unsigned i = cmd.IdxOffset; i + 6 <= end;) {
+            const ImDrawIdx* q = &dl.IdxBuffer.Data[i];
+            const unsigned b = q[0];
+            if (q[1] != b + 1 || q[2] != b + 2 || q[3] != b || q[4] != b + 2 || q[5] != b + 3) { i += 3; continue; }
+            const ImDrawVert* v = &dl.VtxBuffer.Data[cmd.VtxOffset + b];
+            GlyphRef ref{nullptr, nullptr};
+            for (int k = 0; k < 4 && !ref.glyph; ++k) {
+                const auto it = gGlyphs.corner[k].find(uvKey(v[k].uv.x, v[k].uv.y));
+                if (it != gGlyphs.corner[k].end()) ref = it->second;
+            }
+            if (!ref.glyph || v[0].pos.y != v[1].pos.y || v[0].pos.x != v[3].pos.x) { i += 3; continue; }
+            i += 6;
+            if ((v[0].col >> IM_COL32_A_SHIFT) < 24) continue;  // invisible or fading out
+            const ImFontGlyph& g = *ref.glyph;
+            const float du = g.U1 - g.U0, dv = g.V1 - g.V0;
+            const float w = v[1].pos.x - v[0].pos.x, h = v[3].pos.y - v[0].pos.y;
+            const float shownU = (v[1].uv.x - v[0].uv.x) / du, shownV = (v[3].uv.y - v[0].uv.y) / dv;
+            if (shownU <= 0.0f || shownV <= 0.0f || g.X1 <= g.X0) continue;
+            // Undo the fine clip: the rectangle the whole glyph would have covered.
+            const float fullW = w / shownU, fullH = h / shownV, scale = fullW / (g.X1 - g.X0);
+            const ImVec2 at(v[0].pos.x - fullW * (v[0].uv.x - g.U0) / du,
+                            v[0].pos.y - fullH * (v[0].uv.y - g.V0) / dv);
+            const ImRect full(at, ImVec2(at.x + fullW, at.y + fullH));
+            const float top = at.y - g.Y0 * scale, pen = at.x - g.X0 * scale;
+            const ImFontGlyph* sp = ref.font->FindGlyph(' ');
+            const float space = std::max(1.0f, (sp ? sp->AdvanceX : g.AdvanceX) * scale);
+            TextLine* line = open ? &lines.back() : nullptr;
+            const float gap = line ? pen - line->penX : 0.0f;
+            if (!line || std::fabs(top - line->top) > 1.5f || std::fabs(scale - line->scale) > 0.05f ||
+                gap < -1.5f || gap > space * 2.5f) {
+                lines.emplace_back();
+                line = &lines.back();
+                line->clip = clip;
+                line->top = top;
+                line->scale = scale;
+                line->space = space;
+                open = true;
+            } else if (gap > space * 0.6f) {
+                line->text += ' ';
+            }
+            appendUtf8(line->text, g.Codepoint);
+            line->penX = pen + g.AdvanceX * scale;
+            line->rect.Add(full);
+            const float right = std::max(full.Max.x - v[1].pos.x, full.Max.x - clip.Max.x);
+            const float left = std::max(v[0].pos.x - full.Min.x, clip.Min.x - full.Min.x);
+            const float below = std::max(full.Max.y - v[3].pos.y, full.Max.y - clip.Max.y);
+            const float above = std::max(v[0].pos.y - full.Min.y, clip.Min.y - full.Min.y);
+            line->cutX = std::max(line->cutX, std::max(left, right));
+            line->cutY = std::max(line->cutY, std::max(above, below));
+        }
+    }
+    return lines;
+}
+
+bool scrollsVertically(const ImGuiWindow* w) {
+    for (; w; w = w->ParentWindow) {
+        if (w->ScrollMax.y > 0.0f || w->Scroll.y > 0.0f) return true;
+        if (!(w->Flags & ImGuiWindowFlags_ChildWindow)) break;
+    }
+    return false;
+}
+
+bool scrollsHorizontally(const ImGuiWindow* w) {
+    return w->ScrollbarX || w->Scroll.x != 0.0f || (w->Flags & ImGuiWindowFlags_HorizontalScrollbar) != 0;
+}
+
+// The text field being typed in scrolls with its cursor; its draft is not a cut value.
+bool inActiveField(const ImGuiContext& g, const ImGuiWindow* w, const ImRect& r) {
+    if (!g.ActiveId) return false;
+    for (const Rec& rec : F.recs)
+        if (rec.win == w && rec.id == g.ActiveId && rec.rect.Overlaps(r)) return true;
+    return false;
+}
+
+void noteText(ImGuiWindow* w, const char* kind, const std::string& text, const ImRect& rect, const ImRect& clip,
+              float px, const std::string& other = std::string()) {
+    const std::uint64_t k = itemKey(w->ID, ImHashStr((std::string(kind) + '\n' + text + '\n' + other).c_str()));
+    auto [it, fresh] = R.texts.try_emplace(k);
+    TextFinding& t = it->second;
+    if (fresh) R.textOrder.push_back(k);
+    if (t.lastFrame == R.frames) return;
+    t.lastFrame = R.frames;
+    ++t.frames;
+    t.kind = kind;
+    t.entry = {{"window", w->Name},
+               {"root_window", w->RootWindow ? w->RootWindow->Name : w->Name},
+               {"text", text},
+               {"rect", rectJson(rect)},
+               {"clip", rectJson(clip)},
+               {"px", std::round(px * 10.0f) / 10.0f}};
+    if (!other.empty()) t.entry["over"] = other;
+}
+
+// Runs at the end of a recorded frame, while every window's draw list is still intact.
+void recordText(const ImGuiContext& g) {
+    const ImFontAtlas* atlas = g.IO.Fonts;
+    indexGlyphs(atlas);
+    constexpr float kCutPx = 1.0f;       // antialiased side bearings may touch the clip edge
+    constexpr size_t kMaxOverlapLines = 1500;
+    for (ImGuiWindow* w : g.Windows) {
+        if (!w->Active || w->Hidden || w->Appearing || (w->Flags & ImGuiWindowFlags_Tooltip) || !runCovers(w)) continue;
+        std::vector<TextLine> lines = textLines(*w->DrawList, atlas->TexID);
+        std::vector<const TextLine*> shown;
+        for (const TextLine& l : lines) {
+            ImRect vis = l.rect;
+            vis.ClipWith(l.clip);
+            // Fully scrolled out above or below its clip: not part of what is on screen.
+            if (l.rect.Max.y <= l.clip.Min.y || l.rect.Min.y >= l.clip.Max.y) continue;
+            // A line whose next glyph fell wholly past the edge was dropped by ImGui before it
+            // reached the draw list; the window's own content extent still tells. Text inside a
+            // clip of its own (number cells, ribbon captions) was fitted there by its widget.
+            const bool ownClip = l.clip.Max.x < w->InnerClipRect.Max.x - 1.5f;
+            const bool dropped = !ownClip && w->DC.CursorMaxPos.x > l.clip.Max.x + 2.0f && l.penX < l.clip.Max.x + l.space &&
+                                 l.penX + l.space * 1.5f > l.clip.Max.x;
+            const bool cut = l.cutX > kCutPx || dropped;
+            if (cut && !scrollsHorizontally(w) && !inActiveField(g, w, l.rect))
+                noteText(w, "cut", l.text, l.rect, l.clip, dropped ? w->DC.CursorMaxPos.x - l.clip.Max.x : l.cutX);
+            else if (l.cutY > kCutPx * 1.5f && !scrollsVertically(w))
+                noteText(w, "cut", l.text, l.rect, l.clip, l.cutY);
+            const std::string& s = l.text;
+            if ((s.size() >= 3 && s.compare(s.size() - 3, 3, "...") == 0) ||
+                (s.size() >= 3 && s.compare(s.size() - 3, 3, "\xE2\x80\xA6") == 0))
+                noteText(w, "shortened", l.text, l.rect, l.clip, 0.0f);
+            if (vis.GetWidth() > 0.0f && vis.GetHeight() > 0.0f && shown.size() < kMaxOverlapLines) shown.push_back(&l);
+        }
+        for (size_t i = 0; i < shown.size(); ++i)
+            for (size_t j = i + 1; j < shown.size(); ++j) {
+                const TextLine &a = *shown[i], &b = *shown[j];
+                ImRect o = a.rect;
+                o.ClipWithFull(b.rect);
+                o.ClipWithFull(a.clip);
+                o.ClipWithFull(b.clip);
+                const float minH = std::min(a.rect.GetHeight(), b.rect.GetHeight());
+                // Same text twice is a drawn shadow or halo, not a collision.
+                if (o.GetWidth() > 2.0f && o.GetHeight() > std::max(2.0f, minH * 0.3f) && a.text != b.text)
+                    noteText(w, "overlap", a.text, o, a.clip, o.GetWidth(), b.text);
+            }
+    }
+}
+
+void recordRunFrame(const ImGuiContext& g) {
     ++R.frames;
+    recordText(g);
     for (const Rec& r : F.recs)
         if (runCovers(r.win)) R.items.insert(itemKey(r.win->ID, r.id));
     for (const int idx : F.overflowRecs) {
@@ -483,12 +707,33 @@ void finishRun(ImGuiContext& g, bool truncated) {
                     o.value("id", std::string()).c_str(), o.value("label", std::string()).c_str(),
                     o.value("window", std::string()).c_str(), o.value("overflow_px", 0.0));
     }
+    // Like overflows, a text finding has to survive a second frame (auto-resize lag).
+    json cut = json::array(), overlaps = json::array(), shortened = json::array();
+    for (const std::uint64_t k : R.textOrder) {
+        const TextFinding& t = R.texts[k];
+        if (t.frames < std::min(2, R.opt.frames)) continue;
+        const std::string window = t.entry.value("window", std::string()), text = t.entry.value("text", std::string());
+        if (std::strcmp(t.kind, "shortened") == 0) {
+            shortened.push_back(t.entry);
+        } else if (std::strcmp(t.kind, "overlap") == 0) {
+            overlaps.push_back(t.entry);
+            std::printf("ui_audit: [%s] text '%s' overlaps '%s' window='%s'\n", R.name.c_str(), text.c_str(),
+                        t.entry.value("over", std::string()).c_str(), window.c_str());
+        } else {
+            cut.push_back(t.entry);
+            std::printf("ui_audit: [%s] cut text '%s' window='%s' hidden=%.1f px\n", R.name.c_str(), text.c_str(),
+                        window.c_str(), t.entry.value("px", 0.0));
+        }
+    }
     std::fflush(stdout);
     json windows = json::array();
     for (const ImGuiWindow* w : R.roots) windows.push_back(w->Name);
     gLast = {{"name", R.name},
              {"conflicts", R.conflicts},
              {"overflows", R.overflows},
+             {"cut_text", std::move(cut)},
+             {"text_overlaps", std::move(overlaps)},
+             {"shortened_text", std::move(shortened)},
              {"frames", R.totalFrames},
              {"recorded_frames", R.frames},
              {"seconds", std::round((nowS() - R.t0) * 100.0) / 100.0},
@@ -614,7 +859,7 @@ void onEndFramePost(ImGuiContext* ctx, ImGuiContextHook*) {
         recordConflicts();
         if (R.active) {
             ++R.totalFrames;
-            if (R.frames < R.opt.frames) recordRunFrame();
+            if (R.frames < R.opt.frames) recordRunFrame(g);
         }
     }
     F.recording = false;
@@ -679,6 +924,10 @@ bool active() { return R.active; }
 
 const nlohmann::json& lastResult() { return gLast; }
 
+void nameItem(std::uint32_t id, const char* label) {
+    if (F.recording) onItemInfo(ImGui::GetCurrentContext(), id, label, 0);
+}
+
 const nlohmann::json& observedItems() {
     ImGuiContext* ctx = ImGui::GetCurrentContext();
     const char* shot = std::getenv("CHUDWARE_SHOT");
@@ -708,7 +957,8 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "model_settings") == 0 ||
                                       std::strcmp(shot, "model_history") == 0 ||
                                       std::strcmp(shot, "toolnest") == 0 ||
-                                      std::strcmp(shot, "dwgopen") == 0);
+                                      std::strcmp(shot, "dwgopen") == 0 ||
+                                      std::strcmp(shot, "flow") == 0);
     if (ctx && (R.active || pointerShot)) {
         installHooks(ctx);
         gObserve = true;

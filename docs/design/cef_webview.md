@@ -53,20 +53,74 @@ surface tiny and isolated in `cef/cef_platform_{linux,windows}.cpp`:
 | Concern | Linux | Windows |
 | --- | --- | --- |
 | `CefMainArgs` | `CefMainArgs(argc, argv)` | `CefMainArgs(GetModuleHandle(nullptr))` |
-| Subprocess helper | separate ELF `ai_cad_cef_helper` | separate `.exe` |
+| Child processes run | `chudware_cef_helper` (ELF) | `chudware.exe` again, with `chudware_cef_helper.dll` |
+| Sandbox | user namespaces, or the setuid `chrome-sandbox` | built into `chudware.exe` |
 | Bundle layout | `libcef.so` + `*.pak`/`locales/` next to the binary | `libcef.dll` + `*.pak`/`locales/` |
 
 Everything else — OSR paint, input translation, cookies, life-span — is
 identical CEF C++ compiled for both. **Do not** build a per-OS rendering
 abstraction; the valuable abstraction is `IWebViewBackend`, not re-homed OS code.
 
+## Processes and the sandbox
+
+Chromium runs in several processes: the browser process is Chudware (or its
+`--cef-daemon`), and pages, graphics and services run in child processes. Pages are
+handled by sandboxed children that cannot open files, the network or windows
+themselves. `host/tests/test_cef_sandbox.cpp` starts the real browser and checks what the
+operating system says about those children, not the setting.
+
+When the system or security software does not let those children run, the Web tab says so
+and offers to open the page in the user's normal browser. A blocked child is never retried
+without the sandbox. Chromium would end the whole program after several failed starts of
+its graphics process; `cef_app.cpp` turns that off for the application, not for the daemon.
+Instead the Web view closes its page and stops the browser until Chudware is restarted.
+`test_cef_blocked` ends the children right after their start and checks that the browser
+process lives on.
+
+The CEF release is pinned by SHA-256 in `scripts/fetch_cef_posix.sh` and
+`scripts/fetch_cef_windows.ps1`. To update it, take the newest stable version from
+<https://cef-builds.spotifycdn.com/index.json> (sort by `chromium_version`; the list is
+not ordered), then update the notices in `contracts/licenses.md` and
+`THIRD_PARTY_NOTICES.md`.
+
+### Windows
+
+CEF's sandbox lives in its own small program, `bootstrap.exe`, and every process of the
+browser must run that same file. So a CEF build of Chudware is:
+
+| File | What it is |
+| --- | --- |
+| `chudware.exe` | CEF's bootstrap program with Chudware's icons, version, manifest and 8 MB stack, made by `tools/cef_program.cpp` during the build |
+| `chudware.dll` | the application; the program loads the DLL that has its own name and calls `RunWinMain` (`cef/cef_win_main.cpp`), which calls `chudwareMain` in `main.cpp` |
+| `chudware_cef_helper.dll` | what a sandboxed child loads instead of `chudware.dll`; children that Chromium does not sandbox load `chudware.dll` and leave it at once for `CefExecuteProcess` |
+
+Builds without CEF, the Microsoft Store's among them, keep one plain `chudware.exe`.
+What follows from the layout:
+
+- **Signing.** The program refuses to start unless it, `chudware.dll` and
+  `chrome_elf.dll` are all unsigned or all signed with the same certificate.
+- **Relative paths.** The bootstrap program changes the current folder to its own before
+  it loads the application, so file arguments on the command line need full paths.
+- **Process exit.** Static destructors of `chudware.dll` do not run when the process
+  ends, as they did not run in the executable, which leaves through `_Exit`.
+
+### Linux
+
+Chromium uses user namespaces when the system lets an ordinary user create them, and
+otherwise the helper `chrome-sandbox`, which must belong to root with mode 4755. The deb,
+rpm and tar packages install it that way; an AppImage cannot. Chromium ends the whole
+process when neither works, so `cef_platform_linux.cpp` tests both first and starts the
+browser without the sandbox, with a line on stderr and in the Web tab, when the system
+allows neither (an AppImage on a distribution that restricts user namespaces, or Chudware
+run as root).
+
 ## Architecture (OSR)
 
 - **`CefApp`** (browser + render process): registers the subprocess helper,
   sets `windowless_rendering_enabled`, forces the shared cookie/OSCrypt settings
-  (see interop). `CefExecuteProcess()` must run at the very top of `main()` (and
-  the helper's `main()`) — it early-returns in the browser process and blocks in
-  helper processes. This is a sensitive edit to app entry; it's mandatory.
+  (see interop). `CefExecuteProcess()` must run at the very top of
+  a child process and blocks there: the helper's `main()` on Linux, `RunWinMain` on
+  Windows. This is a sensitive edit to app entry; it's mandatory.
 - **`CefClient` + `CefRenderHandler`** (`CefWebView`'s guts):
   - `GetViewRect` → current panel size in DIP.
   - `OnPaint(type, dirtyRects, buffer, w, h)` → fires on a **CEF thread**, hands

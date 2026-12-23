@@ -210,7 +210,9 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
   queries the standard handles while it loads, so a background import stood still until the
   next request arrived. `worker_main._request_stream` reads requests through a private
   descriptor and leaves standard input on NUL; keep it that way, and do not read
-  `sys.stdin` in the worker.
+  `sys.stdin` in the worker. Any `os.dup2` onto a standard stream there needs
+  `windows_process.sync_std_handle` after it: the packaged sidecars otherwise pass a closed
+  handle on to their children.
 - **One turn per agent worker.** `WorkerBridge::dispatch` runs each `agent_admin_turn` in a
   pool worker (cap `CHUDWARE_AGENT_WORKERS`, default 4; idle extras reaped after 10 min). A
   conversation is owned by one worker; moving it requires the owner to release its idle
@@ -219,7 +221,8 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
 - **Nothing waits behind a turn.** `WorkerBridge::stop()` cancels the active run over the
   control lane, waits up to 10 s, SIGTERMs, never respawns. A non-turn call queued behind a
   turn fails at once with `worker_lane_busy` (service-lane calls never meet one). hostd never
-  replays an `agent_admin_turn` after worker loss (`worker_lost_mid_turn`).
+  replays an `agent_admin_turn` after worker loss (`worker_lost_mid_turn`); a worker that ended
+  while idle is replaced before the turn is sent.
 - In daemon mode each GUI `agent_admin_turn` leases its own connection (up to 8) and takes no
   client mutex, so turns of different chats overlap.
 - **CEF fetch daemon** (`host/src/ui/widgets/cef/cef_daemon.cpp`): the idle watchdog is armed

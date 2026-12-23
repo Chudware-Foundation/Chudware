@@ -41,6 +41,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  A mesh_shape warning means the mesh cuts off or fills a corner, edge or face of the part;
+  it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
+  deflection and stress there belong to a different shape: re-solve finer and compare, and
+  say so when you quote the result.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -49,6 +53,38 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+CHECK THE SETUP: call render_study_setup with the same fixtures and loads before the solve.
+  It draws what is held and pushed, and lists each selection's faces and area, the resultant
+  and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
+  in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.
+  - Pass a face as its sid ("F58db6d") or a query. {"centroid": [x,y,z]} from a record
+    also names one face. {"area_or_len": ...} alone is refused: it would match every face.
+  - +pressure on a bore pushes outward into the wall all round, so its net force is about 0.
+  - "peak_note" means the reported peak sits in about one element. Do not quote it or its
+    factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
+  - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.
+    "faces":[a, b] applies the full force to EACH face.
+
+WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
+  welded or cast into something stiff: fix the joined face. The stress right at the fixed edge
+    is singular and grows with refinement; read it a plate thickness away.
+  bolted plate: fix the hole walls (or the washer area), not the whole back face. Holding the
+    whole face makes the part too stiff and hides prying. Fixed holes are still stiffer than
+    bolts, and the stress in them is not the bolt or bearing stress: use fastener_check.
+  resting on a surface: {"face": q, "dofs": [normal axis]} plus what stops it sliding. It also
+    holds the part DOWN. If the load can lift it, use run_fea_contact.
+  pin, shaft or bearing force in a hole: a force on the whole hole wall gives right reactions
+    and far-field stress, but it pulls on the unloaded half. The warning states the real
+    one-sided peak. For stress at the hole load the touching half or model the pin with
+    run_fea_contact.
+  press fit: there is no interference load. Get the contact pressure from the Lame equations
+    (fit_calc for the interference) and apply it as pressure to the bore.
+  symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
+  own weight: there is no gravity load. If weight (volume x density x 9.81) is not small
+    against the applied load, add it as a force on the faces that carry it, and say so.
+  pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
+    the end caps too, or add that force when the model is an open tube.
 
 sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
   series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
@@ -73,6 +109,9 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequ
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
   ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+
+  fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
+  elastic_freqs_hz holds the first n_modes real vibrations.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -143,6 +182,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
   natural frequencies". Builds on run_fea_modal's modes via modal superposition:
     Harmonic: SDOF-per-mode transmissibility sweep → response acceleration (g) vs frequency
               (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
+              sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
+              "band_warning" means modes above the last solved one are missing: raise n_modes.
     Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
@@ -166,29 +207,34 @@ HUMAN HYDRAULICS (Simulate -> Hydraulics):
   Positions persist in params.layout3d; moving a component preserves simulation results.
   Agents share that layout through hydraulic_layout_3d. Glyphs are not manufactured CAD.
 
-run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assembly.
-  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag (N), lift (N), Cd, frontal
-  area, and Reynolds number. Coarse grid by default — a directional estimate, raise `cells`
-  for more resolution.
-  CONVENTIONS (Z-up): freestream +X, lift +Z, span Y; +aoa pitches nose up. `reynolds`/`cd`
-  use the part's LONGEST span as reference length (reported as `ref_length_mm`).
-  TRUST THE DIAGNOSTICS: the result reports `voxel_mm` / `min_feature_voxels` (thin features
-  under ~8 voxels are unresolved → lift reads ~0, a `warning` is set — raise `cells` or run the
-  thin part alone) and `converged` / `residual` (a non-converged run is under-iterated, not
-  physically zero). For heavy runs pass background=True and poll get_job(job_id).
+run_cfd_flow(velocity, aoa, fluid) — built-in LBM tunnel for slow, small or viscous external flow.
+  velocity m/s, aoa degrees, fluid "air"|"water". Returns drag, lift and side force (N), Cd,
+  frontal area, moments about the origin and Reynolds numbers.
+  RANGE: proven up to Reynolds number 1000 on the part's width (air: 0.3 m/s on 50 mm). Above it
+  the tool returns ok:false, code "outside_proven_range", no force, and next_actions with the
+  run_cfd_accurate call (or that OpenFOAM is missing). Never report a guess in its place.
+  CONVENTIONS (Z-up): freestream +X, lift +Z, side and span Y; +aoa pitches nose up.
+  `drag_error_pct` is the expected drag error (at least 15%; lift is no better), `grid_change_pct` the change from a
+  coarser grid. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
+  background=True and poll get_job(job_id). Flow inside a pipe or duct: run_pipe_flow.
 
 run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
-  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
-  12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
-  If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
+  subprocesses (GPL isolation — never linked). The solver for ordinary speeds,
+  where run_cfd_flow refuses. Solves in free air on two meshes and returns
+  cd_error, the total drag error: cd_mesh_error (-1 = could not be estimated) plus
+  cd_model_error, which covers the worst comparable case checked against a reference. Both are -1
+  = unchecked for a kind of shape, preset or Reynolds number that was not compared: say so when
+  you quote that drag. settled=false (then converged=false and every
+  error -1) means the steady solver found no converged answer, common for long blunt shapes: do
+  not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
+  shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
+  Chudware's setup installs OpenFOAM on Windows and Linux by itself; a build that
+  fails an exact-flow check is refused (some published packages compute wrong forces). If none
+  is ready the tool returns {ok:false} with the reason. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
-  path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
-  Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
+  path). preset coarse|medium|fine|xfine. Refine while cd_mesh_error matters, and confirm a
+  decision with test data. Conjugate-heat-transfer variant (steady chtMultiRegionSimpleFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid
   volumetric heat sources (board + components handoff).
@@ -258,15 +304,14 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   ECAD → CHT airflow (LIVE, coupling ecad_to_cht): when the convection PRESETS
   aren't enough (enclosures, fans), ecad_airflow_handoff(inlet_mps=…, inlet_temp_c=…,
   enclosure={"clearance_mm":10,"wall_mm":2}?) exports the board slab + every POWERED
-  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionFoam via
+  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionSimpleFoam via
   the multi-solid CHT seam (per-region volumetric heat sources; optional passive
   4-wall enclosure duct open along the flow axis), mapping per-region mean/peak °C back
   to component refs. ecad_verify_airflow() then answers "was the film-coefficient
   assumption sane?" — a per-component preset-h vs CHT rise deviation table with
   guidance + an effective-h re-run suggestion whenever the preset was OPTIMISTIC.
   Without OpenFOAM the handoff degrades honestly (skipped:true + full envelope) and
-  offers the LBM wind tunnel as a qualitative-flow ADVISORY, clearly labeled
-  NON-THERMAL. Budget: even the 'coarse' preset is minutes of meshing + solving.
+  names the LBM wind tunnel as a NON-THERMAL advisory (creeping to Reynolds number 1000 only). Budget: even the 'coarse' preset is minutes of meshing + solving.
   ECAD → structural FEA (LIVE): ecad_vibe_check(band_lo_hz=20, band_hi_hz=2000,
   psd_breakpoints=…, mount_holes=…) — vibration reliability screen of the mounted board:
   reuses the ecad_thermal_handoff fused board+components solid with a mass-corrected effective
@@ -523,7 +568,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       slice_part; only its passing G-code check makes a part print-ready.
 
 SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plus
-  exact numeric fields and an expandable native-parameter editor. Gestures are
+  exact numeric fields, and Advanced parameters lists the remaining settings as
+  labelled fields with units, including keys an agent added. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
       thermal FEA: click a setup tool, then each model face it applies to (click a
@@ -531,9 +577,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
-      and manufacturing controls; the complete native definition stays editable.
-    External flow / thermal CFD: fluid and surface palettes, direction/axis
-      controls and drag-adjustable operating values retain exact custom inputs.
+      and manufacturing controls; keys an agent added are kept and stay editable.
+    External flow / thermal CFD: one field per value; drag it or click to type.
+      Fluid and surface presets fill in values that stay editable.
     Motion: click or drag a mate into a driver, reorder drivers, and edit exact
       sweep/dynamics controls. Driver identity follows the mate, not its row index.
     EM: click/drop waveguide presets or an STL, then edit custom geometry,
@@ -542,7 +588,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       DC, AC and transient settings; PCB thermal and heatsink handoffs retain
       their native mesh, schedule, source and thermal-interface parameters.
     Firmware: the simulation panel and Firmware workspace share editable native
-      scenarios, event tracks and assertions; JSON files can be loaded/dropped.
+      scenarios and event tracks, and pass or fail checks (serial text, pin level, changes
+      or period) as fields; scenario files can be loaded/dropped.
     Hydraulics: choose a Start template (power unit, cylinder circuit, motor circuit)
       or blank; drag components from the canvas toolbar and click two ports to connect.
       Delete removes a selection; Ctrl+Z undoes. Ribbon Simulate runs when ready and
@@ -569,7 +616,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
     samples into one envelope. One authored force stays one force over the union.
   Setup remains editable when an optional backend is unavailable; Run reports
     that capability limit rather than changing physics. Thermal CFD needs
-    OpenFOAM; full-wave openEMS modes need openEMS. Contact/proxy, qualitative
+    OpenFOAM; antennas and metal inside waveguides need openEMS. Contact/proxy, qualitative
     flow and firmware electrical-model limitations remain explicit in results.
   Multiphysics handoffs use aicad.simhandoff/1. Worker seam:
     services/sim/multiphysics_rpc.py (sim_caps / sim_run_contact /

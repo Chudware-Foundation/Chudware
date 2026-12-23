@@ -86,7 +86,7 @@ void relaunchApp(const std::filesystem::path& executablePath,
 
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string&,
+                                  const Manifest&,
                                   const std::filesystem::path& document,
                                   std::string* error) {
     const std::filesystem::path installed = installedApp(executablePath);

@@ -576,7 +576,7 @@ def pytest_command(files: list[str], fail_fast: bool = False) -> list[str]:
     test. Workers never exceed the file count (an idle worker only pays collection),
     and a lone file runs in-process.
     """
-    command = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
+    command = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q', '-rfEs']
     workers = min(parallel_jobs(), len(files))
     if workers > 1 and has_xdist():
         command += ['-n', str(workers), '--dist', 'loadfile']
@@ -666,9 +666,14 @@ def process_start(pid: int) -> str | None:
 def descendants(pid: int) -> dict[int, str]:
     if WINDOWS:
         process_tree = windows_process().process_tree
-        try:
-            tree = process_tree(pid, 65536)
-        except (OSError, RuntimeError):
+        # A process that ends during the walk fails it; look again rather than leave children running.
+        for _ in range(5):
+            try:
+                tree = process_tree(pid, 65536)
+                break
+            except (OSError, RuntimeError):
+                time.sleep(0.02)
+        else:
             return {}
         return {child: str(start) for child, (_parent, start) in tree.items() if child != pid}
     found: dict[int, str] = {}
@@ -712,6 +717,7 @@ def run_command(command: list[str], root: Path, environment: dict[str, str], tim
                 # terminate the root, then the descendants observed before it died.
                 process.kill()
                 process.wait()
+                owned_children.update(descendants(process.pid))  # started since the first look
                 for pid, child_start in owned_children.items():
                     if process_start(pid) == child_start:
                         try:
@@ -933,11 +939,18 @@ def main(argv: list[str] | None = None) -> int:
             result, elapsed, output = run_command(command, ROOT, command_env, remaining, test is not None)
             records.append((label, result, elapsed, ''))
             if result not in {'PASS', 'NO TESTS'}:
-                failed = True
+                if selection.suites and command[0] != 'ninja':
+                    incomplete = True  # a named suite run still reports the suites after this one
+                else:
+                    failed = True
                 print(f'--- {label}: {result} ---\n{output}', flush=True)
             elif not selection.suites and test in selection.python_tests and result == 'PASS':
                 # A batch wall time is not a measurement of any single file.
                 timings[test] = elapsed
+            if test is not None and result == 'PASS':
+                for line in output.splitlines():
+                    if line.startswith('SKIPPED [') or re.search(r'\b\d+ (passed|skipped)\b.* in \d', line):
+                        print(f'  {line}', flush=True)
     print('\nSuite                                      Result       Seconds')
     for label, result, elapsed, reason in records:
         print(f'{label:<42} {result:<12} {elapsed:7.2f}' + (f'  {reason}' if reason else ''))

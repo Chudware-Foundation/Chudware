@@ -4,6 +4,7 @@
 #include "update/windows_update_helper.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
@@ -604,6 +605,53 @@ void windowsRollbackTests(const fs::path& root) {
             "Windows rollback must restore a numbered file to its own path");
 }
 
+// The helper starts only the installer the app verified, and nobody can swap it meanwhile.
+void heldInstallerTests(const fs::path& root) {
+    using chudware::update::testing::holdInstallerForTest;
+    fs::remove_all(root);
+    fs::create_directories(root / "real");
+    const fs::path installer = root / "real" / "setup.exe", other = root / "other.exe";
+    const std::string digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    writeFile(installer, "abc");
+    writeFile(other, "abd");
+    fs::path held;
+    require(!holdInstallerForTest(other, digest, held), "a changed installer must be refused");
+    require(!holdInstallerForTest(installer, "", held), "a missing digest must be refused");
+    require(!holdInstallerForTest(root / "none.exe", digest, held),
+            "a missing installer must be refused");
+    {
+        const auto hold = holdInstallerForTest(installer, digest, held);
+        require(hold != nullptr, "the verified installer must be accepted");
+        require(!std::ofstream(installer, std::ios::binary | std::ios::app),
+                "a held installer must not be writable");
+        require(!MoveFileExW(other.c_str(), installer.c_str(), MOVEFILE_REPLACE_EXISTING),
+                "a held installer must not be replaceable");
+        require(!MoveFileExW(installer.c_str(), (root / "moved.exe").c_str(), 0),
+                "a held installer must not be movable");
+        require(!MoveFileExW((root / "real").c_str(), (root / "moved").c_str(), 0),
+                "the folder of a held installer must not be movable");
+    }
+    // A link to its folder can be pointed elsewhere, so the helper starts the real path.
+    const std::string link = "mklink /J \"" + (root / "link").string() + "\" \"" +
+                             (root / "real").string() + "\" >nul";
+    require(std::system(link.c_str()) == 0, "could not make the test link");
+    const auto linked = holdInstallerForTest(root / "link" / "setup.exe", digest, held);
+    require(linked && held == fs::canonical(installer),
+            "the helper must start the installer by its real path");
+
+    // Windows must still be able to start a program that is held this way.
+    wchar_t system[MAX_PATH];
+    require(GetSystemDirectoryW(system, MAX_PATH) != 0, "could not find the system folder");
+    fs::copy_file(fs::path(system) / "where.exe", root / "run.exe");
+    const HANDLE program = CreateFileW((root / "run.exe").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                       nullptr, OPEN_EXISTING, 0, nullptr);
+    require(program != INVALID_HANDLE_VALUE, "could not hold the test program");
+    require(std::system(("\"\"" + (root / "run.exe").string() + "\" /? >nul\"").c_str()) == 0,
+            "a held program must still start");
+    CloseHandle(program);
+    fs::remove(root / "link");
+}
+
 #ifdef CHUDWARE_DEVELOPER_BUILD
 // Antivirus opens a finished download to scan it and holds it without delete
 // sharing. Staging used to fail its rename at once and then throw from the
@@ -915,6 +963,66 @@ void stageOnceTest(const std::string& endpoint, const fs::path& root) {
     updater.stop();
 }
 
+// The Microsoft Store version, with a Store that answers from here.
+void storeUpdateTest(const fs::path& root) {
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::atomic<int> checks{0};
+    std::atomic<bool> offered{false}, reachable{true}, downloads{true};
+    std::string installedVersion;
+    fs::path installedDocument;
+    chudware::update::StoreApi store;
+    store.check = [&](chudware::update::StoreOffer& offer, std::string& error) {
+        ++checks;
+        offer.available = offered;
+        offer.version = "2.0.0";
+        if (!reachable) error = "no answer";
+        return reachable.load();
+    };
+    store.download = [&](const std::function<void(int)>& percent, const std::function<bool()>&,
+                         std::string& error) {
+        percent(50);
+        if (!downloads) error = "metered";
+        return downloads.load();
+    };
+    store.install = [&](const std::string& version, const fs::path& document, std::string&) {
+        installedVersion = version;
+        installedDocument = document;
+        return true;
+    };
+    Updater updater;
+    updater.configureStore("1.0.0", root, root / "app", store);
+    require(!updater.hasStagedUpdate(), "the Store version has no installer of its own");
+    updater.start();
+    const auto waitFor = [&](State state, int check, const char* message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (checks < check || updater.snapshot().state != state) {
+            require(std::chrono::steady_clock::now() < deadline, message);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    waitFor(State::Current, 1, "no update must read as up to date");
+    offered = true;
+    downloads = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 2, "an update the Store will not download ahead must still be offered");
+    require(updater.snapshot().version == "2.0.0", "the offered version must be shown");
+    reachable = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 3, "a failed check must keep the update on offer");
+    reachable = true;
+    downloads = true;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 4, "a downloaded update must be offered");
+    updater.requestRestart(root / "part.step+");
+    updater.stop();
+    require(updater.applyStagedAndRestart() == chudware::update::ApplyResult::Relaunching &&
+                installedVersion == "2.0.0" && installedDocument == root / "part.step+",
+            "the restart must have the Store install the update and reopen the document");
+    fs::remove_all(root);
+    std::cout << "store: offer, refused download, failed check, restart=ok\n";
+}
+
 #if defined(__linux__)
 // An install that did not finish is not repeated at every launch, only when the user asks.
 // "Restart to update" then installs it and replaces this process with the new version.
@@ -946,6 +1054,7 @@ int main(int argc, char** argv) {
     releaseKeyringTests();
     stagedLifecycleTests(fs::temp_directory_path() / "chudware-updater-state-test");
     automaticChecksOffTest(fs::temp_directory_path() / "chudware-updater-off-test");
+    storeUpdateTest(fs::temp_directory_path() / "chudware-updater-store-test");
     if (argc == 5 && std::string(argv[1]) == "--served") {
         servedSecurityTest(argv[2], argv[3], argv[4]);
     } else if (argc == 4 && std::string(argv[1]) == "--check-once") {
@@ -974,6 +1083,7 @@ int main(int argc, char** argv) {
 #endif
 #if defined(_WIN32)
         windowsRollbackTests(fs::temp_directory_path() / "chudware-updater-test");
+        heldInstallerTests(fs::temp_directory_path() / "chudware-updater-installer-test");
 #ifdef CHUDWARE_DEVELOPER_BUILD
         if (argc == 1)
             heldDownloadTests(fs::temp_directory_path() / "chudware-updater-held-test");

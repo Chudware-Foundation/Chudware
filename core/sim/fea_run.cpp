@@ -77,6 +77,7 @@
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
 #include "sim/mesher.h"
+#include "materials/isotropic_refusal.h"
 #include "sim/sim_cache.h"
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
@@ -205,6 +206,7 @@ struct MeshQualityFacts {
     // CAD area left inside the mesh by a gap the elements closed (mesher.h).
     double buried_cad_area_mm2 = 0.0;
     std::array<double, 3> buried_cad_point{};
+    chudware::sim::CadDeparture departure;
     // The discretization the study ACTUALLY solved: the mesh's characteristic
     // element length in mm (mesher.h MeshOut::char_len_mm — for a multi-body
     // mesh the worst, i.e. smallest, of the parts). This is the DELIVERED size,
@@ -304,6 +306,8 @@ json mesh_quality_json(const MeshQualityFacts& quality, std::size_t n_nodes,
     if (quality.buried_cad_area_mm2 > 0.0)
         out["closed_gap"] = {{"area_mm2", quality.buried_cad_area_mm2},
                              {"near_mm", quality.buried_cad_point}};
+    if (quality.departure.measured)
+        out["shape"] = chudware::sim::cad_departure_json(quality.departure);
     // Present only on a route that actually resolved fixtures; a modal or
     // mesh-level report must not imply it checked.
     if (quality.unfixed_components >= 0)
@@ -370,6 +374,19 @@ void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
                   "analysis model.",
                   quality.buried_cad_area_mm2, quality.buried_cad_point[0],
                   quality.buried_cad_point[1], quality.buried_cad_point[2], quality.char_len_mm);
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    out["warnings"].push_back(text);
+}
+
+// Both ways a mesh can be a different part from the CAD model it stands for.
+void warn_mesh_shape(json& out, const MeshQualityFacts& quality, bool thermal = false) {
+    warn_closed_gap(out, quality);
+    const std::string text = thermal
+        ? chudware::sim::cad_departure_warning(quality.departure, "temperatures and heat flow there belong")
+        : chudware::sim::cad_departure_warning(quality.departure);
+    if (text.empty()) return;
+    if (out.contains("mesh_quality") && out["mesh_quality"].contains("shape"))
+        out["mesh_quality"]["shape"]["warning"] = text;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
     out["warnings"].push_back(text);
 }
@@ -886,6 +903,17 @@ bool declares_body_interfaces(const json& study) {
 // TOUCHING faces have no clearance and carry the candidate patch area and the
 // coarsest element size that patch admits. Printing "clearance 0 mm" beside a
 // ratio of 0 read as a resolved interface however coarse the mesh was.
+// Share of the contact force on sharp edges above which a study is an edge bite. A flat pad
+// two elements wide still has about half of it on its rim.
+constexpr double kEdgeBiteFraction = 0.75;
+constexpr size_t kCoarseContactPairs = 200;
+// A contact-held part that carries less of the load than this is below what the solve resolves.
+constexpr double kMinJudgedShare = 0.01;
+constexpr const char* kClosedFitNote =
+    "The clearance was closed as asked, so the parts start in contact. The movement leaves out "
+    "the clearance and any tilt within it, and the load spreads wider than in the real fit: "
+    "movement and peak stress can both be far too low. Leave closed_fit off to include the clearance.";
+
 json contact_resolution_json(const ContactResolution& r) {
     json out{{"h_interface_mm", round_nd(r.h_interface_mm, 6)},
              {"gap_mm", round_nd(r.gap_mm, 6)},
@@ -922,9 +950,7 @@ json contact_resolution_json(const ContactResolution& r) {
             {"pairs", r.closed_fit_pairs},
             {"gap_mm_max", round_nd(r.closed_fit_gap_mm_max, 6)},
             {"limit_mm", round_nd(r.closed_fit_limit_mm, 6)},
-            {"note", "Clearance was not resolved: initially closed, compression-only "
-                     "and frictionless; the bearing pressure distribution is the "
-                     "conformal-fit upper bound, not clearance-resolved contact."}};
+            {"note", kClosedFitNote}};
     if (criterion_is(r.criterion, kCriterionPatchArea)) {
         out["max_h_interface_mm"] = round_nd(r.max_h_interface_mm, 4);
         out["min_elements_across_patch"] = kContactMinPatchElems;
@@ -1218,6 +1244,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.min_wall_mm = mesh->min_wall_mm;
     quality.buried_cad_area_mm2 = mesh->buried_cad_area_mm2;
     quality.buried_cad_point = mesh->buried_cad_point;
+    quality.departure = mesh->departure;
     // The size the mesher DELIVERED (after its own governor), which for a
     // contact study is the refined mesh's — `mesh` is reseated above.
     quality.char_len_mm = mesh->char_len_mm;
@@ -3561,6 +3588,8 @@ std::string per_body_input_error(const json& input) {
             it.key().find_first_not_of("0123456789") != std::string::npos ||
             !valid_fea_material(it.value()))
             return "invalid material for body ordinal '" + it.key() + "'";
+        else if (const auto why = materials::isotropic_refusal(it.value()); !why.empty())
+            return why;
     return "";
 }
 
@@ -3674,6 +3703,8 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!valid_fea_material(scalar_material))
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
+    if (const auto why = materials::isotropic_refusal(scalar_material); !why.empty())
+        return json{{"ok", false}, {"error", "fea_static: " + why}};
     const double yield_input = scalar_material.value("yield_mpa", 250.0);
     double E_input = scalar_material["E_mpa"].get<double>();
     if (per_body_material)
@@ -3831,9 +3862,12 @@ static nlohmann::json fea_run_static_impl(
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(study, points, tets, nodes_per_elem, mesh_type_used,
                           mesh_note, mesh_advisor, mesh_quality, err,
-                          fea_static_uses_iccg()))
+                          fea_static_uses_iccg())) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_static: cancelled"}};
             return json{{"ok", false}, {"error", err},
                         {"provenance", {{"governor", mesh_quality.governor}}}};
+        }
     }
     report_progress("setup", tets.size() / static_cast<std::size_t>(nodes_per_elem));
     if (job.cancelled())
@@ -4086,9 +4120,24 @@ static nlohmann::json fea_run_static_impl(
                     {"error", "fea_static: study.contact needs finite max_gap_mm > 0 "
                               "(mm), penalty_scale > 0, and max_iterations in 1..500"}};
             contact_solver_opts.max_iterations = static_cast<int>(iters);
+            // Contact here has no friction. A setting this solve does not read is named in the
+            // result, so nobody takes the answer for one that used it.
+            for (const auto& item : c.items()) {
+                static const std::set<std::string> kRead = {
+                    "enabled", "max_gap_mm", "penalty_scale", "max_iterations", "closed_fit",
+                    "closed_fit_gap_mm", "interface_size_mm"};
+                if (kRead.count(item.key()) || item.value().is_null()) continue;
+                const bool friction = item.key().find("friction") != std::string::npos ||
+                                      item.key() == "mu";
+                notes.push_back("study.contact." + item.key() + " was NOT used" +
+                                (friction ? ": contact is solved without friction, so touching "
+                                            "faces slide freely"
+                                          : ": this solve has no such setting"));
+            }
             if (c.contains("closed_fit") && !c["closed_fit"].is_boolean())
                 return json{{"ok", false}, {"error", "fea_static: contact.closed_fit must be boolean"}};
-            contact_opts.closed_fit = c.value("closed_fit", true);
+            // A closing limit on its own asks for closing: older studies stored only that.
+            contact_opts.closed_fit = c.value("closed_fit", c.contains("closed_fit_gap_mm"));
             contact_opts.closed_fit_gap_mm = number("closed_fit_gap_mm", -1.0, 0.0, 1e4);
             if (!std::isfinite(contact_opts.closed_fit_gap_mm))
                 return json{{"ok", false}, {"error", "fea_static: contact.closed_fit_gap_mm must be finite and non-negative"}};
@@ -4378,9 +4427,7 @@ static nlohmann::json fea_run_static_impl(
                 notes.push_back(text);
             }
             if (contact_resolution.closed_fit_pairs > 0)
-                notes.push_back("closed_fit: clearance was not resolved; the bearing pressure "
-                                "distribution is the conformal-fit upper bound. Initially "
-                                "closed pairs remain compression-only and open under tension.");
+                notes.push_back(std::string("closed_fit: ") + kClosedFitNote);
             if (contact_set.initial_penetration_max_mm > 0.0) {
                 char pen[608];
                 std::snprintf(
@@ -4898,7 +4945,7 @@ static nlohmann::json fea_run_static_impl(
             coupled.reserve(bond_springs.size() + contact_set.springs.size());
             for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
             if (contact_enabled)
-                for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
+                for (const auto& s : contact_set.springs) append_couplings(s, coupled);
             for (const FeaBolt& b : bolts)
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
                     for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
@@ -5087,7 +5134,8 @@ static nlohmann::json fea_run_static_impl(
                                     {"gap0_mm", s.gap0_mm},
                                     {"normal", s.normal},
                                     {"area_mm2", s.area_mm2},
-                                    {"group", s.group}});
+                                    {"group", s.group},
+                                    {"opening", s.opening}});
         dump["contact_springs"] = std::move(contacts);
         if (!bolts.empty()) dump["bolts"] = study["bolts"];
         std::error_code ec;
@@ -5217,6 +5265,10 @@ static nlohmann::json fea_run_static_impl(
                       json{{"applied_n", round_nd(contact_resolution.applied_load_n, 4)},
                            {"carried_n", round_nd(contact_resolution.carried_load_n, 4)},
                            {"fraction", round_nd(contact_resolution.load_fraction, 6)},
+                           {"unsupported_fraction",
+                            round_nd(contact_resolution.unsupported.total, 6)},
+                           {"unsupported_along_load",
+                            round_nd(contact_resolution.unsupported.along_load, 6)},
                            {"note", contact_resolution.load_path_note}}},
                      {"pairs", json::array()}};
         body["penalty_stiffness_range_n_per_mm"] = json::array();
@@ -5280,8 +5332,72 @@ static nlohmann::json fea_run_static_impl(
                                            applied[1] * applied[1] +
                                            applied[2] * applied[2]);
         if (bolts.empty()) {
-            fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
-                                             !held_by_contact_only.empty());
+            // What the contact normals leave unbalanced on each contact-held part, as a share of
+            // the force that part carries, so parts can neither cancel nor hide each other.
+            // Bodies bonded together are one part. A roller also carries load, so a part on
+            // rollers is not judged.
+            std::vector<int> part(static_cast<size_t>(contact_set.n_components));
+            std::iota(part.begin(), part.end(), 0);
+            const auto part_of = [&](int component) {
+                while (part[static_cast<size_t>(component)] != component)
+                    component = part[static_cast<size_t>(component)];
+                return component;
+            };
+            const auto component_at = [&](int node) {
+                return contact_set.component[static_cast<size_t>(node)];
+            };
+            for (const BondSpring& s : bond_springs)
+                part[static_cast<size_t>(part_of(component_at(s.a)))] = part_of(component_at(s.b));
+            std::unordered_set<int> on_roller;
+            for (int nid : roller_nodes) on_roller.insert(part_of(component_at(nid)));
+            struct Forces {
+                std::array<double, 3> left{}, load{};
+                double loads = 0.0, pushes = 0.0;  // magnitudes, so opposed forces do not cancel
+            };
+            std::map<int, Forces> parts;
+            double loads = 0.0;
+            for (size_t i = 0; i < n_comp && i * 3 + 2 < nodal_forces.size(); ++i) {
+                if (held.count(contact_set.component[i]) == 0) continue;
+                Forces& f = parts[part_of(contact_set.component[i])];
+                for (size_t d = 0; d < 3; ++d) {
+                    f.left[d] += nodal_forces[i * 3 + d];
+                    f.load[d] += nodal_forces[i * 3 + d];
+                }
+                const double force = std::hypot(nodal_forces[i * 3], nodal_forces[i * 3 + 1],
+                                                nodal_forces[i * 3 + 2]);
+                f.loads += force;
+                loads += force;
+            }
+            for (const FeaContactGroup& g : contact_report.groups) {
+                const auto& pair = contact_set.group_components.at(static_cast<size_t>(g.group));
+                const std::array<int, 2> sides{part_of(pair[0]), part_of(pair[1])};
+                if (sides[0] == sides[1]) continue;  // inside one part: no support
+                for (size_t side = 0; side < 2; ++side) {
+                    if (held.count(pair[side]) == 0) continue;
+                    Forces& f = parts[sides[side]];
+                    for (size_t d = 0; d < 3; ++d) f.left[d] += side == 0 ? -g.force_n[d] : g.force_n[d];
+                    f.pushes += g.contact_force_n;
+                }
+            }
+            ContactUnsupported unsupported;
+            for (const auto& [id, f] : parts) {
+                // A part between two others carries the force one passes to the other.
+                const double carried = std::max(f.loads, 0.5 * f.pushes);
+                if (on_roller.count(id) != 0 || !(loads > kLoadPathMinAppliedN) ||
+                    carried < kMinJudgedShare * loads)
+                    continue;
+                unsupported.total = std::max(
+                    unsupported.total, std::hypot(f.left[0], f.left[1], f.left[2]) / carried);
+                const double net = std::hypot(f.load[0], f.load[1], f.load[2]);
+                if (net > kLoadPathMinAppliedN)
+                    unsupported.along_load = std::max(
+                        unsupported.along_load,
+                        std::abs(f.left[0] * f.load[0] + f.left[1] * f.load[1] +
+                                 f.left[2] * f.load[2]) / net / carried);
+            }
+            fea_contact_resolution_load_path(
+                contact_resolution, applied_n, total_force, !held_by_contact_only.empty(),
+                unsupported);
         } else {  // the bolts share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;
@@ -5667,9 +5783,71 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
-        out["summary"]["contact_resolution_note"] =
-            "Clearance was not resolved; the bearing pressure distribution is "
-            "the conformal-fit upper bound (closed_fit).";
+        out["summary"]["contact_resolution_note"] = kClosedFitNote;
+    if (contact_enabled) {
+        // A part that bites at sharp edges has no converged peak stress: it rises with every
+        // refinement. Say so, and give the peak a fixed distance away from those edges.
+        double pushed = 0.0, on_edges = 0.0;
+        std::vector<int> bites;
+        for (size_t p = 0; p < contact_set.springs.size(); ++p) {
+            const ContactSpring& s = contact_set.springs[p];
+            double gap = s.gap0_mm;
+            const auto move = [&](int node, double weight) {
+                for (size_t c = 0; c < 3; ++c)
+                    gap += weight * s.normal[c] * r.displacement[static_cast<size_t>(node) * 3 + c];
+            };
+            if (s.opening.empty()) { move(s.b, 1.0); move(s.a, -1.0); }
+            for (const auto& [node, weight] : s.opening) move(node, weight);
+            if (gap >= 0.0) continue;
+            pushed -= s.k * gap;
+            if (contact_set.edge_node[p] < 0) continue;
+            on_edges -= s.k * gap;
+            bites.push_back(contact_set.edge_node[p]);
+        }
+        // A coarse contact that only partly touches reads low. A 5 mm pin in its bore moved up to
+        // 36 % too little with 138 pairs or fewer, and within 10 % of finer meshes from 209 up.
+        const size_t pairs = contact_set.springs.size();
+        if (pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
+            char text[400];
+            std::snprintf(text, sizeof(text),
+                "contact_coarse: only %d point pairs cover the contact and less than half of them "
+                "touch, so movement can read low, by a third in one pin and bore. Set "
+                "contact.interface_size_mm to about %.2g mm and compare",
+                static_cast<int>(pairs), contact_set.interface_h_mm *
+                    std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(text);
+        }
+        const double fraction = pushed > 0.0 ? on_edges / pushed : 0.0;
+        out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
+        if (fraction > kEdgeBiteFraction) {
+            const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
+            double peak = 0.0;
+            for (size_t i = 0; i < r.von_mises.size(); ++i) {
+                bool beside_edge = false;
+                for (const int n : bites) {
+                    const double* q = &points[static_cast<size_t>(n) * 3];
+                    beside_edge = beside_edge || std::hypot(points[i * 3] - q[0], points[i * 3 + 1] - q[1],
+                                              points[i * 3 + 2] - q[2]) < away;
+                }
+                if (!beside_edge) peak = std::max(peak, r.von_mises[i]);
+            }
+            out["summary"]["peak_stress_converges"] = false;
+            out["summary"]["max_von_mises_away_from_contact_edges_mpa"] = round_nd(peak, 4);
+            char text[640];
+            std::snprintf(text, sizeof(text),
+                "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, so the peak "
+                "stress there keeps rising with a finer mesh and neither it nor the factor of "
+                "safety from it is a real figure. %.4g mm away from those edges the peak is %.4g "
+                "MPa. Movement and contact forces are not affected. A real edge is rounded: model "
+                "its radius to judge the stress there, or a closer fit to stop the part tilting",
+                100.0 * fraction, away, peak);
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(text);
+        }
+    }
     // Plasticity rides beside them for the same reason: summary.max_von_mises_mpa is
     // still the stress, but with the law on it is CAPPED at the flow stress
     // (yield + hardening_mpa * max_equivalent_plastic_strain), and a reader comparing
@@ -5682,7 +5860,7 @@ static nlohmann::json fea_run_static_impl(
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-    detail::warn_closed_gap(out, mesh_quality);
+    detail::warn_mesh_shape(out, mesh_quality);
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
         out["summary"]["resolution_caveat"] =
@@ -5720,9 +5898,14 @@ static nlohmann::json fea_run_static_impl(
         out["provenance"]["material_mode"] = per_body_material ? "per_body" : "single";
         out["material"] = material_packet;
         out["material"]["interface_stiffness_rule"] = "softer_body_E";
-        out["material_id"] = per_body_material
+        out["material_id"] = !element_materials.materials.empty()
             ? json(element_materials.elem_material)
             : json(std::vector<uint16_t>(static_cast<size_t>(r.n_elems), 0));
+        // The yield strength the solve used for each material_id.
+        json yields = json::array();
+        for (const auto& m : element_materials.materials) yields.push_back(m.yield_mpa);
+        if (yields.empty()) yields.push_back(yield_mpa);
+        out["material_yield_mpa"] = std::move(yields);
         out["element_von_mises"] = r.element_von_mises;
         out["factor_of_safety"] = r.factor_of_safety;
         out["element_factor_of_safety"] = r.element_factor_of_safety;
@@ -5774,12 +5957,20 @@ static nlohmann::json fea_run_static_impl(
         const bool measurable = bbox_diag > 0.0 && std::isfinite(r.max_disp_mm);
         const double ratio = measurable ? r.max_disp_mm / bbox_diag : 0.0;
         const bool implausible = measurable && ratio > 1.0;
+        const bool unheld =
+            contact_resolution.unsupported.total > kWarnUnsupported.total ||
+            contact_resolution.unsupported.along_load > kWarnUnsupported.along_load;
         out["plausibility"] =
             json{{"max_disp_over_bbox_diag",
                   measurable ? json(round_nd(ratio, 6)) : json(nullptr)},
                  {"bbox_diag_mm", measurable ? json(round_nd(bbox_diag, 6))
                                              : json(nullptr)},
-                 {"flag", implausible ? "implausible" : "ok"}};
+                 {"flag", implausible ? "implausible" : unheld ? "suspect" : "ok"}};
+        if (unheld) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
+        }
         if (implausible) {
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
@@ -5930,6 +6121,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false},
                     {"error", "fea_modal: material requires numeric E_mpa, nu, and "
                               "density_g_cm3, finite and physically valid"}};
+    if (const auto why = materials::isotropic_refusal(material); !why.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + why}};
     ContactCandidateOptions tie_opts;
     tie_opts.default_interface = InterfaceKind::Free;
     if (std::string bad; !contact_interface_policy(study, false, tie_opts, bad))
@@ -6018,13 +6211,18 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     {
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(modal_study, points, tets, nodes_per_elem,
-                          mesh_type_used, mesh_note, mesh_advisor, mesh_quality, err))
+                          mesh_type_used, mesh_note, mesh_advisor, mesh_quality, err)) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
             return json{{"ok", false}, {"error", err}};
+        }
     }
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     notes.push_back(nodes_per_elem == 10 ? "modal uses 2nd-order (tet10) elements"
                                          : "modal uses 1st-order (tet4) elements");
+    if (study.contains("loads") && study["loads"].is_array() && !study["loads"].empty())
+        notes.push_back("study.loads were NOT used: preload does not change the frequencies here");
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
     // Governor admission: 2x the calibrated static peak (K + M plus eigensolver
@@ -6212,7 +6410,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, points.size() / 3,
         tets.size() / static_cast<std::size_t>(nodes_per_elem), nodes_per_elem);
-    detail::warn_closed_gap(out, mesh_quality);
+    detail::warn_mesh_shape(out, mesh_quality);
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {
         std::string vtu_path, vtu_error;
@@ -6270,6 +6468,8 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             !material["E_mpa"].is_number() || !material.contains("nu") ||
             !material["nu"].is_number())
             return fail("fea_buckling: material requires numeric E_mpa and nu");
+        if (const auto why = materials::isotropic_refusal(material); !why.empty())
+            return fail("fea_buckling: " + why);
         const double E_mpa = material["E_mpa"].get<double>();
         const double nu = material["nu"].get<double>();
         if (!std::isfinite(E_mpa) || !(E_mpa > 0.0) || !std::isfinite(nu) ||
@@ -6315,7 +6515,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             chudware::prof::phases::PhaseScope phase("mesh");
             if (!resolve_mesh(mesh_study, points, tets, nodes_per_elem,
                               mesh_type_used, mesh_note, mesh_advisor, mesh_quality, error))
-                return fail(error);
+                return fail(job.cancelled() ? "fea_buckling: cancelled" : error);
         }
         if (nodes_per_elem != 4 && nodes_per_elem != 10)
             return fail("fea_buckling: only tet4 and tet10 meshes are supported");
@@ -6333,7 +6533,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         const std::size_t n_elems = tets.size() / static_cast<std::size_t>(nodes_per_elem);
         out["mesh_quality"] =
             detail::mesh_quality_json(mesh_quality, n_nodes, n_elems, nodes_per_elem);
-        detail::warn_closed_gap(out, mesh_quality);
+        detail::warn_mesh_shape(out, mesh_quality);
         out["mesh_type_used"] = mesh_type_used;
         out["n_elems"] = n_elems;
         if (mesh_advisor) out["advisor"] = detail::mesh_advisor_json(*mesh_advisor);
@@ -6978,8 +7178,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     {
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(study, points, tets, nodes_per_elem, mesh_type_used,
-                          mesh_note, mesh_advisor, mesh_quality, err))
+                          mesh_note, mesh_advisor, mesh_quality, err)) {
+            if (job.cancelled())
+                return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
             return json{{"ok", false}, {"error", err}};
+        }
     }
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
@@ -7146,11 +7349,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 if (cad_area > 0.0) {
                     const double mesh_area = chudware::sim::thermal_boundary_area(
                         points, tets, nodes_per_elem, ids, exterior_face_ids);
-                    const std::string label =
-                        "load " + std::to_string(i) +
-                        (faces.contains("selector") && faces["selector"].is_string()
-                             ? " (" + faces["selector"].get<std::string>() + ")"
-                             : std::string());
+                    const std::string selector =
+                        faces.contains("selector") && faces["selector"].is_string()
+                            ? " (" + faces["selector"].get<std::string>() + ")"
+                            : std::string();
+                    const std::string label = "load " + std::to_string(i) + selector;
                     if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
                         return json{{"ok", false},
                                     {"error", "fea_thermal: " + label +
@@ -7179,10 +7382,12 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                    area_scale >= 1.0 / kAreaRescaleReliableMax;
                         if (reliable)
                             load_warnings.push_back(
-                                label + ": the mesh covers " + pct +
-                                " of the CAD face area, so " + what + " was scaled x" +
-                                scale + " to apply the CAD total (mesh_quality.load_area); "
-                                "a smaller mesh_size_mm meshes the face more faithfully");
+                                "Load " + std::to_string(i) + selector +
+                                ": the mesh covers " + std::string(pct, std::strlen(pct) - 1) +
+                                " % of the CAD face, so the " +
+                                (type == "flux" ? "heat flow" : "heat transfer coefficient") +
+                                " was scaled by " + scale + " to keep the total. A smaller "
+                                "element size follows the face more closely.");
                         else
                             unreliable_warnings.push_back(
                                 "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
@@ -7419,7 +7624,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-        detail::warn_closed_gap(out, mesh_quality);
+        detail::warn_mesh_shape(out, mesh_quality, true);
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7498,7 +7703,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-    detail::warn_closed_gap(out, mesh_quality);
+    detail::warn_mesh_shape(out, mesh_quality, true);
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";

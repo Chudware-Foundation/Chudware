@@ -171,8 +171,8 @@ def test_both_sidecar_programs_must_share_one_folder(tmp_path: Path, swap: str) 
 
 
 @pytest.mark.parametrize(
-    "missing", ["libcef.dll", "chudware_cef_helper.exe", "chudware-shape-build-worker.exe",
-                "assets", "locales"]
+    "missing", ["libcef.dll", "chudware.dll", "chudware_cef_helper.dll",
+                "chudware-shape-build-worker.exe", "assets", "locales"]
 )
 def test_windows_stage_fails_closed_on_missing_runtime_closure(
     tmp_path: Path, missing: str

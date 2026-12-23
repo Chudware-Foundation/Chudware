@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createSettingsHost } from "@oh-my-pi/pi-coding-agent/config/settings-ui";
 import { getSettingDef, getSettingsForTab, SETTING_TABS, type SettingDef, type SettingsDisplayEntry } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
+import { listCapabilities, loadCapability } from "@oh-my-pi/pi-coding-agent/capability";
 import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
 import { authProviders } from "@oh-my-pi/pi-catalog/compat/auth";
@@ -239,8 +240,9 @@ const POLL_TIMEOUT_MS = 60_000;
 // On a loaded machine every pipe can be busy for a moment, and Windows then refuses the connection
 // at once. The check before each model call used to end the whole turn on one such refusal.
 // A request that never connected was not delivered, so any action may be sent again. These may
-// also be sent again after the server timed out or was busy: repeating them changes nothing.
-const REPEATABLE = new Set(["bootstrap", "tool_ack", "model_policy"]);
+// also be sent again after the server timed out or was busy: repeating them changes nothing (the
+// bridge keeps the first "result" of a command).
+const REPEATABLE = new Set(["bootstrap", "tool_ack", "model_policy", "result"]);
 const REPEATABLE_RETRY_MS = 30_000;
 const UNDELIVERED_RETRY_MS = 2000;
 
@@ -283,8 +285,9 @@ async function requestOnce<T>(action: string, params: object,
     if (error) reject(error);
     else resolve(value as T);
   };
-  socket.setTimeout(wait.timeoutMs ?? REQUEST_TIMEOUT_MS, () =>
-    finish(new BridgeFailure("bridge timeout", connected ? "transient" : "undelivered")));
+  const timeoutMs = wait.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  socket.setTimeout(timeoutMs, () =>
+    finish(new BridgeFailure(`bridge gave no answer within ${timeoutMs / 1000} s`, connected ? "transient" : "undelivered")));
   socket.on("error", () => finish(new BridgeFailure("bridge unavailable", connected ? "transient" : "undelivered")));
   socket.on("connect", () => { connected = true; socket.write(payload); });
   socket.on("data", (chunk: Buffer) => {
@@ -309,6 +312,14 @@ async function requestOnce<T>(action: string, params: object,
   if (wait.signal?.aborted) abort();
   else wait.signal?.addEventListener("abort", abort, { once: true });
   return promise;
+}
+
+/** What the app is told about a command that did not run: a known code, and why. */
+function commandFailure(command: Command, error: unknown): { error: string; detail?: string } {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return { error: code === "unsupported" || code === "invalid_request" || code === "busy" || code === "timeout" || code === "cancelled" ? code : "failed",
+    // The text of an error about a key or a setting could repeat its value.
+    detail: command.operation === "set_api_key" || command.operation === "config_set" ? undefined : String(error).slice(0, 300) };
 }
 
 function invalid(): never { throw Object.assign(new Error("invalid request"), { code: "invalid_request" }); }
@@ -384,6 +395,19 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
       if (typeof args.content !== "string" || !args.content || (args.context !== undefined && typeof args.context !== "string") || (args.source !== undefined && typeof args.source !== "string") || (args.importance !== undefined && (typeof args.importance !== "number" || !Number.isFinite(args.importance)))) invalid();
       return await ctx.memory.save({ content: args.content, context: args.context as string | undefined,
         source: args.source as string | undefined, importance: args.importance as number | undefined });
+    }
+    case "project_notes": {
+      // Everything this runtime takes from the project folder, by kind. MCP servers never start
+      // here (--only-mcp), and there is no SSH tool.
+      keysOnly(args, []);
+      const found: Record<string, string[]> = {};
+      for (const kind of listCapabilities()) {
+        if (kind === "mcps" || kind === "ssh") continue;
+        const { items } = await loadCapability<{ _source: { level: string; path: string } }>(kind, { cwd: ctx.cwd });
+        const paths = items.filter(item => item._source.level === "project").map(item => item._source.path);
+        if (paths.length) found[kind] = [...new Set(paths)];
+      }
+      return found;
     }
     case "model_metadata": {
       keysOnly(args, []);
@@ -849,7 +873,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
   pi.on("turn_end", () => {
     enabling.clear();
   });
-  // Ask and Plan are read-only, and Offline mode or an administrator can take the shell away.
+  // Ask and Plan are read-only, and an administrator can take the shell away.
   // CAD tools enforce that themselves; this covers the runtime's own tools, in sub-agents too.
   // The policy is read for every call because it can change while this process runs.
   pi.on("tool_call", async (event, ctx) => {
@@ -865,7 +889,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
       const targets = [input.path, input.paths, input.url].flat().filter(item => typeof item === "string");
       if (event.toolName === "web_search" || targets.some(target => /^\s*(?:[\\/]{2}|www\.)/i.test(target) ||
           (/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(target) && !LOCAL_SCHEMES.test(target.trim())))) {
-        return { block: true, reason: "Offline mode is on: nothing outside this computer can be reached." };
+        return { block: true, reason: "Offline or redaction mode is on: nothing outside this computer can be reached." };
       }
     }
     if (policy.restricted === false || HARMLESS_BUILTINS.has(event.toolName)) return;
@@ -1110,13 +1134,14 @@ export default async function cadExtension(pi: ExtensionAPI) {
         const initialRevision = revision;
         const credentialProvider = getOAuthCredentialProvider(model.provider);
         const keys = ctx.modelRegistry.authStorage.keys;
-        let policy: { allowed: boolean };
+        let policy: { allowed: boolean; refused?: string };
         try {
-          policy = await request<{ allowed: boolean }>("model_policy", { provider: model.provider });
+          policy = await request<{ allowed: boolean; refused?: string }>("model_policy", { provider: model.provider });
         } catch {
           throw new Error("Cannot verify child model authorization");
         }
         if (typeof policy.allowed !== "boolean") throw new Error("Cannot verify child model authorization");
+        if (policy.refused) throw new Error(policy.refused);
         if (revision !== initialRevision || session.agent.state.model !== model) throw new Error("Model changed during admission");
         if (!keys.source(credentialProvider, { env: "aliases" }) && !policy.allowed) {
           throw new Error(`Provider ${model.provider} has no configured authentication or keyless opt-in`);
@@ -1210,32 +1235,49 @@ export default async function cadExtension(pi: ExtensionAPI) {
     // a new bridge generation. Check it at every model boundary, not just on a
     // timer, so a prompt never observes a stale catalog or an empty device set.
     disposeRefresh?.();
-    disposeRefresh = session.agent.addBeforeModelCallHook(async () => { await refreshTools!(true); });
+    disposeRefresh = session.agent.addBeforeModelCallHook(async () => {
+      // OMP can move a session to another model by itself (a retry fallback), and Offline or
+      // redaction mode can be turned on during a turn: ask before every call.
+      const provider = session.agent.state.model?.provider;
+      if (provider) {
+        const policy = await request<{ refused?: string }>("model_policy", { provider });
+        if (policy.refused) throw new Error(policy.refused);
+      }
+      await refreshTools!(true);
+    });
     ctx.setInterval(() => {
       void refreshTools?.().catch(() => { /* retry at the next tick or model boundary */ });
     }, 200);
     if (ctx.agent.kind !== "main" || !settings) return;
     let polling = false;
     let active = 0;
+    // Each poll names the last command that arrived; until then the bridge hands it out again,
+    // because a reply sent while the worker stalls can be lost.
+    let received: string | undefined;
     ctx.setInterval(() => {
       if (polling || active >= 16) return;
       polling = true;
       void (async () => {
         try {
-          const response = await request<{ command: Command | null }>("poll");
+          const response = await request<{ command: Command | null }>("poll", { received });
           const command = response.command;
-          if (!command) return;
+          if (!command || command.id === received) return;
+          received = command.id;
           active++;
           void (async () => {
             try {
-              const result = await control(pi, ctx, settings, command.operation, command.arguments, command.id);
-              await request("result", { id: command.id, result });
-            } catch (error: unknown) {
-              const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+              let answer: object;
               try {
-                await request("result", { id: command.id, error: code === "unsupported" || code === "invalid_request" || code === "busy" || code === "timeout" || code === "cancelled" ? code : "failed" });
-              } catch { /* bridge already closed */ }
-            } finally { active--; }
+                answer = { result: await control(pi, ctx, settings, command.operation, command.arguments, command.id) };
+              } catch (error: unknown) { answer = commandFailure(command, error); }
+              try {
+                await request("result", { id: command.id, ...answer });
+              } catch (error: unknown) {
+                // An answer too large for the pipe is reported; a bridge that is gone gets no more.
+                if (error instanceof BridgeFailure) return;
+                await request("result", { id: command.id, ...commandFailure(command, error) });
+              }
+            } catch { /* bridge already closed */ } finally { active--; }
           })();
         } catch { /* private bridge may be shutting down */ }
         finally { polling = false; }

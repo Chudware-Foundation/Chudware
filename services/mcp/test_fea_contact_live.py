@@ -126,17 +126,16 @@ def _contact_result(tools: dict, out: dict) -> dict:
 
 
 def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
-             plasticity: dict = None) -> dict:
+             plasticity: dict = None, mesh_size_mm: float = 6.0) -> dict:
     return json.loads(tools["run_fea_contact"](
         fixtures=["bottom"],
         load={"face": "top", "force": [0.0, 0.0, fz]},
         material="steel",
         max_gap_mm=0.2,
-        mesh_size_mm=6.0,
+        mesh_size_mm=mesh_size_mm,
         doc_id=doc,
         vtu_path=vtu,
         plasticity=plasticity,
-        closed_fit=False,  # This scenario measures the travel closing a real gap.
     ))
 
 
@@ -305,6 +304,105 @@ def test_bonded_plate_bushing_and_contact_pin_transmit_bearing_load(tools, tmp_p
     assert material["per_body"]["3"]["material_id"] != material["per_body"]["1"]["material_id"]
 
 
+@pytest.mark.parametrize("sizes", [
+    {"mesh_size_mm": 10.0},  # far coarser than advised
+    {"mesh_size_mm": 4.0, "interface_size_mm": 1.0, "min_size_mm": 0.5},
+], ids=["coarse", "fine"])
+def test_a_pin_levered_in_its_bushing_is_not_called_loose(tools, sizes):
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"],
+        load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+        interfaces={"bonded": [[1, 2]], "contact": [[2, 3]], "default": "free"},
+        bond_gap_mm=0.05, max_gap_mm=0.4, max_iterations=100,
+        doc_id=_plate_bushing_pin(tools, "contact_live_levered_pin"), **sizes)))
+    assert out.get("ok"), json.dumps(out)
+    path = out["contact"]["load_path"]
+    # The facets of the bore push the pin along its axis, never along the load.
+    assert path["unsupported_along_load"] < 0.005, path
+    assert out["plausibility"]["flag"] == "ok", out["plausibility"]
+    assert "contact_unheld" not in json.dumps(out.get("warnings") or []), out["warnings"]
+
+
+def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
+    """A 0.2 mm clearance used to be closed on a coarse mesh and open on a finer one."""
+    doc = json.loads(tools["new_part"](name="contact_live_loose_pin"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Block", "centered": True,
+            "params": {"length": 30, "width": 30, "height": 20}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut", "centered": True,
+            "params": {"radius": 5.2, "height": 40}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "centered": False,
+            "at": [0, 0, -5], "params": {"radius": 5, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+
+    def run(interface_size_mm, **fit):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+            max_gap_mm=0.4, max_iterations=100, mesh_size_mm=4.0, min_size_mm=0.5,
+            interface_size_mm=interface_size_mm, doc_id=doc, **fit)))
+        assert out.get("ok"), json.dumps(out)
+        return out
+
+    coarse, middle, fine = run(3.0), run(2.0), run(1.5)
+    for out in (coarse, middle, fine):
+        assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
+        assert "contact_resolution_note" not in out["summary"], out["summary"]
+        assert out["contact"]["edge_force_fraction"] > 0.75, out["contact"]
+        assert any("contact_edge_peak" in text for text in out["warnings"]), out["warnings"]
+        assert out["summary"]["peak_stress_converges"] is False, out["summary"]
+    moved = [out["summary"]["max_disp_mm"] for out in (coarse, middle, fine)]
+    # The pin crosses the clearance and tilts until its two ends bite: 0.333 mm at the
+    # loaded end by geometry alone, plus the bending of the parts.
+    assert min(moved) > 0.33, moved
+    # Two ends biting on a few points settle deeper the coarser the mesh: 27 % at 3 mm.
+    assert moved[1] < 1.2 * moved[2], moved
+    assert moved[0] < 1.4 * moved[2], moved
+    closed = run(3.0, closed_fit=True)
+    assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
+    assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
+
+
+@pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
+def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance_mm):
+    """The two meshes leave small gaps and overlaps there; the fit must still hold the pin."""
+    doc = json.loads(tools["new_part"](name=f"contact_live_full_{clearance_mm}"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Block", "centered": True,
+            "params": {"length": 30, "width": 30, "height": 20}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut", "centered": True,
+            "params": {"radius": 5 + clearance_mm, "height": 40}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "mode": "new", "centered": False,
+            "at": [0, 0, -5], "params": {"radius": 5, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+
+    def run(**mesh):
+        result = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+            max_gap_mm=0.4, max_iterations=100, doc_id=doc, **mesh)))
+        assert result.get("ok"), json.dumps(result)
+        return result
+
+    out = run(mesh_size_mm=4.0, min_size_mm=0.5, interface_size_mm=2.0)
+    assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
+    # A 0.02 mm clearance measured 0.10 mm; a pin that started loose would move further.
+    assert out["summary"]["max_disp_mm"] < 0.13, out["summary"]
+    assert not any("contact_coarse" in text for text in out.get("warnings") or []), out["warnings"]
+    # A 6 mm mesh reads about a third low on the same parts, and says so.
+    coarse = run(mesh_size_mm=6.0)
+    for result in (out, coarse):  # the bore holds the pin; it is not free to slide
+        assert "contact_unheld" not in json.dumps(result.get("warnings") or []), result["warnings"]
+    assert coarse["summary"]["max_disp_mm"] < 0.8 * out["summary"]["max_disp_mm"], coarse["summary"]
+    assert any("contact_coarse" in text for text in coarse.get("warnings") or []), coarse
+
+
 def test_deferred_unmatched_interface_refusal_keeps_diagnostics(tools):
     from services.mcp.cad_sim_tools import _build_contact_study
     from services.sim import jobs
@@ -398,13 +496,12 @@ def test_plasticity_caps_the_seat_stress_and_reports_its_state(tools, tmp_path):
     assert 0.0 < pl["plastic_fraction"] <= 1.0, pl
     assert pl["plastic_volume_mm3"] > 0.0, pl
 
-    # The observable difference from the elastic run: the stress is BOUNDED by the flow
-    # stress the law admits, where the elastic answer is not bounded by anything.
+    # The stress is BOUNDED by the flow stress the law admits. It is not compared with the
+    # elastic peak here: equilibrium alone holds a plain seat at F/A = 10 MPa, yielded or
+    # not, so the two peaks differ only by mesh noise. The drilled stack below compares them.
     flow = SOFT_YIELD_MPA + HARDENING_MPA * pl["max_equivalent_plastic_strain"]
     plastic_peak = out["summary"]["max_von_mises_raw_mpa"]
-    elastic_peak = elastic["summary"]["max_von_mises_raw_mpa"]
     assert plastic_peak <= flow * 1.02, (plastic_peak, flow)
-    assert plastic_peak < elastic_peak, (plastic_peak, elastic_peak)
     # Still a contact solve, still in equilibrium, and the load still crosses the seat.
     assert out["contact"]["converged"] is True, out["contact"]
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
@@ -415,6 +512,31 @@ def test_plasticity_caps_the_seat_stress_and_reports_its_state(tools, tmp_path):
     # engine's own sim_run_static reply is where equivalent_plastic_strain[] lives.)
     assert out["vtu_path"] == vtu, out.get("vtu_path")
     assert "equivalent_plastic_strain" in Path(vtu).read_text()
+
+
+def test_yielding_caps_a_stress_peak_the_elastic_run_overstates(tools):
+    # A hole across the upper block concentrates the stress, so yielding has a peak to cap.
+    # (Stress next to the fixture is left out of the summary, which rules out the lower one.)
+    doc = _stacked_boxes(tools, "contact_live_plastic_hole")
+    drilled = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Hole", "mode": "cut", "axis": [0, 1, 0],
+            "at": [0, 0, 10.0 + GAP_MM], "params": {"radius": 3, "height": 30}}},
+    ]))
+    assert drilled.get("ok"), drilled
+    elastic = _contact(tools, doc, -FORCE_N, mesh_size_mm=3.0)
+    assert elastic.get("ok"), elastic.get("error")
+    out = _contact(tools, doc, -FORCE_N, plasticity={
+        "yield_mpa": SOFT_YIELD_MPA, "hardening_mpa": HARDENING_MPA, "max_increments": 6,
+    }, mesh_size_mm=3.0)
+    assert out.get("ok"), out.get("error")
+    elastic_peak = elastic["summary"]["max_von_mises_raw_mpa"]
+    plastic_peak = out["summary"]["max_von_mises_raw_mpa"]
+    flow = SOFT_YIELD_MPA + HARDENING_MPA * out["plasticity"]["max_equivalent_plastic_strain"]
+    # The hole must really concentrate the stress above the net section's 4000 / (20 * 14).
+    assert elastic_peak > 1.5 * FORCE_N / (20.0 * 14.0), elastic_peak
+    assert plastic_peak <= flow * 1.02, (plastic_peak, flow)
+    assert plastic_peak < 0.85 * elastic_peak, (plastic_peak, elastic_peak)
 
 
 def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools):

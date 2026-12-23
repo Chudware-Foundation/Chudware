@@ -32,6 +32,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from services.outside_env import outside_env
+
 _CONVERTER_TIMEOUT_S = 120
 _ODA_RUN_LOCK = threading.Lock()
 
@@ -66,7 +68,7 @@ def _run_odafc_bounded(system: str, command: str, arguments: list[str]):
     argv = [command, *arguments]
     if system == "Linux":
         with odafc._linux_dummy_display() as display:
-            env = os.environ.copy()
+            env = outside_env()
             env["DISPLAY"] = display
             return subprocess.run(
                 argv,
@@ -131,7 +133,7 @@ def _read_dwg_via_dwg2dxf(path: Path):
     exe = _dwg2dxf_path()
     if not exe:
         raise RuntimeError(
-            "dwg2dxf not found (run `python3 scripts/provision_libredwg.py`)")
+            "dwg2dxf not found (install LibreDWG and put `dwg2dxf` on PATH)")
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / (path.stem + ".dxf")
         # dwg2dxf writes DXF to -o <out>; keep it a plain subprocess (mere aggregation, GPL-safe).
@@ -141,6 +143,7 @@ def _read_dwg_via_dwg2dxf(path: Path):
                 capture_output=True,
                 encoding="utf-8", errors="replace",
                 timeout=_CONVERTER_TIMEOUT_S,
+                env=outside_env(),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
@@ -167,8 +170,7 @@ def _select_converter() -> Optional[Callable[[Path], Any]]:
 
 _NO_CONVERTER_HINT = (
     "DWG import needs an external DWG→DXF converter (none found). Provide ONE of:\n"
-    "  • LibreDWG `dwg2dxf`: run `python3 scripts/provision_libredwg.py` to build the pinned "
-    "release into Chudware's per-user tools folder, or put `dwg2dxf` on your PATH, or\n"
+    "  • LibreDWG: install it and put its `dwg2dxf` on your PATH, or\n"
     "  • ODA File Converter (free, preferred when installed): "
     "https://www.opendesign.com/guestfiles/oda_file_converter "
     "(ezdxf.addons.odafc finds it automatically).\n"

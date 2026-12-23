@@ -1,6 +1,7 @@
 """The unattended setup of the helper programs, against a local download server."""
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
 import http.server
@@ -144,6 +145,53 @@ def test_the_users_own_copy_is_used_instead(world, tmp_path, monkeypatch):
     assert entries == [str(own), str(tool_setup.tools_root() / "alpha" / "bin")]
     assert shutil.which("alpha") and Path(shutil.which("alpha")).parent == own
 
+    # OpenFOAM: the app may refuse the user's build, so ours is installed all the same.
+    tool_setup.catalogue()[0]["always"] = True
+    assert tool_setup.run()["installed"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Linux build and its layout")
+def test_our_openfoam_replaces_a_copy_that_computes_wrongly(world, tmp_path, monkeypatch):
+    """The user's own simpleFoam must not keep setup from installing the copy the app falls back to."""
+    from services.sim import foam_check, foam_runner
+
+    def install(root: Path) -> Path:
+        program = root / "bin/simpleFoam"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        (root / "etc").mkdir()
+        (root / "etc/bashrc").write_text(f'export PATH="{program.parent}:$PATH" WM_PROJECT_VERSION=v2412\n')
+        return root
+
+    theirs = install(tmp_path / "theirs")
+    monkeypatch.setenv("PATH", f"{theirs / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(theirs))
+    lock = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))
+    entry, = (tool for tool in lock["tools"]
+              if tool["name"] == "openfoam" and tool["platform"] == "linux-x86_64")
+    bin_dir, = entry["bin"]
+    tool = world.add("openfoam", member=f"top/{bin_dir}/tool.py")
+    tool.update({key: entry[key] for key in ("title", "bin", "commands", "always")},
+                check=[f"{bin_dir}/tool.py"])
+    assert tool_setup.run() == {"state": "ready", "installed": 1, "failed": {}}
+
+    ours = tool_setup.tools_root() / "openfoam" / Path(bin_dir).parent
+    (ours / "etc/tool.py").unlink()
+    (ours / "etc").rmdir()
+    install(ours)
+    checked = []
+
+    def check_build(run):
+        checked.append(run.__self__._bashrc)
+        if checked[-1] != str(ours / "etc/bashrc"):
+            raise foam_runner.FoamError("simpleFoam", -1, "channel flow is wrong")
+
+    monkeypatch.setattr(foam_check, "check_build", check_build)
+    runner = foam_runner.LinuxRunner()
+    runner.require_sound()
+    assert checked == [str(theirs / "etc/bashrc"), str(ours / "etc/bashrc")]
+
 
 def test_pausing_stops_and_a_time_limit_leaves_the_rest_for_the_app(world):
     world.add("alpha")
@@ -193,13 +241,16 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert "stale" in gate.audit({}, [], {**lists, "gaps": {"gone": "ships in 0.4"}})[0]
     # Each platform by itself: a Windows download does not hide that Linux has none.
     windows = [tool for tool in json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
-               if tool["name"] == "ngspice"]
+               if tool["name"] == "ngspice" and tool["platform"] == "windows-x86_64"]
     found = {"ngspice": "services/x.py:1", "ngspice_con": "services/x.py:2"}
     assert all("linux-x86_64" in error for error in gate.audit(found, windows, lists))
     known = {"linux-x86_64": "only source"}
     assert not gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, known)})
     stale = {"windows-x86_64": "none", **known}
     assert "stale" in gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, stale)})[0]
+    # Merging two branches can leave two entries for one program without a conflict.
+    assert gate.lock_errors(windows * 2) == ["tools.lock.json: ngspice is listed twice for windows-x86_64"]
+    assert not gate.lock_errors([*windows, {**windows[0], "platform": "linux-x86_64"}])
     assert gate.main() == 0
 
 
@@ -519,15 +570,41 @@ def test_a_bad_override_is_named(monkeypatch):
     assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message
 
 
-def test_no_message_says_linux_setup_brings_a_program_it_does_not():
-    """The C++ messages keep their own list of what Linux setup does not install."""
-    header = (Path(__file__).resolve().parents[2] / "core/util/managed_tools.h").read_text(encoding="utf-8")
-    listed = set(re.findall('"([^"]+)"', header.split("for (const char* gap : {")[1].split("}")[0]))
+def test_linux_setup_brings_every_program_a_message_says_it_does():
+    """The C++ messages promise the same programs on Windows and Linux."""
+    repo = Path(__file__).resolve().parents[2]
+    sources = [path.read_text(encoding="utf-8") for folder in ("core", "host/src")
+               for path in (repo / folder).rglob("*.cpp") if "extern" not in path.parts]
+    named = {name for text in sources for name in re.findall(r'toolNotReady\(\s*"([^"]+)"', text)}
     tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
-    linux = {name for tool in tools if tool["platform"] == "linux-x86_64" for name in (tool["title"], *tool["commands"])}
-    windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
-               for name in (tool["title"], *tool["commands"])}
-    assert listed and listed <= windows and not listed & linux
+    windows, linux = ({name for tool in tools if tool["platform"] == platform
+                       for name in (tool["title"], *tool["commands"])}
+                      for platform in ("windows-x86_64", "linux-x86_64"))
+    assert named & windows and named & windows <= linux
+
+
+def test_no_message_sends_the_user_to_a_script_the_packages_leave_out():
+    """Packages hold no scripts/ folder, and tools/ only as bytecode inside the bundled runtime."""
+    repo = Path(__file__).resolve().parents[2]
+    developer_only = re.compile(r"(scripts/|-m tools\.|tools/)provision_\w+")
+    found = []
+    for path in sorted((repo / "services").rglob("*.py")):
+        # provision.py sets up a source checkout; its messages are for one.
+        if path.name.startswith("test_") or path == repo / "services/installer/provision.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)}
+        found += [f"{path.relative_to(repo).as_posix()}:{node.lineno}: {match[0]}" for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs
+                  for match in developer_only.finditer(node.value)]
+    for path in sorted((repo / "services/agent/prompts").rglob("*.md")):
+        found += [f"{path.relative_to(repo).as_posix()}: {match[0]}"
+                  for match in developer_only.finditer(path.read_text(encoding="utf-8"))]
+    hint = (repo / "core/doc/dwg.cpp").read_text(encoding="utf-8").split("kLibredwgInstallHint =")[1].split("#endif")[0]
+    found += [f"core/doc/dwg.cpp: {match[0]}" for match in developer_only.finditer(hint)]
+    assert not found, "\n".join(found)
 
 
 def _tar(files: dict[str, bytes], mode: str = "w:xz") -> bytes:

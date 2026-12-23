@@ -195,6 +195,12 @@ def beam(
     Parameters mirror :func:`beam_calc_raw`.  ``prefilled`` records which
     inputs came from live geometry (§7 provenance).
     """
+    used, other = ("F_n", "w_n_mm") if str(load).strip().lower() == "point" else ("w_n_mm", "F_n")
+    given = {"F_n": F_n, "w_n_mm": w_n_mm}
+    if not given[used] or given[other]:
+        # A load under the wrong name would otherwise give zero stress and look safe.
+        return calc_fail("bad_query", f"load={load!r} needs {used}, not zero, and no {other}. "
+                                      "Add the results of two runs when both loads act.")
     try:
         r = beam_calc_raw(
             support=support,
@@ -237,6 +243,13 @@ def beam(
         inputs["w_n_mm"] = w_n_mm
     inputs.update(section_dims)
 
+    notes = ["Bending only: not checked against the material's strength; own weight, shear, sideways "
+             "buckling and stress at corners, holes and welds are left out."]
+    if L_mm < 10 * 2 * r["c_mm"]:
+        notes.append("The beam is shorter than ten times its depth, so shear adds to this deflection.")
+    if abs(r["max_deflection_mm"]) > 0.1 * L_mm:
+        notes.append("The deflection is over a tenth of the length, where these small-movement formulas are not valid.")
+
     return calc_envelope(
         calc="beam",
         answer={
@@ -255,6 +268,7 @@ def beam(
             "(deflection formulas); §A-18 (section properties). "
             "Roark's Formulas for Stress and Strain, 8th ed., Table 3-1."
         ),
+        notes=notes,
         prefilled=prefilled,
     )
 

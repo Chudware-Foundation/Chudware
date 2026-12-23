@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "imgui.h"
@@ -31,6 +32,7 @@ namespace kit {
 namespace detail {
 // kit.cpp: keyValueRow with an explicit key column (labelW > 0 fixes it; longer keys elide).
 void keyValueRowCol(const char* key, const char* value, Tone valueTone, bool copyable, float labelW);
+std::vector<std::string> wrapLines(const char* text, float maxW, int maxLines, bool* cut);
 }  // namespace detail
 namespace {
 
@@ -1375,8 +1377,14 @@ void keyValueCard(const char* id, const char* title, const char* icon,
 // tables
 // ==================================================================================================
 namespace {
+// Text widths of one column: the longest cell, and the longest word a wrapped cell must hold.
+struct ColumnNeed {
+    float full = 0.0f, word = 0.0f;
+};
 struct TableFrame {
     std::vector<TableColumn> cols;
+    std::vector<ColumnNeed>  need;      // measured while this frame's cells are drawn
+    ImGuiID                  key    = 0;
     int                      col    = -1;
     bool                     table  = false;
     bool                     scroll = false;
@@ -1384,16 +1392,54 @@ struct TableFrame {
 };
 std::vector<TableFrame> g_tables;
 
-// Draw `text` in the current cell, aligned and elided; returns whether it was elided.
-bool cellText(const char* text, TableAlign align, ImU32 col) {
-    const float       w     = std::max(ImGui::GetContentRegionAvail().x, m::U(1.0f));
-    const std::string shown = elide(text, w);
-    const float       tw    = ImGui::CalcTextSize(shown.c_str()).x;
-    if (align == TableAlign::Right) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, w - tw));
-    ImGui::PushStyleColor(ImGuiCol_Text, col);
-    ImGui::TextUnformatted(shown.c_str());
-    ImGui::PopStyleColor();
-    return shown != text;
+std::unordered_map<ImGuiID, std::vector<ColumnNeed>>& tableNeeds() {
+    static std::unordered_map<ImGuiID, std::vector<ColumnNeed>> needs;
+    return needs;
+}
+
+// Column widths from what the cells held last frame: every column gets its longest cell and a
+// weighted share of the rest. Without that much room the long columns narrow first, down to their
+// longest word, and their cells wrap.
+std::vector<float> columnWidths(const std::vector<TableColumn>& cols, const std::vector<ColumnNeed>& need,
+                                float avail) {
+    float full = 0.0f, word = 0.0f, weight = 0.0f;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        full += need[i].full;
+        word += need[i].word;
+        weight += std::max(cols[i].weight, 0.01f);
+    }
+    std::vector<float> out;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        const float share = std::max(cols[i].weight, 0.01f) / weight;
+        float       w;
+        if (full <= avail) w = need[i].full + (avail - full) * share;
+        else if (word < avail) w = need[i].word + (avail - word) * (need[i].full - need[i].word) / (full - word);
+        else w = avail * need[i].word / word;
+        out.push_back(std::max(std::floor(w), 1.0f));
+    }
+    return out;
+}
+
+// Draw `text` in the current cell, wrapped at the column's edge and aligned per line.
+void cellText(const char* text, TableAlign align, ImU32 col, ColumnNeed& need) {
+    need.full = std::max(need.full, std::ceil(ImGui::CalcTextSize(text).x) + 1.0f);
+    for (const char* s = text; *s;) {
+        const char* e = s;
+        while (*e && *e != ' ') ++e;
+        need.word = std::max(need.word, std::ceil(ImGui::CalcTextSize(s, e).x) + 1.0f);
+        s = *e ? e + 1 : e;
+    }
+    const float w = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+    std::vector<std::string> lines = detail::wrapLines(text, w, 64, nullptr);
+    if (lines.empty()) lines.emplace_back();
+    const float  lineH = ImGui::GetTextLineHeight();
+    const ImVec2 p     = ImGui::GetCursorScreenPos();
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const float tw = ImGui::CalcTextSize(lines[i].c_str()).x;
+        const float x  = align == TableAlign::Right ? p.x + std::max(0.0f, w - tw) : p.x;
+        ImGui::GetWindowDrawList()->AddText(ImVec2(x, p.y + lineH * (float)i), col, lines[i].c_str());
+    }
+    ImGui::Dummy(ImVec2(w, lineH * (float)lines.size()));
 }
 }  // namespace
 
@@ -1413,20 +1459,24 @@ bool tableBegin(const char* id, const std::vector<TableColumn>& columns, float h
     ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, inkVec(kTableStripeA));
     f.colors = 4;
     const int n = std::max(1, (int)columns.size());
+    f.key = ImGui::GetID("##kit_table");
+    f.need.resize(n);
+    std::vector<ColumnNeed>& known = tableNeeds()[f.key];
+    known.resize(n);
+    const std::vector<float> widths =
+        columnWidths(columns.empty() ? std::vector<TableColumn>(1) : columns, known,
+                     ImGui::GetContentRegionAvail().x - ImGui::GetStyle().CellPadding.x * 2.0f * (float)(n - 1));
     f.table = ImGui::BeginTable("##kit_table", n,
-                                ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH |
+                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerH |
                                     ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings);
     if (f.table) {
-        for (int i = 0; i < n; ++i) {
-            const TableColumn c = i < (int)columns.size() ? columns[i] : TableColumn{};
-            ImGui::TableSetupColumn(c.header ? c.header : "", ImGuiTableColumnFlags_WidthStretch,
-                                    c.weight > 0.0f ? c.weight : 1.0f);
-        }
+        for (int i = 0; i < n; ++i)
+            ImGui::TableSetupColumn(i < (int)columns.size() && columns[i].header ? columns[i].header : "",
+                                    ImGuiTableColumnFlags_WidthFixed, widths[i]);
         ImGui::TableNextRow();
         for (int i = 0; i < (int)columns.size(); ++i) {
             ImGui::TableSetColumnIndex(i);
-            const char* h = columns[i].header ? columns[i].header : "";
-            if (cellText(h, columns[i].align, inkU32(kDimInkA)) && ImGui::IsItemHovered()) tooltip(h);
+            cellText(columns[i].header ? columns[i].header : "", columns[i].align, inkU32(kDimInkA), f.need[i]);
         }
     }
     g_tables.push_back(std::move(f));
@@ -1447,19 +1497,18 @@ void tableCell(const char* text, Tone tone, const char* tip) {
     const TableColumn& c   = f.cols[f.col];
     const char*        t   = text ? text : "";
     const ImU32        col = tone != Tone::Neutral ? toneU32(tone) : inkU32(c.dim ? kDimInkA : 1.0f);
-    const bool         cut = cellText(t, c.align, col);
-    if (ImGui::IsItemHovered() && (cut || (tip && tip[0]))) {
-        std::string full = cut ? std::string(t) : std::string();
-        if (tip && tip[0]) full += (full.empty() ? "" : "\n") + std::string(tip);
-        tooltip(full.c_str());
-    }
+    cellText(t, c.align, col, f.need[f.col]);
+    if (tip && tip[0] && ImGui::IsItemHovered()) tooltip(tip);
 }
 
 void tableEnd() {
     if (g_tables.empty()) return;   // unmatched End: refuse rather than corrupt the ImGui stacks
     TableFrame f = std::move(g_tables.back());
     g_tables.pop_back();
-    if (f.table) ImGui::EndTable();
+    if (f.table) {
+        ImGui::EndTable();
+        tableNeeds()[f.key] = f.need;
+    }
     ImGui::PopStyleColor(f.colors);
     if (f.scroll) {
         ui::drawWindowPillScrollbarV(inkSurface());

@@ -258,7 +258,7 @@ class PosixCefTests(unittest.TestCase):
             cache = directory / "cache"
             destination = directory / "destination"
             cache.mkdir()
-            archive = cache / f"cef_binary_149.0.6+g0d0eeb6+chromium-149.0.7827.201_{flavor}_minimal.tar.bz2"
+            archive = cache / f"cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_{flavor}_minimal.tar.bz2"
             archive.write_bytes(b"tampered cache")
             command = ["bash", str(ROOT / "scripts/fetch_cef_posix.sh"), "--offline",
                        "--cache-root", str(cache), "--destination-root", str(destination)]
@@ -278,14 +278,14 @@ class PowerShellCefTests(unittest.TestCase):
     def test_cef_rejects_tampered_cache_without_touching_extracted_sdk(self):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
-            (directory / "cef_binary_149.0.6_windows64_minimal.tar.bz2").write_bytes(b"tampered")
-            dll = directory / "cef_binary_149.0.6+g0d0eeb6+chromium-149.0.7827.201_windows64_minimal/Release/libcef.dll"
+            (directory / "cef_binary_158.0.7_windows64_minimal.tar.bz2").write_bytes(b"tampered")
+            dll = directory / "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windows64_minimal/Release/libcef.dll"
             dll.parent.mkdir(parents=True)
             dll.write_bytes(b"do not load")
             # Let the selected shell load its own built-in modules. Python may
             # have inherited PowerShell 7's module path for Windows PowerShell 5.
             env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-            result = subprocess.run([POWERSHELL, "-NoProfile", "-File",
+            result = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                      str(ROOT / "scripts/fetch_cef_windows.ps1"),
                                      "-DestinationRoot", str(directory), "-Offline"],
                                     capture_output=True, text=True, timeout=30, env=env)

@@ -88,7 +88,9 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
     for (std::size_t p = 0; p < springs.size(); ++p) {
         const ContactSpring& s = springs[p];
         const Eigen::Vector3d n(s.normal[0], s.normal[1], s.normal[2]);
-        const Eigen::Vector3d du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
+        Eigen::Vector3d du = Eigen::Vector3d::Zero();
+        if (s.opening.empty()) du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
+        for (const auto& [node, weight] : s.opening) du += weight * RemotePoint::node(u, node);
         const double gap = s.gap0_mm + n.dot(du);
         double& total = out.clamp[s.group];
         if (gap >= 0.0) continue;  // open here
@@ -110,11 +112,14 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
     };
     std::map<int, std::vector<Zone>> zones;
     for (std::size_t p = 0; p < springs.size(); ++p) {
+        // Where the force acts; the pair's other node is only near it when the meshes differ.
+        const Eigen::Vector3d at = RemotePoint::node(
+            points, springs[p].opening.empty() ? springs[p].a : springs[p].opening.back().first);
         std::size_t nearest = 0;
         Eigen::Vector3d arm = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::Zero();
         for (std::size_t i = 0; i < bolts.size(); ++i) {
             const Eigen::Vector3d along = (bolts[i].nut - bolts[i].head).normalized();
-            const Eigen::Vector3d r = RemotePoint::node(points, springs[p].a) - bolts[i].head;
+            const Eigen::Vector3d r = at - bolts[i].head;
             const Eigen::Vector3d out = r - r.dot(along) * along;
             if (i > 0 && out.norm() >= arm.norm()) continue;
             nearest = i;

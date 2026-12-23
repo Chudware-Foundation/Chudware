@@ -2086,6 +2086,9 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
     try {
       prep = prepare_topology_study(study);
     } catch (const ModelError &e) {
+      if (job.cancelled())
+        return finish_failure(failure_packet("cancelled", "cancelled while preparing the study",
+                                             study, "cancelled"));
       return finish_failure(
           failure_packet(e.code(), e.what(), study, "failed"));
     }
@@ -2670,6 +2673,10 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
         {"reoriented_elements", mesh.quality.reoriented_elements},
         {"unreferenced_nodes", mesh.quality.unreferenced_nodes},
         {"components", mesh.quality.components}};
+    const std::string shape_warning =
+        mesh_quality.value("shape", json::object()).value("warning", std::string());
+    if (!shape_warning.empty())
+      result["warnings"].push_back(shape_warning);
     result["mesh_quality"] = std::move(mesh_quality);
 
     summary["elapsed_s"] = elapsed();

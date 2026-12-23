@@ -351,16 +351,6 @@ def test_a_repository_that_uses_git_lfs_still_works(git_repo):
     assert not gitscm.status(str(git_repo))["ok"]
 
 
-def test_offline_mode_reaches_git(git_repo, monkeypatch):
-    from services.net import egress
-
-    monkeypatch.setattr(egress, "locked", lambda: True)
-    assert git_env()["GIT_ALLOW_PROTOCOL"] == "file"
-    result = subprocess.run(git_argv(["ls-remote", "https://127.0.0.1:1/x"]), cwd=git_repo,
-                            env=git_env(), capture_output=True, text=True)
-    assert "not allowed" in result.stderr
-
-
 def test_git_configured_helper_transport_is_refused(git_repo, tmp_path):
     marker = tmp_path / "helper-marker"
     helper = tmp_path / "helper"

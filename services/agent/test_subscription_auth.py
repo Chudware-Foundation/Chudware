@@ -1,7 +1,7 @@
 """Subscription-auth providers (§4.4) — unit-level, no network, no secrets.
 
 Contract: contracts/providers.md §4.4. Exercises the shared plumbing (PKCE, callback
-server, credential store, JWT decode, CCH), the login dispatcher, and offline-mode
+server, credential store, JWT decode, CCH), the login dispatcher, and local-model-only
 refusal. Network calls are monkeypatched; nothing leaves the machine.
 """
 from __future__ import annotations
@@ -280,13 +280,13 @@ def test_dispatcher_login_failure_is_contract_shaped(tmp_config, monkeypatch):
     assert "login failed" in out["reason"]
 
 
-# ── Offline mode refuses subscription providers ─────────────────────────────
+# ── Local-model-only refuses subscription providers ─────────────────────────────
 
 @pytest.mark.parametrize("name", ["anthropic-sub", "codex-sub", "cursor-sub", "xai-sub"])
 def test_subscription_providers_refused_offline(name):
     from services.agent import config
-    with pytest.raises(config.OfflineModeError):
-        config.get_provider(name, {"offline_mode": True})
+    with pytest.raises(config.LocalModelOnlyError):
+        config.get_provider(name, {"compliance_mode": "redact"})
 
 
 @pytest.mark.parametrize("name", ["anthropic-sub", "codex-sub", "cursor-sub", "xai-sub"])
@@ -356,8 +356,8 @@ def test_xai_api_key_provider_resolves(tmp_config):
 
 def test_xai_offline_refuses_api_key_path():
     from services.agent import config
-    with pytest.raises(config.OfflineModeError):
-        config.get_provider("xai", {"offline_mode": True, "api_key": "k"})
+    with pytest.raises(config.LocalModelOnlyError):
+        config.get_provider("xai", {"compliance_mode": "redact", "api_key": "k"})
 
 
 def test_xai_tier_denied_error_is_contract_shaped():
@@ -504,7 +504,7 @@ def test_xai_login_progress_callback_surfaces_code(tmp_config, monkeypatch):
 def test_open_verification_url_fallback_does_not_raise(monkeypatch):
     from services.agent.providers import xai_sub_provider as xsp
 
-    monkeypatch.setattr(xsp.webbrowser, "open", lambda url: (_ for _ in ()).throw(RuntimeError("no display")))
+    monkeypatch.setattr(xsp, "open_url", lambda url: (_ for _ in ()).throw(RuntimeError("no display")))
     monkeypatch.setattr(xsp.shutil, "which", lambda name: None)
     # Windows' own fallback: unpatched, this test opened the sign-in page on the developer's desktop.
     monkeypatch.setattr(xsp.os, "startfile", lambda url: (_ for _ in ()).throw(OSError("no shell")),

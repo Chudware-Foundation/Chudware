@@ -40,6 +40,7 @@ from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
 from services.agent import request_context as tenancy
+from services.net import egress
 
 _DEFAULT_MAX_SESSIONS = 8
 _MAX_MAX_SESSIONS = 32
@@ -112,7 +113,7 @@ def _bounded_call(
     """Bound a transport call including writer-lock acquisition and pipe writes."""
     done, result = _start_call(call, hold=hold)
     if not done.wait(timeout):
-        raise _BoundedCallTimeout("OMP control request timed out")
+        raise _BoundedCallTimeout(f"OMP control request timed out after {timeout:g} s")
     if "error" in result:
         raise result["error"]
     return result.get("value")
@@ -132,6 +133,10 @@ class HelperCompletionError(RuntimeError):
     """A tool-free helper completion produced no usable text (cancelled, over budget,
     model rejected, provider failure or runtime error). The message is the runtime's own
     reason; callers report it rather than fabricating a model answer."""
+
+class _StoppedWhileSending(RuntimeError):
+    """Stop arrived while the prompt was on its way to OMP."""
+
 
 class SessionAssetError(RuntimeError):
     """An exact session image is unavailable; the journal remains resumable after repair."""
@@ -170,6 +175,11 @@ def _require_runtime_model(client: Any, state: Mapping[str, Any], *, timeout: fl
     model_id = _nonempty_string(model.get("id")) if isinstance(model, Mapping) else None
     if not provider or not model_id:
         raise RuntimeError("No active OMP model is selected; choose a provider and model in Settings.")
+    from services.agent.role_models import cloud_refusal
+
+    refusal = cloud_refusal(provider)
+    if refusal is not None:
+        raise RuntimeError(refusal)
     bridge = getattr(client, "_omp_bridge", None)
     if bridge is None:
         raise RuntimeError("Cannot verify the active OMP provider authentication.")
@@ -201,6 +211,13 @@ _BYOK_PROVIDER_ENV = {
 
 def byok_provider_env(provider: str) -> str | None:
     return _BYOK_PROVIDER_ENV.get(provider.strip().lower())
+
+
+def _local_only() -> bool:
+    """Whether a model process must stay on this computer. A cell has its own egress broker."""
+    from services.agent.preferences import local_model_only
+
+    return not tenancy.in_cell() and local_model_only()
 
 
 def _credential_scope(params: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
@@ -403,6 +420,7 @@ _MEMORY_SHAPES = {
     "memory_search": (frozenset({"root", "query"}), frozenset({"limit"})),
     "memory_save": (frozenset({"root", "content"}), frozenset({"kind", "context", "source", "importance"})),
 }
+_MEMORY_READY_SECONDS = 15.0
 _CONFIG_SHAPES = {
     "config_get": (frozenset({"keys"}), frozenset()),
     "config_list": (frozenset({"sources"}), frozenset()),
@@ -525,6 +543,12 @@ class _Session:
     owner: tuple[str, str] | None = field(default_factory=tenancy.owner_key)
     registry_key: str = ""
     sandbox_class: str = "rw"
+    # Started while only a model on this computer was allowed (_local_only).
+    local_only: bool = False
+    # Started with the project's own instructions on (config.project_notes_on).
+    project_notes: bool = True
+    # The project's own helper agents this runtime was started without, and whether its plugins.
+    project_helpers: tuple[tuple[str, ...], bool] = ((), False)
     # Clock time of the last claim or release; the idle reaper measures from it.
     last_active: float = 0.0
     # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
@@ -630,6 +654,7 @@ class _Run:
     registry_key: str = ""
     session_key: str = ""
     resume_file: str | None = None
+    project_notes: bool = True
     # False for a maintenance run (manual compaction): a steer would start a turn.
     steerable: bool = True
 
@@ -1408,9 +1433,15 @@ class OmpSessionHost:
                 asset_notice = _session_image_notice(session.client)
                 if asset_notice is not None:
                     opening.append(asset_notice)
+                notes = getattr(session.client, "_chudware_project_notes", None)
+                notes_notice = (omp_settings.project_notes_notice(notes, session.workspace_dir)
+                                if notes else "")
+                if notes_notice:
+                    opening.append({"type": "notice", "text": notes_notice, "lasting": True})
                 message, images = _prompt_payload(
                     prompt, params.get("attachments"), params.get("images")
                 )
+                message = _literal_request(message, run)
 
                 with self._lock:
                     if run.cancel_requested:
@@ -1449,13 +1480,16 @@ class OmpSessionHost:
                         if run.cancel_requested:
                             session.closed = True
                             session.client._omp_force_stop = True
-                            raise RuntimeError("OMP prompt cancelled during submission")
-                except Exception:
+                            raise _StoppedWhileSending("OMP prompt cancelled during submission")
+                except Exception as exc:
                     with self._lock:
                         session.closed = True
                         session.client._omp_force_stop = True
                         if carried:
                             self._carry_steers_locked(session_key, carried, first=True)
+                        stopped = run.cancel_requested
+                    if stopped and not isinstance(exc, _StoppedWhileSending):
+                        raise _StoppedWhileSending(str(exc)) from exc
                     raise
                 with self._lock:
                     pending_steers = tuple(run.pending_steers)
@@ -1608,6 +1642,11 @@ class OmpSessionHost:
                 return result
         except KeyError:
             return _not_found()
+        except _StoppedWhileSending:
+            # The user pressed Stop: that is a stopped turn, not a failed one.
+            emit({"type": "run_end", "status": "cancelled"})
+            return {"ok": True, "run_id": run_id, "session_id": session_id,
+                    "cancelled": True, "terminal": None, **_stop_audit(run)}
         except Exception as exc:  # noqa: BLE001 - worker RPC boundary returns failures
             emit({"type": "run_end", "status": "cancelled" if run.cancel_requested else "failed",
                   "reason": str(exc)})
@@ -1700,6 +1739,7 @@ class OmpSessionHost:
                 credential_identity=credential_identity,
                 registry_key=run_key, session_key=session_key,
                 resume_file=resume_file, steerable=steerable,
+                project_notes=_project_notes_on(_nonempty_string(params.get("workspace_dir"))),
                 cancel_requested=cancelled,
                 control_delegate=delegate,
                 cancel_reason="manager_stop" if delegate else "",
@@ -2327,7 +2367,7 @@ class OmpSessionHost:
                 "steered": False,
                 "reason": f"steer attachment unreadable: {exc}",
             }
-        steer = _Steer(message, list(images or []), steer_key, from_user)
+        steer = _Steer(_literal_request(message, run), list(images or []), steer_key, from_user)
         with self._lock:
             run = self._runs.get(tenancy.scoped_key(run_key))
             if run is None:
@@ -2830,21 +2870,30 @@ class OmpSessionHost:
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def memory_call(self, command, params):
+        return self.memory_calls(command, [params])[0]
+
+    def memory_calls(self, command, params_list):
+        """One result per entry of *params_list*, all for the same root and in one process."""
         if _delegate_refusal() is not None:
-            return _delegate_refusal()
+            return [_delegate_refusal() for _ in params_list]
         command_name = _nonempty_string(command)
         if command_name not in _MEMORY_SHAPES:
             raise ValueError(f"unsupported agent-service memory command: {command_name!r}")
-        payload = _validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
-        root = _nonempty_string(payload.pop("root", None))
+        payloads = [_validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
+                    for params in params_list]
+        roots = {_nonempty_string(payload.pop("root", None)) for payload in payloads}
+        root = roots.pop() if len(roots) == 1 else None
         if root is None or not Path(root).is_dir():
             raise ValueError("memory root must be an existing directory")
-        if "kind" in payload:
+        if any("kind" in payload for payload in payloads):
             raise ValueError("memory kind is not supported by OMP")
-        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True)
+        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True,
+                                   local_only=_local_only())
         try:
             _start_client(client)
-            return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+            _wait_for_memory(client)
+            return [_json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+                    for payload in payloads]
         finally:
             _stop_client(client)
 
@@ -2971,6 +3020,8 @@ class OmpSessionHost:
                         # omp's Auto QA re-adds its report_issue tool after the extension
                         # clears the helper's tools.
                         "PI_AUTO_QA": "0"})
+            if _local_only():
+                env.update(egress.LOCAL_ONLY_ENV)
             kwargs["env"] = env
             _sandbox_client_kwargs(kwargs, {**scoped_params, "mode": "ask"})
             client = factory(**kwargs)
@@ -3253,6 +3304,7 @@ class OmpSessionHost:
         credential_identity = _credential_identity(params)
         session_key = tenancy.scoped_key(session_id)
         owner = tenancy.owner_key()
+        self._retire_outdated_policy(session_key)
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
@@ -3281,11 +3333,14 @@ class OmpSessionHost:
                         reserved = True
                     if victim is not None:
                         self._finish_session_disposal(victim)
+                    local_only = _local_only()
                     client = self._make_client(
-                        params, no_session=False, resume_file=resume_file
+                        params, no_session=False, resume_file=resume_file, local_only=local_only
                     )
                     try:
                         _start_client(client)
+                        if self._client_factory is None and workspace_dir is not None:
+                            _check_project_notes(client, workspace_dir)
                         if resume_file:
                             resume_path = Path(resume_file).expanduser()
                             if not resume_path.is_file():
@@ -3312,6 +3367,9 @@ class OmpSessionHost:
                                 launch_params=_client_launch_params(params),
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
+                                local_only=local_only,
+                                project_notes=client._chudware_project_notes_on,
+                                project_helpers=getattr(client, "_omp_project_helpers", ((), False)),
                                 last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
@@ -3339,6 +3397,38 @@ class OmpSessionHost:
             pending = existing.idle_disposal if existing is not None else None
         if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
             raise RuntimeError("agent RPC session is closing")
+
+    def _retire_outdated_policy(self, session_key: str) -> None:
+        """Stop an idle runtime started before redaction mode or the project's own instructions
+        were turned on or off, or before the project's own helper agents changed.
+
+        Its environment and settings decide what it can reach and load, and those are fixed when
+        it starts. The turn that follows resumes its file, as after an idle stop."""
+        local_only = _local_only()
+        with self._lock:
+            session = self._sessions.get(session_key)
+        if session is None:
+            return
+        helpers = (_project_helpers(session.workspace_dir)
+                   if hasattr(session.client, "_omp_project_helpers") else ((), False))
+        with self._lock:
+            session = self._sessions.get(session_key)
+            if (session is None or session.closed or session.active_turns
+                    or not tenancy.owns(session.owner)
+                    or (session.local_only, session.project_notes, session.project_helpers)
+                    == (local_only, _project_notes_on(session.workspace_dir), helpers)):
+                return
+            session.closed = True
+            session.dispose_started = True
+            session.idle_disposal = disposal = threading.Event()
+        try:
+            self._finish_session_disposal(session)
+        except Exception:
+            with self._lock:
+                session.idle_disposal = None
+            raise
+        finally:
+            disposal.set()
 
     def _start_idle_reaper_locked(self) -> None:
         if not self._idle_seconds or self._shutdown:
@@ -3497,6 +3587,7 @@ class OmpSessionHost:
         resume_file: str | None = None,
         catalog: bool = False,
         model_selectors: bool = True,
+        local_only: bool = False,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3521,6 +3612,7 @@ class OmpSessionHost:
             # 1,000,000-frame ring kept that for the session's life.
             "max_event_history": 1,
         }
+        project_notes = _project_notes_on(_nonempty_string(params.get("workspace_dir")))
         if no_session:
             from services.agent.config import memory_backend
             memory = memory_backend() if params.get("workspace_dir") else "off"
@@ -3528,7 +3620,7 @@ class OmpSessionHost:
             # largest window, which the per-model compaction thresholds are derived from
             # (a threshold above a model's standard window opens the larger one).
             overlay = (_cad_session_overlay(memory, extended_context=True) if catalog
-                       else _cad_session_overlay(memory))
+                       else _cad_session_overlay(memory, project_notes=project_notes))
             if overlay:
                 kwargs["extra_args"] = _cad_config_args(overlay)
             if catalog:
@@ -3559,6 +3651,12 @@ class OmpSessionHost:
         system_prompt = _nonempty_string(params.get("system_prompt"))
         if system_prompt is not None:
             kwargs["append_system_prompt"] = system_prompt
+        project_helpers: tuple[tuple[str, ...], bool] = ((), False)
+        if not project_notes and binary is not None:
+            if not _binary_supports_flag(binary, "--no-context-files"):
+                raise RuntimeError(_NOTES_STAY.format("your version is too old for that"))
+            kwargs["no_rules"] = True
+            kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--no-context-files")
         if not no_session:
             # Maintenance is bounded separately; control writes have shorter host bounds.
             kwargs["request_timeout"] = _MAINTENANCE_SECONDS
@@ -3580,8 +3678,11 @@ class OmpSessionHost:
                 extra += _NO_MCP_ARGS
             memory = _session_memory_backend(params, workspace)
             todo = _session_todo_policy(params)
+            if binary is not None:
+                project_helpers = _project_helpers(workspace)
             overlay = (
-                _cad_session_overlay(memory, todo=todo)
+                _cad_session_overlay(memory, todo=todo, project_helpers=project_helpers,
+                                     project_notes=project_notes)
                 if binary is not None and _binary_supports_flag(binary, "--config")
                 else None
             )
@@ -3589,8 +3690,10 @@ class OmpSessionHost:
                 raise RuntimeError("cell_refused")
             if overlay is None and _turn_compaction_settings(params) and self._client_factory is None:
                 raise RuntimeError("Cannot apply the selected compaction settings: runtime --config support is required")
+            if overlay is None and binary is not None and not project_notes:
+                raise RuntimeError(_NOTES_STAY.format("its settings could not be written"))
             if (overlay is None and binary is not None and workspace is not None
-                    and (Path(workspace) / ".omp").is_dir()):
+                    and (any(project_helpers) or (Path(workspace) / ".omp").is_dir())):
                 raise RuntimeError(
                     "This project folder has its own agent settings (.omp), which can run programs, "
                     "and the installed Copilot runtime cannot ignore them. Update the runtime in "
@@ -3663,6 +3766,10 @@ class OmpSessionHost:
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
                     "OMP_CAD_ASSET_STAGING_DIR": str(asset_staging) if asset_staging else "",
                     "OMP_CAD_ASSET_JOURNAL": str(asset_journal) if asset_journal else ""})
+        if local_only:
+            # The runtime makes calls of its own (retry fallback, memory, image descriptions)
+            # with models no turn chose, so only its environment keeps all of them local.
+            env.update(egress.LOCAL_ONLY_ENV)
         kwargs["env"] = env
         try:
             _sandbox_client_kwargs(kwargs, params)
@@ -3673,6 +3780,9 @@ class OmpSessionHost:
             client._omp_asset_staging_dir = asset_staging
             client._omp_asset_journal = asset_journal
             client._omp_asset_recovery_available = True
+            client._chudware_project_notes_on = project_notes
+            if binary is not None:
+                client._omp_project_helpers = project_helpers
             client._chudware_activity_owner = tenancy.owner_key()
             client._chudware_activity_sandboxed = tenancy.in_cell()
             client._chudware_activity_sdk_argv = (
@@ -4715,8 +4825,8 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
 def _binary_probe(path: str, args: tuple[str, ...]) -> str:
     """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
 
-    A probe that ran out of time says nothing about the binary, so it is not remembered:
-    one slow start used to refuse every later turn as an unsupported runtime.
+    A probe that ran out of time or could not start says nothing about the binary, so it is
+    not remembered: one such failure used to refuse every later turn as an unsupported runtime.
     """
     key = (path, _binary_identity(path), args)
     if key[1] is None:  # nothing on disk to ask
@@ -4729,10 +4839,9 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
                                   encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.SubprocessError) as exc:
+            _LOG.warning("Could not ask the copilot runtime for %s: %s", " ".join(args), exc)
             return ""
-        except (OSError, subprocess.SubprocessError):
-            text = ""
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
@@ -4822,6 +4931,20 @@ _CAD_TODO_SETTINGS = {
 }
 
 
+def _wait_for_memory(client: Any) -> None:
+    """Mnemopi opens its store after the process is up; until then it finds and stores nothing."""
+    from services.agent.config import memory_backend
+
+    if memory_backend() != "mnemopi":
+        return
+    deadline = _monotonic() + _MEMORY_READY_SECONDS
+    while _monotonic() < deadline:
+        status = client._omp_bridge.call("memory_status", {}, timeout=30.0)
+        if not isinstance(status, Mapping) or status.get("active") is not False:
+            return
+        time.sleep(0.1)
+
+
 def _session_memory_backend(params: Mapping[str, Any], workspace: str | None) -> str:
     """The memory backend for a CAD conversation process (``params["memory_backend"]``).
 
@@ -4870,20 +4993,81 @@ def _turn_compaction_settings(params: Mapping[str, Any]) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _ignore_project_settings() -> str:
+def _project_helpers(workspace: str | None) -> tuple[tuple[str, ...], bool]:
+    return omp_settings.project_helper_names(workspace), omp_settings.project_plugins(workspace)
+
+
+#: OMP's advisor reads WATCHDOG files from the project, whatever its providers are.
+_NO_ADVISOR = "advisor:\n  enabled: false\n"
+
+
+def _ignore_project_settings(project_notes: bool = True, project_plugins: bool = False) -> str:
     """Overlay line that makes OMP skip a project's own ``.omp`` settings, which can name programs
     to run and servers to send the conversation to. An overlay list replaces the user's, so the
-    providers they turned off are repeated."""
+    providers they turned off are repeated. *project_plugins* a project lists are off as well, and
+    without *project_notes* the providers of its instructions, rules and skills."""
     root = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".omp" / "agent")
     chosen = omp_settings.load_file(Path(root) / "config.yml").get("disabledProviders")
-    kept = [item for item in chosen if item != "native"] if isinstance(chosen, list) else []
-    return "disabledProviders: " + json.dumps(["native", *kept]) + "\n"
+    off = ["native", *(omp_settings.PROJECT_NOTE_PROVIDERS if not project_notes
+                       else ("claude-plugins",) if project_plugins else ())]
+    kept = [item for item in chosen if item not in off] if isinstance(chosen, list) else []
+    return "disabledProviders: " + json.dumps([*off, *kept]) + "\n"
+
+
+_NOTES_STAY = ("This project's own instructions are off, but the installed Copilot runtime cannot leave them "
+               "out ({}). Update the runtime in Settings, or turn them on again in Settings > AI > Memory.")
+
+
+def _project_notes_on(workspace: str | None) -> bool:
+    from services.agent.config import project_notes_on
+
+    return workspace is None or project_notes_on(workspace)
+
+
+def _literal_request(message: str, run: _Run | None) -> str:
+    """OMP replaces ``/name`` with the project's ``.omp/prompts/name.md``, whatever its providers
+    are. With the project's own instructions off, such a message goes out as plain text."""
+    literal = run is not None and not run.project_notes and message.startswith("/")
+    return " " + message if literal else message
+
+
+def _check_project_notes(client: Any, workspace: str) -> None:
+    """Keep the names of the project's files the Copilot follows, for the chat line. With them
+    off there must be none: a later runtime may read a place this version does not know."""
+    try:
+        found = client._omp_bridge.call("project_notes", {}, timeout=30.0)
+    except BridgeError as exc:
+        if not client._chudware_project_notes_on:
+            raise RuntimeError(_NOTES_STAY.format("it did not say what it reads")) from exc
+        _LOG.warning("Could not list the project's own instructions: %s", exc)
+        return
+    if client._chudware_project_notes_on:
+        client._chudware_project_notes = omp_settings.followed_notes(found, workspace)
+    elif found:
+        raise RuntimeError(_NOTES_STAY.format("it reads " + next(iter(found.values()))[0]))
+
+
+def _block_helpers(names: Sequence[str]) -> str:
+    """The rest of the overlay's ``task`` block: helpers OMP must not offer or start. An overlay
+    list replaces the user's, so the helpers they turned off are repeated."""
+    if not names:
+        return ""
+    root = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".omp" / "agent")
+    task = omp_settings.load_file(Path(root) / "config.yml").get("task")
+    chosen = omp_settings.layer_value("task.disabledAgents")
+    if chosen is None and isinstance(task, Mapping):
+        chosen = task.get("disabledAgents")
+    kept = [item for item in chosen if item not in names] if isinstance(chosen, list) else []
+    return "  disabledAgents: " + json.dumps([*names, *kept]) + "\n"
 
 
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
-                         todo: str = "option", extended_context: bool = False) -> str | None:
+                         todo: str = "option", extended_context: bool = False,
+                         project_helpers: tuple[Sequence[str], bool] = ((), False),
+                         project_notes: bool = True) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
-    content = _CAD_SESSION_SETTINGS + _ignore_project_settings() + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    # _CAD_SESSION_SETTINGS ends inside its `task` block.
+    content = _CAD_SESSION_SETTINGS + _block_helpers(project_helpers[0]) + _ignore_project_settings(project_notes, project_helpers[1]) + ("" if project_notes else _NO_ADVISOR) + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
     if extended_context:
         content += "extendedContext: true\n"
     if tenancy.in_cell():

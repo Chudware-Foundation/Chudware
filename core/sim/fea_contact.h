@@ -91,13 +91,18 @@ struct ContactCandidateOptions {
     std::function<int(int)> node_body_ordinal;
     // Named conformal-fit idealization, only for gaps measured on CAD surfaces.
     // Negative threshold selects one quarter of the measured interface size.
-    bool closed_fit = true;
+    // Off unless asked for: a loose pin tilts in its clearance, and closing it hides that.
+    // A 5 mm pin moved 0.60 mm in a 0.2 mm clearance and 0.05 mm with it closed, so a
+    // default tied to the element size let the mesh pick the answer.
+    bool closed_fit = false;
     double closed_fit_gap_mm = -1.0;
 };
 
 struct ContactCandidateSet {
     std::vector<ContactSpring> springs;
     std::vector<std::array<double, 3>> support_normals; // same order/orientation as springs
+    // Per spring, the end that sits on a sharp edge of its body (60 degrees or more), or -1.
+    std::vector<int> edge_node;
     int support_normal_analytic_pairs = 0;
     // Same geometric pairing as contact, but these ties carry all three components
     // of relative displacement, including tension, through the BondSpring kernel.
@@ -187,17 +192,21 @@ struct ContactCandidateSet {
     std::string error;
 };
 
-// Ties a node to the point of ANOTHER body it sits at, not to that body's nearest
+// Joins a node to the point of ANOTHER body it sits at, not to that body's nearest
 // node. Two nodes a lateral distance d apart turn a tie of stiffness k into a
 // rotational spring k*d^2 to ground, because their relative motion under a rigid
 // rotation is not zero: the joint then swallows the moment it should pass on, while
 // the forces still balance. The point's motion is interpolated from the partner's
 // elements, with weights that reproduce the point's position exactly, so a rigid motion
-// stretches nothing and both force and moment cross the joint.
+// stretches nothing and both force and moment cross the joint. A contact pair uses the
+// same point, along its normal only.
 class BondTies {
 public:
     BondTies(const std::vector<double>& points, const std::vector<int>& elements,
              int nodes_per_elem);
+    // That point's motion as weights on the nodes of the body of `partner`, the node nearest
+    // to `node`. They sum to one.
+    std::vector<std::pair<int, double>> weights(int node, int partner) const;
     // Appends the springs that hold `node` to the body of `partner`, its nearest node.
     void add(int node, int partner, double k, std::vector<BondSpring>& out) const;
 
@@ -253,6 +262,13 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
 //
 // The refusal names the element size that WOULD resolve it, which is what
 // contact.interface_size_mm applies as LOCAL refinement on the candidate faces.
+// Share of the load the contact normals leave unbalanced on a contact-held body, which
+// only the solve's tangential stabilization is left to hold: in all, and along the load.
+struct ContactUnsupported {
+    double total = 0.0;
+    double along_load = 0.0;
+};
+
 struct ContactResolution {
     double h_interface_mm = 0.0;   // measured interface element size
     // The clearance it has to resolve (0 = touching). ANALYTIC — the CAD surfaces'
@@ -317,6 +333,7 @@ struct ContactResolution {
     double applied_load_n = 0.0;
     double carried_load_n = 0.0;
     double load_fraction = 0.0;
+    ContactUnsupported unsupported;
     bool contact_carries_load = false;
     // Why the load path is not proven — empty exactly when it is. Populated for
     // both non-carrying shapes: the redundant interface (nothing is held by
@@ -375,6 +392,16 @@ inline bool criterion_is(const char* criterion, const char* expected) {
 // seat shares load with a second interface or a bolted tie, and still refuses the
 // 9.9-of-1500-N shape (fraction 0.0066) that a doubly-grounded fixture produces.
 inline constexpr double kMinLoadFraction = 0.5;
+// Frictionless contact pushes along its normals only, so on a body it alone holds those
+// pushes must balance the load. What they leave over rests on the tangential
+// stabilization, a numerical aid and not a support: the body slides until the aid is
+// stretched far enough, and every stress after that is fiction. Along the load, sound
+// studies leave under 0.2 % and a plate pushed off its pin 2.3 to 11.7 % (while reporting
+// a converged 13,300 MPa). Across it a sound pin levered in its bore leaves up to 3 %,
+// from the facets of the bore, so that limit is wider. The distance slid is no guide: it
+// scales with the load and the mesh.
+inline constexpr ContactUnsupported kWarnUnsupported{0.05, 0.005};
+inline constexpr ContactUnsupported kMaxUnsupported{0.10, 0.01};
 // Below this the applied resultant on the contact-held bodies is treated as
 // absent rather than small: there is no load to trace, so no fraction to judge.
 inline constexpr double kLoadPathMinAppliedN = 1e-9;
@@ -423,8 +450,12 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 //     resultant, and the interface picks up less than kMinLoadFraction of it. That
 //     is a broken model (over-constrained fixtures, or an interface that separated)
 //     dressed as a converged answer, so it REFUSES: resolved false with a reason.
+// `unsupported` above kMaxUnsupported refuses the same way: the body is
+// not held, whatever share of the load the interface shows. Above kWarnUnsupported
+// the result stands, with a note and pressure_reliable false.
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only);
+                                      bool held_by_contact_only,
+                                      const ContactUnsupported& unsupported = {});
 
 }  // namespace chudware::sim

@@ -1,4 +1,4 @@
-"""Full-wave EM MCP tools — thin FastMCP wrappers over engine_oracle.sim.em worker RPCs.
+"""EM MCP tools — thin FastMCP wrappers over the services.sim.em worker RPCs.
 
 Exposes ``em_status`` / ``em_eigenmode`` / ``em_driven`` / ``em_timedomain`` that call the
 validated builtin-fdfd + analytic-uniform adapters (and openEMS when installed). Results are
@@ -11,12 +11,13 @@ openEMS-absent is an honest skip envelope (never a traceback). Registration is d
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 from typing import Any, Optional
 
 from services.mcp._envelopes import analysis_envelope
-from services.sim.em import analytic
+from services.sim.em import analytic, openems
 from services.sim.em.worker_rpc import WORKER_METHODS
 
 _dumps, _err, _ok = analysis_envelope()
@@ -33,6 +34,26 @@ def _call_worker(method: str, params: dict) -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
                 "analysis": method.replace("em_", "")}
 
+
+
+def _in_time(tool):
+    """Run a tool that may simulate; one that outlasts the call's budget goes on as a job."""
+    @functools.wraps(tool)
+    def run(*args, **kwargs) -> str:
+        from services.mcp.cad_common import _solve_sync_or_handoff
+        progress: dict = {}
+
+        def solve() -> dict:
+            with openems.cancellable(progress):
+                return json.loads(tool(*args, **kwargs))
+        return _dumps(_solve_sync_or_handoff(tool.__name__, solve, progress))
+    return run
+
+
+def _remarks(raw: dict) -> list[str]:
+    """What the solver says against its own result."""
+    detail = raw.get("solver_detail") or {}
+    return [detail[key] for key in ("warning", "note") if detail.get(key)]
 
 
 def _finite_arg(value: Any, name: str, *, allow_default_zero: bool = False) -> Optional[str]:
@@ -187,7 +208,7 @@ def _is_openems_missing(raw: dict, *, requested: bool = False) -> bool:
     err = str(raw.get("error") or "").lower()
     if "openems" in err and any(token in err for token in (
             "not installed", "import failed", "no module", "cannot import",
-            "not available", "backend unavailable")):
+            "not available", "not ready", "backend unavailable")):
         return True
     if requested:
         for solver in raw.get("solvers") or []:
@@ -219,8 +240,8 @@ def register_em_tools(mcp) -> None:
         warnings = []
         if openems is not None and not openems.get("installed"):
             warnings.append(
-                "openEMS not installed — full-wave FDTD unavailable; "
-                "driven/timedomain fall back to analytic-uniform for straight sections. "
+                "openEMS not installed: metal inside a guide and antennas cannot be simulated. "
+                "Straight sections have their exact answer without it. "
                 + str(openems.get("install") or openems.get("install_hint") or ""))
         return _ok({
             "solvers": solvers,
@@ -300,16 +321,20 @@ def register_em_tools(mcp) -> None:
                                  "em_eigenmode(..., detail=True)  # include field previews"])
 
     @mcp.tool()
+    @_in_time
     def em_driven(standard: str = "", waveguide: str = "", length_mm: float = 50.0,
                   f_start_ghz: float = 0.0, f_stop_ghz: float = 0.0, n_freq: int = 21,
                   mode: str = "", solver: str = "", geometry: str = "",
-                  detail: bool = False, verbose: bool = False) -> str:
-        """Driven S-parameter sweep of a uniform guide section (analytic-uniform default).
+                  detail: bool = False, verbose: bool = False,
+                  cells_per_wavelength: int = 20) -> str:
+        """S-parameters of a waveguide section between two planes ``length_mm`` apart.
 
-        Full-wave openEMS is used when installed and selected; otherwise analytic-uniform
-        returns ideal matched-port S21=exp(-gamma L). When openEMS is requested but absent
-        the result is an honest skip envelope (never a traceback). Default payload is
-        summary scalars (mid-band S21/S11, extrema); pass ``detail=True`` for full arrays.
+        A straight section gets its exact answer, S21=exp(-gamma L) (analytic-uniform). With
+        ``geometry``, the path of an STL body in mm (guide from 0 to a, 0 to b, 0 to length_mm along z),
+        openEMS simulates it as perfectly conducting metal in the guide; keep it clear of both end planes by
+        half a guide wavelength, and repeat with a larger ``cells_per_wavelength`` to see the result hold.
+        openEMS needs f_start_ghz above cutoff. A long run goes on as a job (wait_job). Without openEMS a
+        request for it returns ``skipped``. Default payload is summary scalars; ``detail=True`` gives arrays.
         """
         for value, name, default_zero in (
                 (length_mm, "length_mm", False),
@@ -322,9 +347,10 @@ def register_em_tools(mcp) -> None:
         start_value = float(f_start_ghz)
         stop_value = float(f_stop_ghz)
         n_freq_i, error = _int_arg(n_freq, "n_freq", 2, 100_001)
-        if error:
-            return _err(error, next_actions=["em_driven(standard='WR-90', n_freq=21)"])
-        params: dict[str, Any] = {"length_mm": length_value, "n_freq": n_freq_i}
+        cells, cells_error = _int_arg(cells_per_wavelength, "cells_per_wavelength", 10, 200)
+        if error or cells_error:
+            return _err(error or cells_error, next_actions=["em_driven(standard='WR-90', n_freq=21)"])
+        params: dict[str, Any] = {"length_mm": length_value, "n_freq": n_freq_i, "cells_per_wavelength": cells}
         if standard:
             params["standard"] = standard
         if waveguide:
@@ -370,7 +396,7 @@ def register_em_tools(mcp) -> None:
                         ],
                         "hint": (openems_info or {}).get("install")
                                 or (openems_info or {}).get("install_hint")
-                                or "See docs/reference/EM_SIMULATION.md for openEMS install recipes.",
+                                or "em_status() says how openEMS is set up.",
                         "next_actions": [
                             "em_driven(standard='WR-90', length_mm=50, solver='analytic-uniform')",
                             "em_status()  # inspect installed solvers",
@@ -391,10 +417,12 @@ def register_em_tools(mcp) -> None:
         return _ok(payload,
                    hint=(f"S21 mid-band {compact.get('s21_db_mid')} dB via {compact.get('solver')}."
                          if compact.get("s21_db_mid") is not None else "Driven S-params ready."),
+                   warnings=_remarks(raw),
                    next_actions=["em_driven(..., detail=True)  # full S-param arrays",
                                  "em_timedomain(standard='WR-90', length_mm=80)"])
 
     @mcp.tool()
+    @_in_time
     def em_timedomain(standard: str = "", waveguide: str = "", length_mm: float = 80.0,
                       f0_ghz: float = 0.0, bw_ghz: float = 0.0, mode: str = "",
                       solver: str = "", detail: bool = False, verbose: bool = False) -> str:
@@ -451,7 +479,7 @@ def register_em_tools(mcp) -> None:
                         ],
                         "hint": (openems_info or {}).get("install")
                                 or (openems_info or {}).get("install_hint")
-                                or "See docs/reference/EM_SIMULATION.md.",
+                                or "em_status() says how openEMS is set up.",
                         "next_actions": [
                             "em_timedomain(standard='WR-90', solver='analytic-uniform')",
                             "em_status()",
@@ -469,4 +497,5 @@ def register_em_tools(mcp) -> None:
         return _ok(payload,
                    hint=(f"port2 peak={compact.get('port2_peak')}, delay={compact.get('delay_ns')} ns"
                          if compact.get("port2_peak") is not None else "Time-domain response ready."),
+                   warnings=_remarks(raw),
                    next_actions=["em_timedomain(..., detail=True)  # full waveforms"])

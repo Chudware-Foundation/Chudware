@@ -1,5 +1,6 @@
 // ask_answers.cpp — GL-free half of the interactive question card (see ask_answers.h).
 #include "ask_answers.h"
+#include "../settings_model.h"
 
 #include <algorithm>
 #include <cctype>
@@ -196,8 +197,7 @@ void prefill(AskQuestion& q, const nlohmann::json& s) {
         if (!q.multi && q.picks.size() > 1) q.picks.resize(1);
     } else {
         // text and every unknown kind: a free-text answer.
-        askBufSet(q.textBuf, s.is_string() ? s.get<std::string>()
-                                           : (s.is_null() ? std::string() : s.dump()));
+        askBufSet(q.textBuf, ui::form::inlineText(s));
     }
 }
 
@@ -419,8 +419,7 @@ std::string askAnswerText(const AskQuestion& q, const nlohmann::json& raw) {
         }
         return pickText(raw);
     }
-    if (raw.is_string()) return raw.get<std::string>();
-    return raw.dump();
+    return ui::form::inlineText(raw);
 }
 
 const char* askStatusName(AskStatus s) {

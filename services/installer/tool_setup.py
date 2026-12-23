@@ -43,7 +43,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
-from services.net import egress
+from services.outside_env import outside_env
 
 _LOG = logging.getLogger(__name__)
 COPILOT_TITLE = "AI copilot (Oh My Pi)"
@@ -109,7 +109,11 @@ def installed_copy(tool: dict[str, Any]) -> str | None:
 
 
 def user_copy(tool: dict[str, Any]) -> bool:
-    """Whether the user already has this program, on PATH or where :func:`expose` adds it."""
+    """Whether the user already has this program, on PATH or where :func:`expose` adds it.
+
+    Never for an ``always`` tool: the app tests which build is right and may refuse theirs."""
+    if tool.get("always"):
+        return False
     if any(shutil.which(name, path=_outside_path()) for name in tool.get("commands", ())):
         return True
     return installed_copy(tool) is not None
@@ -593,7 +597,7 @@ def _run(command: list[str] | str, timeout: float = 1800, expected: int = 0, cwd
     try:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout, cwd=cwd,
-                              env={**os.environ, **(env or {})}, **flags)
+                              env={**outside_env(), **(env or {})}, **flags)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ToolSetupError(f"it does not start on this computer ({exc})") from exc
     output = done.stdout.decode("utf-8", "replace")
@@ -783,7 +787,7 @@ def start_background() -> threading.Thread | None:
     global _stacks
     from services.agent import request_context
 
-    if request_context.in_cell() or switched_off() or egress.locked() or not _claim_setup():
+    if request_context.in_cell() or switched_off() or not _claim_setup():
         return None
 
     def work() -> None:

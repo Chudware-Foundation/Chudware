@@ -15,6 +15,7 @@
 #include "ui/copilot/image_lightbox.h"
 #include "util/time_local.h"
 #include "ui/file_dialog.h"
+#include "../settings_model.h"
 #include <unordered_set>
 
 namespace ui {
@@ -886,6 +887,21 @@ void drawActionCard(ActivityItem& a, const ui::Fonts& fonts, bool liveFrontier) 
 // Same shell (and so the same vertical pitch) as a tool row, without fill or hover: it is a note.
 static void drawContextChip(const ActivityItem& a, const ui::Fonts& fonts) {
     const ui::AdaptiveSurface& surf = chatSurf();
+    if (a.stage.rfind("notice:", 0) == 0) {   // a lasting notice: the whole text, wrapped
+        RowShell shell = beginRowShell("##notice", ui::kit::Tone::Neutral, 0.0f, 0.0f);
+        rowIcon("paperclip", surf.textTertiary);
+        ImGui::SameLine(0, ui::metrics::U(1.5f));
+        ImGui::PushFont(fonts.body);
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
+        ImGui::PushTextWrapPos(rowLanes(true).metaRight);
+        ImGui::TextUnformatted(a.title.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        const ImRect rect = endRowShell(shell);
+        chatCopyContext(rect, "##notice_copy", [&] { return a.title; });
+        return;
+    }
     RowShell sh = beginRowShell("##ctxchip", ui::kit::Tone::Neutral, 0.0f, 0.0f);
     rowIcon("paperclip", surf.textTertiary);
     ImGui::SameLine(0, ui::metrics::U(1.5f));
@@ -2178,21 +2194,18 @@ static ToolArgsView toolArgsView(const std::string& args) {
                 break;
             }
         }
+        nlohmann::json rest = nlohmann::json::object();
         for (const auto& el : j.items()) {
             if (el.key().rfind("_truncated", 0) == 0) continue;   // producer bookkeeping
             if (codeKey && el.key() == codeKey) continue;
-            const nlohmann::json& val = el.value();
-            if (!v.fields.empty()) v.fields += "\n";
-            v.fields += el.key();
-            v.fields += ": ";
-            v.fields += val.is_string() ? val.get<std::string>() : val.dump();
+            rest[el.key()] = el.value();
         }
-        if (v.code.empty() && v.fields.empty()) v.raw = args;
+        v.fields = ui::form::readableText(rest);
+        if (!v.fields.empty()) v.fields.pop_back();   // the last line break
         return v;
     }
     if (!j.is_discarded()) {
-        // Arrays / scalars: nothing better than readable JSON.
-        v.raw = j.is_string() ? j.get<std::string>() : j.dump(2);
+        v.fields = j.is_string() ? j.get<std::string>() : ui::form::readableText(j);
         return v;
     }
     // Not JSON — usually a capped object preview. Salvage the code string when one leads it.
@@ -2211,7 +2224,7 @@ static ToolArgsView toolArgsView(const std::string& args) {
             if (!v.code.empty()) return v;
         }
     }
-    v.raw = args;
+    v.raw = ui::form::readableJson(args);
     return v;
 }
 

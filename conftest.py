@@ -386,7 +386,6 @@ _SPLIT_TEST_FILES = frozenset({
     "services/mcp/test_cad_tools.py",
     "services/mcp/test_fea_static_suite.py",
     "services/mcp/test_hostd_registry.py",
-    "services/sim/test_lbm.py",
 })
 
 
@@ -547,7 +546,7 @@ def _restore_path_configuration():
             with agent_config._cfg_cache_lock:
                 agent_config._cfg_cache = None
                 agent_config._cfg_cache_path = None
-                agent_config._cfg_cache_mtime_ns = None
+                agent_config._cfg_cache_stamp = None
 
 
 @_pytest.fixture(autouse=True)

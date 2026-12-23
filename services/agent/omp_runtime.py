@@ -42,6 +42,12 @@ _LOG = logging.getLogger(__name__)
 
 #: The oldest omp release whose extension API, prompt templates and RPC protocol this
 #: Chudware supports. An older install is updated with omp's own updater before use.
+#:
+#: When raising it, repeat the file trace, last done with 19.8.11: run
+#: ``test_project_notes.py::test_official_omp_follows_the_switch`` on Linux under
+#: ``strace -f -e trace=file`` and compare the project paths omp opens with the files that test
+#: plants. omp-compat reports a new entry in omp's own list of sources; only the trace shows a
+#: file that omp reads without listing it.
 MIN_VERSION = (19, 8, 8)
 BUILD_SERVICE = "https://build.stencil.so"
 #: omp's own retry interval for its startup auto-update (``RETRY_AFTER_MS``).
@@ -617,7 +623,7 @@ def _run_exclusive(state: str, action: Callable[[], str]) -> str:
 
 def update_in_background(path: str) -> None:
     """Start ``omp update`` on a daemon thread when the last check is old enough."""
-    if not _update_due() or egress.locked() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
+    if not _update_due() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
         return
     _start_worker(lambda: _background_update(path))
 

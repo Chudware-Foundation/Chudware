@@ -15,8 +15,7 @@
 // extern/cef/.../include/cef_app.h), so there is exactly ONE pumping thread here
 // and a fetch can NEVER be moved onto a worker thread. Overlap is instead
 // cooperative: N browsers, one shared pump, a non-blocking state machine per
-// request. See the pool comment in cef_headless.cpp for the --single-process
-// constraints that shape it.
+// request. See the pool comment in cef_headless.cpp.
 #pragma once
 
 #include <memory>
@@ -164,7 +163,7 @@ void headless_close_all();
 
 // Clean exit for the one-shot CEF CLI modes. Calls shutdown() to flush cookies,
 // but arms a watchdog that hard-_exit()s the process after a few seconds if CEF's
-// single-process teardown hangs (a known CEF issue) — so `--cef-fetch` and friends
+// teardown hangs — so `--cef-fetch` and friends
 // can never wedge. Does not return. The long-lived daemon path shuts down once at
 // app exit and does not use this.
 [[noreturn]] void shutdown_and_exit(int exit_code);

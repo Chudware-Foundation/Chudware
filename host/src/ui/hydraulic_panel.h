@@ -399,13 +399,10 @@ private:
     double addX_ = 0.0, addY_ = 0.0;
     int addParamsType_ = -1;
     nlohmann::json addParams_ = nlohmann::json::object();
-    struct JsonDraft {
-        nlohmann::json source;
-        std::string text, error;
-    };
-    std::map<std::string, JsonDraft> jsonDrafts_;
-    bool drawNativeJson(const char* id, const char* title, const nlohmann::json& value,
-                        nlohmann::json& edited, bool disclosed = false);
+    std::map<std::string, form::Drafts> settingDrafts_;  // refused edits, by what they belong to
+    // Settings of a component that its fields do not cover, such as ones an agent added.
+    void drawOtherParams(AppState& st, const std::string& type, const std::string& id,
+                         const nlohmann::json& params, const form::Save& save);
 
     // ---- connect form ----
     struct End {
@@ -440,8 +437,6 @@ private:
     double fluidRho_ = 870.0, fluidBeta_ = 15000.0, fluidCst_ = 32.0;
     nlohmann::json fluid_ = nlohmann::json::object();
     nlohmann::json simulationExtra_ = nlohmann::json::object();
-    nlohmann::json simulationJsonCache_; // rebuild the expert editor snapshot only after edits
-    bool simulationJsonDirty_ = true;
     bool parametersDirty_ = false; // legacy scripted setters persist on the next draw/save
     bool simDetailsOpen_ = false;  // Simulate results "Details" card (collapsed by default)
     nlohmann::json sim_;           // stored (downsampled) hydraulic_simulate result

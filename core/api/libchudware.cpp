@@ -110,6 +110,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_adaptive.h"
 #include "sim/fea_fatigue.h"
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "sim/topopt_run.h"
 #include "sim/mesher.h"
@@ -170,21 +171,25 @@ std::string jstr(const JsonT& j, const char* key, const std::string& d = std::st
     return it->template get<std::string>();
 }
 
-// Emit `j` into *out_json (heap) and return `rc`. On allocation failure returns 1
+// Emit the JSON `text` into *out_json (heap) and return `rc`. On allocation failure returns 1
 // with an {"error":"out of memory"} payload (or nullptr if even that fails).
-int emit(json&& j, char** out_json, int rc) {
+int emit_text(std::string text, char** out_json, int rc) {
     if (chudware::sim::cell_request_revoked()) {
-        j = json{{"code", "revoked"}, {"message", "principal revoked"}};
+        text = json{{"code", "revoked"}, {"message", "principal revoked"}}.dump();
         rc = 1;
     }
     if (!out_json) return rc;
-    char* p = dup_cstr(j.dump());
+    char* p = dup_cstr(text);
     if (p) {
         *out_json = p;
         return rc;
     }
     *out_json = dup_cstr(R"({"error":"out of memory"})");
     return 1;
+}
+
+int emit(json&& j, char** out_json, int rc) {
+    return emit_text(out_json ? j.dump() : std::string(), out_json, rc);
 }
 
 int emit_error(const std::string& msg, char** out_json) {
@@ -275,34 +280,46 @@ const json& field_or_empty(const json& obj, const char* key) {
     return it == obj.end() ? empty : *it;
 }
 
-// Arrays can be flat or nested. A preview of the first vibration mode needs
-// only one node field, even when the solver has returned many modes.
+// Arrays can be flat or nested.
 template <typename T>
-std::vector<T> flat_values(const json& j, size_t limit = std::numeric_limits<size_t>::max()) {
+std::vector<T> flat_values(const json& j) {
     std::vector<T> v;
-    if (!j.is_array() || !limit) return v;
+    if (!j.is_array()) return v;
     size_t count = j.size();
     if (!j.empty() && j.front().is_array()) {
         count = 0;
-        for (const auto& row : j) {
-            count += std::min(limit - count, row.is_array() ? row.size() : size_t{1});
-            if (count == limit) break;
-        }
+        for (const auto& row : j) count += row.is_array() ? row.size() : size_t{1};
     }
-    v.reserve(std::min(count, limit));
+    v.reserve(count);
     for (const auto& x : j) {
-        if (x.is_array()) {
-            for (const auto& c : x) {
-                v.push_back(c.get<T>());
-                if (v.size() == limit) return v;
-            }
-        } else {
+        if (x.is_array())
+            for (const auto& c : x) v.push_back(c.get<T>());
+        else
             v.push_back(x.get<T>());
-            if (v.size() == limit) break;
-        }
     }
     return v;
 }
+
+#ifdef CHUDWARE_WITH_POLYMESH
+// Package the display overlay of a finished STEP-backed study: recover the exact mesh the
+// solver used (same content and options key; modal and buckling take tet10 unless told otherwise)
+// and let `build` draw on it. Without an overlay the solver notes say why; the result stands.
+template <typename Build>
+void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build build) {
+    if (!res.value("ok", false) || !study.contains("step_path") || !study["step_path"].is_string())
+        return;
+    const std::string step_path = study["step_path"].get<std::string>();
+    if (!std::filesystem::exists(std::filesystem::u8path(step_path))) return;
+    auto options = chudware::sim::mesh_options_from_study(study);
+    if (eigenmodes) options.order = study.value("mesh_order", 2);
+    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
+    std::string why = "the mesh could not be read again (" + mesh->error + ")", uri;
+    if (mesh->ok) uri = build(*mesh, step_path, why);
+    if (!uri.empty()) res["overlay_aicm"] = uri;
+    if (uri.empty()) res["solver_notes"].push_back(chudware::sim::overlay_note(why));
+    else if (!why.empty()) res["solver_notes"].push_back(why);
+}
+#endif
 
 // Hex-encode a byte blob (lowercase) for the chunk-bytes diagnostic handlers.
 std::string to_hex(const std::vector<uint8_t>& b) {
@@ -476,7 +493,7 @@ static nlohmann::json apply_model_overrides(nlohmann::json desc, const nlohmann:
 // O1: params.provider may now also be a provider NAME string (the GUI picker's explicit
 // override) — resolved via resolve_provider(name, cfg, env) so it beats an ambient
 // CHUDWARE_PROVIDER env var, then params.model / params.reasoning_effort refine the descriptor.
-// The offline (ITAR) guard still applies — a refused name returns {error:...} as before.
+// The local-model-only guard still applies — a refused name returns {error:...} as before.
 nlohmann::json resolve_assist_provider(const nlohmann::json& params) {
     if (params.contains("provider") && params["provider"].is_object() &&
         !params["provider"].empty())
@@ -554,7 +571,7 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
                         {"answer", "Running an accurate OpenFOAM RANS wind tunnel (a few "
                                    "minutes)..."}};
         } catch (const std::exception&) {
-            // fall through to the LBM estimate so the agent still answers
+            // fall through to the built-in solver, which refuses what it is not proven for
         }
     }
 
@@ -564,18 +581,17 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
     double re = 0.0;
     chudware::sim::LbmResult r = chudware::sim::run_wind_tunnel(bp, bi, fp, &re);
     if (!r.ok)
-        return json{{"ok", false}, {"answer", "The flow sim could not run: " + r.error}};
+        return json{{"ok", false},
+                    {"answer", "The flow sim could not run: " + r.error}};
     std::string warn = r.warning.empty() ? std::string() : (" WARNING: " + r.warning);
     char buf[900];
     std::snprintf(buf, sizeof(buf),
-                  "Wind-tunnel CFD at %.1f m/s%s, %.1f deg AoA (Re %.0f, ref length %.0f mm): "
-                  "drag %.3f N, lift %.3f N, Cd %.3f, frontal area %.0f mm^2. Coarse LBM "
-                  "(%dx%dx%d, %d steps, %s) — a directional estimate; absolute Cd is uncalibrated "
-                  "(drag scales V^2, Cd velocity-independent). Ask for an \"accurate\" (OpenFOAM) "
-                  "run for a validated coefficient.%s",
-                  fp.velocity_ms, fluid == "water" ? " in water" : "", fp.aoa_deg, re,
-                  r.ref_length_mm, r.drag_n, r.lift_n, r.cd, r.frontal_area_mm2, r.nx, r.ny, r.nz,
-                  r.steps_run, r.converged ? "converged" : "not fully converged", warn.c_str());
+                  "Wind-tunnel CFD at %.3g m/s%s, %.1f deg AoA (Reynolds number %.3g on the part's %.3g mm "
+                  "width): drag %.4g N, lift %.4g N, side %.4g N, Cd %.3f on %.4g mm^2 of frontal area. "
+                  "Expected drag error about %.0f%% (%.0f cells across the width).%s",
+                  fp.velocity_ms, fluid == "water" ? " in water" : "", fp.aoa_deg, r.reynolds_width,
+                  r.width_mm, r.drag_n, r.lift_n, r.side_n, r.cd, r.frontal_area_mm2, r.drag_error_pct,
+                  r.cells_across, warn.c_str());
     return json{{"ok", true},
                 {"answer", std::string(buf)},
                 {"drag_n", r.drag_n}, {"lift_n", r.lift_n}, {"cd", r.cd},
@@ -2116,7 +2132,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             return emit(chudware::sim::netlist_to_spice_circuit(nl, sp), out_json, 0);
         }
         if (m == "sim_lbm") {
-            // D3Q19 BGK LBM wind-tunnel kernel (engine/sim/lbm.py parity probe). The
+            // Lattice-Boltzmann kernel on one uniform grid (core/sim/lbm.h). The
             // trimesh voxelization is NOT done here: the caller passes an ALREADY-
             // precomputed solid mask + lattice params + step count so this isolates the
             // lattice numerics (the eventual CUDA payload). Contract:
@@ -2179,7 +2195,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
     if (m == "sim_mesh") {
       // Params: {step_path, fineness?, order|mesh_order?, target_size_mm?,
-      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?}.
+      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?, job_id?}.
       // Returns normalized tet4/tet10 connectivity plus quality metrics.
       std::string step_path =
           params.contains("step_path") && params["step_path"].is_string()
@@ -2200,13 +2216,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json);
       auto options = chudware::sim::mesh_options_from_study(params);
       options.order = params.value("order", params.value("mesh_order", 1));
+      chudware::sim::SimJobScope job(params);
       chudware::sim::report_progress("mesh.begin", 0);
       const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
       const chudware::sim::MeshOut &r = *mesh;
       chudware::sim::report_progress(r.ok ? "mesh.complete" : "mesh.failed",
                                     static_cast<std::size_t>(r.n_elems));
       if (!r.ok)
-        return emit(json{{"ok", false}, {"error", r.error}}, out_json, 0);
+        return emit(json{{"ok", false},
+                         {"error", job.cancelled() ? "sim_mesh: cancelled" : r.error}},
+                    out_json, 0);
       return emit(json{{"ok", true},
                        {"points", r.points},
                        {"tets", r.tets},
@@ -2219,6 +2238,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                            {"edge_mm", {{"min", r.edge_min_mm}, {"median", r.edge_median_mm},
                                         {"max", r.edge_max_mm}}},
                            {"char_len_mm", r.char_len_mm},
+                           {"shape", chudware::sim::cad_departure_json(r.departure)},
                            {"thin_wall_ratio", r.thin_wall_ratio}}},
                        {"provenance", {{"governor", chudware::sim::mesh_governor_json(r)}}},
                        {"nodes_per_elem", r.nodes_per_elem},
@@ -2277,7 +2297,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     std::string ov =
                         chudware::sim::static_overlay(step_path, mesh->points, mesh->tets,
                                                      mesh->nodes_per_elem, vm, dm, dv,
-                                                     p1, p3, ms, yield_mpa, summary, why);
+                                                     p1, p3, ms,
+                                                     chudware::sim::node_yield_mpa(
+                                                         res, mesh->tets, mesh->nodes_per_elem,
+                                                         mesh->points.size() / 3, yield_mpa),
+                                                     summary, why);
                     if (!ov.empty()) res["overlay_aicm"] = ov;
                     else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
                 }
@@ -2315,6 +2339,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // study "vtu_path" carrying the final temperature field.
             const json& study = field_or_empty(params, "study");
             json res = chudware::sim::fea_run_thermal(study);
+            attach_study_overlay(study, res, false, [&](const auto& mesh, const std::string&,
+                                                    std::string& why) {
+                return chudware::sim::thermal_overlay(
+                    mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "temperature")),
+                    flat_values<double>(field_or_empty(res, "envelope_max")), why);
+            });
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_modal") {
@@ -2325,50 +2356,14 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             const json& study = field_or_empty(params, "study");
             int n_modes = params.value("n_modes", 6);
             json res = chudware::sim::fea_run_modal(study, n_modes);
-            // P55b: when the study carries a STEP path, ALSO package a display overlay
-            // for mode 0 (best-effort — mirrors the Python worker _modal_overlay_path;
-            // an overlay failure NEVER fails the solve). Existing fields are untouched.
-            if (res.value("ok", false) && study.contains("step_path") &&
-                study["step_path"].is_string()) {
-                const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
-                    res.contains("mode_shapes") &&
-                    res["mode_shapes"].is_array() && !res["mode_shapes"].empty() &&
-                    res.contains("freqs_hz") && res["freqs_hz"].is_array() &&
-                    !res["freqs_hz"].empty()) {
-                    // fea_run_modal defaults STEP studies to tet10. Recover the same
-                    // content/options-keyed mesh rather than reinterpreting it as tet4.
-                    auto options = chudware::sim::mesh_options_from_study(study);
-                    options.order = study.value("mesh_order", 2);
-                    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-                    if (!mesh->ok) {
-                        res["solver_notes"].push_back(chudware::sim::overlay_note(
-                            "the mesh could not be read again (" + mesh->error + ")"));
-                        return emit(std::move(res), out_json, 0);
-                    }
-
-                    // mode_shapes is serialized as one flat [mode][node][xyz] array.
-                    // Extract exactly the first mode; indexing the JSON array first
-                    // produces a scalar and silently yielded an empty overlay.
-                    const int n_nodes = res.value("n_nodes", 0);
-                    const size_t mode_size =
-                        n_nodes > 0 ? static_cast<size_t>(n_nodes) * 3u : 0u;
-                    const auto mode0 = flat_values<double>(res["mode_shapes"], mode_size);
-                    const double freq = res["freqs_hz"][0].get<double>();
-                    if (mode_size > 0 && mode0.size() == mode_size && std::isfinite(freq) &&
-                        std::all_of(mode0.begin(), mode0.end(),
-                                    [](double value) { return std::isfinite(value); })) {
-                        std::string why;
-                        std::string ov = chudware::sim::modal_overlay(
-                            step_path, mesh->points, mesh->tets, mesh->nodes_per_elem, mode0, freq, why);
-                        if (!ov.empty()) res["overlay_aicm"] = ov;
-                        else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
-                    } else {
-                        res["solver_notes"].push_back(chudware::sim::overlay_note(
-                            "the first mode shape is incomplete or holds invalid values"));
-                    }
-                }
-            }
+            // P55b: when the study carries a STEP path, ALSO package a display overlay of the
+            // mode shapes (best-effort; an overlay failure NEVER fails the solve).
+            attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
+                                                    std::string& why) {
+                return chudware::sim::modal_overlay(
+                    step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why);
+            });
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_buckling") {
@@ -2390,9 +2385,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
             const json& study = field_or_empty(params, "study");
-            return emit(chudware::sim::fea_run_buckling(
-                            study, params.value("n_modes", 4),
-                            params.value("max_load_factor", 1e4)), out_json, 0);
+            json res = chudware::sim::fea_run_buckling(
+                study, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
+            attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
+                                                    std::string& why) {
+                return chudware::sim::modal_overlay(
+                    step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why,
+                    "buckling_mode");
+            });
+            return emit(std::move(res), out_json, 0);
         }
         if (m == "aicm_scalar_chunk") {
             // DIAGNOSTIC (byte-contract proof): return the SCLR chunk bytes (hex) for a
@@ -2454,13 +2456,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             std::string why;
             std::string ov =
                 chudware::sim::static_overlay(step_path, pts, tets, npe, vm, dm, dv, p1, p3,
-                                           ms, yield_mpa, summary, why);
+                                           ms, {yield_mpa}, summary, why);
             if (ov.empty()) return emit_error("sim_static_overlay: " + why, out_json);
             return emit(json{{"overlay_aicm", ov}}, out_json, 0);
         }
         if (m == "sim_modal_overlay") {
-            // P55b: package a single-mode modal overlay AICM.
-            // {step_path, points[n*3], mode_shape[n*3], freq_hz?} -> {overlay_aicm}.
+            // P55b: package a modal overlay AICM of one or more mode shapes.
+            // {step_path, points[n*3], mode_shape[modes*n*3], freq_hz?} -> {overlay_aicm}.
             const std::string step_path = params.value("step_path", std::string());
             std::vector<double> pts = flat_values<double>(field_or_empty(params, "points"));
             std::vector<int> tets = flat_values<int>(field_or_empty(params, "tets"));
@@ -2866,8 +2868,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 fp.job_id = params.value("job_id", std::string());  // sim_cancel registry key
                 double re = 0.0;
                 chudware::sim::LbmResult r = chudware::sim::run_wind_tunnel(bp, bi, fp, &re);
-                if (!r.ok)
-                    return emit(json{{"ok", false}, {"error", r.error}}, out_json, 0);
+                if (!r.ok) {
+                    json refused{{"ok", false}, {"error", r.error}};
+                    if (r.unsupported) refused["code"] = "outside_proven_range";
+                    return emit(std::move(refused), out_json, 0);
+                }
                 json flow{{"ok", true},
                           {"drag_n", r.drag_n},
                           {"lift_n", r.lift_n},
@@ -2883,11 +2888,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                           {"diverged", r.diverged},
                           {"converged", r.converged},
                           {"residual", r.residual},
-                          {"mass_imbalance", r.mass_imbalance},
                           {"voxel_mm", r.voxel_mm},
                           {"min_feature_mm", r.min_feature_mm},
                           {"min_feature_voxels", r.min_feature_voxels},
                           {"grid", {r.nx, r.ny, r.nz}}};
+                flow.update(chudware::sim::flow_quality_json(r));
                 if (!r.warning.empty()) flow["warning"] = r.warning;
                 return emit(std::move(flow), out_json, 0);
             }
@@ -3707,7 +3712,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                           params.value("name", std::string())),
                             out_json, 0);
             if (m == "ecad_apply_ops")
-                return emit(chudware::ecad::ecad_apply_ops(
+                return emit_text(chudware::ecad::ecad_apply_ops_text(
                                 params.value("doc_id", std::string()),
                                 params.contains("base_revision") && params["base_revision"].is_number()
                                     ? params["base_revision"].get<long>() : -1,
@@ -4172,11 +4177,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                       .value("part", json::object());
                 const std::string part_doc = part.is_object() ? part.value("doc_id", std::string())
                                                               : std::string();
-                if (!part_doc.empty())
-                    for (const json& row : chudware::doc::doc_list())
+                if (!part_doc.empty()) {
+                    const json open = chudware::doc::doc_list();
+                    for (const json& row : open.at("docs"))
                         if (row.is_object() && row.value("doc_id", std::string()) == part_doc &&
                             row.contains("path") && row["path"].is_string())
                             part_file = row["path"].get<std::string>();
+                }
                 return emit(chudware::cam::cam_save(cam_id, params.value("path", std::string()),
                                                  part_file), out_json, 0);
             }

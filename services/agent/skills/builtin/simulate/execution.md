@@ -106,8 +106,8 @@ closes a requirement:
 - **Contact:** `run_fea_contact` meshes the document's real bodies with frictionless
   unilateral contact and optional bonded pairs. Measure the clearance before setting
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
-  `contact.tangential_force_fraction` and `resolution.mode`; `closed_fit` idealizes
-  sub-mesh clearance, it does not resolve it. No large sliding/deflection;
+  `contact.tangential_force_fraction` and `resolution.mode`; clearances
+  stay open unless `closed_fit=True`, which leaves out the clearance and any tilt within it. No large sliding/deflection;
   an unsettled active set is a refusal, not a result.
 - **Bolted joints:** size them first with `bolt_select` (which bolts, how many, torque),
   then pass `bolts=[{head, nut, size, grade}]` to `run_fea_contact` for the real parts.
@@ -124,8 +124,8 @@ closes a requirement:
   `h_w_m2k`/`t_amb_c` loads. Steady needs a fixed-temperature or convection
   datum. Schedules require `transient={t_end_s,...}`; flux-only heat-up is valid.
   State k W/(m·K), cp J/(kg·K), and time seconds.
-- **CFD:** `run_cfd_flow` is directional LBM; require `converged=true` and
-  `min_feature_voxels>=~8`, then refine `cells`. Absolute Cd/Cl needs
+- **CFD:** `run_cfd_flow` covers Reynolds numbers up to 1000 on the part's width; quote
+  its `drag_error_pct`. Above that it refuses (`outside_proven_range`): use
   `run_cfd_accurate`; unavailable OpenFOAM returns SKIP and started runs use `get_job`.
 - **Motion:** `simulate_motion` drives angle/distance mates with a required `stop`
   (one driver or explicit synchronized `drivers`), in degrees or mm, and `steps>=2`.

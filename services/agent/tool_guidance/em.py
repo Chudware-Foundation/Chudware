@@ -22,9 +22,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "em_driven": {
         "prompt_note": (
-            "Uniform-guide default is analytic-uniform: ideal matched S21 propagation, not "
-            "evidence for a discontinuity or antenna. Frequencies are GHz, length is mm. "
-            "Call em_status before solver='openems'; absent openEMS returns ok:false/skipped. "
+            "A straight guide gets its exact lossless answer; metal inside it (geometry=STL) is "
+            "simulated by openEMS. Frequencies are GHz, length is mm. Repeat an openEMS run with more "
+            "cells_per_wavelength before quoting it. Absent openEMS returns ok:false/skipped. "
             "detail=True returns full S-parameter arrays."
         ),
         "timeout_s": 600,
@@ -41,14 +41,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Preview the copper and check board fit first. For a linear array set the count, "
             "spacing in mm and steering angle in degrees. To place, supply the board ID, "
-            "current revision and place=True. Fill zones and run DRC afterward."
+            "current revision and place=True. Fill zones and run DRC afterward. verify=True "
+            "simulates the copper; give the board's real ground size."
         ),
     },
     "ecad_antenna_analyze": {
         "prompt_note": (
-            "Use the design inputs in Hz and mm. Arrays return an ideal array factor and "
-            "isolated resonance. Only simplified single elements can use openEMS here. "
-            "A null S11 means no simulated match result."
+            "Use the design inputs in Hz and mm, with the board's real ground size and loss tangent. "
+            "Judge a design by fullwave, never by analytic, which repeats the design equations. "
+            "Arrays are simulated with all feeds driven. A null S11 means nothing was simulated."
         ),
         "timeout_s": 600,
     },

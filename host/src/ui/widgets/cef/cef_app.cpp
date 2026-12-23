@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 
 #include "include/cef_app.h"
 #include "include/cef_command_line.h"
@@ -16,7 +17,6 @@
 #include "include/wrapper/cef_helpers.h"
 
 #include "cef_platform.h"
-#include "agent/egress.h"
 #include "cef_spool_reaper.h"
 #include "cef_stealth.h"
 
@@ -25,6 +25,7 @@ namespace {
 
 bool g_initialized = false;
 bool g_headless_daemon = false;
+bool g_sandboxed = false;
 // Once CefInitialize has been attempted (success or fail), never call it again
 // in this process. A second CefInitialize after FAILED is a hard crash under
 // CEF 149 (SetSamplingProfiler SIGTRAP — vendor wizard coredumps 2026-07-10)
@@ -63,6 +64,14 @@ long long g_last_pump  = -1;
 constexpr long long kMaxPumpDelayMs = 1000 / 30;   // cefclient's kMaxTimerDelay
 constexpr long long kViewVisibleMs  = 250;         // a view counts as shown this long
 
+// Chromium starts its graphics process again whenever it ends. Several starts within a few
+// seconds mean that something, such as security software, ends or blocks it every time.
+std::mutex g_graphics_mtx;
+long long g_graphics_since = -1;   // first start of the current series
+int g_graphics_starts = 0;
+constexpr int kBlockedStarts = 4;
+constexpr long long kBlockedWindowMs = 10000;
+
 long long now_ms() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -89,7 +98,7 @@ public:
     // plugins, languages, webdriver, deviceMemory cap, WebGL vendor/renderer spoof)
     // at V8-context creation — BEFORE any page script runs, in EVERY frame, with no
     // CDP (so no Runtime.enable automation tell). This is the render-process path;
-    // it fires in-process under --single-process too. Mirrors stealth.INIT_SCRIPT.
+    // it runs in the subprocess helper. Mirrors stealth.INIT_SCRIPT.
     void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                           CefRefPtr<CefV8Context>) override {
         if (!frame) return;
@@ -112,7 +121,7 @@ public:
         // browser must agree on cookie encryption or sessions won't cross. Pin
         // the Chromium OSCrypt backend to the fixed-key store on both.
         //   → services/browser/stealth.launch_args must add the same flag.
-        // CEF 149 uses the Chrome runtime, whose main delegate REQUIRES --lang on
+        // CEF uses the Chrome runtime, whose main delegate REQUIRES --lang on
         // subprocesses (Check failed: HasSwitch(kLang)). Set it for every process.
         if (!cmd->HasSwitch("lang"))
             cmd->AppendSwitchWithValue("lang", "en-US");
@@ -128,6 +137,11 @@ public:
         // GPU-process surface CEF can't present in windowless mode).
         cmd->AppendSwitch("disable-gpu-compositing");
         cmd->AppendSwitch("disable-vulkan");
+        // Chromium ends the whole program, here Chudware with the user's open documents, when
+        // its graphics process fails to start several times in a row, for example because
+        // security software blocks it. Pages do not need that process: they paint without it.
+        // The daemon holds no documents and is better off ending.
+        if (!g_headless_daemon) cmd->AppendSwitch("disable-gpu-process-crash-limit");
         // CRASH FIX (coredump-confirmed, SIGTRAP in gl::init::CreateGLContext):
         // --disable-gpu-compositing does NOT stop the GPU service from trying a
         // REAL context for shared-image/canvas work (SharedImageStub::Initialize
@@ -156,24 +170,6 @@ public:
             cmd->AppendSwitchWithValue("use-gl", "angle");
             cmd->AppendSwitchWithValue("use-angle", "swiftshader");
         }
-        // Linux: the zygote's fd-passing breaks ICU/resource loading for the
-        // separate-helper layout ("Invalid file descriptor to ICU data
-        // received"). Disable it so each subprocess loads resources from disk.
-        cmd->AppendSwitch("no-zygote");
-        // SINGLE-PROCESS by default. On this platform (Fedora 44 + this CEF
-        // build) the multi-process helper handshake fails Chromium's subprocess
-        // ICU file-descriptor hand-off ("Invalid file descriptor to ICU data
-        // received"), which crash-loops the GPU + network services so OSR never
-        // paints — the "stuck on Loading" bug. Proven empirically: `Chudware
-        // --cef-shot` renders a correct PNG ONLY in single-process mode; the
-        // multi-process path crash-loops to "GPU process isn't usable. Goodbye."
-        // Single-process ≠ single-thread — Chromium still runs the renderer on
-        // its own threads, so the GL/UI thread is not blocked by page JS; the
-        // only cost is software (SwiftShader) rasterisation, fine for OSR login
-        // pages. Override with CHUDWARE_CEF_SINGLE_PROCESS=0 to test multi-process
-        // once the subprocess ICU hand-off is fixed for this distro.
-        if (const char* sp = std::getenv("CHUDWARE_CEF_SINGLE_PROCESS"); !(sp && sp[0] == '0'))
-            cmd->AppendSwitch("single-process");
         // ANTI-DETECTION (mirror services/browser/stealth.launch_args): vendor
         // login pages run bot-walls (Cloudflare/Turnstile) that reject anything
         // that looks automated. These flags remove the cheap automation tells:
@@ -195,7 +191,7 @@ public:
         // clipboard bridge (the default headless Ozone clipboard is an in-memory
         // stub) and CRASHED: pasting corrupted the heap ("malloc(): corrupted
         // top size", coredump PID 56925) — the X11 Ozone clipboard path is not
-        // safe in this windowless single-process setup. External paste is
+        // safe in this windowless setup. External paste is
         // bridged at the app layer instead: cef_web_view.cpp intercepts Ctrl+V,
         // reads the host (GLFW/Wayland) clipboard, and injects the text via CDP
         // Input.insertText, bypassing Chromium's clipboard entirely.
@@ -238,6 +234,22 @@ public:
         }
     }
 
+    void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> cmd) override {
+        cef_platform::prepare_child(cmd);
+        if (cmd->GetSwitchValue("type") != "gpu-process") return;
+        {
+            std::lock_guard<std::mutex> lk(g_graphics_mtx);
+            const long long now = now_ms();
+            if (g_graphics_starts < kBlockedStarts &&
+                (g_graphics_since < 0 || now - g_graphics_since > kBlockedWindowMs)) {
+                g_graphics_since = now;
+                g_graphics_starts = 0;
+            }
+            if (++g_graphics_starts != kBlockedStarts) return;
+        }
+        if (auto wake = g_wake_loop.load(std::memory_order_acquire)) wake();
+    }
+
     void OnScheduleMessagePumpWork(int64_t delay_ms) override {
         // The loop bounds its idle wait by this deadline; immediate work also
         // wakes a wait already in progress.
@@ -248,20 +260,20 @@ public:
 
     // CRASH FIX (coredump-confirmed, SIGTRAP in RenderProcessHostImpl::
     // GetProcessHostForSiteInstance via ProcessSingletonNotificationCallbackImpl →
-    // StartupBrowserCreator → WebContentsImpl::CreateWithOpener, PID 18704): CEF 149
+    // StartupBrowserCreator → WebContentsImpl::CreateWithOpener, PID 18704): CEF
     // runs on the Chrome runtime, which holds a process-singleton lock keyed on
     // root_cache_path. When something (an OAuth/external-protocol navigation during
     // a vendor login, or the user re-launching Chudware) rendezvouses a second launch
     // into this instance, CEF's DEFAULT relaunch behavior "creates a new default
     // styled Chrome window" — a brand-new top-level WebContents, i.e. a second
-    // renderer process, which is fatal under --single-process. Returning true here
+    // renderer process, for a window nobody asked for. Returning true here
     // suppresses that default entirely: we never want a second Chrome window in an
     // embedded OSR app. The forwarded command line is dropped (there is nowhere in
     // the embedded UI to honor a new-window request); the live login view keeps its
     // page. This is on the browser-process UI thread.
     bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> /*command_line*/,
                                      const CefString& /*current_directory*/) override {
-        return true;   // handled — do NOT open a new Chrome window (would crash)
+        return true;   // handled — do NOT open a new Chrome window
     }
 
     IMPLEMENT_REFCOUNTING(AiCadApp);
@@ -281,11 +293,10 @@ int execute_subprocess(int argc, char** argv) {
     CefMainArgs args = cef_platform::main_args(argc, argv);
     if (!g_app) g_app = new AiCadApp();
     // >=0 in a helper process (caller returns it); -1 otherwise.
-    return CefExecuteProcess(args, g_app.get(), nullptr);
+    return CefExecuteProcess(args, g_app.get(), cef_platform::sandbox_info());
 }
 
 bool initialize(bool persistent_global) {
-    if (chudware::agent::network_locked()) return false;  // network lockdown: no web pages
     if (g_initialized) return true;
     if (g_init_attempted) return false;   // prior fail — do not re-enter CefInitialize
     if (g_start_gate) g_start_gate();
@@ -313,14 +324,15 @@ bool initialize(bool persistent_global) {
                      spool_reap.removed_by_count, spool_reap.retained,
                      spool_reap.removal_failures);
     }
-    CefString(&settings.browser_subprocess_path) = cef_platform::helper_path();
+    const std::string helper = cef_platform::helper_path();
+    if (!helper.empty()) CefString(&settings.browser_subprocess_path) = helper;
     // Point CEF at the runtime staged next to the binary (icudtl.dat, *.pak,
     // v8 snapshot, locales/) — otherwise Chromium fails with "Invalid file
     // descriptor to ICU data received".
     CefString(&settings.resources_dir_path) = dir;
     CefString(&settings.locales_dir_path)   = dir + "/locales";
     // root_cache_path is the parent every per-site CefRequestContextSettings.
-    // cache_path must live under (CEF 149 requirement). CefWebView opens each
+    // cache_path must live under (a CEF requirement). CefWebView opens each
     // vendor in its own per-site context = cache_root()/<slug> so cookie jars stay
     // separate. This tree is CEF's own (NOT the Playwright profiles) until the
     // cookie-interop pass — see cef_platform::cache_root().
@@ -332,7 +344,7 @@ bool initialize(bool persistent_global) {
         CefString(&settings.cache_path) = cache_root;
         settings.persist_session_cookies = 1;
     }
-    // Keep CEF's DEFAULT user agent (a genuine "Chrome/149… Safari/537.36" string
+    // Keep CEF's DEFAULT user agent (a genuine "Chrome/<version> Safari/537.36" string
     // with no Headless/CEF token) — a hand-rolled UA that doesn't match the native
     // Sec-CH-UA client hints is a WORSE tell than the default. Only pin the
     // language list so Accept-Language + navigator.languages stay consistent.
@@ -354,15 +366,32 @@ bool initialize(bool persistent_global) {
                                   lang_sw};
     CefMainArgs args(2, clean_argv);
 #endif
-    std::fprintf(stderr, "[cef] calling CefInitialize (subproc=%s)\n",
-                 cef_platform::helper_path().c_str());
-    g_initialized = CefInitialize(args, settings, g_app.get(), nullptr);
+    std::fprintf(stderr, "[cef] calling CefInitialize (subproc=%s, sandbox=%s)\n",
+                 helper.empty() ? "same program" : helper.c_str(),
+                 settings.no_sandbox ? "off" : "on");
+    g_sandboxed = !settings.no_sandbox;
+    g_initialized = CefInitialize(args, settings, g_app.get(), cef_platform::sandbox_info());
     std::fprintf(stderr, "[cef] CefInitialize %s (cache=%s)\n",
                  g_initialized ? "OK" : "FAILED", cache_root.c_str());
     return g_initialized;
 }
 
 bool initialized() { return g_initialized; }
+
+bool sandboxed() { return g_sandboxed; }
+
+bool children_blocked() {
+    std::lock_guard<std::mutex> lk(g_graphics_mtx);
+    return g_graphics_starts >= kBlockedStarts;
+}
+
+void shutdown_when_closed() {
+    if (g_live_browsers.load(std::memory_order_relaxed) > 0 ||
+        g_creating.load(std::memory_order_relaxed) > 0)
+        return;
+    if (g_initialized) std::fprintf(stderr, "[cef] child processes are blocked; browser stopped\n");
+    shutdown();
+}
 
 bool init_failed() { return g_init_attempted && !g_initialized; }
 

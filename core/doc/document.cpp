@@ -23,6 +23,7 @@
 #include "doc/scad.h"
 #include "doc/selectors.h"
 #include "doc/op_error.h"
+#include "doc/foreign_shapes.h"
 #include "doc/stepplus.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"
@@ -2214,6 +2215,14 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             }
         }
 
+        if (st.ok && rebind_notes.other_edge()) {
+            const char* const w =
+                "Uses the edges at the places where they were picked. Versions before 0.4.0 could "
+                "use another edge on the same line here: if this part was made with one, check the "
+                "shape. Picking the edges again clears this note.";
+            st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+        }
+
         // References that re-bound by geometry match instead of reproducing the element they
         // were created on (selectors.h RebindScope). Name them, so an upstream edit that moved
         // a face cannot silently retarget this feature's refs.
@@ -3343,22 +3352,10 @@ private:
 // entry point turns every throw into a `decode_error` cache miss.
 class CkptReader {
 public:
-    explicit CkptReader(const json& root) : root_(root) {
+    CkptReader(const json& root, bool verified) : root_(root) {
         const auto& bin = root.at("brep").get_binary();
-        std::istringstream is(std::string(bin.begin(), bin.end()), std::ios::binary);
-        BinTools_ShapeSet set;
-        set.SetWithTriangles(Standard_True);  // as BinTools::Read: honors the stream's flag
-        set.Read(is);
-        const std::size_t count = root.at("nshapes").get<std::size_t>();
-        shapes_.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            TopoDS_Shape s;
-            set.ReadSubs(s, is, set.NbShapes());
-            if (s.IsNull() || !is) throw std::runtime_error("cache.ckpt: truncated shape set");
-            shapes_.push_back(std::move(s));
-        }
-        if (shapes_.size() != root.at("nshapes").get<std::size_t>())
-            throw std::runtime_error("cache.ckpt: shape count mismatch");
+        shapes_ = read_checkpoint_shapes(std::string(bin.begin(), bin.end()),
+                                         root.at("nshapes").get<std::size_t>(), verified);
         strings_ = root.at("strings").get<std::vector<std::string>>();
         for (const json& j : root.at("blobs")) blobs_.push_back(j);
         for (const json& j : root.at("statuses"))
@@ -3391,6 +3388,13 @@ public:
         if (i < 0) return TopoDS_Shape();
         return shapes_.at(static_cast<std::size_t>(i));
     }
+    // The tables beside the shapes say what each one is; the kernel's casts do not check.
+    TopoDS_Shape shape(const json& j, TopAbs_ShapeEnum kind) const {
+        TopoDS_Shape s = shape(j);
+        if (s.IsNull() || s.ShapeType() != kind)
+            throw std::runtime_error("cache.ckpt: a shape of another kind");
+        return s;
+    }
     const std::string& str(const json& j) const { return strings_.at(j.get<std::size_t>()); }
     const json& blob(const json& j) const { return blobs_.at(j.get<std::size_t>()); }
     const auto& tool_rec(const json& j) const { return tool_recs_.at(j.get<std::size_t>()); }
@@ -3403,7 +3407,7 @@ public:
         switch (e.at("k").get<int>()) {
             case 0: {
                 SketchResult v;
-                for (const json& f : e.at("faces")) v.faces.push_back(TopoDS::Face(shape(f)));
+                for (const json& f : e.at("faces")) v.faces.push_back(TopoDS::Face(shape(f, TopAbs_FACE)));
                 v.plane = ckpt_plane_from(e.at("plane"));
                 v.entities = e.at("entities");
                 slot = std::make_shared<FeatureResult>(std::move(v));
@@ -3420,15 +3424,16 @@ public:
                 break;
             case 4: slot = std::make_shared<FeatureResult>(PointResult{ckpt_vec(e.at("p"), 0)}); break;
             case 5: {
-                const TopoDS_Shape w = shape(e.at("wire"));
+                const json& w = e.at("wire");
                 slot = std::make_shared<FeatureResult>(
-                    CurveResult{w.IsNull() ? TopoDS_Wire() : TopoDS::Wire(w),
+                    CurveResult{w.get<long long>() < 0 ? TopoDS_Wire()
+                                                       : TopoDS::Wire(shape(w, TopAbs_WIRE)),
                                 ckpt_plane_from(e.at("plane"))});
                 break;
             }
             case 6: {
                 Sketch3DResult v;
-                for (const json& w : e.at("wires")) v.wires.push_back(TopoDS::Wire(shape(w)));
+                for (const json& w : e.at("wires")) v.wires.push_back(TopoDS::Wire(shape(w, TopAbs_WIRE)));
                 v.entities = e.at("entities");
                 slot = std::make_shared<FeatureResult>(std::move(v));
                 break;
@@ -3767,7 +3772,8 @@ std::string compile_cache_encode(const CompileCache& cache, const json& doc, con
 std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, const json& doc,
                                                    const json& env, ::geom::DisplayQuality quality,
                                                    const std::string& engine_key,
-                                                   const std::string* aicm, json& report) {
+                                                   const std::string* aicm, json& report,
+                                                   bool verified) {
     report = {{"restored", false}, {"checkpoints", 0}, {"matched_features", 0},
               {"full_result", false}};
     try {
@@ -3817,7 +3823,7 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
             : cc_chain(doc, in.features, env, in.active_configuration, quality, true, false);
         chain.resize(m + 1);
 
-        CkptReader rd(root);
+        CkptReader rd(root, verified);
         auto cache = std::make_shared<CompileCache>();
         cache->snaps.resize(m + 1);
         std::size_t restored = 0;
@@ -3864,6 +3870,10 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
         cache->stamp = cc_next_stamp();
         report["restored"] = true;
         return cache;
+    } catch (const std::exception& e) {
+        report = {{"restored", false}, {"checkpoints", 0}, {"matched_features", 0},
+                  {"full_result", false}, {"reason", "decode_error"}, {"detail", e.what()}};
+        return nullptr;
     } catch (...) {
         report = {{"restored", false}, {"checkpoints", 0}, {"matched_features", 0},
                   {"full_result", false}, {"reason", "decode_error"}};

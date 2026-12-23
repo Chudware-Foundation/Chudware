@@ -82,6 +82,7 @@ bool operator!=(const FileStamp& a, const FileStamp& b) { return !(a == b); }
 struct Session {
     std::string doc_id;
     json doc;
+    std::string doc_text;  // `doc` as last written to a reply; empty once `doc` may differ
     long revision = 0;
     std::string path;
     FileStamp stamp;
@@ -732,9 +733,12 @@ bool sheets_changed(const Session& s) {
 json save_locked(Session& s, const std::string& path, const json& recovery,
                  bool require_missing = false);
 
-void append_history(std::vector<chudware::doc::JsonSnapshot>& stack, const json& doc) {
+// Adds the session's document to `stack`. The caller replaces the document next.
+void append_history(std::vector<chudware::doc::JsonSnapshot>& stack, Session& s) {
     using namespace chudware::doc;
-    stack.push_back(JsonSnapshot(doc.dump(), stack.empty() ? nullptr : &stack.back()));
+    std::string text = s.doc_text.empty() ? s.doc.dump() : std::move(s.doc_text);
+    s.doc_text.clear();
+    stack.push_back(JsonSnapshot(std::move(text), stack.empty() ? nullptr : &stack.back()));
     if (stack.size() > kUndoLimit) stack.erase(stack.begin());
     if (stack.size() <= kUndoMinSteps) return;
     const auto over = snapshot_overflow(stack, kUndoStackBytes,
@@ -743,7 +747,7 @@ void append_history(std::vector<chudware::doc::JsonSnapshot>& stack, const json&
 }
 
 void push_undo(Session& s) {
-    append_history(s.undo_stack, s.doc);
+    append_history(s.undo_stack, s);
     s.redo_stack.clear();
 }
 
@@ -812,14 +816,21 @@ json compile_field(json& doc, bool refresh_zone_fill = true) {
     return out;
 }
 
-json ops_response(Session& s, const json& id_map, const json& warnings,
-                  bool refresh_zone_fill = true) {
+// The reply to an edit, without its "tree" (the document).
+json ops_summary(Session& s, const json& id_map, const json& warnings, bool refresh_zone_fill) {
+    s.doc_text.clear();  // filling the zones changes the document
     s.last_compile = compile_field(s.doc, refresh_zone_fill);
     json resp = {{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)}};
     resp["id_map"] = id_map;
-    resp["tree"] = s.doc;
     resp["compile"] = s.last_compile;
     if (warnings.is_array() && !warnings.empty()) resp["warnings"] = warnings;
+    return resp;
+}
+
+json ops_response(Session& s, const json& id_map, const json& warnings,
+                  bool refresh_zone_fill = true) {
+    json resp = ops_summary(s, id_map, warnings, refresh_zone_fill);
+    resp["tree"] = s.doc;
     return resp;
 }
 
@@ -913,9 +924,9 @@ json ecad_new(const std::string& kind, const std::string& name, const std::strin
     }
 }
 
-json ecad_apply_ops(const std::string& doc_id, long base_revision, const json& ops) {
-    EcadLock lk;
-    Session& s = require_session(doc_id);
+namespace {
+// Applies `ops` to the session's document and returns their id map and warnings.
+json apply_ops_locked(Session& s, long base_revision, const json& ops) {
     if (base_revision >= 0 && base_revision != s.revision)
         throw OpError("stale_revision",
                       "base_revision " + std::to_string(base_revision) + " != current " +
@@ -923,16 +934,33 @@ json ecad_apply_ops(const std::string& doc_id, long base_revision, const json& o
                       {{"current_revision", s.revision}});
 
     json res = apply_ops(s.doc, ops.is_null() ? json::array() : ops);  // throws on failure
-    if (res["doc"] == s.doc)
-        return ops_response(s, res["id_map"],
-                            res.contains("warnings") ? res["warnings"] : json::array());
+    if (res["doc"] != s.doc) {
+        push_undo(s);
+        s.doc = std::move(res["doc"]);
+        s.revision += 1;
+        s.dirty = true;
+    }
+    res.erase("doc");
+    return res;
+}
+}  // namespace
 
-    push_undo(s);
-    s.doc = std::move(res["doc"]);
-    s.revision += 1;
-    s.dirty = true;
-    return ops_response(s, res["id_map"],
-                        res.contains("warnings") ? res["warnings"] : json::array());
+json ecad_apply_ops(const std::string& doc_id, long base_revision, const json& ops) {
+    EcadLock lk;
+    Session& s = require_session(doc_id);
+    const json res = apply_ops_locked(s, base_revision, ops);
+    return ops_response(s, res["id_map"], res["warnings"]);
+}
+
+std::string ecad_apply_ops_text(const std::string& doc_id, long base_revision, const json& ops) {
+    EcadLock lk;
+    Session& s = require_session(doc_id);
+    const json res = apply_ops_locked(s, base_revision, ops);
+    std::string out = ops_summary(s, res["id_map"], res["warnings"], true).dump();
+    s.doc_text = s.doc.dump();
+    out.pop_back();
+    out.reserve(out.size() + s.doc_text.size() + 16);
+    return out.append(",\"tree\":").append(s.doc_text).append("}");
 }
 
 json ecad_undo(const std::string& doc_id) {
@@ -941,7 +969,7 @@ json ecad_undo(const std::string& doc_id) {
     if (s.undo_stack.empty())
         throw OpError("invalid_op", "nothing to undo", {{"reason", "empty undo stack"}});
     auto restored = json::parse(s.undo_stack.back().text());
-    append_history(s.redo_stack, s.doc);
+    append_history(s.redo_stack, s);
     s.undo_stack.pop_back();
     s.doc = std::move(restored);
     s.revision += 1;
@@ -955,7 +983,7 @@ json ecad_redo(const std::string& doc_id) {
     if (s.redo_stack.empty())
         throw OpError("invalid_op", "nothing to redo", {{"reason", "empty redo stack"}});
     auto restored = json::parse(s.redo_stack.back().text());
-    append_history(s.undo_stack, s.doc);
+    append_history(s.undo_stack, s);
     s.redo_stack.pop_back();
     s.doc = std::move(restored);
     s.revision += 1;
@@ -1511,10 +1539,12 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
         fs::path sidecar = target_path; sidecar += ".recovery.json";
         atomic_write(sidecar, metadata.dump(2) + "\n");
         s.doc = std::move(document);
+        s.doc_text.clear();
     } else {
         s.path = target;
         s.stamp = written;
         s.doc = std::move(document);
+        s.doc_text.clear();
         s.sheet_stamps = board ? std::map<std::string, FileStamp>{} : sheet_stamps(target_path, s.doc);
         s.dirty = true;
         if (bound_schematic) {

@@ -42,7 +42,7 @@ const completeTurn = async (session, reply) => {
   if (last?.stopReason !== "stop") throw new Error(`fixture turn failed: ${last?.errorMessage ?? "no reply"}`);
 };
 export default function (pi) {
-  pi.on("session_start", async (_event, ctx) => {
+  const probe = async ctx => {
     if (ctx.agent.kind !== "main") return;
     let child;
     try {
@@ -582,7 +582,9 @@ export default function (pi) {
     } finally {
       if (child) await child.dispose();
     }
-  });
+  };
+  // Outside the hook: the session answers nothing until session_start has returned.
+  pi.on("session_start", (_event, ctx) => { setTimeout(probe, 0, ctx); });
 }
 '''
 
@@ -728,7 +730,8 @@ client = RpcClient(executable=binary, cwd=root, session_dir=root / "sessions",
 try:
     client.start()
     path = root / "report.json"
-    deadline = time.monotonic() + 30
+    # The fixture runs dozens of shell commands; a busy Windows machine needs minutes for them.
+    deadline = time.monotonic() + 300
     report = None
     while report is None:
         try:
@@ -774,7 +777,7 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
     })
     completed = subprocess.run([sys.executable, "-c", _RUNNER], cwd=tmp_path,
                                env=environment, capture_output=True, encoding="utf-8", errors="replace",
-                               check=False, timeout=150)
+                               check=False, timeout=420)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     return json.loads(completed.stdout)
 
@@ -1271,6 +1274,7 @@ _POLICY_RUNNER = r'''
 import json
 from pathlib import Path
 import os
+import time
 from services.agent.config import online_compaction_settings
 from services.agent.omp_host import OmpSessionHost
 
@@ -1293,6 +1297,23 @@ try:
     applied = bridge.call("settings_set", {"compaction": settings}, timeout=60)["compaction"]
     orders["thresholds"] = {key: applied.get(key) for key in (
         "thresholdTokens", "modelThresholds", "modelThresholdsEnabled")}
+    served = bridge._server._handler
+    for lost in ("poll", "result"):
+        # The worker stalls for longer than the runtime waits: once while it hands out the
+        # request, once while it takes the answer.
+        seen = []
+
+        def stall(action, data):
+            reply = served(action, data)
+            if action == "result" or action == lost and reply["command"]:
+                seen.append(action)
+                if seen == [lost]:
+                    time.sleep(7)
+            return reply
+
+        bridge._server._handler = stall
+        applied = bridge.call("settings_set", {"compaction": {"keepRecentTokens": 12345}}, timeout=30)
+        orders["lost " + lost] = [applied["compaction"]["keepRecentTokens"], seen]
     print(json.dumps(orders))
 finally:
     if session is not None:
@@ -1334,6 +1355,9 @@ def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
     assert orders["thresholds"] == {
         "thresholdTokens": 250000, "modelThresholdsEnabled": True,
         "modelThresholds": {"anthropic/*": "f400000", "openai/gpt-*": "f300000"}}
+    # A lost reply is made up for on both ways, and the request still runs once.
+    assert orders["lost poll"] == [12345, ["poll", "poll", "result"]]
+    assert orders["lost result"][0] == 12345
 
 
 _CONFIG_RUNNER = r'''

@@ -35,6 +35,9 @@ account identity field ([plm.md Appendix I](plm.md#appendix-i--reserved-hosted-r
 the manifest identifier again remains unchanged, while the live-session protocol,
 whose participant identity changed on the wire, moves to `aicad.plm-live/2`.
 
+Providers contract revision 2 removes the `offline_mode` setting and the network lockdown policy
+([providers.md](providers.md), "Offline mode and network lockdown removed"); the research, telemetry and event contracts carry the matching amendments.
+
 Schema ids keep the historical `aicad.` prefix for data compatibility.
 
 ## Current seams
@@ -70,7 +73,7 @@ Core document, wire, and event seams:
 - `model_history.md` — advisory history rules, reference-safe cleanup eligibility and atomic simplification.
 - `selectors.md` — selector normative algorithm (weights, thresholds, tiebreak).
 - `mesh_format.md` — AICM v1 mesh byte-level format.
-- `shape_build_worker.md` — private process boundary for fillets and self-intersection checks, named validation policies,
+- `shape_build_worker.md` — private process boundary for fillets, self-intersection checks and reading geometry from other computers, named validation policies,
   verified helper discovery, descriptor transport, deadlines and native bundle requirements.
 - `stepplus.md` — STEP+ persistence format (required entries, load order, save);
   latest amendment: [§25, real Thread cache epoch](stepplus.md#25-real-thread-geometry-cache-epoch).

@@ -1367,3 +1367,29 @@ TEST_CASE("signed component and equal offset cross zero without changing branch"
         CHECK(*measured == doctest::Approx(value).epsilon(1e-7));
     }
 }
+
+TEST_CASE("the sketcher names the same redundant constraints as a full check") {
+    // Every corner of the square is fixed on both of its lines, and then joined as well.
+    const double at[4][2] = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+    json entities = json::array(), constraints = json::array();
+    std::vector<std::string> joints;
+    for (int i = 0; i < 4; ++i) {
+        const int next = (i + 1) % 4;
+        entities.push_back({{"id", "e" + std::to_string(i)}, {"type", "line"},
+                            {"p1", {at[i][0], at[i][1]}}, {"p2", {at[next][0], at[next][1]}}});
+        constraints.push_back({{"id", "fix" + std::to_string(i)}, {"type", "fix"},
+                               {"refs", json::array({"e" + std::to_string(i)})}});
+    }
+    for (int i = 0; i < 4; ++i) {
+        joints.push_back("join" + std::to_string(i));
+        constraints.push_back({{"id", joints.back()}, {"type", "coincident"},
+            {"refs", json::array({"e" + std::to_string(i) + ".end",
+                                  "e" + std::to_string((i + 1) % 4) + ".start"})}});
+    }
+    const json sketch{{"entities", entities}, {"constraints", constraints}};
+    for (const bool interactive : {false, true}) {
+        auto solved = solve_sketch(sketch, json::object(), std::nullopt, std::nullopt, interactive);
+        std::sort(solved.redundant.begin(), solved.redundant.end());
+        CHECK(solved.redundant == joints);
+    }
+}

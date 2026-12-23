@@ -259,7 +259,7 @@ def import_inp(text: str, *, id: str = "swmm", name: str = "SWMM import") -> dic
         drying = number(tokens, 3, "drying_days", 86400.0)
         if not 0 < cn <= 100 or conductivity < 0 or drying < 0:
             raise CivilError("invalid_swmm_infiltration", element_id=tokens[0])
-        catchments[tokens[0]].update(cn=cn, swmm_conductivity_mmh=conductivity, swmm_drying_time_s=drying)
+        catchments[tokens[0]].update(cn=cn, cn_basis="pervious", swmm_conductivity_mmh=conductivity, swmm_drying_time_s=drying)
     coordinated = set()
     for section, target, key in (("COORDINATES", nodes, None), ("VERTICES", pipes, "vertices"), ("POLYGONS", catchments, "polygon")):
         for line, _, tokens in sections.get(section, []):

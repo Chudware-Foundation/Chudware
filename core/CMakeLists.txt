@@ -385,6 +385,11 @@ add_library(chudware_sim STATIC
   sim/numpy_rng.cpp
   sim/netlist.cpp
   sim/lbm.cpp
+  sim/lbm_grid.cpp
+  sim/lbm_rows.cpp
+  sim/lbm_rows_avx2.cpp
+  sim/tunnel_grid.cpp
+  sim/tunnel_run.cpp
   sim/flow_run.cpp
   sim/pipe_flow.cpp
   sim/sim_cache.cpp
@@ -429,14 +434,27 @@ if(OpenMP_CXX_FOUND)
   target_compile_definitions(chudware_sim PRIVATE CHUDWARE_HAVE_OPENMP)
 endif()
 
+# The wind tunnel's inner loops, built for baseline and AVX2 machines and picked at run time.
+# No fused multiply-add anywhere: every CPU and the GPU must give the same digits.
+if(MSVC)
+  set_source_files_properties(sim/lbm_rows_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+else()
+  set_source_files_properties(sim/lbm_rows.cpp sim/lbm_rows_avx2.cpp sim/lbm_grid.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off;-Wno-psabi")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND NOT APPLE)
+    set_property(SOURCE sim/lbm_rows_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS "-mavx2")
+  endif()
+endif()
 
-# --- Optional CUDA LBM backend (D3Q19 collide/stream/BC) -------------------------
-# Default OFF so CPU-only builds stay unchanged. When ON, finds CUDAToolkit at the
-# CUDA 13.3 toolkit path if present and compiles sim/lbm_cuda.cu into chudware_sim.
+# --- Optional CUDA wind-tunnel backend -------------------------------------------
+# Default OFF so CPU-only builds stay unchanged. When ON, finds CUDAToolkit under
+# /usr/local if present and compiles sim/lbm_cuda.cu into chudware_sim.
 option(CHUDWARE_WITH_CUDA "Build optional CUDA LBM backend (requires CUDAToolkit 13+)" OFF)
 if(CHUDWARE_WITH_CUDA)
-  if(NOT DEFINED CMAKE_CUDA_COMPILER AND EXISTS "/usr/local/cuda-13.3/bin/nvcc")
-    set(CMAKE_CUDA_COMPILER "/usr/local/cuda-13.3/bin/nvcc" CACHE FILEPATH "nvcc" FORCE)
+  file(GLOB _nvcc "/usr/local/cuda-13*/bin/nvcc")
+  if(NOT DEFINED CMAKE_CUDA_COMPILER AND _nvcc)
+    list(GET _nvcc -1 _nvcc)
+    set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "nvcc" FORCE)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -691,14 +709,16 @@ add_test(NAME drc_geometry COMMAND test_drc_geometry)
 # the direct-stiffness 3D frame solver (PyNite-equivalent subset: global-
 # direction point/distributed member loads, fully-fixed supports, ASCE 7
 # combos, beam-segmentation member-force/deflection extraction), the AISC +
-# lumber section libraries (embedded curated tables), the AISC-LRFD / NDS-ASD
-# D/C checks, the ENR-rate cost takeoff, and the struct_* RPC dispatch
+# lumber section libraries (embedded curated tables), the member
+# failure screen, the ENR-rate cost takeoff, and the struct_* RPC dispatch
 # (structural/structural_rpc.cpp). Pure Eigen + JSON like chudware_sim; OCCT-free.
 add_library(chudware_structural STATIC
   structural/model.cpp
   structural/solver.cpp
   structural/sections.cpp
   structural/checks.cpp
+  structural/steel.cpp
+  structural/wood.cpp
   structural/estimate.cpp
   structural/structural_rpc.cpp)
 target_include_directories(chudware_structural PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -719,6 +739,12 @@ set_target_properties(struct_cli PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 enable_testing()
+
+add_executable(test_wind_tunnel tests/test_wind_tunnel.cpp)
+target_link_libraries(test_wind_tunnel PRIVATE chudware_sim chudware_doctest_main)
+set_target_properties(test_wind_tunnel PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME wind_tunnel COMMAND test_wind_tunnel)
 
 add_executable(test_sim tests/test_sim.cpp)
 target_include_directories(test_sim PRIVATE ${doctest_SOURCE_DIR})
@@ -976,7 +1002,6 @@ target_include_directories(chudware_aicm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # CRT to match chudware_miniz / the DLL heap.
 add_library(chudware_agent STATIC
   agent/http.cpp
-  agent/egress.cpp
   agent/auth.cpp
   agent/providers.cpp
   agent/paths.cpp
@@ -1024,15 +1049,6 @@ target_link_libraries(test_agent_http PRIVATE chudware_agent)
 set_target_properties(test_agent_http PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_http COMMAND test_agent_http)
-
-# Network lockdown (agent/egress.cpp) and the requests it refuses: no outside network.
-add_executable(test_agent_egress
-  tests/test_agent_egress.cpp)
-target_include_directories(test_agent_egress PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_agent_egress PRIVATE chudware_agent)
-set_target_properties(test_agent_egress PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME agent_egress COMMAND test_agent_egress)
 
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths
@@ -1399,6 +1415,7 @@ if(CHUDWARE_WITH_OCCT)
 
     add_library(chudware_mesh STATIC
       sim/mesher.cpp
+      sim/mesh_departure.cpp
       sim/mesh_quality.cpp
       sim/mesh_size_band.cpp
       sim/fea_run.cpp
@@ -1579,6 +1596,17 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME mesh_quality COMMAND test_mesh_quality)
     set_tests_properties(mesh_quality PROPERTIES
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    add_executable(test_mesh_shape tests/test_mesh_shape.cpp)
+    target_include_directories(test_mesh_shape PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_mesh_shape PRIVATE
+      chudware_mesh chudware_geom_occt polymesh::geom)
+    set_target_properties(test_mesh_shape PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME mesh_shape COMMAND test_mesh_shape)
+    set_tests_properties(mesh_shape PROPERTIES
+      PROCESSORS 2 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     add_executable(test_mesher_advanced tests/test_mesher_advanced.cpp)
     target_include_directories(test_mesher_advanced PRIVATE ${OpenCASCADE_INCLUDE_DIR})
@@ -1897,6 +1925,9 @@ if(CHUDWARE_WITH_OCCT)
   # --- Portable file references: projects open across machines and OSes ---
   chudware_doc_test(portable_refs)
   set_tests_properties(portable_refs PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+  # --- Geometry from other computers is read by the shape worker ---
+  chudware_doc_test(foreign_shapes)
+  set_tests_properties(foreign_shapes PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- simulate_motion: assembly kinematic sweep smoke test -------------------
   # Exercises doc_simulate_motion end-to-end: assembly + angle mate + sweep 0->90 deg.
@@ -1932,6 +1963,7 @@ if(CHUDWARE_WITH_OCCT)
     doc/validate.cpp
     doc/op_registry.cpp
     doc/formats.cpp
+    doc/foreign_shapes.cpp
     doc/solidworks_tessellation.cpp
     doc/sldprt_native.cpp
     doc/dxf.cpp
@@ -2436,6 +2468,17 @@ if(CHUDWARE_WITH_OCCT)
   if(CHUDWARE_WITH_POLYMESH)
     target_link_libraries(chudware PRIVATE chudware_mesh)
     target_compile_definitions(chudware PRIVATE CHUDWARE_WITH_POLYMESH)
+    if(CHUDWARE_WITH_OCCT)
+      add_executable(test_mesh_cancel tests/test_mesh_cancel.cpp)
+      target_include_directories(test_mesh_cancel PRIVATE
+        ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+      target_link_libraries(test_mesh_cancel PRIVATE chudware chudware_geom_occt)
+      set_target_properties(test_mesh_cancel PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+      add_test(NAME mesh_cancel COMMAND test_mesh_cancel)
+      set_tests_properties(mesh_cancel PROPERTIES
+        PROCESSORS 2 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    endif()
   endif()
   # Ship a usable PDB next to libchudware.dll WITHOUT dropping optimization, so the sampling
   # profiler resolves OUR frames to real names (OCCT stays module-level — no OCCT PDBs).
@@ -2512,8 +2555,6 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
-    agent/egress.cpp                  # network lockdown for the programs hostd starts
-    agent/paths.cpp
     hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)
@@ -2663,6 +2704,26 @@ set_target_properties(test_hostd_turn_streams PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 
+# A client waits for the hostd it started and starts no second one; the test program is the
+# stand-in hostd, which production clients refuse.
+if(CHUDWARE_DEVELOPER_BUILD)
+  add_executable(test_hostd_slow_start tests/test_hostd_slow_start.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery_win.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_client.cpp)
+  target_compile_definitions(test_hostd_slow_start PRIVATE CHUDWARE_DEVELOPER_BUILD=1)
+  target_link_libraries(test_hostd_slow_start PRIVATE nlohmann_json::nlohmann_json chudware_util)
+  if(WIN32)
+    target_link_libraries(test_hostd_slow_start PRIVATE advapi32)
+  endif()
+  set_target_properties(test_hostd_slow_start PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_slow_start COMMAND test_hostd_slow_start)
+  set_tests_properties(hostd_slow_start PROPERTIES TIMEOUT 120)
+endif()
+
 # What a crashed worker leaves behind; the driver includes worker_bridge.cpp and is its own worker.
 if(UNIX)
   add_executable(test_hostd_worker_bridge_posix
@@ -2788,12 +2849,15 @@ if(TARGET test_nsolve)
   endif()
 
   # A production build runs fillets only in a shape-build worker verified against the signed
-  # install manifest, which a build tree does not have. These fillet-building tests run in
-  # developer builds (the gates); a release build reports them as disabled, and the release
-  # rounds an edge with each finished package instead (packaging/smoke_sidecars.py and
+  # install manifest, which a build tree does not have, and reads imported STEP, IGES and BREP
+  # files only there too. These fillet-building and importing tests run in developer builds (the
+  # gates); a release build reports them as disabled, and the release rounds an edge and imports
+  # a file with each finished package instead (packaging/smoke_sidecars.py and
   # packaging/linux/smoke_cold_start.py).
   if(NOT CHUDWARE_DEVELOPER_BUILD)
-    foreach(_needs_worker ops document appearance picks platform_parity)
+    foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
+            import_roundtrip export_assembly insert_component interference mesh_reference
+            simulate_motion cam_extract)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()
@@ -3079,6 +3143,11 @@ endif()
 add_executable(lbm_profile tools/lbm_profile.cpp)
 target_link_libraries(lbm_profile PRIVATE chudware_sim)
 set_target_properties(lbm_profile PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+add_executable(tunnel_study tools/tunnel_study.cpp)
+target_link_libraries(tunnel_study PRIVATE chudware_sim)
+set_target_properties(tunnel_study PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_executable(ecad_profile tools/ecad_profile.cpp)

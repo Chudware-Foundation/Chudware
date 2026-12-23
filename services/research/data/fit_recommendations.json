@@ -9,7 +9,6 @@
       "keywords": ["free", "free run", "free running", "loose", "coarse"],
       "character": "clearance",
       "recommended_classes": ["H11/d11", "H9/d9"],
-      "typical_clearance_range_um": [40, 500],
       "rationale": "Large clearance for freely rotating parts in poor alignment or temperature variation. Not intended for precision bearing surfaces.",
       "applications": ["loose pulleys", "agricultural machinery", "non-precision shafts", "rapid assembly"],
       "notes": "H11/d11 is the go-to when fit doesn't matter much; H9/d9 for moderate precision needs."
@@ -19,7 +18,6 @@
       "keywords": ["easy", "easy run", "easy running", "run", "running", "bearing", "journal"],
       "character": "clearance",
       "recommended_classes": ["H9/f9", "H8/f7"],
-      "typical_clearance_range_um": [10, 100],
       "rationale": "Moderate clearance for rotating parts that need lubrication. Good general-purpose running fit.",
       "applications": ["general shaft bearings", "journal bearings", "gear shafts", "pump shafts"],
       "notes": "H8/f7 is widely used for precision running fits. Requires lubrication."
@@ -29,7 +27,6 @@
       "keywords": ["slide", "sliding", "precision slide", "precision sliding", "slide fit"],
       "character": "clearance",
       "recommended_classes": ["H7/g6"],
-      "typical_clearance_range_um": [2, 25],
       "rationale": "Small controlled clearance for sliding without rotation. Parts can be assembled/disassembled by hand.",
       "applications": ["lathe spindles", "milling arbors", "precision machine slides", "gearbox shafts not rotating"],
       "notes": "Classic precision sliding fit. 20H7/g6 gives 0.007-0.041mm clearance on 20mm nominal."
@@ -39,7 +36,6 @@
       "keywords": ["close", "close run", "close running", "high speed", "accurate", "precision run"],
       "character": "clearance",
       "recommended_classes": ["H8/h7", "H7/h6"],
-      "typical_clearance_range_um": [0, 30],
       "rationale": "Very small clearance for precision fits; parts can be pushed together by hand under light pressure.",
       "applications": ["precision spindles", "instrument bearings", "high-speed shafts with good alignment"],
       "notes": "Smallest reliable clearance class. H7/h6 gives near-zero to small clearance."
@@ -49,7 +45,6 @@
       "keywords": ["locate", "location", "locating", "location clearance", "snug"],
       "character": "clearance",
       "recommended_classes": ["H7/h6", "H6/h5"],
-      "typical_clearance_range_um": [0, 21],
       "rationale": "Precise location with minimum clearance. Allows assembly/disassembly without press.",
       "applications": ["hubs on shafts", "precision locating pins", "gauges", "master gears"],
       "notes": "Tightest reliable clearance. H7/h6 is the most common precision-location class."
@@ -58,18 +53,16 @@
       "id": "location_transition",
       "keywords": ["transition", "location transition", "accurate location", "push"],
       "character": "transition",
-      "recommended_classes": ["H7/k6", "H7/n6"],
-      "typical_clearance_range_um": [-13, 21],
+      "recommended_classes": ["H7/k6", "H7/m6", "H7/n6"],
       "rationale": "Transition fit: slight clearance or slight interference depending on actual sizes. Location without relying on press fit.",
       "applications": ["hubs", "gears on shafts", "coupling halves", "spigots"],
-      "notes": "k6 gives primarily clearance with occasional zero-play; n6 gives slight interference. Both require a key or pin to transmit torque."
+      "notes": "k6 can come out loose or tight in about equal measure; n6 mostly comes out tight. Both require a key or pin to transmit torque."
     },
     {
       "id": "location_interference",
       "keywords": ["location interference", "drive", "tight", "light press"],
       "character": "transition_to_press",
       "recommended_classes": ["H7/p6"],
-      "typical_clearance_range_um": [-42, -1],
       "rationale": "Light interference fit requiring a press. Provides good location and limited torque transfer without keys on smaller diameters.",
       "applications": ["permanent gears", "bushings in housings", "bronze bearings in housings", "dowel holes"],
       "notes": "50H7/p6 gives 0.001-0.042mm interference — press fit, not hand assembly. Verify with fit_calc."
@@ -79,7 +72,6 @@
       "keywords": ["press", "press fit", "force", "force fit", "shrink", "interference", "heavy press"],
       "character": "press",
       "recommended_classes": ["H7/r6", "H7/s6"],
-      "typical_clearance_range_um": [-93, -1],
       "rationale": "Substantial interference requiring hydraulic press or thermal expansion. Reliable torque and axial load without fasteners.",
       "applications": ["wheel hubs", "heavy-duty gear hubs", "permanent bushings", "bearing seats (heavy)"],
       "notes": "r6 is moderate press; s6 is heavy press. Thermal assembly recommended for large diameters."
@@ -87,10 +79,9 @@
     {
       "id": "dowel",
       "keywords": ["dowel", "dowel pin", "pin", "precision pin"],
-      "character": "press",
+      "character": "transition_to_press",
       "recommended_classes": ["H7/p6", "H7/n6"],
-      "typical_clearance_range_um": [-42, 0],
-      "rationale": "Dowel pins need interference or tight transition to maintain location under repeated assembly.",
+      "rationale": "Dowel pins need interference or tight transition to maintain location under repeated assembly. The classes are for a shaft ground to size; a bought pin comes with its own tolerance (often m6 or h6), so pick the hole to suit it.",
       "applications": ["fixture dowels", "alignment pins", "jig dowels"],
       "notes": "Use p6 for permanent dowels, n6 for removable. Material matters: steel in aluminum vs steel in steel."
     },
@@ -98,21 +89,19 @@
       "id": "bearing_seat_inner",
       "keywords": ["bearing seat", "bearing inner", "bearing bore", "inner ring"],
       "character": "transition_to_press",
-      "recommended_classes": ["H7/k6", "H7/m6", "H7/n6"],
-      "typical_clearance_range_um": [-25, 10],
-      "rationale": "Rolling bearing inner ring on shaft: k6 for rotating inner ring with light load, m6/n6 for heavier loads.",
+      "recommended_classes": ["k5", "j6", "m5"],
+      "rationale": "Shaft tolerance for a ball bearing whose inner ring turns: j6 for light loads, k5 for normal loads, m5 for heavier loads and larger shafts. k6 and m6 are common where the finer grade is not needed.",
       "applications": ["deep groove ball bearings", "cylindrical roller bearings", "tapered roller bearings"],
-      "notes": "Follow bearing manufacturer recommendation. ISO 286 fits may be tighter than generic table when outer ring rotates."
+      "notes": "These are shaft classes only. The bearing bore has its own tolerance, from zero downward, so the fit is tighter than the same shaft in an H7 hole. Do not judge it as H7/k6. The tight fit also uses up some of the bearing's internal clearance. Follow the bearing maker's table."
     },
     {
       "id": "bearing_seat_outer",
       "keywords": ["bearing housing", "bearing outer", "bearing outer ring", "outer ring"],
-      "character": "clearance",
-      "recommended_classes": ["H7/f7", "H7/g6", "H7/h6"],
-      "typical_clearance_range_um": [0, 50],
-      "rationale": "Rolling bearing outer ring in housing: typically clearance or transition for stationary outer ring, to allow creep if misloaded.",
+      "character": "transition",
+      "recommended_classes": ["H7", "J7", "N7"],
+      "rationale": "Housing bore tolerance for a ball bearing: H7 when the outer ring stands still and may slide along its axis, J7 for closer location, N7 when the outer ring turns with the load (pulleys, wheels).",
       "applications": ["housing bores for ball bearings", "plummer blocks"],
-      "notes": "Clearance fit is standard unless bearing supports rotating load — then use interference on outer ring."
+      "notes": "These are housing classes only. The outer ring has its own tolerance, from zero downward. A ring that turns with the load creeps in a loose seat and wears it. Follow the bearing maker's table."
     }
   ]
 }

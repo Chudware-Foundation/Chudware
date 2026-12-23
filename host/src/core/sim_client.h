@@ -155,10 +155,9 @@ public:
     void cancel();
     bool cancelRequested() const { return cancelRequested_.load(); }
 
-    // Which flow engines this client can actually route. The retired Python sim child is no
-    // longer available to this WorkerClient; the in-process/hostd C++ flow path is LBM-only.
-    // Cached after the C++ backend is proven loadable, so the UI never offers an unreachable
-    // OpenFOAM path or turns a failed capability probe into a permanent ambiguous {}.
+    // The heat-transfer engines this client can route: none, so "openfoam" is false here. Airflow
+    // on OpenFOAM is a services-worker job, gated by the worker's sim_caps instead.
+    // Cached after the C++ backend is proven loadable.
     nlohmann::json caps();
 
     SimJobResult& job() { return job_; }
@@ -183,6 +182,12 @@ private:
     std::uint64_t nextReservationToken_ = 1;  // guarded by operationMtx_
 
     void startCancelLocked(bool allowSettled = false);
+
+    // Airflow on OpenFOAM: a background job of the services worker (sim_openfoam_start/status/
+    // cancel, contracts/worker_rpc.md), followed here so it looks like any other solve.
+    bool openfoamJob_ = false;                // guarded by operationMtx_
+    bool runOpenfoam(const nlohmann::json& params, nlohmann::json& result, std::string& err,
+                     const WorkerClient::EventFn& onEvent);
 
     mutable std::mutex startMtx_;
 

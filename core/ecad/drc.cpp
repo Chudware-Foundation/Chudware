@@ -696,9 +696,10 @@ struct FilledZonePolygon {
     Point lo{0, 0}, hi{0, 0};  // bounding box
     Point loc{0, 0};
     double clearance = 0.0;
-    // The edges again, by the horizontal bands they cross: a pour has thousands, and most
-    // questions are about one small spot.
+    // The edges and points again, by the horizontal bands they cross: a pour has thousands,
+    // and most questions are about one small spot.
     std::vector<std::vector<PolygonEdge>> bands;
+    std::vector<std::vector<Point>> band_points;
 
     size_t band(double y) const {
         const double at = (y - lo.second) / (hi.second - lo.second) * static_cast<double>(bands.size());
@@ -734,6 +735,9 @@ void index_polygon(FilledZonePolygon& polygon) {
         for (size_t i = polygon.band(edge_lo(edge).second - 2.0 * kEps); i <= last; ++i)
             polygon.bands[i].push_back(edge);
     }
+    polygon.band_points.resize(polygon.bands.size());
+    for (const Point& point : polygon.points)
+        polygon.band_points[polygon.band(point.second)].push_back(point);
 }
 
 std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
@@ -819,8 +823,9 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
     hi = {hi.first + hx, hi.second + hy};
     reach = std::max(reach, 0.0) + kEps;
     if (!boxes_near(lo, hi, polygon.lo, polygon.hi, reach)) return best;
+    const size_t first_band = polygon.band(lo.second - reach);
     const size_t last_band = polygon.band(hi.second + reach);
-    for (size_t band = polygon.band(lo.second - reach); band <= last_band; ++band)
+    for (size_t band = first_band; band <= last_band; ++band)
         for (const PolygonEdge& edge : polygon.bands[band]) {
             if (!boxes_near(lo, hi, edge_lo(edge), edge_hi(edge), reach)) continue;
             const Point& a = edge.first;
@@ -837,11 +842,12 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
     if (best < 0.0) return best;
 
     bool interior_overlap = false;
-    for (const Point& point : polygon.points)
-        if (boxes_near(point, point, lo, hi, reach) && point_in_shape(point, shape)) {
-            interior_overlap = true;
-            break;
-        }
+    for (size_t band = first_band; band <= last_band && !interior_overlap; ++band)
+        for (const Point& point : polygon.band_points[band])
+            if (boxes_near(point, point, lo, hi, reach) && point_in_shape(point, shape)) {
+                interior_overlap = true;
+                break;
+            }
     if (shape.kind == "circle") {
         interior_overlap = interior_overlap || point_in_polygon(shape.center, polygon);
     } else if (shape.kind == "seg") {

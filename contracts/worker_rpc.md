@@ -1759,6 +1759,8 @@ Native failures and timed-out checks are explicit in `pair_failures` and
 are refused. Counts distinguish possible, candidate, completed and failed checks.
 The MCP `inspect_model_integrity` tool preserves this evidence and does not mark
 placement or structural requirements verified.
+Since 2026-12-22 a gap of at most 1e-7 mm, the kernel tolerance, is reported as distance 0
+and `touching`; before, rounding noise of 1e-14 mm made such a pair `proximity`.
 
 Repeated native queries may reuse the immediately preceding complete query's
 valid-solid metrics and complete distance/Common evidence. Reuse requires the
@@ -4422,3 +4424,137 @@ the origin.
 Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
 bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
 `hint_index`.
+
+## Result plots for every structural and thermal study (2026-12-22, additive)
+
+- `sim_run_static` adds `material_yield_mpa`: the yield strength used for each value of
+  `material_id`. The `fos` plot takes the weakest material around each node.
+- `sim_run_thermal` and `sim_run_buckling` on a STEP-backed study may return `overlay_aicm`, like
+  the static, modal and fatigue solves; without one `solver_notes` says why.
+- Modal and buckling plots hold every returned mode, each with its own shape
+  ([mesh_format.md](mesh_format.md) §7): fields `mode_amplitude`, `mode_amplitude_2`, … and
+  `buckling_mode`, `buckling_mode_2`, … in the order of `freqs_hz` and `load_factors`. When the
+  size limit leaves out the last modes, `solver_notes` says how many are held.
+- `mode_amplitude` and `buckling_mode` fields in a plot are relative: 1 is the point that moves
+  most. Plots saved before this date hold the length of the raw shape vector, with a peak between
+  1 and 1.74. The `mode_shapes` array in the result is unchanged (largest component 1); use it, not
+  the plot field, for calculations such as `sim_freq_response`.
+- Thermal plots hold `temperature` (steady, or the last time step) and, for a transient run,
+  `temperature_peak`, the highest temperature each point reached. Both are in °C.
+
+## Mesh compared with the CAD part (2026-12-22, additive)
+
+`sim_mesh` and every solid study (`sim_run_static` with contact and fatigue, `sim_run_modal`,
+`sim_run_buckling`, `sim_run_thermal`, adaptive passes) carry `mesh_quality.shape`: the solved
+mesh measured against the corners, sharp edges and faces of its CAD part.
+
+- `measured`: false when there was no CAD model to compare with; no other field is present then.
+- `max_departure_mm`, `at_mm`, `what` (`corner`, `edge` or `face`): the largest distance from the
+  CAD part to the mesh boundary, with the sag of a straight element on a curve taken off.
+  `corner_mm`, `edge_mm`, `face_mm` give the largest of each kind.
+- `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
+- `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
+  `mesh_shape:`, and names the place and the distance.
+
+## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
+
+`sim_run_flow` (both forms) solves Reynolds numbers from 0.5 to 1000 on the part's width
+(`width_mm`: the smaller of the root of the frontal area and the frontal area over the longest
+span across the stream). Above that, or when the machine cannot run the cells the flow needs, it
+returns `{ok:false, code:"outside_proven_range", error}` and no force.
+
+- Added: `drag_error_pct`, `sampling_error_pct`, `grid_change_pct`, `reynolds_width`, `width_mm`,
+  `cells_across`, `averaged_widths`, `drag_pressure_n`, `moment_nm:[x,y,z]` (about the document
+  origin, on the axes downstream, side, lift), `drag_rms_n`, `lift_rms_n`, `backend`. The document
+  form also returns `side_n`.
+- Removed: `mass_imbalance` (forces come from the momentum the fluid loses, not from a flow balance).
+- `cells` is five times the cells across `width_mm`, raised when the Reynolds number needs more.
+  `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
+- `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
+- A positive `aoa` in the document form pitches the nose up (it used to pitch it down).
+- `cp_min`, `cp_max` and the plot's `pressure_cp` field hold the real pressure coefficients on the
+  surface. They used to be cut off at -3 and 1.5.
+
+## Airflow on OpenFOAM from the Simulate panel (append-only, 2026-12-22)
+
+Three services-worker methods run the panel's airflow study on OpenFOAM as a background job. Tenant
+cells refuse them.
+
+- `sim_openfoam_start`: the STL form of `sim_run_flow` (`stl_path`, `direction`, `speed_mps`, `preset`,
+  `aoa_deg?`, `sideslip_deg?`, `ref_area_mm2?`, `fluid:{density_kgm3, kinematic_visc_m2s}`) ->
+  `{ok, job_id}`, or `{ok:false, code:"openfoam_not_installed"|"unsupported", error}`. A `thermal`
+  setup is refused.
+- `sim_openfoam_status` `{job_id}` -> `{ok, job_id, state, stage, pct, text}` with `state` one of
+  `queued`, `running`, `done`, `failed`, `cancelled`; `result` when done (the force, coefficient and
+  overlay fields of `sim_run_flow`), `error` when failed.
+- `sim_openfoam_cancel` `{job_id}` ends the solver processes.
+- `sim_caps` adds `openfoam:{available, version, hint}`.
+
+## Contact unheld-body refusal (2026-12-22)
+
+Contact is frictionless, so on a body it alone holds the contact pushes must balance the
+applied load. Every contact packet carries `contact.load_path.unsupported_fraction`: the
+largest share they leave unbalanced on such a body, of the force that body carries.
+`contact.load_path.unsupported_along_load` is the part of it along that body's own
+load. Bodies bonded together count as one, and separate bodies are judged separately. A body
+that carries under 0.01 of the load on all such bodies is not judged. Both are 0 for studies with `bolts`, for bodies on
+rollers, and when every body is grounded, since other supports carry load there.
+
+Above 0.05 in all, or 0.005 along the load, the result carries a warning starting with `contact_unheld:`,
+`plausibility.flag` is `"suspect"` and `contact_pressure_reliable` is false.
+
+Above 0.10 in all, or 0.01 along the load, the study returns `ok:false`. The error gives both, `contact` keeps the full
+evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
+
+`contact.tangential_stabilization` is now 1e-5 (it was 1e-4).
+
+## Contact clearance stays open by default (2026-12-22)
+
+`closed_fit` now defaults to false (it was true), so the result no longer depends on whether
+the mesh happens to be coarser than the clearance. With `closed_fit:true` the rules of the
+closed-fit section above still apply, except that its pressure is no longer described as an
+upper bound: closing a clearance can put movement and peak stress far below the real ones.
+A fit that is tight at one end and loose at the other keeps every measured gap by default;
+with `closed_fit:true` only the gaps below the threshold close. A study that stores only
+`closed_fit_gap_mm` still closes gaps below it.
+
+A contact covered by fewer than 200 point pairs, of which less than half touch, adds a warning
+starting with `contact_coarse:` that names an `interface_size_mm`.
+
+`contact.edge_force_fraction` is the share of the contact force on sharp edges (60 degrees or
+more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
+`summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
+the peak outside a tenth of the square root of the candidate contact area from those edges.
+
+## A project's own instructions (additive)
+
+`agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
+rules and skills the Copilot leaves out. It is never read from the project. A run whose runtime
+cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
+finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
+files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.
+
+## Drawing annotations stay on the model edge (2026-12-23, additive)
+
+A point of an annotation in `model_anchors` is a place on its whole model edge, whatever covers that
+edge in the view. A block that moves in front of a part changes none of the part's dimensions.
+
+- `edge_fraction` (0..1): how far along the whole edge the point lies, in the direction of the
+  selector's `axis`, or of `edge_direction` (a unit model vector) for a curve that a view shows
+  edge-on, as a straight line.
+- `visible_end` (0 or 1) instead of `edge_fraction`: the point where something covers or cuts the
+  edge, at the first or last end of its visible piece. It follows that end.
+- `placement` (12 numbers, 3 rows of 4): where an assembly component was when the annotation was
+  made. Its annotations follow the component.
+- `fraction` and `line_vector` are still written for older versions, which measure along the visible
+  piece. An anchor that has only those is placed on its whole edge from its selector and its
+  stored point.
+
+Balloons and weld symbols now have a `leader` anchor, like notes. A leader whose model edge cannot
+be found again is marked `stale`, as a dimension is: it draws as STALE and blocks the export of its
+sheet. A dimension that cannot be placed keeps its last value and is marked the same way. A hole
+callout counts a hole that is partly covered. When holes it counted are covered completely, it keeps
+its count and is marked `stale`.
+
+View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
+the model origin lies on the sheet, in mm).

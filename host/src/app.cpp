@@ -135,6 +135,7 @@ inline void wasmBootReady() {
 #endif
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
 #include "ipc_discovery.h" // H2 shot: spawnDetached/resolveHostdBin for hostd bounce
+#include "util/platform_paths.h" // packagedApp
 
 #ifdef CHUDWARE_ENABLE_CEF
 #include "ui/widgets/cef/cef_app.h" // CEF process lifecycle (init/pump/shutdown)
@@ -2557,7 +2558,6 @@ struct NativeStartup {
   bool starterPresented = false;
   bool interactiveMarked = false;
   bool payloadCheckStarted = false;
-  std::chrono::steady_clock::time_point payloadCheckDeadline{};
 };
 static NativeStartup s_nativeStartup;
 #endif
@@ -4753,6 +4753,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });
+  st.docMirror.setStudiesOnlyCallback([&st](const std::string &docId, int from, int to) {
+    if (st.committedMeshDocId == docId && st.committedMeshRevision == from)
+      st.committedMeshRevision = to;
+  });
   st.docMirror.setStaleResyncCallback([&st]() {
     st.toast(ui::ToastLevel::Warn,
              "Model changed — action was discarded, try again");
@@ -4807,7 +4811,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     chudware::update::Snapshot update;
     update.state = chudware::update::State::Staged;
     update.version = "1.2.0";
-    update.message = "Update 1.2.0 is ready. It installs when you restart Chudware.";
+    update.message = "Update 1.2.0 is ready. Restart Chudware when you finish your work to install it.";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
   }
   if (shot && shotMode && std::strcmp(shotMode, "update_available") == 0) {
@@ -5703,6 +5707,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       glfwSetWindowShouldClose(win, GLFW_TRUE);
     }
 #ifndef __EMSCRIPTEN__
+    {
+      // Say once that an update is ready. The status bar keeps offering it afterwards.
+      static std::string announced;
+      const auto update = chudware::update::globalUpdater().snapshot();
+      if (update.state == chudware::update::State::Staged && announced != update.message) {
+        announced = update.message;
+        ui::toastWithAction(st, ui::ToastLevel::Info, update.message, "Restart to update",
+                            [](AppState &s) { s.wantRestartToUpdate = true; }, 30.0);
+      }
+    }
     if (st.wantRestartToUpdate) {
       st.wantRestartToUpdate = false;
       st.restartToUpdate = true;
@@ -5986,20 +6000,29 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // The installed-payload check waits for the daemon connection to settle. A daemon this
     // launch started hashed the same Startup rows before it listened, seconds ago, so its
     // verdict stands for this launch too and the files are not read twice. Otherwise (an
-    // already-running daemon, or the in-process engine) the GUI hashes them itself; a
-    // connection still unsettled after 20 s does not hold that back any longer. Anything
+    // already-running daemon, or the in-process engine) the GUI hashes them itself, never
+    // while a daemon may still be reading the same files from the same disk. The connection
+    // settles within 160 s (engine_backend.cpp kStartBudget) or fails for good. Anything
     // that needs the verdict earlier calls payload_gate::require(), which starts it.
     if (!s_nativeStartup.payloadCheckStarted &&
         (shot || s_nativeStartup.firstFramePresented)) {
-      const auto now = std::chrono::steady_clock::now();
-      if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
-        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(20);
-      const bool settled = !engine::connectionPending();
-      if (settled || now >= s_nativeStartup.payloadCheckDeadline) {
+      if (!engine::connectionPending()) {
         s_nativeStartup.payloadCheckStarted = true;
-        if (settled && engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
+        if (engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
         else core::payload_gate::start();
       }
+    }
+#endif
+
+#if !defined(__EMSCRIPTEN__) && !defined(CHUDWARE_DEVELOPER_BUILD)
+    // An installed hostd checks its program files before it connects, which a hard disk makes
+    // slow. In the Store package Windows checks them instead (core/security/integrity.cpp).
+    if (!shot) {
+      static const auto launched = std::chrono::steady_clock::now();
+      static const bool checks = !chudware::platform::packagedApp();
+      st.checkingFiles = checks && engine::connectionPending() &&
+                         std::chrono::steady_clock::now() - launched > std::chrono::seconds(5) &&
+                         chudware_ipc::spawnedDaemonRunning();
     }
 #endif
 
@@ -7947,7 +7970,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const ImGuiConfigFlags configFlags = io.ConfigFlags;
       if (chrome::ownsPointer())
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImVector<ImGuiInputEvent> &queued = ImGui::GetCurrentContext()->InputEventsQueue;
+      const int queuedBefore = queued.Size;
       ImGui_ImplGlfw_NewFrame();
+      // The backend reads the desk's own mouse here; moving it must not steer a scripted run.
+      if (shot)
+        queued.resize(queuedBefore);
       io.ConfigFlags = configFlags;
     }
     static ImVec2 lastDisplaySize;
@@ -9224,9 +9252,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         ImGui::Text("%d agent run%s still in progress.", nActive,
                     nActive == 1 ? " is" : "s are");
         ImGui::Spacing();
+        // An update replaces the daemon too, so nothing can go on in the background.
         ImGui::TextUnformatted(
-            "Continue in background keeps the work running in the\n"
-            "background daemon (tray icon); results land in the document.");
+            st.restartToUpdate
+                ? "Updating stops this work. To let it finish, cancel and\n"
+                  "restart to update later."
+                : "Continue in background keeps the work running in the\n"
+                  "background daemon (tray icon); results land in the document.");
         ImGui::Spacing();
         // After the agent choice: dirty user docs still get the save prompt,
         // otherwise the quit proceeds.
@@ -9245,14 +9277,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           }
         };
         const float bw = 190.0f * scale;
-        if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
-          st.quitAgentContinues = true;
-          s_quitAgentModalOpen = false;
-          ImGui::CloseCurrentPopup();
-          proceedQuit();
+        if (!st.restartToUpdate) {
+          if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
+            st.quitAgentContinues = true;
+            s_quitAgentModalOpen = false;
+            ImGui::CloseCurrentPopup();
+            proceedQuit();
+          }
+          ImGui::SameLine();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Stop agent & quit", ImVec2(bw, 0))) {
+        if (ImGui::Button(st.restartToUpdate ? "Stop agent & update" : "Stop agent & quit",
+                          ImVec2(bw, 0))) {
 #ifdef __EMSCRIPTEN__
           for (const auto& entry : st.runs)
             if (entry.second && entry.second->running.load())

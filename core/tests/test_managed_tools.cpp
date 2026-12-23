@@ -8,6 +8,12 @@
 #include <random>
 #include <string>
 
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 #include "util/managed_tools.h"
 #include "util/platform_paths.h"
 
@@ -80,3 +86,33 @@ TEST_CASE("a bad override is named") {
     CHECK(platform::toolNotReady("Tool", "Install it.", "CHUDWARE_TEST_UNSET") ==
           platform::toolNotReady("Tool", "Install it."));
 }
+
+#ifdef __linux__
+TEST_CASE("temporary files go to a folder only the user can open") {
+    TempDir temp;
+    const fs::path shared = temp.path / "shared";
+    const fs::path own = shared / ("chudware-" + std::to_string(::getuid()));
+    fs::create_directories(shared);
+    fs::permissions(shared, fs::perms::all);
+    const std::string before = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp";
+    const auto use = [](const fs::path& folder) {
+        setVariable("TMPDIR", folder);
+        platform::usePrivateTempFolder();
+        CHECK((fs::status(fs::temp_directory_path()).permissions() & fs::perms::all) ==
+              fs::perms::owner_all);
+        return fs::temp_directory_path();
+    };
+    CHECK(use(shared) == own);
+    CHECK(use(own) == own);  // a child process stays in it
+    const int cleaner = ::open(own.c_str(), O_RDONLY);
+    CHECK(::flock(cleaner, LOCK_EX | LOCK_NB) != 0);  // the system's cleaner takes this lock first
+    ::close(cleaner);
+    fs::remove(own);
+    fs::create_directory_symlink(temp.path, own);  // someone else was first
+    const fs::path other = use(shared);
+    CHECK(other != own);
+    CHECK(other.parent_path() == shared);
+    CHECK_FALSE(fs::is_symlink(other));
+    setVariable("TMPDIR", before);
+}
+#endif

@@ -556,6 +556,16 @@ def _resolve_study_material(
                 used.add("cp_j_kgk")
         if assumptions is not None:
             assumptions.extend(item for item in inferred if item["property"] in used)
+        laminate = "laminate" in str(mat.get("constitutive_model", ""))
+        if laminate and assumptions is not None and mat.get("conductivity_w_mk") is not None:
+            assumptions.append({"property": "conductivity_w_mk", "value": mat["conductivity_w_mk"],
+                                "source": "caller",
+                                "note": "used as the same in every direction; a laminate's is not"})
+        if mat.get("conductivity_w_mk") is None:
+            raise ValueError(
+                f"Material {mat.get('name') or raw!r} has no recorded thermal conductivity. Pass conductivity_w_mk"
+                + (": a laminate conducts far better along its fibers than through its thickness, so use the "
+                   "supplier's value for the direction the heat flows." if laminate else "."))
     else:
         mat = _resolve_material(raw)
 
@@ -1965,7 +1975,7 @@ def _build_contact_study(
     interfaces: Optional[dict] = None,
     penalty_scale: float = 1.0,
     bond_gap_mm: Optional[float] = None,
-    closed_fit: bool = True,
+    closed_fit: bool = False,
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
@@ -1990,6 +2000,8 @@ def _build_contact_study(
         closed_fit_gap_mm = _finite_float(closed_fit_gap_mm, "closed_fit_gap_mm")
         if closed_fit_gap_mm < 0:
             raise ValueError("closed_fit_gap_mm must be non-negative")
+        if not closed_fit:
+            raise ValueError("closed_fit_gap_mm only applies with closed_fit=True")
     penalty_scale = _finite_float(penalty_scale, "penalty_scale")
     if penalty_scale <= 0.0:
         raise ValueError("penalty_scale must be finite and > 0")
@@ -2485,8 +2497,8 @@ def _collect_static(
     # is read as a computed margin.
     if values["min_fos"] >= _FOS_CAP:
         out["fos_note"] = (
-            f"min_fos is reported at the solver's saturation cap ({_FOS_CAP}); "
-            "the true margin is at least that, not exactly that."
+            f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
+            '"15 or more", never as exactly 15.'
         )
     if not sid:
         # _persist_study is best-effort and swallows its own errors; reporting a flat True
@@ -2967,6 +2979,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "total_grms": rand.get("total_grms"),
                 "verdict": verdict,
             },
+            **_evidence_fields(raw),
         },
     )
     out = {
@@ -2980,6 +2993,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
+        # The response is built on this modal solve, so what it says about its mesh holds here.
+        **_evidence_fields(raw),
         **_setup_fields(meta, {}),
     }
     top = max([max(sweep)] + [f for f, _level in (psd or [])])
@@ -3000,10 +3015,23 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
 _FLOW_RESULT_KEYS = (
     "drag_n",
     "lift_n",
+    "side_n",
     "cd",
+    "drag_error_pct",
+    "sampling_error_pct",
+    "grid_change_pct",
     "frontal_area_mm2",
     "reynolds",
     "ref_length_mm",
+    "reynolds_width",
+    "width_mm",
+    "cells_across",
+    "drag_pressure_n",
+    "moment_nm",
+    "drag_rms_n",
+    "lift_rms_n",
+    "averaged_widths",
+    "backend",
     "velocity_ms",
     "aoa_deg",
     "fluid",
@@ -3019,12 +3047,44 @@ _FLOW_RESULT_KEYS = (
 )
 
 
+def _flow_handover(meta: dict) -> dict:
+    """Where to take a flow the built-in tunnel refuses: OpenFOAM, or that it is missing."""
+    from services.sim.foam_runner import capabilities
+
+    if capabilities().get("openfoam"):
+        return {
+            "next_actions": [
+                f"run_cfd_accurate(velocity={meta.get('velocity')}, aoa={meta.get('aoa')}, "
+                f"fluid={meta.get('fluid')!r}, doc_id={meta.get('doc')!r})"
+            ]
+        }
+    from services.installer.tool_setup import not_ready
+
+    return {
+        "openfoam_available": False,
+        "next_actions": [
+            not_ready("OpenFOAM", "OpenFOAM is not available on this machine, so there is no drag "
+                      "value to give for this flow.")
+        ],
+    }
+
+
+def _collect_unfinished_cfd_flow(st: dict, raw: Optional[dict]) -> dict:
+    """Reply of a failed or cancelled tunnel run; a refused flow says where to take it."""
+    meta, _notes = _job_notes(st)
+    raw = raw or {}
+    out = {"ok": False, "job_id": st.get("job_id"), "state": st.get("state"),
+           "doc_id": meta.get("doc"),
+           "error": raw.get("error") or st.get("error") or "flow sim failed"}
+    if raw.get("code") == "outside_proven_range":
+        out.update(code=raw["code"], **_flow_handover(meta))
+    return out
+
+
 def _collect_job_cfd_flow(st: dict, raw: dict) -> dict:
     """COLLECT stage for the built-in (LBM) wind tunnel."""
     meta, _notes = _job_notes(st)
     d = meta.get("doc")
-    if not raw.get("ok"):
-        return {"ok": False, "doc_id": d, "error": raw.get("error", "flow sim failed")}
     if raw.get("diverged"):
         return {
             "ok": False,
@@ -3094,6 +3154,16 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
                 "reynolds",
                 "ref_area_mm2",
                 "vmax_mps",
+                "cd_error",
+                "cl_error",
+                "cd_mesh_error",
+                "cd_model_error",
+                "cd_swing",
+                "y_plus",
+                "layer_coverage",
+                "blockage",
+                "frontal_area_mm2",
+                "side_area_mm2",
             )
         }
         iters = _positive_int(raw.get("steps_run"), "OpenFOAM iterations")
@@ -3126,7 +3196,11 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
         "solver": f"OpenFOAM RANS (k-omega SST, {meta.get('openfoam_kind')})",
         "preset": meta.get("preset"),
         **values,
-        "converged": (not diverged),
+        "steady": bool(raw.get("steady")),
+        "settled": bool(raw.get("settled")),
+        "cells": raw.get("cells"),
+        "turbulence": raw.get("turbulence"),
+        "converged": not diverged and bool(raw.get("settled")),
         "iters": iters,
         "notes": list(raw.get("solver_notes") or []),
         "velocity_ms": meta.get("velocity"),
@@ -3177,6 +3251,7 @@ _JOB_COLLECTORS = {
 
 for _kind, _fn in _JOB_COLLECTORS.items():
     register_durable_collector(_kind, _fn)
+register_durable_terminal("cfd_flow", _collect_unfinished_cfd_flow)
 
 
 def _job_meta(ctx: dict, notes: list, extra: Optional[dict] = None) -> dict:
@@ -3923,6 +3998,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
         delivered = out["mesh_quality"].get("char_len_mm")
         if isinstance(delivered, (int, float)) and not isinstance(delivered, bool):
             row["delivered_size_mm"] = delivered
+    if out.get("warnings"):
+        row["warnings"] = out["warnings"]
     if isinstance(out.get("reactions"), dict):
         row["equilibrium_error_pct"] = out["reactions"].get("equilibrium_error_pct")
     # The solve echoes the .vtu it wrote; the step is the fallback for an engine build
@@ -4134,7 +4211,7 @@ def _convergence_envelope(
         out["released_leg"] = released
         # The evidence packet pins the solver and mesh of the result it files, and looks for
         # them where a single solve puts them.
-        for key in ("provenance", "mesh_quality"):
+        for key in ("provenance", "mesh_quality", "warnings"):
             if rows[released["index"]].get(key):
                 out[key] = rows[released["index"]][key]
     if degenerate:
@@ -4573,7 +4650,7 @@ def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
 
 
 def _save_composite_vtu(result: dict, path: str) -> None:
-    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    """Keep discontinuous ply fields on tetrahedra and cohesive samples on vertex cells."""
     import tempfile
     from pathlib import Path
 
@@ -4583,9 +4660,9 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     nodes, solids = result["nodes"], result["elements"]
     samples = result.get("interface_points", [])
     n, m = len(solids), len(samples)
-    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    cells = np.vstack([[len(e["nodes"]), *e["nodes"]] for e in solids]).ravel()
     vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
-    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    types = np.repeat([pv.CellType.QUADRATIC_TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
     points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
     grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
     grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
@@ -4656,6 +4733,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[list[dict]] = None,
         load_factors: Optional[list[float]] = None,
         delta_t_c: float = 0.0,
+        stress_free_c: Optional[float] = None,
+        service_c: Optional[float] = None,
         custom_cards: Optional[dict] = None,
         doc_id: Optional[str] = None,
         skin_faces: Optional[list[str]] = None,
@@ -4677,6 +4756,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        For a cured laminate give stress_free_c (near the cure temperature) and service_c: the cure
+        stress stays fixed while the loads grow. delta_t_c instead scales with load_factors.
+        ok=false with code mesh_not_converged names in raise what to increase. Report failure.safety_factor with
+        mesh_error_pct and not_checked: below_checked_limits is not a pass.
         The solve runs in its own process. A run longer than the reply budget returns a
         job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """
@@ -4706,7 +4789,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 source = {"kind": "inline"}
             study = {"mesh": mesh, "plies": plies, "reference": reference, "constraints": constraints,
                      "loads": loads, "interfaces": interfaces, "load_factors": load_factors,
-                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
+                     "delta_t_c": delta_t_c or None, "stress_free_c": stress_free_c, "service_c": service_c,
+                     "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
             payload = {"method": "sim_run_composite",
                        "params": {"study": {k: v for k, v in study.items() if v is not None}}}
             meta = {"analysis": _COMPOSITE_KIND, "geometry": source, "vtu_path": vtu_path,
@@ -6002,35 +6086,34 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         background: bool = False,
     ) -> str:
-        """Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds.
+        """Slow, small or viscous external flow over the current part/assembly (built-in LBM).
 
-        CONVENTIONS (Chudware is Z-up): freestream is along +X; LIFT is the +Z (up) force; SPAN is Y.
-        +aoa pitches the nose up (rotation about Y), so a cambered wing makes +lift. `reynolds` and
-        `cd` use ref_length_mm = the part's LONGEST span (NOT chord) — for an airfoil, simulate the
-        wing alone or read `ref_length_mm` and renormalise to chord yourself.
+        PROVEN ONLY UP TO REYNOLDS NUMBER 1000 on the part's width (speed x width / viscosity):
+        in air about 15 mm/s on a 1 m part, 0.3 m/s on 50 mm, 15 m/s on 1 mm; in water 15 times
+        less. Above that it returns ok:false, code "outside_proven_range" and no force, because
+        its measured errors there were up to 31% on blunt bodies, 20% on spheres and far worse on
+        wings. Use run_cfd_accurate (OpenFOAM) for those; `next_actions` has the call, or says
+        that OpenFOAM is missing. For flow INSIDE a pipe or duct use run_pipe_flow.
+
+        CONVENTIONS (Chudware is Z-up): freestream is along +X; LIFT is the +Z (up) force; SIDE
+        and SPAN are Y. +aoa pitches the nose up (rotation about Y). `cd` is on the measured
+        frontal area. `width_mm` is the width the solver works with (the narrow side of the
+        outline) and `reynolds_width` its Reynolds number; `reynolds` uses the longest span.
 
         velocity : free-stream speed (m/s).   aoa : angle of attack (degrees).
-        fluid    : "air" or "water".          cells : grid pitch = domain's longest span / cells
-                   (higher = finer + slower; practical 48-200).  n_steps : LBM iterations (~500-4000).
-        background : if True, return a job_id immediately and solve in a separate process
-                     (recommended for cells>=120 or n_steps>=2500, which can exceed the call
-                     timeout) — then poll get_job(job_id) for live {pct, step} progress. The
-                     job survives an MCP restart; sim_cancel(job_id) really kills the solver.
+        fluid    : "air" or "water".          cells : resolution, 5 x the cells across the
+                   part's width (raised by itself when the Reynolds number needs more).
+        n_steps  : ignored; the run stops when the mean forces are settled.
+        background : if True, return a job_id immediately and solve in a separate process, then
+                     poll get_job(job_id) for live {pct, step} progress. The job survives an MCP
+                     restart; sim_cancel(job_id) really kills the solver.
 
-        RESOLUTION MATTERS: the result reports `voxel_mm`, `min_feature_mm`, and
-        `min_feature_voxels` (how many cells span the thinnest part dimension). If a thin wing/tail
-        edge spans < ~8 voxels it is UNDER-RESOLVED — lift especially reads near zero — and a
-        `warning` is returned; raise `cells` or simulate the thin part on its own. Also reported:
-        `converged` + `residual` (force settle over the last fifth of the run); a non-converged run
-        is under-iterated, not physically zero.
-
-        ⚠ ABSOLUTE Cd IS UNCALIBRATED. This is a coarse voxel LBM: the staircased surface
-        over-counts force (more so on curved/angled faces), so the magnitude of drag_n/cd can be
-        off by an order of magnitude and is resolution-dependent. Use it to COMPARE configurations
-        and read TRENDS (does +aoa add lift? does a fillet cut drag? A vs B?), which it now gets
-        right (drag scales as V^2, Cd is velocity-independent). run_cfd_accurate()
-        (OpenFOAM RANS, body-fitted mesh) is closer, with its own stated error. Treat these LBM
-        numbers as a fast directional estimate, not a certified coefficient.
+        ACCURACY: `drag_error_pct` is the expected drag error (at least 15%, from spheres,
+        cubes, cylinders, spheroids and rods against published values); `grid_change_pct` is how much the drag moved from a
+        1.5 times coarser grid and `sampling_error_pct` the 95% uncertainty of the time average.
+        Lift was compared on two spheroids and a rod only and was up to 15% off; moments have only
+        been checked for sign and symmetry.
+        Surface roughness is not modelled.
         """
         try:
             velocity = _finite_float(velocity, "velocity")
@@ -6049,8 +6132,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             cells = _positive_int(cells, "cells")
             if cells < 16:
                 raise ValueError(
-                    "cells must be at least 16; a coarser voxel grid cannot "
-                    "resolve a useful flow field (48-200 is recommended)."
+                    "cells must be at least 16; a coarser grid cannot "
+                    "resolve a useful flow field (the default 96 is recommended)."
                 )
             n_steps = _positive_int(n_steps, "n_steps")
             d = _doc(doc_id)
@@ -6105,17 +6188,22 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         aoa: float = 0.0,
         fluid: str = "air",
         preset: str = "coarse",
+        ref_area_mm2: float = 0.0,
         doc_id: Optional[str] = None,
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Closer than run_cfd_flow (the built-in LBM), but NOT an absolute Cd/Cl to size a part on
-        by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
-        (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
-        not been measured. Compare two presets, and check a decision against test data. It body-fits a
-        snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        Covers the flows run_cfd_flow (the built-in LBM) refuses.
+        Solves the part in free air on two meshes, the reported one and one 1.5x coarser. cd_error
+        is the total drag error: cd_mesh_error, which the two meshes imply (-1 = could not be
+        estimated), plus cd_model_error, which covers the worst comparable case checked against a
+        reference. Both are -1 = unchecked for a kind of shape, preset or Reynolds number that was
+        not compared (the notes say so); do not present that drag as accurate. cl_error
+        is the mesh error of lift alone. Check a decision against test data, above all for long
+        blunt shapes across the flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent
+        transition matters and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
+        exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs
+        OpenFOAM by itself on Windows and Linux.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)
@@ -6125,11 +6213,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         CONVENTIONS match run_cfd_flow (Z-up): freestream +X, lift +Z, +aoa pitches nose up.
         velocity : m/s.   aoa : degrees.   fluid : "air" | "water".
-        preset   : "coarse" (fastest, ~600 iters) | "medium" | "fine" | "xfine" (finest/slowest).
-                   Start coarse to sanity-check, refine if you need the digits.
+        preset   : "coarse" (fastest) | "medium" | "fine" | "xfine" (slowest); each has 1.5x
+                   finer cells. Start coarse; refining lowers cd_mesh_error only.
+        ref_area_mm2 : area for cd and cl; 0 = the frontal area. Give a wing its planform area.
 
-        Result (via get_job): {cd, cl, ld (lift/drag), drag_n, lift_n, reynolds, ref_area_mm2,
-        vmax_mps, converged, iters, notes}. If `converged` is false, raise the preset / iterations.
+        Result (via get_job): {cd, cd_error, cd_mesh_error, cd_model_error, cl, cl_error,
+        ld (lift/drag), drag_n, lift_n,
+        reynolds, ref_area_mm2, frontal_area_mm2, steady, settled, cd_swing, y_plus, layer_coverage,
+        blockage, cells, converged, iters, notes}. steady=false means the flow kept shedding:
+        cd is then an average and cd_swing its peak-to-peak range. settled=false means the steady
+        solver found no converged answer (converged is false too and every error is -1): do not
+        quote its drag. Read notes before quoting.
         """
         try:
             velocity = _finite_float(velocity, "velocity")
@@ -6145,6 +6239,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"fluid must be 'air' or 'water', got {fluid!r}; refusing "
                     "to silently use air."
                 )
+            ref_area_mm2 = _finite_float(ref_area_mm2, "ref_area_mm2")
+            if ref_area_mm2 < 0.0:
+                raise ValueError("ref_area_mm2 must be >= 0 (0 = the frontal area)")
             preset = str(preset).strip().lower()
             if preset not in simjobs.FOAM_PRESETS:
                 return _dumps(
@@ -6158,26 +6255,16 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
             caps = capabilities()
             if not caps.get("openfoam"):
-                import os as _os
-
                 from services.installer.tool_setup import not_ready
 
-                how = (
-                    "`python -m tools.provision_openfoam --install` (user-space conda-forge "
-                    "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
-                    "set CHUDWARE_OPENFOAM to an install root"
-                    if _os.name == "posix"
-                    else "`python -m tools.provision_openfoam --install` (WSL openfoam2412) or "
-                    "install blueCFD-Core natively and set %CHUDWARE_OPENFOAM%"
-                )
                 return _dumps(
                     {
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           f"Provision it with {how}.")
-                        + " The coarse LBM run_cfd_flow still works.",
+                                           "Install the official v2412 package from openfoam.com.")
+                        + " The built-in run_cfd_flow only covers Reynolds numbers up to 1000.",
                     }
                 )
             d = _doc(doc_id)
@@ -6209,6 +6296,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "speed_mps": velocity,
                     "aoa_deg": aoa,
                     "preset": preset,
+                    "ref_area_mm2": ref_area_mm2,
                     "fluid": fluid_dict,
                 },
                 _job_meta(ctx, []),
@@ -7054,7 +7142,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         penalty_scale: float = 1.0,
         bond_gap_mm: Optional[float] = None,
-        closed_fit: bool = True,
+        closed_fit: bool = False,
         closed_fit_gap_mm: Optional[float] = None,
         bolts: Optional[list] = None,
         bolt_friction: Optional[float] = None,
@@ -7134,12 +7222,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    interfaces on a contact run and limits only bonded pairs (zero means
                    touching); when omitted, use the measured pair gap within max_gap_mm.
                    It does not widen the clearance-contact search.
-        closed_fit : default True: CAD-measured gaps below closed_fit_gap_mm
-                   (default one quarter of the measured interface element size) are
-                   initially closed, still compression-only and free tangentially.
-                   This does NOT resolve the clearance: resolution.mode="closed_fit"
-                   discloses the conformal-fit upper-bound pressure distribution.
-                   False preserves the clearance-resolved model and its refusals.
+        closed_fit : default False: the clearance measured on the CAD faces stays open,
+                   so a loose pin moves and tilts in it as the real one does. True starts
+                   gaps below closed_fit_gap_mm (default one quarter of the measured
+                   interface element size) closed, still compression-only and free
+                   tangentially. That leaves out the clearance and the tilt within it:
+                   movement and peak stress can both be far too low, even for a tight
+                   fit. resolution.mode="closed_fit" says it was used.
         closed_fit_gap_mm : optional non-negative closure threshold in mm. Gaps
                    without an analytic CAD measurement are never idealized.
         mesh_size_mm : explicit BACKGROUND element size in mm; omitted uses the medium
@@ -7269,10 +7358,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
            resolution:{...}, held_by_contact_only:[component ids held ONLY by contact],
-           contact_carries_load, load_path:{applied_n, carried_n, fraction, note},
+           contact_carries_load, load_path:{applied_n, carried_n, fraction,
+           unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
+        contact.edge_force_fraction is the share of the contact force on sharp edges. Above
+        0.75 (a loose pin tilting in its hole) a contact_edge_peak warning says the peak
+        stress and min_fos are not converged figures; quote
+        summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
         unmatched declared pairs; inspect these to verify the intended mixed load path.
         contact_area_mm2 is the summed TRIBUTARY area of the pairs that carried load
@@ -7296,7 +7390,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         selection rule above). If a body IS held only by contact and the interface
         still takes less than half of what is applied to it, the study is REFUSED:
         a converged solve that routes the load elsewhere answers a different
-        question. load_path.note carries the diagnosis in both cases and is empty
+        question. It is REFUSED too when the body is free to slide: contact here is frictionless
+        and pushes along its normals only, and what those pushes leave unbalanced has
+        nothing holding it. unsupported_fraction is that share of the load (refused above
+        0.10, warned above 0.05) and unsupported_along_load the part along the load itself
+        (0.01 and 0.005). The warning starts with contact_unheld and sets
+        plausibility.flag "suspect". Press the body onto the faces it rests on, raise
+        max_gap_mm to reach the face it moves toward, or model what really holds it:
+        bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
         exactly when the interface is the load path.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart

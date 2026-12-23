@@ -18,11 +18,11 @@ from the same generated version header.
   `chudware-worker.exe` and `chudware-mcp.exe` (one small launcher, `packaging/launcher/`,
   under both names) beside the CPython DLLs, and `sidecars\python`, the pinned
   python-build-standalone runtime (`packaging/python-runtime.lock.json`) with
-  `requirements.txt` and `packaging/requirements-sidecar.txt` installed and Chudware's own
+  the packages of `packaging/requirements-runtime.lock` installed and Chudware's own
   modules as bytecode only (`packaging/stage_python_runtime.py`). The launcher embeds the
   interpreter and runs `services/compiled_entry.py`. The script also stages the trusted
   `omp_extension.ts` and generates the protected prompt/role assets. It needs a release
-  Python with `packaging/requirements-release.txt` installed (PyYAML, cryptography), CMake
+  Python with the build's packages installed (`packaging\python_lock.py install --tools`), CMake
   and the MSVC x64 toolset, and host/hostd trees configured with
   `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
 - **`services/installer/build_release.py`** — copies the GUI runtime tree (rejecting source,
@@ -72,8 +72,8 @@ from the same generated version header.
 ## Prerequisites on the Windows build host
 
 1. Visual Studio Build Tools with the MSVC x64 toolchain, CMake ≥ 3.24 and Ninja.
-2. A release Python venv (`CHUDWARE_RELEASE_PYTHON`, else `.venv\Scripts\python.exe`) with
-   `requirements.txt` and `packaging/requirements-release.txt` installed. Optionally set
+2. A release Python venv (`CHUDWARE_RELEASE_PYTHON`, else `.venv\Scripts\python.exe`) prepared
+   with `<venv python> packaging\python_lock.py install --tools`. Optionally set
    `CHUDWARE_WHEELHOUSE` (reviewed offline wheelhouse) and `CHUDWARE_BASE_PYTHON` (separate
    base interpreter); `build_sidecars.ps1` then authenticates the venv against
    `extern/python/RUNTIME_WHEELS.lock` before compiling.
@@ -143,6 +143,17 @@ every file of the package when it is first opened, so a worker that opened more 
 thousand `.pyc` files could take tens of seconds to start after an install. Add no step that
 puts loose `.pyc` files back. Fewer files also make the package quicker to build, install and
 update.
+
+The app also tells the user about a Store update instead of waiting for the Store to close it.
+`host/src/update/store_update_windows.cpp` asks the Store at launch and once a day, has it
+download the package, and then offers "Restart to update" in a notice, in the status bar and in
+About. The restart goes through the usual save prompts, the Store installs the package, and
+`chudware-update-helper.exe` opens Chudware again with the document that was in front; it runs from
+a temporary copy, because Windows ends every program of a package it updates. If the user turned the Store's
+automatic updates off, or the connection is metered, the download waits for that restart. Only a
+copy that the Store installed can do this: a package installed by hand is never offered updates,
+so the Store part can only be tried between two versions that are live in the Store or in a
+private flight.
 
 ### One-time setup
 

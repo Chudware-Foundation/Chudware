@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "store_update.h"
+
 namespace chudware::update {
 
 enum class State {
@@ -73,6 +75,10 @@ public:
 
     void configure(std::string currentVersion, std::filesystem::path dataDir,
                    std::filesystem::path executablePath);
+    // The Microsoft Store version: the same checks, notice and restart, with the Store doing the
+    // download and the install.
+    void configureStore(std::string currentVersion, std::filesystem::path dataDir,
+                        std::filesystem::path executablePath, StoreApi store);
     // Whether applyStagedBeforeWindow() has a staged update to look at.
     bool hasStagedUpdate() const;
     // Installs a staged update before any window exists, then reopens `document` (may be
@@ -118,10 +124,10 @@ private:
 Updater& globalUpdater();
 
 // Implemented once by the current platform TU. The caller invokes this only for
-// an artifact that has just passed all three verification checks.
+// an artifact that has just passed all three verification checks against `manifest`.
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string& version,
+                                  const Manifest& manifest,
                                   const std::filesystem::path& document,
                                   std::string* error);
 // Starts the installed app again when a requested update could not be handed over, so

@@ -399,11 +399,84 @@ def test_carbon_plate_refusal_names_the_derived_quasi_isotropic_equivalent():
     # The named equivalent resolves to an isotropic row derived from the sourced lamina,
     # and the plain plate name still carries density only.
     mat = cc._resolve_material("quasi-isotropic carbon epoxy")
-    assert mat["E_mpa"] == 50300 and mat["nu"] == 0.31 and mat["yield_mpa"] == 219
+    assert mat["E_mpa"] == 50300 and mat["nu"] == 0.31 and mat["yield_mpa"] == 75
+    # The note travels with the row, so every isotropic study repeats it to the reader.
+    assert "in-plane" in mat["fea_note"] and "delamination" in mat["fea_note"]
     assert cc._resolve_material_density("carbon fibre plate") == 1.6
     rec = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"]["cfrp_quasi_iso_ud55_clt"]
     assert rec["constitutive_model"] == "isotropic"
     assert "ud_carbon_epoxy_55" in rec["property_basis"]["E_mpa"]
+
+
+@needs_engine
+@pytest.mark.parametrize("name", ["carbon fiber", "cfrp", "carbon", "carbon_fiber_ud"])
+def test_carbon_fiber_without_a_layup_has_mass_but_no_isotropic_strength(name):
+    # It used to solve as an isotropic solid with 1500 MPa in every direction; across the
+    # fibers a unidirectional ply carries about 40.
+    with pytest.raises(ValueError, match="composite_layup"):
+        cc._resolve_material(name)
+    assert cc._resolve_material_density(name) == 1.6
+    doc = _call("new_part", {"name": "carbon_probe", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Plate", "params": {"length": 40, "width": 20, "height": 2}}]})
+    stored = _call("set_material", {"doc_id": doc, "material": name})
+    assert stored["ok"] and stored["density_g_cm3"] == 1.6, stored
+    assert _call("measure_part", {"doc_id": doc})["mass"]["mass_g"] == pytest.approx(2.56)
+    faces = [{"of": "face", "side": side} for side in ("left", "right")]
+    push = {"loads": [{"type": "force", "face": faces[1], "force_n": 50, "direction": [0, 0, -1]}]}
+    for tool, extra in (("run_fea_static", push), ("run_fea_modal", {}), ("run_fea_buckling", push),
+                        ("run_fea_fatigue", push), ("run_fea_frequency_response", {}),
+                        ("run_fea_convergence", {**push, "sizes_mm": [8, 6]}), ("run_fea_adaptive", push),
+                        ("run_fea_contact", {"load": push["loads"]})):
+        out = _call(tool, {"doc_id": doc, "material": name, "fixtures": [faces[0]], **extra})
+        assert out.get("ok") is not True and "composite_layup" in json.dumps(out), (tool, out)
+
+
+def test_a_study_saved_with_the_old_carbon_numbers_is_refused():
+    with pytest.raises(ValueError, match="composite_layup"):
+        cc._resolve_material({"name": "Carbon Fiber (UD, iso-equivalent)", "E_mpa": 135000, "nu": 0.3,
+                              "density_g_cm3": 1.6, "yield_mpa": 1500})
+    # Someone whose metal really has these numbers is told what to change, and it works.
+    with pytest.raises(ValueError, match="change yield_mpa slightly, to 1499"):
+        cc._resolve_material({"E_mpa": 135000, "nu": 0.3, "yield_mpa": 1500})
+    assert cc._resolve_material({"E_mpa": 135000, "nu": 0.3, "yield_mpa": 1499})["yield_mpa"] == 1499
+    # Only the two values together identify it: a material of the user's own keeps working.
+    for own in ({"E_mpa": 135000, "yield_mpa": 900}, {"E_mpa": 120000, "yield_mpa": 1500}):
+        assert cc._resolve_material({"nu": 0.3, **own})["E_mpa"] == own["E_mpa"]
+
+
+@needs_engine
+def test_the_engine_itself_refuses_the_old_carbon_numbers():
+    # The app's study panel sends a saved study straight to the engine.
+    old = {"E_mpa": 135000, "nu": 0.3, "density_g_cm3": 1.6, "yield_mpa": 1500}
+    study = {"step_path": "refused-before-it-is-read.step", "fixtures": [], "loads": []}
+    steel = {"E_mpa": 200000, "nu": 0.3}
+    for method, material in (("sim_run_static", old), ("sim_run_modal", old), ("sim_run_buckling", old),
+                             ("sim_run_static", {"per_body": {"1": old}, "default": steel})):
+        out = cb.call(method, {"study": {**study, "material": material}, "n_modes": 1})
+        assert out["ok"] is False and "1499" in out["error"], (method, out)
+    # A steel-like alloy of the user's own with the same stiffness still solves.
+    doc = _call("new_part", {"name": "own_alloy", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Bar", "params": {"length": 40, "width": 10, "height": 10}}]})
+    own = _call("run_fea_static", {"doc_id": doc, "material": {**old, "yield_mpa": 900}, "mesh_size_mm": 5,
+                                   "fixtures": [{"of": "face", "side": "left"}],
+                                   "loads": [{"face": {"of": "face", "side": "right"}, "force": [1000, 0, 0]}]})
+    assert own["ok"] is True and own["summary"]["max_von_mises_mpa"] == pytest.approx(10, rel=.3), own
+
+
+@needs_engine
+def test_carbon_fiber_heat_flow_asks_for_a_conductivity():
+    doc = _call("new_part", {"name": "carbon_heat", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Plate", "params": {"length": 40, "width": 20, "height": 2}}]})
+    hot, cold = ([{"face": {"of": "face", "side": side}, "temperature": t}]
+                 for side, t in (("left", 100), ("right", 20)))
+    out = _call("run_fea_thermal", {"doc_id": doc, "material": "carbon fiber", "hot_faces": hot, "cold_faces": cold})
+    assert out["ok"] is False and "conductivity_w_mk" in out["error"] and "fibers" in out["error"], out
+    out = _call("run_fea_thermal", {"doc_id": doc, "material": "carbon fiber", "conductivity_w_mk": 5,
+                                    "mesh_fineness": .1, "hot_faces": hot, "cold_faces": cold})
+    assert out["ok"] is True and "every direction" in out["material_assumptions"][0]["note"], out
 
 
 @needs_engine

@@ -244,15 +244,25 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         targets.ids.push_back(id);
         if (targets.shape.IsNull()) {
             targets.shape = body;
+            continue;
+        }
+        Bnd_Box joined_box, box;
+        if (::geom::enclosing_box(targets.shape, joined_box) &&
+            ::geom::enclosing_box(body, box) && joined_box.IsOut(box)) {
+            TopoDS_Compound compound;
+            BRep_Builder builder;
+            builder.MakeCompound(compound);
+            builder.Add(compound, targets.shape);
+            builder.Add(compound, body);
+            targets.shape = compound;
         } else {
-            if (targets.ids.size() == 2) {
-                TopoDS_Compound compound;
-                BRep_Builder builder;
-                builder.MakeCompound(compound);
-                builder.Add(compound, targets.shape);
-                targets.shape = compound;
-            }
-            BRep_Builder().Add(targets.shape, body);
+            // A boolean needs each operand free of self-intersections: with two
+            // overlapping bodies in one operand OCCT drops one of them or
+            // returns an invalid solid. Join them first.
+            targets.shape = ::geom::fuse_unify(targets.shape, body);
+            if (targets.shape.IsNull())
+                throw std::runtime_error("add: could not join body '" + id +
+                                         "' with the other bodies it touches");
         }
     }
     return targets;
@@ -888,6 +898,7 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
     if (native_policy::rooted() && !source_reference.empty())
         native_policy::resolve_reference(source_reference);
     const std::string embedded = str_field(feat, "embedded_brep", "");
+    std::string embedded_error;
     if (!embedded.empty()) {
         src_desc = "embedded geometry";
         // Key by content hash, not the multi-MB blob string.
@@ -902,7 +913,7 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
             // wires) stays one body beside its ACIS solids instead of splitting
             // into face-less wire bodies. Other formats split into solids +
             // remnants as before.
-            const TopoDS_Shape baked = brep_b64_to_shape(embedded);
+            const TopoDS_Shape baked = brep_b64_to_shape(embedded, &embedded_error);
             const std::string bfmt = str_field(feat, "format", "");
             const auto nit = feat.find("embedded_bodies");
             const long long baked_n =
@@ -915,7 +926,7 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
             solids = baked_n > 0 && static_cast<long long>(children.size()) == baked_n
                          ? children
                          : split_import_bodies(baked);
-            import_cache.emplace(emb_key, solids);
+            if (embedded_error.empty()) import_cache.emplace(emb_key, solids);
         }
     }
     if (solids.empty()) {
@@ -923,7 +934,12 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
         const std::string src_path = native_policy::resolve_reference(
             str_field(feat, "source_path", ""));
         if (chudware::util::networkRefRefused(src_path, {}))
-            throw std::runtime_error("import: " + chudware::util::networkRefMessage(src_path));
+            throw std::runtime_error("import: " + (embedded_error.empty()
+                ? chudware::util::networkRefMessage(src_path) : embedded_error));
+        if (!embedded_error.empty() &&
+            (src_path.empty() || !std::filesystem::exists(std::filesystem::u8path(src_path))))
+            throw std::runtime_error("import: the geometry stored in this file cannot be used: " +
+                                     embedded_error);
         if (src_path.empty())
             throw std::runtime_error(
                 "import feature has neither embedded geometry nor 'source_path'");

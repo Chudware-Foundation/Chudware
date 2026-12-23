@@ -237,10 +237,12 @@ stage_core_build() {
     # build type), and the `--config Release` on the build/ctest lines below is a NO-OP on
     # single-config Ninja. Omitting it shipped an unoptimized libchudware — the FEA solver ran
     # ~16x slower (sim ctests 34s -> 2s once Release was set).
+    # A tree configured with CHUDWARE_DEVELOPER_BUILD=OFF disables the suites that need the
+    # geometry helper, and ctest passes a disabled test without a word.
     # -U the 3MF/3DM options so a cache left at OFF cannot drop formats the release ships:
     # CMake then takes the platform default (ON on x86-64 Linux and Windows).
     if ! cmake -S core -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
-            -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
+            -DCHUDWARE_DEVELOPER_BUILD=ON -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
         record "core build          FAIL    cmake configure failed (see ${GATE_TMP}/cfg.out)"
         echo "  FAIL: configure"
         # FetchContent's actual download/clone error precedes CMake's final
@@ -637,7 +639,8 @@ stage_pytest() {
             [ -f "$f" ] && dirs+=("$f")
         done
     fi
-    dirs+=("tools" "scripts" "assets")
+    # The rest of PYTEST_ROOTS in scripts/test_suites.py, except web: linux-gate.yml gives it its own venv.
+    dirs+=("tools" "scripts" "assets" "packaging" "testdata/samples" "benchmarks/artifact_validity")
 
     # Coverage guard: every test file under services/ must be reachable from exactly
     # one unit above. If the glob enumeration ever loses a suite (renamed subpackage,
@@ -715,7 +718,7 @@ stage_pytest() {
                 unit_args=(-n "$workers" --dist loadfile)
             fi
         fi
-        "$venv_py" -m pytest "$dir" -q --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
+        "$venv_py" -m pytest "$dir" -q -rfEs --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
 
         # exit 5 = no tests collected in this unit — an environment SKIP, not a pass
         if [ "$rc" -eq 5 ]; then
@@ -755,6 +758,8 @@ stage_pytest() {
         if [ "$rc" -eq 0 ]; then
             echo "PASS  ($summary_line)"
             record "pytest/$dir         PASS    $summary_line"
+            # Name every skipped test: one that stops running must show in the log.
+            grep -E '^SKIPPED \[' "$out_file" | sed 's/^/    /' || true
         elif [ "$rc" -eq 1 ]; then
             # rc=1 = collection succeeded and one or more tests failed
             echo "FAIL  ($summary_line)"

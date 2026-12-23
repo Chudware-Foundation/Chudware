@@ -293,3 +293,79 @@ Optional fields below are additive; absent means the stated default.
   stays below critical depth, is solved as inlet control: `outlet_regime` is
   `supercritical_barrel`, `outlet_control_hw_m` and `headloss_m` are null. It used to be refused
   with `partly_full_backwater_required`, which still applies to other low-head cases.
+
+## Amendment 2026-12-22: checks, buried pipe, thrust, storms and volumes (append-only)
+
+- **Check rows (§2):** `pass` may be `null`, meaning *not checked*; `note` then says why. A null
+  row is never a pass. Every row of a result with `converged: false` has `pass: null`.
+  `civil_requirement_evidence` carries the null and the note through. MCP summaries count
+  `checks_failed`, `checks_not_checked` and `checks_total`.
+- **Stored results** carry `result_revision`. Evidence, FEA handoff and `volume_to_elevation`
+  quantities refuse an older one with `stale_civil_result`: run the analysis again.
+- **Gravity:** new rows `node_surcharge` (HGL against the lowest pipe crown) and `node_flooding`
+  (HGL against the rim; null without a rim). The `maximum_depth_ratio` row uses the deepest flow in the
+  reach, including backwater; conduit `depth_ratio` stays the uniform-flow value. New criterion
+  `gravity_min_velocity_full_large_ms` (3 ft/s) applies from 1.2 m (48 in).
+- **Buried pipe:** ring buckling is checked against `external_pressure.total_kpa` = Rw x earth +
+  water above the crown + wheel load + `vacuum_kpa` + `applied_pressure_kpa`. The last is now
+  optional and means *further* external pressure. Without `gw_depth_m` or `hw_m`, groundwater is
+  taken at the ground surface. `buckling_fs` defaults to 2.5, or 3.0 when cover <= 2 OD. The
+  `vertical_deflection` row is always present (null without a limit). With a model conduit,
+  `od_m` or `conduit.outer_diameter_m` is required and locates the crown.
+- **Thrust:** the area is over the outside diameter: `outside_diameter_m`, `restrained.od_m` or a
+  pipe's `outer_diameter_m`; otherwise `outside_diameter_required`. `diameter_m` (bore) never sets
+  the area. Reducers take `outside_diameter2_m`. The result has `outside_diameter_m` and `bore_m`.
+- **SCS storms** keep the 30-minute tables, and `runoff_hydrograph` warns how low the peak can be
+  (up to 47 % for Tc under 30 min, 22 % under 1 h, 12 % above). It convolves at 0.133 Tc or finer and
+  returns ordinates at `dt_s` plus the peak, so `t_s` need not be uniform.
+- **`volume_to_elevation`** is the earthwork to grade the surface to the elevation: ground above it
+  is `cut_m3`, below it `fill_m3`. The signs used to be the other way round.
+
+## Amendment 2026-12-22: unknown inputs, reach cover, wall checks and supports (append-only)
+
+- **Unknown fields** in network elements and `options`, catchments, storms, Tc segments, culverts,
+  outlets, trench options and the buried, thrust and support inputs are refused with
+  `unknown_input`, which lists `unknown` and `allowed`. Always accepted: `id`, `name`, `x`, `y`,
+  `z`, `description`, `desc`, `notes`, `note`, `tag`, `source`, `provenance`, and names that start
+  with `_`, `swmm_` or `epanet_`.
+- **Buried pipe:** with a conduit and a surface, cover is sampled along the whole reach and the
+  checks run at the least and greatest cover. `checks` holds the worst row of each kind with its
+  `cover_m` and `location`; `other_cover` holds the second set. `station_fraction` selects one
+  station instead. New rows `wall_compression` and `wall_strain`, or `ring_bending_stress` for
+  ductile iron (`laying_condition` 1-5), are null without their inputs. `ring_buckling` includes
+  `deflection_reduction`. `ring_stiffness_kpa` (EI/r3) must agree with `ring_ei_kn_m`, otherwise
+  `inconsistent_ring_stiffness`.
+- **Thrust** from a stored water result uses the highest head of all timesteps;
+  `pressure_source` has `timestep` and `t_s`.
+- **Supports** have `reaction_continuous_n` and `continuous_beam_stress_mpa`. With
+  `condition: "continuous"`, `reaction_n` is the exact reaction of the level continuous beam and
+  spans are placed so that its exact moment meets the stress budget.
+- **Water:** `velocity_ms` is null for links without a bore (pumps). New rows
+  `normal_working_pressure` (`water_normal_min_pressure_m`) and, for PDA, `demand_delivered`.
+  `fire_flow` has `pass: null` when no `flow_m3s` was given.
+- **Gravity:** `maximum_depth_ratio` is null for a conduit without flow. Cover is measured to the
+  outside top when `outer_diameter_m` is given. `design_sizes` never proposes a pipe smaller than
+  the largest one entering its upstream node.
+- **Tie-in coupling** compares heads above the tie-in elevation, with at least 1 m as the base.
+
+## Amendment 2026-12-22: curve number basis, watersheds, transforms and prices (append-only)
+
+- **Catchments** may carry `cn_basis`: `composite` (default) or `pervious`. With `pervious`, runoff uses
+  CN + (98 - CN) x `imperv_pct`/100 (TR-55 Figure 2-3); SWMM import sets it. Without `cn_basis`, a
+  nonzero `imperv_pct` gives a warning, because it is not used.
+- **Watershed** results warn when a flow path with more than twice the area passes within three cells
+  of the outlet, and when the catchment reaches the DEM edge or nodata.
+- **Coordinate transforms** and GIS import/export warn when the datum shift is worse than 1 m or its
+  accuracy is unknown.
+- **Cost:** a price entry that would price both `pipe_length_plan` and `pipe_length_3d` of one pipe is
+  refused with `double_counted_length`.
+
+## Amendment 2026-12-22: 6-minute SCS storm tables (append-only)
+
+- **SCS storms** use the USDA 6-minute tables for Types I, IA, II and III. This replaces the 30-minute
+  tables and the "up to 47 %" warning of the amendment above.
+- `runoff_hydrograph` states the measured band of the peak against the TR-55 graphical method, or that the
+  case has no check (Tc outside 0.1 to 10 h, initial loss over half the rain, peak rate factor not 484).
+- With an SCS `kind`, a rainfall step over both 360 s and Tc/4 is refused with `storm_step_too_coarse`
+  (`max_dt_s`), and depths that do not follow the table with `storm_table_mismatch`.
+- `result_revision` is 4. Results stored before are refused with `stale_civil_result`.

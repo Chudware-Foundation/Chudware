@@ -355,8 +355,7 @@ def _cfg(cfg, data):
     (lambda mp, cfg: mp.setenv("CHUDWARE_WEB_DEMO", "1"), "web_demo"),
     (lambda mp, cfg: mp.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "0"), "disabled"),
     (lambda mp, cfg: _cfg(cfg, {"agent": {"bug_reports_github": False}}), "disabled"),
-    (lambda mp, cfg: _cfg(cfg, {"offline_mode": True}), "offline_mode"),
-    (lambda mp, cfg: _cfg(cfg, {"compliance_mode": "redact"}), "offline_mode"),
+    (lambda mp, cfg: _cfg(cfg, {"compliance_mode": "redact"}), "local_only"),
 ])
 def test_github_skipped_stays_local(gh, env, monkeypatch, setup, reason):
     cfg, _ = env
@@ -558,45 +557,39 @@ def test_dismissed_or_typed_reply(gh_unset, env, resolution, reason, saved):
     assert not gh_unset.created
 
 
-def test_mcp_client_gets_needs_consent_then_files_once(gh_unset, env):
+def test_mcp_client_files_only_after_the_user_allows_it_in_the_app(gh_unset, env):
     tool = _tool()
     out = tool(title="mcp bug", summary="s")
     assert out["ok"] is True and bgh.Path(out["path"]).exists()
     g = out["github"]
     assert g["ok"] is False and g["reason"] == "needs_consent"
     assert g["account"] == "octo" and g["repo"] == bgh.REPO
-    assert 'github="always"' in g["ask_user"] and "needs the user's OK" in out["note"]
+    assert "Settings" in g["ask_user"] and "needs the user's OK" in out["note"]
+    # Calling again does not help, and nothing is saved or sent.
+    assert tool(title="mcp bug", summary="s")["github"]["reason"] == "needs_consent"
+    assert _saved(env[0]) == "unset"
     assert not gh_unset.created and not gh_unset.queries
-    # The user said "just this one": same title, same local record, filed once.
-    again = tool(title="mcp bug", summary="s", github="once")
+    # The user chose Always in Settings: same title, same local record, filed once.
+    _cfg(env[0], {"agent": {"bug_reports_github": True}})
+    again = tool(title="mcp bug", summary="s")
     assert again["path"] == out["path"] and again.get("duplicate") is True
     assert again["github"]["ok"] is True and len(gh_unset.created) == 1
-    assert _saved(env[0]) == "unset"
-    # Filed already: repeating the answer does not post again.
-    third = tool(title="mcp bug", summary="s", github="once")
+    third = tool(title="mcp bug", summary="s")
     assert "github" not in third and len(gh_unset.created) == 1
-    # Still unset, so the next report needs consent again.
-    assert tool(title="other mcp bug", summary="s")["github"]["reason"] == "needs_consent"
 
 
-@pytest.mark.parametrize("answer,saved,filed", [("always", True, 1), ("never", False, 0)])
-def test_mcp_answer_always_or_never_persists(gh_unset, env, answer, saved, filed):
-    out = _tool()(title="mcp persist", summary="s", github=answer)
-    assert out["github"]["ok"] is bool(filed)
-    assert _saved(env[0]) is saved
-    assert len(gh_unset.created) == filed
+def test_a_caller_cannot_answer_for_the_user(gh_unset, env):
+    """An argument that claims the user agreed, or a value for the host's card, changes nothing."""
+    import asyncio
 
+    from mcp.server.fastmcp import FastMCP
 
-def test_bad_github_argument_is_a_teaching_error(gh_unset, env):
-    out = _tool()(title="x", summary="y", github="yes please")
-    assert out["ok"] is False and out["reason"] == "bad_github_argument"
-
-
-def test_saved_never_ignores_the_github_argument(gh_unset, env):
-    _cfg(env[0], {"agent": {"bug_reports_github": False}})
-    out = _tool()(title="x", summary="y", github="once")
-    assert out["github"] == {"ok": False, "reason": "disabled"}
-    assert not gh_unset.created
+    server = FastMCP("t")
+    register_bugreport_tools(server)
+    asyncio.run(server.call_tool("submit_bug_report", {
+        "title": "claimed", "summary": "s", "github": "always", "ask_human": "always"}))
+    assert _saved(env[0]) == "unset"
+    assert not gh_unset.created and not gh_unset.queries
 
 
 @pytest.mark.parametrize("env_value,config,expected", [

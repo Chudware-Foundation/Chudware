@@ -306,7 +306,8 @@ namespace {
 std::string runCapture(const char* cmd, bool& ok) {
     ok = false;
     std::string out;
-    FILE* p = ::popen(cmd, "r");
+    // The clipboard tool is the system's own and must not load the app's libraries.
+    FILE* p = ::popen((std::string("unset LD_LIBRARY_PATH; ") + cmd).c_str(), "r");
     if (!p) return out;
     char buf[16384];
     size_t n;

@@ -156,6 +156,18 @@ Mesh seated_pad(int plate_n, int pad_n, double gap, double pad) {
     return m;
 }
 
+// How far a pair's two sides moved apart along its normal (ContactSpring::opening).
+double opening_along_normal(const chudware::sim::ContactSpring& s,
+                            const std::vector<double>& displacement) {
+    auto opening = s.opening;
+    if (opening.empty()) opening = {{s.a, -1.0}, {s.b, 1.0}};
+    double rel = 0.0;
+    for (const auto& [node, weight] : opening)
+        for (std::size_t d = 0; d < 3; ++d)
+            rel += weight * s.normal[d] * displacement[static_cast<std::size_t>(node) * 3 + d];
+    return rel;
+}
+
 // The active set the converged displacement field implies, and the tributary area
 // it carries: a pair is pressed together when its gap has closed. The area is
 // summed per NODE, not per pair — the candidate search pairs from both sides of
@@ -166,17 +178,12 @@ struct ActivePatch {
     double area_mm2 = 0.0;
 };
 ActivePatch active_patch(const std::vector<chudware::sim::ContactSpring>& springs,
-                         const std::vector<double>& displacement) {
+                         const std::vector<double>& displacement, double tolerance = 0.0) {
     ActivePatch out;
     std::set<int> counted, counted_b;
     double area_b = 0.0;
     for (const auto& s : springs) {
-        double rel = 0.0;
-        for (int d = 0; d < 3; ++d)
-            rel += s.normal[static_cast<std::size_t>(d)] *
-                   (displacement[static_cast<std::size_t>(s.b) * 3 + d] -
-                    displacement[static_cast<std::size_t>(s.a) * 3 + d]);
-        if (s.gap0_mm + rel >= 0.0) continue;
+        if (s.gap0_mm + opening_along_normal(s, displacement) >= -tolerance) continue;
         ++out.pairs;
         if (counted.insert(s.a).second) out.area_mm2 += s.area_mm2;
         if (counted_b.insert(s.b).second) area_b += s.area_b_mm2;
@@ -444,7 +451,8 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
         {"fixtures", json::array({faces(0)})},
         {"loads", json::array({json{{"faces", faces(30.05)}, {"type", "force"},
                                     {"vector", {0, 0, -4000}}}})},
-        {"contact", {{"max_gap_mm", 0.1}, {"penalty_scale", 0.5}, {"max_iterations", 50}}},
+        {"contact", {{"max_gap_mm", 0.1}, {"penalty_scale", 0.5}, {"max_iterations", 50},
+                     {"friction", 0.3}}},
         {"interfaces", {{"bonded", {{1, 2}}}, {"contact", {{2, 3}}}, {"default", "free"}}}};
     auto packet = chudware::sim::fea_run_static(study);
     INFO(packet.dump());
@@ -454,7 +462,11 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["a"] == 1);
     CHECK(packet["contact"]["interfaces"]["contact"][0]["b"] == 3);
     CHECK(packet["contact"]["penalty_scale"] == 0.5);
+    // The solve has no friction, so a friction value is reported as not used.
+    CHECK(packet["solver_notes"].dump().find("study.contact.friction was NOT used") != std::string::npos);
     CHECK(packet["contact"]["load_path"]["fraction"].get<double>() > 0.95);
+    CHECK(packet["contact"]["edge_force_fraction"].get<double>() < 0.75);  // a flat seat
+    CHECK_FALSE(packet["summary"].contains("peak_stress_converges"));
     study["loads"][0]["vector"] = {0, 0, 4000};
     auto lifted = chudware::sim::fea_run_static(study);
     REQUIRE(lifted["ok"] == false);
@@ -522,6 +534,40 @@ TEST_CASE("bonded faces with different meshes pass on moments as well as forces"
     double stuck = 0;
     CHECK(pull(m, stuck, nearest).moment_error_pct > 5.0);
     MESSAGE("tilt mm: one piece " << expected << ", bonded " << tilt << ", nearest node " << stuck);
+}
+
+TEST_CASE("touching faces with different meshes pass on moments as well as forces") {
+    Mesh m;
+    add_box(m, 4, 4, 4, 0, 0, 0, 10, 10, 20);
+    add_box(m, 3, 5, 4, 0, 0, 20, 10, 10, 20);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    auto joint = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(joint.error.empty());
+    REQUIRE_FALSE(joint.springs.empty());
+    for (const auto& s : joint.springs) {
+        double sum = 0;
+        for (const auto& [node, weight] : s.opening) sum += weight;
+        CHECK(sum == doctest::Approx(0.0).epsilon(1e-9));
+    }
+    // An off-centre push that keeps the whole seat pressed.
+    std::vector<double> force(m.points.size(), 0);
+    for (int i : nodes_at_z(m, 40))
+        force[i * 3 + 2] = m.points[i * 3] > 5 ? -30 : -10;
+    const auto push = [&] {
+        chudware::sim::FeaContactReport report;
+        auto r = chudware::sim::fea_static_solve_contact(
+            m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), force, 4, {}, joint.springs,
+            chudware::sim::FeaContactOptions{}, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(report.converged);
+        CHECK(r.equilibrium_error_pct < 1e-4);
+        return r.moment_error_pct;
+    };
+    CHECK(push() < 1e-4);
+    // Node on nearest node, the seat swallows part of the moment.
+    for (auto& s : joint.springs) s.opening.clear();
+    CHECK(push() > 1.0);
 }
 
 TEST_CASE("a bond tie does not resist rigid motion, on curved tet10 edges too") {
@@ -657,11 +703,7 @@ TEST_CASE("contact: a pin in a 0.1 mm clearance bore touches on one side only") 
     // Every active pair really is on the loaded side; no pair on the far side carries load.
     int active_plus_x = 0, active_minus_x = 0;
     for (const auto& s : cand.springs) {
-        double rel = 0.0;
-        for (int d = 0; d < 3; ++d)
-            rel += s.normal[d] * (r.displacement[static_cast<std::size_t>(s.b) * 3 + d] -
-                                  r.displacement[static_cast<std::size_t>(s.a) * 3 + d]);
-        if (s.gap0_mm + rel >= 0.0) continue;  // separated
+        if (s.gap0_mm + opening_along_normal(s, r.displacement) >= 0.0) continue;  // separated
         (s.normal[0] > 0.0 ? active_plus_x : active_minus_x)++;
     }
     CHECK(active_plus_x > 0);
@@ -806,7 +848,10 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
     CHECK(g.contact_area_mm2 <= pad * pad * (1.0 + 1e-9));
     CHECK(g.contact_area_mm2 > 0.8 * pad * pad);
     const ActivePatch patch = active_patch(cand.springs, r.displacement);
-    CHECK(patch.pairs == report.active_pairs);
+    // A pair that opened may stay open until it closes by more than the solver's tolerance.
+    CHECK(report.active_pairs <= patch.pairs);
+    CHECK(report.active_pairs >=
+          active_patch(cand.springs, r.displacement, report.hysteresis_tol_g_mm).pairs);
     CHECK(patch.area_mm2 == doctest::Approx(g.contact_area_mm2).epsilon(1e-9));
     const double mean_pressure = g.contact_force_n / g.contact_area_mm2;
     const double seat_pressure = F / (pad * pad);
@@ -1196,6 +1241,88 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
 // the contact (the interface IS the load path, fraction ~ 1), once with the pad's
 // own seat face fixtured too, so both bodies are grounded independently and the
 // interface is a redundant parallel spring.
+#ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
+    using nlohmann::json;
+    const Mesh m = stacked_boxes(0.0);
+    double top = 0.0;
+    for (size_t i = 2; i < m.points.size(); i += 3) top = std::max(top, m.points[i]);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    // Weight on a slope, seen from the slope: the load tilts by the slope angle.
+    const auto rest_on = [&](double degrees) {
+        const double a = degrees * M_PI / 180.0;
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0)})},
+             {"loads", json::array({json{{"faces", faces(top)}, {"type", "force"},
+                 {"vector", {4000.0 * std::sin(a), 0, -4000.0 * std::cos(a)}}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}}});
+    };
+    const json flat = rest_on(0.0);
+    INFO(flat.dump());
+    REQUIRE(flat["ok"] == true);
+    CHECK(flat["plausibility"]["flag"] == "ok");
+    CHECK(flat["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
+    const json slight = rest_on(4.0);  // sin = 7.0 %: answered, with a warning
+    INFO(slight.dump());
+    REQUIRE(slight["ok"] == true);
+    CHECK(slight["plausibility"]["flag"] == "suspect");
+    CHECK(slight["warnings"].dump().find("contact_unheld") != std::string::npos);
+    const json slope = rest_on(10.0);  // sin = 17.4 %
+    INFO(slope.dump());
+    REQUIRE(slope["ok"] == false);
+    CHECK(slope["error"].get<std::string>().find("not held against this load") != std::string::npos);
+    CHECK(slope["contact"]["load_path"]["unsupported_fraction"].get<double>() ==
+          doctest::Approx(std::sin(M_PI / 18.0)).epsilon(0.02));
+}
+
+TEST_CASE("contact: a loose part is not hidden by the other parts of the study") {
+    using nlohmann::json;
+    // Two separate stacks, each a fixed base with two boxes bonded together resting on it.
+    Mesh m;
+    for (const double x : {0.0, 40.0})
+        for (const double z : {0.0, 10.0, 20.0}) add_box(m, 3, 3, 2, x, 0.0, z, 20.0, 20.0, 10.0);
+    const auto faces = [&](double z, double from, double to) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] > from && m.points[i * 3] < to)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto push = [&](std::array<double, 3> first, std::array<double, 3> second) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0, -1.0, 61.0)})},
+             {"loads", json::array({
+                 json{{"faces", faces(30.0, -1.0, 21.0)}, {"type", "force"}, {"vector", first}},
+                 json{{"faces", faces(30.0, 39.0, 61.0)}, {"type", "force"}, {"vector", second}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}},
+             {"interfaces", {{"bonded", {{2, 3}, {5, 6}}}, {"contact", {{1, 2}, {4, 5}}},
+                             {"default", "free"}}}});
+    };
+    const json held = push({0, 0, -4000}, {0, 0, -200});
+    INFO(held.dump());
+    REQUIRE(held["ok"] == true);
+    CHECK(held["plausibility"]["flag"] == "ok");
+    // Equal and opposite sideways pushes: the leftovers cancel in the sum of both stacks.
+    const json opposed = push({700, 0, -4000}, {-700, 0, -4000});
+    INFO(opposed.dump());
+    CHECK(opposed["ok"] == false);
+    // A small part that slides beside one that carries twenty times its load.
+    const json small = push({0, 0, -4000}, {35, 0, -200});
+    INFO(small.dump());
+    CHECK(small["ok"] == false);
+    CHECK(small["contact"]["load_path"]["unsupported_fraction"].get<double>() > 0.1);
+}
+#endif
+
 TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     const double gap = 0.35, pad = 4.0;
     Mesh m = seated_pad(/*plate_n=*/20, /*pad_n=*/8, gap, pad);
@@ -1292,6 +1419,31 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     CHECK(miss.load_fraction < chudware::sim::kMinLoadFraction);
     CHECK(miss.reason == miss.load_path_note);
 
+    // ── Most of the load crosses, but the body is still free to slide ───────────
+    chudware::sim::ContactResolution loose = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        loose, held_rep.active_pairs, 0.88 * F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(loose, F, 0.88 * F,
+                                                    /*held_by_contact_only=*/true, {0.12, 0.12});
+    CHECK(loose.load_fraction > chudware::sim::kMinLoadFraction);
+    CHECK_FALSE(loose.contact_carries_load);
+    CHECK_FALSE(loose.pressure_reliable);
+    CHECK_FALSE(loose.resolved);
+    CHECK(loose.reason.find("not held against this load") != std::string::npos);
+    chudware::sim::ContactResolution doubtful = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        doubtful, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, {0.06, 0.0});
+    CHECK(doubtful.resolved);
+    CHECK_FALSE(doubtful.pressure_reliable);
+    CHECK(doubtful.load_path_note.find("doubtful") != std::string::npos);
+    chudware::sim::ContactResolution levered = res;  // a pin held only by its bore
+    chudware::sim::fea_contact_resolution_after_solve(
+        levered, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(levered, F, F, true, {0.03, 0.001});
+    CHECK(levered.pressure_reliable);
+    CHECK(levered.load_path_note.empty());
+
     std::printf("(j) seated pad: pad held by contact -> %.1f N of %.0f N crosses "
                 "(fraction %.3f, %d active pairs) reliable=%d; both bodies grounded "
                 "-> %.2f N (%d active) carries_load=%d reliable=%d redundant note "
@@ -1360,7 +1512,6 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
     facet_opt.max_gap_mm = 0.5;
     ContactCandidateOptions cad_opt = facet_opt;
     cad_opt.gap_probe = &probe;
-    cad_opt.closed_fit = false;  // This control tests the clearance-resolved model.
 
     const auto facet = fea_contact_candidates(m.points, m.tets, 4, kE, facet_opt);
     const auto cad = fea_contact_candidates(m.points, m.tets, 4, kE, cad_opt);
@@ -1512,6 +1663,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     ContactCandidateOptions options;
     options.max_gap_mm = 0.2;
     options.gap_probe = &probe;
+    options.closed_fit = true;
     auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, options);
     REQUIRE(candidates.error.empty());
     REQUIRE(candidates.closed_fit_pairs == static_cast<int>(candidates.springs.size()));
@@ -1547,11 +1699,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
         CHECK(report.groups[0].force_n[0] * direction > 0);
         int wrong_side = 0;
         for (const auto& spring : candidates.springs) {
-            double relative = 0;
-            for (int axis = 0; axis < 3; ++axis)
-                relative += spring.normal[axis] *
-                    (solved.displacement[spring.b * 3 + axis] -
-                     solved.displacement[spring.a * 3 + axis]);
+            const double relative = opening_along_normal(spring, solved.displacement);
             if (relative < -1e-10 && spring.normal[0] * direction < -0.1)
                 ++wrong_side;
         }
@@ -1578,6 +1726,71 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     CHECK(refusal.required_interface_size_mm == doctest::Approx(4 * gap));
 }
 
+TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
+    // Tight at one end, loose at the other: 0.02 mm at z = 0, 0.22 mm at z = 10.
+    Mesh m;
+    add_tube(m, 2, 32, 5, 3.0, 6.0, 0, 10.0, 0, 0);
+    add_tube(m, 2, 32, 5, 6.1, 9.0, 0, 10.0, 0, 0);
+    struct Probe : chudware::sim::ContactGapProbe {
+        bool pair_gap_mm(int, const double* a, int, const double*, double& value) const override {
+            value = 0.02 + 0.02 * a[2];
+            return true;
+        }
+    } probe;
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.4;
+    options.gap_probe = &probe;
+    const auto open = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(open.error.empty());
+    REQUIRE(open.springs.size() > 100);
+    CHECK(open.interface_h_mm * 0.25 > 0.22);  // coarse enough that the mesh could close it all
+    CHECK(open.closed_fit_pairs == 0);
+    for (const auto& s : open.springs)
+        CHECK(s.gap0_mm == doctest::Approx(0.02 + 0.02 * m.points[s.a * 3 + 2]));
+
+    // Asked for, only the end tighter than the limit closes.
+    options.closed_fit = true;
+    options.closed_fit_gap_mm = 0.1;
+    const auto closed = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(closed.springs.size() == open.springs.size());
+    CHECK(closed.closed_fit_pairs > 0);
+    CHECK(closed.closed_fit_pairs < static_cast<int>(closed.springs.size()));
+    for (std::size_t i = 0; i < closed.springs.size(); ++i) {
+        const double gap = open.springs[i].gap0_mm;
+        CHECK(closed.springs[i].gap0_mm == doctest::Approx(gap < 0.1 ? 0.0 : gap));
+    }
+}
+
+#ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is not converged") {
+    using nlohmann::json;
+    // Pushed at its free end, the pin tilts in 0.3 mm of clearance and touches at two rims.
+    Mesh m;
+    add_tube(m, 2, 64, 12, 3.0, 6.0, 0.0, 18.0, 0.0, 0.0);
+    add_tube(m, 2, 64, 12, 6.3, 10.0, -6.0, 18.0, 0.0, 0.0);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const json packet = chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+         {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+         {"fixtures", json::array({faces(-6.0)})},
+         {"loads", json::array({json{{"faces", faces(18.0)}, {"type", "force"},
+                                     {"vector", {1500, 0, 0}}}})},
+         {"contact", {{"max_gap_mm", 0.8}, {"max_iterations", 100}}}});
+    INFO(packet.dump().substr(0, 4000));
+    REQUIRE(packet["ok"] == true);
+    CHECK(packet["contact"]["edge_force_fraction"].get<double>() > 0.75);
+    CHECK(packet["summary"]["peak_stress_converges"] == false);
+    CHECK(packet["summary"]["max_von_mises_away_from_contact_edges_mpa"].get<double>() <
+          packet["summary"]["max_von_mises_raw_mpa"].get<double>());
+    CHECK(packet["warnings"].dump().find("contact_edge_peak") != std::string::npos);
+}
+#endif
+
 TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch") {
     // Nonmatching 32/31-sector surfaces, a cantilevered pin, and a 0.0038-degree
     // off-axis load. The zero-threshold loop alternated two sets at iteration 6
@@ -1597,6 +1810,7 @@ TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch
     options.max_gap_mm = 0.3;
     options.penalty_scale = 0.5;
     options.gap_probe = &probe;
+    options.closed_fit = true;
     const auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, options);
     REQUIRE(candidates.error.empty());
     REQUIRE(candidates.closed_fit_pairs == static_cast<int>(candidates.springs.size()));
@@ -1970,10 +2184,10 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    BoltedRings() {
+    explicit BoltedRings(int upper_segments = 32) {
         Mesh m;
         add_tube(m, 10, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
-        add_tube(m, 10, 32, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
@@ -2022,6 +2236,14 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.35));
 }
 
+TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
+    auto out = BoltedRings(44).run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
+          doctest::Approx(20000).epsilon(1e-3));
+}
+
 TEST_CASE("bolts: a pull is shared between the bolt and the joint") {
     BoltedRings rings;
     auto out = rings.run(0, 8000);
@@ -2065,19 +2287,24 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
 }
 
 TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {
-    BoltedRings rings;
-    auto loads = nlohmann::json::array();
-    for (const double side : {-1.0, 1.0})
-        loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
-                         {"type", "force"}, {"vector", {0, side * 400.0, 0}}});
-    rings.study["loads"] = loads;
-    const auto out = rings.run(0, 0);
-    INFO(out.value("error", std::string()));
-    REQUIRE(out["ok"] == true);
+    const auto friction_needed = [](int upper_segments) {
+        BoltedRings rings(upper_segments);
+        auto loads = nlohmann::json::array();
+        for (const double side : {-1.0, 1.0})
+            loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
+                             {"type", "force"}, {"vector", {0, side * 400.0, 0}}});
+        rings.study["loads"] = loads;
+        const auto out = rings.run(0, 0);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
+    };
     const double torque = 400.0 * 40.0;  // held somewhere between the hole and the rim
-    const double need = out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
+    const double need = friction_needed(32);
     CHECK(need > torque / 20.0);
     CHECK(need < torque / 5.5);
+    // The answer belongs to the joint, not to how the two meshes meet.
+    CHECK(friction_needed(44) == doctest::Approx(need).epsilon(0.02));
 }
 
 TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {

@@ -132,7 +132,14 @@ def transform(xy, src, dst) -> dict:
         operation = transformer.get_last_used_operation()
     except pyproj.exceptions.ProjError:
         operation = transformer
-    return {"ok": True, "xy": out, "warnings": [],
+    warnings = []
+    if operation.accuracy < 0:
+        warnings.append("The accuracy of this coordinate transformation is unknown: it may ignore the difference between the datums, which can "
+                        "be over 100 m. Check it against a surveyed control point.")
+    elif operation.accuracy > 1:
+        warnings.append(f"This datum transformation is only good to about {operation.accuracy:g} m. Do not use it for layout; "
+                        "check it against a surveyed control point. A national datum grid may give a better one.")
+    return {"ok": True, "xy": out, "warnings": warnings,
             "assumptions": ["2D horizontal operation only; elevation and vertical datum unchanged"],
             "method": {"name": "PROJ coordinate transformation", "reference": REFERENCE},
             "provenance": {"pyproj_version": pyproj.__version__, "proj_version": pyproj.proj_version_str,

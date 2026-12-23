@@ -334,15 +334,88 @@ def test_struct_analyze_cantilever_udl_euler_bernoulli(tmp_path):
 
 
 @_STRUCT_ENGINE
-def test_struct_check_payload_shape_and_disclaimer(tmp_path):
+def test_struct_check_beam_is_not_checked_not_passed(tmp_path):
+    """Nothing checks lateral buckling, so a lightly loaded beam is no pass and says why."""
     tools = _structural_tools()
-    r = json.loads(tools["struct_check"](_cantilever_doc(tmp_path, 2000.0, 10.0),
+    r = json.loads(tools["struct_check"](_cantilever_doc(tmp_path, 2000.0, 0.1),
                                          load_combo="DEAD_ONLY"))
-    assert r["ok"], r
+    assert r["ok"] is False and r["complete"] is False and r["passed"] is False, r
+    assert "lateral-torsional" in r["reason"], r
     assert "licensed structural engineer" in r["disclaimer"]
     row = r["results"][0]
-    assert set(row) >= {"element_id", "dc_ratio", "passed", "governing_limit"}, row
-    assert row["dc_ratio"] is not None and row["dc_ratio"] > 0, row
+    assert row["status"] == "not_checked" and row["passed"] is False, row
+    assert row["dc_ratio"] is None and row["partial_dc_ratio"] > 0, row
+
+
+@_STRUCT_ENGINE
+def test_struct_check_result_blocks_design_review_and_verify(tmp_path):
+    """The two callers that turn struct_check into a verdict do not report a pass."""
+    from services.dag import verify
+    from services.mcp import design_review_tools as review
+
+    result = json.loads(_structural_tools()["struct_check"](
+        _cantilever_doc(tmp_path, 2000.0, 0.1), load_combo="DEAD_ONLY"))
+    assert verify._check_dc_ratio_default(result) is False
+    outcome = review._invoke_tool("dc_ratio", lambda: result, {}, verify._check_dc_ratio_default)
+    assert outcome["passed"] is False
+    assert "lateral-torsional" in outcome["reason"], outcome
+    # A null ratio (not fully checked) is described as such, not as an exceeded limit.
+    detail = review._check_detail_fail("dc_ratio", result)
+    assert "not fully checked" in detail and "lateral-torsional" in detail, detail
+
+
+@_STRUCT_ENGINE
+def test_struct_check_passes_a_fully_checked_beam(tmp_path):
+    """A square tube cannot buckle sideways, so its bending check is complete."""
+    path = _cantilever_doc(tmp_path, 2000.0, 0.1)
+    doc = json.loads(Path(path).read_text())
+    doc["elements"][0].update(section_name="RHS100x100x5", material="steel_a36")
+    doc["load_cases"][0]["self_weight"] = True
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(_structural_tools()["struct_check"](path, load_combo="DEAD_ONLY"))
+    assert r["ok"] is True and r["passed"] is True and r["self_weight_included"] is True, r
+    doc["load_cases"][0]["distributed"]["w_n_per_mm"] = 20.0
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(_structural_tools()["struct_check"](path, load_combo="DEAD_ONLY"))
+    assert r["passed"] is False and r["results"][0]["status"] == "evaluated", r
+
+
+@_STRUCT_ENGINE
+def test_struct_analyze_second_order_reaches_the_solver(tmp_path):
+    r = json.loads(_structural_tools()["struct_analyze"](
+        _cantilever_doc(tmp_path, 2000.0, 0.1), load_combo="DEAD_ONLY", second_order=True))
+    assert r["ok"] is True and r["second_order"] is True, r
+
+
+@_STRUCT_ENGINE
+def test_code_check_needs_a_live_load_and_every_load(tmp_path, monkeypatch):
+    from services.mcp import code_compliance_tools as cc
+    m = _StubMCP()
+    cc.register_code_compliance_tools(m)
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    path = _cantilever_doc(tmp_path, 2000.0, 0.1)
+    r = json.loads(m.tools["code_check"](doc_path=path))
+    assert r["ok"] is False and r["rules_passed"] is False, r
+    assert "no live load" in r["reason"], r
+    doc = json.loads(Path(path).read_text())
+    doc["load_cases"].append({"kind": "live", "distributed": {"w_n_per_mm": 0.1}})
+    Path(path).write_text(json.dumps(doc))
+    assert json.loads(m.tools["code_check"](doc_path=path))["rules_passed"] is True
+    doc["load_cases"].append({"kind": "snow", "distributed": {"w_n_per_mm": 50.0}})
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(m.tools["code_check"](doc_path=path))
+    assert r["rules_passed"] is False and "snow" in r["reason"], r
+
+
+def test_code_check_post_and_fastener_never_pass():
+    from services.mcp import code_compliance_tools as cc
+    m = _StubMCP()
+    cc.register_code_compliance_tools(m)
+    r = json.loads(m.tools["code_check"](post_size="4x4", post_load_kn=20.0,
+                                         connection_type="post_base"))
+    assert r["ok"] is False and r["complete"] is False and r["rules_passed"] is False, r
+    assert [row["status"] for row in r["rule_results"]] == ["not_checked"] * 2, r
+    assert "buckling" in r["reason"], r
 
 
 def test_struct_check_incomplete_payload_is_not_success(monkeypatch):

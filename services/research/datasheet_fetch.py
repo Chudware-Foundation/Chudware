@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
-from .common import HIGH, MEDIUM, envelope, fail, is_offline, now_ts
+from .common import HIGH, MEDIUM, envelope, fail, now_ts
 
 _MAX_MD = 200_000  # cap markdown to protect the model window (matches fetch_page §3)
 
@@ -114,8 +114,6 @@ def _read_bytes(source: str) -> tuple[Optional[bytes], Optional[dict], Optional[
     """
     s = str(source).strip()
     if s.lower().startswith(("http://", "https://")):
-        if is_offline():
-            return None, fail("offline", "Offline mode blocks fetching a remote PDF; pass a local path."), None
         try:
             from services.net.safe_http import get
             r = get(s, max_bytes=32 * 1024 * 1024, idle_timeout=30.0,

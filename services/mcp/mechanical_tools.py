@@ -102,6 +102,8 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         membrane_n_per_mm: Optional[list[float]] = None,
         moment_n: Optional[list[float]] = None,
         delta_t_c: float = 0.0,
+        stress_free_c: Optional[float] = None,
+        service_c: Optional[float] = None,
         panel: Optional[dict] = None,
         custom_cards: Optional[dict] = None,
     ) -> str:
@@ -110,12 +112,15 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         List plies tool side first, each with material, angle_deg and cured thickness_mm.
         Use ud_carbon_epoxy_55, ud_eglass_epoxy_55 or ud_aramid_epoxy_55 for comparison
         only. Supply custom_cards for tested systems. Loads are [x,y,xy] resultants
-        per width (N/mm, N mm/mm). delta_t_c is uniform from the stress-free state.
-        Returns ABD, effective moduli, local face stresses, maximum-stress utilization
-        and governing limit. A panel adds stock, supplies, part_search inputs and tool
+        per width (N/mm, N mm/mm). Give stress_free_c (near the cure temperature)
+        and service_c to include cure stress, or delta_t_c, the uniform change from the stress-free state.
+        Returns ABD, effective moduli, local face stresses and failure.safety_factor, the lowest of
+        maximum stress, Tsai-Hill and Tsai-Wu. Report not_checked too: a laminate below these limits
+        can still delaminate, buckle or fail at a hole. A panel adds stock, supplies, part_search inputs and tool
         sizing. See cad_guide('composites') for the panel and custom card formats.
         """
-        params = {"plies": plies, "delta_t_c": delta_t_c, "membrane_n_per_mm": membrane_n_per_mm,
+        params = {"plies": plies, "delta_t_c": delta_t_c or None, "stress_free_c": stress_free_c,
+                  "service_c": service_c, "membrane_n_per_mm": membrane_n_per_mm,
                   "moment_n": moment_n, "panel": panel, "custom_cards": custom_cards}
         try:
             return _dumps(cb.call("composite_layup", {k: v for k, v in params.items() if v is not None}))
@@ -130,15 +135,16 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         pitch_diameter: float,
         J: float,
         I: float,
-        Ko: float = 1.0,
-        Kv: float = 1.0,
-        Ks: float = 1.0,
-        Km: float = 1.0,
-        KB: float = 1.0,
-        Cf: float = 1.0,
+        Ko: Optional[float] = None,
+        Kv: Optional[float] = None,
+        Ks: Optional[float] = None,
+        Km: Optional[float] = None,
+        KB: Optional[float] = None,
+        Cf: Optional[float] = None,
         Cp: float = 191.0,
         allowable_bending_stress: Optional[float] = None,
         allowable_contact_stress: Optional[float] = None,
+        mate_teeth: Optional[int] = None,
     ) -> str:
         """AGMA spur-gear tooth bending and contact (pitting) stress check.
 
@@ -152,18 +158,26 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
             pitch_diameter: Pitch diameter of the pinion, mm.
             J: Bending-strength geometry factor (AGMA 908; supply from charts or textbook).
             I: Contact-strength geometry factor (AGMA 908; supply from charts or textbook).
-            Ko: Overload factor (>=1.0; default 1.0 = smooth power source).
+            Ko, Kv, Ks, Km, KB, Cf: load factors. One left out counts as 1.0, the best case, and
+                is named in notes; give at least Kv and Km for a real pair.
+            Ko: Overload factor (>=1.0; 1.0 = smooth power source).
             Kv: Dynamic factor (>=1.0; accounts for pitch-line velocity error).
-            Ks: Size factor (default 1.0; enter from AGMA table for large gears).
-            Km: Load-distribution factor (>=1.0; default 1.0 for narrow, well-aligned).
-            KB: Rim-thickness factor (bending equation only; default 1.0 = solid gear).
-            Cf: Surface condition factor (contact equation only; default 1.0 normal finish).
+            Ks: Size factor (enter from AGMA table for large gears).
+            Km: Load-distribution factor (>=1.0; 1.0 only for narrow, well-aligned gears).
+            KB: Rim-thickness factor (>=1.0, bending equation only; 1.0 = solid gear).
+            Cf: Surface condition factor (contact equation only; 1.0 normal finish).
             Cp: Elastic coefficient, MPa^0.5 (default 191.0 = steel/steel, Shigley's Table 14-8).
             allowable_bending_stress: S_t (MPa) -- optional. Required for SF_bending.
             allowable_contact_stress: S_c (MPa) -- optional. Required for SF_contact.
+            mate_teeth: Teeth of the larger gear -- optional. Adds contact_ratio and
+                min_pinion_teeth (fewer and the teeth interfere) for standard 20 degree
+                full-depth teeth; without it notes say the mesh is not checked.
 
-        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact, disclaimer}.
-        SF values are null when allowable stresses are not supplied.
+        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact,
+        SF_contact_load, contact_ratio, min_pinion_teeth, notes, disclaimer}. Read notes: they
+        name interference and what is not checked (scuffing, lubricant film). SF values are null when allowable stresses are not
+        supplied. SF_contact compares stresses; SF_contact_load, its square, is the margin on load
+        and is the one to compare with SF_bending.
 
         Reference: Budynas & Nisbett, Shigley's Mechanical Engineering Design, 10th ed., Ch. 14.
         AGMA 2001-D04 (formulas are publicly described in open textbooks; this is a clean-room
@@ -180,6 +194,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                 "Ko": Ko, "Kv": Kv, "Ks": Ks, "Km": Km, "KB": KB, "Cf": Cf, "Cp": Cp,
                 "allowable_bending_stress": allowable_bending_stress,
                 "allowable_contact_stress": allowable_contact_stress,
+                "mate_teeth": mate_teeth,
             }))
         except Exception as e:
             return _err(e)
@@ -191,9 +206,10 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         Fa: float = 0.0,
         n_rpm: float = 1000.0,
         bearing_type: str = "ball",
-        X: float = 1.0,
-        Y: float = 0.0,
+        X: Optional[float] = None,
+        Y: Optional[float] = None,
         bearing_designation: str = "",
+        C0: Optional[float] = None,
     ) -> str:
         """ISO 281 rolling-element bearing L10 fatigue life estimate.
 
@@ -204,17 +220,22 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                or catalog specification. The parts catalog (bearing:ISO 15:*) carries
                geometry (bore/od/width) only -- it does NOT carry C. Do not fabricate a rating.
             Fr: Radial load, N.
-            Fa: Axial load, N (default 0).
+            Fa: Axial load, N (default 0). With an axial load, give X and Y, or C0 for a
+                deep-groove ball bearing; without them no life is returned.
             n_rpm: Shaft speed, rpm.
             bearing_type: "ball" (p=3, default) or "roller" (p=10/3).
-            X: Radial load factor (default 1.0 for pure radial).
-            Y: Axial load factor (default 0.0 for pure radial).
+            X: Radial load factor from the datasheet (not needed when Fa is 0).
+            Y: Axial load factor from the datasheet (not needed when Fa is 0).
             bearing_designation: Optional bearing designation (e.g. "6205") for reference only.
                                   Geometry is looked up for context, but C is NOT taken from
                                   the catalog -- always pass C explicitly.
+            C0: Static load rating, N, from the datasheet. For a deep-groove ball bearing X and
+                Y are then computed from Fa/C0 (ISO 281).
 
-        Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, p_exponent,
-                      bearing_designation, disclaimer}.
+        Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, X, Y, load_basis, p_exponent,
+                      bearing_designation, static_safety_factor, notes, disclaimer}. load_basis
+        says how the axial load was counted; P_equiv_N is never less than Fr. static_safety_factor
+        (C0 over the static load) is null without C0; notes say what was not checked.
 
         Reference: ISO 281:2007 (life equation); Shigley's Mechanical Engineering Design,
         10th ed., Ch. 11 (Budynas & Nisbett). Formula is published in open textbooks;
@@ -227,7 +248,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         try:
             return _dumps(cb.call("bearing_life", {
                 "C": C, "Fr": Fr, "Fa": Fa, "n_rpm": n_rpm,
-                "bearing_type": bearing_type, "X": X, "Y": Y,
+                "bearing_type": bearing_type, "X": X, "Y": Y, "C0": C0,
                 "bearing_designation": bearing_designation,
             }))
         except Exception as e:

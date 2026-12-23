@@ -113,7 +113,9 @@ scripts/testbox.py --gate                                        # full Linux ga
   ([docs/design/webview2.md](docs/design/webview2.md)).
 - GUI verification: the headless screenshot harness, `CHUDWARE_SHOT=<scenario>` under
   `xvfb-run` (set `CHUDWARE_SHOT_HEADED=1` to see a real window).
-- `requirements.txt` pins the Python runtime.
+- `requirements.txt` pins the Python runtime. After changing it or a `packaging/requirements-*.txt`,
+  run `python packaging/python_lock.py update` (needs `uv`): releases install only files whose
+  hashes are in `packaging/requirements-*.lock`.
 
 ## Releases: one-click install, everything included
 
@@ -134,8 +136,8 @@ does not know what a dependency is.
   setup by itself at the first launch, in the background and with no clicks: the copilot
   runtime and every helper program, about 3 GB to download and 11.4 GB on disk. The status bar
   shows it and can pause it (checked by `packaging/windows/check_store_package.ps1`).
-- The Linux packages do the same at the first launch, without root: about 1.4 GB to download and
-  8 GB on disk.
+- The Linux packages do the same at the first launch, without root: about 1.6 GB to download and
+  8.5 GB on disk.
 - A change that makes the app use a new outside program adds it to the lock file in the same
   change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
   Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent

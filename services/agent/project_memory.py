@@ -1,63 +1,30 @@
-"""Project-scoped OMP memory online and SQLite memory offline.
+"""Project-scoped OMP memory.
 
 OMP chooses its own backend storage under the selected project scope. Search
 results retain native IDs; local recall enforces the requested token budget.
-Unsupported online kind filters fail explicitly.
+Unsupported kind filters fail explicitly. OMP stores no kind, so ``remember`` writes it
+into the text. Only the Local and Full recall backends take notes from Chudware.
 """
 
 from __future__ import annotations
 
-import hashlib
+import json
+import logging
+import os
 import re
-import sqlite3
 import threading
 import time
+import uuid
+from contextvars import Context, copy_context
 from pathlib import Path
 from typing import Any, Mapping
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    content TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'note',
-    source TEXT NOT NULL DEFAULT '',
-    importance REAL NOT NULL DEFAULT 0.5,
-    created REAL NOT NULL,
-    accessed REAL NOT NULL,
-    content_hash TEXT NOT NULL UNIQUE
-);
-CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
-CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created DESC);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    content,
-    kind,
-    source,
-    content='memories',
-    content_rowid='id',
-    tokenize='porter unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-  INSERT INTO memories_fts(rowid, content, kind, source)
-  VALUES (new.id, new.content, new.kind, new.source);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-  INSERT INTO memories_fts(memories_fts, rowid, content, kind, source)
-  VALUES ('delete', old.id, old.content, old.kind, old.source);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-  INSERT INTO memories_fts(memories_fts, rowid, content, kind, source)
-  VALUES ('delete', old.id, old.content, old.kind, old.source);
-  INSERT INTO memories_fts(rowid, content, kind, source)
-  VALUES (new.id, new.content, new.kind, new.source);
-END;
-"""
-
-_lock = threading.RLock()
-_conns: dict[str, sqlite3.Connection] = {}
+log = logging.getLogger("chudware.project_memory")
 
 _WS_RE = re.compile(r"\s+")
+
+#: Backend -> its name in Settings. These choose for themselves what to remember.
+_OWN_CHOICE_BACKENDS = {"sharpshooter": "Decisions", "hindsight": "Hindsight"}
 
 
 def estimate_tokens(text: str) -> int:
@@ -67,67 +34,12 @@ def estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
-def memory_db_path(project_root: str | Path) -> Path:
-    root = Path(project_root).expanduser().resolve()
-    return root / ".plm" / "memory.db"
-
-
 def _normalize_content(content: str) -> str:
     return _WS_RE.sub(" ", (content or "").strip())
 
 
-def _content_hash(content: str) -> str:
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
-
-
-def _connect(project_root: str | Path) -> sqlite3.Connection:
-    path = memory_db_path(project_root)
-    key = str(path)
-    with _lock:
-        conn = _conns.get(key)
-        if conn is not None:
-            return conn
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=3000")
-            conn.execute("PRAGMA synchronous=NORMAL")
-        except sqlite3.Error:
-            pass
-        conn.executescript(_SCHEMA)
-        conn.commit()
-        _conns[key] = conn
-        return conn
-
-
-def close_all() -> None:
-    """Close cached connections (tests / shutdown)."""
-    with _lock:
-        for c in _conns.values():
-            try:
-                c.close()
-            except sqlite3.Error:
-                pass
-        _conns.clear()
-
-
-# --------------------------------------------------------------------------- Omp / offline backends
-
-
 class ProjectMemoryUnavailable(RuntimeError):
     """The online Omp memory service could not serve the request."""
-
-
-def _offline_memory(cfg: dict | None = None) -> bool:
-    """True only for the explicit offline mode that owns the SQLite fallback."""
-    try:
-        from services.agent.config import offline_enabled  # noqa: PLC0415
-
-        return offline_enabled(cfg)
-    except Exception:  # noqa: BLE001 - unreadable config is not an offline opt-in
-        return False
 
 
 def _default_host():
@@ -144,6 +56,10 @@ def _memory_call(command: str, params: dict[str, Any]) -> dict[str, Any]:
         raise ProjectMemoryUnavailable(
             f"Agent project memory unavailable: {exc}"
         ) from exc
+    return _checked(command, result)
+
+
+def _checked(command: str, result: Any) -> dict[str, Any]:
     if not isinstance(result, Mapping):
         raise ProjectMemoryUnavailable(
             f"Agent project memory returned a non-object for {command}"
@@ -152,6 +68,8 @@ def _memory_call(command: str, params: dict[str, Any]) -> dict[str, Any]:
     if out.get("ok") is False:
         reason = str(out.get("reason") or out.get("error") or "request failed")
         raise ProjectMemoryUnavailable(f"Agent project memory unavailable: {reason}")
+    if command == "memory_save" and out.get("stored") == 0:
+        raise ProjectMemoryUnavailable(str(out.get("message") or "the note was not stored"))
     return out
 
 
@@ -159,27 +77,27 @@ def _project_root(project_root: str | Path) -> str:
     return str(Path(project_root).expanduser().resolve())
 
 
-
-def _host_remember(
-    project_root: str | Path,
-    text: str,
-    kind: str,
-    source: str,
-    importance: float,
-) -> str | None:
+def _note(project_root: str | Path, content: str, kind: str, source: str,
+          importance: float) -> dict[str, Any] | None:
+    """The ``memory_save`` parameters for one note, or None when it is empty."""
+    text = _normalize_content(content)
+    if not text:
+        return None
+    kind = (kind or "note").strip()[:64] or "note"
     if kind != "note":
-        raise ProjectMemoryUnavailable("OMP memory save does not support a kind")
-    result = _memory_call(
-        "memory_save",
-        {
-            "root": _project_root(project_root),
-            "content": text,
-            "source": source,
-            "importance": importance,
-        },
-    )
-    ids = result.get("ids")
-    return ids[0] if isinstance(ids, list) and ids and isinstance(ids[0], str) else None
+        text = f"[{kind}] {text}"
+    if len(text) > 4000:
+        text = text[:3999].rstrip() + "…"
+    try:
+        imp = float(importance)
+    except (TypeError, ValueError):
+        imp = 0.5
+    return {
+        "root": _project_root(project_root),
+        "content": text,
+        "source": (source or "").strip()[:256],
+        "importance": max(0.0, min(1.0, imp)),
+    }
 
 
 def _apply_token_budget(
@@ -187,7 +105,7 @@ def _apply_token_budget(
 ) -> list[dict[str, Any]]:
     """Trim ranked *items* to *token_budget* / *limit*, rewriting ``tokens``.
 
-    Shared by both backends. The first hit is truncated rather than dropped when
+    The first hit is truncated rather than dropped when
     it alone overruns, so recall is never empty while the store has data.
     ``tokens`` is always this module's own estimate of the returned text: a
     backend-supplied count may describe untruncated text or a different
@@ -245,8 +163,157 @@ def _host_recall(
     return _apply_token_budget(out, limit, token_budget)
 
 
-def _host_stats(project_root: str | Path) -> dict[str, Any]:
-    return _memory_call("memory_status", {"root": _project_root(project_root)})
+#: Who asked, the request's context, the note and its copy on disk. Notes of different askers
+#: never mix.
+_queue: list[tuple[Any, Context, dict[str, Any], Path | None]] = []
+_queue_lock = threading.Lock()
+_saver: threading.Thread | None = None
+_failures: dict[Any, str] = {}
+
+#: How many later workers try to save a note before it is given up.
+_UNSAVED_TRIES = 3
+#: <pid of the worker that saves it>-<random>-<tries so far>
+_UNSAVED_NAME = re.compile(r"([0-9]{1,10})-([0-9a-z_]+)-([0-9]{1,3})\.(json|tmp)")
+
+
+def _unsaved_dir() -> Path:
+    from services import paths  # noqa: PLC0415
+
+    return paths.RUNTIME / "unsaved_notes"
+
+
+def _unsaved_files() -> list[tuple[Path, re.Match[str]]]:
+    return [(path, name) for path in sorted(_unsaved_dir().glob("*"))
+            if (name := _UNSAVED_NAME.fullmatch(path.name))]
+
+
+def _keep(note: dict[str, Any], transcript: str) -> Path | None:
+    """Write *note* to disk until Omp has it: a save takes many seconds, and closing the app
+    ends the worker within two. *transcript* is the file of the chat it comes from; the app
+    writes that of a new chat only after a second or so."""
+    path = _unsaved_dir() / f"{os.getpid()}-{uuid.uuid4().hex}-0.json"
+    temporary = path.with_suffix(".tmp")
+    kept = {"note": note, "transcript": transcript,
+            "transcript_seen": bool(transcript) and Path(transcript).is_file()}
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(kept), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        log.warning("Could not keep a copy of a note until it is saved: %s", exc)
+        return None
+    return path
+
+
+def _read_kept(path: Path) -> dict[str, Any]:
+    """What ``_keep`` wrote. Raises ValueError for anything else."""
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    note = kept.get("note") if isinstance(kept, dict) else None
+    if not (isinstance(note, dict) and set(note) == {"root", "content", "source", "importance"}
+            and all(isinstance(note[key], str) for key in ("root", "content", "source"))
+            and note["root"] and note["content"]
+            and type(note["importance"]) in (int, float) and 0 <= note["importance"] <= 1
+            and isinstance(kept.get("transcript"), str)
+            and isinstance(kept.get("transcript_seen"), bool)):
+        raise ValueError("not a kept note")
+    return kept
+
+
+def _takes_no_notes() -> bool:
+    from services.agent.config import memory_backend, memory_learn_enabled  # noqa: PLC0415
+
+    return memory_backend() in ("off", *_OWN_CHOICE_BACKENDS) or not memory_learn_enabled()
+
+
+def drop_unwanted() -> None:
+    """Delete the kept notes the user no longer wants: Project memory or learning was turned
+    off, or their chat was deleted. A note whose file is gone is not saved any more."""
+    from services.agent.ledger import chat_deleted  # noqa: PLC0415
+
+    files = _unsaved_files()
+    if not files:
+        return
+    unwanted = _takes_no_notes()
+    for path, name in files:
+        try:
+            if not unwanted:
+                if name[4] == "tmp":
+                    continue
+                kept = _read_kept(path)
+                if not kept["transcript_seen"] or not chat_deleted(path, Path(kept["transcript"])):
+                    continue
+            path.unlink(missing_ok=True)
+        except (OSError, ValueError, RecursionError):
+            continue  # being written or claimed; save_unsaved deletes a damaged one
+
+
+def save_unsaved() -> None:
+    """Save the notes an earlier worker was ended too soon to save. Call once, at worker start.
+
+    One that Omp had stored after all is not doubled: Omp keeps one entry for the same text.
+    """
+    from services.agent.ledger import chat_deleted  # noqa: PLC0415
+    from services.sim.jobs import pid_alive  # noqa: PLC0415
+
+    drop_unwanted()
+    for path, name in _unsaved_files():
+        pid, tries = int(name[1]), int(name[3])
+        try:
+            if pid != os.getpid() and pid_alive(pid):
+                continue  # that worker is saving it
+            if name[4] == "tmp":
+                path.unlink()  # it ended while writing the note
+                continue
+            if tries >= _UNSAVED_TRIES:
+                path.unlink()
+                log.warning("Gave up saving a note to project memory after %d tries", tries)
+                continue
+            # Of several workers that start together, the one that renames it saves it.
+            mine = path.rename(path.with_name(f"{os.getpid()}-{name[2]}-{tries + 1}.json"))
+        except OSError:
+            continue
+        try:
+            kept = _read_kept(mine)
+            if kept["transcript"] and chat_deleted(mine, Path(kept["transcript"])):
+                mine.unlink()
+                continue
+        except OSError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - never let one file hold up the others
+            log.warning("Deleted a damaged unsaved note (%s): %s", type(exc).__name__, mine.name)
+            mine.unlink(missing_ok=True)
+            continue
+        _enqueue((None, False), kept["note"], mine)
+
+
+def watch_unsaved() -> None:
+    """Save what an earlier worker left, then keep deleting unwanted notes within seconds."""
+    try:
+        save_unsaved()
+    except Exception as exc:  # noqa: BLE001 - the notes stay for the next start
+        log.warning("The last session's unsaved notes were not saved: %s", exc)
+
+    def watch() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                drop_unwanted()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Could not check the unsaved notes: %s", exc)
+
+    threading.Thread(target=watch, name="unsaved-notes", daemon=True).start()
+
+
+def _enqueue(asker: Any, note: dict[str, Any], copy: Path | None) -> str:
+    """Queue *note* for the background thread; return an earlier failure not yet reported."""
+    global _saver
+    with _queue_lock:
+        _queue.append((asker, copy_context(), note, copy))
+        failure = _failures.pop(asker, "")
+        if _saver is None:
+            _saver = threading.Thread(target=_save_queued, name="project-memory", daemon=True)
+            _saver.start()
+    return failure
 
 
 def remember(
@@ -256,62 +323,77 @@ def remember(
     kind: str = "note",
     source: str = "",
     importance: float = 0.5,
-) -> int | str | None:
-    """Insert a project memory, returning its backend ID (or None if empty).
+    transcript: str = "",
+) -> str:
+    """Save a note in the background; return where it stands, for the caller to report:
+    "saving" with any earlier failure, or "not copied" with the reason.
 
-    Online calls have one authority: the process-global Omp service.
-    Explicit offline mode uses the deterministic project-local SQLite store.
+    A save starts an Omp process, so notes that arrive while one is being saved share the
+    next process. A failed save is logged and reported by the next call. When the worker ends
+    before the save does, the next worker saves the note (``save_unsaved``), unless the user
+    turned notes off or deleted the chat, whose file is *transcript* (``drop_unwanted``).
     """
-    text = _normalize_content(content)
-    if not text:
-        return None
-    if len(text) > 4000:
-        text = text[:3999].rstrip() + "…"
-    kind = (kind or "note").strip()[:64] or "note"
-    source = (source or "").strip()[:256]
+    from services.agent import request_context  # noqa: PLC0415
+    from services.agent.config import memory_backend  # noqa: PLC0415
+
+    backend = memory_backend()
+    if backend in _OWN_CHOICE_BACKENDS:
+        return (f"not copied: with Project memory set to {_OWN_CHOICE_BACKENDS[backend]}, "
+                "the Copilot chooses what to remember")
+    note = _note(project_root, content, kind, source, importance)
+    if note is None:
+        return "not copied: no text"
+    delegate = "control_delegate" in request_context.current_context()
+    # The next worker saves a kept note as the desktop user, so never keep one of a cell or of a
+    # delegate, whose notes are refused.
+    copy = None if delegate or request_context.in_cell() else _keep(note, transcript)
+    failure = _enqueue((request_context.owner_key(), delegate), note, copy)
+    return f"saving; an earlier note was not saved: {failure}" if failure else "saving"
+
+
+def _save_queued() -> None:
+    global _saver
     try:
-        imp = float(importance)
-    except (TypeError, ValueError):
-        imp = 0.5
-    imp = max(0.0, min(1.0, imp))
-
-    if not _offline_memory():
-        return _host_remember(project_root, text, kind, source, imp)
-    now = time.time()
-    h = _content_hash(text)
-    conn = _connect(project_root)
-    with _lock:
-        row = conn.execute(
-            "SELECT id FROM memories WHERE content_hash = ?", (h,)
-        ).fetchone()
-        if row is not None:
-            conn.execute(
-                "UPDATE memories SET accessed = ?, importance = MAX(importance, ?) WHERE id = ?",
-                (now, imp, int(row["id"])),
-            )
-            conn.commit()
-            return int(row["id"])
-        cur = conn.execute(
-            "INSERT INTO memories (content, kind, source, importance, created, accessed, content_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (text, kind, source, imp, now, now, h),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
+        while True:
+            with _queue_lock:
+                if not _queue:
+                    _saver = None
+                    return
+                asker, context, first, _ = _queue[0]
+                batch = [(note, copy) for who, _, note, copy in _queue
+                         if (who, note["root"]) == (asker, first["root"])]
+                _queue[:] = [entry for entry in _queue
+                             if (entry[0], entry[2]["root"]) != (asker, first["root"])]
+            reason = _save(context, batch)
+            if reason:
+                log.warning("Notes were not saved to project memory: %s", reason)
+                with _queue_lock:
+                    _failures[asker] = reason
+    finally:
+        with _queue_lock:
+            if _saver is threading.current_thread():
+                _saver = None  # ended by an error: the next note starts another
 
 
-def _fts_query(raw: str) -> str:
-    """Build a safe FTS5 query from free text (OR of quoted tokens)."""
-    toks = re.findall(r"[A-Za-z0-9_./+-]{2,}", raw or "")
-    if not toks:
-        return ""
-    # Cap token count; quote each to avoid FTS operators.
-    parts = []
-    for t in toks[:12]:
-        safe = t.replace('"', "")
-        if safe:
-            parts.append(f'"{safe}"')
-    return " OR ".join(parts)
+def _save(context: Context, batch: list[tuple[dict[str, Any], Path | None]]) -> str:
+    """Save one project's notes; return why one was not saved, or ""."""
+    reason = ""
+    try:
+        drop_unwanted()
+        batch = [(note, copy) for note, copy in batch if copy is None or copy.exists()]
+        if not batch:
+            return ""
+        results = context.run(_default_host().memory_calls, "memory_save", [note for note, _ in batch])
+        for result, (_, copy) in zip(results, batch):
+            if copy is not None:  # an answer, saved or refused; without one the copy stays
+                copy.unlink(missing_ok=True)
+            try:
+                _checked("memory_save", result)
+            except ProjectMemoryUnavailable as exc:
+                reason = str(exc)
+    except Exception as exc:  # noqa: BLE001 - host/process boundary
+        reason = str(exc) or type(exc).__name__
+    return reason
 
 
 def recall(
@@ -338,71 +420,7 @@ def recall(
     except (TypeError, ValueError):
         token_budget = 400
 
-    if not _offline_memory():
-        return _host_recall(project_root, q, limit, token_budget, kind)
-
-    path = memory_db_path(project_root)
-    if not path.is_file():
-        return []
-
-    fts_q = _fts_query(q)
-    conn = _connect(project_root)
-    rows: list[sqlite3.Row] = []
-    with _lock:
-        try:
-            if fts_q:
-                sql = (
-                    "SELECT m.id, m.content, m.kind, m.source, m.importance, "
-                    "bm25(memories_fts) AS score "
-                    "FROM memories_fts "
-                    "JOIN memories m ON m.id = memories_fts.rowid "
-                    "WHERE memories_fts MATCH ? "
-                )
-                args: list[Any] = [fts_q]
-                if kind:
-                    sql += "AND m.kind = ? "
-                    args.append(kind)
-                sql += "ORDER BY score LIMIT ?"
-                args.append(limit * 3)  # over-fetch then budget-trim
-                rows = list(conn.execute(sql, args).fetchall())
-            if not rows:
-                # Fallback: recent high-importance notes (no match).
-                sql = (
-                    "SELECT id, content, kind, source, importance, "
-                    "(-importance) AS score FROM memories "
-                )
-                args = []
-                if kind:
-                    sql += "WHERE kind = ? "
-                    args.append(kind)
-                sql += "ORDER BY importance DESC, accessed DESC LIMIT ?"
-                args.append(limit)
-                rows = list(conn.execute(sql, args).fetchall())
-            # Touch accessed for returned candidates (before budget trim uses same set).
-            ids = [int(r["id"]) for r in rows[:limit]]
-            if ids:
-                now = time.time()
-                conn.executemany(
-                    "UPDATE memories SET accessed = ? WHERE id = ?",
-                    [(now, i) for i in ids],
-                )
-                conn.commit()
-        except sqlite3.Error:
-            return []
-
-    candidates = [
-        {
-            "id": int(r["id"]),
-            "content": str(r["content"] or ""),
-            "kind": str(r["kind"] or "note"),
-            "source": str(r["source"] or ""),
-            "importance": float(r["importance"] or 0.5),
-            "score": float(r["score"] or 0.0),
-            "tokens": 0,
-        }
-        for r in rows
-    ]
-    return _apply_token_budget(candidates, limit, token_budget)
+    return _host_recall(project_root, q, limit, token_budget, kind)
 
 
 def format_for_context(
@@ -420,25 +438,8 @@ def format_for_context(
 
 
 def stats(project_root: str | Path) -> dict[str, Any]:
-    """Return project-scoped counts from Omp or the explicit offline store."""
-    if not _offline_memory():
-        return _host_stats(project_root)
-    path = memory_db_path(project_root)
-    if not path.is_file():
-        return {"path": str(path), "count": 0, "exists": False}
-    conn = _connect(project_root)
-    with _lock:
-        try:
-            n = int(conn.execute("SELECT COUNT(*) AS n FROM memories").fetchone()["n"])
-            kinds = {
-                str(r["kind"]): int(r["n"])
-                for r in conn.execute(
-                    "SELECT kind, COUNT(*) AS n FROM memories GROUP BY kind"
-                ).fetchall()
-            }
-        except sqlite3.Error:
-            return {"path": str(path), "count": 0, "exists": True}
-    return {"path": str(path), "count": n, "exists": True, "kinds": kinds}
+    """Return project-scoped counts from Omp."""
+    return _memory_call("memory_status", {"root": _project_root(project_root)})
 
 
 def resolve_project_root(

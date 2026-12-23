@@ -91,7 +91,10 @@ class TestMaybeCapture(unittest.TestCase):
                     "memory_learn": True,
                 },
             }
-            with mock.patch.object(pm, "_offline_memory", return_value=True):
+            host = mock.Mock()
+            host.memory_calls.return_value = [{"stored": 1}]
+            with mock.patch.object(pm, "_default_host", return_value=host), \
+                    mock.patch("services.agent.config.memory_backend", return_value="mnemopi"):
                 out = maybe_capture_after_turn(
                     request="make a flange",
                     result=_R(),
@@ -99,13 +102,13 @@ class TestMaybeCapture(unittest.TestCase):
                     project_root=str(root),
                     cfg=cfg,
                 )
-                self.assertTrue(out.get("ok"), out)
-                hits = pm.recall(root, "auto-learn flange", limit=5, token_budget=500)
-            pm.close_all()  # Windows cannot delete the folder while its database is open
-            self.assertTrue(
-                any("[auto-learn]" in (h.get("content") or "") for h in hits),
-                hits,
-            )
+                if (saver := pm._saver) is not None:
+                    saver.join(10)
+            self.assertTrue(out.get("ok"), out)
+            command, (saved,) = host.memory_calls.call_args.args
+            self.assertEqual((command, saved["source"]), ("memory_save", "autolearn"))
+            self.assertIn("[auto-learn]", saved["content"])
+            self.assertIn("built a flange", saved["content"])
 
 
 class TestPromptPreview(unittest.TestCase):

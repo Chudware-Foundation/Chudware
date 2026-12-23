@@ -170,3 +170,63 @@ TEST_CASE("Bad configurations fail at the RPC boundary instead of silently retur
         CHECK_FALSE(r.contains("max_utilization"));
     }
 }
+
+TEST_CASE("Combined stress is judged by the lowest of three criteria, Kaw's 60 degree lamina") {
+    // Kaw, Mechanics of Composite Materials, 2nd ed., Table 2.1 and Examples 2.17 to 2.20:
+    // stress (2S, -3S, 4S) on a 60 degree graphite/epoxy lamina fails at S = 16.33 (maximum
+    // stress), 16.06 (Tsai-Hill with the compressive Y) and 22.39 MPa (Tsai-Wu).
+    json card = run({{"plies", {ply()}}})["materials"]["ud_carbon_epoxy_55"];
+    card.erase("key");
+    card.erase("url");
+    card["mechanical"].update({{"E1_mpa", 181000}, {"E2_mpa", 10300}, {"nu12", .28}, {"G12_mpa", 7170},
+                               {"Xt_mpa", 1500}, {"Xc_mpa", 1500}, {"Yt_mpa", 40}, {"Yc_mpa", 246},
+                               {"S12_mpa", 68}});
+    const auto r = run({{"plies", {ply(60, 1, "kaw")}}, {"custom_cards", {{"kaw", card}}},
+                        {"membrane_n_per_mm", {2, -3, 4}}});
+    const auto& criteria = r["failure"]["criteria"];
+    CHECK(criteria["max_stress"]["safety_factor"].get<double>() == Approx(16.33).epsilon(.001));
+    CHECK(criteria["tsai_hill"]["safety_factor"].get<double>() == Approx(16.06).epsilon(.001));
+    CHECK(criteria["tsai_wu"]["safety_factor"].get<double>() == Approx(22.39).epsilon(.001));
+    CHECK(r["failure"]["governing"]["criterion"] == "tsai_hill");
+    CHECK(r["failure"]["safety_factor"] == criteria["tsai_hill"]["safety_factor"]);
+}
+
+TEST_CASE("A ply below every single limit still fails under combined stress") {
+    // Tsai-Hill by hand: (35/40)^2 + (60/70)^2 = 1.50, so the load factor is 1/sqrt(1.50) = 0.816.
+    const auto r = run({{"plies", {ply()}}, {"membrane_n_per_mm", {0, 35, 60}}});
+    CHECK(r["max_utilization"].get<double>() == Approx(.875));
+    CHECK(r["limit_reached"] == true);
+    CHECK(r["verdict"] == "limit_reached");
+    CHECK(r["failure"]["criteria"]["tsai_hill"]["safety_factor"].get<double>() ==
+          Approx(1 / std::sqrt(.765625 + 36. / 49)));
+}
+
+TEST_CASE("The safety factor scales the loads and leaves cure stress in place") {
+    json q = json::array();
+    for (double a : {0, 45, -45, 90, 90, -45, 45, 0}) q.push_back(ply(a, .125));
+    json input = {{"plies", q}, {"membrane_n_per_mm", {100, 0, 0}}};
+    auto r = run(input);
+    // First-ply loads from a separate laminate program that rotates the stiffness tensor.
+    CHECK(r["failure"]["criteria"]["max_stress"]["safety_factor"].get<double>() == Approx(2.192).epsilon(.001));
+    CHECK(r["failure"]["criteria"]["tsai_wu"]["safety_factor"].get<double>() == Approx(2.013).epsilon(.001));
+    CHECK(r["warnings"][0].get<std::string>().find("Cure stress") == 0);
+    CHECK(r["verdict"] == "below_checked_limits");
+    CHECK(r["not_checked"].size() >= 9);
+    input["delta_t_c"] = -100;
+    r = run(input);
+    CHECK(r["failure"]["criteria"]["max_stress"]["safety_factor"].get<double>() == Approx(.700).epsilon(.002));
+    CHECK(r["failure"]["criteria"]["tsai_wu"]["safety_factor"].get<double>() == Approx(.617).epsilon(.002));
+    CHECK(r["limit_reached"] == true);
+    // The same change as two temperatures, with the share that cooling alone uses.
+    input.erase("delta_t_c");
+    input["stress_free_c"] = 120;
+    input["service_c"] = 20;
+    const auto cured = run(input);
+    CHECK(cured["failure"] == r["failure"]);
+    CHECK(cured["cure"]["load_index"].get<double>() > .5);
+    CHECK(cured["warnings"][0].get<std::string>().find("temperature change alone") != std::string::npos);
+    r = run({{"plies", q}});
+    CHECK(r["warnings"][0].get<std::string>().find("cooling this stack by 100 C") != std::string::npos);
+    CHECK(r["verdict"] == "no_load");
+    CHECK(r["failure"]["safety_factor"].is_null());
+}

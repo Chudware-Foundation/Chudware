@@ -280,13 +280,13 @@ def test_explicit_offline_helper_binds_only_offline_safe_provider(monkeypatch):
     from services.agent.providers.omp_provider import helper_provider
 
     bound = MockProvider(["offline repair"])
-    monkeypatch.setattr(agent_config, "load_config", lambda: {"offline_mode": True})
+    monkeypatch.setattr(agent_config, "load_config", lambda: {"compliance_mode": "local_only"})
     monkeypatch.setattr(agent_config, "get_provider", lambda **kwargs: bound)
     monkeypatch.setattr(agent_config, "provider_offline_safe", lambda provider: provider is bound)
     assert helper_provider("fixer").complete("", []) == "offline repair"
 
     monkeypatch.setattr(agent_config, "provider_offline_safe", lambda provider: False)
-    with pytest.raises(agent_config.OfflineModeError):
+    with pytest.raises(agent_config.LocalModelOnlyError):
         helper_provider("fixer")
 
 

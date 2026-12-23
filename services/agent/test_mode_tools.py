@@ -404,11 +404,16 @@ class TestModeOptionsFromMapping:
 
 
 class TestAdvisorEnabled:
-    def test_default_true(self, monkeypatch):
+    def test_default_off(self, monkeypatch):
         monkeypatch.delenv("CHUDWARE_ADVISOR", raising=False)
-        # Empty agent block → default True
-        assert agent_config.advisor_enabled({"agent": {}}) is True
-        assert agent_config.advisor_enabled({}) is True
+        assert agent_config.advisor_enabled({"agent": {}}) is False
+        assert agent_config.advisor_enabled({}) is False
+        assert agent_config.get_advisor_preference({}) == "off"
+
+    def test_enabled_without_a_level_is_not_off(self, monkeypatch):
+        monkeypatch.delenv("CHUDWARE_ADVISOR", raising=False)
+        cfg = {"agent": {"advisor": True}}
+        assert agent_config.get_advisor_preference(cfg) == "encourage"
 
     def test_config_false(self, monkeypatch):
         monkeypatch.delenv("CHUDWARE_ADVISOR", raising=False)
@@ -427,7 +432,7 @@ class TestAdvisorEnabled:
         assert agent_config.advisor_enabled({"agent": {"advisor": False}}) is True
 
     def test_default_constant(self):
-        assert agent_config.DEFAULT_ADVISOR is True
+        assert agent_config.DEFAULT_ADVISOR is False
         assert agent_config.ADVISOR_KEY == "advisor"
 
 

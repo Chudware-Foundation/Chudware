@@ -1,5 +1,12 @@
-# Build, sign and publish a release when a `v*` tag is pushed.
-# vA.B.C-store.N builds only the Store upload for A.B.C, without a GitHub Release.
+# Build and sign a release when a `v*` tag is pushed. The tag decides what comes of it:
+#
+#   vA.B.C               a draft GitHub Release, public once the owner publishes it by hand
+#   vA.B.C-beta.N, -rc.N a public GitHub prerelease
+#   vA.B.C-store.N       only the Store upload for A.B.C, without a GitHub Release
+#   vA.B.C-rehearsal.N   everything a vA.B.C tag does, but nothing leaves the run: no
+#                        attestations and no GitHub Release, only workflow artifacts
+#
+# Any other tag stops in the first job, and only this repository publishes, never a fork.
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
@@ -7,7 +14,7 @@
 #   windows-installers  install, start, use and uninstall Setup.exe and the MSI on clean machines
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   wait for linux-gate/windows-gate on the commit, then signed update
-#             manifests, SHA256SUMS and the GitHub Release
+#             manifests, SHA256SUMS and the GitHub Release (a draft for vA.B.C)
 #
 # Every payload carries a manifest signed with the Ed25519 release key
 # (secret CHUDWARE_RELEASE_SIGNING_KEY, or the same seed under its earlier name
@@ -38,7 +45,7 @@ on:
       skip-checks:
         # For the owner when the builds are good and a release cannot wait: a failing
         # checkpoint gate or installer check then gets fixed in the next release.
-        description: Publish without waiting for the checkpoint gates or running the installer checks
+        description: Finish without waiting for the checkpoint gates or running the installer checks
         type: boolean
         default: false
 
@@ -73,7 +80,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
-      prerelease: ${{ steps.plan.outputs.prerelease }}
+      publish: ${{ steps.plan.outputs.publish }}
       commit: ${{ steps.plan.outputs.commit }}
       installer-checks: ${{ steps.installer-checks.outputs.run }}
     steps:
@@ -95,41 +102,50 @@ jobs:
           STORE_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}
         run: |
           set -euo pipefail
-          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::tag ${TAG} is not v<major>.<minor>.<patch>[-<prerelease>]"
-            exit 1
-          fi
+          # publish=true is what allows attestations and a GitHub Release. Only the two exact
+          # forms below set it, so a mistyped tag publishes nothing.
+          number='(0|[1-9][0-9]*)'
+          core="${number}\.${number}\.${number}"
           version="${TAG#v}"
-          if [[ "${version}" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-store\.[1-9][0-9]*$ ]]; then
-            version="${BASH_REMATCH[1]}"
-            channel=store prerelease=false
+          publish=false
+          if [[ "${TAG}" =~ ^v${core}$ ]]; then
+            channel=stable publish=true
+          elif [[ "${TAG}" =~ ^v${core}-(beta|rc)\.[1-9][0-9]*$ ]]; then
+            channel=beta publish=true
+          elif [[ "${TAG}" =~ ^v${core}-rehearsal\.[1-9][0-9]*$ ]]; then
+            channel=rehearsal
+          elif [[ "${TAG}" =~ ^v${core}-store\.[1-9][0-9]*$ ]]; then
+            version="${version%%-*}"
+            channel=store
             if [[ -z "$STORE_NAME" || -z "$STORE_PUBLISHER" || -z "$STORE_DISPLAY_NAME" ]]; then
               echo "::error::Set the three MS_STORE_ identity variables before a Store build"
               exit 1
             fi
-          elif [[ "${version}" == *-* ]]; then
-            channel=beta prerelease=true
           else
-            channel=stable prerelease=false
+            echo "::error::tag ${TAG} is not vA.B.C, vA.B.C-beta.N, vA.B.C-rc.N, vA.B.C-store.N or vA.B.C-rehearsal.N"
+            exit 1
+          fi
+          if [[ "${GITHUB_REPOSITORY}" != Chudware-Foundation/Chudware ]]; then
+            publish=false
           fi
           {
             echo "tag=${TAG}"
             echo "version=${version}"
             echo "channel=${channel}"
-            echo "prerelease=${prerelease}"
+            echo "publish=${publish}"
             echo "commit=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing ${version} (${channel}) from $(git rev-parse HEAD)"
+          echo "Building ${version} (${channel}, publish=${publish}) from $(git rev-parse HEAD)"
 
-      # The clean-machine installer checks (installer-check.yml) add about 15 minutes before
-      # publish and rarely find anything the release jobs' own tests miss. The repository
-      # variable RELEASE_INSTALLER_CHECKS picks: auto (default) runs them only when the
-      # installers themselves changed since the last published release, always, or never.
+      # The clean-machine installer checks (installer-check.yml) run for every release: they
+      # are the only ones that use the app as a new user gets it. The repository variable
+      # RELEASE_INSTALLER_CHECKS picks: always (default), auto runs them only when the
+      # installers themselves changed since the last published release, or never.
       - name: Decide whether to run the installer checks
         id: installer-checks
         shell: bash
         env:
-          MODE: ${{ inputs.skip-checks && 'never' || vars.RELEASE_INSTALLER_CHECKS || 'auto' }}
+          MODE: ${{ inputs.skip-checks && 'never' || vars.RELEASE_INSTALLER_CHECKS || 'always' }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -138,7 +154,7 @@ jobs:
           if [[ "${CHANNEL}" == store ]]; then
             reason="Store builds are checked by store-check.yml instead"
           elif [[ "${MODE}" == always ]]; then
-            run=true reason="RELEASE_INSTALLER_CHECKS=always"
+            run=true reason="they run for every release"
           elif [[ "${MODE}" == never ]]; then
             reason="RELEASE_INSTALLER_CHECKS=never"
           elif [[ "${MODE}" != auto ]]; then
@@ -152,7 +168,7 @@ jobs:
             else
               changed="$(git diff --name-only "refs/tags/${last}" HEAD -- \
                 packaging/windows services/installer packaging/python-runtime.lock.json \
-                packaging/requirements-sidecar.txt .github/workflows/installer-check.yml)"
+                packaging/requirements-runtime.lock .github/workflows/installer-check.yml)"
               if [[ -n "${changed}" ]]; then
                 run=true reason="the installers changed since ${last}: $(echo "${changed}" | head -5 | paste -sd, -)"
               else
@@ -163,7 +179,8 @@ jobs:
           echo "run=${run}" >> "$GITHUB_OUTPUT"
           echo "Installer checks: ${run} (${reason})" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # publish refuses to replace a release; say so before the builds, not after them.
+      # publish refuses to replace a release; say so before the builds, not after them. This
+      # job's read-only token cannot see a draft: for that one, only publish's own check stops.
       - name: Stop if the release already exists
         shell: bash
         env:
@@ -194,9 +211,14 @@ jobs:
       # grants nothing beyond the unprivileged runner account.
       options: --init --shm-size=4g --privileged
     timeout-minutes: 330
+    permissions:
+      contents: read
+      id-token: write      # the build attestation: proves to Sigstore which run is asking
+      attestations: write  # and stores it with the repository
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
-      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      # A rehearsal goes through the finalizer as the stable release it stands in for.
+      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel == 'rehearsal' && 'stable' || needs.plan.outputs.channel }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
       RELEASE_PLATFORM: linux
       RELEASE_ARCH: x86_64
@@ -241,8 +263,7 @@ jobs:
           # --clear: a self-hosted runner can leave an emptied venv skeleton behind, which
           # makes ensurepip believe pip is already installed.
           python3.14 -m venv --clear "${venv}"
-          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-compile \
-            -r requirements.txt -r packaging/requirements-release.txt
+          "${venv}/bin/python" packaging/python_lock.py install --tools
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
       # The runner mounts its tool directory into each container. RUNNER_TEMP is
@@ -309,13 +330,13 @@ jobs:
           cp "${RUNNER_TEMP}/test-results/"* "${out}/"
           mkdir -p "${out}/packaging"
           cp CMakePresets.json "${out}/CMakePresets.json"
-          cp packaging/requirements-release.txt packaging/requirements-sidecar.txt \
+          cp packaging/requirements-runtime.lock packaging/requirements-tools.lock \
             packaging/python-runtime.lock.json "${out}/packaging/"
           python3 - "${out}" <<'PY'
           import hashlib, json, os, pathlib, sys
           root = pathlib.Path(sys.argv[1])
-          names = ('CMakePresets.json', 'packaging/requirements-release.txt',
-                   'packaging/requirements-sidecar.txt', 'packaging/python-runtime.lock.json',
+          names = ('CMakePresets.json', 'packaging/requirements-runtime.lock',
+                   'packaging/requirements-tools.lock', 'packaging/python-runtime.lock.json',
                    'test-results.json', 'core-junit.xml', 'host-junit.xml', 'core-ctest.log', 'host-ctest.log')
           handoff = {
               'schema': 'chudware-offline-handoff-v1',
@@ -441,6 +462,26 @@ jobs:
           done
           ls -l "${dist}"
 
+      # After the packages, from the tree they were made of. publish attaches it to the release.
+      - name: Write the parts list (SBOM)
+        run: |
+          "${CHUDWARE_RELEASE_PYTHON}" packaging/generate_sbom.py --payload "${APPDIR}" \
+            --platform linux-x86_64 --version "${RELEASE_VERSION}" \
+            --out "${RUNNER_TEMP}/dist/Chudware-${RELEASE_VERSION}-linux-x86_64.cdx.json"
+
+      # Says which commit, workflow and machine made these files, signed with a certificate
+      # GitHub issues to this run. It goes to the repository's attestations and Sigstore's
+      # public log, so it stays even when the release is never published.
+      - name: Attest the Linux packages
+        if: needs.plan.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.package.outputs.dist }}/*.AppImage
+            ${{ steps.package.outputs.dist }}/*.deb
+            ${{ steps.package.outputs.dist }}/*.rpm
+            ${{ steps.package.outputs.dist }}/*.cdx.json
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -449,6 +490,7 @@ jobs:
             ${{ steps.package.outputs.dist }}/*.AppImage
             ${{ steps.package.outputs.dist }}/*.deb
             ${{ steps.package.outputs.dist }}/*.rpm
+            ${{ steps.package.outputs.dist }}/*.cdx.json
           if-no-files-found: error
           retention-days: 3
 
@@ -489,6 +531,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write      # the build attestation: proves to Sigstore which run is asking
+      attestations: write  # and stores it with the repository
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
@@ -585,7 +629,7 @@ jobs:
           python -m venv --clear $venv
           $python = Join-Path $venv 'Scripts\python.exe'
           # This environment only runs the build; compiling all of it took two minutes.
-          & $python -m pip install --disable-pip-version-check --no-compile -r requirements.txt -r packaging/requirements-release.txt
+          & $python packaging\python_lock.py install --tools
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Seed the pinned ONNX Runtime archive
@@ -692,13 +736,17 @@ jobs:
             -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" -Version $env:RELEASE_VERSION
 
       - name: Collect the programs for signing
-        # Only Chudware's own. Third-party DLLs ship as their authors built them.
+        # Only Chudware's own, and the one CEF file its launcher checks. Other third-party
+        # DLLs ship as their authors built them.
         if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         run: |
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-programs'
           New-Item -ItemType Directory -Force -Path $unsigned | Out-Null
-          foreach ($name in 'chudware.exe', 'chudware-hostd.exe', 'chudware_cef_helper.exe',
+          # chudware.exe starts only when it, chudware.dll and chrome_elf.dll are all signed
+          # with the same certificate, or none of them is (docs/design/cef_webview.md).
+          foreach ($name in 'chudware.exe', 'chudware.dll', 'chudware_cef_helper.dll',
+                            'chrome_elf.dll', 'chudware-hostd.exe',
                             'chudware-shape-build-worker.exe',
                             'chudware-update-helper.exe', 'chudware-uninstall-helper.exe',
                             'libchudware.dll', 'libchudware_3dm.dll') {
@@ -797,6 +845,20 @@ jobs:
           & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_sidecars.py `
             --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware')
 
+      - name: Start the copilot again and again
+        timeout-minutes: 30
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_copilot.py `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware') --starts 40
+
+      - name: Write the parts list (SBOM)
+        if: needs.plan.outputs.channel != 'store'
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\generate_sbom.py `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware') `
+            --platform windows-x86_64 --version $env:RELEASE_VERSION `
+            --out (Join-Path $env:RUNNER_TEMP "dist/Chudware-$env:RELEASE_VERSION-windows-x86_64.cdx.json")
+
       # Only the store channel's payload is free of CEF, so no other channel may go to the Store.
       - name: Build the Microsoft Store MSIX
         if: needs.plan.outputs.channel == 'store'
@@ -860,6 +922,16 @@ jobs:
             Copy-Item -LiteralPath $replacement -Destination $dist -Force
           }
 
+      # After code signing, which changes the files.
+      - name: Attest the Windows installers
+        if: needs.plan.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/Chudware-Setup-*.exe
+            ${{ runner.temp }}/dist/Chudware-*.msi
+            ${{ runner.temp }}/dist/Chudware-*.cdx.json
+
       - name: Upload Windows artifacts
         if: needs.plan.outputs.channel != 'store'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -868,6 +940,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dist/Chudware-Setup-*.exe
             ${{ runner.temp }}/dist/Chudware-*.msi
+            ${{ runner.temp }}/dist/Chudware-*.cdx.json
           if-no-files-found: error
           retention-days: 3
 
@@ -1104,6 +1177,7 @@ jobs:
     timeout-minutes: 150
     permissions:
       actions: read        # release_gates.py reads the linux-gate and windows-gate runs
+      attestations: read
       contents: write
       pull-requests: read  # release_notes.py reads each PR's release note and screenshots
     env:
@@ -1136,7 +1210,9 @@ jobs:
         run: python packaging/release_gates.py --sha "${COMMIT}"
 
       - name: Install the manifest signer's dependency
-        run: python -m pip install --disable-pip-version-check "$(grep -iE '^cryptography==' packaging/requirements-release.txt)"
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary :all: --require-hashes \
+            -r packaging/requirements-tools.lock
 
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1144,6 +1220,18 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
+
+      # The command docs/reference/ENTERPRISE_DEPLOYMENT.md gives to administrators.
+      - name: Check the build attestations
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in dist/*-x86_64.exe dist/*.msi dist/*.AppImage dist/*.deb dist/*.rpm dist/*.cdx.json; do
+            gh attestation verify "${file}" --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+          done
 
       - name: Write signed update manifests
         env:
@@ -1175,6 +1263,17 @@ jobs:
           sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS"
           mv "${RUNNER_TEMP}/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
+
+      # The signature covers the exact bytes of SHA256SUMS. install.sh checks it before it
+      # trusts a .deb or .rpm; docs/reference/SIGNING.md has the OpenSSL command.
+      - name: Sign SHA256SUMS
+        env:
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
+        run: |
+          set -euo pipefail
+          python packaging/ci_sign.py --expect-public-key "${CHUDWARE_RELEASE_PUBLIC_KEY}" \
+            sign checksums dist/SHA256SUMS | base64 --decode > "${RUNNER_TEMP}/SHA256SUMS.sig"
+          mv "${RUNNER_TEMP}/SHA256SUMS.sig" dist/SHA256SUMS.sig
 
       - name: Write release notes
         env:
@@ -1209,6 +1308,7 @@ jobs:
           | Windows 10/11 (x86_64) | \`Chudware-Setup-${v}-x86_64.exe\` (installer), \`Chudware-${v}-x86_64.msi\` |
           | macOS (Apple silicon) | ${macos_files} |
           | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`Chudware.amd64.deb\`, \`Chudware.x86_64.rpm\` |
+          | Parts lists (CycloneDX SBOM) | \`Chudware-${v}-windows-x86_64.cdx.json\`, \`Chudware-${v}-linux-x86_64.cdx.json\` |
 
           The Linux packages need glibc 2.43 or newer: Fedora 44, Ubuntu 26.04, or a current Arch.
 
@@ -1219,7 +1319,10 @@ jobs:
 
           - **Windows:** ${windows_note}
           - **macOS:** ${macos_note}
-          - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`.
+          - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`, which \`SHA256SUMS.sig\` signs.
+
+          Every file above can be traced to the commit and workflow run that built it. How to check
+          that, and the signature: [Check a download](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/reference/ENTERPRISE_DEPLOYMENT.md#check-a-download).
 
           See the [code signing policy](https://chudware.com/legal/code-signing/) and the [privacy policy](https://chudware.com/legal/privacy/).
 
@@ -1235,19 +1338,48 @@ jobs:
             --header "${RUNNER_TEMP}/notes-header.md" --output "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
-      - name: Create the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      # With release-linux and release-windows, everything the release would have held.
+      - name: Collect what a rehearsal would have published
+        if: needs.plan.outputs.channel == 'rehearsal'
         run: |
           set -euo pipefail
+          mkdir "${RUNNER_TEMP}/rehearsal"
+          cp dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/update-*.json \
+            "${RUNNER_TEMP}/notes.md" "${RUNNER_TEMP}/rehearsal/"
+
+      - name: Keep it in the run's artifacts
+        if: needs.plan.outputs.channel == 'rehearsal'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-publish
+          path: ${{ runner.temp }}/rehearsal/*
+          if-no-files-found: error
+          retention-days: 3
+
+      # A stable release stays a draft, which nobody outside the project can see or download,
+      # until the owner publishes it by hand (docs/reference/RELEASING.md).
+      - name: Create the GitHub Release
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: |
+          set -euo pipefail
+          case "${CHANNEL}" in
+            stable) kind=--draft ;;
+            beta) kind=--prerelease ;;
+            *) echo "::error::the ${CHANNEL} channel has no GitHub Release"; exit 1 ;;
+          esac
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
             echo "::error::release ${TAG} already exists; delete it (or its draft) before re-running"
             exit 1
           fi
-          flags=(--repo "${GITHUB_REPOSITORY}" --verify-tag --title "Chudware ${RELEASE_VERSION}"
-                 --notes-file "${RUNNER_TEMP}/notes.md")
-          if [ "${PRERELEASE}" = true ]; then
-            flags+=(--prerelease)
+          gh release create "${TAG}" "${kind}" --repo "${GITHUB_REPOSITORY}" --verify-tag \
+            --title "Chudware ${RELEASE_VERSION}" --notes-file "${RUNNER_TEMP}/notes.md" dist/*
+          if [ "${CHANNEL}" = stable ]; then
+            {
+              echo "Chudware ${RELEASE_VERSION} is a draft. To make it public:"
+              echo
+              echo "    gh release edit ${TAG} --repo ${GITHUB_REPOSITORY} --draft=false --latest"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          gh release create "${TAG}" "${flags[@]}" dist/*

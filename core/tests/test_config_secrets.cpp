@@ -9,6 +9,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -120,6 +121,36 @@ TEST_CASE("clearing a readable credential clears the file") {
     CHECK(saved["parts_providers"]["mouser"] == json::object());
 }
 
+TEST_CASE("a key kept for this sign-in only") {
+#ifdef _WIN32
+    json config = sample();
+    config["api_key"] = secrets::sealForSession("fake-top");
+    CHECK(config["api_key"].get<std::string>().rfind("session:v1:", 0) == 0);
+    CHECK(secrets::reveal(config) == sample());
+    CHECK(secrets::hasSessionOnly(config));
+    for (const std::string text : {std::string(), std::string("0123456789ab"), std::string(500, 'x')})
+        CHECK(secrets::reveal({{"api_key", secrets::sealForSession(text)}})["api_key"] == text);
+
+    json stored = secrets::seal(sample(), nullptr);
+    CHECK_FALSE(secrets::hasPlaintext(stored));
+    CHECK_FALSE(secrets::hasSessionOnly(stored));
+    CHECK(secrets::seal(sample(), stored) == stored);  // an unchanged key keeps its stored form
+    stored["api_key"] = config["api_key"];
+    CHECK(secrets::hasPlaintext(stored));  // the next start tries to make it permanent
+    const json again = secrets::seal(secrets::reveal(stored), stored);
+    CHECK(again["api_key"].get<std::string>().rfind("dpapi:v1:", 0) == 0);
+
+    for (const char* bad : {"session:v1:", "session:v1:?", "session:v1:AAAA",
+                            "session:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}) {
+        CHECK(secrets::reveal({{"api_key", bad}})["api_key"] == "");
+        CHECK_FALSE(secrets::hasSessionOnly({{"api_key", bad}}));
+        CHECK_FALSE(secrets::hasPlaintext({{"api_key", bad}}));
+    }
+#else
+    CHECK(secrets::sealForSession("fake-top").empty());
+#endif
+}
+
 TEST_CASE("the core readers see decrypted values and the account writer stores none in clear") {
     ScratchConfig scratch(secrets::seal(sample(), nullptr));
     CHECK(chudware::agent::load_config() == sample());
@@ -152,6 +183,10 @@ TEST_CASE("the core readers see decrypted values and the account writer stores n
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "session") {
+        std::cout << secrets::sealForSession(argv[2]) << "\n";
+        return 0;
+    }
     const std::string mode = argc == 4 ? argv[1] : "";
     if (mode == "reveal" || mode == "seal") {
         const json in = json::parse(readText(argv[2]));

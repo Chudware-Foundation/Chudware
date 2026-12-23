@@ -330,6 +330,12 @@ void initOnce() {
     // the retry budget; 0 disables retrying entirely and restores the old
     // single-attempt behaviour, which is what tests and the CHUDWARE_SHOT
     // harness want so startup stays instant when no hostd is expected.
+    //
+    // A daemon that is still starting is waited for instead, up to kStartBudget in all:
+    // the installed one checks its program files before it binds, which took 68-85 s on a
+    // busy PC. The Python bridge waits as long on Windows (CONNECT_BUDGET_S).
+    constexpr auto kStartBudget = std::chrono::seconds(160);
+    const auto startDeadline = std::chrono::steady_clock::now() + kStartBudget;
     static const int kBackoffMs[] = {100, 250, 500, 1000, 1000};
     const size_t kBackoffN = sizeof(kBackoffMs) / sizeof(kBackoffMs[0]);
     int budgetMs = 0;
@@ -345,6 +351,10 @@ void initOnce() {
     int spentMs = 0;
     for (size_t attempt = 0;; ++attempt) {
         if (g_connectionCancelled.load(std::memory_order_acquire)) return;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              startDeadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) break;
+        opts.spawnBudgetMs = static_cast<int>(left);
         if (c->connectOrSpawn(opts, err)) { connected = true; break; }
         if (g_connectionCancelled.load(std::memory_order_acquire)) return;
         // A draining hostd refuses by name and keeps refusing until it exits, so this
@@ -785,7 +795,9 @@ DaemonConnState maintainConnection() {
     // the very next 1s tick normally connects. Keep recovery attempts bounded
     // instead of repeating the full startup budget, and never poke conn_ from
     // outside mtx_ while a document call may still be unwinding on the dead socket.
-    if (!draining && failedAttempts >= kRespawnAfterFailures && now >= nextRespawn) {
+    // One we started that still runs is starting or shutting down: wait for it.
+    if (!draining && failedAttempts >= kRespawnAfterFailures && now >= nextRespawn &&
+        !chudware_ipc::spawnedDaemonRunning()) {
         ++respawns;
         const int cooldownS = respawnCooldownSecs(respawns);
         nextRespawn = now + std::chrono::seconds(cooldownS);

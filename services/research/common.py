@@ -1,10 +1,7 @@
-"""Shared helpers for ``services/research``: the v1 answer envelope, timestamps, and the
-offline gate. Contract: ``contracts/research_tools.md`` §1 (envelope), §5 (offline),
-§6 (degradation).
+"""Shared helpers for ``services/research``: the v1 answer envelope, and timestamps.
+Contract: ``contracts/research_tools.md`` §1 (envelope), §6 (degradation).
 
-Kept dependency-light on purpose: no network, no heavy imports at module load. The
-offline check lazily imports ``services.agent.config`` to avoid an import cycle;
-agent configuration itself imports ``services.paths``.
+Kept dependency-light on purpose: no network, no heavy imports at module load.
 """
 from __future__ import annotations
 
@@ -16,7 +13,6 @@ HIGH = "high"
 MEDIUM = "medium"
 LIMITED = "limited"
 BUNDLED = "bundled"
-OFFLINE = "offline"
 
 
 def now_ts() -> str:
@@ -54,28 +50,3 @@ def envelope(
 def fail(reason: str, hint: str) -> dict:
     """Contract §6 degradation shape — never raise across the tool boundary."""
     return {"ok": False, "reason": reason, "hint": hint}
-
-
-def is_offline() -> bool:
-    """True when offline/ITAR mode is on — the SAME flag the agent enforces
-    (``services/agent/config.py`` ``offline_enabled`` / ``assert_offline_safe``).
-
-    Lazily imported to avoid an ``engine`` -> ``agent`` import cycle; falls back to
-    reading ``config.json`` directly if the agent package is unavailable. Fails
-    *closed to online* only when nothing is configured (default is online)."""
-    try:
-        from services.agent import config as _cfg  # type: ignore
-
-        return bool(_cfg.offline_enabled())
-    except Exception:  # noqa: BLE001 — agent package may not be importable in all contexts
-        try:
-            import json
-
-            from services import paths
-
-            if paths.CONFIG.exists():
-                data = json.loads(paths.CONFIG.read_text(encoding="utf-8"))
-                return bool(data.get("offline_mode", False))
-        except Exception:  # noqa: BLE001
-            pass
-        return False

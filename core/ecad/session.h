@@ -29,6 +29,9 @@ nlohmann::json ecad_reload(const std::string& doc_id, bool discard);
 // a mismatch throws OpError("stale_revision").
 nlohmann::json ecad_apply_ops(const std::string& doc_id, long base_revision,
                               const nlohmann::json& ops);
+// The same reply as JSON text, without building a second copy of the document for it.
+std::string ecad_apply_ops_text(const std::string& doc_id, long base_revision,
+                                const nlohmann::json& ops);
 
 nlohmann::json ecad_undo(const std::string& doc_id);     // bumps revision +1
 nlohmann::json ecad_redo(const std::string& doc_id);     // bumps revision +1

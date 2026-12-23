@@ -199,7 +199,7 @@ class TestAdapterFallback(unittest.TestCase):
         self.assertIn("installed", avail)
         if avail["installed"]:
             self.skipTest("openEMS installed here; absence path exercised on CI")
-        self.assertIn("import failed", avail["detail"])
+        self.assertRegex(avail["detail"], "not installed|not ready yet")  # Chudware sets it up on Windows
 
     def test_explicit_openems_request_raises_emsolvererror(self):
         if _openems_installed():
@@ -208,12 +208,10 @@ class TestAdapterFallback(unittest.TestCase):
             select_adapter("driven", solver="openems")
         self.assertIn("not installed", str(ctx.exception))
 
-    def test_auto_driven_falls_back_below_openems(self):
-        ad = select_adapter("driven")
+    def test_a_straight_guide_gets_its_exact_answer(self):
+        self.assertEqual(select_adapter("driven").name, "analytic-uniform")
         if _openems_installed():
-            self.assertEqual(ad.name, "openems")
-        else:
-            self.assertEqual(ad.name, "analytic-uniform")
+            self.assertEqual(select_adapter("driven", geometry=True).name, "openems")
 
     def test_scaffold_adapters_are_never_selected(self):
         # Gmsh/GetDP, Meep, Elmer are detection-only scaffolds (capabilities=()),
@@ -266,7 +264,7 @@ class TestWorkerRpcDegradation(unittest.TestCase):
         res = WORKER_METHODS["em_status"]({}, None)
         self.assertTrue(res["ok"])
         self.assertEqual(res["defaults"]["eigenmode"], "builtin-fdfd")
-        self.assertIn(res["defaults"]["driven"], ("openems", "analytic-uniform"))
+        self.assertEqual(res["defaults"]["driven"], "analytic-uniform")
 
 
 if __name__ == "__main__":

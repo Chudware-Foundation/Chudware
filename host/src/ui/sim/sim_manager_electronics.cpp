@@ -8,6 +8,7 @@
 
 #include "sim_common.h" // sim::warningsList — engine warnings as inline statuses
 #include "sim_fw_scenario.h"
+#include "util/managed_tools.h"
 #include "../ecad/ecad_panel.h" // ecadSchematicSelection
 
 
@@ -120,12 +121,6 @@ bool electronicsDrop(const char *type, const std::string &docId,
   return accepted;
 }
 
-bool nativeObject(const char *text, nlohmann::json &out, std::string &error) {
-  out = nlohmann::json::parse(text, nullptr, false);
-  error = out.is_object() ? std::string() : "Enter a valid native JSON object.";
-  return error.empty();
-}
-
 // Native reason tokens are diagnostics, not captions. Keep their exact spelling
 // in the result tooltip while using the shared human label convention.
 std::string electronicsMessage(const std::string &message) {
@@ -222,8 +217,7 @@ void SimManager::selectElTrace(int idx) {
 }
 
 bool SimManager::solverOptionsBad() const {
-  return !el_.simParamsError.empty() ||
-         !std::isfinite(el_.reltol) || el_.reltol <= 0 ||
+  return !std::isfinite(el_.reltol) || el_.reltol <= 0 ||
          !std::isfinite(el_.vntol) || el_.vntol <= 0 ||
          !std::isfinite(el_.gmin) || el_.gmin < 0 ||
          el_.maxiter < 1 || el_.maxiter > 100000 ||
@@ -244,8 +238,6 @@ bool SimManager::dcSourceInCircuit() const {
 }
 
 const char *SimManager::electronicsRunBlocker(bool /*dispatchText*/) const {
-  if (!el_.simParamsError.empty())
-    return "Fix the expression parameters in Advanced (native parameters).";
   if (solverOptionsBad())
     return "Set valid tolerances, conductance, iteration limit and temperature.";
   if (el_.analysis == 1) {
@@ -298,7 +290,7 @@ nlohmann::json SimManager::electronicsSetup() const {
                      {"options", {{"reltol", el_.reltol}, {"vntol", el_.vntol},
                                   {"gmin", el_.gmin}, {"maxiter", el_.maxiter},
                                   {"temp", el_.tempC}}}}},
-          {"sim_params", nlohmann::json::parse(el_.simParamsJson, nullptr, false)}};
+          {"sim_params", el_.simParams}};
 }
 
 void SimManager::runElectronics(AppState &st) {
@@ -317,11 +309,6 @@ void SimManager::runElectronics(AppState &st) {
     return;
   }
   const nlohmann::json request = electronicsSetup();
-  if (!request["sim_params"].is_object()) {
-    el_.simParamsError = "Enter a valid native JSON object.";
-    st.toast(ui::ToastLevel::Warn, el_.simParamsError);
-    return;
-  }
   const std::string docId = st.docTabs[el_.docTab].ecadDocId;
   const std::string docTitle = st.docTabs[el_.docTab].displayTitle();
   const int analysis = el_.analysis;
@@ -566,9 +553,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     auto refreshPalette = [&] {
       if (el_.palettePending)
         return;
-      nlohmann::json simParams;
-      if (!nativeObject(el_.simParamsJson, simParams, el_.simParamsError))
-        return;
+      const nlohmann::json simParams = el_.simParams;
       const std::string docId = el_.docId;
       el_.paletteDocId = docId;
       el_.palettePending = true;
@@ -597,7 +582,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
           if (!converted.ok || el_.circuit.empty()) {
             el_.paletteError = simJsonText(converted.result, "message", "error", converted.err);
             if (el_.paletteError.empty())
-              el_.paletteError = "Native circuit conversion returned no palette.";
+              el_.paletteError = "This schematic has nothing that can be simulated yet.";
           }
         }, 15000);
       }, 15000);
@@ -610,7 +595,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
       if (kit::secondaryButton("Refresh schematic###refresh_palette"))
         refreshPalette();
       if (el_.palettePending)
-        kit::spinner("Reading the native circuit...");
+        kit::spinner("Reading the circuit...");
       if (!el_.paletteError.empty())
         kit::inlineStatus(el_.paletteError.c_str(), kit::Tone::Warn);
       ImGui::BeginChild("native_palette_items",
@@ -664,7 +649,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
         ImGui::PopID();
       }
       if (available.empty() && !el_.palettePending)
-        kit::dimText("No native probes available. Manual probe expressions remain editable.");
+        kit::dimText("This circuit offers no probes. You can still type one yourself.");
       ui::drawWindowPillScrollbarV(simSurf());
       ImGui::EndChild();
     }
@@ -733,7 +718,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
         el_.manualProbe[0] = '\0';
       }
       if (el_.setupProbes.empty())
-        kit::dimText("Empty means native defaults: all nodes and voltage-source currents.");
+        kit::dimText("Leave empty to record every node and every voltage-source current.");
     }
     kit::cardEnd();
 
@@ -849,54 +834,38 @@ void SimManager::drawElectronicsPanel(AppState &st) {
       kit::cardEnd();
     }
     reveal(solverBad);
-    if (kit::cardBegin("solver_options", "Native solver options", "spec_check")) {
+    if (kit::cardBegin("solver_options", "Solver options", "spec_check")) {
       kit::FieldGroup g("options", "Relative tolerance");
       const auto above = [](double v) -> const char * {
         return std::isfinite(v) && v > 0 ? nullptr : "Must be above zero.";
       };
       changed |= kit::fieldNumber("reltol", "Relative tolerance", &el_.reltol,
-                       kit::FieldOpts().withIssue(above(el_.reltol)));
+                       kit::FieldOpts().withTip("How closely each step must agree before it is accepted. "
+                                                "Smaller is more exact and slower.").withIssue(above(el_.reltol)));
       changed |= kit::fieldNumber("vntol", "Voltage tolerance", &el_.vntol,
-                       kit::FieldOpts().withUnit(kit::Unit::V).withIssue(above(el_.vntol)));
-      changed |= kit::fieldNumber("gmin", "Minimum conductance", &el_.gmin,
-                       kit::FieldOpts().withIssue(
+                       kit::FieldOpts().withTip("The smallest voltage difference the solver looks at.")
+                           .withUnit(kit::Unit::V).withIssue(above(el_.vntol)));
+      changed |= kit::fieldNumber("gmin", "Smallest conductance", &el_.gmin,
+                       kit::FieldOpts().withTip("In siemens. A tiny leak added across every junction. "
+                                                "Raise it when a circuit does not converge.").withIssue(
                            std::isfinite(el_.gmin) && el_.gmin >= 0
                                ? nullptr : "Must not be negative."));
-      changed |= kit::fieldInt("maxiter", "Newton iterations", &el_.maxiter,
-                    kit::FieldOpts().withRange(1, 100000));
+      changed |= kit::fieldInt("maxiter", "Most tries per step", &el_.maxiter,
+                    kit::FieldOpts().withTip("How often the solver may try to balance one step before it "
+                                             "gives up (Newton iterations).").withRange(1, 100000));
       changed |= kit::fieldNumber("temp", "Temperature", &el_.tempC,
                        kit::FieldOpts().withUnit(kit::Unit::DegC).withIssue(
                            std::isfinite(el_.tempC) && el_.tempC > -273.15
                                ? nullptr : "Must be above absolute zero."));
-      // CollapsingHeader does not push a scope: the established ##sim_params
-      // input ID and its audit label remain exactly the same.
-      const bool advanced = ImGui::CollapsingHeader(
-          "Advanced (native parameters)###native_parameters");
-      kit::itemTooltip("Optional global expression parameters for the native "
-                       "circuit solver. Typed settings above are the normal setup "
-                       "path; component values and models stay in the schematic. "
-                       "Edits take effect directly after JSON validation.");
-      if (advanced) {
-        kit::dimText("Global expression parameters only. Component values and "
-                     "model mappings stay in the schematic.");
-        if (ImGui::InputTextMultiline("##sim_params", el_.simParamsJson,
-                                      sizeof(el_.simParamsJson),
-                                      ImVec2(-FLT_MIN, ui::metrics::U(40)))) {
-          nlohmann::json parsed;
-          nativeObject(el_.simParamsJson, parsed, el_.simParamsError);
+      if (kit::disclosure("Circuit parameters###circuit_parameters")) {
+        kit::dimText("Named values that expressions in the schematic can use. "
+                     "Component values and models stay in the schematic.");
+        if (form::drawNamedValues("sim_params", el_.simParams, el_.simParamDrafts,
+                                  el_.newSimParam, "Parameter name", "such as Rload", false)) {
           el_.paletteDocId.clear();
           invalidate();
         }
-#ifdef IMGUI_ENABLE_TEST_ENGINE
-        {
-          ImGuiContext &g = *GImGui;
-          IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), "Native parameters JSON",
-                                      g.LastItemData.StatusFlags);
-        }
-#endif
       }
-      if (!el_.simParamsError.empty())
-        kit::inlineStatus(el_.simParamsError.c_str(), kit::Tone::Err);
     }
     kit::cardEnd();
     if (changed)
@@ -909,7 +878,7 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     rows.push_back({"Schematic", schTitle});
     rows.push_back({"Analysis", kAn[el_.analysis]});
     rows.push_back({"Probes", el_.setupProbes.empty()
-                                 ? "Native default nodes and sources"
+                                 ? "All nodes and sources"
                                  : std::to_string(el_.setupProbes.size()) + " selected expressions"});
     if (el_.analysis == 1) {
       const char *u = (el_.dcSource[0] == 'I' || el_.dcSource[0] == 'i')
@@ -1115,11 +1084,11 @@ void SimManager::runEmulation(AppState &st) {
              "Emulation duration must be between 0 and 600000 ms");
     return;
   }
-  if (!fwsim_.scenarioEditor.rawValid ||
+  if (!fwsim_.scenarioEditor.valid ||
       !sim::validateFwScenario(fwsim_.scenario, fwsim_.scenarioError) ||
       !std::isfinite(fwsim_.timeoutS) || fwsim_.timeoutS < 0.0f ||
       fwsim_.timeoutS > 600.0f) {
-    st.toast(ui::ToastLevel::Warn, "Fix the scenario JSON and independent host timeout.");
+    st.toast(ui::ToastLevel::Warn, "Fix the scenario and the host timeout first.");
     return;
   }
   static const char *const backends[] = {"auto", "renode", "qemu", "simavr"};
@@ -1135,23 +1104,8 @@ void SimManager::runEmulation(AppState &st) {
     p["timeout_s"] = fwsim_.timeoutS;
   const double timeoutS = fwsim_.timeoutS > 0 ? fwsim_.timeoutS : 30.0;
   const int rpcTimeoutMs = (int)std::ceil((timeoutS + 5.0) * 1000.0);
-  nlohmann::json asserts = nlohmann::json::array();
-  std::string buf(fwsim_.asserts);
-  size_t start = 0;
-  while (start <= buf.size()) {
-    size_t end = buf.find(';', start);
-    std::string tok = buf.substr(
-        start, end == std::string::npos ? std::string::npos : end - start);
-    const size_t a = tok.find_first_not_of(" \t");
-    const size_t b = tok.find_last_not_of(" \t");
-    if (a != std::string::npos)
-      asserts.push_back(tok.substr(a, b - a + 1));
-    if (end == std::string::npos)
-      break;
-    start = end + 1;
-  }
-  if (!asserts.empty())
-    p["assertions"] = asserts;
+  if (!fwsim_.checks.empty())
+    p["assertions"] = firmware::fwCheckAssertions(fwsim_.checks);
   fwRunning_ = true;
   gFwRunStart = ImGui::GetTime();
   gFwPage = kPageRun;
@@ -1201,9 +1155,7 @@ void SimManager::runEmulation(AppState &st) {
                 a.contains("passed") && a["passed"].is_boolean() &&
                 a["passed"].get<bool>();
             fwsim_.assertResults.emplace_back(
-                a.contains("assertion") && a["assertion"].is_string()
-                    ? a["assertion"].get<std::string>()
-                    : std::string("(unnamed assertion)"),
+                firmware::fwCheckSentence(sim::jstr(a, "name", "Unnamed check")),
                 assertionPassed);
           }
         const std::string uart =
@@ -1232,19 +1184,21 @@ void SimManager::drawEmulationPanel(AppState &st) {
   const bool badDuration = !std::isfinite(fwsim_.durationMs) ||
                            fwsim_.durationMs <= 0.0f ||
                            fwsim_.durationMs > 600000.0f;
-  const bool badScenario = !fwsim_.scenarioEditor.rawValid ||
+  const bool badScenario = !fwsim_.scenarioEditor.valid ||
       !sim::validateFwScenario(fwsim_.scenario, fwsim_.scenarioError);
   const bool badTimeout = !std::isfinite(fwsim_.timeoutS) ||
                           fwsim_.timeoutS < 0 || fwsim_.timeoutS > 600;
+  static const std::string noEmulator = chudware::platform::toolNotReady(
+      "The firmware emulator", "Renode, QEMU or simavr is needed to run firmware here.");
   const char *const fwBlocker =
-      fwStatus_ == 0 ? "Wait for the emulation backend check."
-      : !backendUp   ? "Install a supported emulator (Renode, QEMU or simavr)."
+      fwStatus_ == 0 ? "Wait while Chudware checks the firmware emulator."
+      : !backendUp   ? noEmulator.c_str()
       : !fwsim_.projectsLoaded ? "Wait for firmware projects to load."
       : fwsim_.projectIds.empty() ? "Create a firmware project first."
       : !haveProj ? "Select a firmware project."
       : badDuration ? "Set a run time of 1 to 600,000 ms."
       : badScenario ? "Fix the scenario inputs."
-      : badTimeout ? "Set a host timeout of 0 to 600 seconds (0 uses the default)."
+      : badTimeout ? "Set Stop after to 0 to 600 seconds (0 uses the default)."
                     : nullptr;
   const int fwOutcome = fwsim_.result == 1                      ? 1
                         : (ranToEnd || !fwsim_.error.empty()) ? 0
@@ -1279,14 +1233,12 @@ void SimManager::drawEmulationPanel(AppState &st) {
                       : page == kPageRun ? "fw_run"
                                          : "fw_results");
   if (fwStatus_ == 0) {
-    kit::spinner("Checking the emulation backend\xe2\x80\xa6");
+    kit::spinner("Checking the firmware emulator\xe2\x80\xa6");
   } else if (!backendUp) {
     // Honest doctor state: the run leg is missing — guidance + Recheck.
-    if (kit::blockedState("Emulation backend unavailable",
-                          fwHint_.empty()
-                              ? "No supported Renode, QEMU or simavr backend was found."
-                              : fwHint_.c_str(),
-                          "Choose Recheck once a supported emulator for the project's MCU is installed.",
+    if (kit::blockedState("The firmware emulator is not ready",
+                          fwHint_.empty() ? noEmulator.c_str() : fwHint_.c_str(),
+                          "Choose Recheck when it is ready.",
                           "Recheck")) {
       fwStatus_ = 0;
       probeFwStatus(st);
@@ -1302,12 +1254,12 @@ void SimManager::drawEmulationPanel(AppState &st) {
     ImGui::BeginDisabled(fwRunning_);
     bool changed = false;
     if (kit::cardBegin("scenario", "Scenario", "spec_check")) {
-      kit::FieldGroup g("scn", "Assertions");
+      kit::FieldGroup g("scn", "Stop after");
       int pi = fwsim_.projIdx;
       if (kit::fieldCombo("proj", "Project", &pi, fwsim_.projectNames,
                           kit::FieldOpts()
                               .withDisabled(fwsim_.projectIds.empty(),
-                                            "Create or load a native firmware project before running.")
+                                            "Create or load a firmware project before running.")
                               .withTip(
                               "Firmware project to build (if needed) and "
                               "run.")) &&
@@ -1315,59 +1267,35 @@ void SimManager::drawEmulationPanel(AppState &st) {
         fwsim_.projIdx = pi;
         changed = true;
       }
-      changed |= kit::fieldText("asserts", "Assertions", fwsim_.asserts,
-                     sizeof(fwsim_.asserts),
-                     kit::FieldOpts()
-                         .withHint("uart:hello; gpio:PA5=1")
-                         .withTip("';'-separated checks against the emulated run. "
-                                  "Click a check below to add it, then set its pin, "
-                                  "text and times."));
-      // One valid example per check the emulator evaluates.
-      static const struct { const char *label, *text, *tip; } kChecks[] = {
-          {"UART text", "uart:hello", "The text appears on the UART."},
-          {"UART text by time", "uart_within:hello@100ms", "The text appears on the UART within the time."},
-          {"Pin level", "gpio:PA5=1", "The pin ends the run at this level."},
-          {"Pin level at time", "gpio:PA5=1@>10ms", "The pin reaches this level after (>) or before (<) the time."},
-          {"Pin toggles", "toggles:PA5>=2", "How often the pin changes level."},
-          {"Pin period", "period:PA5=100ms+-5ms", "The pin's period, within a tolerance."}};
-      kit::chipFlowBegin("add_checks");
-      for (const auto &check : kChecks) {
-        kit::chipFlowItem(ImGui::CalcTextSize(check.label).x +
-                          2.0f * ImGui::GetStyle().FramePadding.x);
-        const std::string label = std::string("+ ") + check.label + "###add_" + check.label;
-        const std::size_t used = std::strlen(fwsim_.asserts);
-        const bool room = used + 2 + std::strlen(check.text) < sizeof(fwsim_.asserts);
-        if (kit::secondaryButton(label.c_str(), room, "The assertion list is full.")) {
-          std::snprintf(fwsim_.asserts + used, sizeof(fwsim_.asserts) - used, "%s%s",
-                        used ? "; " : "", check.text);
-          changed = true;
-        }
-        kit::itemTooltip(check.tip);
-      }
-      kit::chipFlowEnd();
       changed |= kit::fieldNumber("dur", "Run time", &fwsim_.durationMs,
                        kit::FieldOpts()
                            .withUnit(kit::Unit::ms)
                            .withRange(1.0, 600000.0)
-                           .withTip("Virtual horizon for Renode; host wall budget is independent."));
+                           .withTip("Simulated time the firmware runs for. Renode keeps to it exactly; the other "
+                               "emulators may stop earlier or later."));
       static const char *const backends[] = {"Auto", "Renode", "QEMU", "simavr"};
-      changed |= kit::fieldEnum("backend", "Backend", &fwsim_.backend, backends, 4,
+      changed |= kit::fieldEnum("backend", "Emulator", &fwsim_.backend, backends, 4,
                                kit::FieldOpts().withTip(
-                                   "Forced backends refuse when unavailable or incompatible."));
-      changed |= kit::fieldNumber("timeout", "Host timeout", &fwsim_.timeoutS,
+                                   "Auto picks the one that fits the board. Another choice is refused when "
+                                   "it cannot run the board."));
+      changed |= kit::fieldNumber("timeout", "Stop after", &fwsim_.timeoutS,
                                   kit::FieldOpts().withUnit(kit::Unit::s)
                                       .withRange(0, 600).withTip(
-                                          "0 omits timeout_s and uses the native default (30 s)."));
-      changed |= kit::fieldText("elf", "ELF path", fwsim_.elfPath,
+                                          "Real time after which a run that hangs is stopped. 0 uses 30 s."));
+      changed |= kit::fieldText("elf", "Program file", fwsim_.elfPath,
                                sizeof(fwsim_.elfPath),
                                kit::FieldOpts().withTip(
-                                   "Optional executable override; otherwise use project build discovery."));
+                                   "A compiled program (.elf) to run instead of the project's own build. "
+                                   "Leave it empty to use the project."));
       changed |= kit::fieldCheckbox("power", "Power profile", &fwsim_.powerProfile);
     }
     kit::cardEnd();
+    if (kit::cardBegin("checks", "Pass or fail checks", "spec_check"))
+      changed |= sim::drawFwChecks(fwsim_.checks, fwsim_.checkDrafts);
+    kit::cardEnd();
     changed |= sim::drawFwScenarioEditor(fwsim_.scenarioEditor, fwsim_.scenario,
                                         "simulate_firmware");
-    if (changed || !fwsim_.scenarioEditor.rawValid) {
+    if (changed || !fwsim_.scenarioEditor.valid) {
       fwsim_.result = -1;
       fwsim_.headline.clear();
       fwsim_.error.clear();
@@ -1379,29 +1307,20 @@ void SimManager::drawEmulationPanel(AppState &st) {
   } else if (page == kPageRun) {
     // The scenario this run emulates; the footer carries the progress and the
     // stepper the run state.
-    int checks = 0;
-    for (const char *p = fwsim_.asserts; *p;) {
-      while (*p == ';' || *p == ' ' || *p == '\t')
-        ++p;
-      if (!*p)
-        break;
-      ++checks;
-      while (*p && *p != ';')
-        ++p;
-    }
+    const std::size_t checks = fwsim_.checks.size();
     std::vector<kit::KeyValueItem> rows;
     rows.push_back({"Project", fwsim_.projectNames[fwsim_.projIdx]});
-    rows.push_back({"Assertions",
+    rows.push_back({"Checks",
                     checks == 0   ? std::string("None")
                     : checks == 1 ? std::string("1 check")
                                   : std::to_string(checks) + " checks"});
     rows.push_back({"Run time", kit::fmtQuantity(fwsim_.durationMs,
                                                  kit::unitText(kit::Unit::ms))});
     static const char *const backends[] = {"Auto", "Renode", "QEMU", "simavr"};
-    rows.push_back({"Backend", backends[std::clamp(fwsim_.backend, 0, 3)]});
-    rows.push_back({"Host timeout", fwsim_.timeoutS > 0
+    rows.push_back({"Emulator", backends[std::clamp(fwsim_.backend, 0, 3)]});
+    rows.push_back({"Stop after", fwsim_.timeoutS > 0
         ? kit::fmtQuantity(fwsim_.timeoutS, kit::unitText(kit::Unit::s))
-        : "Native default (30 s)"});
+        : "Default (30 s)"});
     rows.push_back({"Scenario", fwsim_.scenario.is_null() ? "None"
         : fwsim_.scenario.is_string() ? fwsim_.scenario.get<std::string>()
         : std::to_string(sim::jarr(fwsim_.scenario, "tracks").size()) + " stimulus tracks"});
@@ -1422,7 +1341,7 @@ void SimManager::drawEmulationPanel(AppState &st) {
         kit::statusGlyphInline(passed ? kit::Status::Done : kit::Status::Failed);
         kit::flowChip(passed ? "Passed" : "Not passed",
                       passed ? kit::Tone::Ok : kit::Tone::Err, true);
-        kit::flowValueChip("Host elapsed", fwsim_.headline.c_str());
+        kit::flowValueChip("Took", fwsim_.headline.c_str());
         kit::chipFlowEnd();
       }
       kit::cardEnd();
@@ -1431,7 +1350,7 @@ void SimManager::drawEmulationPanel(AppState &st) {
         for (const auto &ar : fwsim_.assertResults)
           rows.push_back({ar.first, ar.second ? "Pass" : "Fail",
                           ar.second ? kit::Tone::Ok : kit::Tone::Err});
-        kit::keyValueCard("asserts", "Assertions", "spec_check", rows);
+        kit::keyValueCard("asserts", "Checks", "spec_check", rows);
       }
     } else if (!fwsim_.error.empty()) {
       const std::string message = electronicsMessage(fwsim_.error);
@@ -1446,8 +1365,8 @@ void SimManager::drawEmulationPanel(AppState &st) {
       // setup is incomplete, the reason and a "Go to Setup").
       kit::emptyState("ws_electronics", "No run yet",
                       "Press Run emulation below: the selected project is "
-                      "built (if needed) and emulated against its scenario "
-                      "assertions.");
+                      "built (if needed) and emulated with its signals and "
+                      "checks.");
     }
     if (!fwsim_.uart.empty() && !fwRunning_) {
       if (kit::cardBegin("uart", "UART output", nullptr, &gFwUartOpen)) {
@@ -1460,8 +1379,13 @@ void SimManager::drawEmulationPanel(AppState &st) {
         ImGuiListClipper clip;
         clip.Begin((int)fwsim_.uart.size());
         while (clip.Step())
-          for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i)
-            ImGui::TextUnformatted(fwsim_.uart[i].c_str());
+          for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const std::string &line = fwsim_.uart[i];
+            const std::string shownLine = kit::elide(line.c_str(), ImGui::GetContentRegionAvail().x);
+            ImGui::TextUnformatted(shownLine.c_str());
+            if (shownLine != line)
+              kit::itemTooltip(line.c_str());
+          }
         if (st.fonts.mono)
           ImGui::PopFont();
         ui::drawWindowPillScrollbarV(simSurf());
@@ -1476,10 +1400,8 @@ void SimManager::drawEmulationPanel(AppState &st) {
     for (const auto &item : limitations)
       if (item.is_string())
         kit::inlineStatus(item.get_ref<const std::string &>().c_str(), kit::Tone::Warn);
-    if (kit::secondaryButton("Copy native result JSON###copy_firmware_result")) {
-      const std::string raw = fwsim_.raw.dump(2);
-      ImGui::SetClipboardText(raw.c_str());
-    }
+    if (kit::secondaryButton("Copy all values###copy_firmware_result"))
+      ImGui::SetClipboardText(form::readableText(fwsim_.raw).c_str());
   }
   kit::panelBodyEnd();
 
@@ -1575,13 +1497,13 @@ void SimManager::deriveHeatsinkTarget(const std::string &componentRef) {
 
 std::string SimManager::heatsinkSetupBlocker(const AppState &st) const {
   if (resolveHandoffDocTab(st) < 0)
-    return "Reopen the source board and start a new thermal handoff.";
+    return "Reopen the source board and start a new board heat study.";
   if (ho_.running)
-    return "Wait for the thermal handoff solve to finish.";
+    return "Wait for the board heat study to finish.";
   if (!ho_.heatsinkContextReady || !ho_.result.is_object() ||
       !ho_.result.value("ok", false) || !ho_.result.value("solved", false) ||
       ho_.result.value("doc_id", std::string()) != ho_.ecadDocId)
-    return "Run a successful thermal handoff for this board before picking a "
+    return "Run the board heat study for this board before picking a "
            "heatsink.";
   if (sim::jstr(sim::jobj(ho_.result, "simhandoff"), "id").empty())
     return "Re-send the board to restore the thermal result's source identity.";
@@ -1599,7 +1521,7 @@ std::string SimManager::heatsinkSetupBlocker(const AppState &st) const {
   double ambient = 0.0;
   if (!ho_.result.contains("environment") ||
       !handoffFiniteNumber(ho_.result["environment"], "t_amb_c", &ambient))
-    return "Re-run the thermal handoff to obtain its ambient temperature.";
+    return "Run the board heat study again to get its ambient temperature.";
   if (ho_.heatsinkTargetC <= ambient)
     return "Set a heatsink target above the ambient temperature.";
   return {};
@@ -1630,19 +1552,62 @@ void SimManager::openHandoffPanel(AppState &st, int pcbTab) {
   st.leftPaneTab = AppState::LP_Simulation;
 }
 
+// Steady temperatures, or heating over time with each component switching on its own schedule.
+bool SimManager::drawHandoffTiming(AppState &st) {
+  bool changed = false;
+  if (kit::cardBegin("timing", "Timing", "study_thermal_fea")) {
+    const nlohmann::json record{{"transient", ho_.transient}};
+    std::vector<form::Setting> settings;
+    settings.push_back(form::choice(
+        "/transient", "Temperatures",
+        {{nlohmann::json(), "After warming up", "The final, steady temperatures."},
+         {ho_.transient.is_object() ? ho_.transient : nlohmann::json{{"t_end_s", 60.0}, {"dt_s", 0.5}},
+          "Over time", "How the board heats up from switch-on."}}));
+    if (ho_.transient.is_object()) {
+      settings.push_back(form::number("/transient/t_end_s", "End time", "s").above(0.0).required());
+      settings.push_back(form::number("/transient/dt_s", "Time step", "s").above(0.0).required()
+                             .tip("Short enough to follow the fastest on/off cycle."));
+      settings.push_back(form::number("/transient/t_init_c", "Start temperature", "degC")
+                             .empty("Auto"));
+      settings.push_back(form::numberList("/transient/frame_times_s", "Times to save", "s")
+                             .empty("Auto"));
+      for (const auto &item : sim::jobj(ho_.transient, "schedules").items())
+        addHeatSchedule("/transient/schedules/" + item.key(), item.value(),
+                        "Power of " + item.key(), settings);
+      for (const auto &other : form::otherSettings(record, settings, {}))
+        settings.push_back(other);
+    }
+    changed = form::draw("transient", record, settings, ho_.timingDrafts,
+                         [this](const nlohmann::json &candidate, std::string &) {
+                           ho_.transient = candidate.value("transient", nlohmann::json());
+                           return true;
+                         },
+                         sim::formU(unitSys(st).us));
+    if (ho_.transient.is_object()) {
+      kit::fieldText("schedule_ref", "Component", &ho_.scheduleRef,
+                     kit::FieldOpts().withHint("such as U1").withTip(
+                         "Components run at constant power unless you add a schedule."));
+      const bool known = sim::jobj(ho_.transient, "schedules").contains(ho_.scheduleRef);
+      if (kit::secondaryButton("Add power schedule###add_schedule", !ho_.scheduleRef.empty() && !known,
+                               known ? "This component already has a schedule."
+                                     : "Enter a component name first.")) {
+        ho_.transient["schedules"][ho_.scheduleRef] = {{"duty", 0.5}, {"period_s", 1.0}};
+        ho_.scheduleRef.clear();
+        changed = true;
+      }
+    }
+  }
+  kit::cardEnd();
+  return changed;
+}
+
 void SimManager::runEcadThermalHandoff(AppState &st) {
   if (ho_.running || ho_.heatsinkRunning)
     return;
-  nlohmann::json transient;
-  if (ho_.transientJson[0] &&
-      !nativeObject(ho_.transientJson, transient, ho_.transientError)) {
-    ho_.error = ho_.transientError;
-    return;
-  }
   const int sourceTab = resolveHandoffDocTab(st);
   if (sourceTab < 0) {
     ho_.error =
-        "source board closed or was replaced; start a new handoff from an open "
+        "source board closed or was replaced; start a new study from an open "
         "PCB";
     return;
   }
@@ -1661,8 +1626,8 @@ void SimManager::runEcadThermalHandoff(AppState &st) {
     params["h_w_m2k"] = ho_.filmWm2K;
     params["t_amb_c"] = ho_.ambientC;
   }
-  if (ho_.transientJson[0])
-    params["transient"] = transient;
+  if (ho_.transient.is_object())
+    params["transient"] = ho_.transient;
   ho_.heatsink = nlohmann::json::object();
   ho_.result = nlohmann::json::object();
   ho_.running = true;
@@ -1700,7 +1665,7 @@ void SimManager::runEcadThermalHandoff(AppState &st) {
         if (!r.result.value("ok", false)) {
           ho_.error = sim::jstr(r.result, "hint",
               sim::jstr(r.result, "error",
-                  sim::jstr(r.result, "reason", "Thermal handoff failed.")));
+                  sim::jstr(r.result, "reason", "The board heat study failed.")));
         } else if (r.result.value("solved", false)) {
           const nlohmann::json *selected =
               findHeatsinkRow(ho_.result, ho_.heatsinkComponentRef);
@@ -1789,7 +1754,7 @@ void SimManager::drawHandoffPanel(AppState &st) {
   const std::string boardTitle =
       sourceOpen ? st.docTabs[sourceTab].displayTitle()
       : !ho_.ecadDocTitle.empty() ? ho_.ecadDocTitle
-                                  : std::string("Board thermal handoff");
+                                  : std::string("Board heat study");
   const bool seamUp =
       capsStatus_ == 1 &&
       sim::jbool(sim::jobj(sim::jobj(caps_, "handoffs"), "ecad_thermal"),
@@ -1801,13 +1766,13 @@ void SimManager::drawHandoffPanel(AppState &st) {
 
   std::string blocker;
   if (!sourceOpen)
-    blocker = "Reopen the source board and start a new handoff.";
+    blocker = "Reopen the source board and start a new study.";
   else if (capsStatus_ == 0)
-    blocker = "Wait for the board thermal capability check.";
+    blocker = "Wait while Chudware checks the board heat solver.";
+  else if (capsStatus_ < 0)
+    blocker = "Chudware could not check its simulation parts. It tries again by itself.";
   else if (!seamUp)
-    blocker = "Install the board-to-thermal solver integration.";
-  else if (!ho_.transientError.empty())
-    blocker = "Fix the transient inputs in the thermal setup.";
+    blocker = chudware::platform::builtInNotLoaded("The board heat solver");
   else if (ho_.heatsinkRunning)
     blocker = "Wait for heatsink selection to finish.";
   const bool haveResult = ho_.result.is_object() && ho_.result.value("ok", false);
@@ -1826,8 +1791,8 @@ void SimManager::drawHandoffPanel(AppState &st) {
                                : handoffReady ? kit::Tone::Ok
                                               : kit::Tone::Err;
   if (simPanelHeader(st, "study_thermal_fea", boardTitle.c_str(),
-                     "Thermal handoff", status, statusTone,
-                     "Close the handoff panel. The last thermal result stays "
+                     "Board heat study", status, statusTone,
+                     "Close this panel. The last thermal result stays "
                      "for this session.")) {
     handoffPanelOpen_ = false;
     kit::panelEnd();
@@ -1857,8 +1822,7 @@ void SimManager::drawHandoffPanel(AppState &st) {
     a.primaryAsSecondary = handoffReady && onResults;
     a.blocker = blocker.empty() ? nullptr : blocker.c_str();
     a.blockerTone = capsStatus_ == 0 ? kit::Tone::Info : kit::Tone::Warn;
-    a.primaryEnabled = blocker.empty() && !ho_.running && !ho_.heatsinkRunning &&
-                       ho_.transientError.empty();
+    a.primaryEnabled = blocker.empty() && !ho_.running && !ho_.heatsinkRunning;
     a.running = ho_.running || ho_.heatsinkRunning;
     a.stage = ho_.heatsinkRunning ? "Comparing heatsink candidates"
                                   : "Solving board thermal";
@@ -1873,14 +1837,16 @@ void SimManager::drawHandoffPanel(AppState &st) {
   kit::panelBodyBegin(onResults ? "ho_results" : "ho_setup");
   if (!sourceOpen)
     kit::blockedState("Source board closed",
-                      "The board this handoff started from is no longer open; "
+                      "The board this study started from is no longer open; "
                       "another tab is never substituted.",
-                      "Reopen the board and start a new handoff from it.");
+                      "Reopen the board and start a new study from it.");
 
   if (!onResults) {
     ImGui::BeginDisabled(ho_.running || ho_.heatsinkRunning);
     bool changed = false;
     if (kit::cardBegin("setup", "Thermal setup", "study_thermal_fea")) {
+      kit::dimText("Solves a simplified board: one solid with averaged material and simplified "
+                   "component bodies. The result lists every assumption.");
       kit::FieldGroup g("env", "Copper I\xc2\xb2R trace heating");
       int ei = (ho_.envIdx < 0 || ho_.envIdx > 2) ? 0 : ho_.envIdx;
       if (kit::fieldEnum("env", "Environment", &ei, kEnvLabels, 3,
@@ -1906,28 +1872,9 @@ void SimManager::drawHandoffPanel(AppState &st) {
       changed |= kit::fieldNumber("fineness", "Mesh fineness", &ho_.meshFineness,
                                   kit::FieldOpts().withRange(0.001, 1.0));
       changed |= kit::fieldCheckbox("dry_run", "Inspect without solving", &ho_.dryRun);
-      kit::dimText("Optional native transient JSON: t_end_s, dt_s and schedules keyed by component ref. Blank uses native steady setup.");
-      if (ImGui::InputTextMultiline("##transient", ho_.transientJson,
-                                    sizeof(ho_.transientJson),
-                                    ImVec2(-FLT_MIN, ui::metrics::U(32.5f)))) {
-        changed = true;
-        nlohmann::json parsed;
-        if (ho_.transientJson[0])
-          nativeObject(ho_.transientJson, parsed, ho_.transientError);
-        else
-          ho_.transientError.clear();
-      }
-#ifdef IMGUI_ENABLE_TEST_ENGINE
-      {
-        ImGuiContext &g = *GImGui;
-        IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), "Native thermal transient JSON",
-                                    g.LastItemData.StatusFlags);
-      }
-#endif
-      if (!ho_.transientError.empty())
-        kit::inlineStatus(ho_.transientError.c_str(), kit::Tone::Err);
     }
     kit::cardEnd();
+    changed |= drawHandoffTiming(st);
     if (changed) {
       ho_.heatsinkContextReady = false;
       ho_.result = nlohmann::json::object();
@@ -1951,10 +1898,10 @@ void SimManager::drawHandoffPanel(AppState &st) {
                       kit::Tone::Warn);
   if (ho_.running) {
     kit::spinner("Solving the board\xe2\x80\xa6 results appear here when the "
-                 "worker returns.");
+                 "run ends.");
   } else if (!ho_.error.empty()) {
     const std::string message = electronicsMessage(ho_.error);
-    if (kit::blockedState("Handoff failed", message.c_str(),
+    if (kit::blockedState("The study failed", message.c_str(),
                           "Check the board and the setup, then send it again.",
                           "Go to Setup"))
       gHoPage = 0;
@@ -2026,6 +1973,14 @@ void SimManager::drawHandoffPanel(AppState &st) {
       kit::itemTooltip(raw.c_str());
     }
     sim::warningsList(ho_.result);
+    const nlohmann::json &assumptions = sim::jarr(ho_.result, "assumptions");
+    if (!assumptions.empty()) {
+      if (kit::cardBegin("assumptions", "Model assumptions", "study_thermal_fea"))
+        for (const auto &a : assumptions)
+          if (a.is_string())
+            kit::dimText(("\xe2\x80\xa2 " + a.get<std::string>()).c_str());
+      kit::cardEnd();
+    }
     drawProvenance(ho_.result);
   }
 
@@ -2038,8 +1993,9 @@ void SimManager::drawHandoffPanel(AppState &st) {
                  "available", false);
   const std::string hsReason =
       hsUp ? heatsinkSetupBlocker(st)
-           : capsStatus_ == 0 ? "Wait for the heatsink capability check."
-                              : "Install the heatsink selection integration.";
+           : capsStatus_ == 0 ? "Wait while Chudware checks the heatsink chooser."
+           : capsStatus_ < 0 ? "Chudware could not check its simulation parts. It tries again by itself."
+                             : chudware::platform::builtInNotLoaded("The heatsink chooser");
   if (handoffReady && sourceOpen) {
     if (kit::cardBegin("powered_palette", "Mapped powered components", "study_thermal")) {
       ImGui::BeginDisabled(ho_.running || ho_.heatsinkRunning);
@@ -2117,7 +2073,7 @@ void SimManager::drawHandoffPanel(AppState &st) {
       targetChanged |= kit::fieldInt("candidates", "Candidate limit",
                                      &ho_.maxCandidates, kit::FieldOpts().withMin(1));
     } else {
-      kit::dimText("After a solved handoff, size a heatsink for one powered "
+      kit::dimText("After the study is solved, size a heatsink for one powered "
                    "component of this board.");
     }
     if (targetChanged)

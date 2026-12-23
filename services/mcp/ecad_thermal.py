@@ -2068,7 +2068,7 @@ def register_ecad_airflow_tools(mcp) -> None:
            couple). Components without power metadata get no solid (honesty).
         2. Air domain: open ambient by default; pass enclosure={"clearance_mm":10,
            "wall_mm":2} for a passive 4-wall duct open along the flow (+x) axis.
-        3. Runs chtMultiRegionFoam via the conjugate-CFD seam (run_openfoam_tunnel thermal=
+        3. Runs chtMultiRegionSimpleFoam via the conjugate-CFD seam (run_openfoam_tunnel thermal=
            {mode:'conjugate', solids:[...]}) with the given inlet velocity/temperature;
            per-region volumetric heat sources carry each component's power_w.
         4. Maps per-region mean/peak temperatures back to component refs.
@@ -2299,11 +2299,6 @@ def register_ecad_airflow_tools(mcp) -> None:
         }
 
         runner_ok = _openfoam_runner() is not None
-        lbm_advisory = (
-            "run_cfd_flow(direction=[1,0,0], speed_mps=%g)  # ADVISORY "
-            "LBM flow render — qualitative airflow ONLY, NON-THERMAL, "
-            "never a temperature verdict" % float(inlet_mps)
-        )
         if dry_run:
             _AIRFLOW["last"] = None
             return _dumps(
@@ -2315,11 +2310,10 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "skip_reason": "dry run requested",
                         "openfoam_available": runner_ok,
                         "hint": "case inputs + envelope built; CHT solve skipped by request.",
-                        "next_actions": (
-                            ["ecad_airflow_handoff(dry_run=False)"]
-                            if runner_ok
-                            else [lbm_advisory]
-                        ),
+                        "next_actions": [
+                            "ecad_airflow_handoff(dry_run=False)"
+                            + ("" if runner_ok else "  # once OpenFOAM is set up")
+                        ],
                     },
                     envelope,
                 )
@@ -2330,9 +2324,7 @@ def register_ecad_airflow_tools(mcp) -> None:
 
             reason = not_ready(
                 "OpenFOAM",
-                "OpenFOAM not available (provision with "
-                "tools/provision_openfoam.py or install the conda-forge "
-                "'openfoam' package)",
+                "OpenFOAM not available (install the official v2412 package from openfoam.com)",
             )
             return _dumps(
                 sh.attach(
@@ -2346,7 +2338,9 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "skip_reason": reason,
                         "openfoam_available": False,
                         "hint": f"case inputs + envelope built; CHT solve unavailable: {reason.rstrip('.')}.",
-                        "next_actions": [lbm_advisory],
+                        "next_actions": [
+                            "ecad_airflow_handoff(dry_run=False)  # once OpenFOAM is set up"
+                        ],
                     },
                     envelope,
                 )
@@ -2384,7 +2378,6 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "openfoam_available": True,
                         "hint": "case inputs + envelope are valid; the OpenFOAM run failed.",
                         "next_actions": [
-                            lbm_advisory,
                             "set CHUDWARE_FOAM_KEEP=1 and retry to inspect the case",
                         ],
                     },
@@ -2446,7 +2439,7 @@ def register_ecad_airflow_tools(mcp) -> None:
                 "available": True,
                 "map_back_complete": map_back_complete,
                 "unmapped_result_refs": missing,
-                "solver": "OpenFOAM chtMultiRegionFoam (conjugate solid+fluid)",
+                "solver": "OpenFOAM chtMultiRegionSimpleFoam (conjugate solid+fluid)",
                 "reynolds": reynolds,
                 "board_t_mean_c": board_rt.get("mean_c"),
                 "board_t_peak_c": board_rt.get("peak_c"),

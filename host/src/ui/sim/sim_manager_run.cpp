@@ -10,6 +10,7 @@
 
 #include "../../core/sim_client.h"
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -305,13 +306,17 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
 #endif
   if (s.type != StudyType::Motion && s.type != StudyType::Contact && !st.simClient)
     return "Start the simulation backend.";
-  if ((isFlowFamily(s.type) && s.flowSolver == 1) || s.type == StudyType::Thermal) {
+  if (s.type == StudyType::Thermal) {
     if (!thermalCfdCapabilityKnown_)
       return "Checking flow solver availability\xe2\x80\xa6";
     if (!thermalCfdCapabilityAvailable_)
-      return s.type == StudyType::Thermal
-                 ? "Use Thermal FEA: Thermal CFD is unavailable with this backend."
-                 : "Choose Fast (LBM): OpenFOAM is unavailable with this backend.";
+      return "Use Thermal FEA: Thermal CFD is unavailable with this backend.";
+  } else if (isFlowFamily(s.type) && s.flowSolver == 1) {
+    if (s.flowThermal)
+      return "Turn heat transfer off: this panel runs OpenFOAM for airflow only.";
+    const std::string missing = openfoamBlocker();
+    if (!missing.empty())
+      return missing;
   }
   if (s.type == StudyType::Contact || s.type == StudyType::FreqResponse) {
     if (capsStatus_ == 0)
@@ -320,12 +325,11 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
       return "Solver check failed; restart the worker.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
-    const std::string fallback = s.type == StudyType::Contact
-                                     ? "CalculiX is unavailable."
-                                     : "Vibration post-processing is unavailable.";
     const auto it = caps_.find(leg);
     if (it == caps_.end() || !it->is_object() || !it->value(flag, false))
-      return it != caps_.end() && it->is_object() ? it->value("hint", fallback) : fallback;
+      return s.type == StudyType::Contact
+                 ? chudware::platform::toolNotReady("CalculiX", "CalculiX was not found, and a contact study needs it.")
+                 : chudware::platform::builtInNotLoaded("The frequency response solver");
   }
   // Solver availability last: setup problems are the user's to fix first.
   if (running_ || advRunning_ || prepInFlight_ || motionRun_)
@@ -365,8 +369,8 @@ SimRunUi SimManager::runUi() const {
       r.stage = topoPrep ? "Preparing design domain" : kSimPreparingStage;
       r.cancellable = topoPrep;
       if (!topoPrep)
-        r.cancelBlocker = "Model export and face resolution cannot be interrupted; Cancel "
-                          "becomes available once the solver starts.";
+        r.cancelBlocker = "the model is still being prepared. Cancel works once the solver "
+                          "starts.";
       return r;
     }
     const bool jobRunning = sim && sim->job().running.load();
@@ -460,8 +464,61 @@ void SimManager::syncStudies(AppState &st) {
   // Modal solves ignore loads, but opening/running one must not erase authored setup.
 }
 
+std::string SimManager::openfoamBlocker() const {
+  if (capsStatus_ == 0)
+    return "Checking flow solver availability\xe2\x80\xa6";
+  const auto it = caps_.find("openfoam");
+  if (capsStatus_ < 0 || it == caps_.end() || !it->is_object())
+    return "Solver check failed; restart the worker.";
+  return it->value("available", false) ? std::string()
+                                       : it->value("hint", std::string("OpenFOAM is unavailable."));
+}
+
+void SimManager::takeOpenfoamOffer(AppState &st) {
+  Study &s = studies_[sel_];
+  s.flowSolver = 1;
+  persist(st, s);
+  s.summary = "Starting OpenFOAM\xe2\x80\xa6";
+  st.status = s.summary;
+  st.statusKind = 0;
+  openfoamOfferFor_.clear();
+  openfoamStartFor_ = {st.docMirror.docId(), s.id}; // tick() runs it once the choice is saved
+}
+
+void SimManager::startOpenfoamWhenSaved(AppState &st) {
+  if (openfoamStartFor_.second.empty())
+    return;
+  const auto key = openfoamStartFor_;
+  const auto it = std::find_if(studies_.begin(), studies_.end(),
+                               [&](const Study &s) { return s.id == key.second; });
+  if (key.first != st.docMirror.docId() || it == studies_.end()) {
+    openfoamStartFor_ = {};
+    return;
+  }
+  // The engine refuses a run while the edit is on its way.
+  if (pendingStudyEdits_.count(key) || st.rpc.interactionBusy())
+    return;
+  openfoamStartFor_ = {};
+  Study &s = *it;
+  std::string why;
+  if (unsavedStudyEdits_.count(key) || s.flowSolver != 1)
+    why = "the choice of solver could not be saved. Run again.";
+  else if ((why = runBlockerFor(st, s)).empty()) {
+    run(st, s);
+    if (!prepInFlight_ && !running_)
+      why = "the simulation backend did not take it. Run again.";
+  }
+  if (why.empty())
+    return;
+  s.summary = "OpenFOAM did not start: " + why;
+  st.status = s.summary;
+  st.statusKind = 2;
+  st.addLog("[sim] " + s.summary);
+}
+
 void SimManager::run(AppState &st, Study &s) {
   appSt_ = &st;
+  openfoamOfferFor_.clear();
   // Always re-seed material from the part so a FeatureManager / Mass Props
   // change is honored.
   resolveStudyMaterialFromDoc(st, s);
@@ -1043,11 +1100,7 @@ void SimManager::finishStaticModalPrep(
       study["transient"] = prep->thermalTransient;
   }
   if (!isFlowFamily(prep->type))
-    addMeshParams(study, prep->meshOptions,
-                  (prep->type == StudyType::Static ||
-                   prep->type == StudyType::Buckling ||
-                   prep->type == StudyType::Fatigue)
-                      ? prep->meshOptions.meshOrder : 1,
+    addMeshParams(study, prep->meshOptions, prep->meshOptions.meshOrder,
                   prep->type == StudyType::ThermalFea ||
                       supportsLearnedAdvisor(prep->type));
   if (!isFlowFamily(prep->type)) {
@@ -1226,6 +1279,7 @@ void SimManager::tick(AppState &st) {
   syncStudies(st); // material keys + setup normalisation, kept off the draw path
   if (sel_ >= 0 && sel_ < (int)studies_.size() && isFlowFamily(studies_[sel_].type))
     syncFlowStudy(st, studies_[sel_]);
+  startOpenfoamWhenSaved(st);
   syncPickIdentities(st);
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
@@ -1267,11 +1321,14 @@ void SimManager::tick(AppState &st) {
   if (toolSetupSteps_ != st.toolSetupSteps && !capsInflight_ && !fwProbeInflight_) {
     toolSetupSteps_ = st.toolSetupSteps;
     const auto ccx = caps_.find("ccx");
-    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false)))
+    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false) ||
+                             !openfoamBlocker().empty()))
       capsStatus_ = 0;
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
   }
+  if (capsStatus_ < 0 && ImGui::GetTime() >= capsRetryT_)
+    capsStatus_ = 0;
   if (capsStatus_ == 0 && !capsInflight_ &&
       st.activeWorkspace == AppState::Workspace::Simulate)
     probeCaps(st);
@@ -1340,6 +1397,26 @@ void SimManager::tick(AppState &st) {
     }
   }
   syncPaneContext(st); // ribbon study context + study-scoped status line
+}
+
+// Show the plot a structural or thermal solver returned, starting with `field`. The numbers stay
+// useful without one; the panel then says that there is no plot.
+void SimManager::showSolvedField(AppState &st, Study &s, const nlohmann::json &res,
+                                 const char *field, bool uiActive) {
+  s.overlayPath = res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
+                      ? res["overlay_aicm"].get<std::string>()
+                      : std::string();
+  resultShown_ = false;
+  shownStudyId_.clear();
+  if (s.overlayPath.empty()) {
+    s.solverNotes.push_back("This solver route returned validated numeric results but no "
+                            "viewport field overlay.");
+  } else if (uiActive) {
+    st.activeScalarField = field;
+    applyResultField(st, s);
+    resultShown_ = true;
+    shownStudyId_ = s.id;
+  }
 }
 
 void SimManager::drainSimClientJob(AppState &st) {
@@ -1496,6 +1573,11 @@ void SimManager::drainSimClientJob(AppState &st) {
         }
       } else {
         s.summary = "Run failed: " + job.error;
+        if (job.errorCode == "outside_proven_range") {
+          openfoamOfferFor_ = s.id;
+          if (openfoamOffered()) // the offer is on the Run page
+            runPage_ = RunPageView{s.id, node_, false};
+        }
         if (uiActive) {
           st.status = s.summary;
           st.statusKind = 2;
@@ -1524,6 +1606,11 @@ void SimManager::drainSimClientJob(AppState &st) {
       for (const auto &n : res["solver_notes"])
         if (n.is_string())
           s.solverNotes.push_back(n.get<std::string>());
+    s.warnings.clear();
+    if (res.contains("warnings") && res["warnings"].is_array())
+      for (const auto &w : res["warnings"])
+        if (w.is_string())
+          s.warnings.push_back(w.get<std::string>());
     // Optional shared core-advisor envelope. Absent for every solver route that
     // does not carry one, which leaves s.advisor default-constructed and the
     // whole advisor UI silent — the pre-advisor behaviour, unchanged.
@@ -1557,7 +1644,10 @@ void SimManager::drainSimClientJob(AppState &st) {
         rejectResult(diverged
                          ? "flow solver reported divergence"
                          : (!converged
-                                ? "flow solver did not converge"
+                                ? (res.contains("settled") && res["settled"] == false
+                                       ? "OpenFOAM found no settled answer, so no drag is shown. "
+                                         "This is common for long blunt shapes across the flow."
+                                       : "flow solver did not converge")
                                 : "flow solver returned incomplete/non-finite fields"));
         return;
       }
@@ -1567,6 +1657,18 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.cd = cd;
       s.cl = cl;
       s.ld = (std::fabs(cd) > 1e-12) ? cl / cd : 0.0;
+      // The fast solver states a percentage, OpenFOAM a coefficient (-1 = never compared).
+      double error = 0.0, meshError = 0.0;
+      s.dragError.clear();
+      if (finiteNumber(res, "drag_error_pct", error))
+        s.dragError = "\xc2\xb1" + kit::fmtValue(error, 2) + "%";
+      else if (!isThermal && finiteNumber(res, "cd_error", error)) {
+        s.dragError = error < 0.0 || std::fabs(cd) < 1e-12
+                          ? std::string("Unchecked")
+                          : "\xc2\xb1" + kit::fmtValue(100.0 * error / std::fabs(cd), 2) + "%";
+        if (error >= 0.0 && finiteNumber(res, "cd_mesh_error", meshError) && meshError < 0.0)
+          s.dragError += " + mesh error";
+      }
       s.reynolds = re;
       s.frontalMm2 = area;
       s.refAreaMm2 = area;
@@ -1646,10 +1748,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                   kit::fmtQuantityScaled(critical, "N", 4);
       s.hasResult = true;
       st.addLog("[sim] buckling done: " + s.summary);
+      showSolvedField(st, s, res, "buckling_mode", uiActive);
     } else if (s.type == StudyType::ThermalFea) {
-      // Conduction solve (steady or transient): numeric summary only —
-      // the core returns the nodal temperature field but packages no display
-      // overlay (honest gap; the summary + flux audit are shown in Results).
+      // Conduction solve (steady or transient): summary, flux audit and temperature plot.
       s.nNodes = res.value("n_nodes", 0);
       s.nElems = res.value("n_elems", 0);
       s.nDof = res.value("n_dof", 0);
@@ -1707,6 +1808,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(minTemp, degC, 4);
       s.hasResult = true;
       st.addLog("[sim] thermal FEA done: " + s.summary);
+      showSolvedField(st, s, res, "temperature", uiActive);
     } else if (s.type == StudyType::FreqResponse) {
       // Stage 1 (modal eigen solve) landed — hand the mode shapes to the
       // worker's vibration post-processor (modal superposition; async, panel
@@ -1756,10 +1858,6 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult = nlohmann::json::object();
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm"});
-      s.overlayPath =
-          res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
-              ? res["overlay_aicm"].get<std::string>()
-              : std::string();
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -1814,27 +1912,6 @@ void SimManager::drainSimClientJob(AppState &st) {
           return;
         }
       }
-      // Numeric result cards are useful even when the routed C++ solver does
-      // not package an AICM field overlay. Apply an overlay only when one was
-      // actually returned; otherwise disclose the capability gap.
-      if (s.overlayPath.empty()) {
-        s.solverNotes.push_back(
-            "This solver route returned validated numeric results but no "
-            "viewport field overlay.");
-        resultShown_ = false;
-        shownStudyId_.clear();
-      } else if (uiActive) {
-        st.activeScalarField =
-            (s.type == StudyType::Modal)     ? "mode_amplitude"
-            : (s.type == StudyType::Fatigue) ? "fatigue_fos"
-                                             : "von_mises";
-        applyResultField(st, s);
-        resultShown_ = true;
-        shownStudyId_ = s.id;
-      } else {
-        resultShown_ = false;
-        shownStudyId_.clear();
-      }
       s.freqs.clear();
       if (s.type == StudyType::Modal && res.contains("freqs_hz") &&
           res["freqs_hz"].is_array()) {
@@ -1863,7 +1940,7 @@ void SimManager::drainSimClientJob(AppState &st) {
         const double fos = (saeq > 1e-9) ? SeD / saeq : 15.0;
         const double life = sn_life(saeq, SeD, Sut);
         s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 FoS " +
-                    (fos >= 15.0 - 1e-6 ? std::string("15+") : kit::fmtValue(fos, 3)) +
+                    (saeq > 1e-9 ? kit::fmtValue(fos, 3) : std::string("15 or more")) +
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
@@ -1875,11 +1952,16 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
                     " \xc2\xb7 min FoS " +
                     (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
-                         ? std::string("15+")
+                         ? std::string("15 or more")
                          : kit::fmtValue(sm.value("min_fos", 0.0), 3));
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
+      showSolvedField(st, s, res,
+                      s.type == StudyType::Modal     ? "mode_amplitude"
+                      : s.type == StudyType::Fatigue ? "fatigue_fos"
+                                                     : "von_mises",
+                      uiActive);
     }
     if (uiActive) {
       // An adaptive static run only "completed" if the error target it was given was actually
@@ -2145,7 +2227,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   s.summary = "Post-processing (modal superposition)\xe2\x80\xa6";
   const std::string sid = s.id;
   nlohmann::json modalEvidence = nlohmann::json::object();
-  copyNativeKeys(modalEvidence, modalRes, {"provenance", "mesh_quality", "input_hash"});
+  copyNativeKeys(modalEvidence, modalRes, {"provenance", "mesh_quality", "input_hash", "warnings"});
   st.rpc.call(
       "sim_freq_response", params,
       [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence)](const core::RpcResult &r) {

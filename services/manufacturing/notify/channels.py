@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from services.outside_env import outside_env
+
 from .model import AttentionItem
 from .store import AttentionStore
 
@@ -122,6 +124,7 @@ class DesktopChannel:
             stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace",
             timeout=self._timeout_s,
+            env=outside_env(),
         )
         if completed.returncode != 0:
             message = redact_text(completed.stderr.strip() or f"exit {completed.returncode}", limit=300)

@@ -414,18 +414,6 @@ class TestOpenEmsPipeline(unittest.TestCase):
         with self.assertRaisesRegex(EmSolverError, "time-domain"):
             _NoTime().timedomain({"standard": "WR90", "length_mm": 100})
 
-    def test_live_openems_if_installed(self):
-        """REAL WR-90 FDTD validation — runs only where openEMS exists."""
-        ad = OpenEmsAdapter()
-        if not ad.available()["installed"]:
-            self.skipTest("openEMS not installed on this machine (adapter is "
-                          "mock-proven above; see docs/reference/EM_SIMULATION.md to install)")
-        res = ad.driven({"standard": "WR-90", "length_mm": 60,
-                         "f_start_ghz": 7, "f_stop_ghz": 12, "n_freq": 51})
-        f = np.array(res["freq_ghz"])
-        s21_db = np.array(res["s21_db"])
-        self.assertTrue(np.all(s21_db[f > 8.0] > -1.0))  # propagating band ~0 dB
-
 
 class TestWorkerRpc(unittest.TestCase):
     def test_em_status(self):

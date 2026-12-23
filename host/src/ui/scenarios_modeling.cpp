@@ -17,6 +17,7 @@
 #include "ui_audit.h"
 #include "viewport_panel.h"
 #include "layout.h"
+#include "legend.h"
 #include "metrics.h"
 #include "sim/sim_scene.h"
 #include "firmware/fw_workspace.h"
@@ -900,7 +901,10 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // hidden as the FeatureManager eye would, the camera takes CHUDWARE_SHOT_VIEW (iso [default],
 // front, back, left, right, top, bottom, or "yaw,pitch[,zoom]" in degrees, zoom 1 = fit), and the
 // window (FeatureManager + viewport, toasts suppressed) is written to --ui-screenshot. With
-// CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved. Fails by name,
+// CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved;
+// CHUDWARE_SHOT_RESULTS=<field,field,...> also runs it and writes one capture per result field
+// (a chunk name such as von_mises, "" = the default view) beside --ui-screenshot as
+// <stem>_<field>.png. A field may end in @<scale>, the drawn deformation. Fails by name,
 // exiting non-zero, when the document never loads or a hidden component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
@@ -908,6 +912,9 @@ struct DocShot {
     float yaw = 35, pitch = 30, zoom = 1;  // CHUDWARE_SHOT_VIEW target
     double started = 0.0;
     std::string doc;
+    std::vector<std::string> results;  // CHUDWARE_SHOT_RESULTS still to capture
+    std::string capture;               // file suffix of the capture due this frame
+    std::string mismatch;              // captures whose colours disagree with the numbers
 };
 static DocShot g_docshot;
 
@@ -915,6 +922,61 @@ static void docShotFail(const std::string& code, const std::string& detail) {
     std::printf("docshot: FAILED [%s] %s\n", code.c_str(), detail.c_str());
     std::fflush(stdout);
     g_docshot.failed = g_docshot.done = true;
+}
+
+// Compare the picture with the numbers: at a grid of points, the colour on screen must be the legend's
+// colour for the value the probe reads there (a darker shade is allowed, that is lighting; pixels on
+// drawn lines are not compared). "" when they agree, else what differs.
+static std::string docShotColorCheck(AppState& st, const std::string& field) {
+    float lo = 0.0f, hi = 1.0f;
+    if (!st.renderer->scalarRange(lo, hi)) return "no colour range";
+    const auto image = st.renderer->readRGBA();
+    const int w = st.renderer->width(), h = st.renderer->height();
+    const auto& cam = st.renderer->camera();
+    const float aspect = (float)w / (float)h;
+    auto step = [&](int x0, int y0, int x1, int y1) {  // largest channel difference of two pixels
+        const unsigned char *a = &image[((size_t)y0 * w + x0) * 4], *b = &image[((size_t)y1 * w + x1) * 4];
+        return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+    };
+    int compared = 0, wrong = 0;
+    float worst = 0.0f;
+    std::vector<float> shades;
+    for (int y = 3; y < h - 3; y += std::max(1, h / 90))
+        for (int x = 3; x < w - 3; x += std::max(1, w / 120)) {
+            int edge = 0;  // between neighbours: a line jumps, a field changes gradually
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx < 3; ++dx)
+                    edge = std::max({edge, step(x + dx, y + dy, x + dx + 1, y + dy),
+                                     step(x + dy, y + dx, x + dy, y + dx + 1)});
+            if (edge > 20) continue;
+            const float nx = 2.0f * (x + 0.5f) / w - 1.0f - cam.proj.m[12];
+            const float ny = 1.0f - 2.0f * (y + 0.5f) / h - cam.proj.m[13];
+            const Vec3 at = cam.center + cam.right * (nx * cam.halfHeight * aspect) +
+                            cam.up * (ny * cam.halfHeight) + cam.dir * (cam.radius * 5.0f);
+            Vec3 point, shift;
+            float value = 0.0f;
+            if (!st.renderer->probeScalar(field, at, cam.dir * -1.0f, point, shift, value)) continue;
+            float want[3];
+            result_ramp::color(st.renderer->scalarDisplay(), value, lo, hi, want);
+            const unsigned char* p = &image[((size_t)y * w + x) * 4];
+            float dot = 0.0f, len = 0.0f, off = 0.0f;
+            for (int k = 0; k < 3; ++k) { dot += want[k] * p[k] / 255.0f; len += want[k] * want[k]; }
+            const float shade = dot / len;
+            for (int k = 0; k < 3; ++k) off = std::max(off, std::fabs(p[k] / 255.0f - shade * want[k]));
+            ++compared;
+            shades.push_back(shade);
+            worst = std::max(worst, off);
+            wrong += off > 0.04f || shade < 0.6f || shade > 1.03f;
+        }
+    std::sort(shades.begin(), shades.end());
+    std::printf("docshot: colour check %s: %d points, %d differ from the legend, worst channel %.3f, "
+                "brightness %.2f to %.2f of the legend\n", field.c_str(), compared, wrong, worst,
+                shades.empty() ? 0.0f : shades[shades.size() / 100],
+                shades.empty() ? 0.0f : shades[shades.size() - 1 - shades.size() / 100]);
+    std::fflush(stdout);
+    if (compared < 50) return "only " + std::to_string(compared) + " points on the surface";
+    return wrong * 50 > compared ? std::to_string(wrong) + " of " + std::to_string(compared) +
+                                       " points differ from the legend" : std::string();
 }
 
 static std::vector<std::string> docShotList(const char* env) {
@@ -1017,7 +1079,44 @@ void docShotTick(AppState& st) {
     case 4:
         if (!idle()) return;
         ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no hover highlight in the capture
+        if (const char* fields = std::getenv("CHUDWARE_SHOT_RESULTS")) {
+            D.results = *fields ? docShotList("CHUDWARE_SHOT_RESULTS") : std::vector<std::string>{"default"};
+            st.simManager->handleCommand(st, "sim_run");
+            D.step = 5;
+            D.settle = 10;
+            return;
+        }
         D.done = true;
+        return;
+    case 5: {  // solved: show each result field in turn
+        const auto run = st.simManager->runUi();
+        if (run.running || !idle()) return;
+        if (!st.simManager->activeStudySolved()) { docShotFail("solve_failed", saRunRefusal(st)); return; }
+        if (D.results.empty()) {
+            if (!D.mismatch.empty()) docShotFail("result_plot", D.mismatch);
+            D.done = true;
+            return;
+        }
+        std::string field = D.results.front();
+        D.results.erase(D.results.begin());
+        D.capture = field;
+        const size_t at = field.find('@');
+        const float scale = at == std::string::npos ? -1.0f : std::strtof(field.c_str() + at + 1, nullptr);
+        field = field.substr(0, at);
+        if (field != "default" && !st.simManager->showResultField(st, field)) {
+            docShotFail("unknown_field", field);
+            return;
+        }
+        if (scale >= 0.0f) st.renderer->setDeformScale(scale);
+        static const float kZeroPan[3] = {0, 0, 0};
+        ui::requestCameraAnimation(st, D.yaw, D.pitch, D.zoom, kZeroPan);
+        D.settle = 30;
+        D.step = 6;
+        return;
+    }
+    case 6:
+        if (!idle()) return;
+        D.step = 7;  // docShotEndFrame writes this frame
         return;
     default:
         return;
@@ -1029,6 +1128,19 @@ bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
     if (!D.want) return false;
     ++st.frame;
     breakLoop = false;
+    if (D.step == 7) {
+        std::filesystem::path out = screenshotPath && *screenshotPath ? screenshotPath : "docshot.png";
+        out.replace_filename(out.stem().string() + "_" + D.capture + out.extension().string());
+        writeBackbufferPng(out.string().c_str(), dw, dh, nullptr);
+        std::printf("docshot: screenshot -> %s\n", out.string().c_str());
+        if (st.colormapOn && st.docMeshHasScalar)
+            if (const std::string why = docShotColorCheck(st, st.activeScalarField); !why.empty())
+                D.mismatch += (D.mismatch.empty() ? "" : "; ") + D.capture + ": " + why;
+        if (st.legendOn && !ui::legendWhole())
+            D.mismatch += (D.mismatch.empty() ? "" : "; ") + D.capture + ": legend text is cut off or missing";
+        std::fflush(stdout);
+        D.step = 5;
+    }
     if (D.done) {
         if (D.failed) {
             std::fflush(nullptr);
@@ -1036,6 +1148,11 @@ bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
             std::_Exit(EXIT_FAILURE);
         }
         const std::string out = screenshotPath && *screenshotPath ? screenshotPath : "docshot.png";
+        if (std::getenv("CHUDWARE_SHOT_RESULTS")) {  // the captures are written already
+            breakLoop = true;
+            swapScenarioFrame(st.win);
+            return true;
+        }
         writeBackbufferPng(out.c_str(), dw, dh, nullptr);
         std::printf("docshot: screenshot -> %s (%dx%d) in %.1f s\n", out.c_str(), dw, dh, pipingNow() - D.started);
         std::fflush(stdout);
@@ -1936,10 +2053,10 @@ void scadEditTick(AppState& st) {
         if (st.rpc.busy()) return;
         s.capture = s.dir + "/01_source.png"; advance(109); return;
     case 109:
-        if (click("Renderer availability and installation")) advance(110);
+        if (click("OpenSCAD status")) advance(110);
         return;
     case 110:
-        if (click("Recheck renderer")) advance(101);
+        if (click("Recheck")) advance(101);
         return;
     case 101:
         if (clickScoped(nullptr, "source_unit", "##combo")) advance(102);
