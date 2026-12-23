@@ -395,6 +395,43 @@ def test_a_part_loaded_past_its_edge_is_refused_as_tipping(tools, mesh_mm):
     assert "min_fos" not in (tips.get("summary") or {}), tips
 
 
+@pytest.mark.parametrize("mesh_mm", [6.0, 3.0])
+def test_a_leaning_block_stands_only_above_its_limit(tools, mesh_mm):
+    """Without friction the foot turns a 1000 N block until the push on it is 60 mm up."""
+    def run(height_mm):
+        doc = json.loads(tools["new_part"](name=f"contact_live_lean_{height_mm}_{mesh_mm}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Floor", "at": [0, 0, -5],
+                "params": {"length": 24, "width": 40, "height": 10}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Wall", "mode": "new", "at": [20, 0, 87.5],
+                "params": {"length": 20, "width": 20, "height": 15}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Block", "mode": "new", "at": [0, 0, 50],
+                "params": {"length": 20, "width": 20, "height": 100}}},
+            {"op": "add_feature", "feature": {
+                "type": "box", "name": "Tab", "mode": "add", "at": [-11, 0, height_mm],
+                "params": {"length": 2, "width": 10, "height": 4}}},
+        ]))
+        assert built.get("ok"), built
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1},
+                      {"of": "face", "surf": "flat", "near": [30, 0, 87.5], "count": 1}],
+            load=[{"face": {"of": "face", "surf": "flat", "near": [0, 0, 100], "count": 1},
+                   "force": [0.0, 0.0, -1000.0]},
+                  {"face": {"of": "face", "surf": "flat", "near": [-12, 0, height_mm], "count": 1},
+                   "force": [500.0, 0.0, 0.0]}],
+            max_gap_mm=0.2, mesh_size_mm=mesh_mm, doc_id=doc)))
+
+    for height_mm in (62, 75):
+        stands = run(height_mm)
+        assert stands.get("ok"), (height_mm, json.dumps(stands))
+    for height_mm in (56, 30):
+        slides = run(height_mm)
+        assert slides.get("ok") is False, (height_mm, json.dumps(slides))
+
+
 def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     """At 5 mm the glue used to reach past the stem and read 5011 Hz; a brick mesh gives 4215."""
     doc = json.loads(tools["new_part"](name="contact_live_glued_stem"))["doc_id"]

@@ -340,6 +340,8 @@ struct ContactSpring {
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
+    // `normal` as the CAD face has it, for judging whether contact can hold the part.
+    std::array<double, 3> support{0.0, 0.0, 0.0};  // zero: `normal`
 };
 
 // Appends every pair of nodes the spring couples.

@@ -678,6 +678,9 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                     ++out.support_normal_analytic_pairs;
                 }
             }
+            // On a corner the CAD face found may be the one round the edge, square to the push.
+            if (support[0] * s.normal[0] + support[1] * s.normal[1] + support[2] * s.normal[2] > 0.7)
+                out.springs.back().support = support;
             out.support_normals.push_back(support);
             out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
             facet_gaps.push_back(b.gap);
