@@ -64,6 +64,7 @@ from .cad_common import (
 from .daemon_bridge import resolve_hostd_bin
 from .model_card import read_member
 from services import child_memory
+from services.sim import result_version
 
 
 # --------------------------------------------------------------------------------- shared
@@ -891,6 +892,10 @@ def _report_inputs(study, study_result, doc_id):
             if not stored:
                 raise ValueError("The study has no saved results.")
             study_result.update(stored)
+            if result_version.is_old(study):
+                said = study_result.get("warnings")
+                study_result["warnings"] = [result_version.OLD_RESULT,
+                                            *(said if isinstance(said, list) else [])]
     result = require_mapping(coerce_json_or_repr(study_result), "study_result",
                              "the finished simulation result")
     validate_result(result)
@@ -920,6 +925,8 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
             if not curves:
                 raise ValueError("No graph series in this result. For spatial VTU samples use fea_probe.")
             reply = {"ok": True, "study_id": setup.get("id") or result.get("study_id")}
+            if result_version.OLD_RESULT in (result.get("warnings") or []):
+                reply["warnings"] = [result_version.OLD_RESULT]
             if series is None and samples is None:
                 reply["series"] = [
                     {"series": i, "title": curve["title"], "x_label": curve["x_label"],

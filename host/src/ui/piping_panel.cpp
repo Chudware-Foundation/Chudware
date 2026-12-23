@@ -29,6 +29,7 @@
 #include "viewport_panel.h"
 #include "widgets/kit.h"
 #include "sim/pipe_geom.h"
+#include "sim/saved_result.h"
 #include "sim/sim_interaction.h"
 
 namespace ui {
@@ -1769,6 +1770,7 @@ void PipingPanel::finishFlowJob(AppState& st, bool ok, bool cancelled, const nlo
     }
     flow_ = result;
     flow_.erase("next_actions");
+    flow_["result_version"] = savedresult::kResultVersion;
     persistFlow(st);
     page_[(int)Form::Flow] = pagesOf(Form::Flow).results;
     // One line; the Results page carries the 1-D comparison and the breakdown.
@@ -4116,6 +4118,8 @@ void PipingPanel::drawFlowForm(AppState& st) {
     const bool conv = jbool(flow_, "converged", false);
     const std::string dp = dpQ(flow_, "dp_pa");
     // The outcome chips carry convergence, regime and the pressure drop; the card the rest.
+    if (savedresult::old(savedresult::version(flow_)))
+        kit::inlineStatus(savedresult::kOldResult, kit::Tone::Warn);
     kit::chipFlowBegin("flow_outcome");
     kit::flowChip(conv ? "Converged" : "Not converged", conv ? kit::Tone::Ok : kit::Tone::Warn, true);
     if (!regime.empty() && regime != "unknown")

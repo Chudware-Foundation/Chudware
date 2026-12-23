@@ -35,6 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
+from services.sim import result_version
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1169,6 +1170,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
 
+    if result_version.is_old(study):
+        lines.append(f'\n{result_version.OLD_RESULT} Say this with any number below.')
     if warnings:
         lines.append('\nSolver warnings (state them with any number below):')
         lines.extend(f'  - {w}' for w in warnings)
@@ -1257,13 +1260,13 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif "cfd" in stype:
         lines.append('\nCFD results:')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}  (source: run_cfd_flow)')
 
     else:
         lines.append(f'\nResults ({stype}):')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}')
 
     # Additive sim-advisor verdict (margin policy + beam anchor + suggestions).

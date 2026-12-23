@@ -10,6 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../../../../core/sim/result_version.h"
+
 namespace ui::savedresult {
 
 // Everything the solver, not the user, writes into a study record. It describes the setup it
@@ -17,7 +19,24 @@ namespace ui::savedresult {
 inline constexpr const char *kKeys[] = {
     "results",      "result",    "result_summary", "summary", "warnings", "warning", "solver_notes",
     "mesh_quality", "reactions",  "provenance",     "advisor", "n_nodes",  "n_elems", "n_dof",
-    "freqs_hz"};
+    "freqs_hz",     "result_version"};
+
+// Saved with every result; a result without it is from 0.3.11 or older.
+using chudware::sim::kResultVersion;
+inline constexpr const char *kOldResult =
+    "Solved with an earlier version of Chudware. Run it again before you rely on it.";
+
+// The number saved with a record, or in its `results`; 0 for none.
+inline int version(const nlohmann::json &record) {
+  if (!record.is_object())
+    return 0;
+  if (const auto it = record.find("result_version"); it != record.end())
+    return it->is_number_integer() ? it->get<int>() : 0;
+  const auto results = record.find("results");
+  return results == record.end() ? 0 : version(*results);
+}
+
+inline bool old(int version) { return version < kResultVersion; }
 
 inline void erase(nlohmann::json &record) {
   for (const char *key : kKeys)
@@ -42,9 +61,10 @@ inline bool noResult(const std::string &headline) {
 }
 
 // Whether a study list read from the document leaves the open study's headline and warnings as they
-// are. One without a result here takes both from the record, which another program may have solved.
-inline bool keepsOwn(bool solvedHere, const std::string &headline) {
-  return solvedHere || !headline.empty();
+// are: a result or a message from this session. One that only repeats what the document said
+// before takes the new record's, which another program may have solved since.
+inline bool keepsOwn(bool solvedHere, const std::string &headline, const std::string &savedHeadline) {
+  return solvedHere || (!headline.empty() && headline != savedHeadline);
 }
 
 // The warnings of a record or solver reply. Copilot tools keep some inside `results`; the flow
@@ -112,6 +132,13 @@ inline void setWarnings(nlohmann::json &record, const std::string &headline,
   };
   set("warnings", warnings);
   set("solver_notes", notes);
+}
+
+inline void setVersion(nlohmann::json &record, const std::string &headline, int version) {
+  if (headline.empty() || noResult(headline) || version <= 0)
+    record.erase("result_version");
+  else
+    record["result_version"] = version;
 }
 
 } // namespace ui::savedresult

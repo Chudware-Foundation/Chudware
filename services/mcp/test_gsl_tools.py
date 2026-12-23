@@ -474,6 +474,55 @@ def test_describe_results_states_the_saved_warnings(monkeypatch):
     assert "Material: steel_1018" in text, text
 
 
+def test_an_old_result_is_never_narrated_as_a_current_one(monkeypatch):
+    """A result saved without a version is from 0.3.11 or older; solving it again clears that."""
+    from pathlib import Path
+    from services.mcp import cad_common, gsl_tools
+    from services.sim import result_version, topology
+    old = [
+        {"type": "contact", "name": "a", "result_summary": "Max von Mises 12 MPa"},
+        {"type": "fea_static", "name": "b", "results": {"min_fos": 2.1}},
+        {"type": "cfd_flow", "name": "c", "results": {"cd": 0.4}, "result_version": 0},
+        {"type": "topology", "name": "d", "result_summary": "Converged",
+         "runs": [{"run_id": "r1", "result": {"ok": True}}]},
+    ]
+    stored = [dict(r) for r in old]
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": stored, "study_id": "s"})
+    told = lambda name: result_version.OLD_RESULT in json.loads(  # noqa: E731
+        gsl_tools._describe_results_text("doc", name))["text"]
+    assert all(told(r["name"]) for r in old)
+    # Solved again by a tool, by the app, and by the topology service.
+    for record in stored[1:3]:
+        cad_common._persist_study("doc", record)
+    stored[0]["result_version"] = result_version.RESULT_VERSION
+    stored[3], _ = topology.apply_run_record(stored[3], topology.run_record(
+        "r2", label="", started_utc=0.0, settings={}, result={"ok": True}, job_id="j", artifact_dir=""))
+    assert not any(told(r["name"]) for r in old)
+    # A study without a result, or one that failed, has no number to doubt; a pipe network has
+    # its own panel and is not a solver result.
+    for record in ({"type": "static"}, {"type": "static", "result_summary": "Run failed: no mesh"},
+                   {"type": "topology", "runs": []},
+                   {"type": "piping_network", "results": {"solve": {"ok": True}}}):
+        assert not result_version.is_old(record), record
+    # The app writes the same number and shows the same sentence.
+    root = Path(_REPO_ROOT)
+    number = (root / "core/sim/result_version.h").read_text(encoding="utf-8")
+    assert f"kResultVersion = {result_version.RESULT_VERSION};" in number
+    sentence = (root / "host/src/ui/sim/saved_result.h").read_text(encoding="utf-8")
+    assert f'"{result_version.OLD_RESULT}"' in sentence
+
+
+def test_studies_saved_by_0_3_11_are_old():
+    """The two studies of a document that the released 0.3.11 app solved and saved: a contact
+    study, and an airflow study whose drag came out negative."""
+    from pathlib import Path
+    from services.sim import result_version
+    path = Path(_REPO_ROOT) / "testdata/fixtures/sim/studies_0_3_11.json"
+    studies = json.loads(path.read_text(encoding="utf-8"))
+    assert [s["type"] for s in studies] == ["static", "flow"]
+    assert all(s["result_summary"] and result_version.is_old(s) for s in studies)
+
+
 def test_describe_results_modal_study_and_named_lookup():
     """Modal studies narrate one 0.1 Hz line per mode; study_name selects a specific
     study when several are attached (default is the latest)."""

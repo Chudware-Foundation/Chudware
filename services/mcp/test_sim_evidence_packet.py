@@ -20,6 +20,7 @@ import time
 import pytest
 
 from services.mcp.sim_evidence_tools import register_sim_evidence_tools
+from services.sim.result_version import OLD_RESULT, RESULT_VERSION
 
 
 class _StubMCP:
@@ -590,7 +591,17 @@ def test_printable_stored_study(tmp_path, monkeypatch):
     path = tmp_path / "modes.html"
     result = _call(_tools(), "sim_report", output_path=str(path), doc_id="part", study="m")
     assert result["ok"], result
-    assert "Natural frequencies" in path.read_text(encoding="utf-8")
+    html = path.read_text(encoding="utf-8")
+    # This record has no result version: an earlier solver made it, and the report says so.
+    assert "Natural frequencies" in html and html.count(OLD_RESULT) == 1
+    study = {"id": "m", "type": "modal", "result_version": RESULT_VERSION,
+             "results": {"freqs_hz": [43, 57]}}
+    path = tmp_path / "current.html"
+    assert _call(_tools(), "sim_report", output_path=str(path), study=study)["ok"]
+    html = path.read_text(encoding="utf-8")
+    assert OLD_RESULT not in html and "version" not in html.lower()
+    old = {"type": "flow", "results": {"drag_trace": [1, 2]}}
+    assert _call(_tools(), "sim_probe", study=old)["warnings"] == [OLD_RESULT]
 
 
 def test_probe_curve_and_report_samples(tmp_path):

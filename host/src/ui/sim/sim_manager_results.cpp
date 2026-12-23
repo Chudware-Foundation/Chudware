@@ -580,6 +580,8 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
   if ((!s.summary.empty() || !s.warnings.empty()) && !savedresult::noResult(s.summary)) {
     kit::inlineStatus(s.summary.empty() ? "This study was solved earlier."
                                         : ("Last run: " + s.summary).c_str(), kit::Tone::Neutral);
+    if (savedresult::old(s.resultVersion))
+      kit::inlineStatus(savedresult::kOldResult, kit::Tone::Warn);
     drawEngineWarnings(s.warnings);
     if (isFlowFamily(s.type))
       drawFlowNotes(s, true);
