@@ -5755,13 +5755,13 @@ static nlohmann::json fea_run_static_impl(
             const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
             double peak = 0.0;
             for (size_t i = 0; i < r.von_mises.size(); ++i) {
-                bool near = false;
+                bool beside_edge = false;
                 for (const int n : bites) {
                     const double* q = &points[static_cast<size_t>(n) * 3];
-                    near = near || std::hypot(points[i * 3] - q[0], points[i * 3 + 1] - q[1],
+                    beside_edge = beside_edge || std::hypot(points[i * 3] - q[0], points[i * 3 + 1] - q[1],
                                               points[i * 3 + 2] - q[2]) < away;
                 }
-                if (!near) peak = std::max(peak, r.von_mises[i]);
+                if (!beside_edge) peak = std::max(peak, r.von_mises[i]);
             }
             out["summary"]["peak_stress_converges"] = false;
             out["summary"]["max_von_mises_away_from_contact_edges_mpa"] = round_nd(peak, 4);
