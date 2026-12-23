@@ -383,7 +383,7 @@ def test_proactive_role_failure_degrades_to_deterministic_note(monkeypatch, turn
     )
 
 
-def test_proactive_explicit_offline_mode_reaches_role_turn(monkeypatch):
+def test_proactive_offline_option_reaches_role_turn(monkeypatch):
     import services.agent.config as cfg
 
     captured = {}
@@ -397,7 +397,7 @@ def test_proactive_explicit_offline_mode_reaches_role_turn(monkeypatch):
             "result": '{"verdict":"steer","notes":["local"],"focus":"ids"}',
         }
 
-    monkeypatch.setattr(cfg, "load_config", lambda: {"offline_mode": True})
+    monkeypatch.setattr(cfg, "load_config", lambda: {})
     monkeypatch.setattr(pa, "run_role_turn", fake_role_turn)
     note = pa._try_llm_advice(
         tool="extrude",
@@ -405,7 +405,7 @@ def test_proactive_explicit_offline_mode_reaches_role_turn(monkeypatch):
         trigger={"severity": "high", "reason": "fail_streak=3"},
         result={"error": "bad id"},
         recent_calls=[],
-        options={"offline_provider": offline_provider},
+        options={"offline": True, "offline_provider": offline_provider},
     )
     assert note
     assert captured["options"]["offline"] is True

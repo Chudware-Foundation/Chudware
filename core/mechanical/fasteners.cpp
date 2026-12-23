@@ -228,6 +228,10 @@ double bolt_stiffness(const ThreadSize& s, double E, double grip, double unthrea
     return Ad * At * E / (Ad * lt + At * ld);
 }
 
+// Stress swing (amplitude) a rolled, heat-treated bolt thread survives indefinitely, whatever its grade
+// and preload: 150/d + 45 MPa for half the bolts (VDI 2230), taken at 0.85 of that for their scatter.
+double thread_endurance(double d) { return 0.85 * (150.0 / d + 45.0); }
+
 double strip_engagement(double d, double force, double tapped_yield) {
     return force / (0.5 * kPi * d * kVonMisesShear * tapped_yield);
 }
@@ -334,7 +338,7 @@ void solve(Joint& j) {
     j.Fmin = std::max(0.0, j.Fi * (1.0 - j.scatter) - j.embed + std::min(0.0, j.thermal));
     j.Fmax = j.Fi * (1.0 + j.scatter) + std::max(0.0, j.thermal);
     bolt_shares(j);
-    j.bolt_max = j.Fi + j.C * j.P;
+    j.bolt_max = j.Fi + std::max(0.0, j.thermal) + j.C * j.P;
 
     // Friction in the threads twists the bolt while it is tightened. The thread share follows from K:
     // T = F (0.159 p + mu (0.577 d2 + Dkm / 2)).
@@ -355,24 +359,28 @@ void add_checks(const Joint& j, CalcReport& r) {
             "Pull plus twist in the bolt at the moment the wrench stops, against its yield strength.",
             "Lower the torque, or use a stronger grade.");
     if (j.P > 0.0) {
-        r.check("overload", "Bolt under the working load", j.P, std::max(0.0, j.proof_load - j.Fi) / j.C, "N", sf,
+        r.check("overload", "Bolt under the working load", j.P, std::max(0.0, j.proof_load - j.Fi - std::max(0.0, j.thermal)) / j.C, "N", sf,
                 "How far the pull on each bolt could grow before the bolt reaches its proof load.",
                 "Use a larger or stronger bolt, or more bolts.");
-        r.check("separation", "Parts stay clamped", j.P * (1.0 - j.C), j.Fmin, "N", sf,
+        // The whole pull is taken off the clamp. The bolt relieves it by C P only when the load enters right
+        // under the head and nut; nearer the joint face it relieves less.
+        r.check("separation", "Parts stay clamped", j.P, j.Fmin, "N", sf,
                 "The clamp left in the least-tight bolt against the pull trying to open the joint. An open joint "
                 "leaks, rattles and breaks bolts by fatigue.",
                 "Raise the preload (torque), use larger or more bolts, or a more accurate tightening method.");
         if (j.repeated) {
             // Goodman with the preload held constant (Shigley Eq. 8-38); load cycles between 0 and P.
-            const double sa = j.C * j.P / (2.0 * j.At), si = j.Fi / j.At;
-            const double strength = j.g.endurance * std::max(0.0, j.g.ultimate - si) / (j.g.ultimate + j.g.endurance);
+            // Stronger grades gain nothing in the thread, so the size limit holds as well.
+            const double sa = j.C * j.P / (2.0 * j.At), si = (j.Fi + std::max(0.0, j.thermal)) / j.At;
+            const double strength = std::min(thread_endurance(s.d),
+                j.g.endurance * std::max(0.0, j.g.ultimate - si) / (j.g.ultimate + j.g.endurance));
             r.check("fatigue", "Bolt fatigue", sa, strength, "MPa", sf,
                     "The stress swing each load cycle puts in the bolt against what it survives indefinitely.",
                     "Raise the preload, clamp a longer grip, or use more bolts so each one sees less swing.");
         }
     }
     if (j.V > 0.0) {
-        const double grip_force = std::max(0.0, j.Fmin - (1.0 - j.C) * j.P);
+        const double grip_force = std::max(0.0, j.Fmin - j.P);
         // Without repeated load a joint that slips still holds: the bolts then bear on the holes.
         r.check("slip", "Friction stops sliding", j.V, j.mu * grip_force, "N", sf,
                 "A good joint carries sideways load by friction between the clamped parts, not by the bolt shank.",
@@ -398,8 +406,8 @@ void add_checks(const Joint& j, CalcReport& r) {
             "Add washers, a flange-head bolt, or lower the preload.");
     if (j.tapped)
         r.check("strip", "Thread stripping", j.bolt_max,
-                0.5 * kPi * s.d * j.engagement * kVonMisesShear * j.bottom.yield, "N", 1.0,
-                "Pulling the threads out of the tapped part.",
+                0.5 * kPi * s.d * j.engagement * kVonMisesShear * std::min(j.bottom.yield, j.g.yield), "N", 1.0,
+                "Pulling the threads out of the tapped part, or off the bolt when that is the softer one.",
                 "Tap deeper, use a threaded insert, or go through with a nut.");
 }
 
@@ -622,8 +630,8 @@ void joint_steps(const Joint& j, CalcReport& r) {
                fmt(j.shear) + " / " + std::to_string(j.count) + (j.twist != 0.0 ? " + twist" : ""), j.V, "N",
                "Shigley Eq. 8-56, 8-57");
     if (j.P > 0.0)
-        r.step("Force in the bolt in service", "Fb = Fi + C P",
-               fmt(j.Fi) + " + " + fmt(j.C) + " x " + fmt(j.P), j.bolt_max, "N", "Shigley Eq. 8-24");
+        r.step("Force in the bolt in service", j.thermal > 0.0 ? "Fb = Fi + Ft + C P" : "Fb = Fi + C P",
+               fmt(j.Fi) + (j.thermal > 0.0 ? " + " + fmt(j.thermal) : "") + " + " + fmt(j.C) + " x " + fmt(j.P), j.bolt_max, "N", "Shigley Eq. 8-24");
 }
 
 void joint_answer(const Joint& j, CalcReport& r) {
@@ -660,10 +668,15 @@ void joint_answer(const Joint& j, CalcReport& r) {
 }
 
 void joint_notes(const Joint& j, CalcReport& r) {
-    r.assume("Loads are shared as in a stiff joint: the parts do not bend and pry the bolts.");
+    if (j.P > 0.0)
+        r.assume("Prying is not included: a thin or flexible part bends and levers on the bolts, which can raise their pull "
+                 "well above the " + fmt(j.P, 3) + " N used here. Check flexible flanges and brackets with contact FEA.");
+    if (j.tension > 0.0 || j.tilt != 0.0)
+        r.assume("The parts touch metal to metal. A soft gasket changes the load share and the clamp it needs, and is not covered.");
     r.assume("Friction factor K = " + fmt(j.K) + " for the thread condition chosen; the real preload may be " +
              fmt(100 * j.scatter) + " % either way.");
     r.assume("Threads lie in the sliding plane, the weaker case for shear.");
+    if (j.repeated) r.assume("Fatigue covers a pull that repeats, for threads rolled before heat treatment. A repeated sideways load is only safe while friction holds it.");
     if (j.repeated && j.g.endurance_estimated)
         r.assume("The fatigue strength of this grade is estimated at 0.155 of its tensile strength, the ratio of Shigley Table 8-17.");
     if (j.Fmax / j.At > j.g.yield)
@@ -858,8 +871,8 @@ json run_torque(const CalcInputs& in) {
     r.result("preload_percent_proof", "Share of proof load", 100.0 * j.Fi / j.proof_load, "%", "");
     r.result("bolt_stress_mpa", "Bolt tension stress", j.Fi / j.At, "MPa", "stress");
     r.result("stress_area_mm2", "Stress area", j.At, "mm²", "");
-    r.result("max_torque_nm", "Do not exceed", j.torque / 1000.0 * j.g.yield / j.tighten_vm, "N·m", "torque",
-             "Torque at which the bolt would yield");
+    r.result("max_torque_nm", "An average bolt yields at", j.torque / 1000.0 * j.g.yield / j.tighten_vm, "N·m", "torque",
+             "Not a target: friction varies, so some bolts yield up to " + fmt(100 * j.scatter) + " % earlier");
     r.check("tightening", "Bolt while tightening", j.tighten_vm, g.yield, "MPa", 1.0,
             "Pull plus twist in the bolt at the moment the wrench stops, against its yield strength.",
             "Lower the torque or use a stronger grade.");
@@ -883,7 +896,8 @@ json run_tapped(const CalcInputs& in) {
     const BoltGrade g = find_grade(in.text("grade"), s.d);
     const CalcMaterial m = in.material("material");
     const double proof = s.tensile_area() * g.proof;
-    const double equal = strip_engagement(s.d, proof, m.yield);
+    const double soft = std::min(m.yield, g.yield);  // the bolt's own thread strips when it is the softer one
+    const double equal = strip_engagement(s.d, proof, soft);
     const double want = std::max(s.d, 1.1 * equal);
     const double have = in.num("engagement_mm", want);
     if (!(have > 0.0)) throw MechError("engagement_mm must be above zero");
@@ -891,12 +905,12 @@ json run_tapped(const CalcInputs& in) {
     r.result("engagement_mm", "Thread engagement to use", want, "mm", "length", fmt(want / s.d, 3) + " bolt diameters");
     r.result("tap_drill_mm", "Tap drill", s.tap_drill(), "mm", "length");
     r.result("drill_depth_mm", "Drill depth, blind hole", want + 4.0 * s.pitch, "mm", "length", "Thread plus four pitches for the tap's lead");
-    r.result("strip_force_n", "Force that strips the thread", 0.5 * kPi * s.d * have * kVonMisesShear * m.yield, "N", "force",
+    r.result("strip_force_n", "Force that strips the thread", 0.5 * kPi * s.d * have * kVonMisesShear * soft, "N", "force",
              "At " + fmt(have, 3) + " mm engagement");
     r.step("Proof load of the bolt", "Fp = At Sp", fmt(s.tensile_area()) + " x " + fmt(g.proof), proof, "N", "ISO 898-1 / SAE J429");
     r.step("Engagement where the bolt breaks before the thread strips", "Le = Fp / (0.5 π d x 0.577 Sy)",
-           fmt(proof) + " / (0.5 π x " + fmt(s.d) + " x 0.577 x " + fmt(m.yield) + ")", equal, "mm", "Shigley 8-5");
-    r.check("strip", "Thread stripping", proof, 0.5 * kPi * s.d * have * kVonMisesShear * m.yield, "N", 1.1,
+           fmt(proof) + " / (0.5 π x " + fmt(s.d) + " x 0.577 x " + fmt(soft) + ")", equal, "mm", "Shigley 8-5");
+    r.check("strip", "Thread stripping", proof, 0.5 * kPi * s.d * have * kVonMisesShear * soft, "N", 1.1,
             "A bolt that breaks can be replaced; a stripped part is scrap. So the thread should outlast the bolt.",
             "Tap deeper, use a threaded insert, or a coarser thread.");
     r.assume("The first threads carry most of the load; a uniform shear stress over half the thread cylinder allows for that.");

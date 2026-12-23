@@ -180,7 +180,8 @@ struct DrawingSession {
     // change draw them again without another hidden-line removal.
     mutable std::string lines_key;
     mutable std::map<std::string, std::shared_ptr<const ViewLines>> lines_cache;
-    mutable json source_owners;  // owner map for the cached compiled source topology
+    // "edges" or "faces" -> {body, index} -> owning feature, for the bodies in shapes_cache
+    mutable std::map<std::string, std::map<std::pair<int, int>, std::string>> source_owners;
 };
 
 // Section results, and orthographic/pictorial ones at the view origin, keyed by the source state
@@ -387,10 +388,10 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                             std::to_string(std::hash<std::string>{}(tree.dump() + env.dump()));
     if (!components && key == s.shapes_key) return s.shapes_cache;
     std::vector<TopoDS_Shape> out;
+    json owners = json::object();
     // Assembly source: resolve + mate-solve its components and return every world-placed
     // body so all of them superimpose in each view (one combined projection per orientation).
     if (tree.is_object() && tree.value("schema", std::string()) == "aicad.asm/1") {
-        s.source_owners = json::object();
         try {
             AssemblyResult ares = compile_assembly(tree, component_base);
             out.reserve(ares.bodies.size());
@@ -408,7 +409,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                 out.push_back(world);
                 if (!b.component_id.empty()) {
                     const int body = static_cast<int>(out.size());
-                    json& owner = s.source_owners["component:" + b.component_id];
+                    json& owner = owners["component:" + b.component_id];
                     if (!owner.contains("edges")) owner["edges"] = json::array();
                     if (!owner.contains("faces")) owner["faces"] = json::array();
                     TopTools_IndexedMapOfShape edges;
@@ -425,7 +426,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                 }
             }
         } catch (...) { /* unresolved source projects as an empty view */ }
-    } else if (ref != "inline" && doc_live_part_shapes(ref, rev, out, s.source_owners)) {
+    } else if (ref != "inline" && doc_live_part_shapes(ref, rev, out, owners)) {
         // The open part's own build (restored from its .step+ cache or already compiled).
     } else {
         CompileResult res = compile_document(tree, env.is_null() ? json::object() : env);
@@ -437,8 +438,17 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                           {{"reason", "feature_failed"}, {"failed_features", std::move(failed)}});
         }
         out = std::move(res.shapes);
-        s.source_owners = res.owner_map;
+        owners = std::move(res.owner_map);
     }
+    s.source_owners.clear();
+    if (owners.is_object())
+        for (const auto& [feature, owned] : owners.items())
+            for (const char* kind : {"edges", "faces"})
+                if (const auto entries = owned.find(kind); entries != owned.end())
+                    for (const json& entry : *entries)
+                        if (entry.is_array() && entry.size() == 2)
+                            s.source_owners[kind].emplace(
+                                std::pair{entry[0].get<int>(), entry[1].get<int>()}, feature);
     s.shapes_key = key;
     s.shapes_cache = out;
     return out;
@@ -1128,14 +1138,10 @@ json line_intersection(const json& a, const json& b, const json& c, const json& 
 // Dimensions remember the source feature and geometric selector, not a transient SID or a
 // TopExp ordinal alone. A deleted owner or an ambiguous selector is deliberately left stale.
 std::string drawing_topology_owner(const DrawingSession& s, const char* kind, int body, int index) {
-    if (!s.source_owners.is_object()) return {};
-    for (auto it = s.source_owners.begin(); it != s.source_owners.end(); ++it) {
-        const json& entries = it.value().value(kind, json::array());
-        for (const json& entry : entries)
-            if (entry.is_array() && entry.size() == 2 && entry[0] == body && entry[1] == index)
-                return it.key();
-    }
-    return {};
+    const auto owned = s.source_owners.find(kind);
+    if (owned == s.source_owners.end()) return {};
+    const auto hit = owned->second.find({body, index});
+    return hit == owned->second.end() ? std::string() : hit->second;
 }
 std::string drawing_edge_owner(const DrawingSession& s, int body, int edge) {
     return drawing_topology_owner(s, "edges", body, edge);

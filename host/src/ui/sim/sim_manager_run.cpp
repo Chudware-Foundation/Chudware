@@ -10,6 +10,7 @@
 
 #include "../../core/sim_client.h"
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -317,15 +318,14 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
-      return "Solver check failed; restart the worker.";
+      return "Chudware could not check its simulation parts. It tries again by itself.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
-    const std::string fallback = s.type == StudyType::Contact
-                                     ? "CalculiX is unavailable."
-                                     : "Vibration post-processing is unavailable.";
     const auto it = caps_.find(leg);
     if (it == caps_.end() || !it->is_object() || !it->value(flag, false))
-      return it != caps_.end() && it->is_object() ? it->value("hint", fallback) : fallback;
+      return s.type == StudyType::Contact
+                 ? chudware::platform::toolNotReady("CalculiX", "CalculiX was not found, and a contact study needs it.")
+                 : chudware::platform::builtInNotLoaded("The frequency response solver");
   }
   // Solver availability last: setup problems are the user's to fix first.
   if (running_ || advRunning_ || prepInFlight_ || motionRun_)
@@ -365,8 +365,8 @@ SimRunUi SimManager::runUi() const {
       r.stage = topoPrep ? "Preparing design domain" : kSimPreparingStage;
       r.cancellable = topoPrep;
       if (!topoPrep)
-        r.cancelBlocker = "Model export and face resolution cannot be interrupted; Cancel "
-                          "becomes available once the solver starts.";
+        r.cancelBlocker = "the model is still being prepared. Cancel works once the solver "
+                          "starts.";
       return r;
     }
     const bool jobRunning = sim && sim->job().running.load();
@@ -1272,6 +1272,8 @@ void SimManager::tick(AppState &st) {
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
   }
+  if (capsStatus_ < 0 && ImGui::GetTime() >= capsRetryT_)
+    capsStatus_ = 0;
   if (capsStatus_ == 0 && !capsInflight_ &&
       st.activeWorkspace == AppState::Workspace::Simulate)
     probeCaps(st);
@@ -1524,6 +1526,11 @@ void SimManager::drainSimClientJob(AppState &st) {
       for (const auto &n : res["solver_notes"])
         if (n.is_string())
           s.solverNotes.push_back(n.get<std::string>());
+    s.warnings.clear();
+    if (res.contains("warnings") && res["warnings"].is_array())
+      for (const auto &w : res["warnings"])
+        if (w.is_string())
+          s.warnings.push_back(w.get<std::string>());
     // Optional shared core-advisor envelope. Absent for every solver route that
     // does not carry one, which leaves s.advisor default-constructed and the
     // whole advisor UI silent — the pre-advisor behaviour, unchanged.

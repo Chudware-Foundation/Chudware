@@ -43,6 +43,7 @@ _CONTROL_SERVER = None
 
 from services import paths  # type: ignore  # re-homed from engine_oracle/paths.py
 from services.agent.request_context import bind_context, cell_path, control_delegate, in_cell
+from services.windows_process import sync_std_handle
 
 
 def _ping(_params: dict, _emit_event: EmitFn) -> dict:
@@ -228,6 +229,7 @@ def _request_stream():
         nul = os.open(os.devnull, os.O_RDONLY)
         try:
             os.dup2(nul, 0)
+            sync_std_handle(0)
         finally:
             os.close(nul)
     except (AttributeError, OSError, ValueError):  # no descriptor behind it (a test's stream)

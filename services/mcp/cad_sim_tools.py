@@ -2967,6 +2967,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "total_grms": rand.get("total_grms"),
                 "verdict": verdict,
             },
+            **_evidence_fields(raw),
         },
     )
     out = {
@@ -2980,6 +2981,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
+        # The response is built on this modal solve, so what it says about its mesh holds here.
+        **_evidence_fields(raw),
         **_setup_fields(meta, {}),
     }
     top = max([max(sweep)] + [f for f, _level in (psd or [])])
@@ -3923,6 +3926,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
         delivered = out["mesh_quality"].get("char_len_mm")
         if isinstance(delivered, (int, float)) and not isinstance(delivered, bool):
             row["delivered_size_mm"] = delivered
+    if out.get("warnings"):
+        row["warnings"] = out["warnings"]
     if isinstance(out.get("reactions"), dict):
         row["equilibrium_error_pct"] = out["reactions"].get("equilibrium_error_pct")
     # The solve echoes the .vtu it wrote; the step is the fallback for an engine build
@@ -4134,7 +4139,7 @@ def _convergence_envelope(
         out["released_leg"] = released
         # The evidence packet pins the solver and mesh of the result it files, and looks for
         # them where a single solve puts them.
-        for key in ("provenance", "mesh_quality"):
+        for key in ("provenance", "mesh_quality", "warnings"):
             if rows[released["index"]].get(key):
                 out[key] = rows[released["index"]][key]
     if degenerate:
@@ -4573,7 +4578,7 @@ def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
 
 
 def _save_composite_vtu(result: dict, path: str) -> None:
-    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    """Keep discontinuous ply fields on tetrahedra and cohesive samples on vertex cells."""
     import tempfile
     from pathlib import Path
 
@@ -4583,9 +4588,9 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     nodes, solids = result["nodes"], result["elements"]
     samples = result.get("interface_points", [])
     n, m = len(solids), len(samples)
-    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    cells = np.vstack([[len(e["nodes"]), *e["nodes"]] for e in solids]).ravel()
     vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
-    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    types = np.repeat([pv.CellType.QUADRATIC_TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
     points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
     grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
     grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
@@ -4677,6 +4682,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        ok=false with code mesh_not_converged means refine and repeat. Report failure.safety_factor with
+        mesh_error_pct and not_checked: below_checked_limits is not a pass.
         The solve runs in its own process. A run longer than the reply budget returns a
         job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """
@@ -6114,8 +6121,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
         not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        requires OpenFOAM — installed by Chudware's setup, or on Linux the user's own (sourced env /
+        system install / user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)

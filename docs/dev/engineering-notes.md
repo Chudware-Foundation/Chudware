@@ -210,7 +210,9 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
   queries the standard handles while it loads, so a background import stood still until the
   next request arrived. `worker_main._request_stream` reads requests through a private
   descriptor and leaves standard input on NUL; keep it that way, and do not read
-  `sys.stdin` in the worker.
+  `sys.stdin` in the worker. Any `os.dup2` onto a standard stream there needs
+  `windows_process.sync_std_handle` after it: the packaged sidecars otherwise pass a closed
+  handle on to their children.
 - **One turn per agent worker.** `WorkerBridge::dispatch` runs each `agent_admin_turn` in a
   pool worker (cap `CHUDWARE_AGENT_WORKERS`, default 4; idle extras reaped after 10 min). A
   conversation is owned by one worker; moving it requires the owner to release its idle

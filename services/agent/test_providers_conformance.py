@@ -73,10 +73,10 @@ def test_offline_safe_classification():
 
 
 def test_assert_offline_safe_refuses_openrouter_when_offline():
-    with pytest.raises(config.OfflineModeError):
-        config.assert_offline_safe(_stub("openrouter"), {"offline_mode": True})
-    # no-op when offline mode is off
-    config.assert_offline_safe(_stub("openrouter"), {"offline_mode": False})
+    with pytest.raises(config.LocalModelOnlyError):
+        config.assert_offline_safe(_stub("openrouter"), {"compliance_mode": "redact"})
+    # no-op when the setting is off
+    config.assert_offline_safe(_stub("openrouter"), {"compliance_mode": "off"})
 
 
 # ------------------------------------------------------------------ gemini wire shape (§1)

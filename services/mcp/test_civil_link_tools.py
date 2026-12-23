@@ -117,7 +117,7 @@ def _buried_inputs():
     return {"cover_m": 2.0, "od_m": 0.6, "diameter_m": 0.6, "gamma_kn_m3": 18.0,
             "wheel_load_kn": 80.0, "contact_w_m": 0.2, "contact_l_m": 0.4,
             "impact_factor": 1.25, "ring_stiffness_kpa": 1000.0, "ring_ei_kn_m": 27.0,
-            "e_prime_kpa": 2000.0, "applied_pressure_kpa": 50.0,
+            "e_prime_kpa": 2000.0, "applied_pressure_kpa": 0.0,
             "empty_weight_kn_m": 0.5, "gw_depth_m": 0.25,
             "gamma_dry_kn_m3": 18.0, "gamma_sat_kn_m3": 20.0, "fs_required": 1.5,
             "material": "PVC", "criteria": {"allowable_deflection_pct_by_material": {"PVC": 0.01}}}
@@ -187,7 +187,11 @@ def test_buried_composition_matches_direct_engine_and_persists(store, trench_wid
     deflection = buried.iowa_deflection(earth_pressure, live["pressure_kpa"], 1000, 0.6,
                                         e_prime_kpa=2000, material="PVC", criteria=data["criteria"],
                                         earth_load_basis="marston" if trench_width else "prism")
-    buckling = buried.ring_buckling(0.6, 27, 2000, 2, 1.75, 50)
+    # Rw*earth + water above the crown + wheel, with Rw=1-0.33*1.75/2.
+    external = (1-0.33*1.75/2)*earth_pressure + _G*1.75 + live["pressure_kpa"]
+    assert result["external_pressure"]["total_kpa"] == pytest.approx(external)
+    buckling = buried.ring_buckling(0.6, 27, 2000, 2, 1.75, result["external_pressure"]["total_kpa"],
+                                    deflection_pct=deflection["deflection_pct"])
     flotation = buried.flotation(0.6, 0.5, 2, 0.25, 18, 20, 1.5)
     for name, expected in (("earth", earth), ("live", live), ("deflection", deflection),
                            ("buckling", buckling), ("flotation", flotation)):
@@ -212,14 +216,28 @@ def test_cover_uses_surface_minus_conduit_crown_and_invert_overrides(store):
                    "n": 0.013, "inlet_invert": 7.0, "outlet_invert": 7.4, "vertices": []}])]
     data = _buried_inputs()
     data.pop("cover_m")
+    data.pop("od_m")
+    refused = _j(_tools()["civil_buried_pipe_check"](data, conduit_id="c1", network_id="g1", surface_id="s1", site=model))
+    assert refused["reason"] == "outside_diameter_required"
+    model["gravity_networks"][0]["conduits"][0]["outer_diameter_m"] = 0.8  # 100 mm wall
+    reach = _j(_tools()["civil_buried_pipe_check"](data, conduit_id="c1", network_id="g1", surface_id="s1", site=model))
+    data["station_fraction"] = 0.5
     result = _j(_tools()["civil_buried_pipe_check"](data, conduit_id="c1", network_id="g1",
                                                   surface_id="s1", site=model, doc_id="doc-1"))
-    assert result["ok"]
-    # Mid-station at x=10: grade 11; invert 7.2; crown 7.8; cover 3.2m.
+    assert result["ok"] and any("one station only" in w for w in result["warnings"])
+    # Whole reach. x=2: 10.2-7.7=2.5 m. x=18: 11.8-8.1=3.7 m. Earth governs crushing checks, light cover flotation.
+    assert reach["cover_source"]["cover_min_m"] == pytest.approx(2.5) and reach["cover_source"]["cover_max_m"] == pytest.approx(3.7)
+    assert reach["cover_m"] == pytest.approx(3.7) and reach["other_cover"]["cover_m"] == pytest.approx(2.5)
+    rows = {row["check"]: row for row in reach["checks"]}
+    assert len(rows) == len(reach["checks"])
+    assert rows["ring_buckling"]["cover_m"] == pytest.approx(3.7) and rows["flotation"]["cover_m"] == pytest.approx(2.5)
+    # Mid-station at x=10: grade 11; invert 7.2; outside crown 7.2+0.6+0.1=7.9; cover 3.1 m.
     assert result["cover_source"]["xy_m"] == pytest.approx([10, 0])
-    assert result["cover_source"]["crown_elevation_m"] == pytest.approx(7.8)
-    assert result["cover_m"] == pytest.approx(3.2)
-    assert result["earth"]["pressure_kpa"] == pytest.approx(18*3.2)
+    assert result["cover_source"]["crown_elevation_m"] == pytest.approx(7.9)
+    assert result["cover_m"] == pytest.approx(3.1)
+    assert result["earth"]["pressure_kpa"] == pytest.approx(18*3.1)
+    # Archimedes over the 0.8 m outside diameter, not the 0.6 m inside diameter.
+    assert result["flotation"]["buoyancy_kn_m"] == pytest.approx(_G*math.pi*0.8**2/4)
     assert "cover_m" not in data  # tool does not rewrite caller inputs.
 
 
@@ -231,7 +249,7 @@ def test_thrust_water_head_closed_form_then_fea_round_trip_and_edit_invalidates(
     solved = _j(tools["civil_water_solve"]("w1", detail=True, doc_id="doc-1"))
     assert solved["ok"] and solved["converged"]
     result = _j(tools["civil_thrust_restraint"](fitting={"kind": "bend", "direction": [1, 0, 0]},
-                                               angle_deg=90, diameter_m=0.3,
+                                               angle_deg=90, outside_diameter_m=0.3,
                                                network_id="w1", node_id="j1", doc_id="doc-1"))
     assert result["ok"] and result["saved_to_study"]
     pressure = 1000*_G*(solved["timesteps"][0]["nodes"]["j1"]["head_m"]-10)/1000
@@ -268,10 +286,10 @@ def test_thrust_block_and_dipra_restraint_match_real_engine(store):
                   "bearing_reduction_factor": 0.7}
     result = _j(_tools()["civil_thrust_restraint"](
         pressure_kpa=500, fitting={"kind": "bend", "block": {"depth_m": 2, "height_max_m": 1}},
-        angle_deg=90, diameter_m=0.3, bearing_kpa=150, restrained=restrained,
+        angle_deg=90, bearing_kpa=150, restrained=restrained,
         site=schema.new_model("Block design"), doc_id="doc-1"))
     assert result["ok"]
-    area = math.pi*0.3**2/4
+    area = math.pi*0.32**2/4
     force = buried.thrust_force(500, area, "bend", math.pi/2)
     assert result["block"] == buried.thrust_block(force["thrust_kn"], 150, depth=2, height_max=1)
     assert result["restraint"] == buried.restrained_length(500, area, math.pi/2, **restrained)
@@ -368,15 +386,16 @@ def test_requirement_evidence_keeps_failing_check_and_unmapped_rows(store):
         assert row["pass"] is False and row["value"] == check["value"]
         assert row["limit"] == check["limit"] and row["reference"] == check["reference"]
         assert row["units"] == check["units"]
-    assert {row["check"] for row in evidence["unmapped"]} == {"ring_buckling", "flotation"}
+    assert {row["check"] for row in evidence["unmapped"]} == {"ring_buckling", "wall_compression", "wall_strain", "flotation"}
     assert store.civil()["results"]["buried"]["checks"] == result["checks"]
 
 
 @pytest.mark.parametrize("tool,kwargs,reason", [
     ("civil_buried_pipe_check", {"inputs": {}}, "missing_input"),
     ("civil_thrust_restraint", {"node_id": "j1", "diameter_m": 0.3}, "no_water_result"),
-    ("civil_thrust_restraint", {"pressure_kpa": 100, "diameter_m": 0.3, "angle_deg": 90,
+    ("civil_thrust_restraint", {"pressure_kpa": 100, "outside_diameter_m": 0.3, "angle_deg": 90,
                                 "bearing_kpa": 100}, "block_geometry_required"),
+    ("civil_thrust_restraint", {"pressure_kpa": 100, "diameter_m": 0.3, "angle_deg": 90}, "outside_diameter_required"),
     ("civil_pipe_supports", {"piping": _piping(), "material": {}}, "missing_input"),
     ("civil_fea_handoff", {"source": "buried"}, "no_buried_result"),
     ("civil_requirement_evidence", {"requirement_ids_by_check": {}, "source_key": "gravity"}, "no_gravity_result"),
@@ -385,3 +404,116 @@ def test_missing_prerequisites_are_exact_named_refusals(store, tool, kwargs, rea
     result = _j(_tools()[tool](**kwargs, site=schema.new_model("Refusal site")))
     assert result["ok"] is False and result["reason"] == reason
     assert cc.resolve_site(None)["results"] == {}
+
+
+def test_buckling_counts_the_load_the_check_itself_computed(store):
+    # 6 m of cover on a limp pipe: 0 kPa typed used to pass against the earth, wheel and groundwater load.
+    data = {**_buried_inputs(), "cover_m": 6.0, "ring_stiffness_kpa": 20.0, "ring_ei_kn_m": 20*0.3**3}
+    result = _j(_tools()["civil_buried_pipe_check"](data, site=schema.new_model("Deep")))
+    row = next(r for r in result["checks"] if r["check"] == "ring_buckling")
+    external = result["external_pressure"]
+    assert row["value"] == pytest.approx(external["soil_kpa"]+external["groundwater_kpa"]+external["live_kpa"])
+    assert row["value"] > row["limit"] and row["pass"] is False
+    more = _j(_tools()["civil_buried_pipe_check"]({**data, "vacuum_kpa": 50, "applied_pressure_kpa": 7},
+                                                 site=schema.new_model("Deep")))
+    assert more["external_pressure"]["total_kpa"] == pytest.approx(external["total_kpa"]+57)
+
+
+def test_missing_groundwater_and_deflection_limit_are_stated(store):
+    data = _buried_inputs()
+    for key in ("gw_depth_m", "criteria", "material"):
+        data.pop(key)
+    tools = _tools()
+    result = _j(tools["civil_buried_pipe_check"](data, site=schema.new_model("Dry?")))
+    assert result["external_pressure"]["groundwater_kpa"] == pytest.approx(_G*2)
+    assert result["flotation"]["submerged_area_m2"] == pytest.approx(math.pi*0.6**2/4)
+    assert any("groundwater is assumed at the ground surface" in w for w in result["warnings"])
+    row = next(r for r in result["checks"] if r["check"] == "vertical_deflection")
+    assert row["pass"] is None and row["value"] == result["deflection"]["deflection_pct"]
+    evidence = _j(tools["civil_requirement_evidence"]({"vertical_deflection": "REQ"}, source_key="buried"))
+    assert evidence["evidence_by_requirement"]["REQ"][0]["pass"] is None
+    assert any("vertical_deflection" in w for w in evidence["warnings"])
+
+
+def test_typed_water_height_cannot_hide_groundwater(store):
+    result = _j(_tools()["civil_buried_pipe_check"]({**_buried_inputs(), "hw_m": 0}, site=schema.new_model("Wet")))
+    assert result["external_pressure"]["groundwater_kpa"] == pytest.approx(_G*1.75)
+    assert any("hw_m" in w for w in result["warnings"])
+
+
+def test_thrust_uses_the_outside_diameter(store):
+    # DIPRA Thrust Restraint (2016) Table 2, read in the document: 6 in pipe, D'=6.90 in, A=37.3 in2.
+    tools, site = _tools(), schema.new_model("Bend")
+    result = _j(tools["civil_thrust_restraint"](pressure_kpa=150*6.894757293168, angle_deg=90,
+                                               outside_diameter_m=6.9*.0254, site=site))
+    assert result["area_m2"]/.0254**2 == pytest.approx(37.3, abs=.15)
+    assert result["thrust_kn"]/.0044482216 == pytest.approx(2*150*37.39*math.sin(math.pi/4), rel=1e-3)
+    conflict = _j(tools["civil_thrust_restraint"](pressure_kpa=100, angle_deg=90, outside_diameter_m=.2,
+                                                 restrained={"od_m": .3}, site=site))
+    assert conflict["reason"] == "conflicting_outside_diameter"
+    bore = _j(tools["civil_thrust_restraint"](pressure_kpa=100, angle_deg=90, outside_diameter_m=.2,
+                                             diameter_m=.2, site=site))
+    assert bore["reason"] == "invalid_input"
+
+
+def test_results_that_did_not_converge_are_never_evidence(store):
+    tools = _tools()
+    model, doc, boundary, fluid = _coupling_inputs()
+    store.plant = _plant
+    result = _j(tools["civil_piping_couple"]("w1", doc, boundary, fluid, tol_rel=1e-9, max_iter=2, site=model))
+    assert result["converged"] is False
+    assert result["civil_result"]["checks"] and all(r["pass"] is None for r in result["civil_result"]["checks"])
+    assert not result["simhandoff"]["verify"]["pass"]
+    evidence = _j(tools["civil_requirement_evidence"]({"minimum_pressure": "REQ"}, source_key="tie_ins"))
+    assert {row["pass"] for row in evidence["evidence_by_requirement"]["REQ"]} == {None}
+    # A stored result whose rows still claim a pass is overruled by its own converged flag.
+    stored = cc.resolve_site(None)["results"]
+    stored["water"] = {"converged": False, "result_revision": cc.RESULT_REVISION, "checks": [
+        {**row, "pass": True} for row in result["civil_result"]["checks"]]}
+    evidence = _j(tools["civil_requirement_evidence"]({"minimum_pressure": "REQ"}, source_key="water"))
+    assert {row["pass"] for row in evidence["evidence_by_requirement"]["REQ"]} == {None}
+    del stored["water"]["result_revision"]
+    assert _j(tools["civil_requirement_evidence"]({}, source_key="water"))["reason"] == "stale_civil_result"
+
+
+def test_thrust_uses_the_highest_pressure_of_all_timesteps(store):
+    tools = _tools()
+    model, _, _, _ = _coupling_inputs()
+    network = model["water_networks"][0]
+    network["patterns"] = {"day": [1.0, 0.0]}
+    network["junctions"][0].update(pattern="day", demand_m3s=0.0005)
+    network["pipes"][0]["diameter"] = 0.05
+    network["options"] = {"duration_s": 3600, "hydraulic_step_s": 3600, "pattern_step_s": 3600}
+    solved = _j(tools["civil_water_solve"]("w1", site=model, detail=True))
+    heads = [step["nodes"]["j1"]["head_m"] for step in solved["timesteps"]]
+    assert heads[1] > heads[0]+0.1
+    result = _j(tools["civil_thrust_restraint"](fitting={"kind": "dead_end"}, outside_diameter_m=0.3, network_id="w1", node_id="j1"))
+    assert result["ok"], result
+    assert result["pressure_source"]["timestep"] == 1
+    assert result["design_pressure_kpa"] == pytest.approx(_G*(heads[1]-10))
+
+
+@pytest.mark.parametrize("tool,kwargs,key", [
+    ("civil_buried_pipe_check", {"inputs": {**_buried_inputs(), "vacum_kpa": 60}}, "vacum_kpa"),
+    ("civil_thrust_restraint", {"pressure_kpa": 100, "angle_deg": 90, "outside_diameter_m": .3,
+                                "fitting": {"kind": "bend", "angle": 45}}, "angle"),
+    ("civil_thrust_restraint", {"pressure_kpa": 100, "angle_deg": 90, "outside_diameter_m": .3, "bearing_kpa": 100,
+                                "fitting": {"kind": "bend", "block": {"depth_m": 2, "height_max_m": 1, "safety": 3}}}, "safety"),
+    ("civil_thrust_restraint", {"pressure_kpa": 100, "angle_deg": 90, "restrained": {"od_m": .3, "cover": 1}}, "cover"),
+    ("civil_pipe_supports", {"piping": _piping(), "material": {**_MATERIAL, "allowable_stress": 10}}, "allowable_stress"),
+])
+def test_misspelt_inputs_are_refused_by_name(store, tool, kwargs, key):
+    result = _j(_tools()[tool](**kwargs, site=schema.new_model("Typo")))
+    assert result["reason"] == "unknown_input" and result["unknown"] == [key]
+
+
+def test_parallel_plate_stiffness_is_not_taken_for_ei_over_r3(store):
+    result = _j(_tools()["civil_buried_pipe_check"]({**_buried_inputs(), "ring_stiffness_kpa": 6700.0}, site=schema.new_model("PS")))
+    assert result["reason"] == "inconsistent_ring_stiffness" and result["implied_ring_stiffness_kpa"] == pytest.approx(1000)
+
+
+def test_wheel_overlap_and_lag_factor_are_stated(store):
+    warnings = _j(_tools()["civil_buried_pipe_check"](_buried_inputs(), site=schema.new_model("Axle")))["warnings"]
+    # Spread width .2+1.15*2=2.5 m; two wheels 1.829 m apart: 2*2.5/(2.5+1.829)=1.155.
+    assert any("One wheel only" in w and "1.15 times" in w or "1.16 times" in w for w in warnings)
+    assert any("lag factor of 1.0" in w for w in warnings)

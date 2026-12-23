@@ -47,6 +47,7 @@ from services.agent.online_turn import (
     turn_budget_notice,
 )
 from services.agent import demo_lane, omp_settings
+from services.agent.ledger import chat_ledger_id, drop_deleted_chat, earlier_notes_text
 from services.agent.omp_host import OmpSessionHost, get_default_omp_host
 from services.agent.request_context import (
     actor_state_root, bind_roots, control_delegate, in_cell, mint_handle, require_handle, scoped_key,
@@ -393,10 +394,7 @@ def _session_compact(params: dict, _emit: Callable) -> dict:
         messages = _as_list(p.get("messages"))
         commands = _cmds()
         explicit_local = bool(p.get("standalone") or p.get("offline"))
-        if (
-            not explicit_local
-            and not getattr(commands, "_offline_enabled", lambda: False)()
-        ):
+        if not explicit_local:
             return {
                 "ok": False,
                 "reason": "session_compact is unavailable for online agent sessions",
@@ -455,10 +453,7 @@ def _session_shake(params: dict, _emit: Callable) -> dict:
         p = params or {}
         commands = _cmds()
         explicit_local = bool(p.get("standalone") or p.get("offline"))
-        if (
-            not explicit_local
-            and not getattr(commands, "_offline_enabled", lambda: False)()
-        ):
+        if not explicit_local:
             return {
                 "ok": False,
                 "reason": "session_shake is unavailable for online agent sessions",
@@ -3735,6 +3730,7 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
                     "advisor": turn_preferences.advisor,
                     "max_subagent_depth": turn_preferences.delegation_depth})
     options["session_id"] = session_id
+    options["ledger_id"] = chat_ledger_id(session_id, project_root)
     for key in ("mode", "plan_only", "advisor", "autonomy"):
         if key in raw_params:
             options[key] = raw_params[key]
@@ -3890,6 +3886,15 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
         )
     except ValueError as exc:
         return {"ok": False, "code": "unsupported_history", "reason": str(exc)}
+    if claimed_history_seed and not resumed_session and not raw_params.get("history"):
+        try:
+            drop_deleted_chat(options["ledger_id"], session_id, sessions_dir)
+            earlier = (earlier_notes_text(options["ledger_id"], sessions_dir)
+                       if agent_config.memory_enabled(cfg) else "")
+        except OSError as exc:
+            _LOG.warning("earlier mission notes unavailable: %s", exc)
+            earlier = ""
+        editor_block = "\n\n".join(block for block in (editor_block, earlier) if block)
     prompt = compose_request_text(request, migration, editor_block)
     host_params: dict[str, Any] = {
         **launch_params,

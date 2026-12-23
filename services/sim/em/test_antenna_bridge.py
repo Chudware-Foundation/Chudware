@@ -1,233 +1,111 @@
-"""Antenna EM bridge — analytic always + openEMS full-wave / honest skip.
+"""PCB antennas through openEMS: the model that is built, what is reported, and live runs where it is installed.
 
-Run:
-  python -X utf8 -m pytest services/sim/em/test_antenna_bridge.py -q
+``CHUDWARE_OPENEMS`` names the program for a sandboxed test run. The references of the live tests are in
+benchmarks/electromagnetics/openems_checks.py and openems_designs.py.
 """
 from __future__ import annotations
 
 import math
-import time
-import sys
-import unittest
-from unittest import mock
 
 import numpy as np
 import pytest
 
 from services.ecad import antenna as ant
-from ...sim.em import antenna_bridge as bridge
+from services.sim.em import antenna_bridge as bridge
+from services.sim.em import antenna_model as model
+from services.sim.em import openems
+
+live = pytest.mark.skipif(not openems.status()["installed"], reason="openEMS is not installed")
+F0 = 2.45e9
 
 
-def _ms(t0: float) -> float:
-    return (time.perf_counter() - t0) * 1e3
+def _absent(monkeypatch):
+    monkeypatch.setattr(openems, "status", lambda: {"installed": False, "version": None, "detail": "not installed"})
 
 
-class TestOpenEmsAvailability(unittest.TestCase):
-    def test_available_reports_bool(self):
-        t0 = time.perf_counter()
-        info = bridge.openems_available()
-        print(f"  openems available={info['installed']} ver={info.get('version')} "
-              f"[{_ms(t0):.2f} ms]")
-        self.assertIn("installed", info)
-        self.assertIsInstance(info["installed"], bool)
-        # This box claims openEMS 0.37.0 in the mcp-venv.
-        if info["installed"]:
-            self.assertIsNotNone(info.get("version"))
+def test_without_openems_there_is_no_simulated_figure(monkeypatch):
+    _absent(monkeypatch)
+    assert bridge.fullwave(ant.design_patch(F0)) == {"ok": False, "skipped": True, "solver": "openems", "reason": "not installed"}
 
 
-class TestAnalyticResonance(unittest.TestCase):
-    def test_patch_analytic_matches_design(self):
-        t0 = time.perf_counter()
-        design = ant.design_patch(2.4e9, substrate_er=4.4, substrate_h_mm=1.6)
-        res = bridge.analytic_resonance(design)
-        d = design["dimensions"]
-        # Recompute Balanis invert: f = c / (2 (L+2ΔL) √εeff)
-        l_m = d["length_mm"] * 1e-3
-        dl_m = d["delta_l_mm"] * 1e-3
-        eeff = d["eeff"]
-        f_ref = bridge.C0 / (2.0 * (l_m + 2.0 * dl_m) * math.sqrt(eeff))
-        print(f"  analytic patch f={res['f_res_ghz']:.4f} GHz "
-              f"(ref {f_ref/1e9:.4f}, target 2.4)  [{_ms(t0):.2f} ms]")
-        self.assertTrue(res["ok"])
-        self.assertAlmostEqual(res["f_res_hz"], f_ref, delta=f_ref * 0.01)
-        # Within a few percent of the design target.
-        self.assertLess(abs(res["f_res_hz"] - 2.4e9) / 2.4e9, 0.05)
-        self.assertIn("bandwidth_hz", res)
-        self.assertIn("s11_est_db", res)
-
-    def test_monopole_analytic(self):
-        t0 = time.perf_counter()
-        design = ant.design_monopole(2.45e9, velocity_factor=1.0)
-        res = bridge.analytic_resonance(design)
-        l_m = design["dimensions"]["length_mm"] * 1e-3
-        f_ref = 1.0 * bridge.C0 / (4.0 * l_m)
-        print(f"  analytic monopole f={res['f_res_ghz']:.4f} GHz "
-              f"(ref {f_ref/1e9:.4f})  [{_ms(t0):.2f} ms]")
-        self.assertAlmostEqual(res["f_res_hz"], f_ref, delta=1e5)
-
-    def test_ifa_analytic(self):
-        t0 = time.perf_counter()
-        design = ant.design_ifa(2.45e9)
-        res = bridge.analytic_resonance(design)
-        print(f"  analytic ifa f={res['f_res_ghz']:.4f} GHz  [{_ms(t0):.2f} ms]")
-        self.assertTrue(res["ok"])
-        self.assertGreater(res["f_res_hz"], 1e9)
+@pytest.mark.parametrize("kind", ant.SUPPORTED_KINDS)
+def test_design_equations_read_backwards_give_the_target(kind):
+    out = bridge.analytic_resonance(ant.design_antenna(kind, F0))
+    assert out["f_res_hz"] == pytest.approx(F0, rel=1e-4)
+    assert "not an independent check" in out["note"]
 
 
-class TestFullwaveSkip(unittest.TestCase):
-    def test_force_skip_honest(self):
-        t0 = time.perf_counter()
-        design = ant.design_patch(2.4e9)
-        fw = bridge.fullwave_s11(design, force_skip=True)
-        print(f"  fullwave force-skip: {fw.get('reason', '')[:60]}  [{_ms(t0):.2f} ms]")
-        self.assertFalse(fw["ok"])
-        self.assertTrue(fw["skipped"])
-        self.assertIn("reason", fw)
-        self.assertIn("openEMS", fw["reason"])
-
-    def test_monkeypatch_absence(self):
-        t0 = time.perf_counter()
-        design = ant.design_monopole(2.45e9)
-        real = bridge.openems_available
-
-        def _gone():
-            return {"installed": False, "version": None, "detail": "monkeypatched absent"}
-
-        bridge.openems_available = _gone  # type: ignore[assignment]
-        try:
-            fw = bridge.fullwave_s11(design)
-            self.assertTrue(fw["skipped"])
-            self.assertFalse(fw["ok"])
-            self.assertIn("not installed", fw["reason"])
-        finally:
-            bridge.openems_available = real  # type: ignore[assignment]
-        print(f"  monkeypatch absence ok  [{_ms(t0):.2f} ms]")
+def _boxes(case, tag, name=None):
+    return [[[float(p.get(a)) for a in "XYZ"] for p in (box.find("P1"), box.find("P2"))]
+            for node in case._properties.iter(tag) if name in (None, node.get("Name")) for box in node.iter("Box")]
 
 
-class TestFullwaveRealOrMock(unittest.TestCase):
-    def test_analyze_always_has_analytic(self):
-        t0 = time.perf_counter()
-        design = ant.design_patch(2.4e9)
-        # Force skip fullwave so this is instant and deterministic.
-        out = bridge.analyze_antenna(design, want_fullwave=True, force_skip_fullwave=True)
-        print(f"  analyze (skip fw): source={out['source']} "
-              f"f={out['f_res_ghz']}  [{_ms(t0):.2f} ms]")
-        self.assertTrue(out["ok"])
-        self.assertIn("analytic", out)
-        self.assertTrue(out["analytic"]["ok"])
-        self.assertTrue(out.get("fullwave_skipped") or out["fullwave"].get("skipped"))
-        self.assertEqual(out["source"], "analytic")
-
-    def test_fullwave_with_injected_execute(self):
-        """Plan + S11 shaping path without the FDTD binary (mock-proven)."""
-        t0 = time.perf_counter()
-        design = ant.design_patch(2.4e9)
-        f0 = 2.4e9
-        freq = np.linspace(f0 * 0.7, f0 * 1.3, 41)
-        # Synthetic S11: deep notch at f0.
-        s11 = 0.3 * np.ones(len(freq), dtype=complex)
-        s11[np.argmin(np.abs(freq - f0))] = 0.05 + 0j
-
-        def _fake_execute(plan):
-            return {
-                "freq_hz": freq.tolist(),
-                "s11": s11,
-                "solver_detail": {"method": "mock"},
-            }
-
-        fw = bridge.fullwave_s11(design, _execute=_fake_execute)
-        print(f"  fullwave mock: s11_min={fw.get('s11_min_db')} "
-              f"f={fw.get('f_res_ghz')}  [{_ms(t0):.2f} ms]")
-        self.assertTrue(fw["ok"])
-        self.assertFalse(fw.get("skipped"))
-        self.assertLess(fw["s11_min_db"], -20.0)
-        self.assertAlmostEqual(fw["f_res_ghz"], 2.4, delta=0.05)
-
-    def test_real_openems_if_present(self):
-        """Exercise the real openEMS path when installed (this box has 0.37.0).
-
-        Uses a coarse mesh / short timestep budget so wall-time stays bounded.
-        If the run fails for environmental reasons we still require a structured
-        result (ok or skipped/reason) — never a traceback out of the bridge.
-        """
-        info = bridge.openems_available()
-        if not info.get("installed"):
-            self.skipTest(f"openEMS not installed: {info.get('detail')}")
-
-        t0 = time.perf_counter()
-        # Slightly lower frequency + short budget for CI friendliness.
-        design = ant.design_patch(
-            2.4e9, substrate_er=4.4, substrate_h_mm=1.6,
-        )
-        out = bridge.analyze_antenna(
-            design,
-            want_fullwave=True,
-            n_freq=21,
-            max_timesteps=8_000,
-        )
-        elapsed = _ms(t0)
-        print(f"  real openEMS analyze: source={out.get('source')} "
-              f"fw_ok={out.get('fullwave', {}).get('ok')} "
-              f"skipped={out.get('fullwave', {}).get('skipped')} "
-              f"s11={out.get('s11_min_db')}  [{elapsed:.1f} ms]")
-        self.assertTrue(out["ok"])
-        self.assertIn("analytic", out)
-        self.assertTrue(out["analytic"]["ok"])
-        fw = out["fullwave"]
-        # Either a real result or a structured failure/skip — never missing keys.
-        self.assertIn("ok", fw)
-        if fw.get("ok") and not fw.get("skipped"):
-            self.assertIn("s11_min_db", fw)
-            self.assertIn("f_res_ghz", fw)
-            self.assertIsInstance(fw["s11_min_db"], (int, float))
-            # Sanity: S11 in dB should be negative-ish for a passive antenna.
-            self.assertLess(fw["s11_min_db"], 5.0)
-        else:
-            # Structured failure is acceptable if the lightweight mesh diverges;
-            # still must not look fabricated (no fake deep null without ok=True).
-            self.assertTrue(
-                fw.get("skipped") or fw.get("reason"),
-                msg=f"expected skip/reason on failure, got {fw}",
-            )
+@pytest.mark.parametrize("kind", ant.SUPPORTED_KINDS)
+def test_the_model_is_the_design_on_its_board(kind):
+    """Every copper shape of the design is there, the feed joins it to the ground, and so does the short."""
+    design = ant.design_antenna(kind, F0)
+    geometry = ant.design_geometry(design, None, (0.0, 0.0))
+    case, names = model.build(design, geometry)
+    h = design["dimensions"]["substrate_h_mm"]
+    flat = {name: [np.array([[float(v.get("X1")), float(v.get("X2"))] for v in shape.iter("Vertex")])
+                   for node in case._properties.iter("ConductingSheet") if node.get("Name") == name
+                   for shape in node.iter("Polygon")] for name in ("top", "ground")}
+    on_top = [z for z in geometry["zones"] if z["layer"] == "F.Cu"]
+    assert len(flat["top"]) == len(geometry["tracks"]) + len(geometry["pads"]) + len(on_top)
+    (ground,) = flat["ground"]
+    if kind != "patch":
+        assert np.ptp(ground[:, 0]) == pytest.approx(openems.C0 / F0 / 3 * 1e3)
+    (laminate,) = _boxes(case, "Material")
+    for shape in flat["top"] + [ground]:
+        assert (shape >= laminate[0][:2]).all() and (shape <= laminate[1][:2]).all()
+    (port,) = _boxes(case, "LumpedElement")
+    posts = _boxes(case, "Metal")
+    assert names == ["port1"] and len(posts) == len(geometry["vias"]) == (kind in ("ifa", "pifa"))
+    for low, high in [port, *posts]:
+        assert (low[2], high[2]) == (0.0, h)
+        assert (ground.min(0) <= low[:2]).all() and (high[:2] <= ground.max(0)).all()
+        assert model._covered([s.tolist() for s in flat["top"]], low[0] + 1e-6, low[1] - 1e-6)
+    # The shapes, port and posts reach the mesh: each ends on a line of it.
+    for low, high in [port, *posts]:
+        for axis in range(3):
+            assert {low[axis], high[axis]} <= set(case.lines[axis].tolist())
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_an_array_stands_on_one_ground_and_is_driven_with_its_phases():
+    design = ant.design_patch(F0)
+    array = ant.linear_array(design, 3, 0.0, 30.0)
+    drive = [np.exp(1j * math.radians(p)) for p in array["phases_deg"]]
+    case, names = model.build(design, ant.design_geometry(design, array, (0.0, 0.0)), drive=drive)
+    assert names == ["port1", "port2", "port3"]
+    delays = [float(node.get("Delay")) for node in case._properties.iter("Excitation")]
+    # exp(+jwt): a source that lags by 90 degrees starts a quarter period later.
+    assert [d * F0 % 1 for d in delays] == pytest.approx([0.0, 0.25, 0.5], abs=1e-9)
+    assert sum(1 for n in case._properties.iter("ConductingSheet") if n.get("Name") == "ground"
+               for _ in n.iter("Polygon")) == 1
 
 
-def test_bandwidth_excludes_disconnected_matched_band():
-    raw = {"freq_hz": [1e9, 2e9, 3e9, 4e9, 5e9], "s11": [0.2, 0.1, 0.8, 0.2, 0.2]}
-    shaped = bridge._shape_s11_result(raw, {"kind": "patch"}, {})
-    assert shaped["bandwidth_hz_s11_m10db"] == 1e9
-    for invalid in ([0] * 5, [0.2, 0.1], [float("nan")] * 5):
-        raw["s11"] = invalid
-        assert not bridge._shape_s11_result(raw, {"kind": "patch"}, {})["ok"]
+def test_the_band_is_the_one_round_the_match():
+    hz = np.array([2.0, 2.2, 2.4, 2.45, 2.5, 2.7, 2.9]) * 1e9
+    out = model.band(hz, np.array([-12.0, -5.0, -5.0, -20.0, -5.0, -5.0, -12.0]), F0)
+    assert out["f_res_hz"] == F0
+    assert out["band_hz"] == pytest.approx([2.41667e9, 2.48333e9], rel=1e-4)
+    assert model.band(hz, np.full(7, -5.0), F0)["band_hz"] is None
 
 
-@pytest.mark.parametrize("kind", ["monopole", "ifa", "pifa"])
-def test_the_openems_model_is_a_connected_antenna_on_a_board(kind, monkeypatch):
-    """openEMS is not needed: the boxes handed to it must join up and lie on the laminate."""
-    boxes = {}
+@pytest.mark.parametrize("kind, options, key, value", (
+    ("monopole", {"velocity_factor": 0.7}, "velocity_factor", 0.70 * 1.1), ("patch", {"velocity_factor": 0.5}, "velocity_factor", 0.55),
+    ("ifa", {"meander_turns": 0, "velocity_factor": 0.8}, "velocity_factor", 0.8 * math.sqrt(1.1))))
+def test_retuning_goes_the_right_way(kind, options, key, value):
+    """Tuned 10 % high: the next design must be larger."""
+    dims = ant.design_antenna(kind, F0, **options)["dimensions"]
+    assert bridge._retune(dims, 1.1 * F0)[key] == pytest.approx(value, rel=1e-3)
 
-    def add(name, **_):
-        metal = mock.MagicMock()
-        metal.AddBox.side_effect = lambda a, b, **k: boxes.setdefault(name, []).append((a, b))
-        return metal
-    structure = mock.MagicMock()
-    structure.AddMetal.side_effect = structure.AddMaterial.side_effect = add
-    solver = mock.MagicMock()
-    solver.Run.side_effect = RuntimeError("model recorded")
-    for name, module in (("CSXCAD", mock.MagicMock(ContinuousStructure=lambda: structure)),
-                         ("openEMS", mock.MagicMock(openEMS=lambda **_: solver)),
-                         ("openEMS.physical_constants", mock.MagicMock(C0=bridge.C0))):
-        monkeypatch.setitem(sys.modules, name, module)
-    out = bridge.fullwave_s11(ant.design_antenna(kind, 2.45e9), _execute=bridge._openems_run_antenna)
-    assert "model recorded" in out["reason"]
-    (low, high), = boxes["substrate"]
-    (g_low, g_high), = boxes["gnd"]
-    assert g_high[0] - g_low[0] == pytest.approx(bridge.C0 / 2.45e9 / 3.0 * 1e3, rel=0.01)
-    for a, b in boxes["radiator"] + boxes["gnd"]:
-        assert all(low[i] <= min(a[i], b[i]) and max(a[i], b[i]) <= high[i] for i in range(3))
-    if kind != "monopole":  # the short reaches from the arm to the ground
-        assert any(a[2] == 0.0 and b[2] == high[2] and a[1] == b[1] == g_high[1]
-                   and g_low[0] <= a[0] <= g_high[0] for a, b in boxes["radiator"])
+
+@live
+def test_a_patch_agrees_with_a_separate_solver():
+    """benchmarks/electromagnetics/antennas.py, which shares no code with openEMS, puts this patch 0.5 % above its target."""
+    out = bridge.fullwave(ant.design_patch(5.8e9))
+    assert out["ok"] and out["solver_detail"]["settled"], out
+    assert out["off_target_pct"] == pytest.approx(0.5, abs=2.0)
+    assert out["solver_detail"]["power_balance"] == pytest.approx(1.0, abs=0.01)
+    assert 0.5 < out["radiation_efficiency"] < 0.9 and "not been compared" in out["note"]

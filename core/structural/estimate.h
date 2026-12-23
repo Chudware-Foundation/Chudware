@@ -1,6 +1,6 @@
 // Structural cost takeoff — C++ port of
 // engine_oracle/structural/estimate.py: board-feet, steel weight, fastener
-// count, and the line-item estimate against the ENR Q4-2025 rate table.
+// count, and the line-item estimate against a table of unverified rates.
 //
 // All costs are preliminary budget figures from a rate table — NOT vendor
 // prices (bom_price owns those). The rate table is user-overridable: an

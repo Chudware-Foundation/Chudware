@@ -67,7 +67,7 @@ def _validate_public_url(url: str) -> None:
     validate_public_url(url, schemes=("https",))
 
 from .cache import Cache, DEFAULT_TIER
-from .common import HIGH, MEDIUM, OFFLINE, envelope, fail, is_offline, now_ts
+from .common import HIGH, MEDIUM, envelope, fail, now_ts
 
 _UA = "Mozilla/5.0 (compatible; Chudware-research/1.0)"
 _MAX_CONTENT = 200_000  # cap markdown to protect the model window (contract §3)
@@ -237,17 +237,16 @@ def _http_get(url: str) -> tuple[str, str, str, str]:
     return md, resp.url, title, html_text
 
 
-def _from_cache(rec: dict, *, offline: bool) -> dict:
+def _from_cache(rec: dict) -> dict:
     stale = bool(rec.get("_stale"))
-    conf = OFFLINE if offline else (MEDIUM if stale else HIGH)
-    note = " (offline: cache only)" if offline else (" (stale cache)" if stale else "")
+    note = " (stale cache)" if stale else ""
     content = rec.get("content", "")
     return envelope(
         f"{rec.get('title') or rec.get('url')} — from cache{note} ({len(content)} chars)",
         source_url=rec.get("final_url") or rec.get("url"),
         quote=None,
         fetched_ts=rec.get("fetched_ts"),
-        confidence=conf,
+        confidence=MEDIUM if stale else HIGH,
         cached=True,
         url=rec.get("url"),
         title=rec.get("title", ""),
@@ -263,29 +262,25 @@ def fetch_page(
     force: bool = False,
     _fetcher: Optional[Callable[[str], tuple[str, str, str]]] = None,
 ) -> dict:
-    """Fetch ``url`` -> markdown with provenance, using the local cache and honoring
-    offline mode. ``_fetcher`` is a test seam (defaults to :func:`_http_get`)."""
+    """Fetch ``url`` -> markdown with provenance, using the local cache.
+    ``_fetcher`` is a test seam (defaults to :func:`_http_get`)."""
+    if not _valid_url_syntax(url):
+        return fail("bad_url", "Provide an absolute HTTPS URL.")
+
+    store = cache if cache is not None else Cache()
+    hit = None if force else store.get(url, tier=tier)
+    if hit is not None:
+        return _from_cache(hit)
+
+    # Only now: this looks the host up, and a saved page must open without a connection.
     if _fetcher is None:
         try:
             _validate_public_url(url)
         except OutboundPolicyError as exc:
+            stale = store.get(url, tier=tier, allow_stale=True)
+            if stale is not None:
+                return _from_cache(stale)
             return fail("bad_url", f"Provide a public HTTPS URL ({exc}).")
-    elif not _valid_url_syntax(url):
-        return fail("bad_url", "Provide an absolute HTTPS URL.")
-
-    store = cache if cache is not None else Cache()
-    offline = is_offline()
-    hit = store.get(url, tier=tier, allow_stale=offline)
-
-    # Serve cache unless a fresh copy was explicitly forced (offline always serves cache).
-    if hit is not None and (offline or not force):
-        return _from_cache(hit, offline=offline)
-
-    if offline:
-        return fail(
-            "offline",
-            "Offline mode is on and this URL is not cached. Disable offline_mode or fetch it while online.",
-        )
 
     try:
         fetched = (_fetcher or _http_get)(url)
@@ -311,7 +306,7 @@ def fetch_page(
             if rendered is None:
                 stale = store.get(url, tier=tier, allow_stale=True)
                 if stale is not None:
-                    return _from_cache(stale, offline=False)
+                    return _from_cache(stale)
                 cad_hint = (" Try fetch_cad_model for the CAD model instead."
                             if any(site in (urlparse(final_url).hostname or "").lower()
                                    for site in ("grabcad", "makerworld")) else "")
@@ -321,7 +316,7 @@ def fetch_page(
     except Exception as exc:  # noqa: BLE001
         stale = store.get(url, tier=tier, allow_stale=True)
         if stale is not None:
-            return _from_cache(stale, offline=False)  # stale beats nothing on a fetch error
+            return _from_cache(stale)  # stale beats nothing on a fetch error
         if isinstance(exc, RedirectBudgetError):
             return fail("network", f"The redirect chain for {url} is too slow: {exc}. "
                         "Fetch the final URL directly, or pick a different source.")

@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from services.agent.ledger import chat_ledger_id
 from services.agent.omp_events import RpcFrameState, map_rpc_frame
 from services.agent.omp_host import get_default_omp_host
 from services.agent.omp_tools import build_host_tools
@@ -193,7 +194,7 @@ def _settings_for_role(role: str, options: Mapping[str, Any]) -> dict[str, Any]:
     from services.agent.role_models import local_only_message, runtime_provider_is_local
 
     if resolve_preferences(cfg).local_only and _text(settings.get("provider")) and not runtime_provider_is_local(settings["provider"], cfg):
-        raise LocalOnlyRoleModelError(local_only_message(cfg))
+        raise LocalOnlyRoleModelError(local_only_message())
     if role in ("private", "redaction"):
         from services.agent.role_models import RoleModelError, assert_redaction_loopback
 
@@ -616,7 +617,7 @@ def _offline_provider(
             if isinstance(cfg_value, Mapping)
             else dict(agent_config.load_config() or {})
         )
-        cfg["offline_mode"] = True
+        cfg["compliance_mode"] = "local_only"
         provider_name = _text(settings.get("provider"))
         model = _text(settings.get("model"))
         if model:
@@ -627,7 +628,7 @@ def _offline_provider(
             role=role,
         )
     if not agent_config.provider_offline_safe(provider):
-        raise agent_config.OfflineModeError(
+        raise agent_config.LocalModelOnlyError(
             "explicit offline role turn requires a loopback or deterministic provider"
         )
     return provider
@@ -818,6 +819,12 @@ def run_role_turn(
     child_session = _child_session_id(
         parent_session, effective_run_id, role_name, lineage_parent
     )
+    # A mission step has no ledger of its own to hand on: it shares its chat's.
+    opts.setdefault("ledger_id", chat_ledger_id(
+        parent_session,
+        _text(opts.get("project_dir")) or _text(opts.get("workspace_dir"))
+        or tenancy.root_value("CHUDWARE_PROJECT_DIR"),
+    ))
     # Descendants resolve this actual live child session, never its run id.
     opts["session_id"] = child_session
     try:

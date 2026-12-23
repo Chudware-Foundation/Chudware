@@ -355,8 +355,7 @@ def _cfg(cfg, data):
     (lambda mp, cfg: mp.setenv("CHUDWARE_WEB_DEMO", "1"), "web_demo"),
     (lambda mp, cfg: mp.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "0"), "disabled"),
     (lambda mp, cfg: _cfg(cfg, {"agent": {"bug_reports_github": False}}), "disabled"),
-    (lambda mp, cfg: _cfg(cfg, {"offline_mode": True}), "offline_mode"),
-    (lambda mp, cfg: _cfg(cfg, {"compliance_mode": "redact"}), "offline_mode"),
+    (lambda mp, cfg: _cfg(cfg, {"compliance_mode": "redact"}), "local_only"),
 ])
 def test_github_skipped_stays_local(gh, env, monkeypatch, setup, reason):
     cfg, _ = env

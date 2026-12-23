@@ -50,7 +50,6 @@
 #ifdef _WIN32
 #include "platform/software_gl.h"
 #endif
-#include "agent/egress.h"
 #include "update/updater.h"
 #include "security/integrity.h"
 #include "update/windows_update_helper.h"
@@ -599,7 +598,6 @@ int main(int argc, char** argv) {
     }, rc);
     return rc;
 #else
-    chudware::agent::lock_down_child_environment();
 #ifdef _WIN32
     attachParentConsole();
     chudware::platform::prepareSoftwareGl();
@@ -670,7 +668,7 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef _WIN32
-    // Windows owns MSIX installation and updates. Never apply a pending standalone
+    // The Store installs a package's updates (configureStore below). Never apply a pending standalone
     // update (including recovery from another install) inside a package.
     const bool useDesktopUpdater = !chudware::platform::packagedApp();
     if (useDesktopUpdater) {
@@ -827,6 +825,15 @@ int main(int argc, char** argv) {
         }
         desktopUpdater.start();
     }
+#ifdef _WIN32
+    if (!updateShot && kReleaseIdentity && !useDesktopUpdater &&
+        chudware::update::installedFromStore()) {
+        desktopUpdater.configureStore(chudware::product::version, appdataAppDir(),
+                                      chudware::platform::executablePath(),
+                                      chudware::update::windowsStore());
+        desktopUpdater.start();
+    }
+#endif
 #ifdef CHUDWARE_ENABLE_CEF
     // The GUI starts CEF on first use, not here: CefWebView::available()/open() and the
     // vendor-session restore call ui::cef::initialize() on this same main thread, which then

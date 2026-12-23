@@ -130,7 +130,7 @@ def resolve_model_and_effort(
     elif not provider or not model:
         raise ValueError("An explicit model selection requires both provider and model")
     if preferences.local_only and not runtime_provider_is_local(provider, cfg):
-        raise ValueError(local_only_message(cfg))
+        raise ValueError(local_only_message())
     if byok_key is not None and byok_provider_env(provider) is None:
         raise ValueError("byok_unsupported_online")
     return preferences, provider, model, assignment

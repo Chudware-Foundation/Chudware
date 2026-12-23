@@ -140,3 +140,26 @@ It excludes buckling, large sliding, general contact, fatigue and cracks outside
 declared interfaces except for smeared ply damage. Check increment and mesh
 sensitivity, material calibration and physical coupon or part tests before
 relying on strength or failure predictions.
+
+## Amendment 2026-12-22: ten-node elements, mesh check and failure block
+
+- Every tetrahedron is raised to ten nodes with straight sides. Constant-strain elements made thin plates up to
+  170 times too stiff. `mesh_quality.tet4` still counts tetrahedra, `nodes` includes mid-side nodes and
+  `elements[].nodes` lists ten indices (corners, then edges 01, 12, 20, 03, 13, 23). Each tetrahedron keeps its damage
+  at four points; `elements[]` reports the mean stress and the largest damage. Each interface triangle has six
+  integration points. The free residual limit rises from 1e-7 to at most 1e-5 where rounding in a very thin plate
+  requires it.
+- `mesh_error_pct` is a Zienkiewicz-Zhu estimate of the stress error in the energy norm, taken on the first loaded
+  step. Above 15, or when the longest edge exceeds 0.35 of the model diagonal and the estimate exceeds 1, the reply is
+  `ok=false`, `code=mesh_not_converged` with no stress, deflection or safety factor. It is a whole-model figure:
+  local peaks still need a refinement study.
+- `max_effective_ratio` and `ply_peaks` now include the corners of each tetrahedron, which lie on the bottom and top of
+  each ply. `ply_peaks` adds `tsai_wu_index`, `fiber` and `normal`.
+- `failure` describes the most demanding load step: `load_factor`, `safety_factor`, `governing` and `criteria`
+  (`max_stress`, `tsai_wu`, `interlaminar_onset` and, with interfaces, `interface_onset`). The factor scales every input
+  of that step, temperature included. `limit_reached`, `verdict`, `not_checked` and `warnings` follow
+  [composite_layup](composite.md). A warning names an interface whose penalty stiffness is below 50 E3/t.
+- With `inward=true`, or a tool surface wound the other way, the ply normal reverses and so does the sense of
+  `angle_deg` seen from a fixed side. Check `ply_peaks[].fiber`.
+- The worked tube example above now needs `refinements=2`: the bare tessellation is refused. Its K = 10000 N/mm3 is
+  synthetic and soft enough to raise that warning.

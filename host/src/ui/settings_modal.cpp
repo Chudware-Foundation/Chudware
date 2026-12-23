@@ -22,6 +22,7 @@
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
 #include "settings_modal.h"
+#include "settings_form.h"
 #include "layout.h"  // overlayBand
 #include "tool_panel_catalog.h"
 #include "config_panel.h"
@@ -39,7 +40,6 @@
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
-#include "agent/egress.h"
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
@@ -496,7 +496,7 @@ static void helpMarker(const char* desc) {
 }
 
 // ---- label column for inline "caption [control]" rows ----
-// A group of caption-left rows (Plan preference / Subagent preference, the budget sliders, …)
+// A group of caption-left rows (Task list preference / Advisor preference, the budget sliders, …)
 // shares ONE label column sized to its widest caption, so every control in the group starts at
 // the same x. Before this each control began right after its own caption and the column read
 // ragged. The column is capped so a narrow pane still leaves the control a usable width; a
@@ -4420,8 +4420,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
                 helpMarker("Local model that marks sensitive text for Chudware's own text scrub. It does not "
-                           "decide what leaves this computer: \"Sensitive data: local AI model only\" "
-                           "and Offline mode, under Behavior, do that.");
+                           "decide what leaves this computer: \"Sensitive data: local AI model only\", "
+                           "under Behavior, does that.");
             } else if (std::strcmp(key, "sketch2d") == 0) {
                 helpMarker("2D specialist: sketches, ECAD drawings, and other planar work. "
                            "Does not build 3D solids — model3d delegates sketch jobs here.");
@@ -4430,8 +4430,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
                            "profiles to sketch2d, places them on the right plane/face, and "
                            "verifies orientation with vision before committing.");
             } else if (std::strcmp(key, "memory") == 0) {
-                helpMarker("Project memory distiller — writes durable decisions/notes to "
-                           ".plm/memory.db. Does not design geometry.");
+                helpMarker("Project memory distiller — writes durable decisions and notes "
+                           "about the project. Does not design geometry.");
             } else if (std::strcmp(key, "cam") == 0) {
                 helpMarker("CAM / toolpath specialist — stock, setups, operations, post.");
             } else if (std::strcmp(key, "sim") == 0) {
@@ -4556,13 +4556,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     // in the modal.
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
     static const char* kPrefLabels[] = {"Off", "Option", "Encourage", "Require"};
-    // The preference combos form one two-column grid: each table column gets ONE label column
-    // sized to the widest caption stacked in it, so every combo down a column starts at the
-    // same x.
-    const float harnessLeftColW = ImMax(settingsLabelLeadWidth("Plan preference", true),
-                                        settingsLabelLeadWidth("Subagent preference", true));
-    const float harnessRightColW = ImMax(settingsLabelLeadWidth("Task list preference", true),
-                                         settingsLabelLeadWidth("Advisor preference", true));
+    // The preference combos share ONE label column sized to the widest caption, so they start
+    // at the same x whether they sit side by side or stack.
+    const float prefLabelW = settingsLabelLeadWidth("Task list preference", true);
 
     auto prefCombo = [&](const char* label, const char* id, int* pref, const char* help,
                          float labelColW) {
@@ -4573,31 +4569,22 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         int v = (*pref < 0 || *pref > 3) ? 0 : *pref;
         if (settingsPopupRowCombo(id, &v, kPrefLabels, 4)) {
             *pref = v;
-            if (pref == &settings.planPreference)
-                settings.planMode = (v != 0);
             changed = true;
         }
     };
 
-    // ---- Preferences (4 combos) — ADVANCED in full ----
-    // Plan / task-list / subagent / advisor preference are agent-orchestration policy. The
+    // ---- Preferences (2 combos) — ADVANCED in full ----
+    // Task-list / advisor preference are agent-orchestration policy. The
     // shipped defaults already produce the normal behavior, and a user who has not read the
     // harness docs cannot tell Encourage from Require.
     if (adv) {
-        const float prefWidth = ImMax(harnessLeftColW, harnessRightColW)
+        const float prefWidth = prefLabelW
                               + ImGui::CalcTextSize("Encourage").x + ImGui::GetFrameHeight()
                               + 2.0f * ImGui::GetStyle().CellPadding.x;
         const int prefCols = ImGui::GetContentRegionAvail().x >= 2.0f * prefWidth ? 2 : 1;
         if (ImGui::BeginTable("##harness_prefs", prefCols,
                               ImGuiTableFlags_SizingStretchSame |
                               ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableNextColumn();
-            prefCombo("Plan preference", "##h_plan_pref", &settings.planPreference,
-                      "Off = never plan first (default — agent tools directly). "
-                      "Option = model may plan. "
-                      "Encourage = plan by default. "
-                      "Require = always draft a plan before building.",
-                      harnessLeftColW);
             ImGui::TableNextColumn();
             prefCombo("Task list preference", "##h_tasklist_pref",
                       &settings.taskListPreference,
@@ -4607,18 +4594,13 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                       "Require = the first reply starts by publishing one. "
                       "Applies when a chat's agent next starts. Drives OMP's todo.enabled "
                       "and todo.eager settings.",
-                      harnessRightColW);
-            ImGui::TableNextColumn();
-            prefCombo("Subagent preference", "##h_sub_pref", &settings.subagentPreference,
-                      "How freely the main agent may spawn subagents. "
-                      "Off disables nesting; Require pushes multi-agent splits.",
-                      harnessLeftColW);
+                      prefLabelW);
             ImGui::TableNextColumn();
             prefCombo("Advisor preference", "##h_adv_pref", &settings.advisorPreference,
                       "Off = no advisor. Option = only when the model asks. "
                       "Encourage = stronger guidance tone when proactive fires. "
                       "Require = more frequent checks when proactive is on.",
-                      harnessRightColW);
+                      prefLabelW);
             ImGui::EndTable();
         }
     }
@@ -4643,7 +4625,10 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         // (advisor injects) and ships off/lean, which is the correct normal configuration.
         if (adv) {
             ImGui::TableNextColumn();
-            if (sessionFlag("h_proactive", "Proactive advisor", &settings.proactiveAdvisor))
+            if (ui::kit::checkbox("h_proactive", "Proactive advisor", &settings.proactiveAdvisor,
+                                  nullptr, settings.advisorPreference != 0,
+                                  "Set Advisor preference above Off first.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth)))
                 changed = true;
             helpMarker("Opt-in mid-run guidance on failure streaks and thrash. "
                        "Cheap deterministic notes by default; at most one short "
@@ -4656,38 +4641,22 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        {
-            const bool forced = chudware::agent::machine_network_locked();
-            bool offline = forced || settings.offlineMode;
-            if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &offline,
-                                  "Chudware contacts this computer only: local models, no updates, "
-                                  "downloads, vendor sites or web pages. Restart Chudware after "
-                                  "changing it.",
-                                  !forced, "Set by your organization.",
-                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x))) {
-                settings.offlineMode = offline;
-                changed = true;
-            }
-        }
-
-        ImGui::TableNextColumn();
         sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
                           "Show the AI's reasoning steps inline in the conversation "
                           "(this session only).");
 
         ImGui::TableNextColumn();
         {
-            bool redact = std::strcmp(settings.complianceMode, "redact") == 0;
-            if (sessionFlag("h_redact", privacyLabel, &redact)) {
-                std::memset(settings.complianceMode, 0, sizeof(settings.complianceMode));
-                std::strncpy(settings.complianceMode, redact ? "redact" : "off",
-                             sizeof(settings.complianceMode) - 1);
+            bool localOnly = std::strcmp(settings.complianceMode, "off") != 0;
+            if (ui::kit::checkbox("h_redact", privacyLabel, &localOnly, nullptr, true, nullptr,
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth))) {
+                std::snprintf(settings.complianceMode, sizeof(settings.complianceMode), "%s",
+                              localOnly ? "redact" : "off");
                 saveSettings(st.settings);
             }
             helpMarker("Chudware's AI features use only a model on this computer. Without one they "
                        "stop and say so. Nothing is rewritten or removed from your text. Web and "
-                       "vendor lookups, updates and other network features still work: use Offline "
-                       "mode to stop those too.");
+                       "vendor lookups, updates and other network features still work.");
         }
         if (adv) {
             ImGui::TableNextColumn();
@@ -4743,7 +4712,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "document ids and timings, drawers open by default.",
                                   // Same caption column as the preference combos above, so
                                   // every combo in the left column starts at one x.
-                                  adv ? harnessLeftColW : 0.0f);
+                                  adv ? prefLabelW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -4923,7 +4892,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "stages (spatial awareness), while the command model above plans and emits ops "
                "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
-               "Refused under Offline mode if cloud.");
+               "A cloud model is refused while \"Sensitive data: local AI model only\" is on.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");
     if (!settings.expVisionReview) return changed;
 
@@ -5414,6 +5383,17 @@ static void drawMemorySection(AppState& st, float sc) {
     }
     static const char* backends[] = {"off", "sharpshooter", "mnemopi", "local", "hindsight"};
     static const char* backendLabels[] = {"Off", "Decisions", "Full recall", "Local", "Hindsight"};
+    static const char* backendKeeps[] = {
+        "Kept: each chat's own mission notes. A new chat is told nothing about earlier chats.",
+        "Kept for new chats: mission notes, and project decisions found in what you write. "
+        "Not kept: the rest of the chat.",
+        "Kept for new chats: mission notes, and what the Copilot stores from the chat. It can "
+        "search all of it. Everything stays on this computer.",
+        "Kept for new chats: mission notes, and a summary of earlier chats. There is no search. "
+        "Everything stays on this computer.",
+        "Kept for new chats: mission notes, and what your Hindsight server stores from the chat. "
+        "Chat content is sent to that server, which you have to set up.",
+    };
     int backend = -1;
     for (int i = 0; i < 5; ++i)
         if (st.settings.memoryBackend == backends[i]) backend = i;
@@ -5435,15 +5415,21 @@ static void drawMemorySection(AppState& st, float sc) {
         }
         settingsEndPopupRowCombo();
     }
-    dimText("Memory is scoped to the project. Backends may require additional setup.");
+    if (backend >= 0) dimText(backendKeeps[backend]);
+    dimText("Memory stays within the project.");
     if (!st.settings.showAdvanced) return;
     aiAnchor("autolearn");
 
     // ---- Auto-Learn (experimental) ----
     settingsSectionHeader("Auto-Learn (experimental)");
-    dimText("After substantive turns, capture lessons into project memory. Standing "
-            "guidance is prompt-cache neutral; auto-run capture uses an extra private "
-            "write when enabled.");
+    dimText("Asks the Copilot to note lessons as it works. Auto-run capture also saves one "
+            "short note to project memory after a longer turn.");
+    // The other choices take no notes from Chudware (services/agent/project_memory.py).
+    const bool takesNotes = st.settings.memoryBackend == "mnemopi" ||
+                            st.settings.memoryBackend == "local";
+    if (!takesNotes)
+        dimText("Auto-run capture saves nothing with the Project memory chosen above. It needs "
+                "Full recall or Local.");
     if (ImGui::BeginTable("##autolearn", 2,
                           ImGuiTableFlags_SizingStretchSame |
                           ImGuiTableFlags_NoPadOuterX)) {
@@ -5454,13 +5440,14 @@ static void drawMemorySection(AppState& st, float sc) {
                    "(agent.autolearn_enabled). Standing guidance is injected into "
                    "the system prompt when on. Default off.");
         ImGui::TableNextColumn();
-        if (!s_autolearn) ImGui::BeginDisabled();
+        const bool captureOff = !s_autolearn || !takesNotes;
+        if (captureOff) ImGui::BeginDisabled();
         if (ui::kit::checkbox("mem_autocontinue", "Auto-run capture at stop", &s_autoContinue))
             saveAgentConfigValue("autolearn_auto_continue", s_autoContinue);
         helpMarker("When on, auto-write one project-memory note after a turn with "
                    "enough tool calls (agent.autolearn_auto_continue). Uses a little "
                    "extra work. When off, only standing Auto-Learn guidance remains.");
-        if (!s_autolearn) ImGui::EndDisabled();
+        if (captureOff) ImGui::EndDisabled();
 
         ImGui::TableNextColumn();
         ImGui::Dummy(ImVec2(1, ImGui::GetFrameHeight()));
@@ -7113,10 +7100,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
-    { "Plan preference",          "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan before building",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Plan mode",                "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Subagent preference",      "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Task list preference",     "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Advisor preference",       "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Proactive advisor",        "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
@@ -8190,7 +8173,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static std::map<std::string, bool> s_toolEnabled;
     static std::map<std::string, int> s_toolTimeout;
     static std::map<std::string, int> s_toolMaxCalls;
-    static std::map<std::string, std::string> s_toolDefaults;
+    static std::map<std::string, nlohmann::json> s_toolDefaults;
     static std::map<std::string, std::string> s_toolNote;
     // Included tool context (description_override) + per-tool schema_trim
     // ( -1 inherit tier, 0 full paragraph, 1 first-sentence trim ).
@@ -8412,7 +8395,7 @@ static void drawToolsSections(AppState& st, float sc) {
                         e["max_calls_per_turn"].is_number_integer())
                         s_toolMaxCalls[tn] = e["max_calls_per_turn"].get<int>();
                     if (e.contains("param_defaults"))
-                        s_toolDefaults[tn] = e["param_defaults"].dump(2);
+                        s_toolDefaults[tn] = e["param_defaults"];
                     if (e.contains("prompt_note") && e["prompt_note"].is_string())
                         s_toolNote[tn] = e["prompt_note"].get<std::string>();
                     if (e.contains("description_override") &&
@@ -8708,14 +8691,10 @@ static void drawToolsSections(AppState& st, float sc) {
                 }
 
                 static char descBuf[2048];
-                static char defBuf[2048];
                 static char noteBuf[1024];
                 std::snprintf(descBuf, sizeof(descBuf), "%s",
                     s_toolDescOverride.count(tn)
                         ? s_toolDescOverride[tn].c_str() : "");
-                std::snprintf(defBuf, sizeof(defBuf), "%s",
-                    s_toolDefaults.count(tn)
-                        ? s_toolDefaults[tn].c_str() : "{}");
                 std::snprintf(noteBuf, sizeof(noteBuf), "%s",
                     s_toolNote.count(tn) ? s_toolNote[tn].c_str() : "");
 
@@ -8773,38 +8752,41 @@ static void drawToolsSections(AppState& st, float sc) {
                     s_toolOptDirty = true;
                 }
 
-                ImGui::TextUnformatted("Default arguments (JSON)");
+                ImGui::TextUnformatted("Default arguments");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "param_defaults — kwargs merged under the model's "
-                        "call (model-supplied values win).");
-                if (defBuf[0] == '\0' || !std::strcmp(defBuf, "{}")) {
-                    if (curated.contains("param_defaults") &&
-                        curated["param_defaults"].is_object() &&
-                        !curated["param_defaults"].empty()) {
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ui::Palette::toU32(ui::palette.textDim));
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW);
-                        ImGui::TextWrapped("(default): %s",
-                            curated["param_defaults"].dump().c_str());
-                        ImGui::PopTextWrapPos();
-                        ImGui::PopStyleColor();
-                    } else {
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ui::Palette::toU32(ui::palette.textDim));
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW);
-                        ImGui::TextWrapped(
-                            "(none — the tool's own signature defaults "
-                            "apply; see \"Model receives\" below)");
-                        ImGui::PopTextWrapPos();
-                        ImGui::PopStyleColor();
+                        "Values passed to the tool when the model does not "
+                        "give its own.");
+                {
+                    static std::string s_newArg;
+                    static ui::form::Drafts s_argDrafts;
+                    static std::string s_argDraftsFor;
+                    if (s_argDraftsFor != tn) {
+                        s_argDraftsFor = tn;
+                        s_argDrafts.clear();
+                        s_newArg.clear();
                     }
-                }
-                if (ImGui::InputTextMultiline("##param_defaults",
-                        defBuf, sizeof(defBuf),
-                        ImVec2(boxW, 60 * sc))) {
-                    s_toolDefaults[tn] = defBuf;
-                    s_toolOptDirty = true;
+                    nlohmann::json stored = s_toolDefaults.count(tn)
+                        ? s_toolDefaults[tn] : nlohmann::json::object();
+                    if (stored.empty()) {
+                        std::string shown = "None. The tool uses its own defaults.";
+                        if (curated.contains("param_defaults") &&
+                            curated["param_defaults"].is_object() &&
+                            !curated["param_defaults"].empty()) {
+                            shown = "Built in: ";
+                            for (auto it = curated["param_defaults"].begin();
+                                 it != curated["param_defaults"].end(); ++it)
+                                shown += (it == curated["param_defaults"].begin() ? "" : ", ") +
+                                         it.key() + " = " + ui::form::valueText(it.value());
+                        }
+                        ui::kit::dimText(shown.c_str());
+                    }
+                    if (ui::form::drawNamedValues("tool_args", stored, s_argDrafts, s_newArg,
+                                                  "Argument name", "such as max_results", true)) {
+                        if (stored.empty()) s_toolDefaults.erase(tn);
+                        else s_toolDefaults[tn] = stored;
+                        s_toolOptDirty = true;
+                    }
                 }
 
                 // ---- Model receives: real assembled tools-slot entry ----
@@ -8920,7 +8902,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 ImGui::BeginChild("##tool_recv_preview",
                                   ImVec2(boxW, 110 * sc), true);
                 ImGui::PushFont(st.fonts.mono);
-                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW - 12 * sc);
+                ImGui::PushTextWrapPos(0.0f);  // the room left beside the scrollbar
                 ImGui::TextUnformatted(
                     s_previewText.empty() ? "(empty)" : s_previewText.c_str());
                 ImGui::PopTextWrapPos();
@@ -8979,17 +8961,9 @@ static void drawToolsSections(AppState& st, float sc) {
                 if (tmo > 0) e["timeout_s"] = tmo;
                 int mc = s_toolMaxCalls.count(tn) ? s_toolMaxCalls[tn] : 0;
                 if (mc > 0) e["max_calls_per_turn"] = mc;
-                if (s_toolDefaults.count(tn) && !s_toolDefaults[tn].empty()) {
-                    try {
-                        auto parsed = nlohmann::json::parse(s_toolDefaults[tn]);
-                        if (parsed.is_object() && !parsed.empty())
-                            e["param_defaults"] = parsed;
-                    } catch (...) {
-                        s_toolOptErr = "Invalid JSON in param_defaults for " + tn +
-                                       " \xe2\x80\x94 tool options are not saved until it is fixed.";
-                        break;
-                    }
-                }
+                if (s_toolDefaults.count(tn) && s_toolDefaults[tn].is_object() &&
+                    !s_toolDefaults[tn].empty())
+                    e["param_defaults"] = s_toolDefaults[tn];
                 if (s_toolNote.count(tn) && !s_toolNote[tn].empty())
                     e["prompt_note"] = s_toolNote[tn];
                 if (s_toolDescOverride.count(tn) &&
@@ -9000,9 +8974,6 @@ static void drawToolsSections(AppState& st, float sc) {
                     e["schema_trim"] = (s_toolSchemaTrim[tn] != 0);
                 if (!e.empty()) to[tn] = e;
             }
-            // Half-typed JSON must not wipe the stored options: they wait
-            // (still dirty) until it parses; the role half saves regardless.
-            if (!s_toolOptErr.empty()) saveOpts = false;
         }
         if (saveRoles || saveOpts) {
             const bool ok = updateConfigJson([&](nlohmann::json& j) {

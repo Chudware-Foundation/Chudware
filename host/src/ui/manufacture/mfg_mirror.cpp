@@ -1,4 +1,5 @@
 #include "mfg_mirror.h"
+#include "../settings_model.h"
 
 #include <algorithm>
 #include <array>
@@ -58,7 +59,7 @@ std::string displayJson(const json& value) {
     }
     if (value.is_number_integer()) return std::to_string(value.get<std::int64_t>());
     if (value.is_number_unsigned()) return std::to_string(value.get<std::uint64_t>());
-    return value.dump();
+    return ui::form::inlineText(value);
 }
 
 MfgFreshValue unknownFresh(const std::string& why) {

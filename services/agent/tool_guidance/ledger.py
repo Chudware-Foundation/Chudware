@@ -8,13 +8,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Section names are fuzzy-matched — pass one bare name (decisions, "
             "dimensions, …) or omit for the full render; raise budget_tokens "
-            "for large ledgers."
+            "for large ledgers. In the app any run_id gives this chat's notes, except "
+            "the run_id of another chat in the project, which reads that chat's."
         ),
     },
     "ledger_note": {
         "prompt_note": (
-            "The run's append-only memory: record every decision/dimension "
-            "with provenance so later turns never re-derive a number."
+            "The chat's append-only memory, shared by its later messages, helpers "
+            "and mission steps, and shown to new chats in the project: record every "
+            "decision/dimension with provenance so nobody re-derives a number."
         ),
     },
     "ledger_events": {

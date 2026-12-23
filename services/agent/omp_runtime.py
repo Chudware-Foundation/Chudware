@@ -617,7 +617,7 @@ def _run_exclusive(state: str, action: Callable[[], str]) -> str:
 
 def update_in_background(path: str) -> None:
     """Start ``omp update`` on a daemon thread when the last check is old enough."""
-    if not _update_due() or egress.locked() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
+    if not _update_due() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
         return
     _start_worker(lambda: _background_update(path))
 

@@ -1,6 +1,6 @@
 # Commands Reference
 
-Every ribbon command (551 total), grouped by tab and ribbon group.
+Every ribbon command (574 total), grouped by tab and ribbon group.
 
 ## Annotation
 
@@ -142,7 +142,7 @@ _Available from the Appearance ▸ Material ribbon group._
 
 #### Comp. Pattern
 
-_Available from the Assembly ▸ Components ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Insert Comp.
 
@@ -456,7 +456,19 @@ _Available from the Fatigue ▸ Study ribbon group._
 
 _Available from the Features ▸ 3D Body ribbon group._
 
+#### Extrude
+
+_Available from the Features ▸ 3D Body ribbon group._
+
 #### Extrude Cut
+
+_Available from the Features ▸ 3D Body ribbon group._
+
+#### Extrude Cut
+
+_Available from the Features ▸ 3D Body ribbon group._
+
+#### Loft
 
 _Available from the Features ▸ 3D Body ribbon group._
 
@@ -468,6 +480,14 @@ _Available from the Features ▸ 3D Body ribbon group._
 
 _Available from the Features ▸ 3D Body ribbon group._
 
+#### Loft Cut
+
+_Available from the Features ▸ 3D Body ribbon group._
+
+#### Revolve
+
+_Available from the Features ▸ 3D Body ribbon group._
+
 #### Revolve
 
 _Available from the Features ▸ 3D Body ribbon group._
@@ -476,7 +496,19 @@ _Available from the Features ▸ 3D Body ribbon group._
 
 _Available from the Features ▸ 3D Body ribbon group._
 
+#### Revolve Cut
+
+_Available from the Features ▸ 3D Body ribbon group._
+
 #### Sweep
+
+_Available from the Features ▸ 3D Body ribbon group._
+
+#### Sweep
+
+_Available from the Features ▸ 3D Body ribbon group._
+
+#### Sweep Cut
 
 _Available from the Features ▸ 3D Body ribbon group._
 
@@ -490,6 +522,14 @@ _Available from the Features ▸ 3D Body ribbon group._
 
 CHAMFER - bevel edges by a setback length. params: `length` (dim object - NOT radius). refs.edges names the edges.
 
+#### Chamfer
+
+CHAMFER - bevel edges by a setback length. params: `length` (dim object - NOT radius). refs.edges names the edges.
+
+#### Draft
+
+_Available from the Features ▸ Dress-up ribbon group._
+
 #### Draft
 
 _Available from the Features ▸ Dress-up ribbon group._
@@ -498,9 +538,21 @@ _Available from the Features ▸ Dress-up ribbon group._
 
 FILLET - round selected edges. `radius` and `radius2` are dimension parameters in mm.
 
+#### Fillet
+
+FILLET - round selected edges. `radius` and `radius2` are dimension parameters in mm.
+
 #### Rib
 
 RIB — build a thin supported web from an OPEN sketch contour.
+
+#### Rib
+
+RIB — build a thin supported web from an OPEN sketch contour.
+
+#### Shell
+
+SHELL - hollow a solid to a wall thickness, optionally opening faces.
 
 #### Shell
 
@@ -538,11 +590,11 @@ _Available from the Features ▸ Multi-body ribbon group._
 
 #### Circ. Pattern
 
-_Available from the Features ▸ Pattern ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Lin. Pattern
 
-_Available from the Features ▸ Pattern ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Mirror
 
@@ -1724,6 +1776,10 @@ _Available from the Sketch ▸ Draw ribbon group._
 
 _Available from the Sketch ▸ Draw ribbon group._
 
+#### Construction
+
+_Available from the Sketch ▸ Draw ribbon group._
+
 #### Ctr. Arc
 
 _Available from the Sketch ▸ Draw ribbon group._
@@ -1840,6 +1896,16 @@ _Available from the Sketch ▸ Draw ribbon group._
 
 _Available from the Sketch ▸ Draw ribbon group._
 
+### Insert
+
+#### Airfoil
+
+_Available from the Sketch ▸ Insert ribbon group._
+
+#### Text
+
+_Available from the Sketch ▸ Insert ribbon group._
+
 ### Modify
 
 #### Chamfer
@@ -1874,11 +1940,11 @@ _Available from the Sketch ▸ Modify ribbon group._
 
 #### Circular Pattern
 
-_Available from the Sketch ▸ Pattern ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Linear Pattern
 
-_Available from the Sketch ▸ Pattern ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Mirror Entities
 
@@ -1928,7 +1994,7 @@ _Available from the Sketch ▸ Sketch ribbon group._
 
 #### Circ. Pattern
 
-_Available from the Sketch ▸ Sketch Tools ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Construction
 
@@ -1944,7 +2010,7 @@ _Available from the Sketch ▸ Sketch Tools ribbon group._
 
 #### Lin. Pattern
 
-_Available from the Sketch ▸ Sketch Tools ribbon group._
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
 
 #### Mirror
 
@@ -1972,11 +2038,35 @@ _Available from the Sketch ▸ Sketch Tools ribbon group._
 
 ### Transform
 
+#### Circular Pattern
+
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
+
+#### Linear Pattern
+
+PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or circular_pattern (around an axis). The patterned features must come BEFORE this op.
+
+#### Mirror Entities
+
+_Available from the Sketch ▸ Transform ribbon group._
+
+#### Move Entities
+
+_Available from the Sketch ▸ Transform ribbon group._
+
 #### Move Entities
 
 _Available from the Sketch ▸ Transform ribbon group._
 
 #### Point to Point
+
+_Available from the Sketch ▸ Transform ribbon group._
+
+#### Point to Point
+
+_Available from the Sketch ▸ Transform ribbon group._
+
+#### Rotate Entities
 
 _Available from the Sketch ▸ Transform ribbon group._
 
@@ -2166,67 +2256,67 @@ _Available from the Static ▸ Study ribbon group._
 
 #### Extruded Surf.
 
-_Available from the Surfaces ▸ Create ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Lofted Surf.
 
-_Available from the Surfaces ▸ Create ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Planar Surf.
 
-_Available from the Surfaces ▸ Create ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Revolved Surf.
 
-_Available from the Surfaces ▸ Create ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Swept Surf.
 
-_Available from the Surfaces ▸ Create ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 ### Curves & Patches
 
 #### Boundary Surf.
 
-_Available from the Surfaces ▸ Curves & Patches ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Filled Surf.
 
-_Available from the Surfaces ▸ Curves & Patches ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Offset Surf.
 
-_Available from the Surfaces ▸ Curves & Patches ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Ruled Surf.
 
-_Available from the Surfaces ▸ Curves & Patches ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 ### Edit
 
 #### Delete Face
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Knit Surf.
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Replace Face
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Thicken
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Trim Surf.
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 #### Untrim Surf.
 
-_Available from the Surfaces ▸ Edit ribbon group._
+SURFACING (surf_*) — build zero-thickness SURFACE bodies (extrude / revolve / sweep / loft a
 
 ## Thermal
 

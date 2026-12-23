@@ -1,10 +1,12 @@
 // Classical laminate theory (NASA RP-1351), engineering shear, tool side at -h/2.
 #include "mechanical/composite_input.h"
+#include "mechanical/ply_failure.h"
 #include "materials/materials.h"
 
 #include <Eigen/Cholesky>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <initializer_list>
 #include <vector>
 
@@ -40,6 +42,7 @@ struct Ply {
     double angle, t, c, s, mass;
     Mat transform, q;
     Vec thermal;
+    std::vector<ply_failure::Surface<3>> surfaces;
 };
 
 Ply make_ply(const json& spec, const std::string& id, const json& m, double dt) {
@@ -61,15 +64,20 @@ Ply make_ply(const json& spec, const std::string& id, const json& m, double dt) 
     const double nu = number(m, "nu12"), d = 1 - nu * nu * e2 / e1;
     if (!(d > 0)) throw MechError("Non-positive plane-stress compliance for " + id);
     p.q << e1 / d, nu * e2 / d, 0, nu * e2 / d, e2 / d, 0, 0, 0, positive(m, "G12_mpa");
-    for (auto key : {"Xt_mpa", "Xc_mpa", "Yt_mpa", "Yc_mpa", "S12_mpa"}) positive(m, key);
+    p.surfaces = ply_failure::plane_stress(positive(m, "Xt_mpa"), positive(m, "Xc_mpa"), positive(m, "Yt_mpa"),
+                                           positive(m, "Yc_mpa"), positive(m, "S12_mpa"));
     p.thermal.setZero();
     if (dt != 0)
         p.thermal << dt * 1e-6 * number(m, "alpha1_ppm_k"), dt * 1e-6 * number(m, "alpha2_ppm_k"), 0;
     return p;
 }
 
+Vec ply_strain(const Ply& p, double z, const Vec6& state, double heated) {
+    return p.transform * (state.head<3>() + z * state.tail<3>()) - heated * p.thermal;
+}
+
 json face(const Ply& p, const json& m, double z, const Vec6& state) {
-    const Vec strain = p.transform * (state.head<3>() + z * state.tail<3>()) - p.thermal;
+    const Vec strain = ply_strain(p, z, state, 1);
     const Vec stress = p.q * strain;
     const char* modes[] = {stress[0] >= 0 ? "Xt_mpa" : "Xc_mpa", stress[1] >= 0 ? "Yt_mpa" : "Yc_mpa",
                            "S12_mpa"};
@@ -82,6 +90,47 @@ json face(const Ply& p, const json& m, double z, const Vec6& state) {
             {"mechanical_strain_12", row(strain)},
             {"utilization", peak},
             {"governing_limit", peak == 0 ? json() : json(modes[index])}};
+}
+
+json finite_or_null(double x) { return std::isfinite(x) ? json(x) : json(); }
+
+// First-ply failure over both faces of every ply. `loaded` is the response to the mechanical
+// loads alone and `heated` to the temperature change alone, so a safety factor scales the loads
+// and leaves the thermal stress where it is. load_index scales both together.
+json first_ply(const std::vector<Ply>& stack, double h, const Vec6& loaded, const Vec6& heated) {
+    json criteria = json::object(), governing = nullptr;
+    double least = ply_failure::unlimited, highest = 0;
+    for (const char* name : {"max_stress", "tsai_hill", "tsai_wu"}) {
+        double factor = ply_failure::unlimited, index = 0;
+        json factor_at = nullptr, index_at = nullptr;
+        double z = -h / 2;
+        for (size_t i = 0; i < stack.size(); ++i) {
+            const Ply& p = stack[i];
+            for (bool top : {false, true}) {
+                const double at = top ? z + p.t : z;
+                const Vec load = p.q * ply_strain(p, at, loaded, 0), base = p.q * ply_strain(p, at, heated, 1);
+                for (const auto& surface : p.surfaces) {
+                    if (std::string(surface.criterion) != name) continue;
+                    const json where = {{"ply", i + 1}, {"face", top ? "top" : "bottom"}, {"mode", surface.mode}};
+                    const double r = surface.factor(base, load);
+                    if (r < factor) factor = r, factor_at = where;
+                    const double all = 1 / surface.factor(Vec::Zero(), base + load);
+                    if (all > index) index = all, index_at = where;
+                }
+            }
+            z += p.t;
+        }
+        criteria[name] = {{"safety_factor", finite_or_null(factor)}, {"at", factor_at},
+                          {"load_index", index}, {"load_index_at", index_at}};
+        if (factor < least) {
+            least = factor;
+            governing = factor_at;
+            governing["criterion"] = name;
+        }
+        highest = std::max(highest, index);
+    }
+    return {{"safety_factor", finite_or_null(least)}, {"governing", governing},
+            {"load_index", highest}, {"criteria", criteria}};
 }
 
 json search(const std::string& query) {
@@ -224,7 +273,7 @@ json composite_layup(const json& params) {
     // Solve in z/h coordinates. This keeps bending and membrane blocks similarly
     // scaled even for very thin panels. The last three unknowns are h * curvature.
     Mat6 abd = Mat6::Zero();
-    Vec6 rhs = load;
+    Vec6 rhs = load, heat = Vec6::Zero();
     rhs.tail<3>() /= h;
     double z = -0.5;
     for (const auto& p : stack) {
@@ -234,17 +283,19 @@ json composite_layup(const json& params) {
         abd.topLeftCorner<3, 3>() += p.t * q;
         abd.topRightCorner<3, 3>() += p.t * mid * q;
         abd.bottomRightCorner<3, 3>() += p.t * (mid * mid + dz * dz / 12) * q;
-        rhs.head<3>() += p.t * thermal;
-        rhs.tail<3>() += p.t * mid * thermal;
+        heat.head<3>() += p.t * thermal;
+        heat.tail<3>() += p.t * mid * thermal;
         z += dz;
     }
     abd.bottomLeftCorner<3, 3>() = abd.topRightCorner<3, 3>().transpose();
-    if (!abd.allFinite() || !rhs.allFinite()) throw MechError("Overflow in stiffness or load");
+    if (!abd.allFinite() || !rhs.allFinite() || !heat.allFinite()) throw MechError("Overflow in stiffness or load");
     const Eigen::LLT<Mat6> factor(abd);
     if (factor.info() != Eigen::Success || factor.rcond() < 1e-12)
         throw MechError("Ill-conditioned laminate stiffness. Check material units and ply thickness.");
-    Vec6 state = factor.solve(rhs);
-    state.tail<3>() /= h;
+    Vec6 loaded = factor.solve(rhs), heated = factor.solve(heat);
+    loaded.tail<3>() /= h;
+    heated.tail<3>() /= h;
+    const Vec6 state = loaded + heated;
     // Effective membrane constants under zero applied moment (free to bend).
     const Mat compliance = factor.solve(Mat6::Identity()).topLeftCorner<3, 3>() * h;
     json schedule = json::array(), critical = nullptr;
@@ -267,6 +318,34 @@ json composite_layup(const json& params) {
         schedule.push_back(std::move(entry));
         z += p.t;
     }
+    const json failure = first_ply(stack, h, loaded, heated);
+    const bool loadless = load.isZero(0) && dt == 0;
+    const bool reached = peak >= 1 || failure.at("load_index").get<double>() >= 1 ||
+                         (failure.at("safety_factor").is_number() &&
+                          failure.at("safety_factor").get<double>() <= 1);
+    json not_checked = {
+        "delamination and interlaminar stress", "free edges, holes, cut-outs and other stress concentrations",
+        "bearing, pull-through and bolted or bonded joints", "buckling and crippling",
+        "impact damage and barely visible damage", "fatigue and creep", "moisture and hot/wet strength loss",
+        "damage growth after the first ply fails"};
+    json warnings = json::array();
+    const bool mixed = std::any_of(stack.begin(), stack.end(), [&](const Ply& p) {
+        return p.id != stack[0].id || std::abs(p.c * stack[0].s - p.s * stack[0].c) > 1e-9;
+    });
+    if (dt == 0 && mixed) {
+        not_checked.push_back("cure stress: delta_t_c is zero");
+        warnings.push_back("Cure stress is left out. Plies at different angles lock in stress when the panel "
+                           "cools from cure. Give delta_t_c as service temperature minus stress-free temperature.");
+    }
+    // Thin plates can buckle long before a ply fails, and this section check has no panel size to see it.
+    if (load[0] < 0 || load[1] < 0 || load[2] != 0)
+        warnings.push_back("In-plane compression or shear is applied and buckling is not checked.");
+    for (const auto& card : cards.items()) {
+        const auto& m = card.value().at("mechanical");
+        if (number(m, "E1_mpa") < 1000 || number(m, "density_g_cm3") > 25)
+            warnings.push_back("Check the units of " + card.key() +
+                               ": moduli and strengths are in MPa and density in g/cm3.");
+    }
     json result = {{"schema", "aicad.composite/1"},
                    {"thickness_mm", h},
                    {"mass_kg_m2", mass},
@@ -286,10 +365,14 @@ json composite_layup(const json& params) {
                    {"curvature_per_mm", row(state.tail<3>())},
                    {"max_utilization", peak},
                    {"critical", critical},
-                   {"limit_reached", peak >= 1},
+                   {"limit_reached", reached},
+                   {"failure", failure},
+                   {"verdict", loadless ? "no_load" : reached ? "limit_reached" : "below_checked_limits"},
+                   {"not_checked", not_checked},
+                   {"warnings", warnings},
                    {"disclaimer",
-                    "Linear, perfectly bonded flat laminate. Maximum stress screening only. "
-                    "Excludes interactions, delamination, buckling, damage and local load effects. "
+                    "Linear, perfectly bonded flat laminate. First-ply screening by maximum stress, "
+                    "Tsai-Hill and Tsai-Wu. below_checked_limits is not a pass: see not_checked. "
                     "Use configuration-specific test data for design."}};
     if (params.contains("panel"))
         result["manufacturing"] = plan(params.at("panel"), specs, stack, cards, mass, schedule);

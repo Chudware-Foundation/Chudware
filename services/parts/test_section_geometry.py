@@ -45,7 +45,7 @@ def test_aisc_cards_reference_their_catalog_dimensions(designation, dimensions):
 
 @pytest.mark.parametrize(
     "designation,breadth,depth",
-    [("2x4", 38, 89), ("4x6", 89, 140), ("6x12", 140, 286)],
+    [("2x4", 38, 89), ("4x6", 89, 140), ("6x12", 140, 292)],
 )
 def test_lumber_cards_use_actual_dressed_dimensions(designation, breadth, depth):
     record = StructuralSectionsAdapter().get(f"section:NDS:{designation}")

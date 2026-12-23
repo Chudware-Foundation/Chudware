@@ -104,7 +104,7 @@ static bool simClickRow(int index) {
     auto& C = g_simClick;
     if (C.input.phase > 0) return C.input.click(C.input.point);
     for (const auto& item : ui::audit::observedItems())
-        if (item.value("label", std::string()) == "##kit_rowhit" && item.value("window", std::string()) == C.window &&
+        if (item.value("native_label", std::string()) == "##kit_rowhit" && item.value("window", std::string()) == C.window &&
             item.value("enabled", true) && index-- == 0) {
             if (item.value("visible", false)) return C.input.click(shotPoint(item));
             shotScrollTo("##kit_rowhit", nullptr, false, &item);

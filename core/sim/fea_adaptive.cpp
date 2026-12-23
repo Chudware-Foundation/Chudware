@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "sim/mesher.h"
 #include "sim/overlay.h"
@@ -38,6 +39,7 @@ constexpr double kDefaultEtaTarget = 0.05;
 
 json fea_run_adaptive(const json& study) {
     try {
+        SimJobScope job(study);
         const std::string step_path = study.value("step_path", std::string());
         if (step_path.empty())
             return json{{"ok", false},
@@ -90,7 +92,9 @@ json fea_run_adaptive(const json& study) {
         int prev_elems = 0;
         for (int pass = 0; pass < max_passes; ++pass) {
             if (!mesher->mesh(mesh, error))
-                return json{{"ok", false},
+                return job.cancelled()
+                           ? json{{"ok", false}, {"error", "fea_adaptive: cancelled"}}
+                           : json{{"ok", false},
                             {"error", "fea_adaptive: mesh pass " + std::to_string(pass + 1) +
                                           " failed: " + error}};
             // A refinement request that the mesher cannot honor (seed balls smaller than
@@ -108,7 +112,7 @@ json fea_run_adaptive(const json& study) {
             pass_study["tets"] = mesh.tets;
             pass_study["nodes_per_elem"] = mesh.nodes_per_elem;
 
-            result = fea_run_static(pass_study);
+            result = detail::fea_run_static_with_cancel_token(pass_study, job.token());
             if (!result.value("ok", false)) {
                 result["adapt"] = json{{"passes", passes},
                                        {"failed_pass", pass + 1},
@@ -184,6 +188,10 @@ json fea_run_adaptive(const json& study) {
                 if (mesh.thin_wall_ratio > 0.0)
                     quality["thin_wall_ratio"] = mesh.thin_wall_ratio;
                 quality["char_len_mm"] = mesh.char_len_mm;
+                if (mesh.departure.measured)
+                    quality["shape"] = cad_departure_json(mesh.departure);
+                if (mesh.departure.reportable())
+                    result["warnings"].push_back(cad_departure_warning(mesh.departure));
                 quality["size_band"] = {{"applied_floor_mm", mesh.size_band_applied_floor_mm},
                                          {"reason", mesh.size_band_reason}};
                 quality["edge_mm"] = {{"min", mesh.edge_min_mm},

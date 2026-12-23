@@ -12,6 +12,7 @@ import math
 
 import pytest
 
+from services.civil import piping_link
 from services.civil.errors import CivilError
 from services.civil.piping_link import civil_to_fea_handoff, couple, tie_in_boundaries
 from services.mcp.simhandoff import validate_envelope
@@ -388,3 +389,9 @@ def test_nonfinite_native_result_refuses_instead_of_serializing_nan():
         couple(model, "w1", nonfinite, piping_inputs=inputs)
     assert exc.value.reason == "piping_solver_failed"
     assert exc.value.extra["solver_reason"] == "invalid_result"
+
+
+def test_head_agreement_is_judged_on_pressure_not_on_elevation():
+    # At 1500 m of elevation a 10 m head gap is .7 % of the datum but 50 % of the pressure head.
+    assert piping_link._head_error(1520, 1510, 1500) == pytest.approx(.5)
+    assert piping_link._head_error(1500, 1500, 1500) == 0

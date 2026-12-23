@@ -483,10 +483,38 @@ bool face_triangulation_covers_boundary(const TopoDS_Face& face) {
     return true;
 }
 
-bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
-        if (!face_triangulation_covers_boundary(TopoDS::Face(ex.Current()))) return false;
-    return true;
+// The faces of `shape` whose triangles do not cover them, with every face connected to one
+// through shared edges. Null when there are none.
+TopoDS_Shape faces_to_mesh_again(const TopoDS_Shape& shape) {
+    // Placed copies of a solid share its faces and their mesh, so identity is the TShape.
+    std::vector<TopoDS_Face> faces;
+    std::set<const TopoDS_TShape*> seen;
+    std::map<const TopoDS_TShape*, std::vector<std::size_t>> users;  // faces of each edge
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (!seen.insert(ex.Current().TShape().get()).second) continue;
+        for (TopExp_Explorer edge(ex.Current(), TopAbs_EDGE); edge.More(); edge.Next())
+            users[edge.Current().TShape().get()].push_back(faces.size());
+        faces.push_back(TopoDS::Face(ex.Current()));
+    }
+    std::vector<bool> taken(faces.size(), false);
+    std::vector<std::size_t> group;
+    const auto take = [&](std::size_t i) {
+        if (!taken[i]) group.push_back(i);
+        taken[i] = true;
+    };
+    for (std::size_t i = 0; i < faces.size(); ++i)
+        if (!face_triangulation_covers_boundary(faces[i])) take(i);
+    if (group.empty()) return {};
+    TopoDS_Compound again;
+    BRep_Builder builder;
+    builder.MakeCompound(again);
+    for (std::size_t next = 0; next < group.size(); ++next) {
+        const TopoDS_Face face = faces[group[next]];
+        builder.Add(again, face);
+        for (TopExp_Explorer edge(face, TopAbs_EDGE); edge.More(); edge.Next())
+            for (const std::size_t i : users[edge.Current().TShape().get()]) take(i);
+    }
+    return again;
 }
 
 // Tessellate a private copy of a shape at the requested quality so a mesh writer has a
@@ -501,24 +529,27 @@ bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
 // trig_clamp_R rev AC, a 0.2 mm wide planar strip, failed at 0.05 and 0.005 mm and
 // meshed at 0.003 mm). On such a sliver it can also report success with triangles over
 // only part of the face (a 0.01 mm lune between two offset circles of a palm part,
-// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way the
-// whole shape is re-meshed finer, never one face, so shared edges keep one polygon and
-// the mesh stays watertight. Three quarter-steps reach 1/64 of the request; a face still
+// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way
+// everything connected to the face is re-meshed finer, never one face, so shared edges keep
+// one polygon and the mesh stays watertight. Other solids keep the mesh they have. Three quarter-steps reach 1/64 of the request; a face still
 // empty after that reaches the writer's own diagnostic, a partial one its closedness check.
 TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = TessOptions{}) {
     const TopoDS_Shape shape =
         BRepBuilderAPI_Copy(source, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False).Shape();
     double deflection = tess.lin_deflection;
+    TopoDS_Shape target = shape;
     for (int attempt = 0;; ++attempt) {
-        if (attempt > 0) BRepTools::Clean(shape);
+        if (attempt > 0) BRepTools::Clean(target);
         BRepMesh_IncrementalMesh m;
-        m.SetShape(shape);
+        m.SetShape(target);
         m.ChangeParameters().Deflection = deflection;
         m.ChangeParameters().Relative = tess.relative;
         m.ChangeParameters().Angle = tess.ang_deflection;
         m.ChangeParameters().InParallel = Standard_True;
         m.Perform(new ExportMeshContext);
-        if (attempt == 3 || every_face_fully_triangulated(shape)) return shape;
+        if (attempt == 3) return shape;
+        target = faces_to_mesh_again(target);
+        if (target.IsNull()) return shape;
         deflection /= 4.0;
     }
 }
@@ -1662,18 +1693,31 @@ AcisPayloads parse_acdsdata(const std::vector<dxf::Tag>& tags) {
     return out;
 }
 
-// Fold the native DWG reader's ACIS entities into the converted DXF: payloads by handle, and
-// any entity dwg2dxf dropped (LibreDWG skips SURFACE classes) is re-created as a stub entity
-// in the model space or block that owns it, on its layer.
+// Fold the native DWG reader's ACIS entities into the converted DXF: payloads by handle, any
+// entity dwg2dxf wrote as a proxy (LibreDWG 0.15 does that with LOFTEDSURFACE) gets its real
+// type back, and any it dropped is re-created as a stub entity in the model space or block
+// that owns it, on its layer.
 void merge_native_acis(const DwgNativeInfo& native, const std::vector<dxf::Tag>& tags,
                        std::vector<dxf::Entity>& entities, dxf::Blocks& blocks,
                        AcisPayloads& payloads, std::vector<std::string>& notes) {
+    auto hex_handle = [](std::uint64_t h) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(h));
+        return std::string(buf);
+    };
+    std::unordered_map<std::string, std::string> acis_types;  // entity handle -> type
+    for (const DwgAcisEntity& a : native.acis) acis_types[hex_handle(a.handle)] = a.type;
     std::set<std::string> present;
-    auto note_handles = [&present](const std::vector<dxf::Entity>& list) {
-        for (const dxf::Entity& e : list) present.insert(handle_key(dxf::get_s(e, 5)));
+    auto note_handles = [&](std::vector<dxf::Entity>& list) {
+        for (dxf::Entity& e : list) {
+            const std::string key = handle_key(dxf::get_s(e, 5));
+            present.insert(key);
+            if (e.type != "ACAD_PROXY_ENTITY") continue;
+            if (const auto t = acis_types.find(key); t != acis_types.end()) e.type = t->second;
+        }
     };
     note_handles(entities);
-    for (const auto& [name, block] : blocks) note_handles(block.entities);
+    for (auto& [name, block] : blocks) note_handles(block.entities);
 
     std::unordered_map<std::string, std::string> layer_names;   // LAYER handle -> name
     std::unordered_map<std::string, std::string> record_names;  // BLOCK_RECORD handle -> name
@@ -1681,11 +1725,6 @@ void merge_native_acis(const DwgNativeInfo& native, const std::vector<dxf::Tag>&
         if (t.type == "LAYER") layer_names[handle_key(dxf::get_s(t, 5))] = dxf::get_s(t, 2);
         if (t.type == "BLOCK_RECORD") record_names[handle_key(dxf::get_s(t, 5))] = dxf::get_s(t, 2);
     }
-    auto hex_handle = [](std::uint64_t h) {
-        char buf[24];
-        std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(h));
-        return std::string(buf);
-    };
     for (const DwgAcisEntity& a : native.acis) {
         const std::string key = hex_handle(a.handle);
         if (!a.data.empty()) payloads[key] = a.data;

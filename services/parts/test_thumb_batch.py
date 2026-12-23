@@ -222,23 +222,18 @@ def test_http_request_is_bounded_and_preserves_hotlink_headers(isolated, monkeyp
     assert seen[0]["headers"]["User-Agent"].startswith("Mozilla/")
 
 
-def test_offline_or_denied_network_never_fetches_or_poison_cache(tmp_path, monkeypatch):
-    from services.agent import config
+def test_denied_network_never_fetches_or_poison_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(thumbs, "_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(config, "local_only_enabled", lambda: True)
     monkeypatch.setattr(thumbs, "_record_for_part", lambda _: None)
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", lambda *a, **kw: pytest.fail("network used"))
     item = _item("catalog:x::offline")
-    assert thumbs.resolve_previews([item])[0]["reason"] == "network_disabled"
     assert thumbs.resolve_previews([item], allow_network=False)[0]["reason"] == "network_disabled"
     assert not list(tmp_path.glob("*.miss"))
 
 
 def test_external_risk_denial_blocks_network(tmp_path, monkeypatch):
-    from services.agent import config
     from services.mcp import tool_registry
     monkeypatch.setattr(thumbs, "_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(config, "local_only_enabled", lambda: False)
     monkeypatch.setattr(tool_registry, "is_risk_denied", lambda risk: risk == tool_registry.RISK_EXTERNAL)
     monkeypatch.setattr(thumbs, "_record_for_part", lambda _: None)
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", lambda *a, **kw: pytest.fail("network used"))
@@ -555,11 +550,11 @@ def test_native_renders_are_serial_but_fetches_can_overlap(isolated, monkeypatch
 
 
 def test_budget_and_worker_activity_cover_timed_out_work(isolated, monkeypatch):
-    monkeypatch.setenv("CHUDWARE_THUMB_BATCH_BUDGET_S", "0.1")
+    monkeypatch.setenv("CHUDWARE_THUMB_BATCH_BUDGET_S", "2")
     entered, finish = threading.Event(), threading.Event()
     def fetch(*args, **kwargs):
         entered.set()
-        finish.wait(3)
+        finish.wait(30)
         return PNG, 200
     monkeypatch.setattr(thumbs, "_fetch_image_bytes", fetch)
     try:

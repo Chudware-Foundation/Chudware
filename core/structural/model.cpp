@@ -3,6 +3,7 @@
 
 #include "structural/model.h"
 #include "structural/sections.h"
+#include "structural/wood.h"
 
 #include <algorithm>
 #include <cctype>
@@ -221,7 +222,38 @@ StructureDoc structure_doc_from_dict(const nlohmann::json& d) {
                 throw std::invalid_argument("element '" + el.id + "' releases no DOFs");
             }
         }
+        if (e.contains("unbraced_length_mm")) {
+            if (!e["unbraced_length_mm"].is_number() ||
+                !(e["unbraced_length_mm"].get<double>() > 0.0)) {
+                throw std::invalid_argument("element '" + el.id +
+                                            "' unbraced_length_mm must be a number above zero");
+            }
+            el.unbraced_length_mm = e["unbraced_length_mm"].get<double>();
+        }
         doc.elements.push_back(std::move(el));
+    }
+    for (const nlohmann::json& lc : doc.load_cases) {
+        // A key that is not understood would otherwise change the load without a word.
+        static const std::set<std::string> known = {"id", "kind", "label", "gravity", "factor",
+                                                    "distributed", "point", "self_weight",
+                                                    "element_ids"};
+        for (const auto& item : lc.items()) {
+            if (!known.count(item.key())) {
+                throw std::invalid_argument("load case has unknown key '" + item.key() + "'");
+            }
+        }
+        if (lc.contains("self_weight") && !lc["self_weight"].is_boolean()) {
+            throw std::invalid_argument("load-case self_weight must be true or false");
+        }
+        if (!lc.contains("element_ids")) continue;
+        if (!lc["element_ids"].is_array() || lc["element_ids"].empty()) {
+            throw std::invalid_argument("load-case element_ids must be a list of element ids");
+        }
+        for (const nlohmann::json& id : lc["element_ids"]) {
+            if (!id.is_string() || !element_ids.count(id.get<std::string>())) {
+                throw std::invalid_argument("load case names unknown element " + id.dump());
+            }
+        }
     }
 
     if (d.contains("supports")) {
@@ -256,6 +288,14 @@ StructureDoc structure_doc_from_dict(const nlohmann::json& d) {
     return doc;
 }
 
+std::string load_case_kind(const nlohmann::json& load_case) {
+    const std::string kind = lower(load_case.value("kind", std::string("dead")));
+    if (kind != "dead" && kind != "live" && kind != "wind" && kind != "snow") {
+        throw std::invalid_argument("unsupported load-case kind '" + kind + "'");
+    }
+    return kind;
+}
+
 std::pair<std::array<double, 3>, std::array<double, 3>> element_endpoints(
     const StructuralElement& el) {
     const auto& m = el.transform;
@@ -276,7 +316,7 @@ MaterialProps material_properties(const std::string& material) {
     // Catalog alloy values below use the nominal E and nu in materials/registry.json;
     // G is the isotropic elastic shear modulus.
     static const std::pair<const char*, MaterialProps> kMaterials[] = {
-        {"cedar", {12000.0, 750.0, 0.30}},
+        {"cedar", {6894.76, 430.92, 0.30}},
         {"df", {11000.0, 690.0, 0.30}},
         {"spf", {9500.0, 590.0, 0.30}},
         {"steel", {200000.0, 77000.0, 0.30}},
@@ -317,6 +357,20 @@ MaterialProps material_properties(const std::string& material) {
     if (starts_with(key, "concrete_")) return kMaterials[4].second;
     throw std::invalid_argument("unsupported structural material '" + material +
                                 "'; no structural elastic properties are available");
+}
+
+double material_density_kg_m3(const std::string& material) {
+    if (is_wood_material(material)) return 560.0;  // Douglas fir at 19 % moisture, the heaviest here
+    const std::string key = lower(strip(material));
+    if (key.find("7075") != std::string::npos) return 2810.0;
+    for (const auto& [prefix, density] : std::initializer_list<std::pair<const char*, double>>{
+             {"stainless", 8000.0}, {"304", 8000.0}, {"steel", 7850.0}, {"1018", 7850.0},
+             {"aisi 1018", 7850.0}, {"concrete", 2400.0}, {"brass", 8500.0}, {"360-brass", 8500.0},
+             {"c360", 8500.0}, {"al", 2710.0}, {"6061", 2710.0},
+             {"acrylic", 1190.0}, {"polycarbonate", 1200.0}}) {
+        if (starts_with(key, prefix)) return density;
+    }
+    return 0.0;
 }
 
 // ---------------------------------------------------------------- sections
@@ -431,14 +485,6 @@ std::array<double, 6> i_props(double h, double b, double tw, double tf,
     return {A, Iy, Iz, J, Iz / (h / 2.0), Iy / (b / 2.0)};
 }
 
-bool is_wood_material(const std::string& material) {
-    const std::string key = lower(strip(material));
-    for (const char* prefix : {"cedar", "df", "spf", "douglas", "fir", "lumber", "wood"}) {
-        if (starts_with(key, prefix)) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 SectionProps section_properties(const std::string& section_name, const std::string& material,
@@ -448,33 +494,62 @@ SectionProps section_properties(const std::string& section_name, const std::stri
     const std::string key = upper(strip(section_name));
     if (key.empty()) throw std::invalid_argument("section_name must not be empty");
 
+    SectionProps out;
+    out.E = mp.E;
+    out.G = mp.G;
+    out.nu = mp.nu;
     if (const auto aisc = get_aisc_section(key)) {
-        return {mp.E,
-                mp.G,
-                mp.nu,
-                (*aisc)["A"].get<double>(),
-                (*aisc)["Iy"].get<double>(),
-                (*aisc)["Ix"].get<double>(),
-                (*aisc)["J"].get<double>(),
-                (*aisc)["Sx"].get<double>(),
-                (*aisc)["Sy"].get<double>()};
+        auto value = [&aisc](const char* name) { return (*aisc)[name].get<double>(); };
+        out.A = value("A");
+        out.Iy = value("Iy");
+        out.Iz = value("Ix");
+        out.J = value("J");
+        out.S_major = value("Sx");
+        out.S_minor = value("Sy");
+        const char series = key[key.find(':') == std::string::npos ? 0 : key.find(':') + 1];
+        if (series == 'W' || series == 'S') {  // a channel can also buckle by twisting
+            out.shape = "I";
+            out.Z_major = value("Zx");
+            out.Z_minor = value("Zy");
+            out.Cw = value("Cw");
+            out.d = value("d");
+            out.bf = value("bf");
+            out.tf = value("tf");
+            out.tw = value("tw");
+        }
+        return out;
     }
-    if (is_wood_material(material)) {
+    const bool wood = is_wood_material(material);
+    // Stiffness of a piece of wood depends on whether it is lumber or a timber.
+    auto rectangle = [&](double w, double h) {
+        const auto r = rect_props(w, h);
+        out.A = r[0];
+        out.Iy = r[1];
+        out.Iz = r[2];
+        out.J = r[3];
+        out.S_major = r[4];
+        out.S_minor = r[5];
+        out.shape = "rect";
+        out.d = h;
+        out.bf = w;
+        if (wood) {
+            out.E = wood_values(material, w, h).e;
+            out.G = out.E / 16.0;
+        }
+        return out;
+    };
+    if (wood) {
         if (const auto lumber = get_lumber_section(key)) {
-            // The lumber table's Ix/Sx are the major (depth) axis.
-            return {mp.E,
-                    mp.G,
-                    mp.nu,
-                    (*lumber)["A"].get<double>(),
-                    (*lumber)["Iy"].get<double>(),
-                    (*lumber)["Ix"].get<double>(),
-                    // A rectangle's torsion constant is not the polar moment.
-                    rect_props((*lumber)["b_actual_mm"].get<double>(),
-                               (*lumber)["d_actual_mm"].get<double>())[3],
-                    (*lumber)["Sx"].get<double>(),
-                    (*lumber)["Sy"].get<double>()};
+            return rectangle((*lumber)["b_actual_mm"].get<double>(),
+                             (*lumber)["d_actual_mm"].get<double>());
         }
     }
+    const auto check_wood_size = [&](double w, double h) {
+        if (wood && std::max(w, h) <= 24.0) {  // inches meant, but not a size in the table
+            throw std::invalid_argument("lumber size '" + section_name + "' is not in the table; "
+                                        "give the actual size in mm, such as 38x89");
+        }
+    };
 
     std::array<double, 6> p{};
     bool have = false;
@@ -515,17 +590,28 @@ SectionProps section_properties(const std::string& section_name, const std::stri
                                         "' requires valid dimensional section values in mm");
         }
         require_dims(d, section_name);
+        if (shape == Shape::generic) shape = d.size() == 2 ? Shape::rect : Shape::hollow_rect;
         switch (shape) {
-            case Shape::round: p = circular_solid_props(d[0]); break;
-            case Shape::hex: p = hex_solid_props(d[0]); break;
-            case Shape::rect: p = rect_props(d[0], d[1]); break;
-            case Shape::hollow_circle: p = circular_hollow_props(d[0], d[1], section_name); break;
-            case Shape::hollow_rect: p = hollow_rect_props(d[0], d[1], d[2], section_name); break;
-            case Shape::i: p = i_props(d[0], d[1], d[2], d[3], section_name); break;
-            case Shape::generic:
-                p = d.size() == 2 ? rect_props(d[0], d[1])
-                                  : hollow_rect_props(d[0], d[1], d[2], section_name);
+            case Shape::round:
+                p = circular_solid_props(d[0]);
+                out.shape = "round";
                 break;
+            case Shape::hex: p = hex_solid_props(d[0]); break;
+            case Shape::hollow_circle:
+                p = circular_hollow_props(d[0], d[1], section_name);
+                out.shape = "tube";
+                out.d = out.bf = d[0];
+                out.tw = d[1];
+                break;
+            case Shape::hollow_rect:
+                p = hollow_rect_props(d[0], d[1], d[2], section_name);
+                out.shape = "box";
+                out.bf = d[0];
+                out.d = d[1];
+                out.tw = d[2];
+                break;
+            case Shape::i: p = i_props(d[0], d[1], d[2], d[3], section_name); break;
+            default: p = rect_props(d[0], d[1]); break;
         }
         for (double value : p) {
             if (!std::isfinite(value) || value <= 0.0) {
@@ -533,8 +619,18 @@ SectionProps section_properties(const std::string& section_name, const std::stri
                                             "' has non-finite or non-positive properties");
             }
         }
+        if (shape == Shape::rect) {
+            check_wood_size(d[0], d[1]);
+            return rectangle(d[0], d[1]);
+        }
     }
-    return {mp.E, mp.G, mp.nu, p[0], p[1], p[2], p[3], p[4], p[5]};
+    out.A = p[0];
+    out.Iy = p[1];
+    out.Iz = p[2];
+    out.J = p[3];
+    out.S_major = p[4];
+    out.S_minor = p[5];
+    return out;
 }
 
 // ---------------------------------------------------------------- load combos
@@ -548,16 +644,73 @@ std::vector<std::pair<std::string, double>> LoadCombo::factors() const {
     return out;
 }
 
+namespace {
+
+// dead, live, wind, snow, NDS load duration (2.3.2: 0.9 dead, 1.0 live, 1.15 snow, 1.6 wind)
+const LoadCombo kStrength[] = {  // ASCE 7-16 2.3.1, combinations 1 to 5
+    {"DEAD_ONLY", 1.4, 0.0, 0.0, 0.0},
+    {"DEAD_LIVE", 1.2, 1.6, 0.0, 0.0},
+    {"DEAD_LIVE_SNOW", 1.2, 1.6, 0.0, 0.5},
+    {"DEAD_SNOW_LIVE", 1.2, 1.0, 0.0, 1.6},
+    {"DEAD_SNOW_WIND", 1.2, 0.0, 0.5, 1.6},
+    {"DEAD_WIND_LIVE_SNOW", 1.2, 1.0, 1.0, 0.5},
+    {"UPLIFT_WIND", 0.9, 0.0, 1.0, 0.0},
+};
+const LoadCombo kAllowable[] = {  // ASCE 7-16 2.4.1, combinations 1 to 7
+    {"ASD_DEAD", 1.0, 0.0, 0.0, 0.0, 0.9},
+    {"ASD_DEAD_LIVE", 1.0, 1.0, 0.0, 0.0, 1.0},
+    {"ASD_DEAD_SNOW", 1.0, 0.0, 0.0, 1.0, 1.15},
+    {"ASD_DEAD_LIVE_SNOW", 1.0, 0.75, 0.0, 0.75, 1.15},
+    {"ASD_DEAD_WIND", 1.0, 0.0, 0.6, 0.0, 1.6},
+    {"ASD_DEAD_LIVE_WIND_SNOW", 1.0, 0.75, 0.45, 0.75, 1.6},
+    {"ASD_UPLIFT_WIND", 0.6, 0.0, 0.6, 0.0, 1.6},
+};
+// Not an ASCE 7 combination; kept because documents ask for it by name.
+const LoadCombo kLegacyWind = {"DEAD_LIVE_WIND", 1.2, 1.6, 0.5, 0.0};
+
+// The combinations that still differ once the absent load kinds are dropped.
+template <size_t N>
+std::vector<LoadCombo> applicable(const LoadCombo (&table)[N], const std::set<std::string>& kinds) {
+    std::vector<LoadCombo> out;
+    for (LoadCombo c : table) {
+        // Without its leading load, a combination only repeats a heavier one.
+        const bool led_by_snow = c.snow == 1.6, led_by_wind = c.wind == 1.0;
+        if ((led_by_snow && !kinds.count("snow")) || (led_by_wind && !kinds.count("wind"))) continue;
+        if (!kinds.count("dead")) c.dead = 0.0;
+        if (!kinds.count("live")) c.live = 0.0;
+        if (!kinds.count("wind")) c.wind = 0.0;
+        if (!kinds.count("snow")) c.snow = 0.0;
+        const bool dead_alone = c.live == 0.0 && c.wind == 0.0 && c.snow == 0.0;
+        if (dead_alone && (c.dead == 0.0 || !out.empty())) continue;  // the first is the largest
+        c.load_duration = c.wind != 0.0 ? 1.6 : c.snow != 0.0 ? 1.15 : c.live != 0.0 ? 1.0 : 0.9;
+        bool repeated = false;
+        for (const LoadCombo& seen : out) {
+            repeated = repeated || seen.factors() == c.factors();
+        }
+        if (!repeated) out.push_back(c);
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<LoadCombo> strength_combos(const std::set<std::string>& kinds) {
+    return applicable(kStrength, kinds);
+}
+
+std::vector<LoadCombo> allowable_stress_combos(const std::set<std::string>& kinds) {
+    return applicable(kAllowable, kinds);
+}
+
 LoadCombo get_combo(const std::string& name) {
-    static const LoadCombo kPresets[] = {
-        {"DEAD_ONLY", 1.4, 0.0, 0.0, 0.0},
-        {"DEAD_LIVE", 1.2, 1.6, 0.0, 0.0},
-        {"DEAD_LIVE_WIND", 1.2, 1.6, 0.5, 0.0},
-    };
     const std::string key = upper(strip(name));
-    for (const LoadCombo& c : kPresets) {
+    for (const LoadCombo& c : kStrength) {
         if (c.name == key) return c;
     }
+    for (const LoadCombo& c : kAllowable) {
+        if (c.name == key) return c;
+    }
+    if (key == kLegacyWind.name) return kLegacyWind;
     throw std::out_of_range("unknown load combo '" + name + "'");
 }
 

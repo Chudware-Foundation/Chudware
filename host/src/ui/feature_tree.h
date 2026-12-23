@@ -176,6 +176,12 @@ bool featureTreeMateActionPoint(const std::string& mateId, bool remove, ImVec2& 
 //   - featureTreeActivePath: the active doc's on-disk path ("" if never saved).
 bool        featureTreeOpenPath(AppState& st, const std::string& path, bool asSolid = false);
 std::string featureTreeOpenDialog(AppState& st);
+// Give a document that another connection opened (a live session's shared copy) a tab of its
+// own, without a file. It comes to the front only if the user is still on `fromDocId` with no
+// edit under way. `done` gets "" or what went wrong; no other tab is touched either way.
+void        featureTreeAdoptOpened(AppState& st, const nlohmann::json& opened,
+                                   const std::string& fromDocId,
+                                   std::function<void(const std::string& err)> done);
 bool        featureTreeOpenDrawingPath(AppState& st, const std::string& path);
 std::string featureTreeActivePath();
 // Keep the current tree path synchronized when a save of that tab completes.

@@ -16,6 +16,4 @@ It connects to the internet only for:
 
 - Sites and downloads you ask for, such as vendor parts, web lookups and optional components.
 
-Offline mode, in Settings, turns all of this off. An administrator can turn it on for the whole computer.
-
 Full privacy policy: https://chudware.com/legal/privacy/

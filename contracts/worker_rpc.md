@@ -1759,6 +1759,8 @@ Native failures and timed-out checks are explicit in `pair_failures` and
 are refused. Counts distinguish possible, candidate, completed and failed checks.
 The MCP `inspect_model_integrity` tool preserves this evidence and does not mark
 placement or structural requirements verified.
+Since 2026-12-22 a gap of at most 1e-7 mm, the kernel tolerance, is reported as distance 0
+and `touching`; before, rounding noise of 1e-14 mm made such a pair `proximity`.
 
 Repeated native queries may reuse the immediately preceding complete query's
 valid-solid metrics and complete distance/Common evidence. Reuse requires the
@@ -4422,3 +4424,17 @@ the origin.
 Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
 bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
 `hint_index`.
+
+## Mesh compared with the CAD part (2026-12-22, additive)
+
+`sim_mesh` and every solid study (`sim_run_static` with contact and fatigue, `sim_run_modal`,
+`sim_run_buckling`, `sim_run_thermal`, adaptive passes) carry `mesh_quality.shape`: the solved
+mesh measured against the corners, sharp edges and faces of its CAD part.
+
+- `measured`: false when there was no CAD model to compare with; no other field is present then.
+- `max_departure_mm`, `at_mm`, `what` (`corner`, `edge` or `face`): the largest distance from the
+  CAD part to the mesh boundary, with the sag of a straight element on a curve taken off.
+  `corner_mm`, `edge_mm`, `face_mm` give the largest of each kind.
+- `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
+- `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
+  `mesh_shape:`, and names the place and the distance.

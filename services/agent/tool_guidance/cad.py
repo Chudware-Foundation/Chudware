@@ -93,7 +93,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Read-only census of EVERY solid, including disconnected children inside "
             "assembly components. Inspect complete, source_failures, pair_failures, "
             "isolated_solids and nearest; ok only means the query ran. proximity_mm is "
-            "a search radius, not approved clearance; a positive gap is not contact. "
+            "a search radius, not approved clearance; touching means a gap of at most "
+            "1e-7 mm (kernel tolerance), and any larger gap is not contact. "
             "Increase pair_budget_s (maximum60) when exact checks time out, never "
             "treat unknown evidence as clean. Geometric islands, overlaps and fixed "
             "flags do not establish fastening, mechanical capture or a load path."
@@ -396,7 +397,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "code_check": {
         "prompt_note": (
             "doc_path must be an aicad.structure/1 JSON doc; post_size/connection_type "
-            "run standalone without it. Preliminary check — not sealed engineering."
+            "run standalone without it, but can only fail or return not_checked, never "
+            "pass. Preliminary check — not sealed engineering."
         ),
         "timeout_s": 300,
     },

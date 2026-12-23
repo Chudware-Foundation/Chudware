@@ -39,13 +39,12 @@ Prices: `research_web_search("<brand> <model> price")`, then
 vendor. `part_search` covers catalogued standard parts; `bom_price` only prices electronics
 MPNs with distributor credentials. A price you could not fetch is "unknown", never a guess.
 
-## Failure & offline
+## Failure
 
 Failures return `{ ok:false, reason, hint }` — never a crash. `reason` ∈
-`no_provider · offline · network · rate_limited · bad_url · bad_query · not_found`;
-follow the `hint`. In **Offline mode** the tools serve only the local cache +
-bundled data (`confidence:"offline"`), and a cache miss returns `reason:"offline"` — do
-not treat that as the fact being unavailable in general, only offline right now.
+`no_provider · network · rate_limited · bad_url · bad_query · not_found`;
+follow the `hint`. `network` also means this computer has no connection: do not treat that as
+the fact being unavailable in general.
 
 ## Don'ts
 

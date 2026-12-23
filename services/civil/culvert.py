@@ -18,9 +18,12 @@ from functools import lru_cache
 from pathlib import Path
 
 from .errors import CivilError
+from .schema import refuse_unknown
 
 _G = 9.80665
 _KU = 1.811
+_KEYS = {"kind", "shape", "diameter_m", "height_m", "width_m", "length_m", "slope", "n", "barrels", "inlet", "ke",
+         "inlet_invert_m", "road_crest_m", "tailwater_m", "flow_m3s", "q_m3s"}
 _REFERENCE = "FHWA-HIF-12-026, HDS-5 Hydraulic Design of Highway Culverts, Third Edition (April 2012), Appendix A eqs. A.1–A.3 / Table A.1; §3.1.4 eqs. 3.5–3.6 / Appendix C Table C.2; https://www.fhwa.dot.gov/engineering/hydraulics/pubs/12026/hif12026.pdf"
 
 
@@ -54,6 +57,7 @@ def inlet_types():
 def _parameters(culvert):
     if not isinstance(culvert, dict):
         raise CivilError("invalid_culvert")
+    refuse_unknown(culvert, _KEYS, "culvert")
     entrance = culvert.get("inlet")
     if not isinstance(entrance, str) or entrance not in _inlets():
         raise CivilError("unsupported_culvert_inlet", "Use inlet_types() for supported HDS-5 configurations", inlet=entrance)

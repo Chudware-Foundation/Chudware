@@ -5,6 +5,7 @@ compare units, physical invariants and named refusals, not just result wiring.
 """
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -305,3 +306,114 @@ def test_neh630_example_16_1_composite_flood_hydrograph():
     assert q.max() == pytest.approx(2356, rel=0.005)
     assert result["peak_time_s"] == pytest.approx(6.3 * 3600)
     assert np.trapezoid(q, result["t_s"]) / 3600 == pytest.approx(10022.7, rel=0.005)
+
+
+# TR-55 (1986) Table F-1, unit peak discharge coefficients at Ia/P = 0.10, read in the document.
+_TR55_PEAK = {"scs_type_i": (2.30550, -0.51429, -0.11750), "scs_type_ia": (2.03250, -0.31583, -0.13748),
+              "scs_type_ii": (2.55323, -0.61512, -0.16403), "scs_type_iii": (2.47317, -0.51848, -0.17083)}
+_CFS = 0.028316846592
+_ACRE = 4046.8564224
+
+
+@pytest.mark.parametrize("kind", sorted(_TR55_PEAK))
+@pytest.mark.parametrize("tc_h", [0.1, 0.2, 0.3, 0.49, 0.5, 0.75, 0.99, 1.0, 1.5, 2.0, 3.0, 5.0])
+def test_scs_peaks_are_no_lower_than_the_warning_says(kind, tc_h):
+    # A separate route to the same peak: log qu = C0 + C1 log Tc + C2 (log Tc)^2, peak = qu*Am*Q.
+    # CN is chosen so that Ia/P is exactly 0.10. The half-hour storm table is what makes short-Tc peaks low.
+    depth, area = 6 * 25.4, 250 * _ACRE
+    cn = 25400 / (0.1 * depth / 0.2 + 254)
+    result = h.runoff_hydrograph({"area_m2": area, "cn": cn, "tc_s": tc_h * 3600},
+                                 h.design_storm(kind, depth, 86400, 300), 300)
+    c0, c1, c2 = _TR55_PEAK[kind]
+    log_tc = math.log10(tc_h)
+    published = 10 ** (c0 + c1 * log_tc + c2 * log_tc ** 2) * (250 / 640) * result["runoff_depth_mm"] / 25.4
+    stated, = [int(re.search(r"by up to (\d+) %", w)[1]) for w in result["warnings"] if "TOO LOW" in w]
+    assert stated == (47 if tc_h < 0.5 else 22 if tc_h < 1 else 12)
+    assert 1 - stated / 100 <= result["peak_m3s"] / _CFS / published <= 1.03
+    assert result["volume_conservation_pass"]
+
+
+def test_tr55_example_4_1_peak():
+    # TR-55 (1986) Example 4-1, read in the document: 250 acres, CN 75, Tc 1.53 h, Type II, 6.0 in -> 345 cfs.
+    result = h.runoff_hydrograph({"area_m2": 250 * _ACRE, "cn": 75, "tc_s": 1.53 * 3600},
+                                 h.design_storm("scs_type_ii", 152.4, 86400, 300), 300)
+    assert result["runoff_depth_mm"] / 25.4 == pytest.approx(3.28, abs=0.005)
+    assert 0.90 <= result["peak_m3s"] / _CFS / 345 <= 1.0
+
+
+def test_coarse_rainfall_for_a_short_tc_is_called_out():
+    catchment = {"area_m2": 1e5, "cn": 80, "tc_s": 900}
+    coarse = {"t_s": [0, 1800, 3600, 5400], "depth_mm": [10, 40, 10]}
+    fine = {"t_s": [225 * i for i in range(25)], "depth_mm": [d / 8 for d in (10, 40, 10) for _ in range(8)]}
+    assert any("too long for a time of concentration" in w for w in h.runoff_hydrograph(catchment, coarse, 1800)["warnings"])
+    assert h.runoff_hydrograph(catchment, fine, 225)["warnings"] == []
+    # The same rain gives the same peak at any reporting step: the convolution step follows Tc.
+    peaks = [h.runoff_hydrograph(catchment, s, dt)["peak_m3s"] for s, dt in ((coarse, 1800), (fine, 225))]
+    assert peaks[0] == pytest.approx(peaks[1], rel=0.01)
+    assert any("too low" in w for w in h.design_storm("scs_type_ii", 100, 86400, 300)["warnings"])
+
+
+# TR-55 (1986) Table F-1 at Ia/P = 0.30 and 0.50, read in the document.
+_TR55_PEAK_DRY = {
+    ("scs_type_i", 0.3): (2.10624, -0.45695, -0.02835), ("scs_type_i", 0.5): (1.67889, -0.06930, 0.0),
+    ("scs_type_ia", 0.3): (1.72657, -0.19826, 0.02633), ("scs_type_ia", 0.5): (1.63417, -0.09100, 0.0),
+    ("scs_type_ii", 0.3): (2.46532, -0.62257, -0.11657), ("scs_type_ii", 0.5): (2.20282, -0.51599, -0.01259),
+    ("scs_type_iii", 0.3): (2.39628, -0.51202, -0.13245), ("scs_type_iii", 0.5): (2.17772, -0.36803, -0.09525)}
+
+
+@pytest.mark.parametrize("kind,ratio", sorted(_TR55_PEAK_DRY))
+def test_stated_peak_shortfall_also_holds_for_drier_catchments(kind, ratio):
+    c0, c1, c2 = _TR55_PEAK_DRY[kind, ratio]
+    storm = h.design_storm(kind, 152.4, 86400, 300)
+    for tc_h in (0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0):
+        result = h.runoff_hydrograph({"area_m2": 250 * _ACRE, "cn": 25400 / (ratio * 152.4 / 0.2 + 254), "tc_s": tc_h * 3600}, storm, 300)
+        log_tc = math.log10(tc_h)
+        published = 10 ** (c0 + c1 * log_tc + c2 * log_tc ** 2) * (250 / 640) * result["runoff_depth_mm"] / 25.4
+        stated, = [int(re.search(r"by up to (\d+) %", w)[1]) for w in result["warnings"] if "TOO LOW" in w]
+        # Drier than Ia/P 0.3 the computed peak can be up to 40 % ABOVE the graphical method (Types III and IA).
+        assert 1 - stated / 100 <= result["peak_m3s"] / _CFS / published <= (1.05 if ratio == 0.3 else 1.40), tc_h
+        assert any("up to 40 % above" in a for a in result["assumptions"]) is (ratio == 0.5)
+
+
+def test_curve_number_limits_of_tr55_are_called_out():
+    # TR-55 (1986) p. 2-11, read in the document: less accurate below 0.5 in of runoff; not for CN under 40.
+    assert any("below 40" in w for w in h.scs_runoff_depth(300, 39)["warnings"])
+    assert any("0.5 in" in w for w in h.scs_runoff_depth(40, 70)["warnings"])
+    assert h.scs_runoff_depth(150, 75)["warnings"] == []
+
+
+def test_routing_says_when_the_step_or_the_hydrograph_is_too_short():
+    pond, outlet = [[0, 0], [3, 3000]], [{"type": "orifice", "cd": .6, "diameter_m": .5, "invert_m": 0}]
+    inflow = {"t_s": [0, 600, 1200], "q_m3s": [0, 2, 0]}
+    good = h.modified_puls({"t_s": [0, 600, 1200, 7200], "q_m3s": [0, 2, 0, 0]}, pond, outlet, 0, 60)
+    assert good["warnings"] == []
+    coarse = h.modified_puls({"t_s": [0, 3600, 7200], "q_m3s": [0, .8, 0]}, pond, outlet, 0, 3600)
+    assert any("depend on the time step" in w for w in coarse["warnings"])
+    cut = h.modified_puls({"t_s": [0, 600], "q_m3s": [0, 2]}, pond, outlet, 0, 60)
+    assert any("still rising" in w for w in cut["warnings"])
+    assert h.modified_puls(inflow, pond, outlet, 0, 60)["peak_outflow_m3s"] == pytest.approx(good["peak_outflow_m3s"], rel=.01)
+
+
+@pytest.mark.parametrize("call", [
+    lambda: h.runoff_hydrograph({"area_m2": 1e5, "cn": 80, "tc_s": 900, "ia": .05}, {"t_s": [0, 60], "depth_mm": [1]}, 60),
+    lambda: h.time_of_concentration([{"type": "shallow", "length_m": 100, "slope": .01, "is_paved": True}]),
+    lambda: h.outlet_flow({"type": "weir", "cd": .6, "crest_m": 0, "width_m": 2, "end_contractions": 2}, 1),
+])
+def test_unknown_hydrology_inputs_are_refused_by_name(call):
+    with pytest.raises(CivilError) as error:
+        call()
+    assert error.value.reason == "unknown_input"
+
+
+def test_paving_of_a_pervious_curve_number_is_counted():
+    # TR-55 (1986) p. 2-9, read in the document: pervious CN 61 with 20 % connected paving gives CN 68.
+    assert h.composite_curve_number({"cn": 61, "imperv_pct": 20, "cn_basis": "pervious"})[0] == pytest.approx(68, abs=.5)
+    storm = {"t_s": [0, 300, 600], "depth_mm": [60, 60]}
+    catchment = {"area_m2": 1e5, "cn": 61, "imperv_pct": 80, "tc_s": 1200}
+    silent = h.runoff_hydrograph(catchment, storm, 300)
+    paved = h.runoff_hydrograph({**catchment, "cn_basis": "pervious"}, storm, 300)
+    assert paved["runoff_depth_mm"] == pytest.approx(h.scs_runoff_depth(120, 61+.8*37)["runoff_mm"])
+    assert paved["runoff_depth_mm"] > 2.5*silent["runoff_depth_mm"]
+    assert any("imperv_pct is not used" in w for w in silent["warnings"])
+    stated = h.runoff_hydrograph({**catchment, "cn_basis": "composite"}, storm, 300)
+    assert not any("imperv_pct" in w for w in stated["warnings"])

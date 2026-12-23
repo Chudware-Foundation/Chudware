@@ -43,8 +43,6 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
-from services.net import egress
-
 _LOG = logging.getLogger(__name__)
 COPILOT_TITLE = "AI copilot (Oh My Pi)"
 
@@ -783,7 +781,7 @@ def start_background() -> threading.Thread | None:
     global _stacks
     from services.agent import request_context
 
-    if request_context.in_cell() or switched_off() or egress.locked() or not _claim_setup():
+    if request_context.in_cell() or switched_off() or not _claim_setup():
         return None
 
     def work() -> None:

@@ -4837,6 +4837,11 @@ def test_sdk_auth_and_project_memory_use_bridge_and_isolated_cwd(tmp_path, monke
         launched = factory.clients[1].kwargs
         assert launched["extra_args"][launched["extra_args"].index("--cwd") + 1] == str(tmp_path.resolve())
         assert factory.clients[1].stop_count == 1
+        note = {"root": str(tmp_path), "content": "note"}
+        assert host.memory_calls("memory_save", [note, note]) == [{"saved": True}] * 2
+        assert len(factory.clients) == 3
+        with pytest.raises(ValueError, match="existing directory"):
+            host.memory_calls("memory_save", [note, {**note, "root": str(tmp_path / "other")}])
         with pytest.raises(ValueError, match="unsupported"):
             host.auth_call("validate_api_key", {})
         with pytest.raises(ValueError, match="kind"):
@@ -6202,10 +6207,11 @@ def test_stop_ends_a_turn_that_only_waits_for_its_job(monkeypatch):
     assert len(_terminals(emitted)) == 1
 
 
-def test_a_timed_out_runtime_probe_is_asked_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("omp", 1), OSError(9, "The handle is invalid")])
+def test_a_failed_runtime_probe_is_asked_again(tmp_path, monkeypatch, failure):
     binary = tmp_path / "omp"
     binary.write_text("x")
-    replies = [subprocess.TimeoutExpired("omp", 1),
+    replies = [failure,
                types.SimpleNamespace(stdout="  --config <file>", stderr="")]
 
     def fake_run(*_args, **_kwargs):

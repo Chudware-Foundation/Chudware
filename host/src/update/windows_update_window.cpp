@@ -93,11 +93,12 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wide, LPARAM param
     }
 }
 
-void show(const std::wstring& version, HANDLE close) {
+void show(const std::wstring& version, HANDLE close, std::atomic<void*>& handle) {
     // The helper has no manifest, so without this Windows would scale a blurry bitmap.
     SetProcessDPIAware();
     Content c;
-    c.detail = L"Installing version " + version + L". It will reopen when done.";
+    c.detail = (version.empty() ? L"Installing the new version" : L"Installing version " + version) +
+               L". It will reopen when done.";
     if (HDC screen = GetDC(nullptr)) {
         c.dpi = GetDeviceCaps(screen, LOGPIXELSX);
         ReleaseDC(nullptr, screen);
@@ -134,12 +135,14 @@ void show(const std::wstring& version, HANDLE close) {
         SetTimer(window, kTimer, 33, nullptr);
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);
+        handle = window;
     }
     // Without a window (no desktop to draw on) this only waits; the update goes on.
     while (MsgWaitForMultipleObjects(1, &close, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     }
+    handle = nullptr;
     if (window) DestroyWindow(window);
     DeleteObject(c.title);
     DeleteObject(c.text);
@@ -151,7 +154,7 @@ void show(const std::wstring& version, HANDLE close) {
 UpdateWindow::UpdateWindow(std::wstring version)
     : closeEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
     if (closeEvent_)
-        thread_ = std::thread([version = std::move(version), close = closeEvent_] { show(version, close); });
+        thread_ = std::thread([this, version = std::move(version)] { show(version, closeEvent_, window_); });
 }
 
 UpdateWindow::~UpdateWindow() {
