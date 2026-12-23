@@ -393,10 +393,7 @@ def _session_compact(params: dict, _emit: Callable) -> dict:
         messages = _as_list(p.get("messages"))
         commands = _cmds()
         explicit_local = bool(p.get("standalone") or p.get("offline"))
-        if (
-            not explicit_local
-            and not getattr(commands, "_offline_enabled", lambda: False)()
-        ):
+        if not explicit_local:
             return {
                 "ok": False,
                 "reason": "session_compact is unavailable for online agent sessions",
@@ -455,10 +452,7 @@ def _session_shake(params: dict, _emit: Callable) -> dict:
         p = params or {}
         commands = _cmds()
         explicit_local = bool(p.get("standalone") or p.get("offline"))
-        if (
-            not explicit_local
-            and not getattr(commands, "_offline_enabled", lambda: False)()
-        ):
+        if not explicit_local:
             return {
                 "ok": False,
                 "reason": "session_shake is unavailable for online agent sessions",

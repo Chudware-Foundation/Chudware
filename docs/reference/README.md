@@ -34,7 +34,7 @@ apply to them, and they are not part of the three-file clean-room set.
   locally.
 - **[RELEASING.md](RELEASING.md)** — release pipeline and GitHub Releases publishing.
 - **[ENTERPRISE_DEPLOYMENT.md](ENTERPRISE_DEPLOYMENT.md)** — deploying where designs are
-  export-controlled or restricted: policies, firewall rules, offline setup and limits.
+  export-controlled or restricted: firewall rules, policies, offline setup and limits.
 - **[SIGNING.md](SIGNING.md)** — release signing, platform certificates and notarization.
 
 ### Product and domain references

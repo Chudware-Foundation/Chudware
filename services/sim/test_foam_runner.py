@@ -303,3 +303,12 @@ def test_a_blow_up_ends_in_one_plain_sentence():
         fr.FoamRunner._pump(proc, "simpleFoam", None, 60.0)
     assert "blew up, so there is no result" in str(err.value)
     assert "\n" not in str(err.value) and "0x" not in str(err.value)
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_linux_runner_finds_the_copy_setup_installs(tmp_path, monkeypatch):
+    _stub_install(tmp_path / "openfoam" / "OpenFOAM-v2412")
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path)
+    monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
+    # Last, so a copy the user installed is used first.
+    assert fr.LinuxRunner._bashrc_candidates()[-1] == tmp_path / "openfoam/OpenFOAM-v2412/etc/bashrc"

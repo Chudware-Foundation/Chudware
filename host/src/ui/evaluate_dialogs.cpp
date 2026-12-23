@@ -25,6 +25,7 @@
 #include "../core/app_state.h"
 #include "../renderer.h"
 #include "../ui_theme.h"
+#include "settings_model.h"
 
 namespace ui {
 
@@ -2411,8 +2412,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                     firstAxis = false;
                     if (sec.contains("error")) {
                         const std::string msg = axis + ": " +
-                            (sec["error"].is_string() ? sec["error"].get<std::string>()
-                                                      : sec["error"].dump());
+                            ui::form::inlineText(sec["error"]);
                         kit::inlineStatus(msg.c_str(), kit::Tone::Err);
                         ImGui::PopID();
                         continue;
@@ -2922,7 +2922,7 @@ void EvaluateDialogs::drawModelHistory(AppState& st) {
             }
             if (finding.contains("evidence")) drawHistoryEvidence(st, finding["evidence"]);
             if (ImGui::TreeNode("Diagnostic details")) {
-                const std::string details = finding.dump(2);
+                const std::string details = ui::form::readableText(finding);
                 if (kit::secondaryButton("Copy details")) ImGui::SetClipboardText(details.c_str());
                 ImGui::TextWrapped("%s", details.c_str());
                 ImGui::TreePop();
@@ -3187,9 +3187,9 @@ void EvaluateDialogs::drawInterference(AppState& st) {
                 std::string subject = failure.value("name",
                     failure.value("component", failure.value("feature", std::string())));
                 if (failure.contains("a") && failure.contains("b"))
-                    subject = failure["a"].is_string() ? failure["a"].get<std::string>() : failure["a"].dump();
+                    subject = ui::form::inlineText(failure["a"]);
                 if (failure.contains("b"))
-                    subject += " / " + (failure["b"].is_string() ? failure["b"].get<std::string>() : failure["b"].dump());
+                    subject += " / " + ui::form::inlineText(failure["b"]);
                 rows.push_back({subject.empty() ? "Geometry" : subject,
                                 failure.value("reason", std::string("Analysis failed")),
                                 kit::Tone::Err});

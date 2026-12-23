@@ -424,12 +424,13 @@ void SimManager::runFlow(AppState &st, Study &s) {
   prep->sourceMutationGen = st.docMirror.mutationGen();
   static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                  {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-  // Fidelity picks the OpenFOAM mesh: Quick preview coarse, Standard medium, Accurate fine.
+  // Fidelity picks the OpenFOAM mesh: Quick preview coarse, Standard medium, Accurate fine. A
+  // typed cell count takes the step below it.
   static const char *presets[4] = {"coarse", "medium", "fine", "xfine"};
   int di = (s.flowDir < 0 || s.flowDir > 5) ? 0 : s.flowDir;
   int pi = (s.flowPreset < 0 || s.flowPreset > 3) ? 0 : s.flowPreset;
   for (int i = 0; i < 3; ++i)
-    if (s.flowSolver == 1 && flowResolution(s).cells == kFlowFidelity[i].cells)
+    if (s.flowSolver == 1 && pi < 3 && flowResolution(s).cells >= kFlowFidelity[i].cells)
       pi = i;
   float density, visc;
   flowFluidProps(s, density, visc);
@@ -538,55 +539,9 @@ std::string fmtDirComponent(float v) {
 
 // Preset gestures copy only one explicitly chosen setup property. Freeze origin
 // ownership at drag start so document/study navigation cannot retarget the payload.
-constexpr const char *kFlowPresetPayload = "CHUDWARE_FLOW_PRESET";
-
-void flowPresetSource(const std::string &docId, const Study &s,
-                      const char *kind, int index, const char *label) {
-  if (docId.empty() || s.id.empty() || !ImGui::BeginDragDropSource())
-    return;
-  const std::string data = nlohmann::json({{"doc", docId}, {"study", s.id},
-                                         {"kind", kind}, {"index", index}}).dump();
-  ImGui::SetDragDropPayload(kFlowPresetPayload, data.c_str(), data.size() + 1,
-                           ImGuiCond_Once);
-  kit::dimText(label);
-  ImGui::EndDragDropSource();
-}
-
-bool flowPresetDrop(const std::string &docId, const Study &s,
-                    const char *kind, int count, int &index) {
-  if (!ImGui::BeginDragDropTarget())
-    return false;
-  bool accepted = false;
-  if (const ImGuiPayload *p = ImGui::AcceptDragDropPayload(kFlowPresetPayload)) {
-    if (p->IsDelivery() && p->Data && p->DataSize > 1 && p->DataSize <= 4096) {
-      const char *data = static_cast<const char *>(p->Data);
-      if (data[p->DataSize - 1] == '\0' &&
-          std::strlen(data) == static_cast<std::size_t>(p->DataSize - 1)) {
-        const auto value = nlohmann::json::parse(data, nullptr, false);
-        if (value.is_object() && value.contains("doc") &&
-            value["doc"].is_string() && value["doc"] == docId &&
-            !docId.empty() && value.contains("study") &&
-            value["study"].is_string() && value["study"] == s.id &&
-            !s.id.empty() && value.contains("kind") &&
-            value["kind"].is_string() && value["kind"] == kind &&
-            value.contains("index") && value["index"].is_number_integer()) {
-          const auto candidate = value["index"].get<std::int64_t>();
-          if (candidate >= 0 && candidate < count) {
-            index = static_cast<int>(candidate);
-            accepted = true;
-          }
-        }
-      }
-    }
-  }
-  ImGui::EndDragDropTarget();
-  return accepted;
-}
-
-// Mechanical drag input in the kit's field layout; exact entries remain separate
-// kit number fields. Live values drive the existing viewport preview, while only
-// release commits a study edit. No slider-derived speed ceiling is imposed.
-bool flowAdjust(const char *id, const char *label, float *value, float step,
+// One value, one field: drag it to change it, or click it to type. The viewport preview follows
+// live; only a release or a typed value is saved, and Escape puts the old value back.
+bool flowField(const char *id, const char *label, float *value, float step,
                 const kit::FieldOpts &options = kit::FieldOpts()) {
   ImGuiContext &g = *GImGui;
   const float width = kit::fieldBegin(id, label, options);
@@ -598,10 +553,16 @@ bool flowAdjust(const char *id, const char *label, float *value, float step,
   const ImGuiID itemId = ImGui::GetID("##adjust");
   ImGuiStorage *storage = ImGui::GetStateStorage();
   const float before = *value;
-  ImGui::DragFloat("##adjust", value, step, lo, hi, "%.4g",
-                   ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+  ImGuiIO &io = ImGui::GetIO();
+  const bool clickTypes = io.ConfigDragClickToInputText;
+  io.ConfigDragClickToInputText = true;
+  ImGui::DragFloat("##adjust", value, step, lo, hi, "%.6g", ImGuiSliderFlags_AlwaysClamp);
+  io.ConfigDragClickToInputText = clickTypes;
   IMGUI_TEST_ENGINE_ITEM_INFO(GImGui->LastItemData.ID, label,
                               GImGui->LastItemData.StatusFlags);
+  if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+  kit::itemTooltip(options.tip ? options.tip : "Drag to change, or click to type.");
   if (ImGui::IsItemActivated())
     storage->SetFloat(itemId, before);
   const bool cancelled = ImGui::IsItemActive() &&
@@ -691,7 +652,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   const bool ofAvail = fc.known && fc.openfoam;
 
   bool changed = false;
-  int fidelityEdit = -1;
+  FlowResolution resolution = flowResolution(s);
+  bool resolutionEdit = false;
   const std::string docId = st.docMirror.hasDoc() ? st.docMirror.docId() : "";
   ImGui::PushID(docId.c_str());
   ImGui::PushID(s.id.c_str());
@@ -735,29 +697,9 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
           airTip.c_str(), waterTip.c_str(),
           "Enter the density and kinematic viscosity of your fluid."};
       int fi = (s.flowFluid < 0 || s.flowFluid >= kNFluids) ? 0 : s.flowFluid;
-      bool applyPreset = false;
-      const bool fluidHelpers = kit::popoverBegin("fluid_helpers", "Fluid presets",
-                                                  "fluid");
-      if (fluidHelpers) {
-        kit::dimText("Click a preset to apply it, or drag it onto the drop area.");
-        for (int i = 0; i < kNFluids - 1; ++i) {
-          ImGui::PushID(i);
-          if (kit::secondaryButton(kFluidLabels[i])) {
-            fi = i;
-            applyPreset = true;
-          }
-          flowPresetSource(docId, s, "fluid", i, kFluidLabels[i]);
-          kit::itemTooltip(fluidTips[i]);
-          ImGui::PopID();
-        }
-        kit::popoverEnd();
-      }
-      kit::secondaryButton("Drop a fluid preset here###fluid_drop", true, nullptr,
-                           ImVec2(ImGui::GetContentRegionAvail().x, 0));
-      applyPreset |= flowPresetDrop(docId, s, "fluid", kNFluids - 1, fi);
       if (kit::fieldEnum("medium", "Medium", &fi, kFluidLabels, kNFluids,
                          FieldOpts().withItemTips(fluidTips).withTip(
-                             "Working fluid around the part.")) || applyPreset) {
+                             "Working fluid around the part."))) {
         s.flowFluid = fi;
         // Preset selection changes the working medium, not the retained Custom
         // recipe. Custom density/viscosity survive a round trip through Air/Water.
@@ -830,33 +772,11 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
       int ri = (s.flowRoughness < 0 || s.flowRoughness >= kNRoughness)
                    ? 0
                    : s.flowRoughness;
-      bool applyPreset = false;
-      const bool surfaceHelpers = kit::popoverBegin("surface_helpers",
-                                                    "Surface presets",
-                                                    "appr_paint");
-      if (surfaceHelpers) {
-        kit::dimText("Click a preset to apply it, or drag it onto the drop area.");
-        for (int i = 0; i < kNRoughness - 1; ++i) {
-          ImGui::PushID(i);
-          kit::RowStyle row;
-          row.meta = roughTipText[i].c_str();
-          if (kit::row("preset", roughLabels[i], row)) {
-            ri = i;
-            applyPreset = true;
-          }
-          flowPresetSource(docId, s, "roughness", i, roughLabels[i]);
-          ImGui::PopID();
-        }
-        kit::popoverEnd();
-      }
-      kit::secondaryButton("Drop a roughness preset here###roughness_drop", true, nullptr,
-                           ImVec2(ImGui::GetContentRegionAvail().x, 0));
-      applyPreset |= flowPresetDrop(docId, s, "roughness", kNRoughness - 1, ri);
       if (kit::fieldEnum("roughness", "Roughness", &ri, roughLabels, kNRoughness,
                          FieldOpts().withItemTips(roughTips).withTip(
                              "Equivalent sand-grain roughness of the wetted "
                              "surface, kept with the study. Neither solver "
-                             "models it: every run treats the surface as smooth.")) || applyPreset) {
+                             "models it: every run treats the surface as smooth."))) {
         s.flowRoughness = ri;
         changed = true;
       }
@@ -914,40 +834,9 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                                                   "-Y", "+Z", "-Z"};
         int dir = s.flowUseFaceDirection ? -1
                      : ((s.flowDir < 0 || s.flowDir > 5) ? 0 : s.flowDir);
-        kit::dimText("Choose a base axis; angles remain unchanged.");
-        for (int i = 0; i < 6; ++i) {
-          if (i % 3 != 0)
-            ImGui::SameLine();
-          ImGui::PushID(i);
-          bool selected = dir == i;
-          if (kit::toggleChip(kDirLabels[i], &selected)) {
-            if (dir != i) {
-              dir = i;
-              s.flowDir = dir;
-              s.flowUseFaceDirection = false;
-              armedWell_ = -1;
-              changed = true;
-            }
-          }
-          {
-            ImGuiContext &g = *GImGui;
-            IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, kDirLabels[i],
-                                        g.LastItemData.StatusFlags);
-          }
-          flowPresetSource(docId, s, "direction", i, kDirLabels[i]);
-          ImGui::PopID();
-        }
-        kit::secondaryButton("Drop direction preset###direction_drop", true,
-                             nullptr, ImVec2(ImGui::GetContentRegionAvail().x, 0));
-        if (flowPresetDrop(docId, s, "direction", 6, dir) &&
-            (dir != s.flowDir || s.flowUseFaceDirection)) {
-          s.flowDir = dir;
-          s.flowUseFaceDirection = false;
-          armedWell_ = -1;
-          changed = true;
-        }
         if (kit::fieldEnum("dir", "Direction", &dir, kDirLabels, 6,
-                           FieldOpts().withHint("Picked face normal").withTip(
+                           FieldOpts().withHint("Into the picked face")
+                               .withEnumStyle(kit::EnumStyle::Segmented).withTip(
                                "World axis the fluid flows toward. Angle of "
                                "attack and sideslip tilt the stream off this "
                                "axis, so you can sweep a fuselage or hull "
@@ -957,11 +846,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
           armedWell_ = -1;
           changed = true;
         }
-        changed |= flowAdjust("adjust_aoa", "Adjust AoA", &s.flowAoA, 0.1f,
-                              FieldOpts().withUnit(Unit::deg).withRange(-30, 30)
-                                  .withTip("Drag to pitch the stream; release "
-                                           "to save. Exact entry below."));
-        if (kit::fieldNumber("aoa", "Angle of attack", &s.flowAoA,
+        if (flowField("aoa", "Angle of attack", &s.flowAoA, 0.1f,
                              FieldOpts()
                                  .withUnit(Unit::deg)
                                  .withRange(-30.0, 30.0)
@@ -971,12 +856,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                                           "flow toward world +Z. Range -30 to "
                                           "30\xc2\xb0.")))
           changed = true;
-        changed |= flowAdjust("adjust_sideslip", "Adjust sideslip",
-                              &s.flowSideslip, 0.1f,
-                              FieldOpts().withUnit(Unit::deg).withRange(-30, 30)
-                                  .withTip("Drag to yaw the stream; release "
-                                           "to save. Exact entry below."));
-        if (kit::fieldNumber("sideslip", "Sideslip", &s.flowSideslip,
+        if (flowField("sideslip", "Sideslip", &s.flowSideslip, 0.1f,
                              FieldOpts()
                                  .withUnit(Unit::deg)
                                  .withRange(-30.0, 30.0)
@@ -984,12 +864,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                                           "to the base axis (about the up "
                                           "axis). Range -30 to 30\xc2\xb0.")))
           changed = true;
-        changed |= flowAdjust("adjust_speed", "Adjust speed", &s.flowSpeed, 0.1f,
-                              FieldOpts().withUnit(Unit::m_s).withMin(0)
-                                  .withTip("Drag to change speed without a "
-                                           "preset ceiling. Exact entry below."));
-        if (kit::fieldNumber(
-                "speed", "Speed", &s.flowSpeed,
+        if (flowField(
+                "speed", "Speed", &s.flowSpeed, 0.1f,
                 FieldOpts()
                     .withUnit(Unit::m_s)
                     .withMin(0.0)
@@ -1023,9 +899,6 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
       kit::flowValueChip("Stream", stream.c_str(), kit::Tone::Neutral,
                          "Resolved incoming-flow direction: the base axis "
                          "tilted by angle of attack and sideslip.");
-      const std::string speed = kit::fmtQuantity(s.flowSpeed,
-                                                 kit::unitText(Unit::m_s));
-      kit::flowValueChip("Speed", speed.c_str());
       if (!re.empty())
         kit::flowValueChip("Reynolds", re.c_str(), kit::Tone::Neutral,
                            "Reynolds number estimate from the free-stream speed, "
@@ -1086,19 +959,13 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
           s.flowThermalType = tt;
           changed = true;
         }
-        changed |= flowAdjust("adjust_inlet_t", "Adjust inlet",
-                              &s.flowInletTempC, 0.1f,
-                              FieldOpts().withUnit(Unit::DegC));
-        if (kit::fieldNumber("inlet_t", "Inlet temperature", &s.flowInletTempC,
+        if (flowField("inlet_t", "Inlet temperature", &s.flowInletTempC, 0.1f,
                              FieldOpts().withUnit(Unit::DegC).withTip(
                                  "Free-stream / ambient fluid temperature.")))
           changed = true;
         if (tt == 1) {
-          changed |= flowAdjust("adjust_kappa", "Adjust conductivity",
-                                &s.flowSolidKappa, 1.0f,
-                                FieldOpts().withUnit(Unit::W_mK).withMin(0));
-          if (kit::fieldNumber(
-                  "kappa", "Solid conductivity", &s.flowSolidKappa,
+          if (flowField(
+                  "kappa", "Solid conductivity", &s.flowSolidKappa, 1.0f,
                   FieldOpts()
                       .withUnit(Unit::W_mK)
                       .withMin(0.0)
@@ -1110,11 +977,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                                      : "Conductivity must be greater than "
                                        "zero.")))
             changed = true;
-          changed |= flowAdjust("adjust_power", "Adjust power",
-                                &s.flowPowerW, 1.0f,
-                                FieldOpts().withUnit(Unit::W).withMin(0));
-          if (kit::fieldNumber(
-                  "power", "Dissipated power", &s.flowPowerW,
+          if (flowField(
+                  "power", "Dissipated power", &s.flowPowerW, 1.0f,
                   FieldOpts()
                       .withUnit(Unit::W)
                       .withMin(0.0)
@@ -1142,20 +1006,14 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
             changed = true;
           }
           if (wm == 0) {
-            changed |= flowAdjust("adjust_wall_t", "Adjust wall",
-                                  &s.flowWallTempC, 0.1f,
-                                  FieldOpts().withUnit(Unit::DegC));
-            if (kit::fieldNumber("wall_t", "Wall temperature",
-                                 &s.flowWallTempC,
+            if (flowField("wall_t", "Wall temperature",
+                                 &s.flowWallTempC, 0.1f,
                                  FieldOpts().withUnit(Unit::DegC).withTip(
                                      "Temperature held on the part surface.")))
               changed = true;
           } else if (wm == 1) {
-            changed |= flowAdjust("adjust_wall_q", "Adjust heat flux",
-                                  &s.flowWallFluxWm2, 10.0f,
-                                  FieldOpts().withUnit(Unit::W_m2));
-            if (kit::fieldNumber(
-                    "wall_q", "Heat flux", &s.flowWallFluxWm2,
+            if (flowField(
+                    "wall_q", "Heat flux", &s.flowWallFluxWm2, 10.0f,
                     FieldOpts()
                         .withUnit(Unit::W_m2)
                         .withRequired()
@@ -1166,11 +1024,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                                        : "Set a non-zero heat flux.")))
               changed = true;
           } else {
-            changed |= flowAdjust("adjust_wall_p", "Adjust wall power",
-                                  &s.flowWallPowerW, 1.0f,
-                                  FieldOpts().withUnit(Unit::W).withMin(0));
-            if (kit::fieldNumber(
-                    "wall_p", "Total power", &s.flowWallPowerW,
+            if (flowField(
+                    "wall_p", "Total power", &s.flowWallPowerW, 1.0f,
                     FieldOpts()
                         .withUnit(Unit::W)
                         .withMin(0.0)
@@ -1187,31 +1042,6 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
         kit::fieldReadout("heat_scope", "Applied to",
                          tt == 1 ? "Solid and surrounding fluid"
                                  : "Whole part surface");
-        const std::string inlet = kit::fmtQuantity(
-            s.flowInletTempC, kit::unitText(Unit::DegC));
-        kit::fieldReadout("heat_ambient", "Current inlet", inlet.c_str());
-        std::string thermalInput;
-        if (tt == 1) {
-          thermalInput = "Internal power " +
-                         kit::fmtQuantity(s.flowPowerW, kit::unitText(Unit::W));
-        } else if (s.flowWallMode == 0) {
-          thermalInput = "Wall " +
-                         kit::fmtQuantity(s.flowWallTempC, kit::unitText(Unit::DegC)) +
-                         " (difference " +
-                         kit::fmtQuantity(s.flowWallTempC - s.flowInletTempC,
-                                          kit::unitText(Unit::K)) + ")";
-        } else if (s.flowWallMode == 1) {
-          thermalInput = "Wall flux " +
-                         kit::fmtQuantity(s.flowWallFluxWm2,
-                                          kit::unitText(Unit::W_m2));
-        } else {
-          thermalInput = "Wall power " +
-                         kit::fmtQuantity(s.flowWallPowerW, kit::unitText(Unit::W));
-        }
-        kit::fieldReadout("heat_input", "Current heat input", thermalInput.c_str(),
-                         FieldOpts().withTip(thermalInput.c_str()));
-      } else {
-        kit::fieldReadout("heat_off", "Current heat setup", "Heat transfer disabled");
       }
     }
     kit::cardEnd();
@@ -1222,37 +1052,38 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     // Fidelity writes the actual native parameters, not a GUI-only preset.
     takeFocus("resolution");
     if (kit::cardBegin("resolution", "Resolution", "mesh")) {
-      kit::FieldGroup g("fields", "Grid resolution");
+      kit::FieldGroup g("fields", "Solver iterations");
       static const char *const labels[] = {
           "Quick preview", "Standard", "Accurate"};
       static const char *const tips[] = {
           "Coarse preview for live design comparisons. Small details may be unresolved.",
           "Engine default: about 19 cells across the part's width.",
           "Finer grid. Uses more time and memory."};
-      FlowResolution r = flowResolution(s);
+      FlowResolution &r = resolution;
       int fidelity = -1;
       for (int i = 0; i < 3; ++i)
         if (r.cells == kFlowFidelity[i].cells && r.steps == kFlowFidelity[i].steps)
           fidelity = i;
       if (kit::fieldEnum("fidelity", "Fidelity", &fidelity, labels, 3,
-                         FieldOpts().withHint("Custom parameters")
+                         FieldOpts().withHint("Custom")
                              .withEnumStyle(kit::EnumStyle::Combo)
                              .withItemTips(tips).withTip(
                                  "The same grid and iteration parameters used by agent tools. "
                                  "Choosing a fidelity replaces any custom resolution."))) {
-        fidelityEdit = fidelity;
         r = kFlowFidelity[fidelity];
-        changed = true;
+        resolutionEdit = changed = true;
       }
       if (s.flowSolver == 1 && !thermalStudy) {
         kit::dimText("Quick preview, Standard and Accurate pick OpenFOAM's coarse, medium and fine "
                      "mesh. A run takes minutes.");
       } else {
-        kit::fieldReadout("cells", "Grid resolution", (std::to_string(r.cells) + " cells").c_str(),
-                          FieldOpts().withTip("Five times the cells across the part's width. Raised "
-                                              "by itself when the flow needs more."));
-        kit::fieldReadout("steps", "Iteration budget",
-                          (std::to_string(r.steps) + " iterations").c_str(),
+        if (kit::fieldInt("cells", "Grid cells", &r.cells,
+                          FieldOpts().withMin(1).withTip(
+                              "Five times the cells across the part's width. Raised by itself when "
+                              "the flow needs more. More cells show smaller details and take "
+                              "longer.")))
+          resolutionEdit = changed = true;
+        kit::fieldReadout("steps", "Solver iterations", "Automatic",
                           FieldOpts().withTip("The Fast solver stops by itself when the mean "
                                               "forces have settled."));
         kit::dimText("Run shows live progress and an estimated remaining time. "
@@ -1320,10 +1151,10 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   }
   ImGui::PopID();
   ImGui::PopID();
-  if (fidelityEdit >= 0) {
+  if (resolutionEdit) {
     auto definition = studyToJson(s);
-    definition["flow"]["cells"] = kFlowFidelity[fidelityEdit].cells;
-    definition["flow"]["n_steps"] = kFlowFidelity[fidelityEdit].steps;
+    definition["flow"]["cells"] = resolution.cells;
+    definition["flow"]["n_steps"] = resolution.steps;
     definition.erase("cells");
     definition.erase("n_steps");
     for (const char *key : {"results", "result", "result_summary", "summary",

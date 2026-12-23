@@ -306,7 +306,12 @@ void drawBolt(const json& d) {
 
     const ImVec2 room = c.inner.GetSize();
     const float s = std::min(room.y * 0.88f / tall, room.x * 0.45f / wide);
-    const float x = c.inner.Min.x + room.x * 0.32f;
+    // The labels stand to the right; the drawing moves left when the longest needs the room.
+    const auto mm = [](double v) { return kit::fmtQuantity(v, "mm"); };
+    const std::string first = "First part " + mm(top) + ", hole " + mm(hole);
+    const float half = wide * 0.5f * s;
+    const float x = std::max(c.inner.Min.x + half, std::min(c.inner.Min.x + room.x * 0.32f,
+                             c.inner.Max.x - ImGui::CalcTextSize(first.c_str()).x - half - metrics::px(34)));
     const float y0 = c.inner.Min.y + (room.y - tall * s) * 0.5f + (headH + washT) * s;  // top face
     const ImU32 ink = kit::toneU32(kit::Tone::Neutral), bolt = kit::toneU32(kit::Tone::Accent);
     c.dl->PushClipRect(c.inner.Min, c.inner.Max, true);
@@ -346,9 +351,8 @@ void drawBolt(const json& d) {
         c.dl->AddText(ImVec2(tx, y), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
         next = y + line + metrics::px(2);
     };
-    const auto mm = [](double v) { return kit::fmtQuantity(v, "mm"); };
     label(-washT - headH * 0.5f, "Bolt " + mm(dia) + " x " + mm(length));
-    label(top * 0.5f, "First part " + mm(top) + ", hole " + mm(hole));
+    label(top * 0.5f, first);
     label(top + bottom * 0.5f, "Second part " + mm(bottom));
     if (tapped) label(top + num(d, "engagement_mm"), "Thread engagement " + mm(num(d, "engagement_mm")));
     else label(top + bottom + washT + nut * 0.5f, "Nut");

@@ -22,6 +22,7 @@
 #include "ui/layout.h"   // bounded placement, including live viewport / DPI changes
 #include "ui/metrics.h"  // cpMenu* / cpChat* rhythm tokens
 #include "ui/copilot/copilot_internal.h"  // userFacingRpcError / kAvailableAfterRun / aiTurnActive
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -227,9 +228,11 @@ void buildPreview(AuthoringUi& A) {
             setPreviewText(A, A.body + "\n");
             break;
         case Kind::Rule:
-            A.previewPath = "context_injection/triggers.json  +  packs/" + A.name + ".md";
-            setPreviewText(A, ruleTrigger(A).dump(2) +
-                                  "\n\n--- packs/" + A.name + ".md ---\n\n" + A.body + "\n");
+            A.previewPath = "context_injection/packs/" + A.name + ".md and the list of rules";
+            setPreviewText(A, "Rule: " + A.name + (A.disabledRule ? " (turned off)" : "") +
+                                  "\nPurpose: " + A.desc + "\nUsed when a message contains: " +
+                                  ui::form::valueText(ruleTrigger(A)["match"]["keywords"]) +
+                                  "\n\nWhat the agent then reads:\n\n" + A.body + "\n");
             break;
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install each Linux package on a clean distribution and build a part with it, first over
-# MCP and then in the app window.
+# MCP and then in the app window. Then start its copilot again and again, with a chat each time.
 #
 #   packaging/linux/smoke_distros.sh <dir with the .AppImage, .deb and .rpm>
 #
@@ -19,6 +19,7 @@ smoke() {  # image, setup commands, path of AppRun
     echo "==> $1"
     if "$ENGINE" run --rm --security-opt label=disable --shm-size=1g \
         -v "$DIST:/dist:ro" -v "$WORK:/work:ro" -v "$HERE/smoke_cold_start.py:/smoke.py:ro" \
+        -v "$HERE/..:/packaging:ro" \
         "$1" bash -euo pipefail -c "($2) > /tmp/setup.log 2>&1 || { tail -30 /tmp/setup.log; exit 1; }
             '$3' --version
             python3 /smoke.py '$3'
@@ -31,7 +32,12 @@ smoke() {  # image, setup commands, path of AppRun
             log=\$HOME/.local/share/Chudware/logs/hostd.log
             grep -q 'm1: save ok=1' gui.log && [ \$(grep -c ' starting: ' \$log) = 1 ] ||
                 { tail -30 gui.log \$log; exit 1; }
-            echo 'window OK: part built, edited and saved on one engine'"; then
+            echo 'window OK: part built, edited and saved on one engine'
+            # The environment AppRun gives its programs: all of it before the line that starts one.
+            root=\$(dirname '$3')
+            sed -e \"s|^HERE=.*|HERE=\$root|\" -e '/--mcp/,\$d' '$3' > /tmp/apprun-env.sh
+            . /tmp/apprun-env.sh
+            python3 -B /packaging/smoke_copilot.py --payload \"\$root/usr/bin\""; then
         echo "==> $1: OK"
     else
         echo "==> $1: FAILED" >&2

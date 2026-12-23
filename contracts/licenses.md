@@ -148,7 +148,6 @@ at run time are listed in the next table.
 | docling | MIT | datasheet table and layout extraction for reverse engineering | in-process when installed (descriptor in `services/vision/reveng_provision.py`) |
 | torch / transformers / huggingface_hub / pytorch3d | BSD-3-Clause / Apache-2.0 / Apache-2.0 / BSD-3-Clause (per upstream) | runtimes for the optional ML reverse-engineering backends (`services/vision/ffwd_sfm.py`) | in-process when the user installs them; never bundled |
 | vggt / mapanything Python packages | not verified | optional feed-forward structure-from-motion backends (`services/vision/ffwd_sfm.py`) | user-provisioned; see `license_debt.md` |
-| openEMS / CSXCAD Python modules | GPL-3.0-or-later (per upstream) | full-wave EM solver backend (`services/sim/em/`) | **exception**: imported in the simulation worker process when the user has installed them; never bundled. Tracked in `license_debt.md`. |
 
 ## Build, packaging and web-deployment tooling
 
@@ -189,13 +188,14 @@ The licenses below are those published by each upstream project.
 | tool | license | role | posture |
 |---|---|---|---|
 | OpenSCAD | GPL-2.0-or-later | SCAD rendering and import | separate executable (setup on Windows and Linux, else user-installed), never linked or imported; `PATH` or `CHUDWARE_OPENSCAD_BIN`. Linux execution also requires bubblewrap and enabled user namespaces. Redistributors of OpenSCAD must satisfy its own license obligations. |
-| PrusaSlicer 2.9.6 (stock) | AGPL-3.0-only | FFF slicing for `slice_part` (`services/manufacturing/slicer/prusaslicer.py`); vendor profiles are read from the installed slicer, never copied into the repository | subprocess; setup on Windows, else user-installed (Flathub per-user install on Linux) |
+| PrusaSlicer 2.9.6 (stock) | AGPL-3.0-only | FFF slicing for `slice_part` (`services/manufacturing/slicer/prusaslicer.py`); vendor profiles are read from the installed slicer, never copied into the repository | subprocess; setup on Windows and Linux, else user-installed |
 | CalculiX (`ccx`) | GPL-2.0-or-later | thermal and contact FEA tools (`services/mcp/fea_advanced.py`) and the V&V cross-check (`scripts/vv_benchmark.py`) | subprocess; setup on Windows and Linux, else `PATH` or `CHUDWARE_CCX`. Input decks are generated from Chudware geometry in the public Abaqus/CalculiX syntax; no CalculiX decks or templates are copied. Linear buckling uses Chudware's in-process Spectra solver, not CalculiX. |
+| openEMS (with CSXCAD and fparser) | GPL-3.0-or-later (CSXCAD LGPL-3.0-or-later, per upstream) | full-wave simulation of antennas and waveguides (`services/sim/em/openems.py`) | subprocess; setup on Windows, else `PATH`, `CHUDWARE_OPENEMS`, or `tools/provision_em.py --install`, which builds the pinned source on the user's machine. Chudware writes its XML case files and reads its text and VTK output; its Python modules are not used and no openEMS code is copied. |
 | OpenFOAM | GPL-3.0-or-later | accurate CFD and conjugate heat transfer backend (`services/sim/foam_runner.py`) | subprocess; setup unpacks the official openfoam.com packages on Windows and Linux (`services/installer/tools.lock.json`), else user install. On Linux setup also unpacks the unmodified Ubuntu packages of the libraries it needs: Open MPI and PMIx (BSD-style), hwloc (BSD-2-Clause), libevent (BSD-3-Clause), bzip2 (BSD-style), Scotch (CeCILL-C), libnuma (LGPL-2.1) and MUNGE's library (LGPL-3.0-or-later and GPL-3.0-or-later); only OpenFOAM's own processes load them. A build that fails an exact-flow check is refused. Case files are plain OpenFOAM input dictionaries. |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | runs the Windows OpenFOAM solvers in parallel | subprocess; setup unpacks it from the official OpenFOAM installer that carries it, next to the solvers, with its EULA and third-party notices. Never in a Chudware artifact. |
 | Mesa 26.3.1 (llvmpipe, `mesa-dist-win` build) | MIT; the LLVM compiled into `libgallium_wgl.dll` is Apache-2.0 WITH LLVM-exception | software OpenGL 3.3 for the window where the graphics driver has none (virtual machines, remote sessions), `host/src/platform/software_gl.h` | setup on Windows; loaded into the GUI as its OpenGL driver only when the computer's own driver cannot make the window, as a vendor driver would be. Both licenses allow that; nothing is registered for the rest of the computer. |
 | ngspice | BSD-3-Clause with GPL-licensed parts (per upstream) | optional circuit-simulation backend for vendor `.SUBCKT` models (`services/installer/ngspice_backend.py`) | separate executable; setup on Windows and Linux, else `PATH` or `CHUDWARE_NGSPICE`; installed as a Fedora OS package in the browser container, with package license/source obligations preserved. The native MNA solver (`core/sim/spice.cpp`) is the default. |
-| LibreDWG `dwg2dxf` 0.14 | GPL-3.0-or-later | DWG read and independent re-read of written DWG files | subprocess; setup on Windows and Linux, else `PATH`, else the per-user install that `scripts/provision_libredwg.py` builds from the SHA-256-pinned upstream release. DWG writing is Chudware's own encoder (`core/doc/dwg_write.cpp`). |
+| LibreDWG `dwg2dxf` 0.15 (setup on Linux: 0.14) | GPL-3.0-or-later | DWG read and independent re-read of written DWG files | subprocess; setup on Windows and Linux, else `PATH`, else the per-user install that `scripts/provision_libredwg.py` builds from the SHA-256-pinned upstream release. DWG writing is Chudware's own encoder (`core/doc/dwg_write.cpp`). |
 | ODA File Converter | proprietary freeware | DWG to DXF conversion for `services/formats/formats_dwg.py` via `ezdxf.addons.odafc` | subprocess; user-installed |
 | pandoc | GPL-2.0-or-later | markup conversion for deliverables | subprocess; `PATH` |
 | LibreOffice (headless) | MPL-2.0 | Office-to-PDF previews | subprocess; setup on Windows and Linux, else `PATH` |
@@ -226,9 +226,9 @@ The licenses below are those published by each upstream project.
 
 These eight programs have no official Linux build that setup can install without administrator
 rights, so Chudware compiles them from the projects' own sources
-([how](../docs/dev/linux-helper-builds.md)). **Status: LibreDWG, CalculiX, ngspice,
-Git, OpenOCD and QEMU are published in the `linux-tools-1` release; OpenFOAM and PrusaSlicer are
-planned.** The posture is **subprocess**, as in the table above: each is a separate executable
+([how](../docs/dev/linux-helper-builds.md)). **Status: published. LibreDWG, CalculiX,
+ngspice, Git, OpenOCD and QEMU are in the `linux-tools-1` release, OpenFOAM and PrusaSlicer in
+`linux-tools-2`.** The posture is **subprocess**, as in the table above: each is a separate executable
 that Chudware starts, never linked, imported or put inside a Chudware artifact. What differs is who
 hands it out, so these rules come with it:
 
@@ -241,7 +241,7 @@ hands it out, so these rules come with it:
 
 | program | license | role | also inside |
 |---|---|---|---|
-| LibreDWG 0.14 | GPL-3.0-or-later | reads DWG files | nothing else |
+| LibreDWG 0.15 (`linux-tools-1` holds 0.14) | GPL-3.0-or-later | reads DWG files | nothing else |
 | CalculiX 2.24 | GPL-2.0-only | thermal and contact FEA | SPOOLES 2.2 (LicenseRef-PublicDomain, public domain); OpenBLAS 0.3.34 (BSD-3-Clause); ARPACK-NG 3.9.1 (BSD-3-Clause) |
 | ngspice 47 | BSD-3-Clause AND LGPL-2.1-or-later AND GPL-2.0-or-later AND MPL-2.0 | vendor `.SUBCKT` models | nothing else |
 | Git 2.56.1 | GPL-2.0-only | PLM vault `gc`/`repack` | curl 8.24.0 (curl); Mbed TLS 3.6.8 (Apache-2.0 OR GPL-2.0-or-later); zlib 1.4 (Zlib) |

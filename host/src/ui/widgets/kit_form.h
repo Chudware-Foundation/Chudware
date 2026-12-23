@@ -283,6 +283,11 @@ void fieldReadout(const char* id, const char* label, const char* value,
 //       persist();
 bool fieldNumber(const char* id, const char* label, double* v, const FieldOpts& o = FieldOpts());
 bool fieldNumber(const char* id, const char* label, float* v, const FieldOpts& o = FieldOpts());
+// The number box alone at `width`, for tables: no label, no row, no unit. An entry that is not a
+// number leaves *v as it was. True when a new value was committed.
+//   if (kit::numberInput("##x", &x, cellW, "Width of the step")) save();
+bool numberInput(const char* id, double* v, float width, const char* tip = nullptr,
+                 int sigFigs = 6);
 // Integer: minV/maxV clamp; scale/offset/sigFigs ignored. Rejects fractional input.
 //   kit::fieldInt("iters", "Max iterations", &n, kit::FieldOpts().withMin(1));
 bool fieldInt(const char* id, const char* label, int* v, const FieldOpts& o = FieldOpts());
@@ -327,6 +332,16 @@ bool enumCombo(const char* id, int* sel, const char* const* items, int n, float 
 //   kit::fieldCombo("comp", "Component", &idx, names, kit::FieldOpts().withPreview(shortName));
 bool fieldCombo(const char* id, const char* label, int* sel, const std::vector<std::string>& items,
                 const FieldOpts& o = FieldOpts());
+// Pages for a list that may hold hundreds of rows: draws "1 to 20 of 300" with Previous and Next
+// above the rows, or nothing when they all fit, and sets the half-open range [*first, *last) to
+// draw. A list that grew while it was shown turns to its last page, where the new row is.
+//   int from, to;
+//   kit::listPage("rows", (int)rows.size(), &from, &to);
+//   for (int i = from; i < to; ++i) drawRow(rows[i]);
+void listPage(const char* id, int count, int* first, int* last, int perPage = 20);
+// A collapsing header whose title ends in "..." with the full text on hover when it does not fit.
+//   if (kit::disclosure("Run time and time limit")) { ... }
+bool disclosure(const char* label, bool openAtFirst = false);
 // Popup geometry for the NEXT ImGui::BeginCombo whose frame starts at screen x `frameX` and is
 // `frameW` wide: at least frame-wide, never wider than the room from the frame's LEFT edge to the
 // viewport work area's right edge, at most `maxItems` rows tall. With the width bounded that way

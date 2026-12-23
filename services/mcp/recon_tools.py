@@ -2924,7 +2924,8 @@ def register_photo_recon_tools(mcp: FastMCP) -> None:
 
         The phone scans the QR code and opens a guided upload page. Photos go into a
         temporary directory. Call stop_capture_session() when done to get the paths and
-        optionally trigger reconstruction.
+        optionally trigger reconstruction. The link stops working then, or after 30 minutes
+        without use; photos already received are kept for stop_capture_session().
 
         scale_marker_mm: if you placed a known-size fiducial marker in the scene,
         specify its size in mm for automatic scale normalization.
@@ -2935,6 +2936,15 @@ def register_photo_recon_tools(mcp: FastMCP) -> None:
 
             if port in _SESSIONS:
                 existing = _SESSIONS[port]
+                if existing.closed:
+                    return _dumps({
+                        "ok": False,
+                        "expired": True,
+                        "reason": "the phone link expired after 30 minutes without use",
+                        "hint": "call stop_capture_session to get the photos received so far, "
+                                "then start a new capture",
+                        "photo_count": len(existing.received),
+                    })
                 return _dumps({
                     "ok": False,
                     "reason": f"a capture session is already running on port {port}",

@@ -10,6 +10,7 @@
 #include "../metrics.h"
 #include "../../core/app_state.h"
 #include "../../ui_theme.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -18,7 +19,7 @@ std::string jsonText(const nlohmann::json& object, const char* key) {
     if (!object.is_object()) return {};
     const auto it = object.find(key);
     if (it == object.end() || it->is_null()) return {};
-    return it->is_string() ? it->get<std::string>() : it->dump();
+    return ui::form::inlineText(*it);
 }
 
 void bindingRow(const char* label, const std::string& value) {
@@ -146,8 +147,8 @@ void drawManufactureApprovalDialog(AppState& st) {
     bindingRow("Evidence-set digest", jsonText(binding, "evidence_set_digest"));
     bindingRow("Gate report", jsonText(binding, "gate_report_ref"));
     bindingRow("Expiry", jsonText(binding, "expires_at"));
-    bindingRow("max_starts", jsonText(binding, "max_starts"));
-    bindingRow("exercisable_by", jsonText(binding, "exercisable_by"));
+    bindingRow("Allowed starts", jsonText(binding, "max_starts"));
+    bindingRow("Can be used by", jsonText(binding, "exercisable_by"));
 
     ImGui::PopStyleColor();
     drawWindowPillScrollbarV(surf);

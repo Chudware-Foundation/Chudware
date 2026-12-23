@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from .adapters import EmSolverError, _validate_result_finite, registry, select_adapter
+from .adapters import EmSolverError, _validate_result_finite, preferred, registry, select_adapter
 
 
 def _status(params: dict, _emit: Optional[Callable] = None) -> dict:
@@ -35,9 +35,9 @@ def _status(params: dict, _emit: Optional[Callable] = None) -> dict:
             defaults[analysis] = None
     return {"ok": True, "solvers": solvers, "defaults": defaults,
             "analyses": ["eigenmode", "driven", "timedomain"],
-            "note": ("openEMS is the full-wave FDTD engine; builtin-fdfd (real 2-D "
-                     "eigensolver) and analytic-uniform (closed-form straight sections) "
-                     "always work. See docs/reference/EM_SIMULATION.md for install recipes.")}
+            "note": ("openEMS is the full-wave solver, used for geometry inside a guide and for antennas; "
+                     "builtin-fdfd (2-D eigensolver) and analytic-uniform (exact for straight "
+                     "sections) always work. See docs/reference/EM_SIMULATION.md.")}
 
 
 def _run(analysis: str, params: dict) -> dict:
@@ -66,7 +66,7 @@ def _run(analysis: str, params: dict) -> dict:
                     "solvers": [candidate.info() for candidate in registry()]}
 
     failures = []
-    for ad in registry():
+    for ad in preferred(bool(params.get("geometry"))):
         if analysis not in ad.capabilities or not ad.available().get("installed"):
             continue
         try:

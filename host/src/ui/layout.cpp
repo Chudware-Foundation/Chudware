@@ -642,8 +642,13 @@ void drawLeftPane(AppState& st,
     // the ability to widen it and the min-width constraint is what guarantees the fit.
     const bool mfgWs  = (st.activeWorkspace == AppState::Workspace::Manufacture);
     const float availableW = std::max(1.0f, band.maxX - band.minX - margin * 2.0f);
+    const bool  simForms = st.activeWorkspace == AppState::Workspace::Simulate && st.simManager;
+    // Simulation forms hold full-size text, so their narrowest column scales with the text while
+    // the window has the room.
     const float minW = mobile ? std::min(availableW, 250.0f * panelSc)
-                             : (mfgWs ? 360.0f : 250.0f) * panelSc;
+                     : simForms ? std::max(250.0f * panelSc,
+                                           std::min(300.0f * S, (band.maxX - band.minX) * 0.36f))
+                                : (mfgWs ? 360.0f : 250.0f) * panelSc;
     // Electronics (PCB/Schematic Manager) runs a little wider than the Model FeatureManager — its
     // layer/net rows carry a swatch + label + eye toggle, so the extra width keeps them uncramped.
     // Forced (Always) on that workspace so it reliably applies to the shared,
@@ -657,7 +662,7 @@ void drawLeftPane(AppState& st,
     // its own name, and the Model/Drawing/Manufacture/Electronics width untouched. Window slot 0 =
     // shared FeatureManager column, 1 = Simulation Manager column. Position, collapse state and the
     // published overlay edge/height are identical for both; only one is submitted per frame.
-    const bool simWs = (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager);
+    const bool simWs = simForms;
     const int widthSlot = simWs ? 1 : 0;
     // "Reset layout" is a one-shot consumed by whichever column window draws this frame; latch it
     // per window so the one NOT on screen also snaps back to its default the next time it draws.

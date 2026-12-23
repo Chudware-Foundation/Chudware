@@ -134,13 +134,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "timeout_s": fea_timeout_s(),
         "prompt_note": (
             "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. "
-            "Check load-step and mesh convergence and use tested fracture properties."
+            "Check load-step and mesh convergence and use tested fracture properties. "
+            "Report not_checked with the safety factor."
         ),
     },
     "composite_layup": {
         "prompt_note": (
             "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads "
-            "per unit width. Verify the exact material system before relying on strengths."
+            "per unit width. Verify the exact material system before relying on strengths. "
+            "Report not_checked with the safety factor."
         ),
     },
     "bolt_select": {
@@ -160,7 +162,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "SF fields stay null until you pass the allowable stresses — "
             "supply S_t/S_c for a pass/fail read; take J/I from AGMA 908 "
-            "charts."
+            "charts. Give mate_teeth to check contact ratio and interference."
         ),
     },
     "hydraulic_add_component": {
@@ -661,17 +663,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "struct_analyze": {
         "prompt_note": (
-            "struct_check already runs this same analysis plus the member screen "
+            "struct_check already runs this same analysis plus the member checks "
             "— use struct_analyze only when you want raw member forces, "
             "no pass/fail."
         ),
     },
     "struct_check": {
         "prompt_note": (
-            "A screen that can fail a member, not a go/no-go check. Report a pass "
+            "Preliminary member check, not sealed engineering. Report a pass "
             "only when passed is true; status not_checked is not a pass, and "
-            "missing_checks says why (every beam in bending and every wood member). "
-            "Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
+            "missing_checks says why. Set self_weight in a dead load case, and "
+            "unbraced_length_mm only where something really braces the beam. "
+            "Input is an aicad.structure/1 JSON file on disk."
         ),
     },
     "struct_estimate": {

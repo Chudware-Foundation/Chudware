@@ -175,6 +175,30 @@ void registerLiveRoute(const json &params, const json &result) {
   g_liveRoutes[localDocId] = std::move(route);
 }
 
+// A snapshot later in the session can give the item another local document. Edits of that
+// one are proposals from now on, and edits of the previous one no longer are.
+void followLiveSnapshots(const json &params, const json &result) {
+  const auto events = result.find("events");
+  if (events == result.end() || !events->is_array())
+    return;
+  const json *latest = nullptr;
+  for (const auto &event : *events)
+    if (liveString(event, "type") == "snapshot" &&
+        !liveString(event, "local_doc_id").empty())
+      latest = &event;
+  if (!latest)
+    return;
+  bool joined = false;
+  {
+    std::lock_guard<std::mutex> lock(g_liveRoutesMtx);
+    for (const auto &[id, route] : g_liveRoutes)
+      joined = joined || sameLiveIdentity(route, livePath(params),
+                                          liveRemoteId(params), liveItemId(params));
+  }
+  if (joined) // not after a leave
+    registerLiveRoute(params, *latest);
+}
+
 void removeLiveRoutes(const json &params) {
   const std::string path = livePath(params);
   const std::string remoteId = liveRemoteId(params);
@@ -1708,6 +1732,8 @@ bool WorkerClient::callWithLiveRouting(const std::string &method,
     registerLiveRoute(params, result);
   else if (method == "plm_live_leave" && successfulLiveEnvelope(result))
     removeLiveRoutes(params);
+  else if (method == "plm_live_poll" && successfulLiveEnvelope(result))
+    followLiveSnapshots(params, result);
   return true;
 }
 

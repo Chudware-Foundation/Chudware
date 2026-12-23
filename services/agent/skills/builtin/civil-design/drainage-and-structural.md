@@ -41,7 +41,13 @@
    buckling and flotation. Supply verified OD/wall, long-term stiffness,
    embedment/compaction, wheel-load distribution, groundwater and limit/load
    basis. Do not confuse ring EI per unit axial length with beam EI.
-2. `civil_thrust_restraint` needs fitting geometry, applicable pressure and
+   Buckling uses the soil, water and wheel pressure computed in the same call:
+   give only further external pressure or vacuum. A row with `pass` null was not
+   checked; report it as open, never as passed. Wall stress and strain are checked
+   only with `wall_m`, `modulus_gpa` and the allowables. With a conduit and surface
+   the whole reach is checked at its least and greatest cover.
+2. `civil_thrust_restraint` needs fitting geometry, the pipe's outside diameter
+   (never the bore), applicable pressure and
    verified soil bearing/joint restraint data. A stored water pressure is a
    scenario input, not automatically design/surge pressure. Cite force, bearing
    dimensions/restraint length and every applicable returned check.
@@ -49,8 +55,9 @@
    paths. Supply temperature-appropriate properties/allowables, fluid/insulation
    and fitting weights. Cite governing span and per-support reactions/rack loads.
    Coincident supports on separate runs carry separate loads: do not drop them.
-   Euler-Bernoulli/tributary-load screening is not ASME sustained/expansion
-   acceptance, exact continuous-beam reactions or riser-anchor stability.
+   Size each support for the larger of `reaction_n` and `reaction_continuous_n`.
+   Euler-Bernoulli screening on level supports is not ASME sustained/expansion
+   acceptance, support settlement or riser-anchor stability.
 4. `civil_fea_handoff(source='thrust'|'buried', target_doc_id=...,
    face_selector=..., site=...)` produces a `civil_to_fea` envelope, not solved
    FEA. Translate each selected condition into `run_fea_static` loads: preserve

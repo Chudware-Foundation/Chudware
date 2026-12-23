@@ -184,14 +184,14 @@
       "name": "libredwg",
       "title": "LibreDWG",
       "platform": "windows-x86_64",
-      "version": "0.14",
+      "version": "0.15",
       "license": "GPL-3.0-or-later",
       "homepage": "https://www.gnu.org/software/libredwg/",
-      "source": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz",
-      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14-win64.zip",
-      "sha256": "1ad7e15344d20b3426c3435b078d82fb84b35062815946b2cca9c5fc9810fea8",
-      "size": 12084779,
-      "unpacked": 53278469,
+      "source": "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15.tar.xz",
+      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15-win64.zip",
+      "sha256": "d1470a554df855d6adc6423e6e6dc564ff1ac64506d552c34816ce6b454e23da",
+      "size": 13193849,
+      "unpacked": 57406918,
       "archive": "zip",
       "bin": [
         "."
@@ -200,7 +200,7 @@
         "dwg2dxf.exe",
         "--version"
       ],
-      "check_ok": "0.14",
+      "check_ok": "0.15",
       "commands": [
         "dwg2dxf"
       ],
@@ -741,6 +741,33 @@
         "picotool"
       ],
       "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
+    },
+    {
+      "name": "openems",
+      "title": "openEMS",
+      "platform": "windows-x86_64",
+      "version": "0.37.0",
+      "license": "GPL-3.0-or-later AND LGPL-3.0-or-later",
+      "homepage": "https://www.openems.de/",
+      "source": "https://github.com/thliebig/openEMS-Project/tree/v0.37.0",
+      "url": "https://github.com/thliebig/openEMS-Project/releases/download/v0.37.0/openEMS_x64_v0.37.0_msvc.zip",
+      "sha256": "e4f14fd6e9be7d0c1fd9c244768c21c1c2b62b8aa81f08253ebf6e06040cda5a",
+      "size": 65207912,
+      "unpacked": 155838142,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "openEMS.exe",
+        "--help"
+      ],
+      "check_ok": "openEMS 64bit",
+      "commands": [
+        "openEMS"
+      ],
+      "feature": "Simulates antennas and waveguides in three dimensions: match, bandwidth, gain and efficiency."
     },
     {
       "name": "openfoam",
@@ -1739,6 +1766,32 @@
         "qemu-system-arm"
       ],
       "feature": "Runs Arm firmware on a simulated board."
+    },
+    {
+      "name": "prusaslicer",
+      "title": "PrusaSlicer",
+      "platform": "linux-x86_64",
+      "version": "2.9.6",
+      "license": "AGPL-3.0-only",
+      "homepage": "https://www.prusa3d.com/prusaslicer/",
+      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/prusa-slicer-2.9.6-source.tar",
+      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/prusa-slicer-2.9.6-linux-x86_64.tar.xz",
+      "sha256": "1afb89d32ec2a00cfc81a7f8d016d25d77017fc5be2b8573c67d6991e07a2e61",
+      "size": 47234404,
+      "unpacked": 149963434,
+      "archive": "tar.xz",
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/prusa-slicer",
+        "--help"
+      ],
+      "check_ok": "PrusaSlicer-2.9.6",
+      "commands": [
+        "prusa-slicer"
+      ],
+      "feature": "Prepares parts for 3D printing (makes the printer file)."
     }
   ]
 }

@@ -16,7 +16,6 @@
     "avr-gdb",
     "colmap",
     "meshroom_batch",
-    "openEMS",
     "ODAFileConverter",
     "claude",
     "codex"
@@ -64,9 +63,8 @@
     "idf.py": "ESP32 firmware builds. ESP-IDF has no portable archive: its own installer downloads several GB. Needs a setup step that drives it.",
     "simavr": "AVR emulation and debugging. Upstream publishes no Windows or Linux build; needs one of our own.",
     "avr-gdb": "AVR debugging; useful only once simavr is installed.",
-    "openEMS": "Open-region EM simulation. It is GPL and loaded as a Python module, so it must first move to a process of its own.",
-    "prusa-slicer": {
-      "linux-x86_64": "3D print slicing. Upstream publishes its Linux build on Flathub only, which needs Flatpak and its runtime. Needs a self-contained build."
+    "openEMS": {
+      "linux-x86_64": "Simulation of antennas and of metal in waveguides. Upstream publishes no Linux build, only source. Needs a build of our own."
     }
   }
 }

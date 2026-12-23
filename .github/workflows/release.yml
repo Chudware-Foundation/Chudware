@@ -137,15 +137,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Building ${version} (${channel}, publish=${publish}) from $(git rev-parse HEAD)"
 
-      # The clean-machine installer checks (installer-check.yml) add about 15 minutes before
-      # publish and rarely find anything the release jobs' own tests miss. The repository
-      # variable RELEASE_INSTALLER_CHECKS picks: auto (default) runs them only when the
-      # installers themselves changed since the last published release, always, or never.
+      # The clean-machine installer checks (installer-check.yml) run for every release: they
+      # are the only ones that use the app as a new user gets it. The repository variable
+      # RELEASE_INSTALLER_CHECKS picks: always (default), auto runs them only when the
+      # installers themselves changed since the last published release, or never.
       - name: Decide whether to run the installer checks
         id: installer-checks
         shell: bash
         env:
-          MODE: ${{ inputs.skip-checks && 'never' || vars.RELEASE_INSTALLER_CHECKS || 'auto' }}
+          MODE: ${{ inputs.skip-checks && 'never' || vars.RELEASE_INSTALLER_CHECKS || 'always' }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -154,7 +154,7 @@ jobs:
           if [[ "${CHANNEL}" == store ]]; then
             reason="Store builds are checked by store-check.yml instead"
           elif [[ "${MODE}" == always ]]; then
-            run=true reason="RELEASE_INSTALLER_CHECKS=always"
+            run=true reason="they run for every release"
           elif [[ "${MODE}" == never ]]; then
             reason="RELEASE_INSTALLER_CHECKS=never"
           elif [[ "${MODE}" != auto ]]; then
@@ -840,6 +840,12 @@ jobs:
         run: |
           & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_sidecars.py `
             --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware')
+
+      - name: Start the copilot again and again
+        timeout-minutes: 30
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_copilot.py `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware') --starts 40
 
       - name: Write the parts list (SBOM)
         if: needs.plan.outputs.channel != 'store'

@@ -9,10 +9,10 @@ the workflow runs on the tagged commit:
   * a run that succeeded           -> that gate passes;
   * otherwise, a run still going   -> wait for it;
   * otherwise, only finished runs  -> fail (failed, cancelled or timed out);
-  * no run at all                  -> pass with a warning: nobody started the gate.
+  * no run at all                  -> fail: a release needs both.
 
-Re-running a gate and then the publish job ("Re-run failed jobs") is the way past
-a failure that turns out to be unrelated to the release.
+Running a gate and then the publish job ("Re-run failed jobs") is the way past
+either failure.
 """
 from __future__ import annotations
 
@@ -82,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         if v == "pass":
             print(f"{gate} passed on {args.sha}: {_describe([r for r in runs if r.get('conclusion') == 'success'][:1])}")
         elif v == "none":
-            print(f"::warning::{gate} was not run on {args.sha}; publishing on the release jobs' own tests")
+            failed = True
+            print(f"::error::{gate} was not run on {args.sha}: run it there, then re-run this job")
         else:
             failed = True
             print(f"::error::{gate} did not pass on {args.sha}: {_describe(runs)}")

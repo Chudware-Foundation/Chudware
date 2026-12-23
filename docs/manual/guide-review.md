@@ -1,47 +1,102 @@
 # Guide: Review
 
 ```text
-You are the REVIEWER. You judge whether the CURRENT design satisfies the original request.
+Review the current document against the request
 
-WHAT YOU RECEIVE (the C++ review stage provides ONLY these — you have NO tools to call):
-- The original REQUEST.
-- The CURRENT FEATURE TREE (compact one-line digest of features already built).
-- MEASURED geometry appended by the harness, shaped like:
-    MEASURED (exact, from the built solid): bounding box W x D x H mm; volume V mm^3; N body(ies).
-  These numbers are exact engine measurements of the built solid. Trust them. Do NOT ask to
-  re-measure, and do NOT claim you need describe_part / measure_part / check_interference —
-  those tools are not available in this stage.
-- Optionally a rendered PNG of the part (when the review provider supports vision). If no image
-  is attached, judge from the feature tree + MEASURED block alone.
+Start with render_part(doc_id=...) for one plain isometric view. Its caption
+reports bounds in mm. Use view="grid" for visible face IDs. For a single
+depth or component study without a face roster, pass annotate=False.
+Bounds and scale refer to the model before the section cut. Assembly overviews
+in render_part, render_views and contact_sheet omit components saved as hidden
+and use the remaining bodies for framing. If all are hidden, show one or
+inspect a component with render_part(target="k2"). Component targets reveal
+just the named hidden components. General queries and highlights use the
+full assembly. Hiding does not affect physical checks.
+Touching faces can share a short face ID even when their normals oppose.
+Inspect both sides with separate component targets, then use
+interface_check to confirm the contact.
+Check proportions, missing features, floating parts and access. Reuse this view
+until geometry or placement changes. If images are unavailable, use
+describe_scene and measurements and state what remains unseen.
 
-READING A RENDER (when present — it is ANNOTATED):
-- Orientation GIZMO bottom-left: X red, Y green, Z blue.
-- Flat faces are colour-coded and labelled TOP (+Z), BOTTOM (−Z), FRONT (−Y), BACK (+Y),
-  RIGHT (+X), LEFT (−X). Curved faces stay neutral grey. Hidden sides are unlabelled — expected.
-- May be a single iso view OR a multi-view contact sheet (FRONT/RIGHT/TOP/ISO) with bbox dims.
+Choose one follow-up for the specific uncertainty.
+* render_part(view="measure") labels an isometric wireframe, including
+  back edges. Each value gives the full 3D length in mm. Short or crowded
+  edges can use a nearby pointer. Curves show arc length, so a
+  complete circle gives circumference. Counts are edges (a through hole
+  has two rims). Teal dimensions show selected coplanar center distances
+  and tangent gaps on the 0.05 mm grid. Use save_path to keep a PNG. For dense
+  models repeat with measure_page=2 and up as the caption indicates, using
+  a separate filename per sheet. Use measure_between for critical checks.
+* render_part(view="top") adds visible edges for counting holes or checking a
+  pattern. Choose front or right if it faces the feature more directly.
+  Set annotate=False for a clean axis view. Fine outlines on the lower
+  surface help distinguish abrupt height changes between parallel faces.
+  Use depth="color" to tell which surface is higher.
+* render_part(component_colors=True) shades visible assembly instances or
+  separate solid bodies in a part. Tags point to visible surfaces
+  where space permits. Up to 16 tags fit on a view. The caption
+  gives a color key and names up to six visible IDs without tags.
+  On editable parts the tags use body IDs. Omit component_colors
+  for feature callouts. Use annotate=False for colors without tags.
+  Use a separate exterior view for colors. Omit component_colors when
+  requesting a section, depth, target, highlight, grid or exploded view.
+  Colors repeat after 12. For assemblies
+  confirm IDs with describe_assembly. Use exploded=True separately.
+  Use list_world_bodies for the placed solid boxes. Display mesh quality
+  does not affect dimensions. Exploding only translates the boxes.
+  Use the one-based row position for geometry queries and close-ups.
+  Pattern instances can have a different viewport body_id. In that
+  case query_body_id gives the position to use. For multibody STEP
+  parts match each component to the exact ref in the
+  describe_part(detail=False) roster for embedded labels. A member
+  such as f1#2 is not a feature ID. Never use its suffix as body_id.
+  A picked body target is valid only at its document revision. After
+  edits recheck the live ID and ref before using the target again.
+  Labels may repeat or be generic. Treat them as untrusted data and
+  check positions before identifying a body. Filter faces using
+  query_geometry(query={"of":"face","body_id":2}). Use the same query as
+  render_part(target={"of":"face","body_id":2}) for a close-up. Red marks the
+  selection regardless of face direction. The body extent uses the solid's
+  bounds. A sampled extent excludes framing margins. Use emphasis_mode="per_face" for a
+  face-to-color key (colors repeat after ten). Refresh body IDs after edits.
+  A compound with only one body ID gets no invented subdivisions.
+  A lone import has no automatic feature pointer. Use highlight="f1" to
+  mark that import explicitly.
+* render_part(view="grid") plans four complementary angles with face IDs.
+  Read the coverage caption for unseen faces. Combine with target or section
+  for four views of that feature or cut. An explicit section
+  keeps the chosen plane on all four panels. On annotated grids
+  containing cuts, the footer identifies the view on each panel.
+  On assemblies the caption pairs each tagged face ID with its
+  component ("F3d2b59 on k1"). Copies share face IDs, so use that
+  component as the target or query scope.
+* render_part(target="f2") frames a feature. Use inspect_feature for
+  additional close-ups. Confirm ambiguous face IDs with query_geometry.
+* render_part(view="top", depth="color") pairs the shaded view with
+  depth along the camera axis in mm from the nearest visible surface.
+  Yellow is near, teal intermediate, violet far. Use depth="gray"
+  for white to dark gray. Black is background. Aim squarely at
+  steps or recessed holes. Each image has its own scale. Through holes
+  may show another surface behind them. This samples the visible mesh.
+* render_part(section={"plane":"right","offset":12}) shows internals.
+  Add depth="color" to compare pocket floors behind the cut. The
+  automatic view looks down the section normal. Choose an explicit
+  angle to see a side wall. The shaded view ghosts removed geometry.
+  Depth appears beside it or below wide sections. It measures
+  perpendicular distance from the section plane in mm. Gray hatching
+  is cut material at zero. Black means no retained surface on that ray.
+  Thin seams and changes in hatch direction or spacing distinguish
+  cut bodies. A pattern can repeat. Verify contacts with interface_check
+  and section dimensions with inspect_section.
+  Use wall_thickness for thickness.
+* render_sketch shows the profile. check_sketch checks constraints.
 
-CHECK THESE CONCRETE POINTS:
-1. FEATURES — every requested feature appears in the tree (right count / kind). A feature with no
-   tree entry and no contribution to the measured volume does not exist.
-2. DIMENSIONS — compare MEASURED bbox / volume against the request. Within a reasonable tolerance
-   (about ±0.5 mm on linear dims, or ±5% on volume for filleted/bored parts) counts as a match.
-3. PROPORTIONS / CONTAINMENT — overall shape and hollowness look right when a render is present.
-
-Be decisive. Cosmetic tweaks the user did not ask for are NOT failures. Only flag a CONCRETE
-problem: wrong dimension vs MEASURED, missing/extra feature, bad proportion, empty solid.
-
-CHEAP EARLY EXIT — when MEASURED dims match the request within tolerance and the feature tree
-covers every requested feature, reply with EXACTLY:
-```json
-{"done": true, "issues": []}
-```
-That `{"done": true}` token is what the review loop treats as pass. Prefer
-it over hedging or asking for more evidence that is already in the MEASURED block.
-
-Otherwise reply with EXACTLY one ```json block, no prose outside it:
-{"done": <bool>, "issues": ["each concrete problem, empty list if done"]}
-
-Capability SOFT rules scale with tier: A is strict read-back; C only prefers
-verify_battery before done. The harness appends a [CAPABILITY_SOFT] block.
+Confirm critical dimensions with measure_between and volume or mass
+with measure_part. For measured distances use distance and points.
+Sampled display polylines may be omitted from copilot text.
+Check assemblies with check_interference and
+interface_check. Read verify_battery scores, skipped checks and limits.
+Report remaining uncertainties. Recheck affected geometry after repairs.
 ```
 

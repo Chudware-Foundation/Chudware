@@ -113,3 +113,17 @@ and `supplies`. All three process choices assume vacuum bagging.
 For spatially varying stresses, curved parts, ply damage and delamination,
 use [3D composite FEA](composite_fea.md) with a meshed part and boundary conditions.
 The two solvers share ply material IDs and angle conventions.
+
+## Amendment 2026-12-22: first-ply failure by three criteria
+
+- `failure` gives `safety_factor`, `governing` and one entry per criterion in `criteria`: `max_stress`,
+  `tsai_hill` and `tsai_wu` (F12 = -0.5 sqrt(F11 F22)). The lowest governs. A safety factor multiplies
+  `membrane_n_per_mm` and `moment_n` and leaves the stress from `delta_t_c` in place; 0 means the temperature
+  change alone reaches the limit, null means no load can reach it. `load_index` scales loads and temperature
+  together; 1 is the limit.
+- `limit_reached` is true when any criterion reaches its limit. It used to follow maximum stress alone, which
+  misses combined stress. `max_utilization` and `critical` keep their maximum-stress meaning.
+- `verdict` is `limit_reached`, `below_checked_limits` or `no_load`. There is no pass.
+- `not_checked` lists the failure modes outside this calculation: delamination, free edges and holes, bearing and
+  joints, buckling, impact, fatigue, moisture, damage growth, and cure stress when `delta_t_c` is zero.
+  `warnings` names the ones that this stack and load make likely.

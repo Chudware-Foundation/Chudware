@@ -393,6 +393,7 @@ class LinuxRunner(FoamRunner):
                 b = d / "etc" / "bashrc"
                 if b.is_file():
                     cands.append(b)
+        cands += LinuxRunner._bashrc_candidates(str(tools_root() / "openfoam"))  # setup's copy
         return [c for c in cands if c.is_file()]
 
     def _probe(self, bashrc: str) -> Optional[str]:
