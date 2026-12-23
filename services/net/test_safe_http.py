@@ -150,7 +150,6 @@ def test_nonrendered_public_research_remains_functional(public_fixture, monkeypa
             assert server_hostname == "public.fixture"
             return sock  # local fixture only; production uses hostname-verifying TLS
     monkeypatch.setattr(http.ssl, "create_default_context", FixtureTLS)
-    monkeypatch.setattr(module, "is_offline", lambda: False)
     monkeypatch.setattr(module, "_render_page", lambda *_: pytest.fail("static content rendered"))
     result = module.fetch_page(url.replace("http://", "https://") + "/ok", cache=Cache(root=tmp_path))
     assert result["ok"] is True and result["cached"] is False

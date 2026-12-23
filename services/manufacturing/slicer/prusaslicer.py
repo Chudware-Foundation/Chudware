@@ -98,11 +98,6 @@ def _version(prefix, environ):
 
 
 def install_hint() -> str:
-    if platform.system() == 'Linux':
-        return ('Install stock PrusaSlicer: flatpak remote-add --user --if-not-exists flathub '
-                'https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install --user '
-                '--noninteractive -y flathub com.prusa3d.PrusaSlicer; or run python3 '
-                'scripts/provision_slicer.py --install.')
     expected = ('/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer' if platform.system() == 'Darwin' else
                 r'%ProgramFiles%\Prusa3D\PrusaSlicer\prusa-slicer-console.exe')
     return not_ready('PrusaSlicer', f'Install PrusaSlicer 2.9.6 from {_DOWNLOAD} at {expected}.')
@@ -160,7 +155,9 @@ def discover(environ=None) -> SlicerInstall | SliceRefusal:
         managed = tools_root() / 'prusaslicer'
         paths.append((managed / 'prusa-slicer-console.exe', managed / 'resources/profiles'))
     else:
-        paths = [(Path('/usr/bin/prusa-slicer'), Path('/usr/share/PrusaSlicer/profiles'))]
+        managed = tools_root() / 'prusaslicer'
+        paths = [(Path('/usr/bin/prusa-slicer'), Path('/usr/share/PrusaSlicer/profiles')),
+                 (managed / 'bin/prusa-slicer', managed / 'resources/profiles')]
     for path, profile_path in paths:
         found = binary(path, profile_path, 'system_path')
         if found:
@@ -245,12 +242,23 @@ def run_cli(install: SlicerInstall, args: list[str], *, work_dir: Path,
         return CliOutcome(False, -1, '', str(exc), [], cmd)
 
 
+class _OptionsUnavailable(RuntimeError):
+    """The options query failed. An exception, so that the cache does not keep the failure."""
+
+
 @lru_cache(maxsize=8)
-def _option_keys(install: SlicerInstall) -> frozenset[str]:
+def _read_option_keys(install: SlicerInstall) -> frozenset[str]:
     code, text = _probe([*install.argv_prefix, '--help-fff'], os.environ)
     if code:
-        return frozenset()
+        raise _OptionsUnavailable
     return frozenset(m.replace('-', '_') for m in re.findall(r'--([a-z][a-z0-9-]+)', text))
+
+
+def _option_keys(install: SlicerInstall) -> frozenset[str]:
+    try:
+        return _read_option_keys(install)
+    except _OptionsUnavailable:
+        return frozenset()
 
 
 def validate_overrides(install: SlicerInstall, resolved_config: dict[str, str],
@@ -264,6 +272,32 @@ def validate_overrides(install: SlicerInstall, resolved_config: dict[str, str],
         f'{key} (close matches: {", ".join(difflib.get_close_matches(key, sorted(known), n=3)) or "none"})'
         for key in unknown)
     return SliceRefusal('unknown_config_key', 'Unknown PrusaSlicer configuration keys: ' + suggestions)
+
+
+def _crashed_after_export(outcome: CliOutcome, gcode: Path) -> bool:
+    """True when PrusaSlicer crashed while closing, after it had finished the G-code.
+
+    On Windows, 2.9.6 and 2.9.7 do this in up to a quarter of runs (0xC0000409), and the file is
+    the same as after a clean exit. It counts only with both proofs of a complete file:
+    the slicer's own report, and the settings block that it writes last."""
+    crashed = outcome.returncode >= 0xC0000000 or outcome.returncode < -1
+    if not crashed or 'Slicing result exported to' not in outcome.stdout_tail or not gcode.is_file():
+        return False
+    with gcode.open('rb') as stream:
+        stream.seek(max(0, gcode.stat().st_size - 256))
+        return stream.read().rstrip().endswith(b'; prusaslicer_config = end')
+
+
+def _failure(outcome: CliOutcome, limit_s: float) -> SliceRefusal:
+    detail = (outcome.stderr_tail or outcome.stdout_tail
+              or f'CLI exited {outcome.returncode} without diagnostics.')
+    if outcome.stderr_tail.startswith('slicer_timeout'):
+        return SliceRefusal('slicer_timeout',
+                            f'Slicing took longer than the limit of {limit_s:g} seconds and was stopped, '
+                            'so there is no G-code. Slice fewer copies or parts at once, or use thicker '
+                            'layers or less infill.', detail=detail)
+    return SliceRefusal('slicing_failed',
+                        f'PrusaSlicer did not produce G-code (exit {outcome.returncode}).', detail=detail)
 
 
 def slice_mesh(install: SlicerInstall, *, mesh_paths: list[Path], config: dict[str, str],
@@ -356,6 +390,8 @@ def slice_mesh(install: SlicerInstall, *, mesh_paths: list[Path], config: dict[s
             outcome = run_cli(install, [*common, action, '--output', str(staged),
                                         *(str(p) for p in mesh_paths)], work_dir=work_dir,
                               grant_dirs=[*grants, target.parent], timeout_s=deadline)
+            if not outcome.ok and action == '--export-gcode' and _crashed_after_export(outcome, staged):
+                outcome.ok = True
             if not outcome.ok or not staged.exists():
                 return outcome, False
             validate_output_path(staged)
@@ -383,6 +419,4 @@ def slice_mesh(install: SlicerInstall, *, mesh_paths: list[Path], config: dict[s
     ok = produced
     return SliceRun(ok, output_gcode if ok else None, project, config_path, outcome.cmd,
                     list(dict.fromkeys(warnings)), outcome.stdout_tail, outcome.stderr_tail,
-                    round(time.monotonic() - started, 3), None if ok else
-                    SliceRefusal('slicing_failed', f'PrusaSlicer did not produce G-code (exit {outcome.returncode}).',
-                                 detail=outcome.stderr_tail or outcome.stdout_tail or f'CLI exited {outcome.returncode} without diagnostics.'))
+                    round(time.monotonic() - started, 3), None if ok else _failure(outcome, timeout_s))

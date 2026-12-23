@@ -32,10 +32,10 @@ struct Supply {
     int phases, standard;  // standard: 0 IEC, 1 NEMA
 };
 const Supply kSupplies[] = {
-    {"460 V, 60 Hz, three-phase (North America)", 460.0, 60.0, 3, 1},
-    {"230 V, 60 Hz, three-phase (North America)", 230.0, 60.0, 3, 1},
-    {"400 V, 50 Hz, three-phase (IEC regions)", 400.0, 50.0, 3, 0},
-    {"230 V, 50 Hz, single-phase (IEC regions)", 230.0, 50.0, 1, 0},
+    {"460 V, 60 Hz, three-phase", 460.0, 60.0, 3, 1},
+    {"230 V, 60 Hz, three-phase", 230.0, 60.0, 3, 1},
+    {"400 V, 50 Hz, three-phase", 400.0, 50.0, 3, 0},
+    {"230 V, 50 Hz, single-phase", 230.0, 50.0, 1, 0},
 };
 constexpr int kNSupplies = (int)(sizeof(kSupplies) / sizeof(kSupplies[0]));
 const char* const kSupplyLabels[kNSupplies + 1] = {kSupplies[0].label, kSupplies[1].label,

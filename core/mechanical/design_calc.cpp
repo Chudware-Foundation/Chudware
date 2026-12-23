@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <map>
 
 #include "materials/materials.h"
@@ -138,11 +140,32 @@ double parse_quantity(const std::string& raw, const std::string& quantity, const
         divide(part);
         value += value < 0.0 ? -part : part;
     }
-    std::string unit;
-    for (std::size_t i = at; i < s.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        // Separators inside a unit: "N·m", "N-m", "ft.lbf", "N*m", "° C".
-        if (std::isspace(c) || c == '-' || c == '.' || c == '*' || c >= 0x80) continue;
+    // Signs outside ASCII and what they stand for. Any other one is an error: a sign that is passed
+    // over changes the value ("5 µm" read as 5 m).
+    static const std::pair<const char*, const char*> signs[] = {
+        {"\xC2\xB5", "u"}, {"\xCE\xBC", "u"},                              // micro sign, Greek mu
+        {"\xC2\xB2", "2"}, {"\xC2\xB0", "deg"},                            // N/mm², °C
+        {"\xC2\xB7", "*"}, {"\xE2\x8B\x85", "*"}, {"\xE2\x88\x99", "*"},     // middle dot, dot operator, bullet operator
+        {"\xE2\x80\x91", "-"}, {"\xE2\x80\x93", "-"},                      // non-breaking hyphen, en dash
+        {"\xE2\x80\xB3", "\""}, {"\xE2\x80\x9D", "\""},                    // double prime, curly quote: inches
+        {"\xC2\xA0", " "}, {"\xE2\x80\xAF", " "}, {"\xE2\x80\x89", " "}};  // no-break and thin spaces
+    std::string plain, unit;
+    for (std::size_t i = at; i < s.size();) {
+        if (static_cast<unsigned char>(s[i]) < 0x80) { plain += s[i++]; continue; }
+        const auto sign = std::find_if(std::begin(signs), std::end(signs), [&](const auto& k) {
+            return s.compare(i, std::strlen(k.first), k.first) == 0;
+        });
+        if (sign == std::end(signs)) throw MechError("'" + key + "' has a sign that is not understood in \"" + raw + "\"");
+        plain += sign->second;
+        i += std::strlen(sign->first);
+    }
+    for (const char ch : plain) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (std::isspace(c)) continue;
+        if (c == '-' || c == '.' || c == '*') {  // separators inside a unit: "N·m", "N-m", "ft.lbf", "N*m"
+            if (unit.empty()) throw bad();
+            continue;
+        }
         unit += static_cast<char>(std::tolower(c));
     }
     if (unit.empty()) return value;

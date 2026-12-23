@@ -51,6 +51,9 @@ def _mat_props(material_id: str) -> tuple[float, float, float]:
         raise ValueError(
             f"material_id {material_id!r} not found; known: {sorted(mats.keys())}."
         )
+    if "yield_mpa" not in e:
+        raise ValueError(f"material_id {material_id!r} has no single stiffness or strength; "
+                         "pick an isotropic material.")
     return float(e["E_mpa"]), float(e["nu"]), float(e["yield_mpa"])
 
 
@@ -72,7 +75,9 @@ def press_fit_raw(
 
     ``interference_mm`` is **diametral** (shaft_OD − bore_ID, positive = press).
     Returns:
-        p_mpa, F_assembly_n, sigma_t_hub_mpa, sigma_t_shaft_mpa,
+        p_mpa, F_assembly_per_mm_n, sigma_t_hub_mpa, sigma_t_shaft_mpa,
+        sigma_vm_hub_mpa, sigma_vm_shaft_mpa (highest von Mises stress, at the
+        hub bore and at the shaft bore or solid shaft),
         delta_r_mm (radial interference used)
     """
     if d_mm <= 0:
@@ -121,18 +126,25 @@ def press_fit_raw(
     # σ_t_hub = p · (c²+r²)/(c²-r²)   [Shigley Eq. 3-50, inner surface]
     sigma_t_hub = p_mpa * (c ** 2 + r ** 2) / (c ** 2 - r ** 2)
 
-    # Hoop stress at OD of solid shaft (compressive):
-    # σ_t_shaft = -2·p·r² / (r²-a²)  at outer surface of shaft
+    # Highest hoop stress in the shaft (compressive): uniform -p in a solid shaft,
+    # -2·p·r² / (r²-a²) at the bore of a hollow one.
     if a == 0.0:
         sigma_t_shaft = -p_mpa  # uniform for solid shaft
     else:
         sigma_t_shaft = -2.0 * p_mpa * r ** 2 / (r ** 2 - a ** 2)
+
+    # Von Mises, no axial stress. At the hub bore the hoop stress and the radial -p act
+    # together; the bore of a hollow shaft is free, so only its hoop stress acts.
+    sigma_vm_hub = math.sqrt(sigma_t_hub ** 2 + sigma_t_hub * p_mpa + p_mpa ** 2)
+    sigma_vm_shaft = abs(sigma_t_shaft)
 
     return {
         "p_mpa": p_mpa,
         "F_assembly_per_mm_n": F_per_mm,
         "sigma_t_hub_mpa": sigma_t_hub,
         "sigma_t_shaft_mpa": sigma_t_shaft,
+        "sigma_vm_hub_mpa": sigma_vm_hub,
+        "sigma_vm_shaft_mpa": sigma_vm_shaft,
         "delta_r_mm": delta_r,
     }
 
@@ -192,21 +204,30 @@ def press_fit(
     p = r["p_mpa"]
     notes: list[str] = []
 
-    # Yield check for hub (von Mises at bore of hub)
-    if r["sigma_t_hub_mpa"] > Sy_o:
-        notes.append(
-            f"Hub hoop stress {r['sigma_t_hub_mpa']:.1f} MPa exceeds "
-            f"{hub_material_id} yield {Sy_o:.1f} MPa — hub may yield."
-        )
+    for part, stress, material_id, yield_mpa in (
+        ("Hub", r["sigma_vm_hub_mpa"], hub_material_id, Sy_o),
+        ("Shaft", r["sigma_vm_shaft_mpa"], shaft_material_id, Sy_i),
+    ):
+        if stress > yield_mpa:
+            notes.append(
+                f"{part} von Mises stress {stress:.1f} MPa exceeds {material_id} yield "
+                f"{yield_mpa:.1f} MPa — the {part.lower()} yields, and the pressure, force and "
+                "stresses here (elastic formulas) no longer hold."
+            )
 
     answer: dict = {
         "interface_pressure_mpa":     round(p, 3),
         "sigma_t_hub_mpa":            round(r["sigma_t_hub_mpa"], 2),
         "sigma_t_shaft_mpa":          round(r["sigma_t_shaft_mpa"], 2),
+        "sigma_vm_hub_mpa":           round(r["sigma_vm_hub_mpa"], 2),
+        "sigma_vm_shaft_mpa":         round(r["sigma_vm_shaft_mpa"], 2),
         "delta_r_mm":                 round(r["delta_r_mm"], 4),
         "F_assembly_per_mm_n":        round(r["F_assembly_per_mm_n"], 3),
         "hub_yield_mpa":              Sy_o,
         "shaft_yield_mpa":            Sy_i,
+        "hub_yield_safety_factor":    round(Sy_o / r["sigma_vm_hub_mpa"], 2),
+        "shaft_yield_safety_factor":  round(Sy_i / r["sigma_vm_shaft_mpa"], 2),
+        "yields":                     r["sigma_vm_hub_mpa"] > Sy_o or r["sigma_vm_shaft_mpa"] > Sy_i,
     }
     if L_mm is not None:
         L_mm = float(L_mm)
@@ -217,13 +238,17 @@ def press_fit(
         f"Diametral interference {interference_mm:.4f} mm → radial δ_r = "
         f"{r['delta_r_mm']:.4f} mm (Lamé input)."
     )
+    notes.append(
+        "Yield is judged on von Mises stress with no axial stress and no stress raiser at the hub "
+        "ends. Check the largest interference the tolerances allow."
+    )
     notes.append("Assembly force uses μ=0.12 (light lubrication, Shigley §3-16 guidance).")
 
     return calc_envelope(
         calc="press_fit",
         answer=answer,
         units="MPa, N",
-        equation="p=δr/(r·(Bo/Eo+Bi/Ei)); σt_hub=p·(c²+r²)/(c²-r²)",
+        equation="p=δr/(r·(Bo/Eo+Bi/Ei)); σt_hub=p·(c²+r²)/(c²-r²); σvm_hub=√(σt²+σt·p+p²)",
         inputs={
             "d_mm": d_mm,
             "d_o_mm": d_o_mm,

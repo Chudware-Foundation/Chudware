@@ -22,6 +22,7 @@
 #include "ui/metrics.h"
 #include "ui/widgets/kit.h"
 #include "ui_theme.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -194,8 +195,8 @@ void pumpCompare(AppState& st) {
             if (auto d = r.result.find("doc_diff"); d != r.result.end() && d->is_object()) {
                 for (auto it = d->begin(); it != d->end(); ++it) {
                     if (it->is_array() && it->empty()) continue;
-                    V.compareChanges.push_back(label + " — " + it.key() + ": " +
-                        (it->is_string() ? it->get<std::string>() : it->dump()));
+                    V.compareChanges.push_back(label + " — " + ui::form::labelFromKey(it.key()) + ": " +
+                        ui::form::inlineText(*it));
                 }
             }
             if (!summary.empty() && summary != kNoDesignChanges)

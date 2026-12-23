@@ -110,6 +110,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_adaptive.h"
 #include "sim/fea_fatigue.h"
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "sim/topopt_run.h"
 #include "sim/mesher.h"
@@ -477,7 +478,7 @@ static nlohmann::json apply_model_overrides(nlohmann::json desc, const nlohmann:
 // O1: params.provider may now also be a provider NAME string (the GUI picker's explicit
 // override) — resolved via resolve_provider(name, cfg, env) so it beats an ambient
 // CHUDWARE_PROVIDER env var, then params.model / params.reasoning_effort refine the descriptor.
-// The offline (ITAR) guard still applies — a refused name returns {error:...} as before.
+// The local-model-only guard still applies — a refused name returns {error:...} as before.
 nlohmann::json resolve_assist_provider(const nlohmann::json& params) {
     if (params.contains("provider") && params["provider"].is_object() &&
         !params["provider"].empty())
@@ -2180,7 +2181,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
     if (m == "sim_mesh") {
       // Params: {step_path, fineness?, order|mesh_order?, target_size_mm?,
-      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?}.
+      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?, job_id?}.
       // Returns normalized tet4/tet10 connectivity plus quality metrics.
       std::string step_path =
           params.contains("step_path") && params["step_path"].is_string()
@@ -2201,13 +2202,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json);
       auto options = chudware::sim::mesh_options_from_study(params);
       options.order = params.value("order", params.value("mesh_order", 1));
+      chudware::sim::SimJobScope job(params);
       chudware::sim::report_progress("mesh.begin", 0);
       const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
       const chudware::sim::MeshOut &r = *mesh;
       chudware::sim::report_progress(r.ok ? "mesh.complete" : "mesh.failed",
                                     static_cast<std::size_t>(r.n_elems));
       if (!r.ok)
-        return emit(json{{"ok", false}, {"error", r.error}}, out_json, 0);
+        return emit(json{{"ok", false},
+                         {"error", job.cancelled() ? "sim_mesh: cancelled" : r.error}},
+                    out_json, 0);
       return emit(json{{"ok", true},
                        {"points", r.points},
                        {"tets", r.tets},
@@ -2220,6 +2224,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                            {"edge_mm", {{"min", r.edge_min_mm}, {"median", r.edge_median_mm},
                                         {"max", r.edge_max_mm}}},
                            {"char_len_mm", r.char_len_mm},
+                           {"shape", chudware::sim::cad_departure_json(r.departure)},
                            {"thin_wall_ratio", r.thin_wall_ratio}}},
                        {"provenance", {{"governor", chudware::sim::mesh_governor_json(r)}}},
                        {"nodes_per_elem", r.nodes_per_elem},
@@ -4187,11 +4192,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                       .value("part", json::object());
                 const std::string part_doc = part.is_object() ? part.value("doc_id", std::string())
                                                               : std::string();
-                if (!part_doc.empty())
-                    for (const json& row : chudware::doc::doc_list())
+                if (!part_doc.empty()) {
+                    const json open = chudware::doc::doc_list();
+                    for (const json& row : open.at("docs"))
                         if (row.is_object() && row.value("doc_id", std::string()) == part_doc &&
                             row.contains("path") && row["path"].is_string())
                             part_file = row["path"].get<std::string>();
+                }
                 return emit(chudware::cam::cam_save(cam_id, params.value("path", std::string()),
                                                  part_file), out_json, 0);
             }

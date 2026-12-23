@@ -100,7 +100,7 @@ def support_spacing(od_m, wall_m, elastic_modulus_gpa, allowable_stress_mpa, *,
                    "Stress input is the available bending budget, not total code allowable.",
                    "Point loads, wind/seismic, vibration, support flexibility, local attachment and axial stress excluded."]
     if condition == "continuous":
-        assumptions.append("M=wL²/10 is a preliminary continuous-run approximation; sag uses simply-supported upper bound.")
+        assumptions.append("M=wL²/10 is a preliminary value for long runs: two equal spans reach wL²/8 and four reach 0.107wL²; sag uses simply-supported upper bound.")
     return _result("pipe_beam_support_spacing", governing_span_m=span,
                    stress_span_m=stress_span, deflection_span_m=sag_span,
                    governing="stress" if stress_span <= sag_span else "deflection",
@@ -110,6 +110,50 @@ def support_spacing(od_m, wall_m, elastic_modulus_gpa, allowable_stress_mpa, *,
                    section={key: value for key, value in section.items()
                             if key not in {"ok", "warnings", "assumptions", "method"}},
                    condition=condition, assumptions=assumptions)
+
+
+def _continuous_beam(marks, weight_n_m):
+    """Exact support reactions and largest |moment| of a uniform beam continuous over ``marks``.
+
+    Clapeyron's three-moment equation with constant EI, free rotation at both ends
+    and no support settlement: Li Mi-1 + 2(Li+Li+1) Mi + Li+1 Mi+1 = -w(Li^3+Li+1^3)/4.
+    """
+    spans = [b-a for a, b in zip(marks, marks[1:])]
+    count = len(spans)
+    moments = [0.0]*(count+1)
+    if count > 1:
+        diagonal, right = [], []
+        for i in range(1, count):  # Thomas elimination; diagonally dominant
+            a, b = spans[i-1], spans[i]
+            pivot, value = 2*(a+b), -weight_n_m*(a**3+b**3)/4
+            if i > 1:
+                factor = a/diagonal[-1]
+                pivot -= factor*a
+                value -= factor*right[-1]
+            diagonal.append(pivot)
+            right.append(value)
+        for i in range(count-1, 0, -1):
+            moments[i] = (right[i-1]-spans[i]*moments[i+1])/diagonal[i-1]
+    reactions, largest = [0.0]*(count+1), max(abs(m) for m in moments)
+    for i, span in enumerate(spans):
+        left = weight_n_m*span/2+(moments[i+1]-moments[i])/span
+        reactions[i] += left
+        reactions[i+1] += weight_n_m*span-left
+        x = min(max(left/weight_n_m, 0.0), span)
+        largest = max(largest, abs(moments[i]+left*x-weight_n_m*x*x/2))
+    return reactions, largest
+
+
+def _marks(mandatory, span):
+    """Mandatory stations with the gaps between them divided to at most ``span``."""
+    marks = [mandatory[0]]
+    for start, end in zip(mandatory, mandatory[1:]):
+        pieces = max(1, math.ceil((end-start)/span))
+        for j in range(1, pieces+1):
+            station = start+(end-start)*j/pieces
+            if station-marks[-1] > 1e-9:  # coincident stations can differ at floating precision
+                marks.append(station)
+    return marks
 
 
 def _path(run):
@@ -166,8 +210,11 @@ def supports_for_piping(piping_doc, *, elastic_modulus_gpa, allowable_stress_mpa
     catalogued NPS/schedule OD/wall, never nominal NPS as physical diameter. Pipe
     length/weight follows the contract's polyline, not rounded swept elbow arcs.
     Fitting weights are optional user inputs (N), not invented catalog masses.
-    Continuous condition changes spacing moment assumption only; reactions remain
-    tributary deadweight, not an exact continuous structural analysis.
+    reaction_n is the tributary weight for simply_supported, and the exact reaction
+    of the level continuous beam for continuous; reaction_continuous_n is always the
+    latter, up to 25 % above tributary next to an end span. For continuous the placed
+    spans are shortened until the exact moment meets the stress budget, because wL²/10
+    is unsafe for two spans (wL²/8) and slightly unsafe for end spans of longer runs.
     """
     if not isinstance(piping_doc, dict) or piping_doc.get("schema") != "aicad.piping/1":
         raise CivilError("invalid_piping", "Expected aicad.piping/1 document")
@@ -296,20 +343,16 @@ def supports_for_piping(piping_doc, *, elastic_modulus_gpa, allowable_stress_mpa
     for rid, run in active.items():
         span = run["analysis"]["governing_span_m"]
         mandatory = sorted(run["landmarks"])
-        marks = []
-        for start, end in zip(mandatory, mandatory[1:]):
-            if not marks:
-                marks.append(start)
-            pieces = max(1, math.ceil((end-start)/span))
-            marks.extend(start+(end-start)*j/pieces for j in range(1, pieces+1))
-        # Coincident mathematical station calculations can differ at floating precision.
-        unique_marks = []
-        for station in marks:
-            if unique_marks and abs(station-unique_marks[-1]) <= 1e-9:
-                continue
-            unique_marks.append(station)
-        marks = unique_marks
         weight_per_m = run["analysis"]["weight_n_m"]
+        settings = base | overrides.get(rid, {})
+        is_continuous = settings["condition"] == "continuous"
+        while True:
+            marks = _marks(mandatory, span)
+            continuous, moment = _continuous_beam(marks, weight_per_m)
+            stress = moment/run["analysis"]["section"]["section_modulus_m3"]/1e6
+            if not is_continuous or stress <= settings["allowable_stress_mpa"]*(1+1e-9):
+                break
+            span *= 0.99  # ends at the wL²/8 span at the latest: no layout of spans up to L exceeds it
         local = []
         for index, station in enumerate(marks):
             tributary = ((station-marks[index-1])/2 if index else 0) + (
@@ -324,7 +367,9 @@ def supports_for_piping(piping_doc, *, elastic_modulus_gpa, allowable_stress_mpa
                       "station_mm": station*1000, "location_m": location,
                       "location_mm": [p*1000 for p in location], "type": "gravity_support",
                       "reasons": sorted(reasons) if reasons else ["spacing"],
-                      "tributary_length_m": tributary, "reaction_n": weight_per_m*tributary+sum(w for w, _ in point_weights),
+                      "tributary_length_m": tributary,
+                      "reaction_n": (continuous[index] if is_continuous else weight_per_m*tributary)+sum(w for w, _ in point_weights),
+                      "reaction_continuous_n": continuous[index]+sum(w for w, _ in point_weights),
                       "fitting_weight_n": sum(w for w, _ in point_weights),
                       "loaded_fitting_ids": [fid for _, fid in point_weights if fid in weights],
                       "weight_n_m": weight_per_m}
@@ -332,8 +377,18 @@ def supports_for_piping(piping_doc, *, elastic_modulus_gpa, allowable_stress_mpa
         run_weight = weight_per_m*run["stations"][-1]+sum(w for _, w, _ in run["point_loads"])
         total_weight += run_weight
         support_list.extend(local)
+        worst = max(local, key=lambda s: s["reaction_continuous_n"]-s["reaction_n"])
+        if not is_continuous and worst["reaction_continuous_n"] > 1.05*worst["reaction_n"]:
+            warnings.append(f"{rid}: reaction_n is tributary weight. If the pipe runs continuously over its supports, {worst['id']} carries "
+                            f"{worst['reaction_continuous_n']:.0f} N, not {worst['reaction_n']:.0f} N: size supports for the larger of reaction_n and reaction_continuous_n.")
+        lifted = [s["id"] for s in local if s["reaction_continuous_n"] < 0]
+        if lifted:
+            warnings.append(f"{rid}: a continuous pipe would lift off {', '.join(lifted)}: move those supports or hold the pipe down.")
+        if settings["fluid_density_kg_m3"] < 1000:
+            warnings.append(f"{rid}: contents are lighter than water. A water-filled pressure test is heavier: run again with fluid_density_kg_m3=1000.")
         summaries[rid] = {"length_m": run["stations"][-1], "weight_n": run_weight,
                           "governing_span_m": span, "governing": run["analysis"]["governing"],
+                          "continuous_beam_stress_mpa": stress,
                           "weight_n_m": weight_per_m, "od_mm": run["spec"].outer_dia,
                           "wall_mm": run["spec"].wall, "resolved_nps": run["spec"].nps,
                           "support_count": len(local)}
@@ -344,7 +399,8 @@ def supports_for_piping(piping_doc, *, elastic_modulus_gpa, allowable_stress_mpa
     return _result("piping_polyline_tributary_supports", supports=support_list, runs=summaries,
                    total_weight_n=total_weight, total_reaction_n=sum(s["reaction_n"] for s in support_list),
                    warnings=warnings, assumptions=["Polyline lengths in mm explicitly converted to m; rounded sweep take-outs are not deducted.",
-                   "Every mandatory landmark is supported; uniform-weight tributary reactions, no exact continuous-beam reactions.",
+                   "Every mandatory landmark is supported; reaction_n is tributary weight, or the level continuous-beam reaction when condition is continuous.",
+                   "Continuous-beam values assume equal support levels, constant EI and full continuity through bends and fittings.",
                    "Coincident supports on separate runs carry separate tributary contributions.",
                    "Properties and stress budgets are caller inputs at the operating temperature; no ASME/MSS code acceptance."])
 

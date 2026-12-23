@@ -55,6 +55,9 @@ using TabSaveDone = std::function<void(TabSaveResult)>;
 TabSaveResult saveDocTab(AppState& state, int idx, bool forceDialog,
                          TabSaveDone done = {});
 
+// Size and write time of a file as text ("missing" without one), to notice a later change.
+std::string fileStampText(const std::string& path);
+
 // Save a specific CAD document to an established destination. Automatic saves must
 // not silently persist outstanding human edits; hostd enforces that condition.
 TabSaveResult saveCadDocument(AppState& state, const std::string& docId,

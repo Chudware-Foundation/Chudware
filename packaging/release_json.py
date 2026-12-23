@@ -1,4 +1,4 @@
-"""Canonical JSON bytes shared by release evidence, signing, and publishing."""
+"""Canonical JSON bytes shared by the release finalizer, signing, and publishing."""
 from __future__ import annotations
 
 import json

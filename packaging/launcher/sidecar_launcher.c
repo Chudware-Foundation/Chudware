@@ -123,6 +123,15 @@ int main(int argc, char **argv)
     if (PyImport_AppendInittab("chudware_protected_assets", PyInit_chudware_protected_assets) != 0)
         fail(L"cannot register the protected asset tables");
 
+    /* UTF-8 whatever the system's language is. An isolated interpreter reads neither the
+     * locale nor PYTHONUTF8, so on Linux it could only pass ASCII to the programs it starts,
+     * and on Windows it read and wrote text files in the ANSI code page. */
+    PyPreConfig before;
+    PyPreConfig_InitIsolatedConfig(&before);
+    before.utf8_mode = 1;
+    PyStatus status = Py_PreInitialize(&before);
+    if (PyStatus_Exception(status)) Py_ExitStatusException(status);
+
     wchar_t *executable = own_path();
     wchar_t *folder = parent_of(executable);
 #ifdef _WIN32

@@ -61,7 +61,9 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
 
+#include "sim/mesh_departure.h"
 #include "sim/mesh_size_band.h"
+#include "sim/sim_cancel.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
 
@@ -3822,6 +3824,15 @@ void adapt_plate(const pm::mesh::SizeFieldFn &field, double h, int order,
     mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
 }
 
+// Thrown out of a fill when its run is cancelled. Not a std::exception: the retry ladder
+// takes those for a failed element size and tries the next one.
+struct MeshCancelled {};
+void stop_if_cancelled() {
+  const SimCancelToken &token = current_sim_cancel_token();
+  if (token && token->load(std::memory_order_relaxed))
+    throw MeshCancelled{};
+}
+
 // Fill at coarse element size `h`, optionally under a spatial size field h(x),
 // promote to tet10 when asked, and normalize into MeshOut. `feature_refine` is
 // an explicit caller decision rather than a re-derivation of the fineness gate,
@@ -3849,8 +3860,10 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // fixed-stride tet solve contract and accepts the spatial size field used by
   // adaptive refinement.
   pm::mesh::FillOptions fill_options;
-  if (progress_detail::sink) {
+  stop_if_cancelled();
+  if (progress_detail::sink || current_sim_cancel_token()) {
     fill_options.on_progress = [&](const pm::mesh::FillProgress &progress) {
+      stop_if_cancelled();
       report_mesh_progress(options.local_refine.active() ? "mesh_interface_band_fill"
                                                         : "mesh_background_probe",
                            h, progress.elements_so_far, progress.cells_done,
@@ -3892,7 +3905,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
         // sharp-edge/thickness pass is the caller's choice.
         feature_refine, refine_seeds, seed_band,
         /*element_tendency=*/0.0, resolved.element_ceiling, resolved.dof_ceiling,
-        /*auto_retry_budget=*/0, /*cancel_check=*/{}, effective_field,
+        /*auto_retry_budget=*/0, stop_if_cancelled, effective_field,
         /*on_stage=*/{}, fill_options);
   }();
 
@@ -5055,7 +5068,15 @@ bool mesh_background(const LoadedModel &loaded, const MeshOptions &options,
   return true;
 }
 
-bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
+void check_departure(const LoadedModel &loaded, MeshOut &out) {
+  if (!loaded.model.cad || loaded.model.cad->empty())
+    return;
+  chudware::prof::phases::PhaseScope phase("shape_check");
+  out.departure = measure_cad_departure(*loaded.model.cad,
+                                        pm::geom::extract_topology(*loaded.model.cad, 24), out);
+}
+
+bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
                        const MeshProbeBudget &budget, MeshOut &out) {
   if (!options.local_refine.active()) {
     const bool ok = mesh_background(loaded, options, budget, out);
@@ -5133,6 +5154,15 @@ bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
   // Downstream solve admission sees this ACTUAL total, including the band.
   // Never substitute the accepted background count or quietly fall back to it.
   return ok;
+}
+
+// Every mesh a study can solve is measured against its CAD part here.
+bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
+                       const MeshProbeBudget &budget, MeshOut &out) {
+  if (!fill_loaded_model(loaded, options, budget, out))
+    return false;
+  check_departure(loaded, out);
+  return true;
 }
 
 std::vector<TopoDS_Shape> model_solids(const LoadedModel &loaded) {
@@ -5401,6 +5431,11 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
       combined.buried_cad_area_mm2 += part.buried_cad_area_mm2;
       combined.buried_cad_point = part.buried_cad_point;
     }
+    if (part.departure.measured &&
+        (!combined.departure.measured ||
+         part.departure.max_mm * combined.departure.limit_mm >
+             combined.departure.max_mm * part.departure.limit_mm))
+      combined.departure = part.departure;
     if (!part.governor_reason.empty() &&
         part.governor_reason != "requested_size_admitted")
       combined.governor_reason = part.governor_reason;
@@ -5589,6 +5624,10 @@ MeshOut mesh_step(const std::string &step_path, const MeshOptions &options) {
     if (!out.ok && !out.error.starts_with("polymesh mesher failed: "))
       out.error = "polymesh mesher failed: " + out.error;
     return out;
+  } catch (const MeshCancelled &) {
+    out = MeshOut();
+    out.error = "cancelled";
+    return out;
   } catch (const std::exception &e) {
     out.ok = false;
     out.error = "polymesh mesher failed: " + in_model_units(e.what());
@@ -5669,7 +5708,11 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       error = out.error;
       return false;
     }
+    check_departure(impl_->loaded, out);
     return true;
+  } catch (const MeshCancelled &) {
+    error = "cancelled";
+    return false;
   } catch (const std::exception &e) {
     error = "polymesh adaptive mesh failed: " + in_model_units(e.what());
     return false;

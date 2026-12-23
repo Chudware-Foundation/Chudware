@@ -739,6 +739,12 @@ ojson piping_route(const ojson& params) {
     for (const V3& p : path) path_j.push_back(v3_json(p));
     ojson run = new_pipe_run(run_id, path_j, nps_j, schedule, run_name);
     if (!material.empty()) run["material"] = material;
+    if (params.contains("roughness_mm") && !params["roughness_mm"].is_null()) {
+        const ojson& rough = params["roughness_mm"];
+        if (!rough.is_number() || !(rough.get<double>() >= 0))
+            return jerr("invalid_params", "roughness_mm must be a number >= 0 (mm)");
+        run["roughness_mm"] = rough;
+    }
     run["bend_radius"] = pyround(cte, 3);  // matches the LR elbow fittings
     doc["runs"].push_back(run);
     ojson elbow_ids = ojson::array();

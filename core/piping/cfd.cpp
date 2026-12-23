@@ -160,12 +160,28 @@ ojson cfd_boundary_from_solve(const ojson& solve_result, const ojson& inlet_run_
 }
 
 ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
-                           double tolerance_pct, const ojson& run_id) {
+                           double tolerance_pct, const ojson& asked_run_id) {
     if (!solve_result.value("ok", false)) {
         return jerr("solve_result is not ok", "run piping_solve first");
     }
     if (!cfd_result.value("ok", false)) {
-        return jerr("cfd_result is not ok", "run piping_cfd_handoff or run_cfd_flow first");
+        return jerr("cfd_result is not ok", "run piping_cfd_handoff or run_pipe_flow first");
+    }
+
+    // The CFD side is the total-pressure loss of an internal-flow solve. A wind-tunnel result
+    // blows air around the bore solid; its drag says nothing about the loss inside.
+    const ojson loss_pa = cfd_result.value("total_loss_pa", ojson(nullptr));
+    if (!loss_pa.is_number() || !std::isfinite(loss_pa.get<double>())) {
+        return jerr("cfd_result is not an internal-flow result (no total_loss_pa)",
+                    "run_pipe_flow solves the flow inside the bore; run_cfd_flow and "
+                    "run_cfd_accurate are wind tunnels around a body");
+    }
+    const double dp_3d_kpa = loss_pa.get<double>() / 1000.0;
+    // Compare the run the CFD was solved for unless the caller names another.
+    ojson run_id = asked_run_id;
+    if (run_id.is_null()) {
+        const ojson one_d = cfd_result.value("one_d_breakdown", ojson(nullptr));
+        if (one_d.is_object()) run_id = one_d.value("run_id", ojson(nullptr));
     }
 
     ojson warnings = ojson::array();
@@ -194,32 +210,6 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
         warnings.push_back("1D pressure drop is zero — result may be trivial");
     }
 
-    // ── 3D CFD pressure drop (dP = F_drag / A_bore, or Cd x ½ρV² fallback) ───
-    const double drag_n = num(cfd_result.value("drag_n", ojson(0.0)));
-    double area_mm2 = num(cfd_result.value("frontal_area_mm2", ojson(nullptr)));
-    if (area_mm2 == 0.0) area_mm2 = num(cfd_result.value("ref_area_mm2", ojson(nullptr)));
-
-    double dp_3d_kpa;
-    if (drag_n == 0.0 || area_mm2 == 0.0) {
-        const double cd = num(cfd_result.value("cd", ojson(0.0)));
-        const double v_ms = num(cfd_result.value("velocity_ms", ojson(0.0)));
-        const ojson fluid = solve_result.value("fluid", ojson::object());
-        const double rho = num(fluid.value("rho", ojson(998.2)), 998.2);
-        if (cd > 0.0 && v_ms > 0.0) {
-            dp_3d_kpa = 0.5 * rho * v_ms * v_ms * cd / 1000.0;
-            warnings.push_back(
-                "frontal_area_mm2 not in CFD result — pressure drop estimated from "
-                "Cd × ½ρV² (approximate; prefer internal-flow CFD mode)");
-        } else {
-            return jerr(
-                "CFD result has no drag_n/frontal_area_mm2 or cd/velocity_ms — "
-                "cannot derive pressure drop",
-                "run run_cfd_flow with the fluid-domain STEP imported as a CAD part");
-        }
-    } else {
-        dp_3d_kpa = drag_n / (area_mm2 * 1e-6) / 1000.0;  // Pa → kPa
-    }
-
     // ── comparison ────────────────────────────────────────────────────────────
     double deviation_pct;
     if (dp_1d_kpa > 0.0) {
@@ -227,7 +217,12 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
     } else {
         deviation_pct = dp_3d_kpa == 0.0 ? 0.0 : HUGE_VAL;
     }
-    const bool passed = deviation_pct <= tolerance_pct;
+    // A result its own solver does not vouch for can neither pass nor fail the 1D model.
+    const ojson accuracy = cfd_result.value("accuracy", ojson(nullptr));
+    const ojson rated = accuracy.is_object() ? accuracy.value("rating", ojson(nullptr)) : ojson(nullptr);
+    const std::string rating = rated.is_string() ? rated.get<std::string>() : "unknown";
+    const bool trusted = rating == "verified" && cfd_result.value("converged", ojson(false)) == true;
+    const bool passed = trusted && deviation_pct <= tolerance_pct;
 
     // ── velocity limits (advisory: 3 m/s for liquid service) ─────────────────
     constexpr double kVelocityLimitMs = 3.0;
@@ -250,7 +245,11 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
     }
 
     std::string verdict;
-    if (passed) {
+    if (!trusted) {
+        warnings.push_back("cfd_result is rated " + rating);
+        verdict = "INCONCLUSIVE: the CFD result (" + fmt_f(dp_3d_kpa, 2) + " kPa) is rated " + rating +
+                  ", so it cannot confirm the 1D solve (" + fmt_f(dp_1d_kpa, 2) + " kPa)";
+    } else if (passed) {
         verdict = "PASS: 3D CFD dp (" + fmt_f(dp_3d_kpa, 2) + " kPa) within " +
                   fmt_f(tolerance_pct, 0) + "% of 1D solve dp (" + fmt_f(dp_1d_kpa, 2) +
                   " kPa) — Δ " + fmt_f(deviation_pct, 1) + "%";
@@ -277,11 +276,8 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
     out["warnings"] = std::move(warnings);
     out["hint"] =
         passed ? ojson(nullptr)
-               : ojson("Large 1D vs 3D deviation is expected for elbows/tees (secondary "
-                       "flows) — check that the CFD domain is the fluid bore, not the pipe "
-                       "wall solid. If using run_cfd_flow on the bore STEP, ensure inlet "
-                       "velocity matches the 1D solve velocity (use piping_cfd_handoff to "
-                       "set BCs automatically).");
+               : ojson("Compare one run at a time, at the 1D solve's velocity and with the same wall "
+                       "roughness; read cfd_result.accuracy.dp_error_pct for the CFD's own error.");
     return out;
 }
 

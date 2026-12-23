@@ -159,8 +159,7 @@ private:
     std::unordered_map<std::string, int> counters_;          // per-category counters
 };
 // Gate: true ONLY when compliance_mode(cfg)=="redact" AND the provider resolves to a
-// NON-loopback (cloud) endpoint. Loopback/local providers are never wrapped. local_only /
-// offline_mode continue to REFUSE non-loopback in config.cpp resolve_provider (unchanged).
+// NON-loopback (cloud) endpoint. Loopback/local providers are never wrapped.
 bool redaction_active(const std::string& provider, const json& cfg);
 // Deterministic GSL-aware scrub: dimensions/units, ISO fits, tolerances, material grades,
 // part/drawing numbers, and project identifiers -> stable placeholders (DIM_1, MAT_1, ...).

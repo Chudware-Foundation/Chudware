@@ -81,6 +81,15 @@ def test_single_pipe_darcy_weisbach_swamee_jain_hand_calculation():
     _continuity(net, ts)
 
 
+def test_pressure_below_atmospheric_is_reported():
+    # 58 m is available over 1 km of 0.2 m main, C 130. By h = 10.667 L Q^1.852 / (C^1.852 D^4.871),
+    # 0.119 m3/s loses 63.9 m and 0.130 m3/s loses 75.3 m.
+    for flow, text in ((0.05, None), (0.119, "contamination"), (0.130, "boils")):
+        warnings = [w for w in water.solve(_single(flow=flow))["warnings"] if "below atmospheric" in w]
+        assert len(warnings) == bool(text)
+        assert all(text in w for w in warnings)
+
+
 def test_darcy_laminar_hagen_poiseuille_and_zero_flow():
     net = _single(flow=1e-6, formula="D-W", roughness=0.0001)
     ts = _first(net)
@@ -316,7 +325,7 @@ def test_fire_flow_bisection_system_limiting_node_not_withdrawal_node():
     assert result["minimum_pressure_m"] == pytest.approx(20, abs=1e-5)
     assert result["limiting_node_id"] == "K"
     assert result["residual_pressures_m"]["T"] > 20
-    assert result["pass"]
+    assert result["pass"] is None  # no needed flow was given to compare with
     assert net == untouched
     _continuity(net, result["hydraulics"]["timesteps"][0])
     fixed = water.fire_flow(net, "T", expected*1.1, residual_min_m=20)
@@ -431,3 +440,58 @@ def test_no_head_boundary_and_invalid_curve_are_refused():
     with pytest.raises(CivilError) as caught:
         water.solve(net)
     assert caught.value.reason == "invalid_pump_curve"
+
+
+def test_a_solution_that_did_not_converge_passes_nothing():
+    net = _single()
+    net["junctions"].append({"id": "K", "elevation": 2.0, "demand_m3s": 0.01})
+    net["pipes"] += [_pipe("P2", "J", "K"), _pipe("P3", "R", "K")]
+    net["options"]["max_iter"] = 1
+    result = water.solve(net)
+    assert result["converged"] is False and result["checks"]
+    assert all(row["pass"] is None and "did not converge" in row["note"] for row in result["checks"])
+
+
+def test_normal_working_pressure_is_a_separate_row_and_not_a_fire_limit():
+    # Ten States Water Works (2018) 8.2.1 as cited by the criteria profile: 20 psi always, 35 psi normally.
+    net = _single(flow=0)
+    net["reservoirs"][0]["head"] = 2+20
+    rows = {row["check"]: row for row in water.solve(net)["checks"]}
+    assert rows["minimum_pressure"]["pass"] and not rows["normal_working_pressure"]["pass"]
+    assert rows["normal_working_pressure"]["limit"] == pytest.approx(35*6894.757293168/9806.65)
+    assert "normal_working_pressure" not in {row["check"] for row in water.fire_flow(net, "J", .001)["hydraulics"]["checks"]}
+
+
+def test_undelivered_pressure_dependent_demand_fails_a_check():
+    net = _single(flow=.01)
+    net["reservoirs"][0]["head"] = 2+10
+    net["options"].update(demand_model="PDA", p_min_m=0, p_req_m=20)
+    row, = [row for row in water.solve(net)["checks"] if row["check"] == "demand_delivered"]
+    assert row["pass"] is False and row["value"] < row["limit"] == .01
+
+
+@pytest.mark.parametrize("collection,key", [("junctions", "demand"), ("pipes", "minorloss"), ("options", "max_iterations")])
+def test_a_misspelt_network_field_is_refused_by_name(collection, key):
+    net = _single()
+    (net["options"] if collection == "options" else net[collection][0])[key] = 1
+    with pytest.raises(CivilError) as error:
+        water.solve(net)
+    assert error.value.reason == "unknown_input" and key in str(error.value.hint)
+
+
+@pytest.mark.parametrize("formula,roughness", [("H-W", 130), ("D-W", 1e-4)])
+def test_extended_period_follows_demand_changes_on_a_long_main(formula, roughness):
+    # 100 mm by 10 km main at 1.3 m/s and up to twice that. Each step used to start from
+    # the last one and stall when demand doubled, or when it returned after a zero-demand hour.
+    net = _single(flow=.01)
+    net["headloss"], net["patterns"], net["junctions"][0]["pattern"] = formula, {"day": [1, 2, 0, 1.5]}, "day"
+    net["pipes"][0].update(length=10000, diameter=.1, roughness=roughness, minor_loss=0)
+    net["options"].update(duration_s=10800, hydraulic_step_s=3600, pattern_step_s=3600)
+    result = water.solve(net)
+    assert result["converged"]
+    head = [step["nodes"]["J"]["head_m"] for step in result["timesteps"]]
+    for multiplier, found in zip((1, 2, 0, 1.5), head):
+        net["patterns"]["day"] = [multiplier]
+        assert found == pytest.approx(water.solve(net)["timesteps"][0]["nodes"]["J"]["head_m"], abs=1e-5)
+    if formula == "H-W":  # Hazen-Williams loss is proportional to Q^1.852
+        assert (head[2]-head[1])/(head[2]-head[0]) == pytest.approx(2**1.852, rel=1e-6)

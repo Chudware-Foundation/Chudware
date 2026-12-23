@@ -258,16 +258,25 @@ class ExtensionBridge:
             provider = data.get("provider")
             if not isinstance(provider, str) or not provider or len(provider) > 256:
                 return {"error": "invalid_request"}
+            from services.agent.role_models import cloud_refusal
+
+            refusal = cloud_refusal(provider)
+            if refusal is not None:
+                return {"allowed": False, "refused": refusal}
             with self._lock:
                 return {"allowed": not self._stopped and provider in self._keyless_providers}
         if action == "builtin_policy":
-            # Asked for every call: the mode and Offline can both change under a live process.
+            # Asked for every call: the mode and the policy can both change under a live process.
+            from services.agent.preferences import local_model_only
+
             with self._lock:
                 read_only = self._read_only
             return {"restricted": read_only or not egress.agent_shell_allowed(),
-                    "network": not egress.locked(),
-                    "reason": "Ask and Plan modes are read-only" if read_only
-                    else "the general shell is off (Offline mode or your organization's policy)"}
+                    "network": not local_model_only(),
+                    "reason": "this chat is in Ask or Plan mode, which changes nothing; if the user "
+                              "wants changes made, tell them to switch to Agent in the mode menu "
+                              "by the message box" if read_only
+                    else "the general shell is off (your organization's policy)"}
         if action == "bootstrap":
             with self._lock:
                 return {"tools": self._definitions, "generation": self._generation}

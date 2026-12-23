@@ -152,7 +152,9 @@ def _render_engine(card: dict[str, Any], out: Path) -> None:
     (``<key>.json``) and captions the tile from then on."""
     from .cad_common import cb
 
-    opened = cb.call("doc_open", {"path": card["file"], "internal": True}) or {}
+    # Detached: a copy bound to the file would refuse a save of the open part meanwhile.
+    opened = cb.call("doc_open", {"path": card["file"], "internal": True,
+                                  "detach_path": True}) or {}
     doc_id = opened.get("doc_id")
     if not doc_id:
         raise RuntimeError(opened.get("error") or "doc_open returned no doc_id")

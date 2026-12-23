@@ -1,7 +1,7 @@
 """Structural analysis MCP tools — member forces, deflections, D/C ratios.
 
   struct_analyze(doc_path, load_combo)          -> member forces, deflections, reactions
-  struct_check(doc_path, load_combo)            -> strength + deflection utilization
+  struct_check(doc_path, load_combo)            -> member verdicts + what was not checked
   struct_estimate(doc_path, rates_path="")      -> completeness-aware cost estimate
 
 All three are dispatched to the C++ core (libchudware ``struct_*`` RPCs, ``core/structural/``)
@@ -62,49 +62,83 @@ def _struct_rpc(method: str, params: dict) -> str:
 
 def register_structural_tools(mcp: FastMCP) -> None:
     @mcp.tool()
-    def struct_analyze(doc_path: str, load_combo: str = "DEAD_LIVE") -> str:
+    def struct_analyze(doc_path: str, load_combo: str = "DEAD_LIVE",
+                       second_order: bool = False) -> str:
         """Run member-force and deflection analysis on a structural document.
 
         Args:
-            doc_path: Path to a JSON ``aicad.structure/1`` document.
-            load_combo: ``DEAD_ONLY`` (1.4D), ``DEAD_LIVE`` (1.2D+1.6L), or
-                ``DEAD_LIVE_WIND`` (1.2D+1.6L+0.5W).
+            doc_path: Path to a JSON ``aicad.structure/1`` document. A load case takes
+                ``kind`` (dead/live/wind/snow), ``gravity`` (direction), ``distributed``,
+                ``point``, ``self_weight: true`` and ``element_ids`` (default: every member).
+            load_combo: Strength: ``DEAD_ONLY`` (1.4D), ``DEAD_LIVE`` (1.2D+1.6L),
+                ``DEAD_LIVE_SNOW``, ``DEAD_SNOW_LIVE``, ``DEAD_SNOW_WIND``,
+                ``DEAD_WIND_LIVE_SNOW``, ``UPLIFT_WIND`` (0.9D+1.0W). Allowable stress:
+                ``ASD_DEAD``, ``ASD_DEAD_LIVE``, ``ASD_DEAD_SNOW``, ``ASD_DEAD_WIND``,
+                ``ASD_DEAD_LIVE_SNOW``, ``ASD_DEAD_LIVE_WIND_SNOW``, ``ASD_UPLIFT_WIND``.
+            second_order: Include P-Delta (equilibrium on the displaced joints). Split a
+                slender member into several elements to capture its own bowing as well. A frame
+                that buckles returns an error with the load factor at which it does.
 
         Returns JSON ``{ok, load_combo, units, results:[...], reactions:[...]}`` with
         legacy governing force/deflection channels plus additive local-axis components
         and support reactions. Forces are N, moments N·mm, and deflections mm.
+        Elastic. ``self_weight_included`` says whether a load case asked for self weight, and
+        ``loads_not_included`` names any load whose kind is in no requested combination.
         ``dc_ratio``/``pass`` stay null here.
         """
-        return _struct_rpc("struct_analyze", {"doc_path": doc_path, "load_combo": load_combo})
+        return _struct_rpc("struct_analyze", {"doc_path": doc_path, "load_combo": load_combo,
+                                              "second_order": second_order})
 
     @mcp.tool()
     def struct_check(doc_path: str, load_combo: str = "DEAD_LIVE") -> str:
-        """Return preliminary strength and serviceability utilization by member.
+        """Check steel and wood members against AISC 360-16 and the 2018 NDS; preliminary only.
 
-        The C++ core evaluates AISC LRFD (steel) or NDS ASD (wood)
-        axial/biaxial-bending interaction and an explicitly reported total-load L/240
-        deflection check. Unsupported checks, such as a footing without soil and
-        reinforcement inputs, return ``status:"unavailable"`` and ``passed:false``.
+        Steel (LRFD, A36 and A992): tension yield, column buckling with slender walls (E3, E7),
+        lateral-torsional and local buckling in bending (F2, F3, F6, F7, F8), shear (G2, G4, G5,
+        G6), combined loads (H1-1), with second-order forces by the direct analysis method.
+        Rolled W and S shapes, RHS/HSS and CHS/pipe.
+        Wood (ASD): df_no2, spf_no2, cedar_no2 in solid rectangles, dry and at normal
+        temperature: column and beam stability, tension, bending, shear, combined loads.
+        Both: total-load deflection against L/240.
+
+        A joint shortens a column only in a direction in which a support or the rest of the
+        structure holds it with the stiffness AISC Appendix 6 asks for, and braces a beam
+        flange only through a support or a held member framing in sideways. The lengths used are
+        in each row. Set ``unbraced_length_mm`` when something not modelled, such as a deck,
+        holds the flange. L/240 uses each element's own length, so a span drawn in several
+        pieces is judged more strictly.
+
+        Not checked, and named in ``missing_checks``: torsion; bending of channels, solid bars
+        and built-up I shapes; deep RHS that could twist; other grades; wood columns that can
+        sway. Never checked: connections, bolt holes, bearing, foundations, seismic loads.
+
+        Every ASCE 7-16 dead, live, snow and wind combination that the loads call for is checked
+        as well as ``load_combo``. Wind acts only in the direction given: run each direction.
+
+        Each row has ``status``: "evaluated" (``passed`` is a real verdict), "not_checked"
+        (``missing_checks`` and ``reason`` say what is missing; ``dc_ratio`` is null and
+        ``partial_dc_ratio`` covers only what was checked) or "unavailable".
 
         Args:
             doc_path: Path to a JSON ``aicad.structure/1`` document.
-            load_combo: ``DEAD_ONLY``, ``DEAD_LIVE`` (default), or
-                ``DEAD_LIVE_WIND``.
+            load_combo: An extra combination, named as in ``struct_analyze``.
 
-        Returns JSON ``{ok, load_combo, units, complete, disclaimer, results:[...]}``.
-        ``complete`` is false, and therefore common ``ok`` is false, when any requested
-        capacity check is unavailable. Partial results and their reasons are retained.
-        Results are preliminary and retain the mandatory licensed-engineer disclaimer.
+        Returns JSON ``{ok, load_combo, load_combos_checked, units, complete, passed, reason,
+        method, self_weight_included, loads_not_included, limitations, disclaimer,
+        results:[...]}``. ``complete`` is false, and therefore ``ok`` is false, when any member
+        is not fully checked. ``passed`` is true only when every member is fully checked and
+        none fails.
         """
         return _struct_rpc("struct_check", {"doc_path": doc_path, "load_combo": load_combo})
 
     @mcp.tool()
     def struct_estimate(doc_path: str, rates_path: str = "") -> str:
-        """Estimate structural material and installation costs from a dated rate table.
+        """Estimate structural material and installation costs from a table of approximate rates.
 
         Quantities are board-feet for lumber, net-section weight for steel, concrete
-        volume for footings, and explicit fastener assumptions. Costs are preliminary
-        budget figures, not vendor prices.
+        volume for footings, and explicit fastener assumptions. The rates are unverified US
+        approximations, not vendor prices; all lumber uses the cedar rate (``rate_note``), and a
+        stud wall is not priced.
 
         Args:
             doc_path: Path to a JSON ``aicad.structure/1`` document.

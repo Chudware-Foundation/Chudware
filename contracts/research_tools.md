@@ -241,3 +241,10 @@ capped by `FIRECRAWL_POOL_MAX_WAIT_S` (default 180 s), then degrade to the built
 extractor exactly as the no-key case. Cooldown state is shared cross-process via a
 flocked JSON state file beside config.json (keys stored as hashes). Absence of keys
 still degrades to the built-in extractor, never an error.
+
+## Amendment (2026-12-22): Offline mode removed
+
+§5 no longer applies: there is no offline mode (`providers.md`, "Offline mode and network lockdown
+removed"), and no helper returns `confidence: "offline"` or `reason: "offline"`. Without a
+connection, bundled data and saved pages are still served. A page saved earlier is served, however
+old, when its fetch fails; the address is looked up only after the cache.

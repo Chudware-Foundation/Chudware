@@ -8659,7 +8659,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         "piping" (piping_solve/report/... — 1-D hydraulic solve + CFD handoff),
         "hydraulic" (hydraulic_new/add_component/... — ISO 1219 circuit design),
         "firmware" (fw_new_project/build/sim_run/flash/debug — embedded compile loop),
-        "structural" (struct_analyze/check/estimate — PyNite member forces + code check),
+        "structural" (struct_analyze/check/estimate — member forces + failure screen),
         "composite_fea" (run_fea_composite — 3D solids and damage),
         "composites" (composite_layup — ply stresses, tooling and material takeoff),
         "mechanical" (bolt_select/machine_calc/gear_check/bearing_life — bolts, torque, welds, shafts, gears, springs),

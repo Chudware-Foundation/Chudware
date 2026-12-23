@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from numbers import Real
 
+from .checks import not_checked
 from .errors import CivilError
 
 USBR_REFERENCE = (
@@ -21,6 +22,12 @@ DIPRA_REFERENCE = (
     "DIPRA, Thrust Restraint Design for Ductile Iron Pipe, 7th ed., May 2016, "
     "pp. 4, 7, 9–11, equations 3–6; https://dipra.org/wp-content/uploads/2025/02/"
     "Thrust-Restraint-Design-for-Ductile-Iron-Pipe-English.pdf"
+)
+# Read: NRCS chapter 52 pp. 52-11 and 52-14; DIPRA pp. 9-12.
+BUCKLING_REFERENCE = (
+    "USDA NRCS, National Engineering Handbook Part 636, Chapter 52, Structural Design of Flexible "
+    "Conduits, 1st ed. (June 2005), eq. 52-43 with the AWWA (1989) coefficient B'; "
+    "DIPRA, Critical Buckling Pressure for Ductile Iron Pipe (March 2022), eqs. 3 and 5"
 )
 PSI_KPA = 6.894757293168
 FT_M = 0.3048
@@ -224,6 +231,7 @@ def iowa_deflection(earth_pressure_kpa, live_pressure_kpa, ring_stiffness_kpa,
     Δy/D=Tf*(0.1008*qearth+0.10*qlive)/(EI/r³+0.061*Fd*E').
     Tf is NOT Spangler's DL. Select explicit Tf/Fd with user E', or obtain them
     from Table 5. Earth load must be prism when using that table or M-25 method.
+    With no criteria the deflection row is returned as not checked (pass None).
     Optional criteria: {'allowable_deflection_pct_by_material': {material: limit},
     'references': {'allowable_deflection_pct_by_material': citation}}; a criteria
     request without the material/limit refuses rather than assuming an allowable.
@@ -301,21 +309,60 @@ def iowa_deflection(earth_pressure_kpa, live_pressure_kpa, ring_stiffness_kpa,
         checks.append(_check("vertical_deflection", pct, limit, "%", pct <= limit, citation,
                              f"allowable_deflection_pct_by_material.{material}"))
     warnings = ["Calculated diameter loss exceeds 100%; small-deformation method is outside its range."] if ratio >= 1 else []
+    if criteria is None:
+        checks.append(not_checked("vertical_deflection", None, pct, None, "%", "allowable_deflection_pct_by_material", reference,
+                                  "Not checked: no allowable deflection was given."))
+        warnings.append(f"Deflection of {pct:.3g} % was computed but not checked: supply material and "
+                        "criteria.allowable_deflection_pct_by_material from the pipe standard.")
     return _result(method, reference, deflection_ratio=ratio, deflection_pct=pct,
                    deflection_m=ratio*diameter, deflection_mm=ratio*diameter*1000,
                    e_prime_kpa=e_prime, ring_stiffness_kpa=stiffness, factors=factors,
                    checks=checks, assumptions=assumptions, warnings=warnings)
 
 
+def buckling_pressure(earth_kpa, live_kpa, h_m, hw_m, *, vacuum_kpa=0.0, additional_kpa=0.0,
+                      gamma_water_kn_m3=9.80665):
+    """External pressure on a buried pipe: Rw*earth + water above the crown + live + vacuum.
+
+    DIPRA (2022) eq. 5 and NEH 636 chapter 52: soil with the buoyancy factor
+    Rw=1-0.33 hw/H, hydrostatic pressure and internal vacuum. DIPRA notes that live
+    load and vacuum need not normally act together; here they are added, which is
+    on the safe side.
+    """
+    earth = _number(earth_kpa, "earth_kpa", nonnegative=True)
+    live = _number(live_kpa, "live_kpa", nonnegative=True)
+    h = _number(h_m, "h_m", positive=True)
+    hw = _number(hw_m, "hw_m", nonnegative=True)
+    if hw > h:
+        raise CivilError("groundwater_above_ground", "This formula requires 0<=hw<=cover")
+    vacuum = _number(vacuum_kpa, "vacuum_kpa", nonnegative=True)
+    if vacuum > 101.325:
+        raise CivilError("invalid_input", "vacuum_kpa cannot exceed one atmosphere (101.325 kPa)", field="vacuum_kpa")
+    extra = _number(additional_kpa, "applied_pressure_kpa", nonnegative=True)
+    water = _number(gamma_water_kn_m3, "gamma_water_kn_m3", positive=True)*hw
+    soil = (1-0.33*hw/h)*earth
+    return _result("buried_pipe_external_pressure", BUCKLING_REFERENCE,
+                   total_kpa=soil+water+live+vacuum+extra, soil_kpa=soil, groundwater_kpa=water,
+                   live_kpa=live, vacuum_kpa=vacuum, additional_kpa=extra,
+                   assumptions=["Wheel load and vacuum are added together, on the safe side."])
+
+
+def default_buckling_fs(od_m, h_m):
+    """NEH 636 chapter 52: 2.5 when cover exceeds two diameters, otherwise 3.0."""
+    return 2.5 if _number(h_m, "h_m", positive=True) > 2*_number(od_m, "od_m", positive=True) else 3.0
+
+
 def ring_buckling(diameter_m, ring_ei_kn_m, e_prime_kpa, h_m, hw_m,
-                  applied_pressure_kpa, *, fs=2.5):
-    """AWWA M45/C950 soil-supported allowable qa=√(32 Rw B' E' EI/D³)/FS.
+                  applied_pressure_kpa, *, fs=2.5, deflection_pct=0.0):
+    """Soil-supported allowable qa=√(32 Rw B' E' EI/D³)/FS (Luscher; NEH 636 eq. 52-43).
 
     Rw=1-0.33 hw/H, B'=1/(1+4 exp(-0.213 H)) with H in METRES.
     hw is groundwater height above crown, 0<=hw<=H; groundwater above
     ground needs a different loading model. EI is ring EI per axial length.
-    Reference: AWWA M45 (2013), buckling; ASTM/AWWA C950; metric exponent
-    independently documented in WSAA/Monash Theory Manual M4 Part 2 (2021), eq.7.
+    applied_pressure_kpa is the TOTAL external pressure: see buckling_pressure.
+    A deflected ring buckles sooner: the allowable is reduced by NEH 636 eq. 52-34,
+    C = [(1-d)/(1+d)^2]^3 with d the deflection as a fraction.
+    0.213/m is the published 0.065/ft. Newer AWWA M45 editions use another formula.
     """
     d = _number(diameter_m, "diameter_m", positive=True)
     ei = _number(ring_ei_kn_m, "ring_ei_kn_m", positive=True)
@@ -331,16 +378,99 @@ def ring_buckling(diameter_m, ring_ei_kn_m, e_prime_kpa, h_m, hw_m,
     rw = 1-0.33*hw/h
     bp = 1/(1+4*math.exp(-0.213*h))
     critical = math.sqrt(32*rw*bp*ep*ei/d**3)
-    allowable = critical/sf
-    ref = "AWWA M45 (2013), soil-supported ring buckling/C950; WSAA/Monash Theory Manual M4 P2 (2021), eq.7; https://mpep.wsaa.asn.au/assets/docs/TM_M4_Part_2-Lined_pipe_analysis.pdf"
+    flattened = _number(deflection_pct, "deflection_pct", nonnegative=True)/100
+    reduction = (max(0.0, 1-flattened)/(1+flattened)**2)**3
+    allowable = critical*reduction/sf
+    ref = BUCKLING_REFERENCE
     return _result("awwa_soil_supported_ring_buckling", ref, rw=rw, b_prime=bp,
                    critical_pressure_kpa=critical, allowable_pressure_kpa=allowable,
                    applied_pressure_kpa=pressure, safety_factor=sf,
-                   utilization=pressure/allowable,
+                   deflection_reduction=reduction, utilization=pressure/allowable if allowable else None,
                    checks=[_check("ring_buckling", pressure, allowable, "kPa", pressure <= allowable, ref)],
                    assumptions=["Supported buried circular ring, not an unsupported/exposed cylinder.",
-                                "Caller supplies net applied external pressure and appropriate long-term EI/E'.",
-                                "No ovality, construction damage, or lining enhancement factor included."])
+                                "EI and E' are the caller's long-term values.",
+                                "Ovality is included only through the calculated deflection; no construction damage"
+                                " or lining enhancement factor included."])
+
+
+# Read: NRCS chapter 52, Table 52-4 (laying condition: E' psi, Kb, Kx) and eq. 52-53.
+_LAYING_CONDITIONS = {1: (150, .235, .108), 2: (300, .210, .105), 3: (400, .189, .103),
+                      4: (500, .157, .096), 5: (700, .128, .085)}
+WALL_REFERENCE = ("USDA NRCS, National Engineering Handbook Part 636, Chapter 52 (June 2005), "
+                  "eqs. 52-25 to 52-28 (wall thrust) and 52-35 to 52-39 (wall strain)")
+DUCTILE_REFERENCE = ("USDA NRCS, National Engineering Handbook Part 636, Chapter 52 (June 2005), eq. 52-53 and Table 52-4: "
+                     "ring bending stress of ductile iron pipe, design value 48,000 psi")
+
+
+def wall_stress(external_kpa, od_m, deflection_pct, *, wall_m=None, modulus_gpa=None, wall_area_mm2_per_mm=None,
+                allowable_stress_mpa=None, allowable_strain_pct=None, internal_pressure_kpa=0.0, laying_condition=None):
+    """Ring compression stress and combined wall strain of a buried flexible pipe.
+
+    Thrust T=P*Do/2 and stress T/A. Bending strain from deflection d with an elliptical
+    ring: 3(t/Dm)d/(1-2d) for a solid wall, 6(t/Dm)d for a profile wall, given by
+    wall_area_mm2_per_mm; t is then the profile height. Hoop strain is P*Dm/(2 A E).
+    The chapter adds internal pressure and subtracts external load on the tension face.
+    Here the larger of the two hoop strains is always added, which bounds both faces.
+
+    Ductile iron (laying_condition 1-5) is checked for ring bending stress instead, with
+    wall_m the net wall: nominal less service allowance and casting tolerance.
+    A check with missing inputs returns a row with pass None.
+    """
+    p = _number(external_kpa, "external_kpa", nonnegative=True)
+    od = _number(od_m, "od_m", positive=True)
+    d = _number(deflection_pct, "deflection_pct", nonnegative=True)/100
+    internal = _number(internal_pressure_kpa, "internal_pressure_kpa", nonnegative=True)
+    checks, values = [], {}
+    def row(name, value, limit, units, criterion, reference, missing):
+        if missing:
+            checks.append(not_checked(name, None, value, limit, units, criterion, reference,
+                                      f"Not checked: supply {' and '.join(missing)}."))
+        else:
+            checks.append(_check(name, value, limit, units, value <= limit, reference, criterion))
+    wall = None if wall_m is None else _number(wall_m, "wall_m", positive=True)
+    if wall is not None and wall >= od/2:
+        raise CivilError("invalid_pipe_section", "wall_m must be less than half of od_m")
+    if laying_condition is not None:
+        if isinstance(laying_condition, bool) or laying_condition not in _LAYING_CONDITIONS:
+            raise CivilError("invalid_input", "laying_condition must be 1, 2, 3, 4 or 5", field="laying_condition")
+        if allowable_strain_pct is not None or wall_area_mm2_per_mm is not None:
+            raise CivilError("inapplicable_parameter", "laying_condition is for ductile iron, which has a stress limit and a solid wall")
+        soil, kb, kx = _LAYING_CONDITIONS[laying_condition]
+        limit = 48000*PSI_KPA/1000 if allowable_stress_mpa is None else _number(allowable_stress_mpa, "allowable_wall_stress_mpa", positive=True)
+        stress = None
+        if wall is not None:
+            ratio = od/wall
+            modulus = 24e6  # psi, ductile iron, as printed with eq. 52-53
+            stress = p/1000*3*ratio*(ratio-1)*(kb-kx/(8*modulus/(soil*(ratio-1)**3)+0.732))
+        row("ring_bending_stress", stress, limit, "MPa", "allowable_wall_stress_mpa", DUCTILE_REFERENCE,
+            [] if wall is not None else ["wall_m (net wall)"])
+        values["ring_bending_stress_mpa"] = stress
+        return _result("ductile_iron_ring_bending", DUCTILE_REFERENCE, **values, checks=checks,
+                       assumptions=["Bedding coefficients and E' of the laying condition are used for this check, not the E' of the deflection check.",
+                                    "wall_m is the net wall after service allowance and casting tolerance."])
+    area = wall if wall_area_mm2_per_mm is None else _number(wall_area_mm2_per_mm, "wall_area_mm2_per_mm", positive=True)/1000
+    thrust = p*od/2
+    stress = None if area is None else thrust/area/1000
+    limit = None if allowable_stress_mpa is None else _number(allowable_stress_mpa, "allowable_wall_stress_mpa", positive=True)
+    row("wall_compression", stress, limit, "MPa", "allowable_wall_stress_mpa", WALL_REFERENCE,
+        [name for name, value in (("wall_m", area), ("allowable_wall_stress_mpa", limit)) if value is None])
+    modulus = None if modulus_gpa is None else _number(modulus_gpa, "modulus_gpa", positive=True)*1e6
+    strain, bending, hoop = None, None, None
+    if wall is not None and modulus is not None:
+        if d >= 0.5:
+            raise CivilError("invalid_input", "Deflection of 50 % or more is outside the strain formula")
+        mean = od-wall
+        bending = 3*wall/mean*d/(1-2*d) if wall_area_mm2_per_mm is None else 6*wall/mean*d
+        hoop = max(p, internal)*mean/(2*area*modulus)
+        strain = 100*(bending+hoop)
+    limit = None if allowable_strain_pct is None else _number(allowable_strain_pct, "allowable_strain_pct", positive=True)
+    row("wall_strain", strain, limit, "%", "allowable_strain_pct", WALL_REFERENCE,
+        [name for name, value in (("wall_m", wall), ("modulus_gpa", modulus), ("allowable_strain_pct", limit)) if value is None])
+    return _result("ring_compression_and_strain", WALL_REFERENCE, wall_thrust_kn_m=thrust, wall_stress_mpa=stress,
+                   bending_strain_pct=None if bending is None else 100*bending, hoop_strain_pct=None if hoop is None else 100*hoop,
+                   combined_strain_pct=strain, checks=checks,
+                   assumptions=["The larger of external and internal hoop strain is added to the bending strain.",
+                                "modulus_gpa and the allowables must be for the same load duration."])
 
 
 def flotation(od, empty_weight, cover, gw_depth, gamma_dry, gamma_sat,
@@ -394,6 +524,8 @@ def thrust_force(pressure_kpa, area_m2, fitting="bend", angle_rad=None, a2=None,
                  *, direction=None):
     """Static hydrostatic thrust; DIPRA 7th ed. Figure 4 (no flow momentum).
 
+    area_m2 is the area over the pipe's OUTSIDE diameter (DIPRA Table 2), because
+    pressure acts out to the joint seal. Using the bore understates the thrust.
     bend: 2PA sin(θ/2); tee: PA of branch; dead_end: PA; reducer: P|A-A2|.
     Optional direction is a caller-supplied unit global direction of the resultant;
     no global direction can be inferred from a scalar bend angle.

@@ -3,6 +3,9 @@
 
 #include "structural/estimate.h"
 
+#include "structural/sections.h"
+#include "structural/wood.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -68,6 +71,7 @@ std::string upper_strip(const std::string& s) {
 }
 
 bool is_lumber(const std::string& material) {
+    if (is_wood_material(material)) return true;
     const std::string mat = lower(material);
     for (const char* kw : {"lumber", "cedar", "pine", "fir", "spruce", "hemlock", "wood",
                            "timber", "douglas", "larch", "redwood", "oak", "maple"}) {
@@ -99,7 +103,7 @@ std::optional<int> python_int(const std::string& s) {
     return std::stoi(s);
 }
 
-// Parse "4x4"-style nominal → (thickness_nom_in, width_nom_in).
+// Nominal inches of a lumber size: "4x4" as written, "89x89" (mm) rounded up.
 std::optional<std::pair<int, int>> parse_nominal_lumber(const std::string& section_name) {
     std::string name = upper_strip(section_name);
     if (name.rfind("NDS:", 0) == 0) name.erase(0, 4);
@@ -108,6 +112,10 @@ std::optional<std::pair<int, int>> parse_nominal_lumber(const std::string& secti
     const auto t = python_int(name.substr(0, pos));
     const auto w = python_int(name.substr(pos + 1));
     if (!t || !w || *t <= 0 || *w <= 0) return std::nullopt;
+    if (!get_lumber_section(name) && std::max(*t, *w) > 24) {  // no such lumber: millimetres
+        auto nominal = [](int mm) { return static_cast<int>(std::ceil(mm / 25.4)); };
+        return std::make_pair(nominal(*t), nominal(*w));
+    }
     return std::make_pair(*t, *w);
 }
 
@@ -288,11 +296,21 @@ nlohmann::json estimate(const StructureDoc& doc, const RateTable& rates) {
         double qty = 0.0, unit_rate = 0.0, mat_cost = 0.0;
         std::string unit;
         bool material_estimated = true;
-        std::string unavailable_reason;
-        if (is_lumber(mat)) {
+        std::string unavailable_reason, rate_note;
+        if (et == "stud_wall") {
+            complete = false;
+            material_estimated = false;
+            unestimated_ids.push_back(el.id);
+            unit = "unavailable";
+            unavailable_reason = "a stud wall's stud count, plates and sheathing are not in the document";
+        } else if (is_lumber(mat)) {
             qty = board_feet(el);
             unit = "BF";
             unit_rate = rates.cedar_lumber_per_bf;
+            if (lower(mat).find("cedar") == std::string::npos) {
+                rate_note = "priced at the cedar rate; set cedar_lumber_per_bf in a rate file for "
+                            "this species";
+            }
             mat_cost = pyround(qty * unit_rate, 2);
         } else if (is_steel(mat) && et != "footing") {
             qty = steel_weight_lbs(el);
@@ -326,6 +344,7 @@ nlohmann::json estimate(const StructureDoc& doc, const RateTable& rates) {
                       mat_cost, hrs, labor_cost, desc);
         line["material_estimated"] = material_estimated;
         if (!material_estimated) line["unavailable_reason"] = unavailable_reason;
+        if (!rate_note.empty()) line["rate_note"] = rate_note;
         line_items.push_back(std::move(line));
     }
 
@@ -355,7 +374,7 @@ nlohmann::json estimate(const StructureDoc& doc, const RateTable& rates) {
             {"total_labor_cost", total_labor},
             {"total_cost", pyround(total_mat + total_labor, 2)},
             {"currency", "USD"},
-            {"rate_table_date", "ENR Q4-2025"},
+            {"rate_table_date", "2025, unverified approximate US rates"},
             {"disclaimer", kEstimateDisclaimer}};
 }
 

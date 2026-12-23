@@ -7,14 +7,8 @@ Hand-calc validation
   - 8 mm deflection  → 8 < 8.333 → passed=True
   - 10 mm deflection → 10 ≥ 8.333 → passed=False
 
-**Post compression (NDS ASD, DF-L No.2, Fc = 9.307 MPa, ANSI/AWC PS 20 dressed dims):**
-  6x6 dressed = 140 × 140 mm → A = 19 600 mm²
-  Capacity = 9.307 N/mm² × 19 600 mm² = 182 417.2 N = 182.4172 kN
-  - 100 kN → 100 < 182.42 → passed=True
-  - 300 kN → 300 ≥ 182.42 → passed=False
-  4x4 dressed = 89 × 89 mm → A = 7 921 mm²
-  Capacity = 9.307 × 7 921 = 73 720.7 N = 73.7207 kN
-  Unknown sizes fall back to the smallest listed post (4x4) — conservative.
+**Post crushing load (DF-L No.2, Fc = 1350 psi = 9.307 MPa):**
+  4x4 dressed = 89 x 89 mm = 7 921 mm2, so 9.307 x 7 921 = 73.72 kN.
 
 Run::
 
@@ -134,127 +128,38 @@ class TestCheckDeflection:
 # ============================================================================ check_post_span
 
 class TestCheckPostSpan:
-    # Independent hand-calc from ANSI/AWC PS 20 dressed dims (NOT recomputed from
-    # module constants):
-    #   6x6 dressed 140×140 mm → A = 19 600 mm²
-    #   capacity = 9.307 N/mm² × 19 600 mm² = 182 417.2 N = 182.4172 kN
-    _6X6_CAPACITY_KN = 182.4172
-    #   4x4 dressed 89×89 mm → A = 7 921 mm²
-    #   capacity = 9.307 N/mm² × 7 921 mm² = 73 720.7 N = 73.7207 kN
-    _4X4_CAPACITY_KN = 73.7207
-
-    def test_6x6_100kn_passes(self):
-        """100 kN < 6x6 capacity (182.42 kN) → passed=True."""
-        r = check_post_span("6x6", 100.0)
-        assert r.passed is True
-
-    def test_6x6_300kn_fails(self):
-        """300 kN > 6x6 capacity (182.42 kN) → passed=False."""
-        r = check_post_span("6x6", 300.0)
+    def test_light_load_is_not_a_pass_without_height(self):
+        """A tall 4x4 buckles far below 50 kN, and the height is not known here."""
+        r = check_post_span("4x4", 50.0)
         assert r.passed is False
+        assert r.status == "not_checked"
+        assert "buckling" in r.detail and "height" in r.detail
+        assert "PASS" not in r.detail
+        assert r.limit == pytest.approx(73.72, abs=0.01)
 
-    def test_6x6_200kn_fails(self):
-        """200 kN ≥ 6x6 capacity 182.42 kN → FAIL.  The old hardcoded table overstated
-        6x6 area (23 226 vs actual 19 600 mm²) and would wrongly PASS this load."""
-        r = check_post_span("6x6", 200.0)
+    def test_load_above_crushing_fails(self):
+        r = check_post_span("4X4", 80.0)
         assert r.passed is False
+        assert r.status == "evaluated"
 
-    def test_capacity_absolute(self):
-        """6x6 capacity equals independent hand-calc 182.4172 kN (140×140 dressed)."""
-        r = check_post_span("6x6", 0.0)  # zero load → passes; limit gives capacity
-        assert r.limit == pytest.approx(self._6X6_CAPACITY_KN, abs=0.01)
-
-    def test_4x4_capacity_absolute(self):
-        """4x4 capacity equals independent hand-calc 73.7207 kN (89×89 dressed)."""
-        r = check_post_span("4x4", 0.0)
-        assert r.limit == pytest.approx(self._4X4_CAPACITY_KN, abs=0.01)
-
-    def test_4x4_smaller_capacity(self):
-        """4x4 post (A=7921 mm²) should have lower capacity than 6x6 (A=19600 mm²)."""
-        r_4x4 = check_post_span("4x4", 0.0)
-        r_6x6 = check_post_span("6x6", 0.0)
-        assert r_4x4.limit < r_6x6.limit
-
-    def test_case_insensitive(self):
-        r_lower = check_post_span("6x6", 100.0)
-        r_upper = check_post_span("6X6", 100.0)
-        assert r_lower.passed == r_upper.passed
-        assert r_lower.limit == r_upper.limit
-
-    def test_unknown_size_falls_back_to_smallest(self):
-        """Unknown post size should not raise; falls back to the SMALLEST listed post
-        (4x4 — conservative) with an explicit note, never a larger 'default'."""
-        r = check_post_span("99x99", 50.0)
-        assert r.passed is True  # 50 kN < 4x4 capacity 73.72 kN
-        assert r.limit == pytest.approx(self._4X4_CAPACITY_KN, abs=0.01)
-        assert "unknown post size" in r.detail.lower()
-        assert "conservative" in r.detail.lower()
-
-    def test_unknown_size_is_actually_conservative(self):
-        """100 kN on an unknown size must FAIL (4x4 fallback capacity 73.72 kN) —
-        the old 6x6 'conservative' fallback wrongly passed this."""
-        r = check_post_span("99x99", 100.0)
+    def test_unknown_size_is_not_checked(self):
+        r = check_post_span("99x99", 1.0)
         assert r.passed is False
-
-    def test_citation_contains_nds(self):
-        r = check_post_span("6x6", 50.0)
-        assert "NDS" in r.citation
-
-    def test_rule_id(self):
-        r = check_post_span("6x6", 50.0)
-        assert r.rule_id == "post_compression_NDS_ASD"
-
-    def test_unit_is_kn(self):
-        r = check_post_span("6x6", 50.0)
-        assert r.unit == "kN"
+        assert r.status == "not_checked"
+        assert "99x99" in r.detail
 
 
 # ============================================================================ check_fastener_schedule
 
 class TestCheckFastenerSchedule:
-    def test_known_connection_passes(self):
-        r = check_fastener_schedule("post_base")
-        assert r.passed is True
-        assert r.rule_id == "fastener_schedule"
-
-    def test_ledger_to_band_joist_passes(self):
-        r = check_fastener_schedule("ledger_to_band_joist")
-        assert r.passed is True
-        assert "lag" in r.detail.lower() or "bolt" in r.detail.lower()
-
-    def test_unknown_connection_fails(self):
-        r = check_fastener_schedule("mystery_joint_type")
+    @pytest.mark.parametrize("name", [
+        "ledger_to_band_joist", "post_base", "rim_joist_to_sill", "rafter_to_top_plate",
+        "shear-wall anchor", "mystery_joint_type"])
+    def test_a_name_alone_is_never_a_pass(self, name):
+        r = check_fastener_schedule(name)
         assert r.passed is False
-        assert "not in the encoded fastener schedule" in r.detail.lower()
-
-    def test_normalises_spaces_to_underscores(self):
-        r1 = check_fastener_schedule("post_base")
-        r2 = check_fastener_schedule("post base")
-        assert r1.passed == r2.passed
-
-    def test_normalises_hyphens(self):
-        r1 = check_fastener_schedule("shear_wall_anchor")
-        r2 = check_fastener_schedule("shear-wall-anchor")
-        assert r1.passed == r2.passed
-
-    def test_citation_contains_ibc(self):
-        r = check_fastener_schedule("rim_joist_to_sill")
-        assert "IBC" in r.citation
-
-    def test_all_known_types_pass(self):
-        known = [
-            "ledger_to_band_joist",
-            "post_base",
-            "rim_joist_to_sill",
-            "rafter_to_top_plate",
-            "shear_wall_anchor",
-        ]
-        for ct in known:
-            r = check_fastener_schedule(ct)
-            assert r.passed is True, f"expected {ct!r} to pass"
-
-    def test_disclaimer_present(self):
-        r = check_fastener_schedule("post_base")
+        assert r.status == "not_checked"
+        assert "PASS" not in r.detail
         assert r.disclaimer == DISCLAIMER
 
 

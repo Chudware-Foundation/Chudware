@@ -300,7 +300,7 @@ enum class TableAlign { Left, Right };
 struct TableColumn {
     const char* header = "";
     TableAlign  align  = TableAlign::Left;   // Right for numbers
-    float       weight = 1.0f;               // stretch weight
+    float       weight = 1.0f;               // share of the room left over
     bool        dim    = false;              // secondary column (units)
 };
 
@@ -314,8 +314,8 @@ struct TableColumn {
 //   kit::tableEnd();
 bool tableBegin(const char* id, const std::vector<TableColumn>& columns, float height = 0.0f);
 void tableRow();
-// Next cell of the current row: aligned per its column, elided to the cell (full text + `tooltip`
-// on hover), colored by `tone` (Neutral = primary ink, or dim for dim columns).
+// Next cell of the current row: aligned per its column, wrapped inside the cell (`tooltip` on
+// hover), colored by `tone` (Neutral = primary ink, or dim for dim columns).
 void tableCell(const char* text, Tone tone = Tone::Neutral, const char* tooltip = nullptr);
 void tableEnd();
 

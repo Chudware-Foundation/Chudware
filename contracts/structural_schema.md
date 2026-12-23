@@ -88,9 +88,7 @@ hollow forms — and extrudes it along +Z by `length_mm`, then applies `transfor
 Unknown/empty names fall back to a sensible default rectangle for the element type so
 `element_to_brep` always yields a valid non-null solid.
 
-Note: `analysis.section_properties` (member stiffness / D-C-ratio path) still treats `RHS`/`HSS` as
-a solid outer rectangle — voiding its `A`/`Iy`/`Iz`/`J` for hollow sections is a separate, unscoped
-follow-up.
+Note: member stiffness and strength use the net hollow section (see section 7).
 
 ## 5. Tool signatures (MCP + worker RPC; day 3 registration)
 
@@ -103,3 +101,53 @@ follow-up.
 | `struct_analyze` | `{combo?}` → `{results:[AnalysisResult]}` |
 
 Error envelope identical to `worker_rpc.md`: `{ "code", "message", "detail" }`.
+
+## 6. Amendment 2026-12-22 — `struct_check` verdicts
+
+Additive, except that a row now passes only when it was fully checked.
+
+| field | where | meaning |
+|---|---|---|
+| `status` | row | `evaluated`, `not_checked` or `unavailable` |
+| `missing_checks` | row | list of plain sentences naming each check the member needs and did not get |
+| `reason` | row, result | one sentence saying why this is not a pass |
+| `dc_ratio` | row | `null` unless `status` is `evaluated` |
+| `partial_dc_ratio` | `not_checked` row | the ratio of the checks that did run; never a verdict |
+| `dc_buckling`, `dc_shear`, `buckling_basis` | row | column buckling, web shear, and the effective length used |
+| `passed` | result | true only when every member was fully checked and none fails |
+| `load_combos_checked` | result | the requested combinations, plus 1.4D when the document has a dead load |
+| `loads_not_included` | `struct_analyze`, `struct_check` result | load cases whose kind is in no combination |
+| `self_weight_included`, `limitations` | both results | always `false` and a list of sentences for now |
+
+`struct_analyze` rows add `axial_max_n`, `axial_min_n` (largest tension and compression along the
+member) and `torsion_nmm`.
+
+## 7. Amendment 2026-12-22 (b) — bracing, self weight, combinations, second order
+
+Additive input keys:
+
+| key | where | meaning |
+|---|---|---|
+| `unbraced_length_mm` | element | distance between braces of the compression flange; default: found from the model |
+| `self_weight` | load case | `true` adds each member's own weight along `gravity` |
+| `element_ids` | load case | members the case acts on; default: every member that is not a footing |
+
+An unknown load-case key or element id is `invalid_schema`; it was ignored before.
+
+`load_combo` also accepts `DEAD_LIVE_SNOW`, `DEAD_SNOW_LIVE`, `DEAD_SNOW_WIND`,
+`DEAD_WIND_LIVE_SNOW`, `UPLIFT_WIND` (ASCE 7-16 2.3.1) and `ASD_DEAD`, `ASD_DEAD_LIVE`,
+`ASD_DEAD_SNOW`, `ASD_DEAD_LIVE_SNOW`, `ASD_DEAD_WIND`, `ASD_DEAD_LIVE_WIND_SNOW`,
+`ASD_UPLIFT_WIND` (2.4.1). `struct_check` always adds the ones the loads call for: strength
+combinations for steel, allowable-stress ones for wood.
+
+| field | where | meaning |
+|---|---|---|
+| `second_order` | `struct_analyze` parameter and result | P-Delta analysis; default `false` |
+| `deflection_from_chord_mm` | `struct_analyze` row | largest deflection from the line between the member's ends |
+| `method` | `struct_check` result | design standards used for steel, wood and load combinations |
+| `column_length_major_mm`, `column_length_minor_mm`, `beam_unbraced_length_mm` | `struct_check` row | unbraced lengths used: column buckling about each axis, and the beam flange |
+| `bending_basis` | `struct_check` row | where the compression flange was taken as braced |
+| `governing_limit: frame_buckling` | `struct_check` row | the frame loses stability before the full load |
+| `rate_note` | `struct_estimate` line | the rate used is not for this species |
+
+`struct_estimate` lists a stud wall in `unestimated_element_ids`.

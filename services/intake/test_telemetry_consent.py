@@ -117,19 +117,19 @@ def test_consent_tier_unknown_value_defaults_off():
     assert agent_config.consent_tier({"telemetry_consent": "all"}) == "off"
 
 
-def test_consent_tier_offline_mode_forces_off():
-    """offline_mode=True hard-overrides any consent value."""
+def test_consent_tier_local_model_only_forces_off():
+    """A local-model-only setting hard-overrides any consent value."""
     from services.agent import config as agent_config
     assert agent_config.consent_tier(
-        {"offline_mode": True, "telemetry_consent": "full"}
+        {"compliance_mode": "redact", "telemetry_consent": "full"}
     ) == "off"
     assert agent_config.consent_tier(
-        {"offline_mode": True, "telemetry_consent": "meta"}
+        {"compliance_mode": "local_only", "telemetry_consent": "meta"}
     ) == "off"
 
 
-def test_consent_tier_offline_false_allows_full():
+def test_consent_tier_without_the_setting_allows_full():
     from services.agent import config as agent_config
     assert agent_config.consent_tier(
-        {"offline_mode": False, "telemetry_consent": "full"}
+        {"compliance_mode": "off", "telemetry_consent": "full"}
     ) == "full"

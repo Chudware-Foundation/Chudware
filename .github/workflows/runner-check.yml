@@ -19,7 +19,22 @@ jobs:
       image: fedora:44
       options: --init --shm-size=4g --privileged
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      # What release.yml needs to attest its packages, without attesting anything.
+      - name: Check that this machine can make build attestations
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 -o /dev/null -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sigstore"
+          for url in https://fulcio.sigstore.dev/api/v2/configuration https://rekor.sigstore.dev/api/v1/log \
+              https://tuf-repo-cdn.sigstore.dev/timestamp.json; do
+            curl -fsS --retry 3 -o /dev/null "${url}" || { echo "::error::cannot reach ${url}"; exit 1; }
+          done
+
       - name: Report the machine and its compiler cache
         shell: bash
         run: |
@@ -49,7 +64,21 @@ jobs:
     name: Windows release machine
     runs-on: ${{ fromJSON(format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      # What release.yml needs to attest its installers, without attesting anything.
+      - name: Check that this machine can make build attestations
+        shell: pwsh
+        run: |
+          $headers = @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" }
+          $null = Invoke-RestMethod -Headers $headers -MaximumRetryCount 3 -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=sigstore"
+          foreach ($url in 'https://fulcio.sigstore.dev/api/v2/configuration', 'https://rekor.sigstore.dev/api/v1/log',
+              'https://tuf-repo-cdn.sigstore.dev/timestamp.json') {
+            $null = Invoke-WebRequest -MaximumRetryCount 3 -Uri $url
+          }
+
       - name: Find the Windows SDK tools the Store package needs
         # The last step of a Store build uses them (services/installer/build_msix.py).
         shell: pwsh

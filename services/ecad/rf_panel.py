@@ -14,6 +14,7 @@ _ACTIONS = {
 def _antenna(name, options):
     """Bind just one of the nested tool functions, without starting an MCP server."""
     from services.mcp.antenna_tools import register_antenna_tools
+    from services.mcp.cad_common import script_call_scope
 
     class Capture:
         def tool(self, *args, **kwargs):
@@ -25,7 +26,8 @@ def _antenna(name, options):
 
     capture = Capture()
     register_antenna_tools(capture)
-    return json.loads(capture.handler(**options))
+    with script_call_scope(True):  # the panel waits for the answer; it cannot poll a job
+        return json.loads(capture.handler(**options))
 
 
 def _measure(board, action, args):

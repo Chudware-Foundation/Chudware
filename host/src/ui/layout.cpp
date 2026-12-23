@@ -642,8 +642,13 @@ void drawLeftPane(AppState& st,
     // the ability to widen it and the min-width constraint is what guarantees the fit.
     const bool mfgWs  = (st.activeWorkspace == AppState::Workspace::Manufacture);
     const float availableW = std::max(1.0f, band.maxX - band.minX - margin * 2.0f);
+    const bool  simForms = st.activeWorkspace == AppState::Workspace::Simulate && st.simManager;
+    // Simulation forms hold full-size text, so their narrowest column scales with the text while
+    // the window has the room.
     const float minW = mobile ? std::min(availableW, 250.0f * panelSc)
-                             : (mfgWs ? 360.0f : 250.0f) * panelSc;
+                     : simForms ? std::max(250.0f * panelSc,
+                                           std::min(300.0f * S, (band.maxX - band.minX) * 0.36f))
+                                : (mfgWs ? 360.0f : 250.0f) * panelSc;
     // Electronics (PCB/Schematic Manager) runs a little wider than the Model FeatureManager — its
     // layer/net rows carry a swatch + label + eye toggle, so the extra width keeps them uncramped.
     // Forced (Always) on that workspace so it reliably applies to the shared,
@@ -657,7 +662,7 @@ void drawLeftPane(AppState& st,
     // its own name, and the Model/Drawing/Manufacture/Electronics width untouched. Window slot 0 =
     // shared FeatureManager column, 1 = Simulation Manager column. Position, collapse state and the
     // published overlay edge/height are identical for both; only one is submitted per frame.
-    const bool simWs = (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager);
+    const bool simWs = simForms;
     const int widthSlot = simWs ? 1 : 0;
     // "Reset layout" is a one-shot consumed by whichever column window draws this frame; latch it
     // per window so the one NOT on screen also snaps back to its default the next time it draws.
@@ -769,13 +774,18 @@ void drawLeftPane(AppState& st,
         : 0;
     ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
 
+    // The top row starts at the window edge with equal space above and below its 30dp buttons, so
+    // everything in it is centred between the edge and the hairline.
+    const float headerPad = (ImGui::GetStyle().WindowPadding.y + 12.0f * S) * 0.5f;
+    ImGui::SetCursorPosY(0.0f);
+
     // Simulate replaces the normal model tabs with its Explorer/Simulation Manager rail.
     if (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager) {
         const float S = ui::uiScale;
         // Explorer + Simulation Manager two-button rail — same chrome as the Electronics rail so
         // every workspace column shares one navigation pattern.
         if (st.revealSimManager) { st.simSidebarTab = 1; st.revealSimManager = false; }
-        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = 6.0f * S;
+        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = headerPad;
         const float erailRowH = erowPad + ebtn + erowPad;
         const ImVec2 ePaneOrigin  = ImGui::GetCursorScreenPos();
         const float  ePaneInnerW  = ImGui::GetContentRegionAvail().x;
@@ -858,7 +868,7 @@ void drawLeftPane(AppState& st,
             const char* shotName = std::getenv("CHUDWARE_SHOT");
             if (shotName && std::strcmp(shotName, "manufacture") == 0) s_camTab = 5;
         }
-        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = 6.0f * S;
+        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = headerPad;
         const float erailRowH = erowPad + ebtn + erowPad;
         const float erailW = 6.0f * ebtn + 5.0f * egap;
         const ImVec2 ePaneOrigin  = ImGui::GetCursorScreenPos();
@@ -958,7 +968,7 @@ void drawLeftPane(AppState& st,
     if (st.activeWorkspace == AppState::Workspace::Electronics) {
         // Keep the same icon-tab chrome and independent selection as the other workspace rails.
         static int s_ecadTab = 1;   // 0 = Explorer, 1 = Project Manager
-        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = 6.0f * S;
+        const float ebtn = 30.0f * S, eglyph = 18.0f * S, egap = 6.0f * S, erowPad = headerPad;
         const float erailRowH = erowPad + ebtn + erowPad;
         const ImVec2 ePaneOrigin = ImGui::GetCursorScreenPos();
         const float  ePaneInnerW = ImGui::GetContentRegionAvail().x;
@@ -1041,7 +1051,7 @@ void drawLeftPane(AppState& st,
     const float chevRsv = chevSz + 8.0f * S;         // width the rail must leave clear at the right
     {
         const float cb = chevSz;
-        const ImVec2 c0(lpPaneRect.Max.x - cb - 8.0f * S, lpPaneRect.Min.y + 8.0f * S);
+        const ImVec2 c0(lpPaneRect.Max.x - cb - 8.0f * S, lpPaneRect.Min.y + headerPad + 15.0f * S - cb * 0.5f);
         const ImVec2 savedCur = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(c0);
         const bool cClicked = ImGui::InvisibleButton("##lp_collapse", ImVec2(cb, cb));
@@ -1080,7 +1090,7 @@ void drawLeftPane(AppState& st,
     const float gap = 6.0f * S;
     // The document's own tabs wait until a file or part is open (see the workspace-home switch above).
     const int   nTabs      = (int)(sizeof(kTabs)/sizeof(kTabs[0])) - (home ? 2 : 0);
-    const float rowPad     = 6.0f * S;
+    const float rowPad     = headerPad;
     const float railRowH   = rowPad + btn + rowPad;   // full top-row height (icons + top/bottom pad)
     const float paneInnerWFull = ImGui::GetContentRegionAvail().x;
     // The tab-strip child now spans ONLY the tab buttons (was the whole row minus the chevron).
@@ -1134,18 +1144,13 @@ void drawLeftPane(AppState& st,
     // column has animated down near the header height — gates real work (tree/PM/config bodies)
     // rather than just clipping it, so a collapsed column costs nothing per frame.
     if (s_anim.bodyVisible()) {
-        // Relocated OK/Cancel command buttons. They sit ABOVE the PM,
-        // between the Configurations tab and the collapse chevron. Rendered on the pane window
-        // (after the tab-strip child so their hit rect is clean), right-aligned to end just left
-        // of the chevron, vertically centered on the chevron. The PropertyManager owns
-        // commit/cancel + the form-ready guard.
+        // OK/Cancel, centred between the last tab and the collapse chevron.
         if (pmActive && pm) {
             const float chevLeftX  = lpPaneRect.Max.x - chevSz - 8.0f * S;
-            const float rowCenterY = lpPaneRect.Min.y + 8.0f * S + chevSz * 0.5f;
-            pm->drawChromeButtons(st, chevLeftX - 8.0f * S, rowCenterY);
+            pm->drawChromeButtons(st, paneOrigin.x + railW, chevLeftX, paneOrigin.y + railRowH * 0.5f);
         } else if (tool && st.leftPaneTab == kLeftPaneFeatureManager) {
             // Close, plus Equations' way out of the column for wide tables.
-            const float size = chevSz, y = lpPaneRect.Min.y + 8.0f * S;
+            const float size = chevSz, y = paneOrigin.y + (railRowH - size) * 0.5f;
             const float closeX = lpPaneRect.Max.x - chevSz - 16.0f * S - size;
             const ImVec2 saved = ImGui::GetCursorScreenPos();
             const LeftToolDef* shown = tool;

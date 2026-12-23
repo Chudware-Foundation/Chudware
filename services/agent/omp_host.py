@@ -40,6 +40,7 @@ from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
 from services.agent import request_context as tenancy
+from services.net import egress
 
 _DEFAULT_MAX_SESSIONS = 8
 _MAX_MAX_SESSIONS = 32
@@ -170,6 +171,11 @@ def _require_runtime_model(client: Any, state: Mapping[str, Any], *, timeout: fl
     model_id = _nonempty_string(model.get("id")) if isinstance(model, Mapping) else None
     if not provider or not model_id:
         raise RuntimeError("No active OMP model is selected; choose a provider and model in Settings.")
+    from services.agent.role_models import cloud_refusal
+
+    refusal = cloud_refusal(provider)
+    if refusal is not None:
+        raise RuntimeError(refusal)
     bridge = getattr(client, "_omp_bridge", None)
     if bridge is None:
         raise RuntimeError("Cannot verify the active OMP provider authentication.")
@@ -201,6 +207,13 @@ _BYOK_PROVIDER_ENV = {
 
 def byok_provider_env(provider: str) -> str | None:
     return _BYOK_PROVIDER_ENV.get(provider.strip().lower())
+
+
+def _local_only() -> bool:
+    """Whether a model process must stay on this computer. A cell has its own egress broker."""
+    from services.agent.preferences import local_model_only
+
+    return not tenancy.in_cell() and local_model_only()
 
 
 def _credential_scope(params: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
@@ -403,6 +416,7 @@ _MEMORY_SHAPES = {
     "memory_search": (frozenset({"root", "query"}), frozenset({"limit"})),
     "memory_save": (frozenset({"root", "content"}), frozenset({"kind", "context", "source", "importance"})),
 }
+_MEMORY_READY_SECONDS = 15.0
 _CONFIG_SHAPES = {
     "config_get": (frozenset({"keys"}), frozenset()),
     "config_list": (frozenset({"sources"}), frozenset()),
@@ -525,6 +539,8 @@ class _Session:
     owner: tuple[str, str] | None = field(default_factory=tenancy.owner_key)
     registry_key: str = ""
     sandbox_class: str = "rw"
+    # Started while only a model on this computer was allowed (_local_only).
+    local_only: bool = False
     # Clock time of the last claim or release; the idle reaper measures from it.
     last_active: float = 0.0
     # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
@@ -2830,21 +2846,30 @@ class OmpSessionHost:
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def memory_call(self, command, params):
+        return self.memory_calls(command, [params])[0]
+
+    def memory_calls(self, command, params_list):
+        """One result per entry of *params_list*, all for the same root and in one process."""
         if _delegate_refusal() is not None:
-            return _delegate_refusal()
+            return [_delegate_refusal() for _ in params_list]
         command_name = _nonempty_string(command)
         if command_name not in _MEMORY_SHAPES:
             raise ValueError(f"unsupported agent-service memory command: {command_name!r}")
-        payload = _validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
-        root = _nonempty_string(payload.pop("root", None))
+        payloads = [_validated_payload(command_name, params, _MEMORY_SHAPES[command_name])
+                    for params in params_list]
+        roots = {_nonempty_string(payload.pop("root", None)) for payload in payloads}
+        root = roots.pop() if len(roots) == 1 else None
         if root is None or not Path(root).is_dir():
             raise ValueError("memory root must be an existing directory")
-        if "kind" in payload:
+        if any("kind" in payload for payload in payloads):
             raise ValueError("memory kind is not supported by OMP")
-        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True)
+        client = self._make_client({"workspace_dir": str(Path(root).resolve())}, no_session=True,
+                                   local_only=_local_only())
         try:
             _start_client(client)
-            return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+            _wait_for_memory(client)
+            return [_json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
+                    for payload in payloads]
         finally:
             _stop_client(client)
 
@@ -2971,6 +2996,8 @@ class OmpSessionHost:
                         # omp's Auto QA re-adds its report_issue tool after the extension
                         # clears the helper's tools.
                         "PI_AUTO_QA": "0"})
+            if _local_only():
+                env.update(egress.LOCAL_ONLY_ENV)
             kwargs["env"] = env
             _sandbox_client_kwargs(kwargs, {**scoped_params, "mode": "ask"})
             client = factory(**kwargs)
@@ -3253,6 +3280,7 @@ class OmpSessionHost:
         credential_identity = _credential_identity(params)
         session_key = tenancy.scoped_key(session_id)
         owner = tenancy.owner_key()
+        self._retire_other_network_policy(session_key)
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
@@ -3281,8 +3309,9 @@ class OmpSessionHost:
                         reserved = True
                     if victim is not None:
                         self._finish_session_disposal(victim)
+                    local_only = _local_only()
                     client = self._make_client(
-                        params, no_session=False, resume_file=resume_file
+                        params, no_session=False, resume_file=resume_file, local_only=local_only
                     )
                     try:
                         _start_client(client)
@@ -3312,6 +3341,7 @@ class OmpSessionHost:
                                 launch_params=_client_launch_params(params),
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
+                                local_only=local_only,
                                 last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
@@ -3339,6 +3369,29 @@ class OmpSessionHost:
             pending = existing.idle_disposal if existing is not None else None
         if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
             raise RuntimeError("agent RPC session is closing")
+
+    def _retire_other_network_policy(self, session_key: str) -> None:
+        """Stop an idle runtime started before Offline or redaction mode was turned on or off.
+
+        Its environment decides whether it can reach the network, and that is fixed when it
+        starts. The turn that follows resumes its file, as after an idle stop."""
+        local_only = _local_only()
+        with self._lock:
+            session = self._sessions.get(session_key)
+            if (session is None or session.closed or session.active_turns
+                    or not tenancy.owns(session.owner) or session.local_only == local_only):
+                return
+            session.closed = True
+            session.dispose_started = True
+            session.idle_disposal = disposal = threading.Event()
+        try:
+            self._finish_session_disposal(session)
+        except Exception:
+            with self._lock:
+                session.idle_disposal = None
+            raise
+        finally:
+            disposal.set()
 
     def _start_idle_reaper_locked(self) -> None:
         if not self._idle_seconds or self._shutdown:
@@ -3497,6 +3550,7 @@ class OmpSessionHost:
         resume_file: str | None = None,
         catalog: bool = False,
         model_selectors: bool = True,
+        local_only: bool = False,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3663,6 +3717,10 @@ class OmpSessionHost:
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
                     "OMP_CAD_ASSET_STAGING_DIR": str(asset_staging) if asset_staging else "",
                     "OMP_CAD_ASSET_JOURNAL": str(asset_journal) if asset_journal else ""})
+        if local_only:
+            # The runtime makes calls of its own (retry fallback, memory, image descriptions)
+            # with models no turn chose, so only its environment keeps all of them local.
+            env.update(egress.LOCAL_ONLY_ENV)
         kwargs["env"] = env
         try:
             _sandbox_client_kwargs(kwargs, params)
@@ -4715,8 +4773,8 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
 def _binary_probe(path: str, args: tuple[str, ...]) -> str:
     """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
 
-    A probe that ran out of time says nothing about the binary, so it is not remembered:
-    one slow start used to refuse every later turn as an unsupported runtime.
+    A probe that ran out of time or could not start says nothing about the binary, so it is
+    not remembered: one such failure used to refuse every later turn as an unsupported runtime.
     """
     key = (path, _binary_identity(path), args)
     if key[1] is None:  # nothing on disk to ask
@@ -4729,10 +4787,9 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
                                   encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.SubprocessError) as exc:
+            _LOG.warning("Could not ask the copilot runtime for %s: %s", " ".join(args), exc)
             return ""
-        except (OSError, subprocess.SubprocessError):
-            text = ""
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
@@ -4820,6 +4877,20 @@ _CAD_TODO_SETTINGS = {
     "encourage": "todo:\n  enabled: true\n  eager: preferred\n",
     "require": "todo:\n  enabled: true\n  eager: always\n",
 }
+
+
+def _wait_for_memory(client: Any) -> None:
+    """Mnemopi opens its store after the process is up; until then it finds and stores nothing."""
+    from services.agent.config import memory_backend
+
+    if memory_backend() != "mnemopi":
+        return
+    deadline = _monotonic() + _MEMORY_READY_SECONDS
+    while _monotonic() < deadline:
+        status = client._omp_bridge.call("memory_status", {}, timeout=30.0)
+        if not isinstance(status, Mapping) or status.get("active") is not False:
+            return
+        time.sleep(0.1)
 
 
 def _session_memory_backend(params: Mapping[str, Any], workspace: str | None) -> str:

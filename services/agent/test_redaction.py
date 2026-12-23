@@ -289,7 +289,7 @@ class TestRedactingProvider:
 
 class TestLocalOnlyMode:
     def test_compliance_mode_local_only_refuses_cloud(self):
-        with pytest.raises(cfg.OfflineModeError):
+        with pytest.raises(cfg.LocalModelOnlyError):
             cfg.get_provider(
                 "anthropic",
                 {"compliance_mode": "local_only", "model": "x", "api_key": "k"},
@@ -301,14 +301,20 @@ class TestLocalOnlyMode:
         assert not isinstance(p, R.RedactingProvider)
         assert getattr(p, "name", "") in ("mock", "mock-roles") or p.name == "mock"
 
-    def test_offline_mode_still_refuses_cloud(self):
-        with pytest.raises(cfg.OfflineModeError):
-            cfg.get_provider("openrouter", {"offline_mode": True})
+    @pytest.mark.parametrize("old", [True, 1, "yes", None, [], {"a": 1}])
+    def test_a_leftover_offline_mode_entry_means_nothing(self, old):
+        assert cfg.local_only_enabled({"offline_mode": old}) is False
+        assert cfg.get_provider("mock", {"offline_mode": old}).name.startswith("mock")
 
     def test_redact_mode_wraps_provider(self):
         p = cfg.get_provider("mock", {"compliance_mode": "redact"})
         assert isinstance(p, R.RedactingProvider)
         assert p.supports_vision is False
+
+    def test_redact_mode_refuses_cloud(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "stand-in")
+        with pytest.raises(cfg.LocalModelOnlyError, match="nothing was sent"):
+            cfg.get_provider("openai", {"compliance_mode": "redact"})
 
     def test_off_mode_no_wrap(self):
         p = cfg.get_provider("mock", {"compliance_mode": "off"})
@@ -319,8 +325,9 @@ class TestLocalOnlyMode:
         assert cfg.compliance_mode({"compliance_mode": "local-only"}) == "local_only"
         assert cfg.compliance_mode({}) == "off"
         assert cfg.local_only_enabled({"compliance_mode": "local_only"}) is True
-        assert cfg.local_only_enabled({"offline_mode": True}) is True
-        assert cfg.local_only_enabled({"compliance_mode": "redact"}) is False
+        assert cfg.local_only_enabled({"compliance_mode": "redact"}) is True
+        assert cfg.local_only_enabled({"copilot": {"location": "this_computer_only"}}) is True
+        assert cfg.local_only_enabled({}) is False
 
 
 class TestRedactionRoleLoopback:

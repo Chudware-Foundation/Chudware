@@ -6,10 +6,12 @@
 #include "../render/splat_renderer.h"
 #include "evaluate_dialogs.h"
 #include "sim_manager.h"
+#include "sim/sim_interaction.h"
 #include "sim_topology.h"
 #include "ui_audit.h"
 #include "viewport_panel.h"
 #include "layout.h"
+#include "settings_modal.h"
 #include "../render/id_pass.h"
 #include "firmware/fw_workspace.h"
 #include <imgui_internal.h>
@@ -26,6 +28,7 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -42,12 +45,17 @@ namespace scenario_detail {
 // panel and the Results nodes, the EM, Topology, Piping and Hydraulics panels (every form and
 // the central Schematic / Plots / 3D views) and the Evaluate dialogs. Per state: wait until the
 // engine and panels are idle, settle, run a ui::audit pass (ImGui test-engine item hooks see every
-// item of every window: ID conflicts + horizontally clipped items, no pointer involved), capture
-// scratch/simaudit/<nn>_<state>.png and rewrite scratch/simaudit/report.json {states:[{name,
+// item of every window: ID conflicts + horizontally clipped items, plus rendered text that is cut off
+// or drawn over other text; no pointer involved), capture
+// scratch/simaudit/<nn>_<state>.png, then do the same for the rest of a pane that scrolls, one
+// screenful at a time (<state>_part2, _part3, ...), and rewrite scratch/simaudit/report.json {states:[{name,
 // conflicts, overflows, items_seen, ...}], skipped, totals}. One "simaudit: <state> conflicts=N"
-// line per state; the process exits non-zero when any ID conflict was found (or setup failed).
+// line per state; the process exits non-zero when anything was found (or setup failed).
 // CHUDWARE_SIMAUDIT_FRAMES: frames recorded per state (default 4); CHUDWARE_SIMAUDIT_MAX_FRAMES:
 // per-state cap including ID-stack path resolution (default 240, 0 = unlimited).
+// CHUDWARE_SIMAUDIT_ONLY: comma-separated parts of state names to audit (the others are still
+// entered, since later states build on them). CHUDWARE_SIMAUDIT_PANE=min: audit with the Simulation
+// Manager column at its narrowest.
 enum class SaEnter { Done, Again, Skip };
 struct SimAuditShot;
 using SaEnterFn = std::function<SaEnter(AppState&, ui::SimManager&, SimAuditShot&)>;
@@ -65,9 +73,16 @@ struct SimAuditShot {
     bool init = false, want = false, done = false, failed = false, motionOk = false;
     int setup = 0, stage = 0, settle = 0, sub = 0, captureWait = 0, idleFrames = 0, shotNo = 0;
     int lastRibbonTab = -1, auditFrames = 4, maxFrames = 240, totalConflicts = 0, totalOverflows = 0;
+    int totalCut = 0, totalOverlaps = 0;
+    bool narrowPane = false, missing = false;
+    std::vector<std::string> only;
     int studyBefore = 0;
     double waitStart = 0.0, subStart = 0.0, t0 = 0.0;
+    int retypes = 0;  // clicks repeated because the field had not taken the focus
     size_t idx = 0;
+    int part = 0;             // which screenful of the current state's scrolling pane
+    ImGuiID scrolled = 0;     // that pane, and where the state itself had scrolled it to
+    float scrollStart = 0.0f;
     std::string dir, capture, queued, note, asmDoc;
     std::string topoStructId;  // the structural topology study (re-selected after topology_heat_flow)
     bool meshWait = false;  // the current mesh state's preview started (waits for the SimClient)
@@ -83,10 +98,13 @@ static SimAuditShot g_sa;
 
 // Ribbon tab indices of the per-type simulation tabs (widgets/ribbon.cpp kRibbonTabs[] 13..19).
 constexpr double kSaIdleTimeoutS = 20.0;
+constexpr double kSaSearchTimeoutS = 40.0;  // scrolling a long form through a very low pane
 
 static void saWriteReport(SimAuditShot& A) {
     A.report["total_conflicts"] = A.totalConflicts;
     A.report["total_overflows"] = A.totalOverflows;
+    A.report["total_cut_text"] = A.totalCut;
+    A.report["total_text_overlaps"] = A.totalOverlaps;
     std::error_code ec;
     std::filesystem::create_directories(A.dir, ec);
     std::ofstream out(A.dir + "/report.json", std::ios::trunc);
@@ -103,6 +121,15 @@ static void saFail(const std::string& code, const std::string& detail) {
     A.done = true;
     A.queued.clear();
     A.capture = A.dir + "/simaudit_FAILED.png";
+}
+
+// A control the audit could not reach fails the run, but the later states still get audited.
+static void saMissing(SimAuditShot& A, const std::string& name, const std::string& control) {
+    A.report["missing_controls"].push_back({{"name", name}, {"control", control}});
+    A.report["navigation_at_missing"] = shotNavigationEvidence();
+    A.missing = true;
+    std::printf("simaudit: %s MISSING CONTROL (%s)\n", name.c_str(), control.c_str());
+    std::fflush(stdout);
 }
 
 static void saSkip(SimAuditShot& A, const std::string& name, const std::string& why) {
@@ -161,14 +188,13 @@ static SaStep saCmd(const char* name, int tab, const char* cmd, unsigned regions
 }
 
 // Public commands open the form; real pointer input opens the expanded disclosure/palette.
-// Explicit button disclosures supply their real opened label and frame the native JSON field;
-// cards/popovers retain the semantic Openable/Opened proof from their completed-frame annotation.
+// Cards/popovers retain the semantic Openable/Opened proof from their completed-frame annotation.
 static SaStep saExpanded(const char* name, int tab, const char* cmd, const char* title, unsigned regions = 0,
-                  const char* openedTitle = nullptr, const char* setupTitle = nullptr) {
+                  const char* setupTitle = nullptr) {
     SaStep step;
     step.name = name;
     step.regions = regions;
-    step.enter = [name, tab, cmd, title, openedTitle, setupTitle](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+    step.enter = [name, tab, cmd, title, setupTitle](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
         ui::audit::observedItems();
         ImGuiIO& io = ImGui::GetIO();
         if (std::strncmp(name, "firmware_workspace", 18) == 0)
@@ -219,9 +245,8 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
             A.sub = 6;
             return SaEnter::Again;
         }
-        if (pipingNow() - A.subStart > kSaIdleTimeoutS) {
-            saFail(A.sub == 5 ? "expanded_editor_not_framed" : "expanded_target_missing",
-                   std::string(name) + ": " + (A.sub == 5 ? "native JSON field" : title));
+        if (pipingNow() - A.subStart > kSaSearchTimeoutS) {
+            saMissing(A, name, title);
             return SaEnter::Done;
         }
         auto annotatedOpen = [&]() {
@@ -242,11 +267,6 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
                 shotScrollTo(setupTitle);
                 return SaEnter::Again;
             }
-            if (const auto* control = openedTitle ? shotItem(openedTitle, false) : nullptr) {
-                A.report["expansions"][name]["control"] = *control;
-                A.sub = 5;
-                return SaEnter::Again;
-            }
             if (annotatedOpen()) return SaEnter::Done;
             if (const auto* item = shotItem(title)) {
                 A.inputPoint = shotPoint(*item);
@@ -254,7 +274,7 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
                 A.sub = 2;
                 return SaEnter::Again;
             }
-            shotScrollTo(openedTitle ? openedTitle : title);
+            shotScrollTo(title);
             return SaEnter::Again;
         }
         if (A.sub == 2) {
@@ -272,44 +292,91 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
             A.sub = 4;
             return SaEnter::Again;
         }
-        if (A.sub == 5) {
-            const auto* control = shotItem(openedTitle, false);
-            // The observed open disclosure may scroll offscreen while framing its
-            // editor. Retain that proof, but require live field/apply rectangles.
-            if (!control && A.report["expansions"].contains(name))
-                control = &A.report["expansions"][name]["control"];
-            if (!control) { shotScrollTo(openedTitle); return SaEnter::Again; }
-            const auto& parent = (*control)["window"].get_ref<const std::string&>();
-            // The native card can be below the submitted toggle and not drawn yet. Reveal it
-            // before resolving its multiline field; don't accept an open button alone.
-            const auto* apply = shotItem("Apply parameters", false, parent.c_str());
-            if (!apply) { shotScrollTo("Apply parameters", parent.c_str()); return SaEnter::Again; }
-            const auto& owner = (*apply)["window"].get_ref<const std::string&>();
-            const auto* editor = shotItem("##t", false, owner.c_str());
-            if (!editor) { shotScrollTo("Apply parameters", owner.c_str()); return SaEnter::Again; }
-            const auto& full = (*editor)["full_rect"];
-            const auto& clip = (*editor)["clip"];
-            const bool framed = editor->value("visible", false) &&
-                full[0].get<float>() >= clip[0].get<float>() - 1.0f &&
-                full[1].get<float>() >= clip[1].get<float>() - 1.0f &&
-                full[2].get<float>() <= clip[2].get<float>() + 1.0f &&
-                full[3].get<float>() <= clip[3].get<float>() + 1.0f;
-            if (!framed) { shotScrollTo("##t", owner.c_str(), true); return SaEnter::Again; }
-            A.report["expansions"][name] = {{"control", *control}, {"editor", *editor},
-                                           {"apply", *apply}, {"proof", "opened button and fully visible native editor"}};
-            return SaEnter::Done;
-        }
-        if (const auto* control = openedTitle ? shotItem(openedTitle, false) : nullptr) {
-            A.report["expansions"][name]["control"] = *control;
-            A.sub = 5;
-            return SaEnter::Again;
-        }
         if (annotatedOpen()) return SaEnter::Done;
         // Observe the post-release disclosure state instead of assuming a click opened it.
         A.sub = 1;
         return SaEnter::Again;
     };
     return step;
+}
+
+// Real clicks on the named controls, one after the other. "=text" types into the field clicked before
+// it and presses Enter; "?name" is skipped where the control after it is there already, such as the
+// options of a list that a wide pane shows without a drop-down. `window` is where a control that has
+// not been drawn yet is looked for.
+static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimManager&)> open,
+                      std::vector<std::string> controls, const char* window = nullptr) {
+    SaStep s;
+    s.name = name;
+    s.enter = [name, open, controls, window](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+        ui::audit::observedItems();
+        ImGuiIO& io = ImGui::GetIO();
+        if (A.sub == 0) {
+            g_simNavigation = ShotNavigation();
+            if (open) open(st, sm);
+            A.subStart = pipingNow();
+            A.retypes = 0;
+            A.sub = 1;
+            return SaEnter::Again;
+        }
+        constexpr int kPhases = 10;  // the last ones let the press or the entry take effect
+        const size_t at = static_cast<size_t>(A.sub - 1) / kPhases;
+        const int phase = (A.sub - 1) % kPhases;
+        if (at >= controls.size()) return SaEnter::Done;
+        const bool optional = controls[at][0] == '?';
+        const std::string control = controls[at].substr(optional ? 1 : 0);
+        if (optional && phase == 0 && !shotItem(control.c_str()) && shotItem(controls[at + 1].c_str())) {
+            A.sub += kPhases;
+            return SaEnter::Again;
+        }
+        if (control[0] == '=') {
+            if (phase == 0 && !io.WantTextInput) {  // the click before did not reach the field
+                if (++A.retypes > 5) {
+                    saMissing(A, name, control);
+                    return SaEnter::Done;
+                }
+                A.sub -= kPhases;
+                return SaEnter::Again;
+            }
+            if (phase == 0) io.AddInputCharactersUTF8(control.c_str() + 1);
+            else if (phase == 2) io.AddKeyEvent(ImGuiKey_Enter, true);
+            else if (phase == 3) io.AddKeyEvent(ImGuiKey_Enter, false);
+        } else if (phase == 0) {
+            const auto* item = shotItem(control.c_str(), true, window);
+            if (!item) item = shotItem(control.c_str());  // a popup opened by the press before
+            if (!item) {
+                if (pipingNow() - A.subStart > kSaSearchTimeoutS) {
+                    saMissing(A, name, control);
+                    return SaEnter::Done;
+                }
+                shotScrollTo(control.c_str(), shotItem(control.c_str(), false) ? nullptr : window);
+                return SaEnter::Again;
+            }
+            A.inputPoint = shotPoint(*item);
+            io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
+        } else if (phase == 2 || phase == 3) {
+            if (phase == 2) {
+                // The pane may still be scrolling to what the command selected: press only where
+                // the control still is.
+                const auto* item = shotItem(control.c_str(), true, window);
+                if (!item) item = shotItem(control.c_str());
+                const ImVec2 now = item ? shotPoint(*item) : ImVec2(-1.0f, -1.0f);
+                if (std::fabs(now.x - A.inputPoint.x) > 1.0f || std::fabs(now.y - A.inputPoint.y) > 1.0f) {
+                    A.sub -= 2;
+                    return SaEnter::Again;
+                }
+            }
+            io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
+            io.AddMouseButtonEvent(0, phase == 2);
+        }
+        if (phase == kPhases - 1) {
+            g_simNavigation = ShotNavigation();
+            A.subStart = pipingNow();
+        }
+        ++A.sub;
+        return SaEnter::Again;
+    };
+    return s;
 }
 
 static SaStep saPickCmd(const char* name, int tab, const char* role, const char* cmd) {
@@ -516,6 +583,36 @@ static void saBuildSteps(SimAuditShot& A) {
                return SaEnter::Done;
            },
            [](AppState& st, ui::SimManager&) { return st.colormapOn; }, 25.0);
+    // Every kind of field at once: contact, a material of the study's own and an agent's keys.
+    const auto edited = [&](const char* name, int tab, const char* cmd,
+                            std::function<void(nlohmann::json&)> edit) {
+        custom(name, 0, [tab, cmd, edit](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+            auto definition = sm.activeStudyDefinition();
+            edit(definition);
+            std::string error;
+            if (!sm.configureActiveStudy(st, definition, error)) {
+                if (A.sub == 0) { A.sub = 1; A.subStart = pipingNow(); }
+                if (pipingNow() - A.subStart < kSaIdleTimeoutS) return SaEnter::Again;
+                A.note = "not saved: " + error;
+            }
+            saRun(st, sm, tab, cmd);
+            return SaEnter::Done;
+        });
+    };
+    const auto filled = [&](const char* name, int tab, const char* cmd, nlohmann::json extra) {
+        edited(name, tab, cmd, [extra](nlohmann::json& definition) { definition.merge_patch(extra); });
+    };
+    const nlohmann::json ownMaterial = {{"name", "Test steel"}, {"E_mpa", 210000.0}, {"nu", 0.3},
+        {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}, {"plasticity", {{"enabled", true}}}};
+    filled("static_filled_parameters", kSaTabStatic, "sim_parameters",
+           {{"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}},
+            {"metadata", {{"owner", "agent"}, {"probe_depth_mm", 4.5}, {"checked", true}}}});
+    filled("static_filled_material", kSaTabStatic, "sim_material", {{"material", ownMaterial}});
+
+    // The rows that name bodies: one pair glued, one pair touching.
+    filled("static_body_pairs", kSaTabStatic, "sim_parameters",
+           {{"contact", nullptr}, {"interfaces", {{"bonded", nlohmann::json::array({nlohmann::json::array({1, 2})})},
+                              {"contact", nlohmann::json::array({nlohmann::json::array({1, 2})})}}}});
 
     // ---- Modal ----
     S.push_back(saCmd("modal_new", kSaTabModal, "sim_new_modal"));
@@ -529,8 +626,6 @@ static void saBuildSteps(SimAuditShot& A) {
     // ---- Flow ----
     S.push_back(saCmd("flow_new", kSaTabFlow, "sim_new_flow"));
     S.push_back(saCmd("flow_fluid", kSaTabFlow, "sim_fluid"));
-    S.push_back(saExpanded("flow_fluid_palette", kSaTabFlow, "sim_fluid", "Fluid presets"));
-    S.push_back(saExpanded("flow_surface_palette", kSaTabFlow, "sim_fluid", "Surface presets"));
     S.push_back(saCmd("flow_boundaries", kSaTabFlow, "sim_flow_bc"));
     S.push_back(saCmd("flow_resolution", kSaTabFlow, "sim_flow_res"));
     S.push_back(saCmd("flow_complete_parameters", kSaTabFlow, "sim_parameters"));
@@ -541,6 +636,13 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saPickCmd("thermal_fixed_temp", kSaTabThermal, "min_x", "sim_fixture"));
     S.push_back(saPickCmd("thermal_heat_loads", kSaTabThermal, "max_x", "sim_load_heat"));
     S.push_back(saCmd("thermal_fea_complete_parameters", kSaTabThermal, "sim_parameters"));
+    // Heating over time: a list of times and a heat load that changes in steps.
+    edited("thermal_heat_steps", kSaTabThermal, "sim_parameters", [](nlohmann::json& d) {
+        d["transient"] = {{"t_end_s", 60.0}, {"dt_s", 0.5}, {"t_init_c", 20.0},
+                          {"frame_times_s", {0.0, 12.5, 30.0, 60.0}}};
+        if (d.contains("loads") && d["loads"].is_array() && !d["loads"].empty())
+            d["loads"][0]["schedule"] = {{"points", {{0.0, 1.0}, {12.5, 0.25}, {30.0, 0.0}}}, {"period_s", 0.0}};
+    });
     S.push_back(saCmd("thermal_results", kSaTabThermal, "sim_results"));
     S.push_back(saCmd("thermal_cfd_new", kSaTabThermal, "sim_new_thermal"));
     S.push_back(saCmd("thermal_cfd_boundaries", kSaTabThermal, "sim_flow_bc"));
@@ -561,6 +663,14 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("contact_complete_parameters", kSaTabStatic, "sim_parameters"));
     S.push_back(saCmd("freq_response_new", kSaTabModal, "sim_new_freqresp"));
     S.push_back(saCmd("freq_response_complete_parameters", kSaTabModal, "sim_parameters"));
+
+    // Lists as long as measured data: they are shown in pages.
+    edited("freq_response_long_lists", kSaTabModal, "sim_parameters", [](nlohmann::json& d) {
+        d["sweep_hz"] = nlohmann::json::array();
+        for (int i = 0; i < 300; ++i) d["sweep_hz"].push_back(10.0 + 12.345 * i);
+        d["psd_breakpoints"] = nlohmann::json::array();
+        for (int i = 0; i < 25; ++i) d["psd_breakpoints"].push_back({20.0 + 80.0 * i, 0.0125 + 0.001 * i});
+    });
 
     // ---- EM (the first command probes the em_* backend, so it is issued again once answered) ----
     custom("em_eigenmode", 0, [](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -682,10 +792,26 @@ static void saBuildSteps(SimAuditShot& A) {
     topoStep("topology_results", nullptr, "sim_results");
     topoStep("topology_compare", nullptr, "sim_topology_compare");
 
+    // These setups have a field for every setting; the card appears once an agent added its own.
+    const auto withNote = [](ui::PipingPanel::Form form, SaStep step) {
+        step.enter = [form, enter = step.enter](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+            auto setup = sm.piping().setupDefinition(form);
+            std::string error;
+            if (setup.value("review_note", std::string()) != "from an agent") {
+                setup["review_note"] = "from an agent";
+                if (!sm.piping().configureSetup(st, form, setup, error)) {
+                    saFail("piping_agent_note", error);
+                    return SaEnter::Done;
+                }
+            }
+            return enter(st, sm, A);
+        };
+        return step;
+    };
     // ---- Piping: every form; route / solve / spec / BOM through the panel's own buttons ----
     S.push_back(saCmd("piping_network", pipeTab, "sim_piping_new"));
-    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit advanced parameters",
-                            0, "Hide advanced parameters"));
+    S.push_back(saExpanded("piping_network_advanced_parameters", pipeTab, nullptr, "Advanced parameters",
+                            0));
     S.push_back(saAction("piping_route", pipeTab, "sim_piping_route",
                          [](AppState& st, ui::SimManager& sm) {
                              const double a[3] = {-400.0, 0.0, 0.0}, b[3] = {400.0, 0.0, 0.0};
@@ -700,17 +826,30 @@ static void saBuildSteps(SimAuditShot& A) {
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runSpecCheck(st); }, 60.0));
     S.push_back(saAction("piping_bom", pipeTab, "sim_piping_bom",
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runBom(st); }, 60.0));
-    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit advanced parameters",
-                            0, "Hide advanced parameters", "Conditions"));
+    S.push_back(saExpanded("piping_solve_advanced_parameters", pipeTab, "sim_piping_solve", "Advanced parameters",
+                            0, "Conditions"));
     S.push_back(saCmd("piping_internal_cfd", pipeTab, "sim_piping_flow"));
-    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit advanced parameters",
-                            0, "Hide advanced parameters", "Setup"));
+    S.push_back(saExpanded("piping_flow_advanced_parameters", pipeTab, "sim_piping_flow", "Advanced parameters",
+                            0, "Setup"));
     S.push_back(saCmd("piping_vessel", pipeTab, "sim_piping_vessel"));
-    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit advanced parameters",
-                            0, "Hide advanced parameters", "Setup"));
+    S.push_back(withNote(ui::PipingPanel::Form::Vessel,
+                         saExpanded("piping_vessel_advanced_parameters", pipeTab, "sim_piping_vessel",
+                                    "Advanced parameters", 0, "Setup")));
+    custom("piping_vessel_nozzles", 0, [](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+        auto setup = sm.piping().setupDefinition(ui::PipingPanel::Form::Vessel);
+        setup["nozzles"] = nlohmann::json::array({
+            {{"name", "Manway"}, {"location", "shell"}, {"outside_diameter_mm", 508.0}, {"wall_mm", 9.53},
+             {"pad_outside_diameter_mm", 812.8}, {"pad_thickness_mm", 12.7}},
+            {{"name", "Steam outlet"}, {"location", "head"}, {"outside_diameter_mm", 114.3}, {"wall_mm", 6.02}}});
+        std::string error;
+        if (!sm.piping().configureSetup(st, ui::PipingPanel::Form::Vessel, setup, error))
+            A.note = "nozzles not saved: " + error;
+        return SaEnter::Done;
+    });
     S.push_back(saCmd("piping_duct", pipeTab, "sim_piping_duct"));
-    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit advanced parameters",
-                            0, "Hide advanced parameters", "Segments"));
+    S.push_back(withNote(ui::PipingPanel::Form::Duct,
+                         saExpanded("piping_duct_advanced_parameters", pipeTab, "sim_piping_duct",
+                                    "Advanced parameters", 0, "Segments")));
 
     // ---- Hydraulics: build the circuit through the panel, then every side form + central view ----
     custom("hyd_circuit", VP, [hydTab](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -749,6 +888,13 @@ static void saBuildSteps(SimAuditShot& A) {
         return SaEnter::Done;
     }, nullptr, 60.0);
     S.push_back(saCmd("hyd_add_component", hydTab, "sim_hyd_add", VP));
+    S.push_back(saPress("hyd_component_settings", [hydTab](AppState& st, ui::SimManager& sm) {
+        saRun(st, sm, hydTab, "sim_hyd_add");
+        sm.hydraulic().selectComponent3d(sm.hydraulic().componentIdByName("DCV 4/3"));
+    }, {"Other settings"}, "SimulationManager"));
+    S.push_back(saPress("hyd_hose_settings", [hydTab](AppState& st, ui::SimManager& sm) {
+        saRun(st, sm, hydTab, "sim_hyd_add");
+    }, {"Hoses", "Relief return", "More hose settings"}, "SimulationManager"));
     S.push_back(saCmd("hyd_connect", hydTab, "sim_hyd_hose"));
     S.push_back(saAction("hyd_size_cylinder", hydTab, "sim_hyd_size_cyl",
                          [](AppState& st, ui::SimManager& sm) {
@@ -802,10 +948,10 @@ static void saBuildSteps(SimAuditShot& A) {
                              sm.hydraulic().openSimulationSetup();
                              return true;
                          }, kSaIdleTimeoutS, VP));
-    S.push_back(saExpanded("hyd_simulate_native_parameters", hydTab, nullptr,
-                            "Advanced simulation parameters", VP));
-    S.push_back(saExpanded("hyd_handoff_native_parameters", hydTab, "sim_hyd_piping",
-                            "Advanced piping handoff parameters", VP));
+    S.push_back(saExpanded("hyd_simulate_advanced_settings", hydTab, nullptr,
+                            "More simulation settings", VP));
+    S.push_back(saExpanded("hyd_handoff_advanced_settings", hydTab, "sim_hyd_piping",
+                            "Hose and oil details", VP));
 
     // Author a real native schematic. The CAD manager remains active while its circuit panel
     // targets the separate schematic tab by stable identity; no probe/netlist data is fabricated.
@@ -834,11 +980,16 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("circuit_dc_sweep", -1, "sim_circuit_dc"));
     S.push_back(saCmd("circuit_ac_sweep", -1, "sim_circuit_ac"));
     S.push_back(saCmd("circuit_transient", -1, "sim_circuit_tran"));
-    S.push_back(saExpanded("circuit_transient_native_parameters", -1, "sim_circuit_tran",
-                            "Advanced (native parameters)"));
+    S.push_back(saExpanded("circuit_transient_parameters", -1, "sim_circuit_tran",
+                            "Circuit parameters"));
+    S.push_back(saPress("circuit_named_values", nullptr,
+                        {"/new_name", "=load_resistance", "Add number", "/new_name", "=model", "Add text"},
+                        "SimulationManager"));
     S.push_back(saCmd("simulate_firmware_setup", -1, "sim_firmware_setup"));
+    S.push_back(saPress("simulate_firmware_checks", nullptr,
+                        {"Add check", "Add check", "/checks/1/kind", "Pin period"}, "SimulationManager"));
     S.push_back(saExpanded("simulate_firmware_metadata", -1, "sim_firmware_setup",
-                            "Scenario metadata and electrical links", 0, nullptr, "GPIO edges"));
+                            "Scenario details and electrical links", 0, "GPIO edges"));
     custom("board_thermal_setup", 0, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
         if (A.sub == 0) {
             nlohmann::json res, applied;
@@ -870,6 +1021,9 @@ static void saBuildSteps(SimAuditShot& A) {
         A.note = "Real outlined PCB; no powered-result palette or thermal solve fabricated.";
         return SaEnter::Done;
     });
+    S.push_back(saPress("board_thermal_over_time", nullptr,
+                        {"?/transient", "Over time", "/transient/frame_times_s/add", "/transient/frame_times_s/add"},
+                        "SimulationManager"));
     custom("firmware_workspace_interactive_setup", VP, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
         ui::firmware::seedFirmwareShotFixture();
         ui::firmware::openFirmwareEmulationSetup();
@@ -878,7 +1032,7 @@ static void saBuildSteps(SimAuditShot& A) {
         return SaEnter::Done;
     });
     S.push_back(saExpanded("firmware_workspace_metadata", -1, nullptr,
-                            "Scenario metadata and electrical links", VP));
+                            "Scenario details and electrical links", VP));
 
     // ---- Evaluate dialogs over the Simulate workspace ----
     auto evalStep = [&](const char* name, const char* cmd, const char* pickRole) {
@@ -987,6 +1141,13 @@ static void saBuildSteps(SimAuditShot& A) {
         return !st.rpc.busy() && (sm.motionHasResult() || !sm.runUi().running);
     }, 30.0);
     motionStep("motion_playback", "sim_results", VP, nullptr, kSaIdleTimeoutS);
+
+    // The form for a tool's default arguments. Last, because the Settings window stays open.
+    S.push_back(saPress("settings_tool_arguments", [](AppState& st, ui::SimManager&) {
+        st.openSettings = true;
+        st.openSettingsTab = SettingsAiTools;
+    }, {"##tool_filter", "=hydraulic_simulate", "Options", "/new_name", "=duration_s", "Add number",
+        "/new_name", "=solver_note", "Add text"}, "Settings"));
 }
 
 // Part + faces, then the Simulate workspace. Returns once setup is complete (A.setup == 2).
@@ -1045,6 +1206,21 @@ static void saSetup(AppState& st, SimAuditShot& A) {
     A.settle = 8;
 }
 
+// The pane of the current state with the most room that scrolls: a setup column, a popup or the
+// firmware workspace.
+static ImGuiWindow* saScrollPane(const std::string& state) {
+    ImGuiWindow* best = nullptr;
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+        if (!w->Active || w->Hidden || w->ScrollMax.y <= 1.0f) continue;
+        const ImGuiWindow* root = w->RootWindow ? w->RootWindow : w;
+        const bool popup = (root->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Modal)) != 0;
+        const bool firmware = state.rfind("firmware_workspace", 0) == 0;
+        if (!popup && std::strstr(w->Name, firmware ? "irmware" : "SimulationManager") == nullptr) continue;
+        if (!best || w->Size.x * w->Size.y > best->Size.x * best->Size.y) best = w;
+    }
+    return best;
+}
+
 void simAuditTick(AppState& st) {
     SimAuditShot& A = g_sa;
     if (!A.init) {
@@ -1058,12 +1234,20 @@ void simAuditTick(AppState& st) {
             std::filesystem::create_directories(A.dir, ec);
             if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_FRAMES")) A.auditFrames = std::max(1, std::atoi(f));
             if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_MAX_FRAMES")) A.maxFrames = std::max(0, std::atoi(f));
+            if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_PANE")) A.narrowPane = std::strcmp(f, "min") == 0;
+            if (const char* f = std::getenv("CHUDWARE_SIMAUDIT_ONLY")) {
+                std::stringstream names(f);
+                for (std::string n; std::getline(names, n, ',');)
+                    if (!n.empty()) A.only.push_back(n);
+            }
             A.t0 = pipingNow();
             A.report = {{"scenario", "simaudit"},
                         {"ok", false},
                         {"audit", {{"detector", "imgui_test_engine_item_hooks"},
                                    {"frames", A.auditFrames},
-                                   {"max_frames", A.maxFrames}}},
+                                   {"max_frames", A.maxFrames},
+                                   {"scale", ui::uiScale},
+                                   {"narrow_pane", A.narrowPane}}},
                         {"states", nlohmann::json::array()},
                         {"skipped", nlohmann::json::array()},
                         {"total_conflicts", 0},
@@ -1096,7 +1280,7 @@ void simAuditTick(AppState& st) {
     }
     if (A.idx >= A.steps.size()) {
         if (st.simManager) st.simManager->shotForcePicker = false;
-        A.report["ok"] = A.totalConflicts == 0 && A.totalOverflows == 0;
+        A.report["ok"] = A.totalConflicts == 0 && A.totalOverflows == 0 && A.totalCut == 0 && A.totalOverlaps == 0;
         A.report["seconds"] = std::round((pipingNow() - A.t0) * 10.0) / 10.0;
         A.done = true;
         return;
@@ -1108,6 +1292,9 @@ void simAuditTick(AppState& st) {
     A.idleFrames = 0;
     ui::SimManager& sm = *st.simManager;
     const SaStep& step = A.steps[A.idx];
+    // One pixel wide: the column's own minimum width decides.
+    if (const ImGuiWindow* pane = A.narrowPane ? ImGui::FindWindowByName("SimulationManager##LeftPane") : nullptr)
+        ImGui::SetWindowSize(pane->Name, ImVec2(1.0f, pane->SizeFull.y));
 
     switch (A.stage) {
         case 0:  // the engine and panels go idle first (newStudy refuses while an RPC is in flight)
@@ -1152,30 +1339,44 @@ void simAuditTick(AppState& st) {
             return;
         }
         case 3: {  // audit
+            if (!A.only.empty() && std::none_of(A.only.begin(), A.only.end(), [&](const std::string& n) {
+                    return step.name.find(n) != std::string::npos; })) {
+                ++A.idx;
+                A.stage = 0;
+                A.waitStart = 0.0;
+                return;
+            }
             ui::audit::AuditOptions o;
             o.regions = ui::audit::RegionLeftPane | ui::audit::RegionFloating | step.regions;
-            if (st.ribbonTab != A.lastRibbonTab) {  // each ribbon tab is reported once
+            if (A.part == 0 && st.ribbonTab != A.lastRibbonTab) {  // each ribbon tab is reported once
                 o.regions |= ui::audit::RegionRibbon;
                 A.lastRibbonTab = st.ribbonTab;
             }
             o.frames = A.auditFrames;
             o.maxFrames = A.maxFrames;
-            if (!ui::audit::begin(step.name, o)) { saFail("audit", "ui::audit::begin refused " + step.name); return; }
+            const std::string name = step.name + (A.part ? "_part" + std::to_string(A.part + 1) : "");
+            if (!ui::audit::begin(name, o)) { saFail("audit", "ui::audit::begin refused " + name); return; }
             A.stage = 4;
             return;
         }
         case 4: {  // record, then capture the settled state
             nlohmann::json res = ui::audit::lastResult();
+            const std::string name = step.name + (A.part ? "_part" + std::to_string(A.part + 1) : "");
             char file[160];
-            std::snprintf(file, sizeof(file), "%02d_%s.png", A.shotNo + 1, step.name.c_str());
+            std::snprintf(file, sizeof(file), "%02d_%s.png", A.shotNo + 1, name.c_str());
             res["capture"] = A.dir + "/" + file;
             res["ribbon_tab"] = st.ribbonTab;
             if (!A.note.empty()) res["note"] = A.note;
             const int nc = (int)res.value("conflicts", nlohmann::json::array()).size();
             const int no = (int)res.value("overflows", nlohmann::json::array()).size();
+            const int ncut = (int)res.value("cut_text", nlohmann::json::array()).size();
+            const int nover = (int)res.value("text_overlaps", nlohmann::json::array()).size();
             A.totalConflicts += nc;
             A.totalOverflows += no;
-            std::printf("simaudit: %s conflicts=%d overflows=%d items_seen=%d%s%s%s\n", step.name.c_str(), nc, no,
+            A.totalCut += ncut;
+            A.totalOverlaps += nover;
+            std::printf("simaudit: %s conflicts=%d overflows=%d cut_text=%d text_overlaps=%d items_seen=%d%s%s%s\n",
+                        name.c_str(), nc, no, ncut, nover,
                         res.value("items_seen", 0), res.value("truncated", false) ? " (capped)" : "",
                         A.note.empty() ? "" : " note: ", A.note.c_str());
             std::fflush(stdout);
@@ -1184,6 +1385,30 @@ void simAuditTick(AppState& st) {
             A.queued = A.dir + "/" + file;
             A.settle = 1;
             ++A.shotNo;
+            A.stage = 5;
+            return;
+        }
+        case 5: {  // the rest of a scrolling pane: from its top down, then back to where it was
+            constexpr int kMaxParts = 16;
+            ImGuiWindow* pane = A.part ? ImGui::FindWindowByID(A.scrolled) : saScrollPane(step.name);
+            if (pane && pane->Active && A.part + 1 < kMaxParts) {
+                float next = pane->Scroll.y + pane->InnerClipRect.GetHeight() * 0.85f;
+                if (A.part == 0) {
+                    A.scrolled = pane->ID;
+                    A.scrollStart = pane->Scroll.y;
+                    if (A.scrollStart > 1.0f) next = 0.0f;
+                }
+                if (next == 0.0f || pane->Scroll.y < pane->ScrollMax.y - 1.0f) {
+                    ImGui::SetScrollY(pane, ImMin(next, pane->ScrollMax.y));
+                    ++A.part;
+                    A.stage = 3;
+                    A.settle = 8;
+                    return;
+                }
+            }
+            if (A.part && pane) ImGui::SetScrollY(pane, A.scrollStart);
+            A.part = 0;
+            A.scrolled = 0;
             ++A.idx;
             A.stage = 0;
             A.waitStart = 0.0;
@@ -1201,7 +1426,7 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
     if (!A.capture.empty() && (!st.rpc.busy() || ++A.captureWait > 120)) {
         std::error_code ec;
         std::filesystem::create_directories(A.dir, ec);
-        const bool last = A.done || A.idx >= A.steps.size();
+        const bool last = A.done || A.idx + 1 >= A.steps.size();
         writeBackbufferPng(A.capture.c_str(), dw, dh, last ? screenshotPath : nullptr);
         A.capture.clear();
         A.captureWait = 0;
@@ -1209,14 +1434,16 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
     swapScenarioFrame(st.win);
     breakLoop = false;
     if (A.done && A.capture.empty() && A.queued.empty()) {
-        if (A.failed) A.report["ok"] = false;
+        if (A.failed || A.missing) A.report["ok"] = false;
         saWriteReport(A);
-        std::printf("simaudit: total_conflicts=%d total_overflows=%d states=%zu skipped=%zu report=%s/report.json\n",
-                    A.totalConflicts, A.totalOverflows, A.report["states"].size(), A.report["skipped"].size(),
+        std::printf("simaudit: total_conflicts=%d total_overflows=%d total_cut_text=%d total_text_overlaps=%d "
+                    "states=%zu skipped=%zu report=%s/report.json\n",
+                    A.totalConflicts, A.totalOverflows, A.totalCut, A.totalOverlaps, A.report["states"].size(), A.report["skipped"].size(),
                     A.dir.c_str());
         std::fflush(stdout);
         const int idConflicts = ui::audit::idAuditFinish();  // CHUDWARE_IDAUDIT summary (0 when off)
-        if (A.failed || A.totalConflicts > 0 || A.totalOverflows > 0 || idConflicts > 0) {
+        if (A.failed || A.missing || A.totalConflicts > 0 || A.totalOverflows > 0 || A.totalCut > 0 || A.totalOverlaps > 0 ||
+            idConflicts > 0) {
             std::fflush(nullptr);
             core::framestats::flushReport();
             std::_Exit(EXIT_FAILURE);
@@ -1232,7 +1459,6 @@ struct SimInteractiveShot {
     bool init = false, want = false, done = false, failed = false;
     bool metadataDuringApply = false, metadataQueued = false;
     bool pipingInputVisited = false;
-    bool nativeEditorLocated = false, pipingEditorOpened = false;
     int step = 0, settle = 0, gesture = 0, phase = 0, textPhase = 0, fidelityCase = 0;
     double started = 0.0, stepStarted = 0.0;
     int partTab = -1;
@@ -1240,7 +1466,7 @@ struct SimInteractiveShot {
     ImVec2 source, target, facePoint;
     ImGuiID sourceItemId = 0;
     render::PickHit face;
-    std::string dir, capture, doc, study, text, pump, tank, mateA, mateB, dragTarget, editorWindow, hose, fixtureSid;
+    std::string dir, capture, doc, study, text, pump, tank, mateA, mateB, dragTarget, hose, fixtureSid;
     nlohmann::json before, edited, report, faceSelector, fidelityBase, terminalFixture, terminalLoad,
                    modalReference, staticReference, staticSetup, dragOrigin, pipeBase;
     std::function<void(AppState&)> afterCapture;
@@ -1273,7 +1499,6 @@ static void siNext() {
     ++I.step;
     I.stepStarted = pipingNow();
     I.pipingInputVisited = false;
-    I.nativeEditorLocated = I.pipingEditorOpened = false;
     g_simNavigation = ShotNavigation();
     I.settle = 3;
 }
@@ -1481,13 +1706,12 @@ static bool siGestureTick(AppState& st) {
     return true;
 }
 
-static bool siWriteText(const std::string& text, const char* field = "##sim_parameter_json", const char* window = nullptr) {
+// Types into an input that is already under the pointer at `p`; `enter` commits it.
+static bool siType(const std::string& text, ImVec2 p, bool enter, const char* action) {
     auto& I = g_si;
     ImGuiIO& io = ImGui::GetIO();
     if (I.textPhase == 0) {
-        ImVec2 p;
-        if (!siSeek(field, p, window)) return false;
-        siGesture(p, p, false, "Focus complete native parameter JSON");
+        siGesture(p, p, false, action);
         I.text = text;
         I.textPhase = 1;
         return false;
@@ -1502,7 +1726,13 @@ static bool siWriteText(const std::string& text, const char* field = "##sim_para
         I.textPhase = 3;
     } else if (I.textPhase == 3) {
         io.AddInputCharactersUTF8(I.text.c_str());
-        I.textPhase = 4;
+        I.textPhase = enter ? 4 : 6;
+    } else if (I.textPhase == 4) {
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        I.textPhase = 5;
+    } else if (I.textPhase == 5) {
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        I.textPhase = 6;
     } else {
         I.textPhase = 0;
         return true;
@@ -1510,18 +1740,45 @@ static bool siWriteText(const std::string& text, const char* field = "##sim_para
     return false;
 }
 
+// Enters one setting of the settings form; its input is named after the setting's path.
+static bool siSetting(const char* path, const char* value) {
+    ImVec2 p;
+    if (g_si.textPhase == 0 && !siSeek(path, p)) return false;
+    return siType(value, p, true, path);
+}
+
+// Finds the input of one kit field in the study pane by the field's own ID, scrolling it into view.
+// A card outside the pane draws nothing, so counting inputs would reach another field.
+static bool siField(const char* field, ImVec2& p, const char* cell = "##v", int axis = -1) {
+    for (const auto& item : ui::audit::observedItems()) {
+        if (!item.value("enabled", true) || !shotLabel(item, cell) ||
+            item["window"].get_ref<const std::string&>().find("SimulationManager") == std::string::npos)
+            continue;
+        // PushID(field), then PushID(axis) for one cell of a vector.
+        const auto scope = item["scope"].get<std::array<ImGuiID, 4>>();
+        const size_t at = axis < 0 ? 3 : 2;
+        if (ImHashStr(field, 0, scope[at - 1]) != scope[at]) continue;
+        if (axis >= 0 && ImHashData(&axis, sizeof(axis), scope[2]) != scope[3]) continue;
+        if (item["rect"] != item["full_rect"]) { shotScrollTo(field, nullptr, true, &item); return false; }
+        p = shotPoint(item);
+        return true;
+    }
+    shotScrollTo(field);
+    return false;
+}
+
 // Read the live ImGui edit buffer only after a real focus gesture. This is observation, not
 // mutation of the draft or a substitute for typing/Apply.
-static bool siReadDraft(nlohmann::json& draft, const char* field = "##sim_parameter_json", const char* window = nullptr) {
+static bool siReadText(std::string& text, const char* field, const char* window = nullptr) {
     const auto* item = shotItem(field, true, window);
     if (!item) { shotScrollTo(field, window); return false; }
     const auto* state = ImGui::GetInputTextState(item->value("id", ImGuiID(0)));
     if (!state || state->TextA.empty()) return false;
-    draft = nlohmann::json::parse(state->TextA.Data, nullptr, false);
-    return !draft.is_discarded();
+    text = state->TextA.Data;
+    return true;
 }
 
-static bool siFocusDraft(const char* field = "##sim_parameter_json", const char* window = nullptr) {
+static bool siFocusDraft(const char* field, const char* window = nullptr) {
     ImVec2 point;
     if (!siSeek(field, point, window)) return false;
     siGesture(point, point, false, "Inspect real rendered native parameter draft");
@@ -1533,27 +1790,12 @@ static void siGo(int step) {
     siNext();
 }
 
-static bool siNativeEditor(const char* apply) {
-    auto& I = g_si;
-    if (!I.nativeEditorLocated) {
-        const auto* item = shotItem(apply, false);
-        if (!item) { shotScrollTo(apply); return false; }
-        I.editorWindow = item->value("window", std::string());
-        I.nativeEditorLocated = true;
-    }
-    ImVec2 point;
-    return siSeek("##t", point, I.editorWindow.c_str());
-}
-
-static bool siPipingEditor() {
+// Returns to the piping form's input page, where its advanced settings are, and opens them.
+static bool siPipingSettings() {
     auto& I = g_si;
     ImVec2 point;
-    if (I.pipingEditorOpened || shotItem("Hide advanced parameters", false) || shotItem("Apply parameters", false)) {
-        I.pipingEditorOpened = true;
-        return siNativeEditor("Apply parameters");
-    }
     if (!I.pipingInputVisited) {
-        // Pinned page tabs need one real visit, not a click every time an offscreen editor is sought.
+        // Pinned page tabs need one real visit, not a click every time an offscreen card is sought.
         I.pipingInputVisited = true;
         for (const char* tab : {"Conditions", "Setup", "Segments", "Design basis"}) {
             if (!siItem(tab, point)) continue;
@@ -1561,11 +1803,7 @@ static bool siPipingEditor() {
             return false;
         }
     }
-    if (siSeek("Edit advanced parameters", point)) {
-        I.pipingEditorOpened = true;
-        siGesture(point, point, false, "Open actual piping canonical JSON editor");
-    }
-    return false;
+    return siExpand("Advanced parameters", "Open the advanced piping settings");
 }
 
 static bool siStudy(AppState& st, const std::string& doc, const std::string& id, nlohmann::json& found) {
@@ -1664,7 +1902,7 @@ void simInteractiveTick(AppState& st) {
                         {"actions", nlohmann::json::array()}, {"checks", nlohmann::json::array()},
                         {"skipped", nlohmann::json::array()}, {"not_run", nlohmann::json::array()},
                         {"captures", nlohmann::json::array()},
-                        {"scope", "Bounded isolated real setup gestures and canonical persistence/draft conflicts; numerical native static/modal prose/object/SID/compound, thermal, hydraulic and piping evidence. CFD null/custom-pair cases prove JSON validation/persistence, not 3D CFD execution; not general solver certification"}};
+                        {"scope", "Bounded isolated real setup gestures and canonical persistence/draft conflicts; numerical native static/modal prose/object/SID/compound, thermal, hydraulic and piping evidence. CFD null/custom-pair cases prove setup validation/persistence, not 3D CFD execution; not general solver certification"}};
             const char* daemon = std::getenv("CHUDWARE_ENGINE_DAEMON");
             if (!daemon || daemon[0] != '0') {
                 siFail("isolation_required", "Use CHUDWARE_ENGINE_DAEMON=0 and short isolated XDG directories; this shot must not mutate a running user daemon.");
@@ -1906,6 +2144,30 @@ void simInteractiveTick(AppState& st) {
         }
         if (st.rpc.interactionBusy()) return;   // a press on the model orbits until the edit settles
         if (!siSeek("Drop faces here", q) || !siFacePoint(st)) return;
+        if (!I.report.contains("pick_after_study_edit")) {
+            // The new study's material edit is still reloading the model.
+            if (st.committedMeshRevision != st.docMirror.revision()) return;
+            // Another client saves the study, so the app picks at a revision the engine has left.
+            nlohmann::json study, saved;
+            std::string error;
+            if (!siStudy(st, I.doc, I.study, study)) return;
+            study["metadata"]["other_client"] = "saved";
+            const auto shown = st.docMirror.revision();
+            const bool written = st.worker.call("sim_study_edit",
+                {{"doc_id", I.doc}, {"study_id", I.study}, {"study", study}}, saved, error, 15000) &&
+                !saved.contains("code");
+            const auto selector = nlohmann::json::parse(st.docMirror.resolvePick(st.worker, I.face.body_id,
+                "face", I.face.topo_id, error, true), nullptr, false);
+            auto& evidence = I.report["pick_after_study_edit"];
+            evidence = {{"shown_revision", shown}, {"saved_revision", saved.value("revision", 0)},
+                        {"revision", st.docMirror.revision()}, {"mesh_revision", st.committedMeshRevision},
+                        {"error", error}};
+            if (!check("face_pick_survives_study_edit_elsewhere", written && error.empty() &&
+                       saved.value("revision", 0) > static_cast<int>(shown) &&
+                       ui::sim::validFace(selector, I.face.body_id, I.face.topo_id) &&
+                       st.committedMeshRevision == st.docMirror.revision(), evidence)) return;
+            return;   // the study list refreshes before the drag starts
+        }
         siGesture(I.facePoint, q, true, "Drag rendered face to fixture well");
         siNext(); break;
     case 3: {
@@ -1926,6 +2188,11 @@ void simInteractiveTick(AppState& st) {
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         if (!check("duplicate_safe_copy", persisted.value("fixtures", nlohmann::json::array()) ==
                    I.before["fixtures"], persisted["fixtures"])) return;
+        // An agent leaves a note in the study before the person goes on.
+        auto noted = st.simManager->activeStudyDefinition();
+        noted["metadata"]["siminteractive"] = {{"owner", "agent"}, {"note", "from-agent"}};
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, noted, error)) { siFail("agent_note", error); return; }
         st.simManager->handleCommand(st, "sim_parameters");
         siNext(); break;
     }
@@ -1949,37 +2216,68 @@ void simInteractiveTick(AppState& st) {
         siGo(60); break;
     }
     case 7:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "-1")) siNext();
         break;
-    case 8:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply invalid native mesh order");
-        siNext(); break;
-    case 9:
-        if (!siSeek("/mesh_order must be 1 or 2.", p)) return;
+    case 8: {
+        // The native check behind the form refuses what no control can enter.
+        auto wrong = I.before;
+        wrong["mesh_order"] = 0;
+        std::string error;
+        const bool refused = !st.simManager->configureActiveStudy(st, wrong, error);
         if (!check("invalid_edit_reports_native_schema_error",
-                   shotItem("/mesh_order must be 1 or 2.") != nullptr, ui::audit::observedItems())) return;
+                   refused && error == "/mesh_order must be 1 or 2.", error)) return;
+        siNext(); break;
+    }
+    case 9: {
+        const char* reason = "Must be at least 0 mm.";
+        if (!siSeek(reason, p)) return;
+        if (!check("invalid_edit_reports_reason_at_field", shotItem(reason) != nullptr,
+                   ui::audit::observedItems())) return;
         if (!check("invalid_edit_is_atomic", st.simManager->activeStudyDefinition() == I.before,
                    st.simManager->activeStudyDefinition())) return;
+        I.capture = I.dir + "/02_refused_setting.png";
         I.edited = I.before;
         I.edited["mesh_order"] = 1;
         I.edited["mesh_fineness"] = 0.25;
+        I.edited["bond_gap_mm"] = 0.25;
         I.edited["loads"][0]["vec"] = {0.0, 0.0, -321.0};
-        I.edited["metadata"]["siminteractive"] = {{"owner", "agent"}, {"note", "retained-not-executed"}};
+        I.edited["metadata"]["siminteractive"]["note"] = "retained-not-executed";
         siNext(); break;
+    }
     case 10:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "0.25")) siNext();
         break;
     case 11:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply exact native parameters with retained agent metadata");
+        if (siSetting("/metadata/siminteractive/note", "retained-not-executed")) siGo(110);
+        break;
+    case 110:
+        st.simManager->handleCommand(st, "sim_mesh");
         siNext(); break;
+    case 111:
+        if (!siSeek("Linear", p)) return;
+        siGesture(p, p, false, "Choose linear elements on the Mesh page");
+        siNext(); break;
+    case 112:
+        st.selection.clear();
+        st.simManager->handleCommand(st, "sim_fixture");
+        siNext(); break;
+    case 113:
+        if (I.textPhase == 0 && !siField("f", p, "##c", 2)) return;
+        if (siType("-321", p, true, "Type the Z force on the load card")) siNext();
+        break;
+    case 114:
+        st.simManager->handleCommand(st, "sim_parameters");
+        siGo(12); break;
     case 12: {
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
+        // Page fields save in the background.
+        if (persisted["loads"][0]["vec"] != I.edited["loads"][0]["vec"] &&
+            pipingNow() - I.stepStarted < 20.0) return;
         if (!check("valid_edit_native_store", persisted.value("mesh_order", 0) == 1 &&
                    std::abs(persisted.value("mesh_fineness", 0.0) - 0.25) < 1e-6 &&
                    persisted["loads"][0]["vec"] == I.edited["loads"][0]["vec"] &&
+                   persisted.value("bond_gap_mm", 0.0) == 0.25 &&
                    persisted.value("metadata", nlohmann::json()) == I.edited["metadata"] &&
                    persisted["fixtures"] == I.before["fixtures"] &&
                    persisted["id"] == I.before["id"] && persisted["type"] == I.before["type"], persisted)) return;
@@ -1999,25 +2297,21 @@ void simInteractiveTick(AppState& st) {
                    roundtrip["loads"] == persisted["loads"] && roundtrip["metadata"] == persisted["metadata"] &&
                    roundtrip["mesh_order"] == persisted["mesh_order"], roundtrip)) return;
         I.fidelityBase = persisted;
-        I.edited = persisted;
-        I.edited["metadata"]["siminteractive"]["note"] = "dirty-draft-must-survive";
         siGo(100); break;
     }
     case 60:
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/metadata/siminteractive/note")) siNext();
         break;
     case 61: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
+        std::string shown;
+        if (!siReadText(shown, "/metadata/siminteractive/note")) return;
         if (!check("pristine_draft_reload_after_gesture",
-                   draft == ui::SimManager::parameterEditorView(I.before),
-                   {{"rendered_draft", draft}, {"native_setup", I.before}})) return;
-        I.edited = I.before;
-        I.edited["mesh_order"] = 0;
+                   shown == I.before["metadata"]["siminteractive"]["note"].get<std::string>(),
+                   {{"rendered_field", shown}, {"native_setup", I.before}})) return;
         siGo(7); break;
     }
     case 100:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
+        if (siSetting("/bond_gap_mm", "-5")) siNext();
         break;
     case 101:
         if (!siSeek("Pressure", p)) return;
@@ -2029,48 +2323,52 @@ void simInteractiveTick(AppState& st) {
         if (!check("dirty_conflict_has_actual_native_edit",
                    persisted["loads"].size() == I.fidelityBase["loads"].size() + 1, persisted)) return;
         I.before = st.simManager->activeStudyDefinition();
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     }
     case 103: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_preserved_after_gesture",
-                   draft == ui::SimManager::parameterEditorView(I.edited),
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_preserved_after_gesture", draft == "-5",
                    {{"rendered_draft", draft}, {"native_setup", I.before}})) return;
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Refuse Apply of stale dirty draft without overwriting real gesture");
-        siNext(); break;
+        // An agent changes the very setting the refused entry is about.
+        auto changed = I.before;
+        changed["bond_gap_mm"] = 0.4;
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, changed, error)) return; // engine still busy
+        I.before = st.simManager->activeStudyDefinition();
+        siGo(130); break;
     }
+    case 130:
+        if (siSetting("/bond_gap_mm", "0.6")) siGo(104);
+        break;
     case 104: {
-        const char* conflict = "Setup changed while this draft was open. Revert to reload current parameters.";
+        const char* conflict = "This changed to 0.4 while you were editing it. Undo your edit to see it.";
         if (!siSeek(conflict, p)) return;
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         if (!check("dirty_draft_stale_apply_refused", shotItem(conflict) != nullptr &&
                    st.simManager->activeStudyDefinition() == I.before &&
-                   persisted["loads"] == I.before["loads"],
+                   persisted["loads"] == I.before["loads"] && persisted["bond_gap_mm"] == 0.4,
                    {{"native_setup", persisted}, {"rendered_items", ui::audit::observedItems()}})) return;
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     }
     case 105: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_preserved_after_refusal",
-                   draft == ui::SimManager::parameterEditorView(I.edited), draft)) return;
-        if (!siSeek("Revert", p)) return;
-        siGesture(p, p, false, "Explicitly reload current native setup after stale draft refusal");
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_preserved_after_refusal", draft == "0.6", draft)) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Explicitly go back to the stored value after the refusal");
         siNext(); break;
     }
     case 106:
-        if (siFocusDraft()) siNext();
+        if (siFocusDraft("/bond_gap_mm")) siNext();
         break;
     case 107: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("dirty_draft_revert_reloads_current",
-                   draft == ui::SimManager::parameterEditorView(I.before), draft)) return;
+        std::string draft;
+        if (!siReadText(draft, "/bond_gap_mm")) return;
+        if (!check("dirty_draft_revert_reloads_current", draft == "0.4", draft)) return;
         I.fidelityCase = 0;
         siGo(120); break;
     }
@@ -2091,17 +2389,60 @@ void simInteractiveTick(AppState& st) {
             if (I.fidelityCase >= 3)
                 I.edited["fatigue"]["load_ratio"] = I.fidelityCase == 3 ? 0.2 : -0.4;
         }
+        if (I.fidelityCase == 0) {
+            st.simManager->handleCommand(st, "sim_material");
+            siGo(121); break;
+        }
+        // The agent's spectrum token goes through the native check; the person then edits
+        // another setting, which must leave the token as it was written.
+        I.edited["max_size_mm"] = 9.0;
+        std::string error;
+        auto authored = I.edited;
+        authored.erase("max_size_mm");
+        if (!st.simManager->configureActiveStudy(st, authored, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("fatigue_token", error);
+            return;
+        }
         st.simManager->handleCommand(st, "sim_parameters");
-        siGo(121); break;
+        siGo(122); break;
     }
-    case 121:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
-        break;
-    case 122:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, I.fidelityCase == 0 ? "Apply library material string through native editor" :
-                                                     "Apply native fatigue spectrum token without overriding cycle factors");
+    case 121: {
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("library_material", error);
+            return;
+        }
+        siGo(123); break;
+    }
+    case 131: {
+        // A person starts from the library material and changes it for this study only.
+        if (!siSeek("Change values for this study", p)) return;
+        siGesture(p, p, false, "Change the material's values for this study");
         siNext(); break;
+    }
+    case 132: {
+        const auto material = st.simManager->activeStudyDefinition().value("material", nlohmann::json());
+        if (material.is_string() && pipingNow() - I.stepStarted < 20.0) return;
+        if (!check("study_material_keeps_library_values", material.is_object() &&
+                   material.value("E_mpa", 0.0) > 0.0 && material.value("nu", 0.0) > 0.0 &&
+                   st.docMirror.tree().value("material", nlohmann::json::object()).value("key", std::string()) == "alu_6061",
+                   material)) return;
+        siNext(); break;
+    }
+    case 133:
+        if (siSetting("/material/yield_mpa", "123.5")) siNext();
+        break;
+    case 134: {
+        const auto material = st.simManager->activeStudyDefinition().value("material", nlohmann::json::object());
+        if (material.value("yield_mpa", 0.0) != 123.5 && pipingNow() - I.stepStarted < 20.0) return;
+        if (!check("study_material_value_edited", material.value("yield_mpa", 0.0) == 123.5, material)) return;
+        I.capture = I.dir + "/03_study_material.png";
+        I.fidelityCase = 1;
+        siGo(120); break;
+    }
+    case 122:
+        if (siSetting("/max_size_mm", "9")) siNext();
+        break;
     case 123: {
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
@@ -2112,8 +2453,10 @@ void simInteractiveTick(AppState& st) {
                        st.simManager->activeStudyDefinition().value("material", nlohmann::json()) == "alu_6061",
                        {{"document_material", st.docMirror.tree().value("material", nlohmann::json())},
                         {"native_setup", persisted}})) return;
+            siGo(131); break;
         } else {
             const auto spectrum = persisted.value("fatigue", nlohmann::json::object());
+            if (persisted.value("max_size_mm", 0.0) != 9.0) { siFail("fatigue_edit", persisted.dump()); return; }
             if (!check("fatigue_native_token_accepted_without_cycle_override", spectrum == I.edited["fatigue"] &&
                        !spectrum.contains("lmin") && !spectrum.contains("lmax"), persisted)) return;
             std::string err;
@@ -2148,31 +2491,17 @@ void simInteractiveTick(AppState& st) {
         I.edited = I.before;
         I.edited["mesh_order"] = 2;
         I.edited["order"] = 1;
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(125); break;
-    }
-    case 125:
-        if (siWriteText(ui::SimManager::parameterEditorView(I.edited).dump(2))) siNext();
-        break;
-    case 126:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Refuse independently conflicting native mesh aliases");
-        siNext(); break;
-    case 127: {
-        const char* prefix = "/mesh_order and /order conflict; give both the same element order.";
-        const auto* status = siStatusPrefix(prefix, false);
-        if (!status) return;
-        const auto label = status->value("label", std::string());
-        if (!siSeek(label.c_str(), p)) return;
-        if (!check("mesh_alias_conflict_reports_actual_error", siStatusPrefix(prefix) != nullptr &&
-                   st.simManager->activeStudyDefinition() == I.before, ui::audit::observedItems())) return;
+        const bool refused = !st.simManager->configureActiveStudy(st, I.edited, error);
+        if (!check("mesh_alias_conflict_reports_actual_error", refused &&
+                   error == "The element order was given twice with different values. Choose it once." &&
+                   st.simManager->activeStudyDefinition() == I.before, error)) return;
         I.fidelityCase = 0;
         siGo(140); break;
     }
     case 140: {
         // Eight additional real FEA solves: sampled modal reference, prose/object/SID modal
         // reruns, prose/object/terminal-compound static reruns and nondefault-ambient thermal.
-        // Query fixture authoring is canonical; every changed definition still uses UI Apply/Run.
+        // Query fixture authoring is canonical; the mesh and ambient edits still use the real fields and Run.
         const bool modal = I.fidelityCase <= 2 || I.fidelityCase == 5, thermal = I.fidelityCase == 7;
         if (I.fidelityCase == 0) {
             nlohmann::json queried, sampled;
@@ -2262,23 +2591,33 @@ void simInteractiveTick(AppState& st) {
         I.edited = st.simManager->activeStudyDefinition();
         // Deliberately change just one of an already-retained pair. Apply must synchronize
         // the other name, and the real solver's mesh_quality.order must agree, not just JSON.
-        if (!thermal) I.edited[I.fidelityCase == 1 || I.fidelityCase == 3 ? "order" : "mesh_order"] = modal ? 1 : 2;
-        else I.edited["loads"][0]["ambient_c"] = 75.0;
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(141); break;
+        if (!thermal) {
+            if (I.fidelityCase == 1 || I.fidelityCase == 3) {
+                I.edited["order"] = modal ? 1 : 2; // an agent that only knows the other name
+                if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+                    siFail("native_order_alias", error); return;
+                }
+            }
+            I.edited["mesh_order"] = I.edited["order"] = modal ? 1 : 2;
+        } else {
+            // The solver's own name for it is kept in step with the one the agent used.
+            I.edited["loads"][0]["ambient_c"] = I.edited["loads"][0]["t_amb_c"] = 75.0;
+        }
+        st.selection.clear();
+        st.simManager->handleCommand(st, thermal ? "sim_fixture" : "sim_mesh");
+        siGo(I.fidelityCase == 1 || I.fidelityCase == 3 ? 143 : 141); break;
     }
-    case 141:
-        if (siWriteText(I.edited.dump(2))) siNext();
-        break;
-    case 142: {
-        if (!siSeek("Apply parameters", p)) return;
-        nlohmann::json draft;
-        if (!siReadDraft(draft)) return;
-        if (!check("query_rerun_rendered_draft_matches_authored", draft == I.edited,
-                   {{"case", I.fidelityCase}, {"rendered_draft", draft}, {"authored", I.edited}})) return;
-        siGesture(p, p, false, "Apply canonical query boundaries and native mesh/ambient aliases");
+    case 141: {
+        const bool modal = I.fidelityCase <= 2 || I.fidelityCase == 5;
+        if (I.fidelityCase == 7) {
+            if (I.textPhase == 0 && !siField("tamb", p)) return;
+            if (siType("75", p, true, "Type the ambient temperature on the load card")) siGo(143);
+            break;
+        }
+        if (!siSeek(modal ? "Linear" : "Quadratic", p)) return;
+        siGesture(p, p, false, "Choose the element order on the Mesh page");
         I.metadataDuringApply = I.fidelityCase == 0;
-        siNext(); break;
+        siGo(143); break;
     }
     case 143: {
         const auto definition = st.simManager->activeStudyDefinition();
@@ -2290,6 +2629,12 @@ void simInteractiveTick(AppState& st) {
         if (I.fidelityCase == 0 &&
             !check("global_metadata_poll_does_not_cancel_native_apply",
                    I.metadataQueued && applied, definition)) return;
+        auto expected = I.edited, kept = definition;
+        for (auto* record : {&expected, &kept})
+            for (const char* key : {"result_summary", "loads"}) record->erase(key);
+        // Everything the edit did not touch is exactly as the agent wrote it.
+        if (!check("query_rerun_rendered_draft_matches_authored", kept == expected,
+                   {{"case", I.fidelityCase}, {"definition", definition}, {"authored", I.edited}})) return;
         if (!check("query_rerun_native_editor_applied", applied,
                    {{"case", I.fidelityCase}, {"definition", definition}, {"authored", I.edited},
                     {"observed_items", ui::audit::observedItems()}})) return;
@@ -2411,15 +2756,16 @@ void simInteractiveTick(AppState& st) {
                 nlohmann::json::array({{{"facesets", nlohmann::json::array({I.terminalFixture})}}})}}});
         else
             I.edited["loads"][0]["faces"] = nlohmann::json::array({{{"facesets", {I.terminalLoad}}, {"tol_mm", 1.0}}});
-        st.simManager->handleCommand(st, "sim_parameters");
-        siGo(151); break;
-    case 151:
-        if (siWriteText(I.edited.dump(2))) siNext();
-        break;
-    case 152:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply malformed compound fixture/load to inspect real disabled Run readiness");
+        siGo(152); break;
+    case 152: {
+        // Only an agent can write such a boundary; the pane must still refuse to run it.
+        std::string error;
+        if (!st.simManager->configureActiveStudy(st, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("malformed_compound", error);
+            return;
+        }
         siNext(); break;
+    }
     case 153: {
         const auto definition = st.simManager->activeStudyDefinition();
         if (!check("malformed_compound_native_editor_definition_applied",
@@ -2698,7 +3044,18 @@ void simInteractiveTick(AppState& st) {
             if (!check("hydraulic_canvas_drag_press_stages_without_hose",
                        hp.selectedComponentId() == I.pump &&
                        hp.circuit() == I.report["hydraulic_before_click_connection"],
-                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()}})) return;
+                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()},
+                        {"pointer", {io.MousePos.x, io.MousePos.y}}, {"clicked", io.MouseClicked[0]},
+                        {"held_s", io.MouseDownDuration[0]}, {"busy", hp.busy()},
+                        {"hovered_window", GImGui->HoveredWindow ? GImGui->HoveredWindow->Name : ""},
+                        {"canvas_drawn", [] {
+                            const ImGuiWindow* window = nullptr;
+                            for (const ImGuiWindow* w : GImGui->Windows)
+                                if (std::strstr(w->Name, "/hyd_central_")) window = w;
+                            return window && window->Active;
+                        }()},
+                        {"popup_open", ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)},
+                        {"drag_payload", ImGui::GetDragDropPayload() != nullptr}})) return;
             io.AddMousePosEvent(midpoint.x, midpoint.y);
             I.phase = 2;
         } else if (I.phase == 2) {
@@ -2772,7 +3129,7 @@ void simInteractiveTick(AppState& st) {
         definition["max_step_s"] = 0.01;
         definition["fluid"] = {{"density_kgm3", 870.0}, {"bulk_modulus_bar", 15000.0},
                                 {"viscosity_cst", 32.0}, {"air_fraction", 0.002},
-                                {"native_note", "retained-fluid-metadata"}};
+                                {"remark", "retained-fluid-metadata"}};
         std::string error;
         // Author the runnable fixture canonically; bad edits and Runs use real GUI controls.
         if (!hp.configureSimulation(st, definition, error)) { siFail("hydraulic_sim_fixture", error); return; }
@@ -2781,48 +3138,60 @@ void simInteractiveTick(AppState& st) {
     }
     case 201: {
         auto& hp = st.simManager->hydraulic();
-        if (!siExpand("Advanced simulation parameters", "Expand actual hydraulic simulation JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
+        // No control can enter these; the check behind the form must refuse an agent's.
         const char* keys[] = {"density_kgm3", "density_kgm3", "density_kgm3", "density_kgm3",
                               "bulk_modulus_bar", "viscosity_cst", "air_fraction"};
+        const char* labels[] = {"Density", "Density", "Density", "Density",
+                                "Bulk modulus", "Viscosity", "Air fraction"};
         const nlohmann::json bad[] = {"bad", true, 0.0, -1.0, "bad", false, 0.2};
         I.before = hp.simulationDefinition();
-        I.edited = I.before;
-        I.edited["fluid"][keys[I.fidelityCase]] = bad[I.fidelityCase];
-        siNext(); break;
-    }
-    case 202:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 203:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Reject malformed modeled hydraulic fluid through real JSON Apply");
-        siNext(); break;
-    case 204: {
-        auto& hp = st.simManager->hydraulic();
-        const char* keys[] = {"density_kgm3", "density_kgm3", "density_kgm3", "density_kgm3",
-                              "bulk_modulus_bar", "viscosity_cst", "air_fraction"};
-        const std::string error = std::string("fluid.") + keys[I.fidelityCase] +
-            (I.fidelityCase == 6 ? " must be a finite number in [0, 0.2) or null." :
-                                  " must be a finite positive number or null.");
-        if (!siSeek(error.c_str(), p)) return;
-        if (!check("hydraulic_modeled_fluid_invalid_apply_atomic_with_error",
-                   hp.lastError() == error && hp.simulationDefinition() == I.before,
-                   {{"error", hp.lastError()}, {"native_setup", hp.simulationDefinition()},
-                    {"rendered_items", ui::audit::observedItems()}})) return;
-        if (siFocusDraft("##t", I.editorWindow.c_str())) siNext();
-        break;
-    }
-    case 205: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft, "##t", I.editorWindow.c_str())) return;
-        if (!check("hydraulic_invalid_fluid_draft_preserved", draft == I.edited, draft)) return;
-        if (++I.fidelityCase < 7) siGo(201);
-        else {
-            st.simManager->handleCommand(st, "sim_hyd_hose");
-            siGo(210);
+        for (int c = 0; c < 7; ++c) {
+            auto edited = I.before;
+            edited["fluid"][keys[c]] = bad[c];
+            const std::string expected = std::string("Fluid: ") + labels[c] +
+                (c == 6 ? " must be from 0 to less than 0.2." : " must be above zero.");
+            std::string error;
+            const bool accepted = hp.configureSimulation(st, edited, error);
+            if (!check("hydraulic_modeled_fluid_invalid_apply_atomic_with_error",
+                       !accepted && error == expected && hp.lastError() == error &&
+                           hp.simulationDefinition() == I.before,
+                       {{"error", error}, {"native_setup", hp.simulationDefinition()}})) return;
         }
+        siNext(); break;
+    }
+    case 202: {
+        if (!siExpand("More simulation settings", "Open the advanced hydraulic simulation settings")) return;
+        if (siSetting(("/initial/" + I.hose + "/pressure_bar").c_str(), "-5")) siNext();
         break;
+    }
+    case 203: {
+        auto& hp = st.simManager->hydraulic();
+        const auto* refused = shotItem("Undo edit");
+        if (!refused) { shotScrollTo("Undo edit"); return; }
+        if (!check("hydraulic_start_pressure_refused_atomically", hp.simulationDefinition() == I.before,
+                   {{"native_setup", hp.simulationDefinition()},
+                    {"rendered_items", ui::audit::observedItems()}})) return;
+        if (siFocusDraft(("/initial/" + I.hose + "/pressure_bar").c_str())) siNext();
+        break;
+    }
+    case 204: {
+        std::string draft;
+        if (!siReadText(draft, ("/initial/" + I.hose + "/pressure_bar").c_str())) return;
+        if (!check("hydraulic_invalid_draft_preserved", draft == "-5", draft)) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Go back to the stored start pressure");
+        siNext(); break;
+    }
+    case 205:
+        if (siSetting("/fluid/remark", "edited by a person")) siNext();
+        break;
+    case 206: {
+        auto expected = I.before;
+        expected["fluid"]["remark"] = "edited by a person";
+        const auto current = st.simManager->hydraulic().simulationDefinition();
+        if (!check("hydraulic_unknown_setting_edited_and_rest_untouched", current == expected, current)) return;
+        st.simManager->handleCommand(st, "sim_hyd_hose");
+        siGo(210); break;
     }
     case 210:
     case 217: {
@@ -2846,7 +3215,7 @@ void simInteractiveTick(AppState& st) {
                 target = &item; break;
             }
         if (!target || !target->value("visible", false)) {
-            shotScrollTo("##kit_rowhit", windowName.c_str(), true);
+            shotScrollTo("##kit_rowhit", windowName.c_str(), true, target);
             return;
         }
         I.report["actions"].push_back({{"action", "Locate exact drag-created hose list row"},
@@ -2858,21 +3227,25 @@ void simInteractiveTick(AppState& st) {
             "Select the same hose to restore positive handoff geometry");
         siNext(); break;
     }
-    case 211: {
-        if (!siExpand("Advanced hose parameters", "Expand original gesture-created hose JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
+    case 211:
+        if (!siExpand("More hose settings", "Open the gesture-created hose's advanced settings")) return;
+        if (siSetting("/wall_bulk_modulus_bar", "0")) siNext();
+        break;
+    case 212: {
+        if (!shotItem("Undo edit")) { shotScrollTo("Undo edit"); return; }
+        bool untouched = false;
         for (const auto& hose : st.simManager->hydraulic().circuit()["hoses"])
-            if (hose.value("id", std::string()) == I.hose) I.edited = hose;
-        I.edited["length_mm"] = 0.0;
+            untouched |= hose.value("id", std::string()) == I.hose && !hose.contains("wall_bulk_modulus_bar");
+        if (!check("hydraulic_zero_wall_stiffness_refused", untouched,
+                   st.simManager->hydraulic().circuit()["hoses"])) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Go back to a rigid hose wall");
         siNext(); break;
     }
-    case 212:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
     case 213:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply exact zero native hose length");
-        siNext(); break;
+        if (I.textPhase == 0 && !siField("len", p)) return;
+        if (siType("0", p, true, "Type a zero length for the gesture-created hose")) siNext();
+        break;
     case 214: {
         auto& hp = st.simManager->hydraulic();
         nlohmann::json stored;
@@ -2914,37 +3287,43 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 218:
-        if (!siExpand("Advanced hose parameters", "Reopen exact hose JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
-        I.edited["length_mm"] = 1000.0;
-        siNext(); break;
-    case 219:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
+        if (I.textPhase == 0 && !siField("len", p)) return;
+        if (siType("1000", p, true, "Restore the hose length for the handoff")) siNext();
         break;
-    case 220:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply positive-length handoff geometry without changing endpoints");
-        siNext(); break;
-    case 221:
+    case 219: {
+        bool restored = false;
+        for (const auto& hose : st.simManager->hydraulic().circuit()["hoses"])
+            restored |= hose.value("id", std::string()) == I.hose && hose.value("length_mm", -1.0) == 1000.0;
+        if (!check("hydraulic_hose_length_restored", restored, st.simManager->hydraulic().circuit()["hoses"])) return;
         st.simManager->handleCommand(st, "sim_hyd_piping");
         I.edited = st.simManager->hydraulic().handoffDefinition();
         I.edited["supply_pressure_bar"] = 160.0;
         I.edited["flow_lpm"] = 20.0;
+        I.edited["load_pressure_bar"] = 5.0;
+        I.edited["native_note"] = {{"authored", true}};
+        std::string error;
+        if (!st.simManager->hydraulic().configureHandoff(st, I.edited, error)) {
+            siFail("hydraulic_handoff_fixture", error); return;
+        }
+        siNext(); break;
+    }
+    case 220:
+        if (I.textPhase == 0 && !siField("load", p)) return;
+        if (siType("0", p, true, "Type an explicit zero load pressure")) siNext();
+        break;
+    case 221:
+        if (I.textPhase == 0 && !siField("tol", p)) return;
+        if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
+        break;
+    case 222:
+        if (!siExpand("Hose and oil details", "Open the hose and oil details")) return;
+        if (siSetting("/default_length_mm", "1200")) siNext();
+        break;
+    case 223:
         I.edited["load_pressure_bar"] = 0.0;
         I.edited["tolerance_pct"] = 0.0;
-        I.edited["native_note"] = {{"authored", true}};
-        siNext(); break;
-    case 222:
-        if (!siExpand("Advanced piping handoff parameters", "Expand exact native handoff parameters")) return;
-        if (!siNativeEditor("Apply JSON")) return;
-        siNext(); break;
-    case 223:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 224:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply explicit zero load-pressure presence and zero verification tolerance");
-        siNext(); break;
+        I.edited["default_length_mm"] = 1200.0;
+        siGo(225); break;
     case 225: {
         auto& hp = st.simManager->hydraulic();
         nlohmann::json stored;
@@ -2994,7 +3373,6 @@ void simInteractiveTick(AppState& st) {
         siGo(250); break;
     case 250:
         st.simManager->handleCommand(st, "sim_piping_solve");
-        if (!siPipingEditor()) return;
         I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Solve);
         I.edited = I.pipeBase;
         I.edited["network_type"] = I.fidelityCase == 2 ? "gas" : "liquid";
@@ -3010,13 +3388,15 @@ void simInteractiveTick(AppState& st) {
             }
         }
         siNext(); break;
-    case 251:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 252:
-        if (!siSeek("Apply parameters", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply exact native piping fluid aliases and Celsius/Kelvin precedence");
-        siNext(); break;
+    case 251: {
+        // Which of T and T_C a fluid is written with is an agent's choice; the form shows one temperature.
+        std::string error;
+        if (!st.simManager->piping().configureSetup(st, ui::PipingPanel::Form::Solve, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("piping_fluid_setup", error);
+            return;
+        }
+        siGo(253); break;
+    }
     case 253: {
         auto& pp = st.simManager->piping();
         nlohmann::json stored;
@@ -3123,8 +3503,8 @@ void simInteractiveTick(AppState& st) {
         siGo(270); break;
     }
     case 270: {
-        if (!siPipingEditor()) return;
         auto& pp = st.simManager->piping();
+        if (pp.busy()) return;
         I.before = pp.setupDefinition(ui::PipingPanel::Form::Flow);
         I.edited = I.before;
         const auto& run = pp.network()["runs"][0];
@@ -3147,25 +3527,26 @@ void simInteractiveTick(AppState& st) {
         }
         siNext(); break;
     }
-    case 271:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 272:
-        if (!siSeek("Apply parameters", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply real native CFD draft to exercise null rate and paired custom fluid semantics");
-        siNext(); break;
+    case 271: {
+        std::string error;
+        const bool accepted = st.simManager->piping().configureSetup(st, ui::PipingPanel::Form::Flow, I.edited, error);
+        I.report["piping_cfd_setup_reply"] = {{"case", I.fidelityCase}, {"accepted", accepted}, {"error", error}};
+        siGo(273); break;
+    }
     case 273: {
         auto& pp = st.simManager->piping();
         const bool accepted = I.fidelityCase == 3 || I.fidelityCase == 4;
-        const char* error = I.fidelityCase == 0 ? "CFD needs exactly one non-null finite positive velocity or flow." :
-                                                "Custom CFD density and viscosity must both be finite positive numbers.";
-        if (!accepted && !siSeek(error, p)) return;
+        const std::string expected = accepted ? "" :
+            I.fidelityCase == 0 ? "Enter either a mean velocity or a flow, above zero." :
+                                  "A custom fluid needs both density and viscosity, above zero.";
         const auto current = pp.setupDefinition(ui::PipingPanel::Form::Flow);
         if (!check(accepted ? "piping_cfd_paired_custom_or_lone_null_applied" :
                              "piping_cfd_null_rate_or_unpaired_custom_refused_atomically",
-                   accepted ? current == I.edited : current == I.before,
-                   {{"case", I.fidelityCase}, {"draft", I.edited}, {"native_setup", current},
-                    {"rendered_items", ui::audit::observedItems()}})) return;
+                   (accepted ? current == I.edited : current == I.before) &&
+                       I.report["piping_cfd_setup_reply"]["accepted"] == accepted &&
+                       I.report["piping_cfd_setup_reply"]["error"] == expected,
+                   {{"reply", I.report["piping_cfd_setup_reply"]}, {"draft", I.edited},
+                    {"native_setup", current}})) return;
         if (accepted) {
             nlohmann::json listed, persisted;
             std::string error;
@@ -3188,16 +3569,39 @@ void simInteractiveTick(AppState& st) {
             }
             if (!check("piping_cfd_nullable_rate_and_custom_pair_native_persistence", exact, persisted)) return;
         }
-        if (siFocusDraft("##t", I.editorWindow.c_str())) siNext();
+        if (++I.fidelityCase < 6) siGo(270);
+        else siNext();
         break;
     }
-    case 274: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft, "##t", I.editorWindow.c_str())) return;
-        if (!check("piping_cfd_native_editor_retains_exact_draft", draft == I.edited, draft)) return;
-        if (++I.fidelityCase < 6) siGo(270);
-        else siGo(20);
+    case 274:
+        if (!siPipingSettings()) return;
+        I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        siNext(); break;
+    case 275:
+        if (siSetting("/cells_across", "3")) siNext();
         break;
+    case 276: {
+        if (!shotItem("Undo edit")) { shotScrollTo("Undo edit"); return; }
+        const auto current = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        if (!check("piping_cfd_cells_refused_atomically", current == I.before, current)) return;
+        if (siFocusDraft("/cells_across")) siNext();
+        break;
+    }
+    case 277: {
+        std::string draft;
+        if (!siReadText(draft, "/cells_across")) return;
+        if (!check("piping_cfd_refused_draft_preserved", draft == "3", draft)) return;
+        siNext(); break;
+    }
+    case 278:
+        if (siSetting("/cells_across", "24")) siNext();
+        break;
+    case 279: {
+        auto expected = I.before;
+        expected["cells_across"] = 24;
+        const auto current = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        if (!check("piping_cfd_cells_applied_and_rest_untouched", current == expected, current)) return;
+        siGo(20); break;
     }
     case 20:
         st.simManager->handleCommand(st, "sim_piping_route");
@@ -3304,15 +3708,49 @@ void simInteractiveTick(AppState& st) {
             {"type", "flux"}, {"magnitude", 10000.0}, {"schedule", {{"duty", 0.25}, {"period_s", 0.1}}}}});
         I.edited["fineness"] = 0.2;
         I.edited["mesh_order"] = 1;
+        {
+            auto authored = I.edited; // the pulse and the frame times are entered in the form
+            authored["loads"][0].erase("schedule");
+            authored["transient"].erase("frame_times_s");
+            std::string error;
+            if (!st.simManager->configureActiveStudy(st, authored, error)) {
+                if (pipingNow() - I.stepStarted > 20.0) siFail("thermal_setup", error);
+                return;
+            }
+        }
         st.simManager->handleCommand(st, "sim_parameters");
         siGo(31); break;
+    // One field per time: add it, then type its value.
     case 31:
-        if (siWriteText(I.edited.dump(2))) siNext();
+    case 312:
+    case 314:
+        if (!siSeek("/transient/frame_times_s/add", p)) return;
+        siGesture(p, p, false, "Add a time to save");
+        siGo(I.step == 31 ? 311 : I.step + 1);
+        break;
+    case 311:
+        if (siSetting("/transient/frame_times_s/0", "0")) siNext();
+        break;
+    case 313:
+        if (siSetting("/transient/frame_times_s/1", "0.1")) siNext();
+        break;
+    case 315:
+        if (siSetting("/transient/frame_times_s/2", "0.2")) siGo(32);
         break;
     case 32:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Apply pulsed thermal schedule and exact native frame times");
-        siNext(); break;
+        if (siItem("On and off", p)) {
+            siGesture(p, p, false, "Make the heat flux switch on and off");
+            siGo(320); break;
+        }
+        if (!siSeek("/loads/0/schedule", p)) return;
+        siGesture(p, p, false, "Open the heat flux patterns");
+        return;
+    case 320:
+        if (siSetting("/loads/0/schedule/duty", "0.25")) siNext();
+        break;
+    case 321:
+        if (siSetting("/loads/0/schedule/period_s", "0.1")) siGo(33);
+        break;
     case 33: {
         const auto definition = st.simManager->activeStudyDefinition();
         if (!check("thermal_native_editor_applied", definition.value("transient", nlohmann::json()) ==
@@ -3347,12 +3785,8 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 37:
-        if (siWriteText(I.edited.dump(2))) siNext();
+        if (siSetting("/loads/0/schedule/duty", "1")) siGo(39);
         break;
-    case 38:
-        if (!siSeek("Apply parameters", p)) return;
-        siGesture(p, p, false, "Change native thermal duty to continuous heating");
-        siNext(); break;
     case 39:
         if (!check("thermal_edit_invalidates_result", st.simManager->activeStudyResult().empty(),
                    st.simManager->activeStudyResult())) return;
@@ -3380,7 +3814,8 @@ void simInteractiveTick(AppState& st) {
         I.before = st.simManager->activeStudyDefinition();
         siGo(41); break;
     case 41:
-        if (!siDragItems("-Y", "Drop direction preset", "Drop incoming-flow direction while retaining exact angles")) return;
+        if (!siSeek("-Y", p)) return;
+        siGesture(p, p, false, "Choose the incoming-flow direction while retaining exact angles");
         siNext(); break;
     case 42: {
         const auto definition = st.simManager->activeStudyDefinition();
@@ -3489,6 +3924,72 @@ void simInteractiveTick(AppState& st) {
         if (!check("motion_reorder_preserves_native_ranges", drivers.size() == 2 &&
                    drivers[0] == before[1] && drivers[1] == before[0], persisted)) return;
         I.capture = I.dir + "/13_motion_driver_reorder.png";
+        siNext(); break;
+    }
+    case 51:
+        if (!siSeek("Done", p)) return;
+        siGesture(p, p, false, "Close the Motion setup");
+        siNext(); break;
+    case 52:
+        if (!siSeek("Motion 1", p)) return;
+        siGesture(p, p, false, "Select the Motion study in the list");
+        siNext(); break;
+    case 53: {
+        // The row shows its icon buttons while the pointer is on it; Delete is the last one.
+        if (!siItem("Motion 1", q)) return;
+        bool shown = false;
+        for (const auto& item : ui::audit::observedItems()) {
+            if (item.value("native_label", std::string()) != "##kit_iconhit" ||
+                !item.value("visible", false)) continue;
+            const ImVec2 centre = shotPoint(item);
+            const auto& r = item["rect"];
+            if (q.y < r[1].get<float>() || q.y > r[3].get<float>() || (shown && centre.x < p.x)) continue;
+            p = centre;
+            shown = true;
+        }
+        if (!shown) return;
+        siGesture(p, p, false, "Click the study's delete icon");
+        siNext(); break;
+    }
+    case 54: {
+        if (!siSeek("Delete", p) || st.rpc.interactionBusy()) return;
+        // Another client saves the study first, so the delete lands two revisions ahead of the app.
+        nlohmann::json study, saved;
+        std::string error;
+        if (!siStudy(st, I.doc, I.study, study)) return;
+        study["metadata"]["other_client"] = "saved";
+        if (!st.worker.call("sim_study_edit", {{"doc_id", I.doc}, {"study_id", I.study}, {"study", study}},
+                            saved, error, 15000) || saved.contains("code")) {
+            siFail("motion_delete_outside_edit", error.empty() ? saved.dump() : error); return;
+        }
+        I.report["motion_delete"] = {{"shown_revision", st.docMirror.revision()},
+                                     {"saved_revision", saved.value("revision", 0)}};
+        siGesture(p, p, false, "Confirm deleting the Motion study");
+        siNext(); break;
+    }
+    case 55: {
+        nlohmann::json list, tree;
+        std::string error;
+        if (st.rpc.interactionBusy() || st.simManager->activeStudyId() == I.study) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("motion_delete", "The study is still listed.");
+            return;
+        }
+        if (!st.worker.call("sim_study_list", {{"doc_id", I.doc}}, list, error, 15000) ||
+            !st.worker.call("doc_tree", {{"doc_id", I.doc}}, tree, error, 15000)) {
+            siFail("motion_delete_read", error); return;
+        }
+        const int engine = tree.value("revision", -1);
+        if (st.docMirror.revision() != engine && pipingNow() - I.stepStarted < 20.0) return;
+        bool gone = true;
+        for (const auto& study : list.value("studies", nlohmann::json::array()))
+            gone &= study.value("id", std::string()) != I.study;
+        auto& evidence = I.report["motion_delete"];
+        evidence["engine_revision"] = engine;
+        evidence["revision"] = st.docMirror.revision();
+        if (!check("motion_delete_catches_up_with_an_edit_elsewhere",
+                   gone && st.docMirror.revision() == engine &&
+                   engine >= evidence["shown_revision"].get<int>() + 2, evidence)) return;
+        I.capture = I.dir + "/14_motion_deleted.png";
         I.report["ok"] = true;
         I.report["seconds"] = pipingNow() - I.started;
         I.done = true;

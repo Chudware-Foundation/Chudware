@@ -594,6 +594,7 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
                                    {"max_disp_mm", p.maxDispMm}, {"global_eta", p.globalEta}});
     }
   }
+  if (!s.warnings.empty()) result["warnings"] = s.warnings;
   if (!s.solverNotes.empty()) result["solver_notes"] = s.solverNotes;
   sim::exportReport(st, study, result, probes, plots);
 }
@@ -1052,119 +1053,6 @@ bool validateParameterTypes(const nlohmann::json& candidate, const nlohmann::jso
         return false;
   return true;
 }
-int resizeParameterText(ImGuiInputTextCallbackData* data) {
-  if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-    auto* text = static_cast<std::string*>(data->UserData);
-    text->resize(static_cast<std::size_t>(data->BufTextLen));
-    data->Buf = text->data();
-  }
-  return 0;
-}
-
-// Study fields are mostly `float`; widened to double they print as float noise
-// ("0.050000000745"). Show such a value as the shortest decimal that reads back
-// as the same float. Values a float cannot hold exactly are true doubles: kept.
-double tidyFloat(double v) {
-  const float f = static_cast<float>(v);
-  if (!std::isfinite(v) || static_cast<double>(f) != v) return v;
-  char buf[32];
-  for (int digits = 1; digits <= 9; ++digits) {
-    std::snprintf(buf, sizeof(buf), "%.*g", digits, static_cast<double>(f));
-    if (std::strtof(buf, nullptr) == f) return std::strtod(buf, nullptr);
-  }
-  return v;
-}
-
-void tidyFloats(nlohmann::json& j) {
-  if (j.is_number_float()) j = tidyFloat(j.get<double>());
-  else if (j.is_structured())
-    for (auto& child : j) tidyFloats(child);
-}
-
-// Undo tidyFloats on an applied draft: a number the user left as displayed gets
-// its exact stored value back, so applying an untouched draft changes nothing.
-void restoreExactFloats(nlohmann::json& draft, const nlohmann::json& base) {
-  if (draft.is_number_float() && base.is_number_float()) {
-    if (tidyFloat(base.get<double>()) == draft.get<double>()) draft = base;
-  } else if (draft.is_object() && base.is_object()) {
-    for (auto it = draft.begin(); it != draft.end(); ++it)
-      if (base.contains(it.key())) restoreExactFloats(it.value(), base[it.key()]);
-  } else if (draft.is_array() && base.is_array() && draft.size() == base.size()) {
-    for (std::size_t i = 0; i < draft.size(); ++i) restoreExactFloats(draft[i], base[i]);
-  }
-}
-
-// The parameter editor shows a study only the settings its kind uses: the typed
-// record carries every kind's block (flow, fatigue, motion, adv...), which reads
-// as noise on, say, a Buckling study. Hidden values are kept and restored on apply.
-bool parameterKeyShown(StudyType type, const std::string& key) {
-  using T = StudyType;
-  if (key == "flow") return isFlowFamily(type);
-  if (key == "fatigue") return type == T::Fatigue;
-  if (key == "motion") return type == T::Motion;
-  if (key == "criterion") return isStaticFamily(type);
-  if (key.rfind("adapt_", 0) == 0) return type == T::Static;
-  if (key == "n_modes")
-    return type == T::Modal || type == T::Buckling || type == T::FreqResponse;
-  if (key.rfind("mesh_", 0) == 0 || key == "learned_advisor" || key == "advisor_max_dof")
-    return type != T::Motion;
-  return true;
-}
-
-// Which "adv" sub-keys belong to a study kind (empty prefix: none of them).
-const char* advPrefixFor(StudyType type) {
-  using T = StudyType;
-  switch (type) {
-  case T::FreqResponse: return "fr_";
-  case T::ThermalFea: return "therm_";
-  default: return "";
-  }
-}
-
-// The study kind a definition belongs to, read exactly as studyFromJson does.
-StudyType parameterViewType(const nlohmann::json& definition) {
-  return definition.is_object()
-             ? studyTypeFromKey(definition.value("type", std::string("static")))
-             : StudyType::Static;
-}
-
-// Put back everything the editor view left out (and the user therefore never saw),
-// so applying the shown subset cannot drop another kind's stored settings.
-void restoreHiddenParameters(nlohmann::json& draft, const nlohmann::json& full) {
-  if (parameterViewType(full) == StudyType::Topology || !draft.is_object() || !full.is_object())
-    return;
-  const nlohmann::json view = SimManager::parameterEditorView(full);
-  for (auto it = full.begin(); it != full.end(); ++it) {
-    if (it.key() == "adv" && it->is_object() && view.contains("adv")) {
-      if (!draft.contains("adv") || !draft["adv"].is_object()) continue;
-      for (auto sub = it->begin(); sub != it->end(); ++sub)
-        if (!view["adv"].contains(sub.key()) && !draft["adv"].contains(sub.key()))
-          draft["adv"][sub.key()] = sub.value();
-    } else if (!view.contains(it.key()) && !draft.contains(it.key())) {
-      draft[it.key()] = it.value();
-    }
-  }
-}
-}
-
-nlohmann::json SimManager::parameterEditorView(const nlohmann::json& definition) {
-  const StudyType type = parameterViewType(definition);
-  nlohmann::json view = definition;
-  if (type != StudyType::Topology && view.is_object()) {
-    for (auto it = definition.begin(); it != definition.end(); ++it)
-      if (!parameterKeyShown(type, it.key())) view.erase(it.key());
-    if (view.contains("adv") && view["adv"].is_object()) {
-      const std::string prefix = advPrefixFor(type);
-      nlohmann::json adv = nlohmann::json::object();
-      if (!prefix.empty())
-        for (auto it = view["adv"].begin(); it != view["adv"].end(); ++it)
-          if (it.key().rfind(prefix, 0) == 0) adv[it.key()] = it.value();
-      if (adv.empty()) view.erase("adv");
-      else view["adv"] = std::move(adv);
-    }
-  }
-  tidyFloats(view);
-  return view;
 }
 
 bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candidate,
@@ -1176,7 +1064,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   if (st.rpc.interactionBusy() || runUi().running || motionRun_ || prepInFlight_ || meshPreviewPending_) {
     error = "Wait for the current simulation or engine request before editing setup."; return false;
   }
-  if (!candidate.is_object()) { error = "The study definition must be a JSON object."; return false; }
+  if (!candidate.is_object()) { error = "The study settings could not be read."; return false; }
   Study& current = studies_[sel_];
   const auto before = studyToJson(current);
   auto definition = candidate;
@@ -1206,11 +1094,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                                  definition["mesh_order"] != before["mesh_order"];
     const bool aliasEdited = !before.contains("order") || definition["order"] != before["order"];
     if (canonicalEdited == aliasEdited) {
-      error = "/mesh_order and /order conflict; give both the same element order. Current: mesh_order=" +
-              (before.contains("mesh_order") ? before["mesh_order"].dump() : "unset") +
-              ", order=" + (before.contains("order") ? before["order"].dump() : "unset") +
-              "; draft: mesh_order=" + definition["mesh_order"].dump() +
-              ", order=" + definition["order"].dump() + ".";
+      error = "The element order was given twice with different values. Choose it once.";
       return false;
     }
     if (canonicalEdited) definition["order"] = definition["mesh_order"];
@@ -1367,99 +1251,6 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   return true;
 }
 
-void SimManager::drawParameterEditor(AppState& st, Study& s) {
-  if (parameterDocId_ != st.docMirror.docId() || parameterStudyId_ != s.id) {
-    parameterDocId_ = st.docMirror.docId();
-    parameterStudyId_ = s.id;
-    parameterBase_ = nlohmann::json();
-    parameterBaseText_.clear();
-    parameterDraft_.clear();
-    parameterError_.clear();
-    parameterDraftDirty_ = false;
-    parameterStale_ = false;
-    parameterWasVisible_ = false;
-  }
-  if (takeFocus("sim_parameters")) parameterEditorOpen_ = true;
-  const bool body = kit::cardBegin("sim_parameters", "Advanced parameters", nullptr,
-                                    &parameterEditorOpen_);
-  if (body) {
-    const auto reload = [&](nlohmann::json current) {
-      parameterBase_ = std::move(current);
-      // The text shows this study kind's settings only, with float noise removed; Apply
-      // restores the hidden settings and exact stored values (restoreHiddenParameters /
-      // restoreExactFloats), so an untouched draft round-trips unchanged.
-      parameterBaseText_ = parameterEditorView(parameterBase_).dump(2);
-      parameterDraft_ = parameterBaseText_;
-      parameterDraftDirty_ = false;
-      parameterError_.clear();
-      parameterStale_ = false;
-      parameterSeenGeneration_ = parameterSourceGeneration_;
-      parameterSeenRevision_ = (long)st.docMirror.revision();
-      parameterSeenMaterial_ = s.materialKey;
-      parameterSeenSummary_ = s.summary;
-      // InputText keeps an active buffer of its own: a clean native refresh must also reload it.
-      ++parameterInputGeneration_;
-    };
-    const bool sourceChanged = !parameterWasVisible_ || parameterBase_.is_null() ||
-        parameterSeenGeneration_ != parameterSourceGeneration_ ||
-        parameterSeenRevision_ != (long)st.docMirror.revision() ||
-        parameterSeenMaterial_ != s.materialKey || parameterSeenSummary_ != s.summary;
-    // Non-editing refreshes follow native setup once, not on every rendered frame. User edits
-    // alone pin the baseline; dirty drafts survive collapse/reopen and concurrent setup edits.
-    if (sourceChanged || (parameterStale_ && !parameterDraftDirty_)) {
-      auto current = studyToJson(s);
-      parameterStale_ = current != parameterBase_;
-      parameterSeenGeneration_ = parameterSourceGeneration_;
-      parameterSeenRevision_ = (long)st.docMirror.revision();
-      parameterSeenMaterial_ = s.materialKey;
-      parameterSeenSummary_ = s.summary;
-      if (parameterBase_.is_null() || (!parameterDraftDirty_ && parameterStale_))
-        reload(std::move(current));
-    }
-    kit::dimText("Every setting this study saves, as editable JSON. Units follow the key "
-                 "names (for example _mm, _mpa). Settings that only other study types use "
-                 "are hidden. Apply checks your edits before saving; the study's ID, type "
-                 "and results cannot be changed here.");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::PushID(parameterInputGeneration_);
-    if (ImGui::InputTextMultiline("##sim_parameter_json", parameterDraft_.data(),
-                                 parameterDraft_.capacity() + 1,
-                                 ImVec2(-1.0f, ImGui::GetFrameHeightWithSpacing() * 10),
-                                 ImGuiInputTextFlags_CallbackResize, resizeParameterText, &parameterDraft_))
-      parameterDraftDirty_ = parameterDraft_ != parameterBaseText_;
-    ImGui::PopID();
-    const bool busy = st.rpc.interactionBusy() || runUi().running || motionRun_ || prepInFlight_;
-    if (parameterStale_ && parameterDraftDirty_)
-      kit::inlineStatus("Setup changed while this draft was open. Revert to reload current parameters.",
-                        kit::Tone::Err);
-    else if (!parameterError_.empty())
-      kit::inlineStatus(parameterError_.c_str(), kit::Tone::Err);
-    ImGui::PushID("sim_parameters_apply");
-    if (kit::primaryButton("Apply parameters", !busy,
-                            "Wait for the current simulation or engine request.")) {
-      auto draft = nlohmann::json::parse(parameterDraft_, nullptr, false);
-      if (draft.is_discarded()) {
-        try { draft = nlohmann::json::parse(parameterDraft_); }
-        catch (const nlohmann::json::exception& e) { parameterError_ = e.what(); }
-      } else if (studyToJson(s) != parameterBase_) {
-        parameterStale_ = true;
-        parameterError_.clear();
-      } else {
-        restoreHiddenParameters(draft, parameterBase_);
-        restoreExactFloats(draft, parameterBase_);
-        if (configureActiveStudy(st, draft, parameterError_)) reload(studyToJson(s));
-      }
-    }
-    ImGui::PopID();
-    ImGui::PushID("sim_parameters_revert");
-    if (kit::secondaryButton("Revert"))
-      reload(studyToJson(s));
-    ImGui::PopID();
-  }
-  parameterWasVisible_ = body;
-  kit::cardEnd();
-}
-
 // ---------------------------------------------------------------- refresh /
 // mirror
 
@@ -1614,6 +1405,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.cpMax = p.cpMax;
           s.vmaxMps = p.vmaxMps;
           s.flowFields = p.flowFields;
+          s.warnings = p.warnings;
           s.solverNotes = p.solverNotes;
           if (!p.summary.empty())
             s.summary = p.summary;
@@ -2611,6 +2403,7 @@ void SimManager::probeCaps(AppState &st) {
         } else {
           caps_.clear();
           capsStatus_ = -1;
+          capsRetryT_ = ImGui::GetTime() + 15.0;
         }
       },
       8000);
@@ -2647,9 +2440,9 @@ void SimManager::probeFwStatus(AppState &st) {
                               "error",
                               r.result.value(
                                   "message",
-                                  r.err.empty() ? "fw_status unavailable"
+                                  r.err.empty() ? "The firmware tools did not answer."
                                                 : r.err))
-                        : (r.err.empty() ? "fw_status unavailable" : r.err);
+                        : (r.err.empty() ? "The firmware tools did not answer." : r.err);
           return;
         }
         fwStatus_ = 1;
@@ -2660,7 +2453,7 @@ void SimManager::probeFwStatus(AppState &st) {
         }
         if (!fwCanEmulate_)
           fwHint_ = chudware::platform::toolNotReady("The firmware emulator",
-                    "Emulation unavailable: install Renode (preferred) or qemu-system-arm.");
+                    "Renode or QEMU is needed to run firmware here.");
       },
       8000);
   // Project list for the emulation panel + picker disclosure

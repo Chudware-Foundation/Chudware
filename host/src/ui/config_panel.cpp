@@ -18,6 +18,7 @@
 #include "../core/doc_mirror.h"
 #include "../ui_theme.h"   // ui::uiScale
 #include "property_manager.h"   // pmFormatDim — match the rest of the UI's dim formatting
+#include "settings_model.h"
 
 namespace ui {
 
@@ -37,12 +38,12 @@ static std::string formatOverrideValue(AppState& st, const nlohmann::json& v) {
         auto it = v.find("value");
         if (it != v.end() && it->is_number())
             return pmFormatDim(it->get<double>(), st.ips());
-        if (it != v.end()) return it->dump();
-        return v.dump();
+        if (it != v.end()) return ui::form::inlineText(*it);
+        return ui::form::inlineText(v);
     }
     if (v.is_number()) return pmFormatDim(v.get<double>(), st.ips());
     if (v.is_string()) return v.get<std::string>();
-    return v.dump();
+    return ui::form::inlineText(v);
 }
 
 // True when the active document is a part/asm we can show configs for (not a drawing tab, not the

@@ -47,6 +47,12 @@
 
 namespace ui {
 namespace kit {
+namespace detail {   // fitting labels to their line; defined with elide() below
+std::string wrapWords(const char* text, float maxW);
+float lineRoom();
+float placeOnLine(float width);
+}
+
 namespace {
 
 // ---- dp vs. scaled pixels ---------------------------------------------------------------------
@@ -91,6 +97,7 @@ constexpr float kMarqueeFrac    = 0.28f;   // indeterminate bar segment, fractio
 constexpr float kGlyphRadiusFrac= 0.30f;   // status-mark radius as a fraction of its glyph cell
 constexpr float kIconFillFrac   = 0.78f;   // icon-button glyph, at least this fraction of the button
 constexpr float kKeyColMaxFrac  = 0.55f;   // a key/value row's key column never exceeds this of the row
+constexpr float kProgressCapFrac= 0.75f;   // a progress bar's caption leaves the bar at least the rest
 constexpr float kSettled        = 0.004f;  // below this a tween is visually done
 
 // ---- palette plumbing ----------------------------------------------------------------------------
@@ -199,6 +206,7 @@ void drawThumb(ImDrawList* dl, ImTextureID tex, ImVec2 a, ImVec2 b) {
 struct ChipGeom {
     float  w = 0.0f, h = 0.0f, padX = 0.0f, padY = 0.0f, gap = 0.0f, dotR = 0.0f;
     ImVec2 textSize = ImVec2(0.0f, 0.0f);
+    bool   cut = false;   // the label was shortened to fit its line
 };
 
 ChipGeom chipGeom(const char* label, bool withDot) {
@@ -211,6 +219,34 @@ ChipGeom chipGeom(const char* label, bool withDot) {
     g.h        = g.textSize.y + g.padY * 2.0f;
     g.w        = g.padX * 2.0f + g.textSize.x + (withDot ? (g.dotR * 2.0f + g.gap) : 0.0f);
     return g;
+}
+
+// The chip that fits the cursor's line, and the label it shows.
+ChipGeom fitChip(const char* label, bool withDot, std::string* shown) {
+    ChipGeom    g = chipGeom(label, withDot);
+    const float room = detail::placeOnLine(g.w);
+    shown->assign(label, ImGui::FindRenderedTextEnd(label));
+    if (g.w > room) {
+        const std::string full = *shown;
+        *shown = elide(full.c_str(), room - (g.w - g.textSize.x));
+        g.cut  = *shown != full;
+        g.w   -= g.textSize.x;
+        g.textSize.x = ImGui::CalcTextSize(shown->c_str()).x;
+        g.w   += g.textSize.x;
+    }
+    return g;
+}
+
+// ---- fitting labels ---------------------------------------------------------------------------
+// Hover text of a widget that may have shortened its label: the full label, then the caller's tip.
+void labelTooltip(bool cut, const char* label, const char* tip) {
+    if (!cut) {
+        kitTooltip(tip);
+        return;
+    }
+    std::string both(label, ImGui::FindRenderedTextEnd(label));
+    if (tip && tip[0]) both.append("\n\n").append(tip);
+    kitTooltip(both.c_str());
 }
 
 // ---- buttons --------------------------------------------------------------------------------
@@ -232,8 +268,19 @@ ImDrawListSplitter& buttonSplitter() {
 bool kitButton(const char* label, bool enabled, const char* disabledReason, const ImVec2& size,
                const ImVec4& base, const ImVec4& hovered, const ImVec4& active,
                const ImVec4& text, const ImVec4& edge) {
+    const char* lab = label ? label : "";
     ImVec2 sz = size;
     if (sz.y <= 0.0f) sz.y = ImGui::GetFrameHeight();
+    const float framePad = ImGui::GetStyle().FramePadding.x;
+    const float textW    = ImGui::CalcTextSize(lab, nullptr, true).x;
+    const float needW    = textW + framePad * 2.0f;
+    if (sz.x == 0.0f) {
+        const float room = detail::placeOnLine(needW);
+        if (needW > room) sz.x = room;
+    }
+    // Side padding gives way first; then the label is shortened and hovering shows all of it.
+    const float labMax = ImGui::CalcItemSize(sz, needW, sz.y).x - framePad;
+    const bool  cut    = textW > labMax;
 
     ImDrawList*         dl    = ImGui::GetWindowDrawList();
     ImDrawListSplitter& split = buttonSplitter();
@@ -244,13 +291,14 @@ bool kitButton(const char* label, bool enabled, const char* disabledReason, cons
     ImGui::PushStyleColor(ImGuiCol_Button,        clear);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, clear);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  clear);
-    ImGui::PushStyleColor(ImGuiCol_Text,          enabled ? text : roleVec(palette.textDim));
+    const ImVec4 ink = enabled ? text : roleVec(palette.textDim);
+    ImGui::PushStyleColor(ImGuiCol_Text, cut ? ImVec4(ink.x, ink.y, ink.z, 0.0f) : ink);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,   chipRound());
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 
     // The disabled ITEM flag (not BeginDisabled) blocks presses without the global alpha.
     if (!enabled) ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-    bool       pressed = ImGui::Button(label ? label : "", sz);
+    bool       pressed = ImGui::Button(lab, sz);
     const bool hov     = enabled && ImGui::IsItemHovered();
     const bool held    = enabled && ImGui::IsItemActive();
     const ImGuiID iid  = ImGui::GetItemID();
@@ -261,7 +309,16 @@ bool kitButton(const char* label, bool enabled, const char* disabledReason, cons
         pressed = false;
         // Disabled items do not report hover normally; AllowWhenDisabled is what makes the
         // explanation reachable at all.
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) kitTooltip(disabledReason);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) labelTooltip(cut, lab, disabledReason);
+    } else if (cut && hov) {
+        labelTooltip(true, lab, nullptr);
+    }
+    if (cut) {
+        const std::string full(lab, ImGui::FindRenderedTextEnd(lab));
+        const std::string shown = elide(full.c_str(), labMax);
+        const ImVec2      ts    = ImGui::CalcTextSize(shown.c_str());
+        dl->AddText(ImVec2(a.x + (b.x - a.x - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f),
+                    ImGui::GetColorU32(ink), shown.c_str());
     }
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
@@ -361,6 +418,8 @@ struct CardFrame {
     float         tint[3]      = {0.0f, 0.0f, 0.0f};
     ImGuiStorage* store        = nullptr;   // PARENT window's storage (survives the child)
     ImGuiID       bodyKey      = 0;
+    ImGuiID       rightKey     = 0;         // width cardHeaderRight() asked for, kept for next frame
+    float         rightW       = 0.0f;
 };
 std::vector<CardFrame> g_cards;
 
@@ -508,6 +567,8 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
     const float   t       = canCollapse ? anim::toward(animId, isOpen ? 1.0f : 0.0f, anim::kBase)
                                         : 1.0f;
     const float   bodyH   = store->GetFloat(bodyKey, 0.0f);
+    const ImGuiID rightKey = ImGui::GetID("##kit_card_right");
+    const float   rightW   = store->GetFloat(rightKey, 0.0f);
     const bool    animating = canCollapse && t > kSettled && t < 1.0f - kSettled;
 
     const float txtH       = ImGui::GetTextLineHeight();
@@ -550,6 +611,9 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
         // the card is exactly as tall as what it actually draws.
         cw->ContentRegionRect.Max.y = cw->DC.CursorPos.y;
     }
+    // A child window starts with text wrapping off, whatever its parent pushed. Prose in a card
+    // wraps at the card's edge; without this the card slices it off.
+    ImGui::PushTextWrapPos(0.0f);
     // Content draws on channel 1; cardEnd paints the wash behind it on channel 0 once the height
     // is final. Split + merge are unconditional and paired.
     ImGui::GetWindowDrawList()->ChannelsSplit(2);
@@ -566,6 +630,7 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
     f.animating    = animating;
     f.store        = store;
     f.bodyKey      = bodyKey;
+    f.rightKey     = rightKey;
     if (tint) {
         f.hasTint = true;
         f.tint[0] = tint[0];
@@ -591,8 +656,8 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
             ImGui::GetItemID(), title ? title : "",
             GImGui->LastItemData.StatusFlags | ImGuiItemStatusFlags_Openable |
                 (isOpen ? ImGuiItemStatusFlags_Opened : 0));
-    const float hv = anim::toward(ImGui::GetID("##kit_card_hv"),
-                                  ImGui::IsItemHovered() ? 1.0f : 0.0f, anim::kFast);
+    const bool  headHovered = ImGui::IsItemHovered();
+    const float hv = anim::toward(ImGui::GetID("##kit_card_hv"), headHovered ? 1.0f : 0.0f, anim::kFast);
     g_cards.back().hover = hv;
 
     float       x    = rowMin.x;
@@ -608,8 +673,11 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
         x += iconSz + gap;
     }
     if (title && title[0]) {
-        const std::string lab = elide(title, ImMax(f.contentRight - x, ui::metrics::stroke(1.0f)));
+        // The title gives way to the widgets on its right, not the other way round.
+        const float titleR = f.contentRight - (rightW > 0.0f ? rightW + gap : 0.0f);
+        const std::string lab = elide(title, ImMax(titleR - x, ImGui::GetFontSize() * 2.0f));
         dl->AddText(ImVec2(x, rowMin.y + (rowH - txtH) * 0.5f), roleU32(palette.text), lab.c_str());
+        if (headHovered && lab != title) kitTooltip(title);
         x += ImGui::CalcTextSize(lab.c_str()).x;
     }
     g_cards.back().headerEndX = x + gap;
@@ -644,6 +712,9 @@ void cardEnd() {
         const float body = sz.y - (f.padYUsed * 2.0f + f.headerBlockH);
         f.store->SetFloat(f.bodyKey, body > 0.0f ? body : 0.0f);
     }
+    if (f.store) f.store->SetFloat(f.rightKey, f.rightW);
+
+    ImGui::PopTextWrapPos();
 
     ImGui::EndChild();
     ImGui::PopStyleVar(f.styleVars);
@@ -654,11 +725,11 @@ void cardEnd() {
 
 void cardHeaderRight(float widgetsWidth) {
     if (g_cards.empty()) return;
-    const CardFrame& f = g_cards.back();
-    float            x = f.contentRight - widgetsWidth;
+    CardFrame& f = g_cards.back();
+    f.rightW     = widgetsWidth;   // the title leaves this much room from the next frame on
+    float x      = f.contentRight - widgetsWidth;
     // Floor at the end of the TITLE, not at the content edge: clamping to contentLeft when the
-    // widget is wider than the free space parks the chip on top of the title. Overflowing right
-    // (and being clipped by the card) is strictly better than overlap.
+    // widget is wider than the free space parks the chip on top of the title.
     const float floorX = f.headerEndX > 0.0f ? f.headerEndX : f.contentLeft;
     if (x < floorX) x = floorX;
     if (f.hasHeader) ImGui::SameLine(0.0f, 0.0f);
@@ -687,12 +758,14 @@ void sectionHeader(const char* label, const char* icon, const char* trailing, in
 
     // Accent label, and deliberately NO underline rule: the PLM hub removed it because it read as
     // clutter beside the boxed glass panels, and that decision is now the app-wide one.
-    const std::string lab = elide(label, ImMax(rowMin.x + rowW - x, ui::metrics::stroke(1.0f)));
+    const std::string c      = count >= 0 ? fmtCount((long long)count) : std::string();
+    const float       countW = count >= 0 ? gap + ImGui::CalcTextSize(c.c_str()).x : 0.0f;
+    const std::string lab =
+        elide(label, ImMax(rowMin.x + rowW - countW - x, ui::metrics::stroke(1.0f)));
     dl->AddText(ImVec2(x, rowMin.y), roleU32(palette.accent), lab.c_str());
     x += ImGui::CalcTextSize(lab.c_str()).x;
 
     if (count >= 0) {
-        const std::string c = fmtCount((long long)count);
         x += gap;
         dl->AddText(ImVec2(x, rowMin.y), roleU32(palette.textDim), c.c_str());
         x += ImGui::CalcTextSize(c.c_str()).x;
@@ -706,6 +779,7 @@ void sectionHeader(const char* label, const char* icon, const char* trailing, in
     }
 
     ImGui::Dummy(ImVec2(rowW, txtH));
+    if (label && lab != label && ImGui::IsItemHovered()) kitTooltip(label);
     ImGui::Dummy(ImVec2(0.0f, headGap()));
 }
 
@@ -718,11 +792,15 @@ bool row(const char* id, const char* title, const RowStyle& style) {
     const float lineH     = ImGui::GetTextLineHeight();
     const bool  hasSecond = style.secondary && style.secondary[0];
     const float lineGap   = hasSecond ? ui::metrics::U(0.5f) : 0.0f;
-    const float contentH  = lineH + (hasSecond ? lineGap + lineH : 0.0f);
     const float pX        = padX();
     const float pY        = padY();
-    const float h         = contentH + pY * 2.0f;
     const float w         = ImMax(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
+    const std::string second = hasSecond && style.wrapSecondary
+                                   ? detail::wrapWords(style.secondary, ImMax(w - pX * 2.0f, 1.0f))
+                                   : std::string();
+    const float secondH   = second.empty() ? lineH : ImGui::CalcTextSize(second.c_str()).y;
+    const float contentH  = lineH + (hasSecond ? lineGap + secondH : 0.0f);
+    const float h         = contentH + pY * 2.0f;
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1(p0.x + w, p0.y + h);
@@ -732,6 +810,8 @@ bool row(const char* id, const char* title, const RowStyle& style) {
         ImGui::Dummy(ImVec2(w, h));
     } else {
         clicked = ImGui::InvisibleButton("##kit_rowhit", ImVec2(w, h));
+        [[maybe_unused]] ImGuiContext& g = *GImGui;
+        IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, title ? title : "", g.LastItemData.StatusFlags);
         hovered = ImGui::IsItemHovered();
     }
     paintRow(p0, p1, hovered, style.selected);
@@ -757,31 +837,41 @@ bool row(const char* id, const char* title, const RowStyle& style) {
     // Reserve the caller's action lane, then the meta column, and give the rest to the text.
     const float rightEdge = p1.x - pX - ImMax(style.actionsW, 0.0f);
     float       textRight = rightEdge;
+    bool        cut       = false;   // something on the row is shortened or left out
     if (style.meta && style.meta[0]) {
+        cut = true;
         const ImVec2 ms  = ImGui::CalcTextSize(style.meta);
         const float  mx0 = rightEdge - ms.x;
         if (mx0 > x + gap) {
             dl->AddText(ImVec2(mx0, p0.y + (h - ms.y) * 0.5f),
                         roleU32(palette.textDim, dimMul), style.meta);
             textRight = mx0 - gap;
+            cut       = false;
         }
     }
 
     const float       textW = ImMax(textRight - x, ui::metrics::stroke(1.0f));
     const std::string t1    = elide(title, textW);
+    cut = cut || (title && t1 != title);
     dl->AddText(ImVec2(x, p0.y + pY),
                 roleU32(style.disabled ? palette.textDisabled : palette.text), t1.c_str());
     if (hasSecond) {
-        const std::string t2 = elide(style.secondary, textW);
+        const std::string t2 = second.empty() ? elide(style.secondary, textW) : second;
         dl->AddText(ImVec2(x, p0.y + pY + lineH + lineGap), roleU32(palette.textDim, dimMul),
                     t2.c_str());
+        cut = cut || (second.empty() && t2 != style.secondary);
     }
 
     if (hovered) {
-        // An elided title is never left ambiguous: the caller's tooltip wins, the full title is
-        // the fallback.
-        if (style.tooltip && style.tooltip[0])            kitTooltip(style.tooltip);
-        else if (title && title[0] && t1 != title)        kitTooltip(title);
+        // Shortened text is never left ambiguous: the whole row comes first, then the caller's tip.
+        std::string tip;
+        if (cut) {
+            tip = title ? title : "";
+            if (hasSecond) tip.append("\n").append(style.secondary);
+            if (style.meta && style.meta[0]) tip.append("\n").append(style.meta);
+        }
+        if (style.tooltip && style.tooltip[0]) tip.append(tip.empty() ? "" : "\n\n").append(style.tooltip);
+        kitTooltip(tip.c_str());
     }
 
     ImGui::PopID();
@@ -821,9 +911,10 @@ void rowEnd() {
 // chips / badges
 // ==================================================================================================
 void chip(const char* label, Tone t, bool dot, const char* tooltip) {
-    const char*    lab = label ? label : "";
-    const ChipGeom g   = chipGeom(lab, dot);
-    const ImVec2   p0  = ImGui::GetCursorScreenPos();
+    const char*  lab = label ? label : "";
+    std::string  shown;
+    const ChipGeom g = fitChip(lab, dot, &shown);
+    const ImVec2 p0  = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(g.w, g.h));
     const bool hovered = ImGui::IsItemHovered();
 
@@ -839,20 +930,24 @@ void chip(const char* label, Tone t, bool dot, const char* tooltip) {
     if (dot) dl->AddCircleFilled(ImVec2(p0.x + g.padX + g.dotR, p0.y + g.h * 0.5f), g.dotR,
                                  roleU32(role));
     dl->AddText(ImVec2(p0.x + g.padX + (dot ? g.dotR * 2.0f + g.gap : 0.0f), p0.y + g.padY),
-                roleU32(role), lab, ImGui::FindRenderedTextEnd(lab));
-    if (hovered) kitTooltip(tooltip);
+                roleU32(role), shown.c_str());
+    if (hovered) labelTooltip(g.cut, lab, tooltip);
 }
 
 void valueChip(const char* label, const char* value, Tone t, const char* tooltip) {
     const char* lab  = label ? label : "";
-    const char* val  = value ? value : "";
+    const char* full = value ? value : "";
     const float pX   = ui::metrics::U(1.5f);
     const float pY   = ui::metrics::U(0.5f);
     const float gap  = ui::metrics::U(1.0f);
     const ImVec2 ls  = ImGui::CalcTextSize(lab);
-    const ImVec2 vs  = ImGui::CalcTextSize(val);
+    const float fixed = pX * 2.0f + ls.x + gap;
+    const float room  = detail::placeOnLine(fixed + ImGui::CalcTextSize(full).x);
+    // The label names the value, so the value is what shortens.
+    const std::string val = elide(full, ImMax(room - fixed, ImGui::GetFontSize() * 2.0f));
+    const ImVec2 vs  = ImGui::CalcTextSize(val.c_str());
     const float  h   = ImMax(ls.y, vs.y) + pY * 2.0f;
-    const float  w   = pX * 2.0f + ls.x + gap + vs.x;
+    const float  w   = fixed + vs.x;
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(w, h));
@@ -865,15 +960,19 @@ void valueChip(const char* label, const char* value, Tone t, const char* tooltip
     dl->AddRectFilled(p0, p1, roleU32(role, kChipFillA), rnd);
     dl->AddRect(p0, p1, roleU32(role, kChipBorderA), rnd, 0, ui::metrics::stroke(1.0f));
     dl->AddText(ImVec2(p0.x + pX, p0.y + (h - ls.y) * 0.5f), roleU32(palette.textDim), lab);
-    dl->AddText(ImVec2(p0.x + pX + ls.x + gap, p0.y + (h - vs.y) * 0.5f), roleU32(role), val);
-    if (hovered) kitTooltip(tooltip);
+    dl->AddText(ImVec2(p0.x + pX + ls.x + gap, p0.y + (h - vs.y) * 0.5f), roleU32(role), val.c_str());
+    if (hovered) {
+        const std::string both = std::string(lab) + " " + full;
+        labelTooltip(val != full, both.c_str(), tooltip);
+    }
 }
 
 bool toggleChip(const char* label, bool* on, Tone t, const char* tooltip) {
     const char* lab = label ? label : "";
     ImGui::PushID(lab);
 
-    const ChipGeom g  = chipGeom(lab, /*withDot=*/false);
+    std::string    shown;
+    const ChipGeom g  = fitChip(lab, /*withDot=*/false, &shown);
     const ImVec2   p0 = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##kit_toggle", ImVec2(g.w, g.h));
     const bool hovered = ImGui::IsItemHovered();
@@ -902,9 +1001,8 @@ bool toggleChip(const char* label, bool* on, Tone t, const char* tooltip) {
                                   (1.0f - kChipOffBorderA) * ImMax(fill, hv * 0.5f)),
                 rnd, 0, ui::metrics::stroke(1.0f));
     dl->AddText(ImVec2(p0.x + g.padX, p0.y + g.padY),
-                u32(lerpVec4(roleVec(palette.textDim), roleVec(role), fill)), lab,
-                ImGui::FindRenderedTextEnd(lab));
-    if (hovered) kitTooltip(tooltip);
+                u32(lerpVec4(roleVec(palette.textDim), roleVec(role), fill)), shown.c_str());
+    if (hovered) labelTooltip(g.cut, lab, tooltip);
 
     ImGui::PopID();
     return clicked;
@@ -996,6 +1094,7 @@ bool segmented(const char* id, const char* const* labels, int count, int* select
         for (int i = 0; i < count; ++i)
             segW = ImMax(segW, ImGui::CalcTextSize(labels[i] ? labels[i] : "").x);
         segW += pX * 2.0f;
+        segW = ImMin(segW, detail::placeOnLine(segW * (float)count) / (float)count);
     }
     segW = ImMax(segW, ui::metrics::stroke(1.0f));
     const float w = segW * (float)count;
@@ -1274,10 +1373,12 @@ void progressBar(float frac, const char* caption, Tone t, float height) {
     const float barH   = height > 0.0f ? height : ui::metrics::reProgressH();
     const bool  hasCap = caption && caption[0];
 
-    ImVec2 capSz(0.0f, 0.0f);
-    float  capGap = 0.0f;
+    ImVec2      capSz(0.0f, 0.0f);
+    float       capGap = 0.0f;
+    std::string cap;
     if (hasCap) {
-        capSz  = ImGui::CalcTextSize(caption);
+        cap    = elide(caption, availW * kProgressCapFrac);
+        capSz  = ImGui::CalcTextSize(cap.c_str());
         capGap = ui::metrics::U(1.5f);
     }
     const float rowH = ImMax(barH, capSz.y);
@@ -1287,6 +1388,7 @@ void progressBar(float frac, const char* caption, Tone t, float height) {
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(availW, rowH));
+    if (hasCap && cap != caption && ImGui::IsItemHovered()) kitTooltip(caption);
 
     ImDrawList* dl  = ImGui::GetWindowDrawList();
     const float by  = p0.y + (rowH - barH) * 0.5f;
@@ -1314,7 +1416,7 @@ void progressBar(float frac, const char* caption, Tone t, float height) {
 
     if (hasCap) {
         dl->AddText(ImVec2(p0.x + availW - capSz.x, p0.y + (rowH - capSz.y) * 0.5f),
-                    t == Tone::Neutral ? roleU32(palette.textDim) : toneU32(t), caption);
+                    t == Tone::Neutral ? roleU32(palette.textDim) : toneU32(t), cap.c_str());
     }
     ImGui::PopID();
 }
@@ -1413,6 +1515,28 @@ void dimText(const char* text) {
 }
 
 namespace detail {
+// Width a widget may take from the cursor to where its window would cut it off. Unlimited where
+// the window sizes itself to its content or scrolls sideways.
+float lineRoom() {
+    const ImGuiWindow* w = ImGui::GetCurrentWindow();
+    // ImGui sets AlwaysAutoResize on a child that fits only its height (every card), so a child's
+    // width is judged by its own flag.
+    const bool fitsWidth = (w->Flags & ImGuiWindowFlags_ChildWindow)
+                               ? (w->ChildFlags & ImGuiChildFlags_AutoResizeX) != 0
+                               : (w->Flags & ImGuiWindowFlags_AlwaysAutoResize) != 0;
+    if (fitsWidth || (w->Flags & ImGuiWindowFlags_HorizontalScrollbar) || w->AutoFitFramesX > 0) return FLT_MAX;
+    // One pixel of slack: widths measured by callers are rounded up.
+    return ImMax(ImGui::GetContentRegionAvail().x + 1.0f, ImGui::GetFrameHeight());
+}
+
+// Room for a widget `width` wide. One that follows another on the same line and does not fit
+// drops to the next line first, as words do.
+float placeOnLine(float width) {
+    const ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (w->DC.IsSameLine && !w->DC.IsSetPos && width > lineRoom()) ImGui::NewLine();
+    return lineRoom();
+}
+
 // Word-wrap `text` (newlines/tabs folded to spaces) into at most `maxLines` lines of `maxW` px.
 // The last allowed line carries the remainder, elided; *cut reports that elision. Shared by the
 // key/value row (kit.cpp) and the footer status / grouped picker (kit_panel.cpp) so wrapped
@@ -1449,6 +1573,20 @@ std::vector<std::string> wrapLines(const char* text, float maxW, int maxLines, b
         s = e;
         while (s < end && *s == ' ') ++s;
     }
+    return out;
+}
+
+std::string wrapWords(const char* text, float maxW) {
+    float word = 0.0f;
+    for (const char* s = text; s && *s;) {
+        const char* e = s;
+        while (*e && *e != ' ') ++e;
+        word = ImMax(word, ImGui::CalcTextSize(s, e).x);
+        s    = *e ? e + 1 : e;
+    }
+    if (word > maxW) return elide(text, maxW);
+    std::string out;
+    for (const std::string& line : wrapLines(text, maxW, 64, nullptr)) out += (out.empty() ? "" : "\n") + line;
     return out;
 }
 
@@ -1498,16 +1636,16 @@ void keyValueRowCol(const char* key, const char* value, Tone valueTone, bool cop
     const float btnG = copyable ? ui::metrics::U(1.0f) : 0.0f;
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(rowPos.x + col, rowPos.y));
-    // The whole point of this row: an id or an absolute path has no whitespace, so TextWrapped
-    // breaks it mid-token inside a stretch column. Elide + tooltip instead, always.
-    const std::string shown = elide(v, ImMax(rowW - col - btnS - btnG, minW));
+    // Words wrap; an id or an absolute path is one word, which ends in "..." instead of breaking
+    // in the middle.
+    const std::string shown = wrapWords(v, ImMax(rowW - col - btnS - btnG, minW));
     // Neutral reads as PRIMARY text here: the key is already dim, so dimming the value too makes
     // a perfectly good readout look disabled.
     ImGui::PushStyleColor(ImGuiCol_Text,
                           valueTone == Tone::Neutral ? roleVec(palette.text) : toneVec(valueTone));
     ImGui::TextUnformatted(shown.c_str());
     ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered() && shown != v) kitTooltip(v);
+    if (ImGui::IsItemHovered() && shown.find("...") != std::string::npos) kitTooltip(v);
 
     if (copyable) {
         ImGui::SameLine(0.0f, 0.0f);

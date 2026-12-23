@@ -142,6 +142,14 @@ only through `services/config_secrets.py` or `core/util/config_secrets.h`. Plain
 are accepted and encrypted at the next start or save. A value that cannot be decrypted loads as
 an empty string and stays in the file until a new value replaces it or its entry is removed.
 
+2026-12-22 amendment: a credential is never written unencrypted on Windows. When DPAPI refuses,
+it is stored as `session:v1:<base64>`: `CryptProtectMemory` with `CRYPTPROTECTMEMORY_SAME_LOGON`
+over the 16 bytes `chudware-session`, the length of the UTF-8 text (4 bytes, little endian), the
+text, and zeros up to a multiple of 16. Every process of the same Windows sign-in can read it.
+After signing out or a restart it cannot be decrypted, which means the same as above. The next
+start or save tries DPAPI again. The app tells the user. When Windows refuses this too, saving
+fails and the file stays as it was.
+
 These providers are NEVER offline-safe (cloud endpoints, §5).
 
 ## 5. Offline / ITAR mode (frozen invariant)
@@ -315,9 +323,30 @@ unchanged.
   A policy or a config.json that exists but cannot be read counts as on.
 - `DisableAgentShell` / `disable_agent_shell` removes the Copilot's general shell, code cells and
   file-writing built-ins. Lockdown implies it. `run_shell` then answers `shell_disabled`.
-- `compliance_mode: "redact"` allows online turns with a local model only.
+- `compliance_mode: "redact"` allows online turns with a local model only. The runtime process
+  then starts with `egress.LOCAL_ONLY_ENV`, a chat's process is replaced when the mode changes,
+  and `model_policy` answers `refused` for a cloud provider before every model call.
 - Online, a provider is local only when the agent runtime will reach it on loopback: `openai`
   never is, and `OLLAMA_BASE_URL`, `OLLAMA_HOST`, `LLAMA_CPP_BASE_URL` and `LM_STUDIO_BASE_URL`
   must name this computer when set.
 - New code that opens a network connection or starts a networked program must go through one of
   the two modules.
+
+## Offline mode and network lockdown removed (contract revision 2, 2026-12-22)
+
+Supersedes the `offline_mode` parts of §5 and, in "Network lockdown", everything about lockdown
+itself. The classification table in §5 is unchanged.
+
+- The `offline_mode` key and the `NetworkLockdown` / `network_lockdown` policy have no meaning.
+  Readers ignore them, whatever they hold. Nothing in Chudware blocks the network as a whole.
+- `compliance_mode: "local_only"` and `copilot.location: "this_computer_only"` limit only the choice
+  of model.
+- `local_only_enabled` (`services/agent/config.py`, `core/agent/config.cpp`) is true with
+  `compliance_mode` `"redact"` or `"local_only"` and with `copilot.location: "this_computer_only"`.
+  Every provider that is not offline-safe is then refused before construction and checked again
+  after, for online turns and for the native property-panel assist.
+- `DisableAgentShell`, `CopilotRuntimeVersion`, `egress.LOCAL_ONLY_ENV` and the rules for `redact`
+  and for local providers stay as they are. `services/net/egress.py` holds the policies;
+  `core/agent/egress.cpp` is gone.
+- The native resolver accepts the runtime's names `ollama`, `lm-studio` and `lmstudio` and reaches
+  them on their default loopback address.

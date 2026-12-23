@@ -68,6 +68,7 @@
 #include <gp_Vec.hxx>
 
 #include "doc/dwg.h"
+#include "doc/dwg_native.h"
 #include "doc/formats.h"
 #include "doc/session.h"
 #include "doc/sldprt_native.h"
@@ -382,6 +383,35 @@ TEST_CASE("the installed DWG converter comes before one on PATH") {
     fs::remove_all(root);
 }
 
+#ifndef _WIN32
+TEST_CASE("DWG import keeps an ACIS body that the converter wrote as a proxy") {
+    using namespace chudware::doc;
+    const fs::path root = tmp("dwg_proxy"), dwg = root / "part.dwg";
+    fs::remove_all(root);
+    const fs::path bin = root / "Chudware" / "tools" / "libredwg" / "bin";
+    fs::create_directories(bin);
+    export_bodies({BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape()}, dwg.string(), "dwg");
+    const DwgNativeInfo native = read_dwg_native(dwg.string());
+    REQUIRE(native.acis.size() == 1);
+    // Stands in for dwg2dxf: `-y -o <dxf> <dwg>` writes the body's entity as a proxy.
+    std::ofstream(bin / "dwg2dxf")
+        << "#!/bin/sh\nprintf '0\\nSECTION\\n2\\nENTITIES\\n0\\nACAD_PROXY_ENTITY\\n5\\n" << std::hex
+        << std::uppercase << native.acis[0].handle
+        << "\\n8\\n0\\n0\\nENDSEC\\n0\\nEOF\\n' > \"$3\"\n";
+    fs::permissions(bin / "dwg2dxf", fs::perms::owner_all);
+    const char* const data = chudware::test::appDataEnvironmentVariable();
+    const char* const set = std::getenv(data);
+    const std::string old = set ? set : "";
+    chudware::test::setEnvironment(data, root.string().c_str());
+    const auto bodies = import_bodies(dwg.string(), "dwg");
+    if (set) chudware::test::setEnvironment(data, old.c_str());
+    else chudware::test::unsetEnvironment(data);
+    REQUIRE(bodies.size() == 1);
+    CHECK(vol(bodies[0].second) == doctest::Approx(6000.0).epsilon(1e-9));
+    fs::remove_all(root);
+}
+#endif
+
 TEST_CASE("the SolidWorks converter starts in its own folder, not the file's") {
     const fs::path root = tmp("converter_cwd");
     fs::remove_all(root);
@@ -456,6 +486,7 @@ TEST_CASE("DWG drawing text keeps a usable width and polylines stay closed") {
         if (c == 0) entity = trim(value);
         else if (entity == "TEXT" || entity == "LWPOLYLINE") seen[entity].emplace(c, trim(value));
     }
+    in.close();  // Windows cannot delete an open file
     REQUIRE(seen.count("TEXT") == 1);
     // Width factor 41 defaults to 1 when absent (0 would draw zero-width glyphs).
     CHECK((seen["TEXT"].count(41) == 0 || std::stod(seen["TEXT"][41]) == 1.0));

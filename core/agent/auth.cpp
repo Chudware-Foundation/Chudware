@@ -152,7 +152,13 @@ json load_cfg() { return config_secrets::reveal(read_stored_cfg()); }
 // Atomic replace (sub_auth._write_cfg): tmp file + rename so concurrent readers
 // never see a partial JSON document. The caller holds the config lock.
 void write_cfg(const json& cfg) {
-    const std::string data = config_secrets::seal(cfg, read_stored_cfg()).dump(2);
+    std::string data;
+    try {
+        data = config_secrets::seal(cfg, read_stored_cfg()).dump(2);
+    } catch (const std::exception& e) {  // the file stays as it was
+        std::fprintf(stderr, "[chudware] sign-in not saved: %s\n", e.what());
+        return;
+    }
     std::error_code ec;
     fs::create_directories(config_path().parent_path(), ec);
 #ifndef _WIN32
