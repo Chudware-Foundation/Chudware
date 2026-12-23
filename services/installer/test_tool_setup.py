@@ -248,6 +248,9 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert not gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, known)})
     stale = {"windows-x86_64": "none", **known}
     assert "stale" in gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, stale)})[0]
+    # Merging two branches can leave two entries for one program without a conflict.
+    assert gate.lock_errors(windows * 2) == ["tools.lock.json: ngspice is listed twice for windows-x86_64"]
+    assert not gate.lock_errors([*windows, {**windows[0], "platform": "linux-x86_64"}])
     assert gate.main() == 0
 
 
