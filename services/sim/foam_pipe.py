@@ -551,8 +551,8 @@ def read_station(case_dir: str, name: str) -> np.ndarray:
 #: Measured error of the reported loss (benchmarks/pipe_flow/verify_pipe_flow.py openfoam), in % of it.
 STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
 ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
-BEND_ERROR_PCT = (-12.0, 0.0)    # 90 degree bends against Ito: the loss reads low
-AREA_ERROR_PCT = (0.0, 12.5)     # sudden 1:2 expansion against Borda-Carnot: reads high
+BEND_ERROR_PCT = (-27.0, 12.0)   # 90 degree bends: 26 % under Coffield, 11 % over Ito
+AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
 SETTLED = 0.005                # the loss may move this much over a quarter of the iterations
 ITERATIONS = 600
 MAX_ROUNDS = 5
@@ -799,6 +799,8 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             "high against published measurements, " +
             ("which differ from each other by 20 to 42 % for a bend of radius 1.5 diameters. "
              if bend else "bends in the same bore included. ") +
+            "Measured on 90 degree bends of radius 1.5 and 3 diameters, a 1:2 expansion and a 2:1 "
+            "contraction; for other shapes the range is an estimate. "
             "Size a pump from the high end of the range.")
     if not tested:
         caveats.append(f"Checked up to Re {RE_TESTED[1]:.0f} and a roughness of 0.001 of the "
