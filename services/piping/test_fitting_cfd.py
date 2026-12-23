@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import threading
 
 import pytest
@@ -36,7 +37,7 @@ def test_unsupported_fitting_refuses_before_native_call(kind):
 
 
 def test_k_model_table_shape_and_sorted_points():
-    provenance = {"engine": "cpp-lbm-internal", "cells_across": 12, "steps": [20, 30],
+    provenance = {"engine": "openfoam-internal", "steps": [20, 30],
                   "converged": True, "quality": "quick", "started_at": "start", "completed_at": "end"}
     model = fc.make_k_model([{"re": 1e5, "K": 0.2}, {"re": 1e4, "K": 0.3}], 50, provenance)
     assert model["kind"] == "table" and model["source"] == "cfd"
@@ -64,15 +65,17 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
                 "inlet": {"point": [0, 0, 0], "normal": [1, 0, 0]},
                 "outlet": {"point": [500, 0, 0], "normal": [-1, 0, 0]}}
     payloads = []
+    rating = "verified"
     def start(kind, stage, payload):
         payloads.append(copy.deepcopy(payload))
         return {"job_id": str(len(payloads))}
     def raw(job):
         velocity = payloads[int(job) - 1]["params"]["mean_velocity_ms"]
         dynamic = 0.5 * 1000 * velocity ** 2
-        return {"ok": True, "converged": True, "steps": 500, "dp_pa": 10 + 0.3 * dynamic,
-                "darcy_estimate_pa": 10, "provenance": {"collision": "regularized"},
-                "bend_loss_band": {"k_ratio_min": 1.3, "k_ratio_max": 1.9}}
+        return {"ok": True, "converged": True, "steps": 500, "total_loss_pa": 10 + 0.3 * dynamic,
+                # A static drop that also holds the speed change of an area change.
+                "dp_pa": 10 + 0.9 * dynamic, "accuracy": {"rating": rating, "dp_error_pct": 15},
+                "darcy_estimate_pa": 10, "provenance": {"engine": "openfoam-internal"}}
     monkeypatch.setattr(fc.jobs, "start", start)
     monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": "done"})
     monkeypatch.setattr(fc.jobs, "raw_result", raw)
@@ -84,12 +87,85 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
     result = fc.compute({"type": "custom", "params": {"k_model": {"kind": "constant", "K": 7}}},
                         geometry=geometry, fluid={"rho": 1000, "mu": 0.001}, rpc=rpc)
     assert result["ok"]
-    assert [p["K"] for p in result["points"]] == pytest.approx([0.3, 0.3])
+    assert [p["K"] for p in result["points"]] == pytest.approx([0.3])
     assert result["deviation_pct"] == pytest.approx(20)
-    assert result["bend_loss_band"]["k_ratio_max"] == 1.9  # the panel warns with it
-    assert len(payloads) == 2
-    assert all(p["method"] == "sim_run_pipe_flow" and p["params"]["cells_across"] == 12 for p in payloads)
+    assert [p["error_pct"] for p in result["points"]] == [15]
+    assert result["k_model"]["provenance"]["engine"] == "openfoam-internal"
+    assert len(payloads) == 1 and "friction" in result["K_definition"]
+    assert all(p["method"] == "sim_run_pipe_flow" and p["solver"] == "auto" for p in payloads)
     assert result["k_model"]["provenance"]["converged"] is True
+    assert result["accuracy"]["rating"] == "verified"
+    # An approximate loss gives a K with its range, and says so everywhere it is stored.
+    rating = "approximate"
+    result = fc.compute({"type": "custom"}, geometry=geometry, fluid={"rho": 1000, "mu": 0.001},
+                        rpc=rpc)
+    assert result["ok"] and result["accuracy"]["rating"] == "approximate"
+    assert result["k_model"]["provenance"]["accuracy"]["rating"] == "approximate"
+    assert any(isinstance(w, dict) and w["code"] == "k_approximate" for w in result["warnings"])
+    low, high = result["points"][0]["K_range"]
+    assert low < 0.3 < high
+    # A loss no steady model predicts never becomes a K model.
+    rating = "transitional"
+    result = fc.compute({"type": "custom"}, geometry=geometry, fluid={"rho": 1000, "mu": 0.001},
+                        rpc=rpc)
+    assert not result["ok"] and result["reason"] == "cfd_not_verified"
+
+
+def test_the_k_range_follows_the_measured_bias():
+    # A loss known to read 12 % low to exact, meshes 3 % apart.
+    raw = {"total_loss_pa": 999.0, "accuracy": {"fitting_loss_error_pct": [-12.0, 0.0],
+                                               "mesh_difference_pct": 3.0, "dp_error_pct": 15.0}}
+    assert fc.k_range(raw, 0.2, 1000.0, 0.0) == pytest.approx([0.2 / 1.03, 0.2 / 0.85])
+    # The bend's own friction, left out of K, was part of the loss the error was measured on.
+    assert fc.k_range(raw, 0.2, 1000.0, 0.05) == pytest.approx([0.25 / 1.03 - 0.05,
+                                                               0.25 / 0.85 - 0.05])
+    # Doubt about the added pipe's friction: 2 % of the 999 Pa solved, on either side.
+    raw["accuracy"]["leg_friction_error_pct"] = 2.0
+    assert fc.k_range(raw, 0.2, 1000.0, 0.0) == pytest.approx([0.2 / 1.03 - 0.01998,
+                                                               0.2 / 0.85 + 0.01998])
+
+
+BAND = [-27.0, 16.0]                    # what the solver is measured to be off by, in %
+
+
+@pytest.mark.parametrize("error_pct", BAND)
+@pytest.mark.parametrize("bore", ["elbow", "given"])
+def test_k_and_its_range_share_one_definition(monkeypatch, tmp_path, bore, error_pct):
+    """A solve off by exactly the measured band still gives a range that holds the true K.
+
+    The band was measured on the loss with the bend's own friction in it; K leaves that out.
+    """
+    rho, mu, whole, f = 1000.0, 1e-3, 0.25, 0.018
+    monkeypatch.setattr(fc.cfd_handoff, "internal_volume", lambda *a, **k: {"ok": True})
+    sent = []
+    monkeypatch.setattr(fc.jobs, "start", lambda kind, stage, p: sent.append(p) or {"job_id": "1"})
+    monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": "done"})
+    monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
+    fitting = {"type": "elbow", "nps": 2}
+    _, inlet, _, diameter = fc.elbow_test_section(fitting, "40")
+    corner = -inlet["point"][0] / diameter                    # inlet to the corner, in diameters
+    centreline = 2.0 * corner if bore == "elbow" else 2.0 + 0.75 * math.pi
+    solved = whole * (1.0 + error_pct / 100.0)
+
+    def raw(job):
+        q = 0.5 * rho * sent[-1]["params"]["mean_velocity_ms"] ** 2
+        return {"ok": True, "converged": True, "total_loss_pa": (solved + 2.0 * f) * q, "dp_pa": 1.0,
+                "darcy_estimate_pa": f * centreline * q,
+                "one_d_breakdown": {"friction_pa": f * centreline * q, "dynamic_pressure_pa": q},
+                "accuracy": {"rating": "approximate", "dp_error_pct": 37.0,
+                             "fitting_loss_error_pct": BAND, "mesh_difference_pct": 0.0}}
+    monkeypatch.setattr(fc.jobs, "raw_result", raw)
+    stl = tmp_path / "bore.stl"
+    stl.write_text("solid b\nendsolid b\n")
+    geometry = None if bore == "elbow" else {
+        "stl_path": str(stl), "inner_dia_mm": diameter, "inlet": inlet, "outlet": inlet}
+    out = fc.compute(fitting, geometry=geometry, fluid={"rho": rho, "mu": mu},
+                     rpc=lambda *a: {"ok": True, "K": 0.2, "method": "test"})
+    assert out["ok"], out
+    point = out["points"][0]
+    true_k = whole + 2.0 * f - f * centreline
+    assert point["K"] == pytest.approx(solved + 2.0 * f - f * centreline)
+    assert point["K_range"][0] <= true_k + 1e-9 and point["K_range"][1] >= true_k - 1e-9
 
 
 def test_worker_status_cancel_never_wait_for_solver(monkeypatch):
@@ -178,7 +254,8 @@ def test_progress_names_each_stage_and_never_goes_back(monkeypatch):
     monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": next(states),
                                                         "progress": {"pct": next(readings)}})
     monkeypatch.setattr(fc.jobs, "raw_result", lambda job: {
-        "ok": True, "converged": True, "dp_pa": 1000.0, "darcy_estimate_pa": 10.0})
+        "ok": True, "converged": True, "dp_pa": 1000.0, "total_loss_pa": 1000.0,
+        "darcy_estimate_pa": 10.0, "accuracy": {"rating": "verified", "dp_error_pct": 5.0}})
     monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
     seen = []
     out = fc.compute({"type": "custom", "params": {}},

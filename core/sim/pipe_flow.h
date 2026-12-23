@@ -1,32 +1,21 @@
-// core/sim/pipe_flow.h — native internal-flow LBM over a closed fluid volume (sim_run_pipe_flow).
+// core/sim/pipe_flow.h — flow inside a closed fluid volume (sim_run_pipe_flow).
 //
 // The input mesh IS the fluid: a watertight shell such as a pipe bore from
-// piping_internal_volume, a duct, a manifold or a valve cavity. It is center-sampled onto a
-// Cartesian grid (flow_run.h voxelize_body) in a frame whose X axis is the inlet axis, the
-// inlet/outlet planes pick out one voxel layer each, and a D3Q19 lattice runs to steady state
-// at the PHYSICAL Reynolds number:
-//   * incompressible equilibrium (He–Luo, so the pressure field does not feed back into the
-//     velocity through density);
-//   * laminar (Re < 2300): TRT collision at the "magic" parameter 3/16, which keeps half-way
-//     bounce-back walls viscosity-independent (regularized BGK when tau nears 1/2), developed
-//     inlet profile from a cross-section Poisson solve; validated against Hagen–Poiseuille;
-//   * turbulent (Re >= 2300, model "mixing_length+wall_function"): steady RANS — regularized
-//     BGK with an algebraic eddy viscosity (mixing length kappa y with van Driest damping,
-//     capped at 0.09 D_h/2, over Reichardt's pipe distribution) and a force-based wall
-//     function: the bounce-back's tangential momentum exchange at each wall cell is replaced
-//     by the Spalding law-of-the-wall stress (u_tau from the first fluid cell off the wall,
-//     calibrated lattice coefficient). The inflow is recycled from a few diameters down the
-//     straight inlet leg (fully developed) and the inlet-plane pressure follows that leg's
-//     developed gradient. Validated against Colebrook/Clamond (straight pipe, Re 1e4..1e6) and
-//     Rennels (90-degree long-radius bend) in core/tests/test_sim.cpp;
-//   * velocity inlet + constant-pressure outlet by non-equilibrium extrapolation;
-//   * convergence on the inlet-to-outlet pressure-drop change plus a flux-balance check
-//     (turbulent: statistical stationarity of window-averaged dp).
-// Lattice units convert to physical units by density and the velocity scale taken from the
-// measured lattice flow rate (dp = dp_lat · rho · (U/U_lat)^2); darcy_estimate_pa reports the
-// 1-D Darcy–Weisbach (Colebrook/Clamond) straight friction over the same path, and with
-// piping + run_id one_d_estimate_pa adds that run's fitting/bend K-factors (piping_solve's
-// Rennels/Crane set, core/piping/solve.h run_loss_1d) for a like-for-like comparison.
+// piping_internal_volume, a duct, a manifold or a valve cavity. It is placed in a frame whose X
+// axis is the inlet axis and solved by the cut-cell finite-volume solver of pipe_fv.h at the
+// physical Reynolds number:
+//   * laminar (Re < 2300): exact developed inlet profile from a cross-section Poisson solve;
+//   * turbulent (Re >= 2300): steady RANS, Spalart-Allmaras with a (rough) wall function, inflow
+//     recycled from the straight inlet leg so that it is fully developed;
+//   * unless the duct is straight and of constant section, its end legs are lengthened and dp is
+//     read between the given end planes.
+// Every result carries `accuracy`: what the solver was measured to do on that kind of flow. It is
+// right for laminar flow and turbulent straight ducts. Turbulent bends and area changes read
+// 10-50 % low, so it refuses them (openfoam_required); services/sim/foam_pipe.py solves those with
+// OpenFOAM. Evidence: benchmarks/pipe_flow/.
+// darcy_estimate_pa is the 1-D straight friction over the same path (64/Re, a round-pipe value,
+// when laminar); with piping + run_id one_d_estimate_pa adds that run's fitting K-factors
+// (core/piping/solve.h run_loss_1d).
 #pragma once
 
 #include <cstdint>
@@ -56,47 +45,37 @@ struct PipeFlowShell {
 //     Normals may point either way; both are oriented toward the fluid side automatically.
 //   density_kgm3, viscosity_pas — fluid (required here; the RPC layer resolves `fluid` names).
 //   fluid (string label only), mean_velocity_ms | flow_m3s (exactly one, > 0).
-//   voxel_mm? (default 4V/S hydraulic-diameter estimate / cells_across), cells_across?
-//   (default 20 laminar — raised to keep Re/cells <= 30 — and turbulent 12 for a straight
-//   path or 16 when the path bends: outlet axis/point off the inlet axis, a wall that is not
-//   a surface of revolution about it, or a piping run with corners/elbows; a 16-cell lattice
-//   over the memory budget falls back to 12 with warning bend_resolution_reduced),
-//   max_fluid_cells? (default 3e6, also capped by the memory governor), max_steps? (default
-//   ~12 relaxation times), tolerance? (laminar: estimated remaining relative dp residual,
-//   default 1e-3; turbulent: at least 1% window-mean stationarity), inlet_profile? ("auto" =
-//   developed when laminar else recycled-developed | "developed" | "uniform"), roughness_mm?
-//   (Darcy and 1-D estimates only, default 0 = smooth like the lattice walls), piping? +
-//   run_id? (the aicad.piping/1 document and run this bore was extracted from: enables the
-//   fittings-aware 1-D comparison, and extends the run's straight end legs to 5 D for the
-//   solve — the planar end caps are extruded, as far as the cell budget allows (warning
-//   end_legs_short otherwise) — so the inflow is developed and the bend wake clears the
-//   outlet; dp_pa is then read between the run's own end planes, the outlet side from the
-//   developed downstream gradient extrapolated back, as K-factors include downstream
-//   recovery; needs one_d_fn), job_id? (sim_cancel registry key),
+//   voxel_mm? | cells_across? (default 20, across the hydraulic diameter of the narrower end),
+//   max_fluid_cells? (default 3e6, also capped by the memory governor), max_steps? (iterations,
+//   default 3000), tolerance?, inlet_profile? ("auto" = developed | "developed" | "uniform"),
+//   roughness_mm? (sand-grain height as in Colebrook's formula; 3-D wall and 1-D estimates,
+//   default 0 = smooth), piping? + run_id? (the aicad.piping/1 document and run this bore was
+//   extracted from: enables the fittings-aware 1-D comparison; needs one_d_fn), probe_points?
+//   ([[x,y,z], ...] world mm -> probes), shells_stl_path? (writes the fluid volume as binary STL),
+//   survey? (measure the bore and evaluate the 1-D estimates only; its dp is meaningless),
+//   job_id? (sim_cancel registry key),
 //   progress_path? ({pct,step,n_steps,stage} file). sim.progress events (phase
 //   "pipe_flow_solve", iteration.metrics {dp_pa, mass_imbalance, max_density_deviation}) go to
 //   the armed progress sink at every check and at least every 5 s.
-// Success: {ok:true, dp_pa, mean_velocity_ms, flow_m3s, reynolds, simulated_reynolds, model,
-//   regime, hydraulic_diameter_mm, inlet_area_mm2, path_length_mm (the run's, extensions
-//   excluded), mass_imbalance, converged, steps, voxels, pressure_profile:[{s_mm,p_pa}]
-//   (gauge to the outlet plane along the flow-path distance from the inlet plane; extended
-//   legs show as s < 0 and s > path_length_mm), darcy_estimate_pa, darcy_friction_factor,
-//   bends_detected, bend_loss_band? {cells_across, k_ratio_min, k_ratio_max, reference}
-//   (turbulent bent paths: measured bend-K over-prediction at the resolution used),
-//   dp_domain_pa? + extended_legs? {inlet_mm, outlet_mm, domain_path_length_mm} (extended
-//   piping runs), warning outlet_at_bend_exit (STL/doc callers whose outlet is < 3 D_h past a
-//   bend; they cannot be extended),
-//   one_d_estimate_pa?, cfd_over_one_d?, one_d_breakdown? {run_id, friction_pa,
-//   fittings:[{id,type,K,method,dp_pa}], fittings_pa, fittings_K, friction_factor, reynolds,
-//   velocity_ms, dynamic_pressure_pa, inner_dia_mm, centreline_length_mm,
-//   bend_radius_mm, roughness_mm, material_roughness_mm} (piping + run_id only), fluid,
-//   caveats, warnings, hint, next_actions, provenance:{engine:"cpp-lbm-internal", voxel_mm,
-//   collision, tau, y_plus_first_cell, inlet_profile, inlet_leg_gradient_pa_per_m,
-//   cells_across_default ("straight" | "bend" | null when given), ...}}.
+// Success: {ok:true, dp_pa (static), total_loss_pa (total pressure), accuracy {rating:
+//   "verified" | "approximate" | "unchecked" | "transitional" | "not_converged",
+//   dp_error_pct, basis}, mean_velocity_ms, flow_m3s, reynolds, model, regime,
+//   hydraulic_diameter_mm, inlet_area_mm2, outlet_area_mm2, section_area_mm2 {min, max}, path_length_mm (extensions
+//   excluded), mass_imbalance, converged, steps, voxels, pressure_profile:[{s_mm,p_pa}] (gauge
+//   to the outlet plane; lengthened legs show as s < 0 and s > path_length_mm),
+//   darcy_estimate_pa, darcy_friction_factor, bends_detected (anything but one straight constant
+//   section), dp_domain_pa? + extended_legs? {inlet_mm, outlet_mm, domain_path_length_mm},
+//   one_d_estimate_pa?, cfd_over_one_d? (total_loss_pa / estimate), one_d_breakdown? {run_id,
+//   friction_pa, fittings:[{id,type,K,method,dp_pa}], fittings_pa, fittings_K, friction_factor,
+//   reynolds, velocity_ms, dynamic_pressure_pa, inner_dia_mm, centreline_length_mm,
+//   bend_radius_mm, roughness_mm, material_roughness_mm}, probes? [{point, inside, velocity_ms,
+//   p_pa}], fluid, caveats, warnings, hint, next_actions, provenance:{engine:"cpp-fv-internal",
+//   voxel_mm, grid, y_plus_first_cell, inlet_profile, inlet_leg_gradient_pa_per_m, residual,
+//   dp_drift, dp_swing, ...}}.
 // Refusal: {ok:false, reason, hint} (never throws). Reasons: invalid_params, invalid_geometry,
 //   no_geometry, mesh_not_watertight, grid_too_large, grid_too_coarse, insufficient_memory,
 //   no_fluid_cells, no_inlet_cells, no_outlet_cells, inlet_outlet_overlap,
-//   inlet_outlet_disconnected, pipe_too_short, solver_diverged, cancelled, invalid_stl,
+//   inlet_outlet_disconnected, pipe_too_short, openfoam_required, solver_diverged, cancelled, invalid_stl,
 //   one_d_unavailable, and the 1-D model's unknown_run / invalid_piping / degenerate_run.
 nlohmann::json run_pipe_flow(const std::vector<PipeFlowShell>& shells,
                              const nlohmann::json& params, PipeRunLossFn one_d_fn = nullptr);

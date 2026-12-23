@@ -528,11 +528,11 @@ CHAMFER - bevel edges by a setback length. params: `length` (dim object - NOT ra
 
 #### Draft
 
-_Available from the Features ▸ Dress-up ribbon group._
+draft: params keys angle, body, mode, plane_normal, plane_point, pull_dir, suppressed. Any other key is refused with this list. No sheet of its own: cad_guide('ops_features') has the per-feature examples and ref slots, and preflight_ops checks a batch without applying it.
 
 #### Draft
 
-_Available from the Features ▸ Dress-up ribbon group._
+draft: params keys angle, body, mode, plane_normal, plane_point, pull_dir, suppressed. Any other key is refused with this list. No sheet of its own: cad_guide('ops_features') has the per-feature examples and ref slots, and preflight_ops checks a batch without applying it.
 
 #### Fillet
 
