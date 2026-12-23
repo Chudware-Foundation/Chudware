@@ -130,6 +130,17 @@ A coarser mesh at Re 100 and a finer one at Re 300 changed the OpenFOAM values b
 same setup gives a sphere at Re 100 a drag of 1.088 against 1.092. So Zastawny's drag formula is the one
 that is off end on. Tilted positions were not solved this way. The lift of the two formulas agrees.
 
+Sharp-edged discs facing the stream were solved the same way, on their diameter as the width:
+
+| Disc | Re | OpenFOAM | This tunnel, 10 cells |
+|---|---|---|---|
+| 0.10 diameters thick | 10 | 3.959 | 3.795 (-4.2%) |
+| 0.10 diameters thick | 40 | 1.857 | 1.895 (+2.0%) |
+| 0.10 diameters thick | 100 | 1.265 | 1.329 (+5.0%) |
+| 0.05 diameters thick | 100 | 1.269 | 1.374 (+8.2%) |
+
+`python -m benchmarks.openfoam.axisymmetric` repeats all of these OpenFOAM values.
+
 Against Sanjeevi's formula the worst drag error is 11.8%, on the round-ended rod at Re 300, so the label
 was raised from 10% to 15%. The rod therefore set the present label and is no test of it. These drag
 errors do not grow with the Reynolds number up to 1000, but the rod is the most slender part tried
@@ -165,5 +176,6 @@ affordable grid makes it dependable. Two other attempts also failed:
 ## Not checked
 
 - Lift on anything but the three shapes above. Side force and moments: signs, axes and symmetry only.
-- Cones, wings, long or thin parts and assemblies inside the accepted range.
+- Cones, wings, parts more slender than 4:1, tilted discs, plates thinner than 0.05 of their width and
+  assemblies inside the accepted range.
 - Surface roughness, ground, rotation, heat and compressibility are not modelled.
