@@ -5766,6 +5766,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #ifdef __EMSCRIPTEN__
     const bool engineTickAllowed = true;
 #else
+    core::payload_gate::showRefusal();
     // Connection startup is asynchronous. Bootstrap and the legacy handoff
     // check still wait until the interactive native shell has been swapped.
     const bool engineTickAllowed = shot || s_nativeStartup.firstFramePresented;
