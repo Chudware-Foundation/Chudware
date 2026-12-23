@@ -1,9 +1,10 @@
 """CAM cost estimates and user-reviewed supplier handoffs (contracts/fabrication_services.md)."""
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 import webbrowser
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from mcp.server.fastmcp import FastMCP
 
@@ -45,6 +46,23 @@ def _total_cycle_time_s(sim: Any) -> Optional[float]:
     return total if seen else None
 
 
+@contextlib.contextmanager
+def _opened_copy(path: str) -> Iterator[dict]:
+    """The file opened as a hidden copy that does not own `path`, closed on exit.
+
+    A second document bound to the file makes the engine refuse every save of the one the
+    user or the agent already has open there (path_bound_to_other_doc).
+    """
+    opened = cb.call("doc_open", {"path": path, "detach_path": True, "internal": True})
+    opened = opened if isinstance(opened, dict) else {}
+    try:
+        yield opened
+    finally:
+        if opened.get("doc_id"):
+            with contextlib.suppress(Exception):
+                cb.call("doc_close", {"doc_id": opened["doc_id"]})
+
+
 def register_cost_tools(mcp: FastMCP) -> None:
     """Attach the cost-estimate + quote-out tools to the FastMCP server."""
 
@@ -62,24 +80,23 @@ def register_cost_tools(mcp: FastMCP) -> None:
         """
         try:
             # estimate_made_cost is C++-dispatched via the sourcing RPC.
-            opened = cb.call("doc_open", {"path": str(doc_path)})
-            doc_id = opened.get("doc_id") if isinstance(opened, dict) else None
-            volume = opened.get("volume") if isinstance(opened, dict) else None
-            volume_mm3 = float(volume) if isinstance(volume, (int, float)) else None
-
             cycle_time_s: Optional[float] = None
             mat = material
-            if doc_id:
-                try:
-                    sim = cb.call("cam_simulate", {"doc_id": doc_id})
-                    cycle_time_s = _total_cycle_time_s(sim)
-                except Exception:  # noqa: BLE001 (no CAM ops / sim unavailable -> unknown input)
-                    cycle_time_s = None
-                if mat is None:
+            with _opened_copy(str(doc_path)) as opened:
+                doc_id = opened.get("doc_id")
+                volume = opened.get("volume")
+                volume_mm3 = float(volume) if isinstance(volume, (int, float)) else None
+                if doc_id:
                     try:
-                        mat = _cam_setup_material(cb.call("cam_tree", {"doc_id": doc_id}))
-                    except Exception:  # noqa: BLE001
-                        mat = None
+                        sim = cb.call("cam_simulate", {"doc_id": doc_id})
+                        cycle_time_s = _total_cycle_time_s(sim)
+                    except Exception:  # noqa: BLE001 (no CAM ops / sim unavailable -> unknown input)
+                        cycle_time_s = None
+                    if mat is None:
+                        try:
+                            mat = _cam_setup_material(cb.call("cam_tree", {"doc_id": doc_id}))
+                        except Exception:  # noqa: BLE001
+                            mat = None
 
             cost = cb.call("estimate_made_cost", {
                 "volume_mm3": volume_mm3, "material": mat, "cycle_time_s": cycle_time_s,
@@ -128,17 +145,13 @@ def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_br
         return {"ok": False, "reason": "unsupported_geometry",
                 "hint": f"Choose an existing file for {label} in " + " or ".join(sorted(formats))}
     if path.suffix.lower() == ".step+":
-        opened = cb.call("doc_open", {"path": str(path)})
-        doc_id = opened.get("doc_id")
-        if not doc_id:
-            return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
-        try:
-            path = _export(doc_id, False)
-        except ValueError:
-            return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
-        finally:
-            if not opened.get("reused"):
-                cb.call("doc_close", {"doc_id": doc_id})
+        with _opened_copy(str(path)) as opened:
+            if not opened.get("doc_id"):
+                return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
+            try:
+                path = _export(opened["doc_id"], False)
+            except ValueError:
+                return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
     try:
         hint = "" if valid_export(path, fmt) else "Check the exported file contents."
     except ValueError as exc:

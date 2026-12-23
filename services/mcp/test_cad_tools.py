@@ -617,6 +617,19 @@ def test_export_step():
     os.unlink(r["path"])
 
 
+def _tree_of_reopened(path: str) -> dict:
+    """doc_tree of the saved file, opened next to the part that saved it.
+
+    The copy is closed again: both are bound to `path`, so while it stays open every save
+    of the shared "plate" is refused (path_bound_to_other_doc), in this test or a later one.
+    """
+    opened = cb.call("doc_open", {"path": path})["doc_id"]
+    try:
+        return cb.call("doc_tree", {"doc_id": opened})
+    finally:
+        cb.call("doc_close", {"doc_id": opened})
+
+
 def test_save_part_native_stepplus_roundtrips():
     """save_part writes the NATIVE .step+ and it reopens with the feature tree intact."""
     import os
@@ -630,8 +643,7 @@ def test_save_part_native_stepplus_roundtrips():
 
     # Round-trip: reopening the native file restores an EDITABLE feature tree (box + hole),
     # which a flat STEP export would not carry. Drives the engine directly (no MCP open tool).
-    opened = cb.call("doc_open", {"path": r["path"]})
-    tree = cb.call("doc_tree", {"doc_id": opened["doc_id"]})
+    tree = _tree_of_reopened(r["path"])
     feats = (tree.get("tree") or {}).get("features", [])
     types = {f.get("type") for f in feats}
     assert {"box", "hole"} <= types, (types, feats)
@@ -777,8 +789,7 @@ def test_save_part_written_file_reopens_after_extension_rewrite():
     r, _ = _call("save_part", {"path": out, "doc_id": doc})
     assert r["ok"] and os.path.exists(r["path"]), r
     assert not os.path.exists(out + ".step+"), "the stacked name was written after all"
-    opened = cb.call("doc_open", {"path": r["path"]})
-    tree = cb.call("doc_tree", {"doc_id": opened["doc_id"]})
+    tree = _tree_of_reopened(r["path"])
     types = {f.get("type") for f in (tree.get("tree") or {}).get("features", [])}
     assert {"box", "hole"} <= types, types
     os.unlink(r["path"])
@@ -884,6 +895,33 @@ def test_export_step_plus_alias_is_native():
     assert r["ok"] and r.get("native") and r["format"] == "step+", r
     assert r["path"].lower().endswith(".step+") and r["exists"], r
     os.unlink(r["path"])
+
+
+def test_pricing_a_saved_part_leaves_it_savable(tmp_path):
+    """Both cost tools open the file they are given. A second document left bound to it
+    made every later save of the open part fail with path_bound_to_other_doc."""
+    doc = _new_plate_with_hole()
+    target = str(tmp_path / "priced.step+")
+
+    def bound():
+        return [e["doc_id"] for e in cb.call("doc_list", {})["docs"] if e.get("path") == target]
+
+    try:
+        assert _call("save_part", {"doc_id": doc, "path": target})[0]["ok"]
+        assert bound() == [doc]
+        before = {e["doc_id"] for e in cb.call("doc_list", {})["docs"]}
+
+        priced, _ = _call("cam_cost_estimate", {"doc_path": target, "material": "6061-T6"})
+        assert "cost" in priced, priced
+        quoted, _ = _call("request_quote", {"doc_path": target, "vendor": "xometry"})
+        assert quoted["reason"] == "upload_handoff_required", quoted
+
+        assert {e["doc_id"] for e in cb.call("doc_list", {})["docs"]} == before
+        assert bound() == [doc]
+        saved, _ = _call("save_part", {"doc_id": doc, "path": target})
+        assert saved["ok"], saved
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
 
 
 def test_turn_end_saves_a_drawing_edited_after_its_part(tmp_path, monkeypatch):
