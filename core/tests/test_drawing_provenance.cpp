@@ -561,6 +561,116 @@ TEST_CASE("automatic dimensions never show what the model no longer has") {
     CHECK(doc::doc_close(part));
 }
 
+TEST_CASE("annotations on edges that share a place are right at once and after reopening") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("chudware_drawing_shared_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    const std::string part = doc::doc_new("part", "Block").at("doc_id");
+    doc::doc_apply_ops(part, -1, json::array({json{{"op", "add_feature"}, {"feature",
+        {{"type", "box"}, {"name", "Block"}, {"params", {{"length", dimv(40)}, {"width", dimv(10)},
+                                                         {"height", dimv(30)}}}}}}}), false);
+    const std::string block = (dir / "block.step+").string();
+    doc::doc_save(part, block);
+    doc::doc_close(part);
+    const std::string assembly = doc::doc_new("assembly", "Row").at("doc_id");
+    // Side by side with gaps smaller than a pick's reach, and one behind another.
+    for (const auto& at : std::vector<std::array<double, 2>>{{0, 0}, {40.02, 0}, {80.05, 0}, {0.01, 10}})
+        doc::doc_apply_ops(assembly, -1, json::array({json{{"op", "asm_insert_component"},
+            {"source", {{"path", block}}}, {"fixed", true},
+            {"transform", json::array({1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, 0, 0, 0, 0, 1})}}}), false);
+    const std::string saved = (dir / "row.step+").string();
+    doc::doc_save(assembly, saved);
+    const std::string drawing = doc::drawing_make(assembly, json::object()).at("doc_id");
+    const json sheets = doc::drawing_get(drawing).at("sheets");
+    int placed = 0;
+    for (const json& view : sheets[0].at("views")) {
+        json points = json::array();
+        for (const json& line : view.at("visible"))
+            for (const json& end : {line.front(), line.back()})
+                points.push_back(json::array({end[0].get<double>() + 0.015, end[1].get<double>() - 0.01}));
+        if (points.empty()) continue;
+        const std::string vid = view.at("view_id");
+        for (const char* axis : {"x", "y"})
+            doc::drawing_add_ordinate_dimensions(drawing, vid,
+                {{"origin", points[0]}, {"points", points}, {"axis", axis}});
+        const json& line = view["visible"][0];
+        doc::drawing_add_dim(drawing, vid, "aligned_dim", line.front(), line.back(),
+                             nullptr, nullptr, nullptr, nullptr);
+        doc::drawing_add_callout(drawing, vid, "balloon", line.front(), json{{"item", 1}});
+        placed += 2 * static_cast<int>(points.size()) + 2;
+    }
+    REQUIRE(placed > 100);
+    const auto values = [](const std::string& did) {
+        std::map<std::string, double> out;
+        const json full = doc::drawing_get(did);
+        for (const json& view : full.at("sheets")[0].at("views"))
+            for (const json& ann : view.at("annotations")) {
+                const std::string name = view.value("view_id", "") + "/" + ann.value("id", "");
+                CAPTURE(name);
+                CHECK_FALSE(doc::lost_annotation_reference(ann));
+                if (ann.contains("value") && ann["value"].is_number()) out[name] = ann["value"];
+            }
+        return out;
+    };
+    const auto before = values(drawing);
+    const std::string file = (dir / "row_drawing.step+").string();
+    doc::drawing_save_standalone(drawing, file);
+    CHECK(doc::drawing_close(drawing));
+    CHECK(doc::doc_close(assembly));  // the drawing opens its own copy, and finds the parts
+    const std::string reopened = doc::drawing_open_standalone(file).at("drawing_id");
+    CHECK_FALSE(doc::drawing_get(reopened).at("sheets")[0].at("views")[0].at("visible").empty());
+    const auto after = values(reopened);
+    REQUIRE(after.size() == before.size());
+    for (const auto& [name, value] : before) {
+        CAPTURE(name);
+        CHECK(after.at(name) == doctest::Approx(value));
+    }
+    CHECK(doc::drawing_close(reopened));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("only views that show the overall size are given one") {
+    const std::string part = doc::doc_new("part", "Plate").at("doc_id");
+    doc::doc_apply_ops(part, -1, json::array({json{{"op", "add_feature"}, {"feature",
+        {{"type", "box"}, {"name", "Plate"}, {"params", {{"length", dimv(100)}, {"width", dimv(60)},
+                                                         {"height", dimv(10)}}}}}}}), false);
+    const std::string did = doc::drawing_new(json::object(), json::object(), "", part).at("doc_id");
+    const auto view = [&](const char* way) {
+        return doc::drawing_add_view(did, "base", way, "s1", 1.0, json::array({150.0, 150.0}), nullptr)
+            .at("view_id").get<std::string>();
+    };
+    const std::string top = view("top"), iso = view("iso");
+    const std::string detail = doc::drawing_add_detail(did, top, json::array({200.0, 180.0}), 8.0, 2.0, "A",
+        json::array({300.0, 200.0}), "s1", nullptr).at("view_id");
+    const auto sizes = [&](const std::string& vid) {
+        std::vector<json> out;
+        const json full = doc::drawing_get(did);
+        for (const json& ann : find_view(full, vid)->at("annotations"))
+            if (ann.at("type") == "linear_dim") out.push_back(ann);
+        return out;
+    };
+    for (const std::string& vid : {top, iso, detail}) doc::drawing_model_items(did, vid);
+    CHECK(sizes(top).size() == 2);
+    CHECK(sizes(iso).empty());
+    CHECK(sizes(detail).empty());
+    // Earlier versions gave those two views the size of their picture.
+    json older = doc::drawing_get(did).at("tree");
+    for (json& v : older["sheets"][0]["views"])
+        if (v.at("id") != top)
+            v["annotations"].push_back({{"id", "a90"}, {"type", "linear_dim"}, {"auto", true}, {"stale", true},
+                {"a", {100, 100}}, {"b", {213, 100}}, {"pos", {150, 90}}, {"value", 113.1}, {"text", "113.1"}});
+    CHECK(doc::drawing_close(did));
+    const std::string old = doc::register_restored_drawing(older, part).at("doc_id");
+    const json full = doc::drawing_get(old);
+    for (const json& v : full.at("sheets")[0].at("views"))
+        for (const json& ann : v.at("annotations"))
+            CHECK(doc::lost_annotation_reference(ann) == (v.at("view_id") != top));
+    CHECK(doc::drawing_close(old));
+    CHECK(doc::doc_close(part));
+}
+
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
     CoveredPlate p;
     const std::string callout = doc::drawing_add_callout(

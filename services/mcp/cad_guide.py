@@ -1841,7 +1841,7 @@ DELIVERABLES (export_drawing)
     reposition labels with edit_drawing_annotation, then review again. Frame and view
     labels have no annotation ID. These estimates use the drawing's paper font metrics.
   - If a model reference breaks, the sheet shows STALE in place of the measurement.
-    Export stops on that sheet and lists each one with its reason. Restore the reference or remove and recreate the annotation
+    Export stops on that sheet and lists each one with its reason. Delete the annotation and place it again,
     using its sheet, view and annotation IDs. Review the corrected drawing before retrying.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
@@ -1858,8 +1858,8 @@ DELIVERABLES (export_drawing)
     symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
     Annotations stay on their model edge whatever covers it, and follow a moved component.
-    Those whose anchors cannot be re-resolved are stale and must be reattached.
-    Automatic overall sizes follow the view; ordinate, bolt circle and hole count values follow
+    Those whose anchors cannot be re-resolved are stale: delete and place them again.
+    Automatic overall sizes follow the view (never a detail or pictorial one); ordinate, bolt circle and hole count values follow
     the model or go STALE. BOM and hole table rows you type yourself stay as typed.
     To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,

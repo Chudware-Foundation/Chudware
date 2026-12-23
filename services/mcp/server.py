@@ -1023,7 +1023,7 @@ mcp = FastMCP(
         "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
         "annotations whose anchors cannot resolve are stale. A lost model reference blocks "
-        "export of that sheet, and the error lists each one. Restore the reference or recreate it, then "
+        "export of that sheet, and the error lists each one. Delete it and place it again, then "
         "review again. Audit all sheets and inspect "
         "model-derived missing dimensions, hole callouts, and mismatched text overrides. "
         "Unevaluated assembly component schemes and equation-driven feature nominals remain "

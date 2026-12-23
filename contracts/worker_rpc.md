@@ -4562,9 +4562,12 @@ the model origin lies on the sheet, in mm).
 ## Dimensions without a model edge follow the model or are marked (2026-12-23, additive)
 
 - An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
-  the drawing is refreshed. It has no `model_anchors`.
+  the drawing is refreshed. It has no `model_anchors`. Detail views and views that look at an angle
+  (isometric) do not show a size of the part and get none; one from an older version is `lost`.
 - `ordinate_dim` gains `model_anchors` with `origin` and `a`, each a list of `{line}` or
-  `{arc, center}` anchors that must agree on the measured coordinate, and `stale`/`stale_reason`.
+  `{arc, center}` anchors that agree on the measured coordinate, and `stale`/`stale_reason`.
+- An anchor is stored only when it leads back to the point it was made for, so an annotation is
+  never `stale` for a lost edge when it is placed.
 - `pitch_holes` on an automatic bolt circle and its diameter: the hole edges it goes through.
 - `count_auto` also on an automatic diameter: its count follows the view. Editing `count` sets it
   to false.
@@ -4576,3 +4579,6 @@ the model origin lies on the sheet, in mm).
 
 `export_drawing` refuses with every such annotation in `detail.annotations`
 (`sheet_id`, `view_id`, `annotation_id`, `reason`); the older single fields name the first.
+
+`drawing_open_standalone` opens the assembly embedded in a drawing with the folder of the assembly's
+file, or of the drawing when that file is gone, so its relative component paths are found.

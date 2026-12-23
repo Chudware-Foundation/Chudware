@@ -178,7 +178,8 @@ bool doc_live_part_shapes(const std::string& doc_id, long revision,
 // Standalone .draw+ source restoration: find an already-open source by durable
 // path, or register an embedded part/assembly document as a live source session.
 std::string doc_find_open_by_path(const std::string& path);
-nlohmann::json doc_open_embedded(const nlohmann::json& document);
+// An assembly's relative component paths start at `folder`.
+nlohmann::json doc_open_embedded(const nlohmann::json& document, const std::string& folder = {});
 
 
 // C20 assembly RPCs (port of engine/doc/session.py solve_mates / set_explode_state /
