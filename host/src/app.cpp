@@ -7926,7 +7926,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const ImGuiConfigFlags configFlags = io.ConfigFlags;
       if (chrome::ownsPointer())
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImVector<ImGuiInputEvent> &queued = ImGui::GetCurrentContext()->InputEventsQueue;
+      const int queuedBefore = queued.Size;
       ImGui_ImplGlfw_NewFrame();
+      // The backend reads the desk's own mouse here; moving it must not steer a scripted run.
+      if (shot)
+        queued.resize(queuedBefore);
       io.ConfigFlags = configFlags;
     }
     static ImVec2 lastDisplaySize;

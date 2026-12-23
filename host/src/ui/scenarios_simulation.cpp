@@ -6,6 +6,7 @@
 #include "../render/splat_renderer.h"
 #include "evaluate_dialogs.h"
 #include "sim_manager.h"
+#include "sim/sim_interaction.h"
 #include "sim_topology.h"
 #include "ui_audit.h"
 #include "viewport_panel.h"
@@ -2126,6 +2127,30 @@ void simInteractiveTick(AppState& st) {
         }
         if (st.rpc.interactionBusy()) return;   // a press on the model orbits until the edit settles
         if (!siSeek("Drop faces here", q) || !siFacePoint(st)) return;
+        if (!I.report.contains("pick_after_study_edit")) {
+            // The new study's material edit is still reloading the model.
+            if (st.committedMeshRevision != st.docMirror.revision()) return;
+            // Another client saves the study, so the app picks at a revision the engine has left.
+            nlohmann::json study, saved;
+            std::string error;
+            if (!siStudy(st, I.doc, I.study, study)) return;
+            study["metadata"]["other_client"] = "saved";
+            const auto shown = st.docMirror.revision();
+            const bool written = st.worker.call("sim_study_edit",
+                {{"doc_id", I.doc}, {"study_id", I.study}, {"study", study}}, saved, error, 15000) &&
+                !saved.contains("code");
+            const auto selector = nlohmann::json::parse(st.docMirror.resolvePick(st.worker, I.face.body_id,
+                "face", I.face.topo_id, error, true), nullptr, false);
+            auto& evidence = I.report["pick_after_study_edit"];
+            evidence = {{"shown_revision", shown}, {"saved_revision", saved.value("revision", 0)},
+                        {"revision", st.docMirror.revision()}, {"mesh_revision", st.committedMeshRevision},
+                        {"error", error}};
+            if (!check("face_pick_survives_study_edit_elsewhere", written && error.empty() &&
+                       saved.value("revision", 0) > static_cast<int>(shown) &&
+                       ui::sim::validFace(selector, I.face.body_id, I.face.topo_id) &&
+                       st.committedMeshRevision == st.docMirror.revision(), evidence)) return;
+            return;   // the study list refreshes before the drag starts
+        }
         siGesture(I.facePoint, q, true, "Drag rendered face to fixture well");
         siNext(); break;
     case 3: {
