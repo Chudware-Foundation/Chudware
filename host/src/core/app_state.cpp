@@ -556,7 +556,6 @@ void loadSettings(Settings& s) {
             std::strncpy(s.baseUrl, base.c_str(), sizeof(s.baseUrl) - 1);
             s.vision = oai.value("vision", false);
         }
-        s.offlineMode = j.value("offline_mode", false);
         {
             std::string cm = j.value("compliance_mode", std::string("off"));
             std::snprintf(s.complianceMode, sizeof(s.complianceMode), "%s", cm.c_str());
@@ -1271,7 +1270,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         // "moonshot" / generic "openai", or a hosted catalog id (openrouter, deepseek,
         // alibaba-coding-plan, amazon-bedrock, azure, google-antigravity, aimlapi). Persisting
         // the classified name keeps config.json aligned with the per-send override. Every
-        // service here is a cloud endpoint, so explicit offline mode routes away from it.
+        // service here is a cloud endpoint, so the local-model-only setting refuses it.
         const char* svc = ui::cloudServiceKey(s.baseUrl);
         const bool isMoonshot = std::strcmp(svc, "moonshot") == 0;
         j["provider"] = ui::cloudServiceWireName(svc);
@@ -1375,7 +1374,6 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
     // through to the provider (gemini thinkingConfig / anthropic effort).
     if (s.reasoningEffort[0]) j["reasoning_effort"] = s.reasoningEffort;
     j["composer_follow_roles"] = s.composerFollowRoles;
-        j["offline_mode"] = s.offlineMode;
         j["compliance_mode"] = s.complianceMode[0] ? s.complianceMode : "off";
     {
         static const char* kPrefNames[] = {"off", "option", "encourage", "require"};

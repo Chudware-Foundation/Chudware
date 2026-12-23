@@ -66,29 +66,11 @@
     "openEMS": {
       "linux-x86_64": "Simulation of antennas and of metal in waveguides. Upstream publishes no Linux build, only source. Needs a build of our own."
     },
-    "ccx": {
-      "linux-x86_64": "CalculiX contact and thermal checks. Upstream's Linux program needs libgfortran.so.4 of GCC 7, which current distributions no longer have. Needs a build of our own."
-    },
-    "ngspice": {
-      "linux-x86_64": "Circuit simulation with manufacturers' models. Upstream publishes no Linux build, only source; the built-in solver runs everything else. Needs a build of our own."
-    },
     "simpleFoam": {
       "linux-x86_64": "Accurate CFD. OpenFOAM's Linux builds are distribution packages that need root and the distribution's MPI and maths libraries; needs a self-contained build."
     },
     "prusa-slicer": {
       "linux-x86_64": "3D print slicing. Upstream publishes its Linux build on Flathub only, which needs Flatpak and its runtime. Needs a self-contained build."
-    },
-    "dwg2dxf": {
-      "linux-x86_64": "2D contents of DWG files. LibreDWG publishes no Linux build, only source. Needs a build of our own."
-    },
-    "qemu-system-arm": {
-      "linux-x86_64": "Second choice for firmware emulation after Renode, which setup installs. QEMU publishes no Linux build, only source."
-    },
-    "openocd": {
-      "linux-x86_64": "Debugging through a probe with gdb. OpenOCD publishes no Linux build, only source."
-    },
-    "git": {
-      "linux-x86_64": "Project history and sharing. Git publishes no Linux build of its own; most distributions already have it. Needs a self-contained build."
     }
   }
 }

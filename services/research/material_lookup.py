@@ -4,7 +4,7 @@ runtime-fetch-with-citation fallback. Contract ``contracts/research_tools.md`` Â
 The answer comes from the **unified first-party registry** (native ``material_get``
 RPC, bundle-safe handbook nominal values) whenever possible â€”
 ``confidence:"bundled"``, ``source_url:null`` (the citation rides in ``provenance``).
-On a miss, offline mode refuses network access. Online calls first try the
+On a miss, network lockdown refuses network access. Online calls first try the
 disabled-by-default ``material_web_lookup`` accepted-risk path
 (``CHUDWARE_ENABLE_MATERIAL_WEB``; ``contracts/license_debt.md``), then return cited
 ``web_search`` candidates for ``fetch_page``. Values are never fabricated and
@@ -111,8 +111,8 @@ def material_lookup(material: str, property: Optional[str] = None) -> dict:
     # --- miss: bundled data does not have it -----------------------------------------
     if is_offline():
         return fail("offline",
-                    f"{material!r} is not in the bundled registry and offline mode blocks a live "
-                    "lookup. Add it to engine/materials/registry.json or disable offline_mode.")
+                    f"{material!r} is not in the bundled registry, and your organization keeps "
+                    "Chudware off the network, so it cannot be looked up.")
     # Opt-in structured web lookup (OFF by default). When enabled via
     # CHUDWARE_ENABLE_MATERIAL_WEB it returns parsed, cited property values for the
     # named alloy from a reachable materials-info site (MakeItFrom); disabled it

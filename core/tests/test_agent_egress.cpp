@@ -1,60 +1,76 @@
-// Network lockdown (agent/egress.cpp). Runs against a scratch config folder; the machine
-// policy itself is not written here, so the cases that need it off are skipped where it is on.
+// Network lockdown (agent/egress.cpp), against a stand-in policy: a scratch registry key on Windows,
+// CHUDWARE_POLICY_FILE elsewhere (set for this test in core/CMakeLists.txt).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
 
 #include "agent/egress.h"
 #include "agent/http.h"
-#include "agent/paths.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace chudware::agent;
-namespace fs = std::filesystem;
 
 namespace {
-void set_env(const char* name, const std::string& value) {
 #ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
-    ::setenv(name, value.c_str(), 1);
-#endif
-}
+const wchar_t* const kScratch = L"Software\\ChudwareTest\\Egress";
 
-// Writes config.json and waits out the two-second recheck.
-bool locked_with(const std::string& config) {
-    fs::create_directories(paths_config().parent_path());
-    std::ofstream(paths_config(), std::ios::binary | std::ios::trunc) << config;
-    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
-    return network_locked();
-}
+struct Policy {
+    HKEY root = nullptr;
+    Policy() {
+        REQUIRE(RegCreateKeyExW(HKEY_CURRENT_USER, kScratch, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr,
+                                &root, nullptr) == ERROR_SUCCESS);
+        // For this process only: its HKEY_LOCAL_MACHINE is the scratch key.
+        REQUIRE(RegOverridePredefKey(HKEY_LOCAL_MACHINE, root) == ERROR_SUCCESS);
+    }
+    ~Policy() {
+        RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+        RegCloseKey(root);
+        RegDeleteTreeW(HKEY_CURRENT_USER, kScratch);
+    }
+    void set(bool on) {
+        HKEY key = nullptr;
+        REQUIRE(RegCreateKeyExW(root, L"Software\\Policies\\Chudware", 0, nullptr, 0,
+                                KEY_WRITE | KEY_WOW64_64KEY, nullptr, &key, nullptr) == ERROR_SUCCESS);
+        const DWORD value = on ? 1 : 0;
+        RegSetValueExW(key, L"NetworkLockdown", 0, REG_DWORD,
+                       reinterpret_cast<const BYTE*>(&value), sizeof value);
+        RegCloseKey(key);
+    }
+};
+#else
+struct Policy {
+    ~Policy() { std::remove(CHUDWARE_POLICY_FILE); }
+    void write(const char* text) { std::ofstream(CHUDWARE_POLICY_FILE, std::ios::trunc) << text; }
+    void set(bool on) { write(on ? R"({"network_lockdown": true})" : R"({"network_lockdown": false})"); }
+};
+#endif
 }  // namespace
 
-TEST_CASE("network lockdown follows the user's setting and stops native requests") {
-    const fs::path scratch = fs::temp_directory_path() / "chudware_egress_test";
-    fs::remove_all(scratch);
-    fs::create_directories(scratch);
-    set_env("APPDATA", scratch.string());
-    set_env("XDG_DATA_HOME", scratch.string());
-
-    // Half written before any good read: closed, never "offline is off".
-    CHECK(locked_with(R"({"offline_mode": fal)"));
-
-    if (!machine_network_locked()) {
-        CHECK_FALSE(locked_with("{}"));
-        CHECK(egress_allowed("https://example.com/x"));
-        // Half written after a good read: the last answer stands.
-        CHECK_FALSE(locked_with(R"({"offline_mode": tr)"));
-        CHECK_FALSE(locked_with(R"({"compliance_mode": "redact"})"));
-    }
-    CHECK(locked_with(R"({"compliance_mode": "Local-Only"})"));
-    CHECK(locked_with(R"({"copilot": {"location": "this_computer_only"}})"));
-    CHECK(locked_with(R"({"offline_mode": true})"));
+TEST_CASE("network lockdown follows the administrator's policy and stops native requests") {
+    Policy policy;
+    CHECK_FALSE(machine_network_locked());  // no policy at all
+    policy.set(false);
+    CHECK_FALSE(network_locked());
+    CHECK(egress_allowed("https://example.com/x"));
+#ifndef _WIN32
+    policy.write("{\"network_lockdown\": tr");
+    CHECK(machine_network_locked());  // there but unreadable: closed
+#endif
+    policy.set(true);
+    CHECK(machine_network_locked());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));  // the recheck interval
+    CHECK(network_locked());
 
     for (const char* url : {"https://example.com/x", "http://10.0.0.5/", "https://127.0.0.1.example.com/",
                             "https://localhost@example.com/", "http://[2001:db8::1]:80/",
@@ -72,5 +88,4 @@ TEST_CASE("network lockdown follows the user's setting and stops native requests
     lock_down_child_environment();
     CHECK(std::string(std::getenv("HTTPS_PROXY")) == "http://127.0.0.1:9");
     CHECK(std::string(std::getenv("GIT_ALLOW_PROTOCOL")) == "file");
-    fs::remove_all(scratch);
 }

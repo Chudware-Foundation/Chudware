@@ -72,23 +72,8 @@ _local_config_thread_lock = threading.Lock()
 def _local_config_lock(path: Path) -> Iterator[None]:
     """Keep the read/merge/replace transaction exclusive across vault workers."""
     with _local_config_thread_lock:
-        with open(path, "a+b") as lock:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-                try:
-                    yield
-                finally:
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        with open(path, "a+b") as lock, file_lock.exclusive(lock):
+            yield
 
 
 # ---------------------------------------------------------------------------

@@ -1016,7 +1016,7 @@ std::string humanize_provider_error(const std::string& raw) {
     if (has("not signed in") || has("not configured") || has("missing api_key") ||
         has("no api key") || has("missing access_token"))
         return "Provider not signed in. Open Settings → AI → Accounts.";
-    if (has("unknown provider") || has("offline mode"))
+    if (has("unknown provider") || has("nothing was sent"))
         return s;  // already human
 
     // Fallback: first line of the raw message, capped.
@@ -1031,8 +1031,8 @@ std::string humanize_provider_error(const std::string& raw) {
 // --------------------------------------------------------------------------- redaction (WS3)
 // Native C++ port of services/agent/redaction.py. compliance_mode=redact wraps cloud-bound
 // traffic: deterministic scrub -> optional loopback-LLM residual pass -> rehydrate inbound;
-// images blocked outbound. Loopback/local providers are never wrapped; local_only /
-// offline_mode refuse non-loopback at resolve_provider (config.cpp) as before.
+// images blocked outbound. Loopback/local providers are never wrapped, and resolve_provider
+// (config.cpp) refuses the others before they get here.
 
 // Placeholder families -> category prefix used in tokens (DIM_1, MAT_1, PN_3, PROJ_1, SPAN_4).
 static const char* kCatDim = "DIM";

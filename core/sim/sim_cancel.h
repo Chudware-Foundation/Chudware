@@ -62,6 +62,20 @@ SimCancelToken sim_job_register(const std::string& job_id);
 // newer run. Empty ids/tokens and stale generations are harmless no-ops.
 void sim_job_unregister(const std::string& job_id, const SimCancelToken& token);
 
+// Makes `token` the cancel flag of the work done on this thread, for code that has no study at
+// hand, such as the mesher. A null token leaves the flag of an enclosing run in force.
+class SimCancelScope {
+public:
+    explicit SimCancelScope(const SimCancelToken& token);
+    ~SimCancelScope();
+    SimCancelScope(const SimCancelScope&) = delete;
+    SimCancelScope& operator=(const SimCancelScope&) = delete;
+private:
+    SimCancelToken previous_;
+};
+// The flag in force on this thread; null when nothing here can be cancelled.
+const SimCancelToken& current_sim_cancel_token();
+
 // The sim_cancel RPC body: {job_id} -> {ok, cancelled, job_id}. Desktop misses
 // stay idempotent and empty ids are a no-op. Cell misses/foreign jobs return
 // not_found; a manager can cancel named workspace jobs; empty means own jobs only.

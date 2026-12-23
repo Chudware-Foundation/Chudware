@@ -100,6 +100,10 @@ public:
     // learns their action was dropped instead of silently failing. Fired on the calling thread.
     using StaleCb = std::function<void()>;
     void setStaleResyncCallback(StaleCb cb) { staleResyncCb_ = std::move(cb); }
+    // Fired when a tree refresh finds that only saved studies moved the revision, so the mesh on
+    // screen, committed at `from`, is also the mesh of `to`.
+    using StudiesOnlyCb = std::function<void(const std::string& docId, int from, int to)>;
+    void setStudiesOnlyCallback(StudiesOnlyCb cb) { studiesOnlyCb_ = std::move(cb); }
     // Fired after accepted ops are ingested, before the normal listener and Done.
     // revisionChanged compares to the submitted base (or the previous mirror revision
     // for externally guarded ingestion), not to a prior tree-only resync.
@@ -406,8 +410,10 @@ private:
     void historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done, uint64_t sketchSession);
     void storeResponseDatums(const nlohmann::json& result);
     void storeSolidPresence(const nlohmann::json& result, bool sameDocument);
-    bool resyncTree(WorkerClient& w);  // called on stale_revision
-    bool storeTreeResponse(const nlohmann::json& res);
+    // Called on stale_revision. `studiesOnly` reports that the model is unchanged, so ids of
+    // the mesh on screen still hold.
+    bool resyncTree(WorkerClient& w, bool* studiesOnly = nullptr);
+    bool storeTreeResponse(const nlohmann::json& res, bool* studiesOnly = nullptr);
     void notify() {
         ++generation_;
         const bool revisionChanged = !docId_.empty() && docId_ == notifiedDocId_ &&
@@ -442,6 +448,7 @@ private:
     std::string    lastOpenedDisplayQuality_;                      // doc_open "display_quality"
     Listener       listener_;
     StaleCb        staleResyncCb_;  // W1-B: fired on stale_revision auto-resync
+    StudiesOnlyCb  studiesOnlyCb_;
     AcceptedOpsObserver acceptedOpsObserver_;
     SupersededOpsObserver supersededOpsObserver_;
     PendingOpsObserver pendingOpsObserver_;

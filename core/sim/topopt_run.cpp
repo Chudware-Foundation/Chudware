@@ -2086,6 +2086,9 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
     try {
       prep = prepare_topology_study(study);
     } catch (const ModelError &e) {
+      if (job.cancelled())
+        return finish_failure(failure_packet("cancelled", "cancelled while preparing the study",
+                                             study, "cancelled"));
       return finish_failure(
           failure_packet(e.code(), e.what(), study, "failed"));
     }

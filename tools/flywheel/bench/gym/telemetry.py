@@ -7,7 +7,7 @@ verdict, and the taxonomy classes with their evidence refs, then a
 ``gym.cycle_summary`` record.
 
 Origin is ``team`` (internal development runs) → default consent ``full``; if the resolved
-app config has ``offline_enabled`` the tier is hard-forced to ``off`` at the emitter.
+app config has ``local_only_enabled`` the tier is hard-forced to ``off`` at the emitter.
 We do not re-resolve config here (the gym is a dev tool); we stamp ``full``/``team`` and
 leave re-verification to any downstream consumer, which is the contract's audit model.
 """
