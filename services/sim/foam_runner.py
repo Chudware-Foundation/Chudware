@@ -51,6 +51,7 @@ from typing import Callable, Dict, List, Optional
 
 from services import child_memory
 from services.installer.tool_setup import tools_root
+from services.outside_env import outside_env
 
 
 def _library_key(folder: Path) -> Optional[str]:
@@ -402,7 +403,7 @@ class LinuxRunner(FoamRunner):
         pre = f"source {shlex.quote(bashrc)} >/dev/null 2>&1; " if bashrc else ""
         cmd = pre + "command -v simpleFoam >/dev/null 2>&1 && echo ${WM_PROJECT_VERSION:-unknown}"
         try:
-            r = subprocess.run(["bash", "-c", cmd], capture_output=True,
+            r = subprocess.run(["bash", "-c", cmd], capture_output=True, env=outside_env(),
                                encoding="utf-8", errors="replace", timeout=30)
         except Exception:
             return None
@@ -445,7 +446,7 @@ class LinuxRunner(FoamRunner):
 
     def _build_key(self) -> Optional[str]:
         done = subprocess.run(["bash", "-c", self._setup() + 'echo "$FOAM_LIBBIN"'],
-                              capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+                              capture_output=True, env=outside_env(), encoding="utf-8", errors="replace", timeout=30)
         return _library_key(Path((done.stdout or "").strip() or "/nonexistent"))
 
     def _setup(self) -> str:
@@ -470,7 +471,7 @@ class LinuxRunner(FoamRunner):
         try:
             proc = subprocess.Popen(
                 child_memory.disposable_argv(["bash", "-c", body]),
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=outside_env(),
                 encoding="utf-8", errors="replace", bufsize=1, start_new_session=True,
             )
         except OSError as exc:
