@@ -5480,8 +5480,13 @@ bool load_shape(const TopoDS_Shape &shape, const std::optional<Eigen::Matrix3d> 
   const bool ok = written && load_model(path.string(), options, loaded, error);
   std::error_code remove_error;
   std::filesystem::remove(path, remove_error);
-  if (!written)
+  // Callers tell a body that did not load by its text, so it is there then and only then.
+  if (ok)
+    error.clear();
+  else if (!written)
     error = "the body could not be written for meshing";
+  else if (error.empty())
+    error = "the body could not be read back for meshing";
   return ok;
 }
 

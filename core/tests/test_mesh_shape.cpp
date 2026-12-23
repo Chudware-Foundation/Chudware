@@ -255,8 +255,8 @@ double volume_of(const MeshOut& mesh) {
     return volume;
 }
 
-const std::array<std::array<double, 3>, 5> kTilts{
-    {{20, 0, 0}, {37, 0, 0}, {45, 0, 0}, {37, 25, 0}, {20, 35, 50}}};
+const std::array<std::array<double, 3>, 8> kTilts{{{0.001, 0, 0}, {0.01, 0, 0}, {0.1, 0, 0},
+    {20, 0, 0}, {37, 0, 0}, {45, 0, 0}, {37, 25, 0}, {20, 35, 50}}};
 
 TEST_CASE("a tilted part gets the mesh of the straight one") {
     const TopoDS_Shape angle = prism({{0, 0}, {60, 0}, {60, 10}, {10, 10}, {10, 50}, {0, 50}}, 20);
