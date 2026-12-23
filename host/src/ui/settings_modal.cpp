@@ -4491,9 +4491,9 @@ static const HarnessModeInfo kHarnessModes[] = {
     {"Agent",    "one agent-service turn",
      "Full CAD tool loadout; the agent decides inline vs subagents vs mission."},
     {"Plan",     "read-only planning",
-     "Inspect and draft a plan; no mutation."},
+     "Inspect, check and simulate, then draft a plan; the design is not changed."},
     {"Ask",      "read-only Q&A",
-     "Questions about the part; nothing changes."},
+     "Answers questions; can measure, check and simulate, but not change the design."},
 };
 static constexpr int kHarnessModeCount =
     (int)(sizeof(kHarnessModes) / sizeof(kHarnessModes[0]));

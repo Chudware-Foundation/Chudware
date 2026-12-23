@@ -637,6 +637,23 @@ class HostToolDispatchTests(unittest.TestCase):
             dispatch_host_tool(binding, {}, None, None)
         self.assertEqual(ran, [])
 
+    def test_read_only_modes_run_a_check_but_not_with_an_argument_that_writes(self):
+        ran = []
+
+        def render_part(save_path=None):
+            ran.append(save_path)
+            return {"ok": True}
+
+        for mode in ("ask", "plan"):
+            binding = self._binding("render_part", handler=render_part, mode=mode)
+            out = dispatch_host_tool(binding, {"save_path": "a.png"}, None, None)
+            self.assertEqual(out["status"], "mode_refused", mode)
+            self.assertIn("save_path", out["error"])
+            self.assertTrue(dispatch_host_tool(binding, {}, None, None)["ok"], mode)
+        agent = self._binding("render_part", handler=render_part, mode="agent")
+        self.assertTrue(dispatch_host_tool(agent, {"save_path": "a.png"}, None, None)["ok"])
+        self.assertEqual(ran, [None, None, "a.png"])
+
     def test_turn_preferences_refuse_at_dispatch_what_they_no_longer_hide(self):
         """Delegation depth 0 and an off advisor leave the tools published, so the
         call itself is refused (with a reason the model can act on)."""

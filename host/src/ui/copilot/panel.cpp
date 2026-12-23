@@ -2786,7 +2786,6 @@ void drawCopilotHelp(AppState& st) {
         st.showAIPanel = st.settings.panelAI = true;
         s_cpCollapsed = st.settings.copilotCollapsed = false;
         s_drawerOpen = true;
-        st.aiInteraction = (int)CopilotMode::Ask;
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();

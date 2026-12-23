@@ -647,10 +647,12 @@ void loadSettings(Settings& s) {
                 } else if (v.is_string()) {
                     const std::string m = v.get<std::string>();
                     if (m == "plan") cm = (int)CopilotMode::Plan;
-                    else if (m == "ask" || m == "chat") cm = (int)CopilotMode::Ask;
                     else cm = (int)CopilotMode::Agent;
                 }
             }
+            // Ask is for the questions at hand. Remembering it left later sessions unable to
+            // build anything, so every start is Agent unless Plan was chosen.
+            if (cm == (int)CopilotMode::Ask) cm = (int)CopilotMode::Agent;
             s.copilotMode = cm;
         }
         safely([&] { s.maxTokens = j.value("max_output_tokens", 0); });

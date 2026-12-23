@@ -63,7 +63,7 @@ SHARED_DEFAULT_TOOLS: frozenset[str] = frozenset(_CONTRACT["shared_default_tools
 # Allowlists (None = no mode-level restriction) — loaded from the contract JSON
 # ---------------------------------------------------------------------------
 
-# Ask: pure read / research. No mutation, no mission, no new docs.
+# Ask: read, measure, check, simulate, calculate and research. Nothing that edits the design.
 ASK_TOOLS: frozenset[str] = frozenset(_CONTRACT["mode_tools"]["ask"])
 
 # Plan: same breadth as agent for research/sim/inspect/sourcing/delegate, but
@@ -81,6 +81,12 @@ EDIT_TOOLS: frozenset[str] = frozenset(_CONTRACT["mode_tools"]["edit"])
 _MUTATING_TOOLS: frozenset[str] = frozenset(_CONTRACT["mutating_tools"])
 
 _EDIT_DENIED: frozenset[str] = frozenset(_CONTRACT["edit_denied"])
+
+# Tool-name prefix -> arguments that make a read-only tool write a file or a study.
+READ_ONLY_REFUSED_ARGS: dict[str, tuple[str, ...]] = {
+    prefix: tuple(names)
+    for prefix, names in _CONTRACT.get("read_only_refused_args", {}).items()
+}
 
 # Swarm extras always kept when mode is swarm (unioned onto an open allowlist).
 SWARM_EXTRA_TOOLS: frozenset[str] = frozenset(_CONTRACT["swarm_extra_tools"])
@@ -205,6 +211,12 @@ def apply_mode_tools(
     # web + meta enable_tools / list_tool_categories).
     allowed |= SHARED_DEFAULT_TOOLS
     return sorted(allowed)
+
+
+def read_only_refused_args(tool: str, args: Any) -> list[str]:
+    """The arguments of this call that an Ask or Plan turn may not use."""
+    return [name for prefix, names in READ_ONLY_REFUSED_ARGS.items() if tool.startswith(prefix)
+            for name in names if args.get(name)]
 
 
 def apply_preference_tools(allowed, preferences, *, mode=None):

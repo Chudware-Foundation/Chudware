@@ -2016,7 +2016,9 @@ def _guardrail_block(binding: HostToolBinding, args: dict[str, Any]) -> str | No
 _DELEGATION_TOOLS = frozenset({"delegate", "mission_start", "run_dag"})
 
 
-def _turn_policy_refusal(name: str, context: Any) -> dict[str, Any] | None:
+def _turn_policy_refusal(
+    name: str, context: Any, args: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Refuse a call this turn's Copilot mode or preferences forbid.
 
     Prefix-cache invariant: the published tool array never changes with the mode,
@@ -2034,6 +2036,7 @@ def _turn_policy_refusal(name: str, context: Any) -> dict[str, Any] | None:
         META_TOOL_FLOOR,
         apply_mode_tools,
         normalize_mode,
+        read_only_refused_args,
     )
 
     mode = _ctx(context, "mode", None)
@@ -2054,7 +2057,19 @@ def _turn_policy_refusal(name: str, context: Any) -> dict[str, Any] | None:
         preferences=preferences,
     )
     if allowed is None or name in allowed or name in META_TOOL_FLOOR:
-        return None
+        refused = read_only_refused_args(name, args or {}) if effective in {"ask", "plan"} else []
+        if not refused:
+            return None
+        return {
+            "ok": False,
+            "status": "mode_refused",
+            "policy_refusal": True,
+            "executed": False,
+            "error": (
+                f"{effective.title()} mode is read-only, so {name!r} cannot be called with "
+                f"{', '.join(refused)}. Call it again without that."
+            ),
+        }
     if name in bugreport_floor():
         return None
     if name == "advise" and not getattr(preferences, "advisor", True):
@@ -2203,7 +2218,7 @@ def _dispatch_host_tool(
             turn_connection_scope(_ctx(binding.context, "daemon_connections", None),
                                   connection_cancel):
         refusal = _policy_refusal(binding.name, binding.context) or _turn_policy_refusal(
-            binding.name, binding.context
+            binding.name, binding.context, supplied
         )
         if refusal is not None:
             return refusal

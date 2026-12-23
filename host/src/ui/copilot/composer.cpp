@@ -3270,8 +3270,9 @@ static void drawComposerPrelude(AppState& st, bool busy) {
     static const char* modeTips[]  = {
         "Agent — full CAD tool loadout; the agent decides how to do the work "
         "(inline, subagents, or a mission).",
-        "Plan — read/inspect and draft a plan; no geometry or file mutation.",
-        "Ask — read-only questions about the part, project or CAD; nothing changes."};
+        "Plan — inspect, check and simulate, then draft a plan; the design is not changed.",
+        "Ask — answers questions, and can measure, check and simulate; the design is not changed. "
+        "Chudware starts in Agent mode next time."};
     const int mode = normalizeCopilotMode(st.aiInteraction);
     // Trigger chip: icon + longest label + up-caret. Custom-drawn (InvisibleButton + glass wash)
     // so the leading atlas icon sits inline, matching the composer's other chips.

@@ -42,8 +42,12 @@ _MATRIX = [
     ("new_assembly",                    True, False, True, False, False),
     ("cam_generate",                    True, False, True, False, False),
     ("delegate",                        True, True, True, True, False),
-    ("run_fea_static",                  True, True, True, False, False),
-    ("inspect_part",                    True, True, True, True, False),
+    ("run_fea_static",                  True, True, True, False, True),
+    ("inspect_part",                    True, True, True, True, True),
+    ("check_interference",              True, True, True, True, True),
+    ("render_views",                    True, True, True, True, True),
+    # Classed "read" in the catalogue, but it records a verdict on a requirement.
+    ("req_status",                      True, False, True, False, False),
     ("dag_run",                         True, False, True, False, False),
     # T-file-floor: agent_default_tools main-agent floor. Absent from ask/
     # plan mode_tools and shared_default_tools -> unrestricted services/agent/swarm
@@ -85,6 +89,46 @@ class TestVerdictMatrix:
         for mode, want in expected.items():
             got = cmt.is_tool_allowed(tool, mode)
             assert got is want, f"{tool!r} under {mode!r}: expected {want}, got {got}"
+
+
+class TestAskAnswersQuestions:
+    """Ask once offered 43 of 624 tools: it could not check a clash, a wall or a section."""
+
+    # Classed "read" in the catalogue, kept out of Ask: they record a decision or edit a job.
+    NOT_FOR_ASK = {"req_status", "cam_audit"}
+
+    def test_every_read_only_tool_is_offered(self):
+        from services.mcp.tool_registry import _CATALOG
+
+        reads = {name for name, entry in _CATALOG.items() if entry.get("risk") == "read"}
+        # Directory listing belongs to the main-agent floor; fs_glob covers it here.
+        missing = reads - set(cmt.apply_mode_tools("ask")) - self.NOT_FOR_ASK - {"fs_list"}
+        assert not missing, sorted(missing)
+
+    def test_nothing_that_edits_is_offered(self):
+        from services.agent.guardrails import MUTATING_TOOLS
+
+        assert not cmt.ASK_TOOLS & (set(MUTATING_TOOLS) | cmt._MUTATING_TOOLS | self.NOT_FOR_ASK)
+        assert not cmt.ASK_TOOLS & {
+            "delegate", "run_shell", "fs_write", "fs_edit", "piping_edit", "civil_site_edit",
+        }
+
+    def test_the_chat_gets_the_same_list_in_ask_and_plan(self):
+        from services.agent.preferences import resolve_turn_preferences
+
+        for style, mode in (("answer_only", "ask"), ("check_with_me", "plan")):
+            preferences = resolve_turn_preferences(
+                "is it strong enough", cfg={"copilot": {"work_style": style}}, task_kind="analysis")
+            offered = set(cmt.apply_mode_tools(mode, None, preferences=preferences))
+            assert cmt.ASK_TOOLS <= offered | {"advise", "task_list"}, mode
+            assert not offered & {"add_features", "save_part", "export_part", "run_shell"}, mode
+
+    def test_arguments_that_write_are_named(self):
+        assert cmt.read_only_refused_args("render_part", {"save_path": "a.png"}) == ["save_path"]
+        assert cmt.read_only_refused_args("run_fea_static", {"vtu_path": "a.vtu"}) == ["vtu_path"]
+        # Reading a result file, and leaving the argument empty, are fine.
+        assert cmt.read_only_refused_args("fea_probe", {"vtu_path": "a.vtu"}) == []
+        assert cmt.read_only_refused_args("render_part", {"save_path": None}) == []
 
 
 class TestRoleCardSemantics:
