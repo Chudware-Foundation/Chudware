@@ -196,6 +196,7 @@ postures in `contracts/licenses.md`. They are not bundled or installed by defaul
 | EPANET Net1 example network | EPANET 2.2 | MIT | vendored test data (`services/civil/data/epanet_net1.inp`, notice inline) | https://github.com/OpenWaterAnalytics/EPANET |
 | WNTR-generated reference results | WNTR 1.5 | BSD-3-Clause (notice inline, with the NumPy notice) | vendored test data (`services/civil/data/`) | https://github.com/USEPA/WNTR |
 | NRCS NEH/TR-55 and FHWA HDS-5 coefficient tables, NOAA Atlas 14 sample | — | US-government public domain | vendored test data (`services/civil/data/`) | the issuing agencies |
+| SCS 24-hour storm tables, Types I, IA, II, III, read from `WinTR-20.exe` (SHA-256 `4f6f314c351a2f8af17790b62c4fed67c7e3030b9a52b93f7afd1d503d78d80e`) and `WinTR55.exe` (SHA-256 `34a3877903e99b27fc39cc5b294516e85b6c17874aaa381c9ba683296dd978e9`), both archived 2010-10-08 and downloaded 2026-12-22; no value is from a commercial program's tables | WinTR-20 1.11.11 (2009) | work of the US federal government, not subject to copyright in the US (17 USC 105); the programs' readme files contain no licence text | bundled data (`services/civil/data/hydrology_nrcs_tables.json`) | http://web.archive.org/web/20101008121446id_/http://www.wsi.nrcs.usda.gov/products/W2Q/H&H/programs/WinTR20/WinTR-20.exe and http://web.archive.org/web/20101008123506id_/http://www.wsi.nrcs.usda.gov/products/W2Q/H&H/programs/WinTR55/WinTR55.exe |
 
 ## 6. Code adapted into first-party source files
 

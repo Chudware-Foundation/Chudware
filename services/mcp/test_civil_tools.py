@@ -494,3 +494,6 @@ def test_quantities_refuse_an_elevation_volume_saved_with_the_old_signs(tools, s
     _call(tools, "civil_surface_analyze", kind="volume_to_elevation", surface_id="eg", elevation=0, doc_id="doc")
     del cc.resolve_site(None)["results"]["earthwork"]["volume_to_elevation:eg"]["result_revision"]
     assert json.loads(tools["civil_quantities"]())["reason"] == "stale_civil_result"
+    # Revision 3 predates the 6-minute storm tables.
+    cc.resolve_site(None)["results"]["earthwork"]["volume_to_elevation:eg"]["result_revision"] = 3
+    assert json.loads(tools["civil_quantities"]())["reason"] == "stale_civil_result"
