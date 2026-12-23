@@ -7194,11 +7194,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 if (cad_area > 0.0) {
                     const double mesh_area = chudware::sim::thermal_boundary_area(
                         points, tets, nodes_per_elem, ids, exterior_face_ids);
-                    const std::string label =
-                        "load " + std::to_string(i) +
-                        (faces.contains("selector") && faces["selector"].is_string()
-                             ? " (" + faces["selector"].get<std::string>() + ")"
-                             : std::string());
+                    const std::string selector =
+                        faces.contains("selector") && faces["selector"].is_string()
+                            ? " (" + faces["selector"].get<std::string>() + ")"
+                            : std::string();
+                    const std::string label = "load " + std::to_string(i) + selector;
                     if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
                         return json{{"ok", false},
                                     {"error", "fea_thermal: " + label +
@@ -7227,10 +7227,12 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                    area_scale >= 1.0 / kAreaRescaleReliableMax;
                         if (reliable)
                             load_warnings.push_back(
-                                label + ": the mesh covers " + pct +
-                                " of the CAD face area, so " + what + " was scaled x" +
-                                scale + " to apply the CAD total (mesh_quality.load_area); "
-                                "a smaller mesh_size_mm meshes the face more faithfully");
+                                "Load " + std::to_string(i) + selector +
+                                ": the mesh covers " + std::string(pct, std::strlen(pct) - 1) +
+                                " % of the CAD face, so the " +
+                                (type == "flux" ? "heat flow" : "heat transfer coefficient") +
+                                " was scaled by " + scale + " to keep the total. A smaller "
+                                "element size follows the face more closely.");
                         else
                             unreliable_warnings.push_back(
                                 "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
