@@ -378,16 +378,25 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
         }
         rows.push_back(std::move(row));
     }
-    std::string line = verdict == "pass" ? "The welds hold." : verdict == "marginal" ? "The welds hold with little margin." : "The welded joint is not strong enough.";
+    // Without ties the parts are one piece of mesh, and only the metal beside the welds was judged.
+    std::string line = verdict == "fail" ? any_ties ? "The welded joint is not strong enough." : "The metal beside the welds is not strong enough."
+                                         : std::string(any_ties ? "The welds hold" : "The metal beside the welds holds") +
+                                               (verdict == "pass" ? "." : " with little margin.");
     if (any_ties) line += " The hardest-worked weld uses " + fmt(100.0 * worst_used, 3) + " % of what it is allowed.";
     if (std::isfinite(worst_beside)) line += " The metal beside the welds has a safety factor of " + fmt(worst_beside, 3) + ".";
     json assumptions = {"Sound welds without cracks or gaps, and no heat treatment after welding.",
                         "Steady load. For a load that repeats, check the weld_fatigue calculator too.",
                         "The metal beside a weld keeps its stiffness and gets the yield strength of welded metal.",
                         "The stress and warping that a weld leaves as it cools are not included."};
-    if (any_ties) assumptions.push_back("Each weld ties the parts along its line. A weld on one side only is weak when it is bent open, which this does not judge.");
+    if (any_ties) assumptions.push_back("Each weld ties the parts along its line.");
     if (estimated) assumptions.push_back("The strength beside the welds is an estimate for this metal, not a tested value.");
-    return {{"verdict", verdict}, {"headline", line}, {"welds", rows}, {"warnings", warnings}, {"assumptions", assumptions}};
+    json not_checked = json::array();
+    if (any_ties) not_checked.push_back("a weld on one side only being bent open");
+    else not_checked.push_back("the weld itself, because the parts are modelled as one piece");
+    for (const char* what : {"peak stress at the ends and root of a weld", "repeated loads", "cracks and other flaws"})
+        not_checked.push_back(what);
+    return {{"verdict", verdict}, {"headline", line}, {"welds", rows}, {"warnings", warnings},
+            {"assumptions", assumptions}, {"not_checked", not_checked}};
 }
 
 }  // namespace chudware::sim

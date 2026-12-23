@@ -74,7 +74,7 @@ the tightened joint. Bolts cannot be combined with `material.plasticity`. Contac
 clamped parts resists sliding in this study; the friction that takes is reported against
 `bolt_friction` times the clamp, and a joint that needs more than it has fails.
 
-The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`,
+The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
 `bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
 proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
@@ -99,7 +99,7 @@ solid the welds tie nothing and mark the heat-affected zone. Elements in that zo
 stiffness and get the yield strength of welded metal, which the safety factors then use. Welds
 cannot be combined with `material.plasticity`.
 
-The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions` and `welds[]`
+The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions`, `not_checked` and `welds[]`
 (`haz_yield_mpa, base_yield_mpa, haz_reach_mm, haz_is_estimate, haz_basis, beside_stress_mpa,
 beside_safety_factor`, and for welds that join parts `force_n, force_per_length_n_mm,
 weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, used, leg_needed_mm`).

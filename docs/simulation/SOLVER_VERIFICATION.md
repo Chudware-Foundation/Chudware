@@ -934,6 +934,41 @@ Found and fixed. Each could make a part look safer than it is:
 tooth, and overload. The gear results say so. Some textbook tables were typed from memory and not compared with
 the printed page; the interference table and the gear notch factor are two of them.
 
+### Bolts and welds in a contact study
+
+Here the bolts and welds hold real meshed parts together. A bolt is a spring between its head and nut,
+tightened first and loaded second. A weld ties the parts along its line. The cases are the `bolts:` and
+`welds:` tests in `core/tests/test_fea_contact.cpp`: two steel rings with one M10 bolt at 20 kN, and a 6 mm rib
+on a plate with a 3 mm fillet weld on each side.
+
+| Quantity | Reference | Difference |
+|---|---|---|
+| Clamp force after tightening, same and different meshes | The preload | below 0.001 % |
+| Bolt force minus the clamp that is left, under 8 kN | The pull | up to 0.2 % |
+| Share of a pull the bolt takes, pulled right at its head and nut | Two springs side by side | below 0.1 % |
+| Stiffness of the clamped parts | Shigley, equation 8-20, itself an approximation | 14 % stiffer |
+| Friction needed under a twist, two meshes | Each other | 1.0 % |
+| Force in each weld, rib pulled off with 8 kN, three meshes | Half of the pull | 1.3 to 2.3 % high |
+| Stress in the weld throat, same cases | Force over throat area | 5 to 7 % high |
+| Force in the pulled weld, rib pushed sideways, 4 elements across | Statics | 2.7 % low |
+| The same, 2 elements across | Statics | 19 % low |
+
+The bolt takes less when the pull is applied away from it. On the same rings, a pull near the outer edge gave
+the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
+
+The low force with 2 elements across is an open fault. Contact reaches up to one element past the edge of a
+part, so the rib finds support beside itself. Use at least 4 elements across a part that is bent or
+could tip.
+
+**Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
+along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
+welding softens. Its strength comes from EN 1999-1-1 for common aluminum alloys and is an estimate, marked as one,
+for cold-worked and high-strength steels. No case was compared with another program or a physical test.
+
+The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
+threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
+root, repeated loads, flaws, and a one-sided weld being bent open.
+
 ### Result pictures
 
 The coloured part in the app is a second place where a correct answer could be shown wrongly, so it has its

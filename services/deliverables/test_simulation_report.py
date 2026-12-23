@@ -28,12 +28,13 @@ def test_bolted_and_welded_contact_reports_each_joint():
                   "bolts": [{"name": "Bolt 1", "size": "M8", "bolt_force_n": 16543, "proof_used": 0.78}],
                   "clamped_faces": [{"group": 1, "clamp_kept": 0.91, "slip_safety_factor": 2.4}]},
         "welds": {"headline": "The weld holds.", "assumptions": ["Beads are not modelled."],
+                  "not_checked": ["repeated loads", "cracks <any>"],
                   "welds": [{"name": "Weld 1", "leg_mm": 4, "used": 0.37, "haz_yield_mpa": 115,
                              "haz_basis": "published value"}]}}
     out = report("fea_contact", result, study=study)
     assert out["ok"]
     for expected in ("The joint &lt;holds&gt;.", "Check the torque.", "16543", "0.78", "0.91", "2.4",
-                     "The weld holds.", "Beads are not modelled.", "0.37", "115", "published value",
+                     "The weld holds.", "Not checked: repeated loads, cracks &lt;any&gt;.", "Beads are not modelled.", "0.37", "115", "published value",
                      "M8", "8.8", "40, 0, 5", "von Mises"):
         assert expected in out["html"], expected
 

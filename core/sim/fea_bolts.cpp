@@ -376,6 +376,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
     report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", friction}, {"bolts", rows},
               {"clamped_faces", faces}, {"warnings", warnings},
+              {"not_checked", {"bending and side shear in the bolt itself", "stripping of the threads",
+                               "repeated loads", "bolts working loose", "tearing at the edge of a hole"}},
               {"assumptions",
                {"Each bolt is a spring between its head and nut seats, tightened first and loaded second.",
                 "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "

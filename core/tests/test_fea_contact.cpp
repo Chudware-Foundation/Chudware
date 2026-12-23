@@ -2059,7 +2059,31 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     const double t = 40.0, d = 10.0, c = 0.5774;
     const double cone = c * M_PI * kE * d /
                         (2.0 * std::log(5.0 * (c * t + 0.5 * d) / (c * t + 2.5 * d)));
-    CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.35));
+    CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.2));
+    CHECK(out["bolts"]["not_checked"].size() == 5);
+}
+
+TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
+    // Two springs side by side: the bolt takes k_bolt / (k_bolt + k_parts), no more and no less.
+    // Too little would hide fatigue in the bolt. Pulled further out, the parts let go sooner and it takes less.
+    BoltedRings rings;
+    const auto seat = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        const std::vector<double> p = rings.study["points"];
+        for (std::size_t i = 0; i < p.size(); i += 3)
+            if (std::abs(p[i + 2] - z) < 1e-6 && std::hypot(p[i], p[i + 1]) < 8.5)
+                samples.push_back({p[i], p[i + 1], p[i + 2]});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    rings.study["fixtures"] = nlohmann::json::array({seat(0)});
+    rings.study["loads"] = nlohmann::json::array(
+        {{{"faces", seat(40)}, {"type", "force"}, {"vector", {0, 0, 4000}}}});
+    const auto out = rings.run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& bolt = out["bolts"]["bolts"][0];
+    CHECK(bolt["added_by_load_n"].get<double>() / 4000 ==
+          doctest::Approx(bolt["load_share"].get<double>()).epsilon(0.02));
 }
 
 TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
@@ -2197,6 +2221,26 @@ TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
         CHECK(out["welds"]["verdict"] == "pass");
         CHECK(out["material_id"].empty() == false);
     }
+}
+
+TEST_CASE("welds: in parts modelled as one piece only the metal beside the weld is judged") {
+    Mesh m;
+    add_box(m, 12, 8, 4, 0, 0, 0, 60, 40, 10);
+    const auto at = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z)) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto out = chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", kMildSteel},
+         {"fixtures", nlohmann::json::array({at(0)})},
+         {"loads", nlohmann::json::array({{{"faces", at(10)}, {"type", "force"}, {"vector", {0, 0, 5000}}}})},
+         {"welds", nlohmann::json::array({{{"path", {{30, 0, 10}, {30, 40, 10}}}, {"leg_mm", 3}}})}});
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] == "pass");
+    CHECK(out["welds"]["headline"].get<std::string>().rfind("The metal beside the welds holds.", 0) == 0);
+    CHECK(out["welds"]["not_checked"][0].get<std::string>().find("the weld itself") == 0);
 }
 
 TEST_CASE("welds: a welded assembly that only rests on something still has to be held") {

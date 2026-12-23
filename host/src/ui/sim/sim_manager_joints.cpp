@@ -449,6 +449,15 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       kit::dimText(("The " + std::to_string(kShown) + " hardest-worked of " +
                     std::to_string(rows.size()) + ".").c_str());
   };
+  // Under the verdict, so that a pass does not read as more than was checked.
+  const auto notChecked = [&](const json &report) {
+    std::string line;
+    for (const auto &what : rowsOf(report, "not_checked"))
+      if (what.is_string())
+        line += (line.empty() ? "Not checked: " : ", ") + what.get<std::string>();
+    if (!line.empty())
+      kit::dimText((line + ".").c_str());
+  };
   const auto notes = [&](const json &report) {
     for (const auto &w : rowsOf(report, "warnings"))
       if (w.is_string())
@@ -463,6 +472,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
     if (kit::cardBegin("bolt_results", "Bolts", "study_contact")) {
       kit::inlineStatus(textOf(report, "headline", "").c_str(),
                         verdictTone(textOf(report, "verdict", "")));
+      notChecked(report);
       table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
             [&](const json &b, kit::MetricRow &row, std::string &tip) {
               const double used = numberOf(b, "proof_used", 0.0);
@@ -507,6 +517,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
     if (kit::cardBegin("weld_results", "Welds", "study_contact")) {
       kit::inlineStatus(textOf(report, "headline", "").c_str(),
                         verdictTone(textOf(report, "verdict", "")));
+      notChecked(report);
       table("welds", rowsOf(report, "welds"), "used", {"Weld used", "Metal beside it"}, "Weld",
             [&](const json &w, kit::MetricRow &row, std::string &tip) {
               row.metric = textOf(w, "name", "Weld");

@@ -152,6 +152,8 @@ def _joints(result):
         if not isinstance(joint, dict):
             continue
         out += f"<h2>{title}</h2><p><strong>{escape(_value(joint.get('headline')))}</strong></p>"
+        if joint.get("not_checked"):
+            out += f"<p>Not checked: {escape(', '.join(joint['not_checked']))}.</p>"
         if key == "bolts":
             out += _records("Each bolt", joint.get("bolts"),
                             ("name", "size", "grade", "preload_n", "bolt_force_n", "bolt_stress_mpa", "proof_used"))
