@@ -563,7 +563,7 @@ std::string fileStampText(const std::string& path) {
     if (ec) return "missing";
     const auto written = std::filesystem::last_write_time(file, ec);
     if (ec) return "missing";
-    return std::to_string(size) + ":" + std::to_string(written.time_since_epoch().count());
+    return std::to_string(size) + ":" + std::to_string(static_cast<long long>(written.time_since_epoch().count()));
 }
 
 TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
