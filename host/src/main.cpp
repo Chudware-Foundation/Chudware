@@ -686,6 +686,7 @@ int main(int argc, char** argv) {
     // right here; the window's own waits are payload_gate::require() calls.
     const bool commandMode = argc >= 2 && argv[1] && argv[1][0] == '-' &&
                              std::strcmp(argv[1], "--ui-screenshot") != 0;
+    chudware::platform::usePrivateTempFolder();
     core::payload_gate::arm(executable, !commandMode && !automationLaunch(argc, argv));
     if (commandMode) core::payload_gate::require();
     startup_trace::mark("payload gate armed");

@@ -2483,6 +2483,8 @@ def _exit_now_after_engine_drain() -> None:
 
 def main() -> None:
     _reexec_with_fast_malloc()  # fast-allocator preload (best-effort, before any core alloc)
+    from services.paths import use_private_temp_folder
+    use_private_temp_folder()
     # Arm the sweeps AFTER the possible re-exec (execve does not run atexit handlers)
     # and BEFORE anything can build geometry.
     _install_shutdown_savers()

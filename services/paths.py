@@ -17,6 +17,8 @@ import os
 import re
 import shutil
 import stat
+import sys
+import tempfile
 from pathlib import Path
 import sqlite3
 import uuid
@@ -204,27 +206,45 @@ def __getattr__(name: str) -> Path:
     return root / _PATH_SUFFIXES[name]
 
 
-def owned_tmp_dir() -> str | None:
-    """``/tmp/chudware-<uid>``, created if absent, or None when it cannot be trusted.
+def _is_private_dir(path: str) -> bool:
+    """A real directory (not a link), owned by this user and closed to everyone else."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077)
+
+
+def use_private_temp_folder() -> None:
+    """Linux: use a temporary folder only this user can open, here and in every child process.
+
+    The system's own one is shared by all users of the computer. The app and the daemon do the
+    same at their start (``usePrivateTempFolder`` in ``platform_paths.cpp``); this is for a
+    process that another program started, such as an MCP server.
+    """
+    base = tempfile.gettempdir()
+    if not sys.platform.startswith("linux") or _is_private_dir(base):
+        return
+    folder = owned_tmp_dir(base) or tempfile.mkdtemp(prefix="chudware-")
+    os.environ["TMPDIR"] = tempfile.tempdir = folder
+
+
+def owned_tmp_dir(base: str = "/tmp") -> str | None:
+    """``<base>/chudware-<uid>``, created if absent, or None when it cannot be trusted.
 
     /tmp is shared, so another local user can create this directory first and listen in it
     under the daemon's socket name. It is used only when it is a real directory, owned by
     this user and closed to everyone else: the test ``ipc_discovery.cpp`` applies.
     """
-    path = f"/tmp/chudware-{os.getuid()}"
+    path = f"{base}/chudware-{os.getuid()}"
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
     except OSError:
         return None
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return None
-    return path
+    return path if _is_private_dir(path) else None
 
 
 _scratch_dir: str | None = None
