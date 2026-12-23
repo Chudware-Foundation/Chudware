@@ -1933,8 +1933,8 @@ public:
         double best = 0.5;
         for (const Facet& facet : bodies_[static_cast<std::size_t>(body)].faces) {
             if (facet.box.IsOut(pnt)) continue;
-            BRepExtrema_DistShapeShape near(vertex, facet.face, Extrema_ExtFlag_MIN);
-            if (!near.IsDone() || near.NbSolution() < 1 || near.Value() > reach_) continue;
+            BRepExtrema_DistShapeShape dss(vertex, facet.face, Extrema_ExtFlag_MIN);
+            if (!dss.IsDone() || dss.NbSolution() < 1 || dss.Value() > reach_) continue;
             // The whole surface, not the face's edge: at a rim that is still along the radius.
             GeomAPI_ProjectPointOnSurf foot(pnt, BRep_Tool::Surface(facet.face));
             if (foot.NbPoints() < 1) continue;
