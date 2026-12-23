@@ -54,12 +54,12 @@ PARAM KEYS each feature type reads — any other params key is refused with this
   axis: method, suppressed
   bolt_circle: body, bolt, bolt_circle_d, bore, bore_dia, bore_diameter, bore_radius, cbore_d, cbore_depth, count, csink_angle, csink_d, d, depth, dia, diameter, end, fastener, hole_dia, hole_diameter, pcd, r, radius, screw, size, standard, start_angle, style, suppressed, tap, thread, world_center
   boolean: a, b, keep_tools, op, suppressed
-  box: at, at_offset, axis, axis_dir, body, centered, height, length, merge, mode, suppressed, width
+  box: at, at_offset, axis, axis_dir, body, centered, height, length, merge, mode, redundant, suppressed, width
   chamfer: angle, body, dir, distance, hem_type, length, length2, suppressed, type
   circular_pattern: angle, axis_dir, axis_pt, count, equal_spacing, seed, suppressed
-  cone: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, r1, r2, suppressed
+  cone: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, r1, r2, redundant, suppressed
   csys: suppressed
-  cylinder: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, radius, suppressed
+  cylinder: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, radius, redundant, suppressed
   draft: angle, body, mode, plane_normal, plane_point, pull_dir, suppressed
   extrude: body, depth, depth2, dir, draft, draft_outward, end, end2, end2_offset, end_offset, flip, merge, mid_plane, mode, offset, offset2, one_sided, start, start_offset, suppressed, thin, thin_side, thin_thickness
   fillet: body, dir, exact, hem_type, radius, radius2, suppressed, type
@@ -70,7 +70,7 @@ PARAM KEYS each feature type reads — any other params key is refused with this
   linear_pattern: count1, count2, seed, spacing1, spacing2, suppressed
   loft: body, merge, mode, ruled, suppressed, tangency_end, tangency_start
   mirror: body, merge, plane_normal, plane_point, seed, suppressed
-  plane: angle, flip, fraction, method, normal, offset, origin, suppressed, t
+  plane: angle, flip, fraction, method, normal, offset, origin, suppressed, t, x_dir
   point: body, coordinate, fraction, method, other, suppressed, t, uv, x, y, z
   refine: body, suppressed
   revolve: angle, angle2, axis_dir, axis_pt, body, dir2, end, flip, merge, mode, suppressed, thin, thin_side, thin_thickness
@@ -85,7 +85,7 @@ PARAM KEYS each feature type reads — any other params key is refused with this
   sm_flat_pattern: suppressed
   sm_hem: flip, hem_type, k_factor, length, radius, suppressed, type
   sm_jog: angle, flip, k_factor, length, offset, position, radius, suppressed
-  sphere: at, at_offset, axis, axis_dir, body, centered, merge, mode, radius, suppressed
+  sphere: at, at_offset, axis, axis_dir, body, centered, merge, mode, radius, redundant, suppressed
   split: keep, suppressed
   standard_part: L, bore, designation, family, kind, length, length_mm, options, size, suppressed, thread, type
   surf_boundary: continuity, suppressed
@@ -106,7 +106,7 @@ PARAM KEYS each feature type reads — any other params key is refused with this
   sweep: body, merge, mode, orientation, suppressed, twist_degrees, twist_turns
   text: body, depth, face, font, halign, height, mode, offset, size, string, suppressed, text, valign, value
   thread: body, custom_size, draft, face, flip, flip_direction, form, from, full_length, handedness, length, major_dia, mode, pitch, preview, profile, reverse, size, start, start_ref, starts, style, suppressed, turns
-  torus: at, at_offset, axis, axis_dir, body, centered, major_r, merge, minor_r, mode, suppressed
+  torus: at, at_offset, axis, axis_dir, body, centered, major_r, merge, minor_r, mode, redundant, suppressed
   transform: angle, axis, body, copy, pivot, rotate, suppressed, translate
   weld_end_cap: hem_type, offset, overhang, suppressed, thickness, type
   weld_gusset: d1, d2, hem_type, location, offset, suppressed, thickness, type
