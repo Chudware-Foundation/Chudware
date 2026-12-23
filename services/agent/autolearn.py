@@ -48,6 +48,7 @@ def maybe_capture_after_turn(
     tool_calls: int,
     project_root: str | None = None,
     cfg: dict | None = None,
+    transcript: str = "",
 ) -> dict[str, Any]:
     """Capture one durable project lesson after a qualifying turn.
 
@@ -108,7 +109,8 @@ def maybe_capture_after_turn(
             f"{_CAPTURE_SUMMARY_PREFIX} After {tool_calls} tool call(s) "
             f"(stop={stop or 'n/a'}): {summary or req_snip or 'turn completed'}."
         )
-        said = _pm.remember(root, body, source="autolearn", importance=0.4)
+        said = _pm.remember(root, body, source="autolearn", importance=0.4,
+                            transcript=transcript)
         saving = said.startswith("saving")
         return {"ok": saving, "skipped": not saving, "reason": said, "tool_calls": tool_calls}
     except Exception as exc:  # noqa: BLE001 — never break the turn

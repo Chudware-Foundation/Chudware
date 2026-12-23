@@ -2893,6 +2893,7 @@ def run_linear_role_turn(
             request=request,
             result=result,
             tool_calls=_calls,
+            transcript=str((options or {}).get("transcript") or ""),
         )
     except Exception:  # noqa: BLE001
         pass
