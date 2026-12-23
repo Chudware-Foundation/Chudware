@@ -4578,7 +4578,7 @@ def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
 
 
 def _save_composite_vtu(result: dict, path: str) -> None:
-    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    """Keep discontinuous ply fields on tetrahedra and cohesive samples on vertex cells."""
     import tempfile
     from pathlib import Path
 
@@ -4588,9 +4588,9 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     nodes, solids = result["nodes"], result["elements"]
     samples = result.get("interface_points", [])
     n, m = len(solids), len(samples)
-    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    cells = np.vstack([[len(e["nodes"]), *e["nodes"]] for e in solids]).ravel()
     vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
-    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    types = np.repeat([pv.CellType.QUADRATIC_TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
     points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
     grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
     grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
@@ -4682,6 +4682,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        ok=false with code mesh_not_converged means refine and repeat. Report failure.safety_factor with
+        mesh_error_pct and not_checked: below_checked_limits is not a pass.
         The solve runs in its own process. A run longer than the reply budget returns a
         job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """

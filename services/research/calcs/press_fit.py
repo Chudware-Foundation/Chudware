@@ -51,6 +51,9 @@ def _mat_props(material_id: str) -> tuple[float, float, float]:
         raise ValueError(
             f"material_id {material_id!r} not found; known: {sorted(mats.keys())}."
         )
+    if "yield_mpa" not in e:
+        raise ValueError(f"material_id {material_id!r} has no single stiffness or strength; "
+                         "pick an isotropic material.")
     return float(e["E_mpa"]), float(e["nu"]), float(e["yield_mpa"])
 
 

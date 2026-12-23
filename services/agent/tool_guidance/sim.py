@@ -134,13 +134,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "timeout_s": fea_timeout_s(),
         "prompt_note": (
             "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. "
-            "Check load-step and mesh convergence and use tested fracture properties."
+            "Check load-step and mesh convergence and use tested fracture properties. "
+            "Report not_checked with the safety factor."
         ),
     },
     "composite_layup": {
         "prompt_note": (
             "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads "
-            "per unit width. Verify the exact material system before relying on strengths."
+            "per unit width. Verify the exact material system before relying on strengths. "
+            "Report not_checked with the safety factor."
         ),
     },
     "bolt_select": {

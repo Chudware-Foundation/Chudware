@@ -1314,7 +1314,10 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
       valid = elastic(material["default"]) && valid;
   }
   if (!valid) {
-    blocker = "Define positive modulus and Poisson ratio between -1 and 0.5.";
+    blocker = library && !(library->E_mpa > 0.0) && material.empty()
+                  ? "This material has no single stiffness or strength (a laminate depends on its "
+                    "ply angles). Pick another material or define native properties."
+                  : "Define positive modulus and Poisson ratio between -1 and 0.5.";
     return false;
   }
   if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {

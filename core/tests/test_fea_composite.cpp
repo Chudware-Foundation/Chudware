@@ -82,6 +82,8 @@ TEST_CASE("General volume mesh, out-of-plane load and free thermal expansion") {
     s["delta_t_c"] = 0;
     s["constraints"].push_back(
         {{"box_mm", {{0, 0, 1}, {0, 0, 1}}}, {"displacement_mm", {nullptr, nullptr, .001}}});
+    s["constraints"].push_back(  // the mid-side nodes at half height
+        {{"box_mm", {{0, 0, .5}, {1, 1, .5}}}, {"displacement_mm", {nullptr, nullptr, .0005}}});
     r = run(s);
     CHECK(r["elements"][0]["stress_mpa"][2].get<double>() == Approx(10));
     CHECK(r["ply_peaks"][0]["mode"] == "Zt_mpa");
@@ -92,7 +94,7 @@ TEST_CASE("Opening softens, unloads irreversibly, then closes at full penalty") 
     s["load_factors"] = {.25, 1, .5, -.5, 2.5};
     const auto r = run(s);
     const auto& h = r.at("history");
-    CHECK(r["mesh_quality"]["nodes"] == 16);
+    CHECK(r["mesh_quality"]["nodes"] == 54);  // 8 corners and 19 edges per ply
     CHECK(r["mesh_quality"]["interface_triangles"] == 2);
     CHECK(reaction(h[0], 1, 2) == Approx(5));
     CHECK(reaction(h[1], 1, 2) == Approx(20. / 3));
@@ -196,14 +198,14 @@ TEST_CASE("Curved hybrid skin has local fiber frames and only one physical inter
     s["plies"][1]["material"] = "ud_eglass_epoxy_55";
     s["plies"][1]["angle_deg"] = 90;
     s["mesh"] = json::parse(R"({"points_mm":[[5,0,0],[4,3,0],[0,5,0],[5,0,4],[4,3,4],[0,5,4]],
-        "triangles":[[0,1,4],[0,4,3],[1,2,5],[1,5,4]],"layers_per_ply":2})");
+        "triangles":[[0,1,4],[0,4,3],[1,2,5],[1,5,4]],"layers_per_ply":2,"refinements":1})");
     s["constraints"] = {{{"box_mm", {{-2, -2, 0}, {8, 8, 0}}}, {"displacement_mm", {0, 0, 0}}}};
     s["loads"] = {{{"box_mm", {{-2, -2, 4}, {8, 8, 4}}}, {"force_n", {0, 0, 10}}}};
     auto r = run(s);
-    CHECK(r["mesh_quality"]["tet4"] == 48);
-    CHECK(r["mesh_quality"]["interface_triangles"] == 4);
+    CHECK(r["mesh_quality"]["tet4"] == 192);
+    CHECK(r["mesh_quality"]["interface_triangles"] == 16);
     CHECK(reaction(r, 0, 2) == Approx(-10));
-    CHECK(r["elements"][0]["normal"] != r["elements"][9]["normal"]);
+    CHECK(r["elements"][0]["normal"] != r["elements"].back()["normal"]);
     for (const auto& e : r["elements"])
         CHECK(e["fiber"][2].get<double>() == Approx(e["ply"] == 1 ? 1. : 0.));
 }
@@ -223,6 +225,7 @@ TEST_CASE("Nonuniform opening advances the separation front and unloading keeps 
     s["constraints"].push_back(
         {{"box_mm", {{1, 0, 1}, {1, 1, 2}}}, {"ply", 2}, {"displacement_mm", {0, 0, .06}}});
     s["load_factors"] = {.5, 1., 2., .1};
+    s["mesh"]["refinements"] = 2;
     auto r = run(s);
     auto& h = r.at("history");
     CHECK(h[0]["separated_area_mm2"] == 0);
@@ -237,6 +240,8 @@ TEST_CASE("Through-thickness shear drives ply damage and interfacial slip togeth
     s["constraints"][1]["box_mm"][1][2] = 1;
     s["constraints"][1]["displacement_mm"] = {0, .02, 0};
     s["constraints"].push_back({{"box_mm", {{0, 0, 2}, {1, 1, 2}}}, {"displacement_mm", {0, .04, 0}}});
+    s["constraints"].push_back(  // the mid-side nodes at half height
+        {{"box_mm", {{0, 0, 1.5}, {1, 1, 1.5}}}, {"displacement_mm", {0, .03, 0}}});
     s["plies"][1]["fracture_n_mm"] = {100, 100, 10, 10, 10, 10, 10, .5, 10};
     s["plies"][1]["damage_source"] = "synthetic";
     s["load_factors"] = {.25, 1., .5};
@@ -251,4 +256,68 @@ TEST_CASE("Through-thickness shear drives ply damage and interfacial slip togeth
     CHECK(reaction(h[2], 2, 1) == Approx(.5 * reaction(h[1], 2, 1)));
     CHECK(r["ply_peaks"][1]["mode"] == "S23_mpa");
     CHECK(r["ply_peaks"][1]["stress_mpa"][4].get<double>() == Approx(reaction(r, 2, 1)));
+}
+
+namespace {
+// A unidirectional strip 100 x 20 x 2 mm, clamped at x = 0, with 10 N down the free end.
+json strip(int nx, int ny) {
+    json s = cube();
+    json points = json::array(), triangles = json::array();
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i) points.push_back({100. * i / nx, 20. * j / ny, 0});
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int a = j * (nx + 1) + i, b = a + nx + 1;
+            triangles.push_back({a, a + 1, b + 1});
+            triangles.push_back({a, b + 1, b});
+        }
+    s["mesh"] = {{"points_mm", points}, {"triangles", triangles}};
+    s["plies"][0]["thickness_mm"] = 2;
+    s["constraints"] = {{{"box_mm", {{0, 0, 0}, {0, 20, 2}}}, {"displacement_mm", {0, 0, 0}}}};
+    s["loads"] = {{{"box_mm", {{100, 0, 0}, {100, 20, 2}}}, {"force_n", {0, 0, 10}}}};
+    s.erase("detail");
+    return s;
+}
+}  // namespace
+
+TEST_CASE("Bending of a thin strip matches beam theory, and a mesh too coarse to tell gives no numbers") {
+    // PL^3/3EI + 1.2 PL/GA = 1.923 + 0.007 mm. Root bending stress 6PL/bt^2 = 75 MPa.
+    const auto r = run(strip(10, 2));
+    CHECK(r["summary"]["max_displacement_mm"].get<double>() == Approx(1.930).epsilon(.01));
+    CHECK(r["mesh_error_pct"].get<double>() < 10);
+    CHECK(r["ply_peaks"][0]["effective_ratio"].get<double>() > 75. / 1800);
+    CHECK(r["verdict"] == "below_checked_limits");
+    for (const int nx : {1, 2}) {
+        const auto coarse = fea_run_composite(strip(nx, 1));
+        CHECK(coarse["ok"] == false);
+        CHECK(coarse["code"] == "mesh_not_converged");
+        for (const char* key : {"summary", "failure", "history", "ply_peaks"}) CHECK_FALSE(coarse.contains(key));
+    }
+}
+
+TEST_CASE("Combined stress fails the solid check and the result names what was not checked") {
+    // Transverse tension 35 MPa with 60 MPa in-plane shear: each below its limit, Tsai-Wu above 1.
+    // The displacement depends on y alone, so prescribing it at y = 0, 0.5 and 1 covers every node.
+    auto s = cube();
+    s.erase("loads");
+    s["constraints"] = {{{"box_mm", {{0, 0, 0}, {1, 1, 0}}}, {"displacement_mm", {nullptr, nullptr, 0}}}};
+    const double shear = 60. / 4500, stretch = 35 * (1 - .28 * .28 / 13) / 10000;
+    for (const double y : {0., .5, 1.})
+        s["constraints"].push_back({{"box_mm", {{0, y, 0}, {1, y, 1}}},
+                                    {"displacement_mm", {shear * y, stretch * y, nullptr}}});
+    const auto r = fea_run_composite(s);
+    INFO(r.dump().substr(0, 1500));
+    REQUIRE(r["ok"] == true);
+    CHECK(r["failure"]["criteria"]["max_stress"]["index"].get<double>() == Approx(.875).epsilon(.01));
+    CHECK(r["failure"]["governing"]["criterion"] == "tsai_wu");
+    CHECK(r["limit_reached"] == true);
+    CHECK(r["verdict"] == "limit_reached");
+    CHECK(r["not_checked"].size() >= 6);
+}
+
+TEST_CASE("An interface softer than the plies is reported") {
+    auto s = interface_study();
+    s["load_factors"] = {.25};
+    // 50 E3/t = 500000 N/mm3 for these 1 mm plies, and the study gives 1000.
+    CHECK(run(s)["warnings"][0].get<std::string>().find("Interface 1-2") == 0);
 }

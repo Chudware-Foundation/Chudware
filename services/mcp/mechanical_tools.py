@@ -111,8 +111,9 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         Use ud_carbon_epoxy_55, ud_eglass_epoxy_55 or ud_aramid_epoxy_55 for comparison
         only. Supply custom_cards for tested systems. Loads are [x,y,xy] resultants
         per width (N/mm, N mm/mm). delta_t_c is uniform from the stress-free state.
-        Returns ABD, effective moduli, local face stresses, maximum-stress utilization
-        and governing limit. A panel adds stock, supplies, part_search inputs and tool
+        Returns ABD, effective moduli, local face stresses and failure.safety_factor, the lowest of
+        maximum stress, Tsai-Hill and Tsai-Wu. Report not_checked too: a laminate below these limits
+        can still delaminate, buckle or fail at a hole. A panel adds stock, supplies, part_search inputs and tool
         sizing. See cad_guide('composites') for the panel and custom card formats.
         """
         params = {"plies": plies, "delta_t_c": delta_t_c, "membrane_n_per_mm": membrane_n_per_mm,

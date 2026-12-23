@@ -60,6 +60,9 @@ def _yield_mpa(material_id: str) -> float:
         raise ValueError(
             f"material_id {material_id!r} not found; known: {known}."
         )
+    if "yield_mpa" not in entry:
+        raise ValueError(f"material_id {material_id!r} has no single stiffness or strength; "
+                         "pick an isotropic material.")
     return float(entry["yield_mpa"])
 
 
