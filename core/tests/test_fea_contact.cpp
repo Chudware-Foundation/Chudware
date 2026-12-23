@@ -2112,19 +2112,24 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
 }
 
 TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {
-    BoltedRings rings;
-    auto loads = nlohmann::json::array();
-    for (const double side : {-1.0, 1.0})
-        loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
-                         {"type", "force"}, {"vector", {0, side * 400.0, 0}}});
-    rings.study["loads"] = loads;
-    const auto out = rings.run(0, 0);
-    INFO(out.value("error", std::string()));
-    REQUIRE(out["ok"] == true);
+    const auto friction_needed = [](int upper_segments) {
+        BoltedRings rings(upper_segments);
+        auto loads = nlohmann::json::array();
+        for (const double side : {-1.0, 1.0})
+            loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
+                             {"type", "force"}, {"vector", {0, side * 400.0, 0}}});
+        rings.study["loads"] = loads;
+        const auto out = rings.run(0, 0);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
+    };
     const double torque = 400.0 * 40.0;  // held somewhere between the hole and the rim
-    const double need = out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
+    const double need = friction_needed(32);
     CHECK(need > torque / 20.0);
     CHECK(need < torque / 5.5);
+    // The answer belongs to the joint, not to how the two meshes meet.
+    CHECK(friction_needed(44) == doctest::Approx(need).epsilon(0.02));
 }
 
 TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {

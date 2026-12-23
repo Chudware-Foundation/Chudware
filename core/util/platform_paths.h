@@ -39,6 +39,13 @@ bool packagedApp();
 // with std::filesystem::u8path.
 std::string environmentUtf8(const char* name);
 
+// Linux: makes the temporary folder of this process, and of everything it starts, one that only
+// the user can open: <temp>/chudware-<uid>. The system's own one is shared by all users of the
+// computer. Not in the runtime folder, which is in memory and too small for a mesh. No-op when the
+// folder is private already, and on Windows and macOS, where it always is. Call before any thread
+// starts. Mirrored by use_private_temp_folder() in services/paths.py.
+void usePrivateTempFolder();
+
 // True while `pid` names a live, non-zombie process. pid <= 1 is always false:
 // no caller means init, and every caller here is asking about a peer it spawned
 // or recorded. A pid owned by another user counts as alive (kill(2) reports

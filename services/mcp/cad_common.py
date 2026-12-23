@@ -4591,9 +4591,12 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
     if isinstance(material, dict):
         mat = _canonical_material_keys(material)
         # Studies saved before "carbon fiber" lost its isotropic row still carry these numbers.
-        if (str(mat.get("name", "")).startswith("Carbon Fiber (UD") and mat.get("E_mpa") == 135000
-                and mat.get("yield_mpa", 1500) == 1500):
-            mat["constitutive_model"] = "laminate_incomplete"
+        if mat.get("E_mpa") == 135000 and mat.get("yield_mpa") == 1500:
+            raise ValueError(
+                "E_mpa 135000 with yield_mpa 1500 are the old \"carbon fiber\" values. A ply holds them only along "
+                "its fibers and about 40 MPa across them. For carbon fiber use composite_layup or run_fea_composite "
+                "with the real ply stack, or pick the quasi-isotropic carbon epoxy material. If your material really "
+                "is equally strong in every direction, change yield_mpa slightly, to 1499 for example, and run again.")
     else:
         mat = _resolve_material_name(material)
     model = mat.pop("constitutive_model", "isotropic")

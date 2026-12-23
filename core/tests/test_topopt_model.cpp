@@ -351,6 +351,8 @@ TEST_CASE("material units and interpolation") {
   CHECK(code_of([&] {
           parse_material({{"E_mpa", 1}, {"per_body", json::array()}});
         }) == "unsupported_material_key");
+  // The isotropic values that "carbon fiber" used to carry.
+  CHECK(code_of([&] { parse_material({{"E_mpa", 135000}, {"nu", .3}, {"yield_mpa", 1500}}); }) == "invalid_material");
 
   const auto C = isotropic_elasticity(2e11, 0.3);
   // Uniaxial stress recovers E: invert C and read 1/S11.

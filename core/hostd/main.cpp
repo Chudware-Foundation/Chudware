@@ -755,6 +755,7 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path executable = selfPath();
+    if (!cell) chudware::platform::usePrivateTempFolder();  // a cell has its own
     // Before the engine loads, which may read these.
     if (!cell) chudware::platform::exposeManagedTools(executable);
     // Every package installs hostd beside the GUI, whose assets/ carries the materials

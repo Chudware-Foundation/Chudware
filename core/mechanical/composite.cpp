@@ -237,7 +237,8 @@ json plan(const json& panel, const json& specs, const std::vector<Ply>& stack, c
 }  // namespace
 
 json composite_layup(const json& params) {
-    fields(params, {"plies", "membrane_n_per_mm", "moment_n", "delta_t_c", "panel", "custom_cards"});
+    fields(params, {"plies", "membrane_n_per_mm", "moment_n", "delta_t_c", "stress_free_c", "service_c", "panel",
+                    "custom_cards"});
     if (!params.contains("plies") || !params.at("plies").is_array() || params.at("plies").empty() ||
         params.at("plies").size() > 128)
         throw MechError("Provide 1 to 128 plies in tool-to-bag order");
@@ -247,7 +248,8 @@ json composite_layup(const json& params) {
     for (const auto& item : custom.items())
         if (!materials::resolve_key(item.key()).empty())
             throw MechError("Use a distinct custom card id instead of replacing " + item.key());
-    const double dt = params.contains("delta_t_c") ? number(params, "delta_t_c") : 0;
+    const Temperature temperature(params);
+    const double dt = temperature.change;
     Vec6 load;
     load << loads(params, "membrane_n_per_mm"), loads(params, "moment_n");
 
@@ -273,28 +275,41 @@ json composite_layup(const json& params) {
     // Solve in z/h coordinates. This keeps bending and membrane blocks similarly
     // scaled even for very thin panels. The last three unknowns are h * curvature.
     Mat6 abd = Mat6::Zero();
-    Vec6 rhs = load, heat = Vec6::Zero();
+    Vec6 rhs = load;
     rhs.tail<3>() /= h;
     double z = -0.5;
     for (const auto& p : stack) {
         const double dz = p.t / h, mid = z + dz / 2;
         const Mat q = p.transform.transpose() * p.q * p.transform;
-        const Vec thermal = p.transform.transpose() * p.q * p.thermal;
         abd.topLeftCorner<3, 3>() += p.t * q;
         abd.topRightCorner<3, 3>() += p.t * mid * q;
         abd.bottomRightCorner<3, 3>() += p.t * (mid * mid + dz * dz / 12) * q;
-        heat.head<3>() += p.t * thermal;
-        heat.tail<3>() += p.t * mid * thermal;
         z += dz;
     }
     abd.bottomLeftCorner<3, 3>() = abd.topRightCorner<3, 3>().transpose();
-    if (!abd.allFinite() || !rhs.allFinite() || !heat.allFinite()) throw MechError("Overflow in stiffness or load");
+    if (!abd.allFinite() || !rhs.allFinite()) throw MechError("Overflow in stiffness or load");
     const Eigen::LLT<Mat6> factor(abd);
     if (factor.info() != Eigen::Success || factor.rcond() < 1e-12)
         throw MechError("Ill-conditioned laminate stiffness. Check material units and ply thickness.");
-    Vec6 loaded = factor.solve(rhs), heated = factor.solve(heat);
+    Vec6 loaded = factor.solve(rhs);
     loaded.tail<3>() /= h;
-    heated.tail<3>() /= h;
+    // Free expansion of the whole laminate: curvature appears when the stack is not symmetric.
+    auto expand = [&](const std::vector<Ply>& plies) {
+        Vec6 heat = Vec6::Zero();
+        double at = -0.5;
+        for (const auto& p : plies) {
+            const double dz = p.t / h;
+            const Vec thermal = p.transform.transpose() * p.q * p.thermal;
+            heat.head<3>() += p.t * thermal;
+            heat.tail<3>() += p.t * (at + dz / 2) * thermal;
+            at += dz;
+        }
+        Vec6 out = factor.solve(heat);
+        out.tail<3>() /= h;
+        return out;
+    };
+    const Vec6 heated = expand(stack);
+    if (!heated.allFinite()) throw MechError("Overflow in thermal strain");
     const Vec6 state = loaded + heated;
     // Effective membrane constants under zero applied moment (free to bend).
     const Mat compliance = factor.solve(Mat6::Identity()).topLeftCorner<3, 3>() * h;
@@ -333,10 +348,27 @@ json composite_layup(const json& params) {
         return p.id != stack[0].id || std::abs(p.c * stack[0].s - p.s * stack[0].c) > 1e-9;
     });
     if (dt == 0 && mixed) {
-        not_checked.push_back("cure stress: delta_t_c is zero");
-        warnings.push_back("Cure stress is left out. Plies at different angles lock in stress when the panel "
-                           "cools from cure. Give delta_t_c as service temperature minus stress-free temperature.");
+        not_checked.push_back("cure stress: give stress_free_c and service_c");
+        std::string text = "Cure stress is left out. Plies at different angles lock in stress when the panel "
+                           "cools from cure. Give stress_free_c (near the cure temperature) and service_c.";
+        // Show the size of what is missing when the cards can tell.
+        const bool known = std::all_of(cards.begin(), cards.end(), [](const json& card) {
+            const auto& m = card.at("mechanical");
+            return m.contains("alpha1_ppm_k") && m.contains("alpha2_ppm_k");
+        });
+        if (known) {
+            std::vector<Ply> cold;
+            for (size_t i = 0; i < stack.size(); ++i)
+                cold.push_back(make_ply(specs[i], stack[i].id, cards.at(stack[i].id).at("mechanical"), -100));
+            const double index = first_ply(cold, h, Vec6::Zero(), expand(cold)).at("load_index").get<double>();
+            text += " For scale, cooling this stack by 100 C uses " +
+                    std::to_string(static_cast<int>(100 * index + .5)) + "% of the first-ply limit on its own.";
+        }
+        warnings.push_back(text);
     }
+    const double cooling =
+        dt == 0 ? 0 : first_ply(stack, h, Vec6::Zero(), heated).at("load_index").get<double>();
+    temperature.warn(warnings, cooling);
     // Thin plates can buckle long before a ply fails, and this section check has no panel size to see it.
     if (load[0] < 0 || load[1] < 0 || load[2] != 0)
         warnings.push_back("In-plane compression or shear is applied and buckling is not checked.");
@@ -374,6 +406,9 @@ json composite_layup(const json& params) {
                     "Linear, perfectly bonded flat laminate. First-ply screening by maximum stress, "
                     "Tsai-Hill and Tsai-Wu. below_checked_limits is not a pass: see not_checked. "
                     "Use configuration-specific test data for design."}};
+    if (temperature.held)
+        result["cure"] = {{"stress_free_c", temperature.free}, {"service_c", temperature.service},
+                          {"delta_t_c", dt}, {"load_index", cooling}};
     if (params.contains("panel"))
         result["manufacturing"] = plan(params.at("panel"), specs, stack, cards, mass, schedule);
     result["plies"] = std::move(schedule);

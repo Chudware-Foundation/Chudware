@@ -604,8 +604,8 @@ double score_candidate(const nlohmann::json& sel, const TopoInfo& c, double bbox
     }
 
     // Area/length term — only when both measures exist. SKIPPED for line-vs-line: a trimmed edge's
-    // length is unreliable and would penalise the correct base edge (position+direction already pin
-    // it down; post-unify there are no distinct collinear edges to separate by length).
+    // length is unreliable and would penalise the correct base edge. Separate edges on one line
+    // tie here; selector_change tells them apart.
     double ar = 0.0;
     bool sel_has_measure = sel.contains("area_or_len") && !sel.at("area_or_len").is_null();
     if (!line_match && sel_has_measure && c.measure.has_value()) {
@@ -618,6 +618,16 @@ double score_candidate(const nlohmann::json& sel, const TopoInfo& c, double bbox
         return 0.4 * dc + 0.3 * ax + 0.2 * ar + 0.1 * tm;
     }
     return 0.55 * dc + 0.3 * ar + 0.15 * tm;
+}
+
+double selector_change(const nlohmann::json& sel, const TopoInfo& c) {
+    const auto& at = sel.at("centroid");
+    double change = (c.centroid - Eigen::Vector3d(at.at(0).get<double>(), at.at(1).get<double>(),
+                                                  at.at(2).get<double>())).norm();
+    const auto measure = sel.find("area_or_len");
+    if (measure != sel.end() && measure->is_number() && c.measure)
+        change += std::abs(*c.measure - measure->get<double>());
+    return change;
 }
 
 namespace {
@@ -690,6 +700,16 @@ static ResolveResult resolve_impl(const nlohmann::json& selector,
                   return std::tie(a.first, a.second->hint_index) <
                          std::tie(b.first, b.second->hint_index);
               });
+
+    // Edges on one line tie: the one that changed least leads, however the edges are numbered.
+    if (kind == "edge") {
+        std::size_t lead = 0;
+        for (std::size_t i = 1; i < scored.size() && scored[i].first - scored[0].first <= 1e-9; ++i)
+            if (selector_change(selector, *scored[i].second) <
+                selector_change(selector, *scored[lead].second) - 1e-6) lead = i;
+        std::rotate(scored.begin(), scored.begin() + static_cast<std::ptrdiff_t>(lead),
+                    scored.begin() + static_cast<std::ptrdiff_t>(lead) + 1);
+    }
 
     double best_score = scored[0].first;
     const TopoInfo* best_cand = scored[0].second;
@@ -978,6 +998,10 @@ void record_rebind(const nlohmann::json& selector, const TopoInfo& bound, double
             std::fabs(have.moved_mm - note.moved_mm) < 1e-6)
             return;
     scope->notes_.push_back(std::move(note));
+}
+
+void record_other_edge() {
+    if (g_rebind_scope) g_rebind_scope->other_edge_ = true;
 }
 
 std::string format_rebind_notes(const std::vector<RebindNote>& notes) {

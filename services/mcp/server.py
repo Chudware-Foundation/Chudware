@@ -564,7 +564,7 @@ _FULL_INSTRUCTIONS = (
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
         "FEA cannot establish laminate strength and refuses 'carbon fiber'. For in-plane loads on a "
         "carbon plate with an unknown laminate, material='quasi-isotropic carbon epoxy' is a derived "
-        "equivalent; report it as an assumption. Always report what a composite result lists in "
+        "equivalent; report it as an assumption. Give cured laminates stress_free_c and service_c. Always report what a composite result lists in "
         "not_checked.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
@@ -2483,6 +2483,8 @@ def _exit_now_after_engine_drain() -> None:
 
 def main() -> None:
     _reexec_with_fast_malloc()  # fast-allocator preload (best-effort, before any core alloc)
+    from services.paths import use_private_temp_folder
+    use_private_temp_folder()
     # Arm the sweeps AFTER the possible re-exec (execve does not run atexit handlers)
     # and BEFORE anything can build geometry.
     _install_shutdown_savers()
