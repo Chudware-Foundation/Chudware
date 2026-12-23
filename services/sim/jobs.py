@@ -360,7 +360,11 @@ _PIPE_FLOW_PARAMS = frozenset({
     "stl_path", "body", "inlet", "outlet", "fluid", "temp_c", "pressure_kpa",
     "density_kgm3", "viscosity_pas", "mean_velocity_ms", "flow_m3s", "voxel_mm",
     "cells_across", "max_fluid_cells", "max_steps", "tolerance", "inlet_profile",
-    "roughness_mm", "progress_path", "piping", "run_id"})
+    "roughness_mm", "progress_path", "piping", "run_id", "probe_points"})
+
+#: Which solver an internal pipe-flow payload asks for: ``auto`` moves turbulent bends and
+#: area changes to OpenFOAM when it is installed; the built-in solver reads those losses low.
+PIPE_FLOW_SOLVERS = ("auto", "builtin", "openfoam")
 
 #: The only params key a geometry prelude is allowed to fill.
 _DOC_PARAM = "doc_id"
@@ -459,6 +463,10 @@ def _stage_core_rpc(payload: dict, emit) -> dict:
     doc_id = _open_geometry(payload, emit)
     if doc_id is not None:
         params[_DOC_PARAM] = doc_id
+    if method in _PIPE_FLOW_METHODS and payload.get("solver", "builtin") != "builtin":
+        from services.sim.foam_pipe import solve_bore  # noqa: PLC0415
+        return solve_bore(lambda p: _core_call(str(method), p, emit), params, emit,
+                          required=payload["solver"] == "openfoam")
     emit({"stage": method, "note": "engine RPC in flight"})
     return _core_call(str(method), params, emit)
 
@@ -769,6 +777,8 @@ def _validate_pipe_flow_payload(payload: dict, params: dict) -> None:
     extra = sorted(set(params) - _PIPE_FLOW_PARAMS)
     if extra:
         raise ValueError(f"sim_run_pipe_flow params do not accept {extra}")
+    if payload.get("solver", "builtin") not in PIPE_FLOW_SOLVERS:
+        raise ValueError(f"sim_run_pipe_flow solver must be one of {list(PIPE_FLOW_SOLVERS)}")
     step = payload.get("open_step")
     stl = params.get("stl_path")
     if (step is None) == (stl is None):
@@ -822,6 +832,12 @@ def _validate_pipe_flow_payload(payload: dict, params: dict) -> None:
     if cells is not None and (isinstance(cells, bool) or not isinstance(cells, int)
                               or not 4 <= cells <= 128):
         raise ValueError("sim_run_pipe_flow cells_across must be an integer in [4, 128]")
+    probes = params.get("probe_points")
+    if probes is not None:
+        if not isinstance(probes, list):
+            raise ValueError("sim_run_pipe_flow probe_points must be a list of [x, y, z]")
+        for point in probes:
+            _vec3(point, "sim_run_pipe_flow probe_points")
     if params.get("progress_path") is not None and not isinstance(params["progress_path"], str):
         raise ValueError("sim_run_pipe_flow progress_path must be a path")
     piping = params.get("piping")
@@ -1139,10 +1155,26 @@ def worker_activity() -> dict:
 
 # ---------------------------------------------------------------- read
 
+# Windows refuses to open a file while it is being replaced or another program holds it, and to
+# replace one that is open. Both end within milliseconds, so retry briefly: a refused read of
+# result.json would mark a solved study as failed for good.
+SHARING_RETRY_S = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
+
+
+def _read_text(p: Path) -> str:
+    if sys.platform == "win32":
+        for delay in SHARING_RETRY_S:
+            try:
+                return p.read_text(encoding="utf-8")
+            except PermissionError:
+                time.sleep(delay)
+    return p.read_text(encoding="utf-8")
+
+
 def _read_json(p: Path) -> Optional[dict]:
     try:
         value = json.loads(
-            p.read_text(encoding="utf-8"),
+            _read_text(p),
             parse_constant=lambda token: (_ for _ in ()).throw(
                 ValueError(f"non-finite JSON constant {token}")))
     except (OSError, ValueError):

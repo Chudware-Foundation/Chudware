@@ -580,6 +580,38 @@ Found in the second round, and fixed:
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
 
+### Parts that do not lie along the axes
+
+The mesh is filled from a grid along X, Y and Z. Until version 0.4.0 a tilted part got dents along
+its edges, and its stress was wrong in every kind of study. The part is now turned until its main
+faces lie along the axes, meshed, and turned back.
+
+Measured on a steel bar of 20 × 10 × 100 mm and an L bracket at the default setting with tet10,
+tilted 20 and 37 degrees about one axis, and about two and three axes:
+
+| Quantity | Theory | Straight | Tilted, before | Tilted, now |
+|---|---|---|---|---|
+| Tension, peak stress at mid length | 20 MPa | +0.2 % | +37 to +90 % | +0.2 % |
+| Bending, peak stress at mid length | beam theory | −1.4 % | +11 to +27 % | −1.4 % |
+| Tension, movement | 0.0100 mm | 0.00996 | 0.0120 to 0.0463 | 0.00996 |
+| L bracket, factor of safety | – | 8.35 | 1.27 to 4.61 | 8.35 |
+| First natural frequency of the clamped bar | 815 Hz | 816 | 799 to 810 | 816 |
+| Buckling load of the clamped bar | 82.2 kN | 82.4 | 79.9 to 80.3 | 82.4 |
+| Largest heat flux, 80 °C across the length | 40 kW/m² | 40.0 | 59 to 92 | 40.0 |
+
+Two blocks that press on each other, or are glued, were tilted together and turned 30 degrees
+against each other. The contact force follows the joint and equals the load. Peak stress differs
+by up to 3 % between the positions, because the peak sits on a sharp edge.
+
+A stem glued to its base and bent (3 mm elements) moves the same when straight and when tilted 37
+degrees. Tilted about three axes it moved 4 to 5 % less, and the result carried the `mesh_shape`
+warning: from there the nearest right-angled position is a different one, and the grid cut the
+steps of the part differently.
+
+The orientation is the frame of right angles that carries the most flat area. Faces at other angles,
+such as a chamfer or a wedge, still cross the grid, and the warning `mesh_shape` reports what is left.
+To run it again: `test_mesh_shape`.
+
 ### Electromagnetics
 
 **What these solvers assume**, in plain words. If one is false for your board, the result is about a
@@ -853,6 +885,79 @@ branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), 
 the results list them. Some allowable stresses in the material tables could not be compared with a
 published copy, so check them against your own edition of the code.
 
+### Flow inside pipes and ducts
+
+This is the 3-D solve (`run_pipe_flow`, and "From CFD" for one fitting). Two solvers share the work.
+
+**How it is calculated.** The built-in solver divides the bore into cubes that are cut to fit the wall, and solves
+steady, incompressible flow by a finite-volume method; turbulence uses the Spalart-Allmaras model with a wall
+function. It handles laminar flow and turbulent straight pipe. It reads turbulent bends and area changes low, so it
+refuses them and they go to OpenFOAM: a body-fitted mesh with wall layers, the k-omega SST model with wall functions,
+developed inflow, 60 diameters of pipe after the fitting, and two meshes (14 and 20 cells across). Straight pipe is
+added before and after a fitting for the solve, and its friction is taken off again.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| F1 | The flow is steady | It sheds vortices, or lies between Re 2300 and 4000, where nothing here predicts it |
+| F2 | The fluid does not compress and has one viscosity | Fast gas, polymers, slurries |
+| F3 | The flow that enters is fully developed | Another fitting sits close upstream |
+
+**Built-in solver.**
+
+| Case | Reference | Error |
+|---|---|---|
+| Round pipe, laminar, Re 1 to 2000, 20 cells across | Exact, 64/Re | -0.2 to -1.2 % |
+| The same at Re 100 on 8, 12 and 16 cells | Exact | +0.2, -0.5 and -0.6 % |
+| Velocity across the pipe | Exact | within 0.2 % |
+| Square duct at two angles to the grid | Exact, 56.91/Re (White) | -1.7 and -1.8 % |
+| 2:1 rectangle; ring with radius ratio 0.5 | Exact, 62.19/Re and 95.25/Re (White) | -1.4 and -1.2 % |
+| Entry of a pipe, 6 diameters, Re 100 | Shah 1978 | +6.7 % |
+| Friction inside a curved pipe, radius 5 diameters, Re 200, 10 and 16 cells | Ito 1959 | +5.9 and +4.5 % |
+| The same at Re 1000 | same | -5.1 and +3.7 % |
+| Sudden 1:2.6 expansion, laminar, Re 4 and 60 | Another solver, refined to its limit (Miranda, Pinho and Oliveira 2003) | -9.3 and -3.1 % |
+| Whole 90° bend, laminar, radius 1.45 diameters, Re 472, 12 and 20 cells | OpenFOAM, not a measurement | -5.2 and +0.2 % |
+| Smooth straight pipe, turbulent, Re 10⁵ and 10⁶, 10 cells | Colebrook | +3.0 and +2.3 % |
+| The same with very rough walls, sand grain 0.01 of the bore | Colebrook | **12 to 14 % low**; the result says so |
+
+**OpenFOAM, all at Re 10⁵.** `K` is the loss divided by the velocity head at the inlet.
+
+| Case | Reference | 14 cells across | 20 cells across |
+|---|---|---|---|
+| Smooth straight pipe | Colebrook | -2.4 % | -2.4 % |
+| Rough straight pipe, sand grain 0.001 of the bore | Colebrook | -6.5 % | -6.5 % |
+| 90° bend, radius 1.5 diameters: K 0.240 and 0.253 | Ito 1960, K 0.227 | +5.6 % | +11.3 % |
+| The same bend | Coffield 1995, K 0.323 | -25.6 % | -21.6 % |
+| Sudden expansion, 10 to 20 mm | Borda-Carnot | +10.6 % | +8.4 % |
+| Sudden contraction, 20 to 10 mm | Idelchik, diagram 4-9 | +6.1 % | +3.1 % |
+
+**The two bend measurements disagree by 42 %.** Ito used polished brass bends, Coffield acrylic elbows; Coffield leaves
+out the bend's own friction, which is added here before comparing. The result states an error that covers both, because
+nothing here shows which one fits your bend. A third mesh, 28 cells across, gave 0.256 but had not settled, so it is
+an average and no proof that the mesh is fine enough.
+
+**Where the loss of a laminar bend arises.** Mostly in the pipe after it. The loss comes within 1 % of its final value
+10 diameters after the bend at Re 100, 36 at Re 472 and 70 at Re 1000. The solver used to add 5 diameters whatever the
+flow. For a radius of 1.45 diameters that missed 5 % of the loss at Re 100, 41 % at Re 472 and 61 % at Re 1000. It now adds pipe in step with the Reynolds number. `dp_pa` counts the whole
+loss; `dp_run_ends_pa` is the drop between the ends of the run as drawn.
+
+**Limits.**
+
+- **OpenFOAM was compared at Re 10⁵ only**, on the shapes above. Any other Reynolds number, bend radius or area ratio
+  reads "Unchecked" and has no error figure. Orifices, valves and tees are refused when the flow is turbulent.
+- **Laminar bends are "Unchecked".** No measurement of a whole bend was found. Two solvers agree on one bend at one
+  Reynolds number, and Ito's measurements cover only the friction inside the curve.
+- **Laminar bends in bores that are not round can read about 10 % too low**, the unsafe side. The result says so.
+  The method used there read 5 to 9 % low on round pipe at Re 472 and 1000, and 1 % low on a square bore at Re 200.
+- **Laminar flow above Re 1000 after a bend may not settle.** One bend at Re 2000 had not after 3000 steps. A solve that
+  has not settled gives no pressure drop, from either solver.
+- **The 1-D elbow loss is high in laminar flow.** Hooper's formula gives K 1.99 for the bend at Re 472, about 1.4 times
+  what both solvers find. That is the safe side for a pressure drop.
+
+References: Ito 1959, as printed in Ciofalo, Di Liberto and Di Piazza (2012); Ito 1960, as printed in Crawford,
+Cunningham and Spence (2007); Coffield et al. (1995), OSTI 78568; Idelchik, as printed in the Modelica Standard
+Library. The formulas and their ranges are in
+[`verify_pipe_flow.py`](../../benchmarks/pipe_flow/verify_pipe_flow.py), which repeats both tables (section 8).
+
 ### Steel and wood frames, and the member code checks
 
 **What the check assumes.** The frame is elastic and drawn with its real supports, joints and releases. All loads,
@@ -1034,7 +1139,7 @@ How far each solver can be relied on today:
 | Linear buckling | P14, one column benchmark | With a knockdown factor |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
-| Pipe flow | Compared with correlations only: straight pipe 2 to 10 % low, one 90° bend loss 65 % high | Estimates. Use published loss data for sizing |
+| Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |
 | Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |
 | Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
@@ -1121,6 +1226,8 @@ python -m pytest services/ecad/test_antenna.py services/sim/em
 core/build-occt-linux/bin/test_structural                      # frames and member checks
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
+python benchmarks/pipe_flow/verify_pipe_flow.py                # an hour or more; needs CHUDWARE_LIBCHUDWARE
+python benchmarks/pipe_flow/verify_pipe_flow.py openfoam       # several hours; needs OpenFOAM
 python benchmarks/composites/verify_composites.py              # a minute; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/machine_elements/references.py               # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/electromagnetics/copper_loss.py              # seconds

@@ -363,7 +363,10 @@ unless something declares work; presented FPS therefore varies with activity by 
   The installed-payload check (`core/payload_gate.h`) runs on its own thread after the
   first frame, once the connection has settled; code that runs or
   loads a payload file without verifying that file itself calls
-  `payload_gate::require()` first, and so does every exit path.
+  `payload_gate::require()` first, and so does every exit path. A failure ends the
+  process with code 78 after a window has named the damaged file: a message box on Windows,
+  `platform/message_window.h` on Linux, which reads no installed file and starts no dialog
+  program. Without a display the reason is only on stderr.
   When daemon mode wins, the GUI starts no managed worker and does not dlopen a redundant
   private OCCT core: hostd's workers serve every worker-routed call, the shared engine
   serves C++ RPCs, and the dynamic-loader lock can otherwise block unrelated GUI thread

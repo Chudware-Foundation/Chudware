@@ -306,6 +306,37 @@ def test_progress_publication_waits_out_a_reader_holding_the_file(tmp_path):
     assert json.loads(target.read_text(encoding="utf-8")) == {"phase": "solve"}
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows lets a program lock others out of a file")
+def test_a_finished_study_is_read_once_another_program_lets_go_of_its_result(isolated_registry):
+    import threading
+    import _winapi
+    _insert_job("sim-held")
+    result = J.job_dir("sim-held") / "result.json"
+    result.write_text(json.dumps({"result": {"ok": True}, "error": None}), encoding="utf-8")
+    held = _winapi.CreateFile(str(result), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    with pytest.raises(PermissionError):
+        result.read_text(encoding="utf-8")
+    release = threading.Timer(0.1, _winapi.CloseHandle, (held,))
+    release.start()
+    try:
+        assert J.raw_result("sim-held") == {"ok": True}
+    finally:
+        release.join()
+
+
+def test_progress_that_cannot_be_shown_does_not_end_the_solve(tmp_path, monkeypatch):
+    progress = job_worker._Progress(tmp_path, "sim-hidden")
+
+    def refuse(path, body):
+        raise PermissionError(13, "held by another program", str(path))
+
+    with monkeypatch.context() as held:
+        held.setattr(job_worker, "_atomic_write", refuse)
+        progress.emit({"phase": "solve"})
+    progress.emit({"phase": "solve.complete"})
+    assert json.loads((tmp_path / "partial.json").read_text(encoding="utf-8"))["phase"] == "solve.complete"
+
+
 
 # --------------------------------------------------------------- stage allowlist / payloads
 

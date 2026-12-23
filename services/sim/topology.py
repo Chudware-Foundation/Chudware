@@ -38,6 +38,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
+from services.sim.result_version import RESULT_VERSION
+
 # ---------------------------------------------------------------- vocabulary (contract)
 # Identifiers of the public study schema. They are NOT a support matrix: whether a
 # method/physics pair runs, which objectives/limits/parameters it offers, and its
@@ -2042,7 +2044,7 @@ def run_record(run_id: str, *, label: str, started_utc: float, settings: dict,
     """The compact retained-run entry (host/src/ui/sim_topology.h RUN RECORD)."""
     return {"run_id": run_id, "label": label, "started_utc": started_utc,
             "settings": settings, "result": result, "job_id": job_id,
-            "artifact_dir": artifact_dir}
+            "artifact_dir": artifact_dir, "result_version": RESULT_VERSION}
 
 
 #: last_job states a later write for the same run must never move back to "running".

@@ -89,6 +89,7 @@
       "mesh_shape",
       "mesher_advanced",
       "mesher_contact",
+      "mesher_contact_reduced",
       "mesher_thin_parts",
       "modal",
       "overlay_surface",
@@ -232,6 +233,9 @@
     "mesher_contact": [
       "test_mesher_advanced"
     ],
+    "mesher_contact_reduced": [
+      "test_mesher_advanced"
+    ],
     "mesher_thin_parts": [
       "test_mesher_advanced"
     ],
@@ -252,6 +256,9 @@
     ],
     "topopt": [
       "test_sim_topology"
+    ],
+    "mesh_fea": [
+      "test_saved_result"
     ],
     "cam_mfg": [
       "test_cam_mirror"
@@ -303,6 +310,7 @@
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
       "test_file_portal",
+      "test_payload_refusal",
       "test_mcp_clients",
       "test_runtime_data",
       "test_security",

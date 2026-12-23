@@ -35,6 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
+from services.sim import result_version
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1147,9 +1148,17 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     stype = study.get("type", "unknown")
     sname = study.get("name", "Study")
     mat = study.get("material", {}) or {}
+    if not isinstance(mat, dict):  # the app stores the material's key
+        mat = {"name": str(mat)}
     mat_name = mat.get("name", "unknown")
     yield_mpa = mat.get("yield_mpa")
     results = study.get("results", {}) or {}
+    # The solver's own warnings about these numbers: the app and most tools keep them beside
+    # the results, buckling inside them, and the flow solver's two texts under their own names.
+    warnings = [w for w in (study.get("warnings") or results.get("warnings") or [])
+                if isinstance(w, str)]
+    warnings += [results[key] for key in ("warning", "reynolds_note")
+                 if isinstance(results.get(key), str) and results[key]]
 
     lines = [f'FEA results — "{sname}" ({stype})']
 
@@ -1161,7 +1170,22 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
 
-    if stype == "fea_static":
+    if result_version.is_old(study):
+        lines.append(f'\n{result_version.OLD_RESULT} Say this with any number below.')
+    if warnings:
+        lines.append('\nSolver warnings (state them with any number below):')
+        lines.extend(f'  - {w}' for w in warnings)
+    # A flow solver says how far its drag can be trusted among its notes.
+    notes = study.get("solver_notes") or results.get("solver_notes") or results.get("notes") or []
+    notes = [n for n in notes if isinstance(n, str) and n not in warnings]
+    if notes and stype in ("flow", "thermal", "cfd_flow", "cfd_openfoam"):
+        lines.append('\nSolver notes (state any limit on accuracy with the numbers):')
+        lines.extend(f'  - {n}' for n in notes)
+
+    if not results and study.get("result_summary"):
+        lines.append(f'\nLast run in the app: {study["result_summary"]}')
+
+    elif stype == "fea_static":
         vm = results.get("max_von_mises_mpa")
         disp = results.get("max_disp_mm")
         fos = results.get("min_fos")
@@ -1236,13 +1260,13 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif "cfd" in stype:
         lines.append('\nCFD results:')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}  (source: run_cfd_flow)')
 
     else:
         lines.append(f'\nResults ({stype}):')
         for k, v in results.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and k != "result_version":
                 lines.append(f'  {k}: {v}')
 
     # Additive sim-advisor verdict (margin policy + beam anchor + suggestions).

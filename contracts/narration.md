@@ -377,3 +377,30 @@ and live threshold classification/overlap-volume evaluation.
 The online runtime is the Chudcode session host through `services/agent/worker_rpc.py`;
 the retained Python provider loop is `services/agent/agent_turn.py`, not the removed
 `services.agent.loop`. This updates implementation references only, not narration payloads.
+
+## Saved solver warnings (2026-12-23)
+
+A study record keeps the solver's warnings next to its numbers. The app writes them as a
+top-level `warnings` list of strings together with `result_summary`, drops both when the
+setup changes, and shows both when the document is reopened. The copilot tools use the same
+key; buckling records keep it inside `results`, and flow records keep the solver's
+`warning` there. The app also saves the solver's `solver_notes`, which for a flow study state
+how far the drag can be trusted. `run_fea_fatigue` now returns and stores `warnings` as well.
+
+`describe_results` lists every saved warning before the numbers, under "Solver warnings
+(state them with any number below):", and a flow study's notes under "Solver notes (state any
+limit on accuracy with the numbers):". For a record the app saved without `results` it prints
+`result_summary` as "Last run in the app: ...".
+
+## Results of earlier solvers (2026-12-23)
+
+Every saved simulation result carries `result_version`, an integer that is raised when a solver
+change makes older numbers unsafe to rely on (`RESULT_VERSION` in `services/sim/result_version.py`,
+`kResultVersion` in `core/sim/result_version.h`). It stands beside `result_summary` or
+`results`, in each `runs` entry of a topology study, and inside `results` for an internal pipe
+flow saved by the app. A missing or lower number means that an earlier solver made the result;
+0.3.11 and older saved none. The app then shows "Solved with an earlier version of Chudware. Run it
+again before you rely on it." next to the number, `describe_results` prints it before the numbers,
+and `sim_report`, `sim_probe`, `fea_probe` and `fea_linearize` put it first in `warnings` when they
+read a saved study. Pipe networks, vessels, ducts, hydraulic circuits and site models hold formula
+results and are not versioned.

@@ -2018,6 +2018,13 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
       s.type == StudyType::Topology && s.topoStatusKind == 2 && !s.topoStatus.empty();
   if (!s.summary.empty() && !topoSaid) {
     if (kit::cardBegin("last_run", "Last run", nullptr)) {
+      const auto runs = s.topo.find("runs");
+      const int version = s.type != StudyType::Topology ? s.resultVersion
+                          : runs != s.topo.end() && runs->is_array() && !runs->empty()
+                              ? savedresult::version(runs->back())
+                              : savedresult::kResultVersion;
+      if (s.type != StudyType::Motion && !savedresult::noResult(s.summary) && savedresult::old(version))
+        kit::inlineStatus(savedresult::kOldResult, kit::Tone::Warn);
       if (hasResults) {
         // A recorded topology run can stop short (iteration limit): its glyph says so.
         kit::statusGlyphInline(s.type == StudyType::Topology && s.topoStatusKind == 1

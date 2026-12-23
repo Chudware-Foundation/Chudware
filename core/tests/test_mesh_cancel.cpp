@@ -41,8 +41,7 @@ json call(const char* method, const json& params) {
     return out;
 }
 
-// Turned about all three axes, so that no wall follows the mesher's grid and the graded fill
-// does the work.
+// Turned about all three axes. The mesher turns the part back as far as its faces allow.
 gp_Trsf turned() {
     gp_Trsf t;
     for (const auto& [dir, deg] : {std::pair{gp_Dir(0, 0, 1), 50.0}, {gp_Dir(0, 1, 0), 35.0},
@@ -75,9 +74,17 @@ std::string write_step(const TopoDS_Shape& shape, const fs::path& path) {
     return path.string();
 }
 
+// One wall leans against the other in two directions, so that the mesher's grid can follow only
+// one of them and the graded fill has work to do at the other.
 TopoDS_Shape l_section(double wall) {
-    return BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, wall, 60).Shape(),
-                            BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), wall, 40, 60).Shape())
+    gp_Trsf sideways, forward;
+    sideways.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 33.0 * kPi / 180.0);
+    forward.SetRotation(gp_Ax1(gp_Pnt(0, 0, 30), gp_Dir(1, 0, 0)), 21.0 * kPi / 180.0);
+    const TopoDS_Shape leaning =
+        BRepBuilderAPI_Transform(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), wall, 40, 60).Shape(),
+                                 forward * sideways)
+            .Shape();
+    return BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, wall, 60).Shape(), leaning)
         .Shape();
 }
 

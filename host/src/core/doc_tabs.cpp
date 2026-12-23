@@ -855,10 +855,6 @@ void AppState::switchToTab(int idx) {
     // mask is preserved across the rebuild. The viewport selection is restored AFTER the mesh load
     // (loadDocMesh clears the live selection).
     reseatActiveSubsystems(dst.session.get());
-    // Result colormap/legend is GLOBAL viewport state — tear it down so the leaving doc's stress
-    // overlay never paints the entering doc's mesh. FEA results are transient (re-run to see them),
-    // so nothing persisted is lost. The entering doc's SimManager re-pulls its studies on first draw.
-    if (simManager) simManager->clearResultOverlay(*this);
     restoreDocState(*dst.session);
     // Feature-tree file-static transients (in-progress inline rename, multi-select, the panel's
     // current save path) are NOT yet per-document; clear them on every switch exactly as the old

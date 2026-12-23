@@ -77,7 +77,7 @@ WORKFLOW:
      Line list, pipe/elbow/tee/reducer/flange quantities with masses, shop
      spools broken at flanges and at max spool length, shop/field weld counts.
   7. run_pipe_flow(...)                  3-D internal-flow check of a CRITICAL
-     fitting or manifold (native D3Q19 LBM over the bore). Geometry: either
+     fitting or manifold (flow solved inside the bore). Geometry: either
      piping=<doc or network> + run_id (bore and inlet/outlet planes derived from
      the run ends) or stl_path / doc_id(+body) of a fluid-volume solid with
      inlet={'point','normal'} / outlet={...} (normals point INTO the domain).
@@ -86,7 +86,8 @@ WORKFLOW:
      diameter; raise it to refine) or an explicit voxel_mm; max_steps;
      background=True -> poll get_job(job_id).
      Returns dp_pa, reynolds, regime, converged, pressure_profile and
-     darcy_estimate_pa; quote dp only when converged and read `caveats` (an
+     darcy_estimate_pa; a loss that has not settled is refused (not_converged),
+     with no dp_pa. Read `caveats` (an
      unresolvable physical Re is stated, never hidden). doc_id+name persist a
      pipe_flow study.
   8. piping_operating_point(pump_curve=<CSV text/path>,
@@ -106,10 +107,49 @@ WORKFLOW:
 1-D vs 3-D: piping_solve is the sizing truth for straight runs and catalogue
   fittings (fast, deterministic). Use run_pipe_flow only where the K-factor
   model is doubtful — close-coupled fittings, manifolds, tees with strong
-  branch flow, custom transitions — and compare its dp_pa with the 1-D link
-  dP. piping_cfd_handoff(doc, boundary) + piping_verify_cfd(solve_result,
-  cfd_result) remain the one-call bore -> run_cfd_flow chain with a 1-D vs
-  3-D verdict; piping_internal_volume(doc) gives the bore STEP + volume_mm3.
+  branch flow, custom transitions — and compare its total_loss_pa with the 1-D
+  link dP. Read accuracy {rating, dp_error_pct} first: straight ducts are
+  'verified' on the built-in solver (laminar, and turbulent from Re 50000); a laminar
+  sudden 1:2.6 expansion (Re 4 to 60) is 'approximate', a laminar bend 'unchecked';
+  turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' at
+  Re 1e5 for smooth 90 degree bends of radius 1.5 D, sudden 1:2 expansions and 2:1
+  contractions; any other shape or Re is 'unchecked'. Without it, and for
+  turbulent orifices, valves and tees, the call is refused (openfoam_required): use
+  piping_solve or piping_fitting_k. Re 2300-4000 is 'transitional'. piping_cfd_handoff(doc, boundary, run_id) +
+  piping_verify_cfd(solve_result, cfd_result) run the same solve on one run with a
+  1-D vs 3-D verdict (never feed it run_cfd_flow, a wind tunnel);
+  piping_internal_volume(doc) gives the bore STEP + volume_mm3.
+  Why bends stay 'approximate': the two measurements they are checked against do
+  not agree. K of a smooth 90 degree bend of radius 1.5 D, bend friction included:
+    Re 1e5: Ito 0.227, Coffield 0.323 (42% higher); Re 1e6: Coffield 20% higher.
+    Ito (1960, as printed in Crawford et al. 2007): water, polished brass bends of
+    radius 1.0 to 7.3 D in copper pipe.
+    Coffield et al. (1995, OSTI 78568): acrylic elbows of radius 1.2 and 1.5 D in
+    3 inch copper pipe, Re 1e5 to 2.5e6; bend friction, left out of their K, is added.
+  Mesh: K 0.240, 0.253 and 0.256 on 14, 20 and 28 cells across (the app runs 14 and
+  20). The finest run did not settle: 0.256 is an average. The first cell keeps the
+  same y+ (60) on all three, so finer meshes do not test the wall functions; friction
+  in the straight pipe before the bend does: 2.4% below Colebrook.
+  accuracy.fitting_loss_error_pct covers both. leg_friction_error_pct is the doubt
+  about the friction of the 60 D of pipe added after the fitting and taken off again
+  (measured in a smooth straight pipe at Re 1e5 only); a fitting whose own loss is
+  under ten times that doubt is 'unchecked' (loss_too_small_to_resolve).
+  Rough straight pipe, OpenFOAM, Re 1e5, sand grain 0.001 D: friction 6.5% below
+  Colebrook on 14 and on 20 cells across. The missing pressure drop grows with length,
+  so for a long rough run take the friction of piping_solve, not the 3-D solve. The
+  built-in solver reads 14% low at a sand grain of 0.01 D.
+  Laminar bends: dp_pa counts the last bend's whole loss, most of which arises in the
+  pipe after it (over 10 D at Re 100, 36 D at Re 472, 70 D at Re 1000);
+  dp_run_ends_pa is the drop between the run's own ends. The 1-D elbow loss there is
+  Hooper's correlation, about 1.4 times higher than two solvers: one 90 degree bend of
+  radius 1.45 D at Re 472, K 1.99 against 1.36 and 1.43 (built-in, 12 and 20
+  cells) and 1.43 (OpenFOAM, 20 cells). That is
+  the safe side for a pressure drop; bends close together lose less than the sum.
+  A laminar bend in a bore that is not round can read about 10 % too low (warning
+  may_read_low), the unsafe side: allow for it.
+  'unchecked' (warning
+  outside_checked_range) = no measurement at that shape or Re, so no error figure:
+  do not size from it; use piping_fitting_k.
 
 FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at
   junctions/bends) and adds inline valve/orifice/custom/reducer/flange fittings.

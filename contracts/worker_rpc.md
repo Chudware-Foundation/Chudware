@@ -4508,6 +4508,28 @@ evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
 
 `contact.tangential_stabilization` is now 1e-5 (it was 1e-4).
 
+## Contact support ends at the edge of a body (2026-12-23)
+
+A contact pair is kept only when its point, seen along the contact normal, lies on the other
+body's surface. Contact support no longer reaches past the edge of a body.
+
+A part that only contact holds is checked with statics before the solve: when no set of pushes
+from the surfaces that touch it balances its load, the study returns `ok:false` with an error
+saying that it tips over or slides away, and gives no stress or safety factor. The check counts
+no friction, so a part that only friction keeps from turning is refused too, such as a plate
+that can spin on its pin. A part that is held only by squeezing it with more than 100 times the
+load is refused with an error that says so. Studies with
+`bolts` and bodies on rollers are not checked. When a contact is too large for the check, or the
+check does not settle, `warnings` has a `tipping_unchecked` entry. A contact solve that ends with a movement larger
+than the model is refused the same way.
+
+Bonded interfaces follow the same rule in every study that uses them, vibration included: a joint
+no longer holds past its edge, so it can read softer than before.
+
+The limits below change with it: `contact_edge_peak` also starts at 0.5 when that is more than
+twice the share of the contact area on those edges, and `contact_coarse` covers fewer than 250
+point pairs.
+
 ## Contact clearance stays open by default (2026-12-22)
 
 `closed_fit` now defaults to false (it was true), so the result no longer depends on whether
@@ -4558,3 +4580,27 @@ its count and is marked `stale`.
 
 View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
 the model origin lies on the sheet, in mm).
+
+## Dimensions without a model edge follow the model or are marked (2026-12-23, additive)
+
+- An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
+  the drawing is refreshed. It has no `model_anchors`. Detail views and views that look at an angle
+  (isometric) do not show a size of the part and get none; one from an older version is `lost`.
+- `ordinate_dim` gains `model_anchors` with `origin` and `a`, each a list of `{line}` or
+  `{arc, center}` anchors that agree on the measured coordinate, and `stale`/`stale_reason`.
+- An anchor is stored only when it leads back to the point it was made for, so an annotation is
+  never `stale` for a lost edge when it is placed.
+- `pitch_holes` on an automatic bolt circle and its diameter: the hole edges it goes through.
+- `count_auto` also on an automatic diameter: its count follows the view. Editing `count` sets it
+  to false.
+- `held`: a dimension that could not be anchored did lie on model geometry when it was made.
+- `lost`: such a dimension no longer matches the model. Like a lost anchor it draws as STALE and
+  blocks the export of its sheet. A size typed on the paper, which never lay on anything, is not
+  marked. Ordinate, radius, diameter and automatic dimensions from older versions are checked the
+  same way.
+
+`export_drawing` refuses with every such annotation in `detail.annotations`
+(`sheet_id`, `view_id`, `annotation_id`, `reason`); the older single fields name the first.
+
+`drawing_open_standalone` opens the assembly embedded in a drawing with the folder of the assembly's
+file, or of the drawing when that file is gone, so its relative component paths are found.
