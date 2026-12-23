@@ -41,9 +41,9 @@ std::string environmentUtf8(const char* name);
 
 // Linux: makes the temporary folder of this process, and of everything it starts, one that only
 // the user can open: <temp>/chudware-<uid>. The system's own one is shared by all users of the
-// computer. Not in the runtime folder, which is in memory and too small for a mesh. No-op when the
-// folder is private already, except that it keeps the system from deleting it while the process
-// runs. No-op on Windows and macOS, where it always is. Call before any thread
+// computer. Not in the runtime folder, which is in memory and too small for a mesh. A folder that
+// is private already stays. The system does not delete the folder while the process runs. Does
+// nothing on Windows and macOS, where the folder always is private. Call before any thread
 // starts. Mirrored by use_private_temp_folder() in services/paths.py.
 void usePrivateTempFolder();
 
