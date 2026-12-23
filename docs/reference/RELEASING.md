@@ -98,11 +98,11 @@ python3 -m venv .venv-smoke
 
 It verifies health, nonempty HTML/JS/WASM/data with MIME/isolation/cache/CSP
 headers, hostile Host and HTTP/WebSocket Origin refusal, a real native 10 mm box
-build, authorized AICM download, native save/download/reopen and the non-AI
-`parts_list_categories` Python worker. Loading states and asynchronous events
+build, authorized AICM download, native save/download/reopen, STEP, IGES and BREP
+import and the non-AI `parts_list_categories` Python worker. Loading states and asynchronous events
 are handled explicitly; a health response or `hello` alone cannot pass it.
-It uses one fresh `chudware-smoke-<uuid>.step+` name and closes only its own
-documents. By default it deletes only that exact unchanged file.
+It uses one fresh `chudware-smoke-<uuid>` name and closes only its own
+documents. The three exchange files are removed as soon as they are read. By default it deletes only that exact unchanged file.
 
 For restart acceptance, explicitly keep its file and a new local receipt:
 

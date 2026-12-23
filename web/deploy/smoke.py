@@ -4,7 +4,7 @@
 Requires httpx==0.28.1 and websockets==16.1. No daemon or container is started by
 this command. Use --keep --receipt FILE, recreate the deployment without deleting
 its volumes, then use --resume FILE to prove saved-file persistence and clean up.
-Only this run's UUID-named document/file is touched; recents/chat are not changed.
+Only this run's UUID-named documents/files are touched; recents/chat are not changed.
 """
 from __future__ import annotations
 
@@ -175,6 +175,31 @@ async def mesh(client, workspace, doc_id):
     require(version == 1 and chunks > 0, "native mesh has no supported geometry chunks")
 
 
+async def remove(client, filename):
+    deleted = await client.post("/workspace/delete", json={"path": filename})
+    deleted.raise_for_status()
+
+
+async def check_imports(client, engine, doc_id, stem):
+    """Read the box back from each format that only the geometry helper reads."""
+    for extension in ("step", "iges", "brep"):
+        filename = f"{stem}.{extension}"
+        await engine.call("export_file", {"doc_id": doc_id, "path": filename, "format": extension})
+        opened = None
+        try:
+            opened = await engine.call("import_file", {"path": filename})
+            statuses = opened.get("rebuild", {}).get("feature_status", [])
+            require(statuses and all(item.get("ok") is True for item in statuses),
+                    f"{extension} import failed: {statuses}")
+            require(abs(opened.get("volume", 0) - 1000) < 0.01,
+                    f"{extension} import changed the box: volume {opened.get('volume')}")
+        finally:
+            if opened and opened.get("doc_id"):
+                await engine.call("doc_close", {"doc_id": opened["doc_id"]})
+            await remove(client, filename)
+    print("PASS STEP, IGES and BREP import", flush=True)
+
+
 async def run(args):
     parsed = urlsplit(args.url)
     require(parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username
@@ -229,6 +254,7 @@ async def run(args):
             check_box(reopened)
             await mesh(client, workspace, doc_id)
             require(await download(client, filename) == saved_hash, "reopening changed the saved file")
+            await check_imports(client, engine, doc_id, filename[:-6])
             # Registered in services/parts/gui_rpc.py and services/worker_main.py:
             # this is a real general Python worker request, not native ping or AI.
             categories = await engine.call("parts_list_categories")
@@ -255,8 +281,7 @@ async def run(args):
                     current.raise_for_status()
                     require(saved_hash is not None and hashlib.sha256(current.content).hexdigest() == saved_hash,
                             f"cleanup refused a changed/unverified file: {filename}")
-                    deleted = await client.post("/workspace/delete", json={"path": filename})
-                    deleted.raise_for_status()
+                    await remove(client, filename)
                     print(f"CLEANED {filename}", flush=True)
 
 
