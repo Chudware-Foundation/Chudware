@@ -225,7 +225,7 @@ def test_claude_file_not_found_maps_to_missing():
 
 @pytest.mark.parametrize("name", ["claude-cli", "codex-cli"])
 def test_local_model_only_refuses_cli_providers(name):
-    with pytest.raises(cfg.OfflineModeError) as ei:
+    with pytest.raises(cfg.LocalModelOnlyError) as ei:
         cfg.get_provider(name, {"compliance_mode": "redact", "model": "x"})
     assert "nothing was sent" in str(ei.value)
 

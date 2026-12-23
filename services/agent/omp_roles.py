@@ -627,7 +627,7 @@ def _offline_provider(
             role=role,
         )
     if not agent_config.provider_offline_safe(provider):
-        raise agent_config.OfflineModeError(
+        raise agent_config.LocalModelOnlyError(
             "explicit offline role turn requires a loopback or deterministic provider"
         )
     return provider

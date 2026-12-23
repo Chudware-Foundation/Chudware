@@ -285,7 +285,7 @@ def test_dispatcher_login_failure_is_contract_shaped(tmp_config, monkeypatch):
 @pytest.mark.parametrize("name", ["anthropic-sub", "codex-sub", "cursor-sub", "xai-sub"])
 def test_subscription_providers_refused_offline(name):
     from services.agent import config
-    with pytest.raises(config.OfflineModeError):
+    with pytest.raises(config.LocalModelOnlyError):
         config.get_provider(name, {"compliance_mode": "redact"})
 
 
@@ -356,7 +356,7 @@ def test_xai_api_key_provider_resolves(tmp_config):
 
 def test_xai_offline_refuses_api_key_path():
     from services.agent import config
-    with pytest.raises(config.OfflineModeError):
+    with pytest.raises(config.LocalModelOnlyError):
         config.get_provider("xai", {"compliance_mode": "redact", "api_key": "k"})
 
 

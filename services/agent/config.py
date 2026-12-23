@@ -1416,7 +1416,7 @@ def _host_is_loopback(base_url: str | None) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
-class OfflineModeError(RuntimeError):
+class LocalModelOnlyError(RuntimeError):
     """Raised when only a local AI model may be used and the resolved one is not local."""
 
 
@@ -1542,11 +1542,11 @@ def _attach_catalog_meta(provider: Provider, caps: dict) -> Provider:
 
 
 def assert_offline_safe(provider: Provider, cfg: dict | None = None) -> None:
-    """Raise :class:`OfflineModeError` when only a local model may be used and *provider* is not one."""
+    """Raise :class:`LocalModelOnlyError` when only a local model may be used and *provider* is not one."""
     if local_only_enabled(cfg) and not provider_offline_safe(provider):
         from .role_models import local_only_message
 
-        raise OfflineModeError(local_only_message())
+        raise LocalModelOnlyError(local_only_message())
 
 
 def get_provider(
@@ -1683,7 +1683,7 @@ def _resolve_provider(name: str | None, cfg: dict, role: str | None = None) -> P
                 and not _host_is_loopback(endpoint)):
             from .role_models import local_only_message
 
-            raise OfflineModeError(local_only_message())
+            raise LocalModelOnlyError(local_only_message())
 
     if not name:
         # Nothing configured: default to a local LM Studio (OpenAI-compatible) endpoint
