@@ -96,9 +96,10 @@ WORKFLOWS:
      Supply local IDF tables, storm depth/distribution and return period; never
      invent rainfall. Rational peaks are not runoff volumes. Storm depth_mm is
      interval depth; hydrograph q_m3s is an instantaneous ordinate, time in s.
-     SCS storms use the 6-minute tables: keep dt_s <= 300. Peaks then agree with
-     the TR-55 graphical method within -7/+10 % (Tc 0.1-2 h). Rainfall you supply
-     needs steps of Tc/4 or less, or the peak is too low (a warning says so).
+     SCS storm tables have one value per 30 min, so runoff peaks come out TOO LOW:
+     up to 47 % for Tc under 30 min, 22 % under 1 h, 12 % above. Tell the user, and
+     do not size anything on such a peak. Rainfall you supply needs steps of Tc/4 or
+     less, or the peak is too low as well (a warning says so).
      civil_gravity_analyze(network_id, flows=..., surface_id=..., doc_id=...)
      accumulates inflows and checks slope, capacity, depth, velocity and cover.
      node_surcharge and node_flooding compare the water level with crown and rim;

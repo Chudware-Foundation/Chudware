@@ -405,7 +405,7 @@ def nrcs_unit_hydrograph(area_m2, tc_s, dt_s, peak_rate_factor=484):
 def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, idf=None):
     """SCS 24-hour mass curves or IDF alternating blocks (HDS-2 §6.2.2).
 
-    SCS storms require exactly 24 hours; published 6-minute ordinates are
+    SCS storms require exactly 24 hours; published 30-minute ordinates are
     interpolated linearly, not stretched or replaced by proprietary curves.
     IDF input is {table: <idf table>, return_period_yr: ...}; the table can also
     directly carry return_period_yr. Total block depth is scaled to the explicit
@@ -426,11 +426,10 @@ def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, 
         fractions = table[kind]
         cumulative = np.interp(t, np.arange(len(fractions)) * table["time_step_s"], fractions) * depth
         incremental = np.diff(cumulative)
-        reference = _tables()["provenance"]["storms"]
-        assumptions.append("Linear interpolation of the published 6-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
-        if float(dt_s) > table["time_step_s"]:
-            warnings.append(f"The storm step of {float(dt_s) / 60:g} min is longer than the 6 min of the published table, so the "
-                            "peak burst is averaged out and peak flows come out too low. Use dt_s of 360 or less.")
+        reference = _tables()["provenance"]["storms_i_ia" if kind in ("scs_type_i", "scs_type_ia") else "storms_ii_iii"]
+        assumptions.append("Linear interpolation of the published 30-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
+        warnings.append("The published table has one value per 30 min, so the peak burst inside its half hour is averaged out. "
+                        "Peak flows for short times of concentration come out too low; a runoff hydrograph states by how much.")
     elif kind == "idf_alternating_block":
         if not isinstance(idf, dict):
             raise CivilError("idf_required")
@@ -495,11 +494,13 @@ def runoff_hydrograph(catchment, storm, dt_s):
     warnings, assumptions = [], []
     if tc < 360:
         warnings.append(f"Tc of {tc / 60:.3g} min is below the 0.1 h (6 min) minimum of TR-55; peak flow is outside the range that method was checked for.")
-    # A published SCS curve is already as fine as it gets at its own 6-minute step.
-    published = str(storm.get("kind", "")).startswith("scs_type_") and dt <= _tables()["storms"]["time_step_s"]
+    published = str(storm.get("kind", "")).startswith("scs_type_")
     if published:
-        assumptions.append("With SCS storms at steps of 5 min or less, peaks agree with the TR-55 graphical method within -7 % to +10 % "
-                           "(Types I, IA, II, III; Tc 0.1 to 2 h; Ia/P 0.1).")
+        # Largest shortfall against the TR-55 graphical method (Types I, IA, II, III; Tc 0.1 to 5 h; Ia/P 0.1).
+        low = next(pct for limit, pct in ((1800, 47), (3600, 22), (math.inf, 12)) if tc < limit)
+        warnings.append(f"PEAK FLOW MAY BE TOO LOW by up to {low} % for this time of concentration ({tc / 60:.3g} min): the SCS storm "
+                        "table has only one value per 30 min. For a design flow use the TR-55 graphical method, or give rainfall "
+                        f"at steps of {0.25 * tc / 60:.3g} min or less (storm_kind idf_alternating_block).")
     if dt > 0.25 * tc and not published:
         warnings.append(f"The rainfall step of {dt / 60:.3g} min is too long for a time of concentration of {tc / 60:.3g} min: short bursts "
                         "are averaged out and the peak flow is too low (by up to about 35 % when the step equals Tc, and more beyond that). "

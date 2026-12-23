@@ -806,20 +806,21 @@ published copy, so check them against your own edition of the code.
 
 | Case | Compared with | Result |
 |---|---|---|
-| Storm runoff peak, Types I, IA, II and III, time of concentration 0.1 to 2 h, initial loss a tenth of the rain | TR-55 graphical method (Table F-1) | 6.3 % low to 9.5 % high; it was up to 46 % low before |
-| TR-55 example 4-1 | 345 cfs | 332.6 cfs, 3.6 % low |
+| Storm runoff peak, Types I, IA, II and III, time of concentration 0.1 to 5 h, initial loss a tenth of the rain | TR-55 graphical method (Table F-1) | **Up to 47 % low** below half an hour, 22 % low below one hour, 12 % low above; never more than 3 % high. The result says so |
+| TR-55 example 4-1 | 345 cfs | 320 cfs, 7 % low |
 | Critical buckling pressure of a buried iron pipe | DIPRA worked example (2022) | within 0.2 % |
 | Buckling limit and total outside pressure, separate case | Hand calculation | same to four digits |
 | Thrust on a bend | DIPRA method, over the outside diameter | same to four digits; it was up to 24 % low before, because the bore was used |
 
-The storm band is a measured spread between two approximate methods, not an error against measured
+The storm peaks are low because the storm tables in use have one value per half hour, which averages out
+the burst at the peak. The band is a measured spread between two approximate methods, not an error against measured
 floods, and other initial-loss ratios were not compared. The two methods differ by design: the graphical
 one is itself a curve fitted to computed hydrographs.
 
-Until this check, six results could look safe when they were not: buckling counted only pressure the user
+Until this check, several results could look safe when they were not: buckling counted only pressure the user
 typed in, a surcharged or flooded sewer raised no failure, sewers of 48 in and more were held to 2 ft/s
-instead of the 3 ft/s of the Ten States Standards, an unconverged water network could pass, and the storm
-peaks and thrusts above were too low. Results saved by an older version must be run again before they can
+instead of the 3 ft/s of the Ten States Standards, an unconverged water network could pass, and the
+thrusts above were too low. Storm peaks are still too low, but no longer without a warning. Results saved by an older version must be run again before they can
 be used as evidence or passed to a stress study.
 
 ## 5. What is not proven
@@ -866,7 +867,7 @@ How far each solver can be relied on today:
 | openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
-| Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater and on storm peaks. Give your own rainfall at steps of a quarter of the time of concentration or less |
+| Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater. **Do not size on an SCS storm peak**: it can be 47 % low. Give your own rainfall at steps of a quarter of the time of concentration or less |
 | Buried pipe, sewers and fitting thrust | Published worked examples and hand calculation, section 4 | Design work with your own soil values. Cover is taken at one station, wall stress and bending strain are not calculated, and a row marked "not checked" is not a pass |
 | Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
 | Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |

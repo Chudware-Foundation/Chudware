@@ -315,7 +315,8 @@ Optional fields below are additive; absent means the stated default.
 - **Thrust:** the area is over the outside diameter: `outside_diameter_m`, `restrained.od_m` or a
   pipe's `outer_diameter_m`; otherwise `outside_diameter_required`. `diameter_m` (bore) never sets
   the area. Reducers take `outside_diameter2_m`. The result has `outside_diameter_m` and `bore_m`.
-- **SCS storms** use the 6-minute tables. `runoff_hydrograph` convolves at 0.133 Tc or finer and
+- **SCS storms** keep the 30-minute tables, and `runoff_hydrograph` warns how low the peak can be
+  (up to 47 % for Tc under 30 min, 22 % under 1 h, 12 % above). It convolves at 0.133 Tc or finer and
   returns ordinates at `dt_s` plus the peak, so `t_s` need not be uniform.
 - **`volume_to_elevation`** is the earthwork to grade the surface to the elevation: ground above it
   is `cut_m3`, below it `fill_m3`. The signs used to be the other way round.
