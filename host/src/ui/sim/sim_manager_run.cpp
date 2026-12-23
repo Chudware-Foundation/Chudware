@@ -708,7 +708,7 @@ void SimManager::beginExportPrep(
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, docId, s);
   clearMeshPreview();
   resultShown_ = false;
@@ -2055,7 +2055,7 @@ void SimManager::runContact(AppState &st, Study &s) {
   copyNativeKeys(params, canonical, {"L_mm", "b_mm", "h_mm", "E_mpa", "nu", "pressure_mpa"});
   const std::string sourceGeometryKey = topologyGeometryKey(st);
   const auto sourceMutationGen = st.docMirror.mutationGen();
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, s);
   resultShown_ = false;
   shownStudyId_.clear();

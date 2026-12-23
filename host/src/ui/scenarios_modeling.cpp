@@ -19,6 +19,7 @@
 #include "layout.h"
 #include "legend.h"
 #include "metrics.h"
+#include "sim/saved_result.h"
 #include "sim/sim_scene.h"
 #include "firmware/fw_workspace.h"
 #include <imgui_internal.h>
@@ -904,7 +905,7 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved;
 // CHUDWARE_SHOT_RESULTS=<field,field,...> also runs it and writes one capture per result field
 // (a chunk name such as von_mises, "" = the default view) beside --ui-screenshot as
-// <stem>_<field>.png. A field may end in @<scale>, the drawn deformation. CHUDWARE_SHOT_REOPEN=1
+// <stem>_<field>.png. A first field "saved" is the Results page as the document was opened. A field may end in @<scale>, the drawn deformation. CHUDWARE_SHOT_REOPEN=1
 // then solves again, saves the document beside the original, opens that file, captures the
 // study's Results page as <stem>_reopened.png and solves once more; a lost warning or a changed
 // number on the way is a failure. CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run
@@ -1096,6 +1097,10 @@ void docShotTick(AppState& st) {
                 std::printf("docshot: %d warning(s) saved, %s after reopening\n", (int)D.warnings.size(),
                             kept == D.warnings ? "the same" : "NOT the same");
                 if (kept != D.warnings) { docShotFail("warnings_lost", kept.dump()); return; }
+                if (ui::savedresult::old(ui::savedresult::version(st.simManager->activeStudyDefinition()))) {
+                    docShotFail("shown_as_old", "a result solved by this build came back without its version");
+                    return;
+                }
                 if (st.legendOn || st.colormapOn) { docShotFail("stale_legend", st.legendTitle); return; }
                 st.simManager->handleCommand(st, "sim_results");
                 D.capture = "reopened";
@@ -1104,6 +1109,14 @@ void docShotTick(AppState& st) {
                 return;
             }
             D.results = *fields ? docShotList("CHUDWARE_SHOT_RESULTS") : std::vector<std::string>{"default"};
+            if (D.results.front() == "saved") {  // what the document shows before any solve
+                D.results.erase(D.results.begin());
+                st.simManager->handleCommand(st, "sim_results");
+                D.capture = "saved";
+                D.step = 6;
+                D.settle = 10;
+                return;
+            }
             st.simManager->handleCommand(st, "sim_run");
             D.step = 5;
             D.settle = 10;
@@ -1112,6 +1125,12 @@ void docShotTick(AppState& st) {
         D.done = true;
         return;
     case 5: {  // solved: show each result field in turn
+        if (D.capture == "saved") {
+            D.capture.clear();
+            D.settle = 10;
+            st.simManager->handleCommand(st, "sim_run");
+            return;
+        }
         const auto run = st.simManager->runUi();
         if (std::getenv("CHUDWARE_SHOT_EDIT_RUNNING")) {  // a run whose setup really changed is no result
             auto study = st.simManager->activeStudyDefinition();
