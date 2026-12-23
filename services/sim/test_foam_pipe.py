@@ -428,6 +428,15 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
         assert off_pct <= out["accuracy"]["dp_error_pct"] + 0.05
 
 
+def test_a_loss_that_did_not_settle_is_not_given(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.sim.openfoam._require_runner", _Sound)
+    monkeypatch.setattr(fp, "solve_case", lambda *a: {
+        "drift": 2 * fp.SETTLED, "swing": 0.0, "y_plus_off_pct": 0.0,
+        "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 60.0), 1.0, 1.0)})
+    with pytest.raises(RuntimeError, match="did not settle, so none is given"):
+        fp.run_openfoam_pipe(_bend(tmp_path / "b.stl"), IN, BEND_OUT, 1000.0, 1e-3, 10.0)
+
+
 @pytest.mark.parametrize("unsure, rating", [(0.0027, "approximate"), (0.01, "unchecked")])
 def test_a_loss_smaller_than_the_doubt_about_leg_friction_gets_no_figure(monkeypatch, tmp_path,
                                                                         unsure, rating):

@@ -1724,7 +1724,10 @@ def register_piping_tools(mcp) -> None:
         once (poll ``get_job`` / ``sim_status``; ``sim_cancel`` stops it); otherwise the call
         waits its sync budget and hands off a job id if the solve outlasts it. Returns
         ``{dp_pa, total_loss_pa, accuracy, mean_velocity_ms, reynolds, regime, hydraulic_diameter_mm, mass_imbalance,
-        converged, pressure_profile, darcy_estimate_pa, caveats, provenance}``.
+        converged, pressure_profile, darcy_estimate_pa, warnings, caveats, provenance}``. A loss
+        that has not settled is refused (reason ``not_converged``), with no pressure drop.
+        Warning ``may_read_low``: a laminar bend in a bore that is not round can read about
+        10 % too low.
         ``darcy_estimate_pa`` is straight-pipe friction only. From a single pipe run
         (``piping`` + ``run_id``) the result also carries ``one_d_estimate_pa`` (Darcy friction
         + the run's elbow/tee/reducer/flange K-factors, as piping_solve computes them),

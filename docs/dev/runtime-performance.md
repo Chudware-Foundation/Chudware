@@ -405,6 +405,12 @@ report hashes matched between runs.
 | Laminar | 81 | 1.2 | 0.9 | - |
 | Turbulent | 188 | 3.5 | 3.0 | - |
 
+All three are straight pipes, to which the solver adds no pipe, so the longer
+outlet that laminar bends have since December 23, 2026 does not change them. A
+laminar bend costs more than before: at Re 472 on 12 cells across it solves
+66,000 cells in 189 steps. The dense case is stopped on purpose; such a run now
+ends in the refusal `not_converged` and reports its steps, not a pressure drop.
+
 Do not compare them with figures from before December 22, 2026: those describe
 the lattice Boltzmann solver this one replaced, on another machine, and its
 steps are not the same kind of step.

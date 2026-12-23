@@ -4131,6 +4131,8 @@ void PipingPanel::drawFlowForm(AppState& st) {
     else if (jhas(accuracy, "dp_error_pct"))
         kit::flowChip(((rating == "verified" ? "Error about " : "Approximate: error about ") + kit::fmtValue(jnum(accuracy, "dp_error_pct"), 2) + " %").c_str(),
                       kit::Tone::Info, true);
+    for (const auto& w : jarr(flow_, "warnings"))
+        if (w == "may_read_low") kit::flowChip("May read about 10 % too low", kit::Tone::Warn, true);
     kit::chipFlowEnd();
 
     std::vector<kit::KeyValueItem> rows;

@@ -541,7 +541,9 @@ the path, `dp_run_ends_pa` (built-in solver: the drop between the run's own end 
 `unchecked` (solved outside the range compared with references: `dp_error_pct` is null and
 `outside_checked_range` is among the warnings), `transitional`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional params:
 `probe_points` -> `probes`; `shells_stl_path` (writes the solved fluid volume); `survey` (measures
-the bore and the 1-D estimates only; rated `not_converged`, no loss).
+the bore and the 1-D estimates only; rated `not_converged`, no loss). A solve that has not settled is refused with reason `not_converged`;
+the refusal carries `steps`, `voxels`, `reynolds`, `regime` and `provenance`, and no pressure drop. Warning
+`may_read_low`: a laminar bend in a bore that is not round, whose drop can read about 10 % too low.
 `roughness_mm` now acts on the 3-D wall.
 
 Removed: `bend_loss_band`, `simulated_reynolds`, and `provenance.{collision,tau}`; they described

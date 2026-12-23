@@ -1492,6 +1492,11 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                       "in laminar bends only the friction inside the curve was compared with "
                       "measurements, not the loss in the pipe after it (one 90 degree bend of "
                       "radius 1.45 D at Re 472 agrees with OpenFOAM within 5 %)");
+            if (!round) {
+                warnings.push_back("may_read_low");
+                caveats.push_back("This bore is not round: after a laminar bend the pressure drop can "
+                                  "read about 10 % too low, which is the unsafe side. Allow for it.");
+            }
         } else if (!turbulent) {
             const char* basis = "laminar 1:2.6 sudden expansion against Miranda, Pinho & "
                                 "Oliveira 2003; reads low";
@@ -1571,14 +1576,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         }
         if (profile_used == "uniform")
             caveats.push_back("Uniform inlet profile: dp includes the entrance-region loss.");
-        if (!converged) {
-            warnings.push_back("not_converged");
-            accuracy["rating"] = "not_converged";
-            caveats.push_back("The pressure drop had not settled after " +
-                              std::to_string(S.iterations) + " iterations (still moving by " +
-                              fmt("%.2g", 100.0 * std::max(S.dp_drift, S.dp_swing)) +
-                              "%): do not use this value.");
-        }
+        if (!converged) accuracy["rating"] = "not_converged";  // a survey, or refused below
         if (mass_imbalance > 0.01) {
             warnings.push_back("mass_imbalance");
             caveats.push_back("Continuity is violated by " + fmt("%.1f", 100.0 * mass_imbalance) +
@@ -1689,6 +1687,21 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
               {"outlet_normal",
                {to_world(outlet.n).x, to_world(outlet.n).y, to_world(outlet.n).z}}}},
         };
+        if (!converged && !survey) {
+            json failed = refuse(
+                "not_converged",
+                "No pressure drop is given: it had not settled after " + std::to_string(S.iterations) +
+                    " iterations and still moved by " +
+                    fmt("%.2g", 100.0 * std::max(S.dp_drift, S.dp_swing)) +
+                    " %. Use the 1-D network solve, or try smaller cells." +
+                    (!turbulent && bent && re_phys > 1000.0
+                         ? " Above Re 1000 the flow after a bend may not become steady."
+                         : ""));
+            for (const char* key : {"converged", "steps", "voxels", "reynolds", "regime", "provenance"})
+                failed[key] = out[key];
+            if (one_d.is_object()) failed["one_d_estimate_pa"] = one_d["total_pa"];
+            return failed;
+        }
         out["bends_detected"] = bent;
         if (ext_in > 0.0 || ext_out > 0.0) {
             out["dp_domain_pa"] = dp_domain;

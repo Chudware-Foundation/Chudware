@@ -86,7 +86,8 @@ WORKFLOW:
      diameter; raise it to refine) or an explicit voxel_mm; max_steps;
      background=True -> poll get_job(job_id).
      Returns dp_pa, reynolds, regime, converged, pressure_profile and
-     darcy_estimate_pa; quote dp only when converged and read `caveats` (an
+     darcy_estimate_pa; a loss that has not settled is refused (not_converged),
+     with no dp_pa. Read `caveats` (an
      unresolvable physical Re is stated, never hidden). doc_id+name persist a
      pipe_flow study.
   8. piping_operating_point(pump_curve=<CSV text/path>,
@@ -144,6 +145,8 @@ WORKFLOW:
   radius 1.45 D at Re 472, K 1.99 against 1.36 and 1.43 (built-in, 12 and 20
   cells) and 1.43 (OpenFOAM, 20 cells). That is
   the safe side for a pressure drop; bends close together lose less than the sum.
+  A laminar bend in a bore that is not round can read about 10 % too low (warning
+  may_read_low), the unsafe side: allow for it.
   'unchecked' (warning
   outside_checked_range) = no measurement at that shape or Re, so no error figure:
   do not size from it; use piping_fitting_k.

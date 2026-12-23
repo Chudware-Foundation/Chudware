@@ -860,6 +860,11 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         finally:
             shutil.rmtree(case_dir, ignore_errors=True)
 
+    if any(s["drift"] > SETTLED or s["swing"] > MAX_SWING for s in solved):
+        raise RuntimeError(
+            f"the loss did not settle, so none is given: its mean still moved by "
+            f"{100 * max(s['drift'] for s in solved):.1f} % and it swung by "
+            f"{100 * max(s['swing'] for s in solved):.1f} %")
     scale = density_kgm3 * speed ** 2
     check, best = solved
     kinetic = 0.5 * scale * (1.0 - 1.0 / ratio ** 2)
@@ -871,7 +876,6 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         raise ValueError(f"{off_pct:.0f} % of the wall has its first cell outside y+ 30 to 300, "
                          "where the wall treatment is not valid; the result was discarded")
     mesh_pct = 100.0 * abs(total - total_check) / max(abs(total), 1e-12)
-    converged = all(s["drift"] <= SETTLED and s["swing"] <= MAX_SWING for s in solved)
     warnings, caveats = [], []
     shape = checked_shape(mesh, ends)
     low_re, high_re = CHECKED_RE.get(shape, (math.inf, 0.0))
@@ -924,12 +928,6 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             f"off; that adds {leg_pct:.1f} % to the error. How well it is known was measured only "
             "in a smooth straight pipe at Re 100000. Size a pump from the high end of the range.")
     tested = tested and not drowned
-    if not converged:
-        warnings.append("not_converged")
-        caveats.append(
-            f"The loss did not settle: its mean still moved by "
-            f"{100 * max(s['drift'] for s in solved):.1f} % and it swung by "
-            f"{100 * max(s['swing'] for s in solved):.1f} %; do not use this value.")
     if mesh_pct > 10.0:
         warnings.append("mesh_dependent")
         caveats.append(f"The two meshes differ by {mesh_pct:.0f} %; the loss is not resolved.")
@@ -948,11 +946,10 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         "ok": True, "dp_pa": dp, "total_loss_pa": total, "mean_velocity_ms": speed,
         "flow_m3s": speed * ends[0].area * 1e-6, "reynolds": reynolds, "regime": "turbulent",
         "model": "kOmegaSST", "hydraulic_diameter_mm": d_mm, "inlet_area_mm2": ends[0].area,
-        "outlet_area_mm2": ends[1].area, "converged": converged,
+        "outlet_area_mm2": ends[1].area, "converged": True,
         "darcy_friction_factor": colebrook(reynolds, roughness_mm / d_mm),
         "accuracy": {
-            "rating": ("not_converged" if not converged else
-                       "unchecked" if not tested else "verified" if straight else "approximate"),
+            "rating": ("unchecked" if not tested else "verified" if straight else "approximate"),
             "dp_error_pct": round(math.hypot(model_pct, mesh_pct) + leg_pct, 1) if tested else None,
             "mesh_difference_pct": round(mesh_pct, 1),
             **({} if straight or not tested else {

@@ -1791,16 +1791,25 @@ TEST_CASE("pipe_flow: a laminar fitting quotes an error only where a reference w
 TEST_CASE("pipe_flow: a laminar bend's loss counts the whole wake, however short its outlet") {
     // At Re 200 the wake fades over 17 D; with 5 D of pipe after the bend K read a third low.
     const double D = 10.0, re = 200.0, radius = 1.5 * D, in = 2.0 * D;
-    auto solve = [&](double out) {
+    auto run = [&](double out, int sides) {
         const double x = in + radius;
         const auto r = chudware::sim::run_pipe_flow(
-            {bend_tube(in, radius, out, 0.5 * D, 48, 48)},
+            {bend_tube(in, radius, out, 0.5 * D, sides, 48)},
             {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
              {"outlet", {{"point", {x, radius + out, 0.0}}, {"normal", {0, -1, 0}}}},
              {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3}, {"mean_velocity_ms", re * 1e-4},
              {"cells_across", 10}});
         REQUIRE_MESSAGE(r.value("ok", false), r.dump());
         CHECK(r["converged"] == true);
+        return r;
+    };
+    auto low = [](const nlohmann::json& r) {
+        const auto& w = r["warnings"];
+        return std::find(w.begin(), w.end(), "may_read_low") != w.end();
+    };
+    auto solve = [&](double out) {
+        const auto r = run(out, 48);
+        CHECK_FALSE(low(r));
         const double q = 0.5 * 1000.0 * std::pow(re * 1e-4, 2);
         const double friction = 64.0 / re * (in + 0.5 * std::acos(-1.0) * radius + out) / D;
         return std::pair<double, double>{r["total_loss_pa"].get<double>() / q - friction,
@@ -1813,6 +1822,28 @@ TEST_CASE("pipe_flow: a laminar bend's loss counts the whole wake, however short
     CHECK(k_short == doctest::Approx(k_long).epsilon(0.05).scale(0));
     CHECK(ends_short < 0.85 * k_short);   // the rest arises beyond the outlet plane
     CHECK(ends_long == doctest::Approx(k_long).epsilon(0.05).scale(0));
+    // A square bore has no such correction: the result has to say that it may read low.
+    const auto near_end = run(1.0 * D, 4), far_end = run(20.0 * D, 4);
+    CHECK(low(near_end));
+    const double side = D / std::sqrt(2.0), q = 0.5 * 1000.0 * std::pow(re * 1e-4, 2);
+    const double re_side = re * side / D;
+    MESSAGE("square bore: loss ", near_end["total_loss_pa"].get<double>() / q, " with 1 D of outlet, ",
+            far_end["total_loss_pa"].get<double>() / q - 56.91 / re_side * 19.0 * D / side,
+            " with 20 D less the friction between, Re ", near_end["reynolds"].get<double>());
+}
+
+TEST_CASE("pipe_flow: a solve that has not settled gives no pressure drop") {
+    const double D = 10.0, radius = 1.5 * D;
+    nlohmann::json p = {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+                        {"outlet", {{"point", {35.0, 35.0, 0.0}}, {"normal", {0, -1, 0}}}},
+                        {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3},
+                        {"mean_velocity_ms", 0.02}, {"cells_across", 8}, {"max_steps", 20}};
+    const auto r = chudware::sim::run_pipe_flow({bend_tube(20.0, radius, 20.0, 0.5 * D, 48, 48)}, p);
+    CHECK_FALSE(r.value("ok", true));
+    CHECK(r["reason"] == "not_converged");
+    CHECK(r["steps"] == 20);
+    for (const char* key : {"dp_pa", "total_loss_pa", "dp_run_ends_pa", "pressure_profile"})
+        CHECK_FALSE(r.contains(key));
 }
 
 TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
