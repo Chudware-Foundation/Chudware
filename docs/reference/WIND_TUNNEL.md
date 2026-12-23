@@ -43,28 +43,27 @@ These run in `core/tests/test_wind_tunnel.cpp`.
 
 `core/build-occt-linux/bin/tunnel_study` prints this table (CPU or GPU).
 
-| Shape | Re | Drag error (cells over the width) | Grid |
-|---|---|---|---|
-| sphere | 1 | +1.1% (10) / +1.2% (15) / +1.9% (20) | earlier |
-| sphere | 5 | +2.3% (10) / +2.6% (15) / +3.1% (20) | earlier |
-| cube | 5 | +1.3% (10) / +2.9% (15) / +1.7% (20) | earlier |
-| sphere | 20 | +7.3% (10) / +5.2% (15) / +5.1% (20) | earlier |
-| cube | 20 | +3.0% (10) / +3.3% (15) / +0.7% (20) | earlier |
-| sphere | 50 | +8.2% (10) / +4.4% (15) / +4.0% (20) | earlier |
-| cube | 50 | +3.3% (10) / +3.9% (15) / +0.4% (20) | earlier |
-| sphere | 100 | +9.0% (10) / +2.7% (15) / +1.8% (20) | final |
-| cube | 100 | +3.8% (10) / +5.1% (15) / +0.7% (20) | final |
-| sphere | 200 | +1.0% (15) / -1.8% (22) / -2.8% (29) | earlier |
-| cube | 200 | +9.4% (15) / +3.0% (22) / +1.6% (29) | earlier |
-| sphere | 300 | +3.4% (18) / +0.6% (26) / -0.2% (35) | earlier |
-| sphere | 500 | +1.5% (23) / -0.3% (34) / -0.3% (45) | earlier |
-| sphere | 1000 | -3.9% (32) / -2.6% (48) / -2.8% (64) | earlier |
-| round cylinder, 2-D | 100 | +2.6% (16) / +1.3% (24) | final |
+| Shape | Re | Drag error (cells over the width) |
+| --- | --- | --- |
+| sphere | 1 | +0.8% (10) / +1.2% (15) / +1.9% (20) |
+| sphere | 5 | unchecked (10) / +2.6% (15) / +3.1% (20) |
+| cube | 5 | unchecked (10) / +2.9% (15) / +1.7% (20) |
+| sphere | 20 | unchecked (10) / +5.2% (15) / +5.1% (20) |
+| cube | 20 | unchecked (10) / +3.3% (15) / +0.7% (20) |
+| sphere | 50 | unchecked (10) / +4.4% (15) / +4.0% (20) |
+| cube | 50 | unchecked (10) / +3.9% (15) / +0.4% (20) |
+| sphere | 100 | +9.0% (10) / +2.7% (15) / +1.8% (20) |
+| cube | 100 | +3.8% (10) / +5.1% (15) / +0.7% (20) |
+| sphere | 200 | +1.0% (15) / -1.8% (22) / -2.8% (29) |
+| cube | 200 | +9.4% (15) / +3.0% (22) / +1.6% (29) |
+| sphere | 300 | +3.4% (18) / +0.6% (26) / -0.2% (35) |
+| sphere | 500 | +1.5% (23) / -0.3% (34) / -0.3% (45) |
+| sphere | 1000 | -3.9% (32) / -2.6% (48) / -2.8% (64) |
+| round cylinder, 2-D | 100 | +2.6% (16) / +1.3% (24) |
 
-Rows marked *earlier* were measured before the last change to how the refined region is laid out around
-the part and have not been repeated on the final one. The sphere, the cube and the 2-D cylinders at Re 100 moved by at most 0.3% between the two.
-Vortex shedding on 16 and 24 cells: Strouhal number 0.164 and 0.165 against 0.166 for the round
-cylinder, 0.143 and 0.144 against 0.146 for the square one (final grid).
+*Unchecked*: the grid for fewer than 12 cells over the width was changed after these were run, and they
+have not been repeated. Finer grids did not change. Vortex shedding on 16 and 24 cells: Strouhal number
+0.164 and 0.165 against 0.166 for the round cylinder, 0.143 and 0.144 against 0.146 for the square one.
 
 References: sphere up to Re 200, Schiller and Naumann, Cd = 24/Re (1 + 0.15 Re^0.687); sphere above
 that, the standard curve of Clift, Grace and Weber, log Cd = 1.6435 - 1.1242 w + 0.1558 w^2 with
