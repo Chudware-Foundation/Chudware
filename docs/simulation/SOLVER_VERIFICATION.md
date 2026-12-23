@@ -802,6 +802,49 @@ branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), 
 the results list them. Some allowable stresses in the material tables could not be compared with a
 published copy, so check them against your own edition of the code.
 
+### Bolts, gears, bearings, shafts and springs
+
+These are hand formulas from machine design textbooks, not a mesh. They size a part. They do not replace
+a study of an unusual shape, or the full gear standards (AGMA 2101, ISO 6336).
+
+**What they assume**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| D1 | Parts under a bolted joint are stiff, and the bolts share a tilt in proportion to their distance | Thin flanges bend and pry on the bolts |
+| D2 | A bolt's clamp force follows from its torque, within the spread of the tightening method | Friction in the thread is unknown. The spread is then larger than any other error here |
+| D3 | Gears have standard 20° full-depth straight teeth and are well aligned | Helical or profile-shifted teeth, bent shafts, shock loads |
+| D4 | Tooth fatigue uses average strength, half of all teeth last longer and half fail sooner, with each tooth bent one way | Idler and reversing gears stand about 1.7 times less |
+| D5 | Bearing life is the life 90 % of bearings reach, clean and well lubricated | Dirt, poor lubrication, misalignment |
+
+| Quantity | Reference | Error |
+|---|---|---|
+| Gear bending and contact stress and safety, AGMA method | Shigley, example 14-4 | 0.1 % |
+| Gear tooth bending stress | Shigley, example 14-1 | 0.2 % |
+| Gear tooth fatigue strength | Shigley, example 14-2 | 1.1 % |
+| The same, for a 20 and 60 tooth pair | Worked separately | 0.2 % |
+| Smallest pinion that does not cut into its gear | Geometry of the tooth tips, 311 pairs | no difference |
+| Contact ratio | Stepping along the line of contact, 7 pairs | 0.01 % |
+| Shaft fatigue and yield | Shigley, example 7-1 | 0.2 % |
+| Power screw torque | Shigley, example 8-1 | 0.05 % |
+| Ball bearing equivalent load and life | JTEKT examples | load 1.0 %, life 2.7 % |
+| Most loaded bolt of an off-centre group | Statics, every direction | below 0.01 % |
+| Fillet weld stress, four shapes | The weld summed in short pieces | 0.02 % |
+| Press fit pressure, hollow shaft | Thick-cylinder equations, solved separately | below 0.01 % |
+
+Found and fixed. Each could make a part look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Bolted joint with a tilting load | The extra opening of the joint at the outer bolts was not counted. Four M10 bolts under 24 kN and 600 N·m showed a safety of 1.54 against opening; it is 1.18 |
+| Gear pair | Tooth stress was compared with yield strength only. Surface wear and tooth fatigue are now checked: a pair that showed 5.4 has 3.2 for tooth fatigue and 0.94 for wear |
+| Gear pair | Teeth that cut into each other passed. A 14 and 60 tooth pair is now "Not safe" |
+| Fatigue in push and pull | Treated as bending, which is 6 % too strong for a 20 mm section |
+
+**Not checked:** scuffing, the oil film, helical and profile-shifted gears, uneven contact across the
+tooth, and overload. The gear results say so. Some textbook tables were typed from memory and not compared with
+the printed page; the interference table and the gear notch factor are two of them.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -909,6 +952,7 @@ python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py 
 python -m pytest services/ecad/test_antenna.py services/sim/em
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
+python benchmarks/machine_elements/references.py               # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 ```
