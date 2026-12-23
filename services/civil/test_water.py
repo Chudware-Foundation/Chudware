@@ -450,3 +450,21 @@ def test_a_solution_that_did_not_converge_passes_nothing():
     result = water.solve(net)
     assert result["converged"] is False and result["checks"]
     assert all(row["pass"] is None and "did not converge" in row["note"] for row in result["checks"])
+
+
+@pytest.mark.parametrize("formula,roughness", [("H-W", 130), ("D-W", 1e-4)])
+def test_extended_period_follows_demand_changes_on_a_long_main(formula, roughness):
+    # 100 mm by 10 km main at 1.3 m/s and up to twice that. Each step used to start from
+    # the last one and stall when demand doubled, or when it returned after a zero-demand hour.
+    net = _single(flow=.01)
+    net["headloss"], net["patterns"], net["junctions"][0]["pattern"] = formula, {"day": [1, 2, 0, 1.5]}, "day"
+    net["pipes"][0].update(length=10000, diameter=.1, roughness=roughness, minor_loss=0)
+    net["options"].update(duration_s=10800, hydraulic_step_s=3600, pattern_step_s=3600)
+    result = water.solve(net)
+    assert result["converged"]
+    head = [step["nodes"]["J"]["head_m"] for step in result["timesteps"]]
+    for multiplier, found in zip((1, 2, 0, 1.5), head):
+        net["patterns"]["day"] = [multiplier]
+        assert found == pytest.approx(water.solve(net)["timesteps"][0]["nodes"]["J"]["head_m"], abs=1e-5)
+    if formula == "H-W":  # Hazen-Williams loss is proportional to Q^1.852
+        assert (head[2]-head[1])/(head[2]-head[0]) == pytest.approx(2**1.852, rel=1e-6)

@@ -445,12 +445,15 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         if link["_kind"] == "pumps" and speeds[k] == 0:
             statuses[k] = "closed"
     _connected(nodes, junctions, fixed, links, statuses)
+    typical = max(float(np.sum(abs(required)))/max(m, 1), 0.001)
     if initial:
         H = np.array([initial["nodes"][ident]["head_m"] for ident in junctions])
         q = np.array([initial["links"][l["id"]]["flow_m3s"] for l in links])
+        # The friction slope vanishes with the flow, so a link at rest is no starting point.
+        q[abs(q) < 0.01*typical] = typical
     else:
         H = np.full(n, sum(boundary.values())/len(boundary))
-        q = np.full(m, max(float(np.sum(abs(required)))/max(m, 1), 0.001))
+        q = np.full(m, typical)
     converged, relative, energy_max, continuity_max = False, math.inf, math.inf, math.inf
 
     def evaluate(head, flow, nonlinear, pressure_valves):
@@ -510,13 +513,19 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
             dq[pressure_valves] = correction[n:]
         # Backtracking makes direct Wagner nodal derivatives robust near p_min
         # without substituting demand or forcing positive nodal pressure.
-        norm = max(float(np.max(abs(continuity), initial=0))/max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001),
-                   float(np.max(abs(residual), initial=0)), float(np.max(abs(constraint), initial=0)))
+        # Flow errors count against the total demand and head errors against the largest
+        # head loss. In metres, a change of demand on a link losing many metres made every
+        # useful step look worse, and the next timestep of an extended period stalled.
+        flow_scale = max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001)
+        head_scale = max(1.0, float(np.max(abs(B.T@H+boundary_difference)[nonlinear], initial=0)))
+        def merit(state):
+            return max(float(np.max(abs(state[0]), initial=0))/flow_scale,
+                       float(np.max(abs(state[1]), initial=0))/head_scale, float(np.max(abs(state[2]), initial=0))/head_scale)
+        norm = merit((continuity, residual, constraint))
         factor = 1.0
         for _ in range(24):
             trial = evaluate(H+factor*dH, q+factor*dq, nonlinear, pressure_valves)
-            trial_norm = max(float(np.max(abs(trial[0]), initial=0))/max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001),
-                             float(np.max(abs(trial[1]), initial=0)), float(np.max(abs(trial[2]), initial=0)))
+            trial_norm = merit(trial)
             if trial_norm <= norm*(1-1e-4*factor) or trial_norm < 1e-9:
                 break
             factor *= 0.5
