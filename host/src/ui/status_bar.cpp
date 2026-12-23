@@ -209,9 +209,10 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     // An open feature form says it itself, on a line that stays put.
     const bool longRebuild = s_rebuildSince >= 0.0 && ImGui::GetTime() - s_rebuildSince > 0.4 &&
                              !(st.propertyManager && st.propertyManager->hasPreviewTarget());
-    if (st.setupRunning.load() || st.workerBootPending || !st.startupPhase.empty()) {
+    if (st.setupRunning.load() || st.workerBootPending || !st.startupPhase.empty() || st.checkingFiles) {
         workIsStartup = true;
-        if (st.setupRunning.load()) work = "Provisioning runtime\xe2\x80\xa6";
+        if (st.checkingFiles) work = AppState::kCheckingFiles;
+        else if (st.setupRunning.load()) work = "Provisioning runtime\xe2\x80\xa6";
         else if (!st.startupPhase.empty()) work = st.startupPhase;
         else work = "Starting engine\xe2\x80\xa6";
     } else if (longRebuild && !opening) {
@@ -230,7 +231,7 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     if (!work.empty()) {
         ImGui::SameLine();
         const float* role = workIsStartup ? pal.statusWarn : pal.consoleDim;
-        const std::string shown = sbEllipsize(work, std::max(1.0f, vp->Size.x * 0.25f));
+        const std::string shown = sbEllipsize(work, std::max(1.0f, vp->Size.x * (st.checkingFiles ? 0.5f : 0.25f)));
         ImGui::TextColored(ImVec4(role[0], role[1], role[2], 1), "|  %s", shown.c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s\n%s", work.c_str(),

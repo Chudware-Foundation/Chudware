@@ -42,8 +42,8 @@ rather than reopening on ordinary registry or change events.
     still fails. `CHUDWARE_ENGINE_DAEMON_RETRY_MS` overrides that wait budget
     (`0` disables outer retries). A daemon that is still starting is waited for
     instead, up to **160 s** in all, and no second one is started while it runs
-    (`spawnedDaemonRunning()`): an installed daemon checks its whole payload before it
-    binds. One that ends is replaced on the next retry. After a fallback the status bar
+    (`spawnedDaemonRunning()`): an installed daemon checks its programs and libraries before
+    it binds. One that ends is replaced on the next retry. After a fallback the status bar
     and one notice ask the user to restart Chudware. Other
     `EngineClient::connectOrSpawn()` callers wait **15 s** (`Options::spawnBudgetMs`)
     and follow the same rule. A `daemon_draining` refusal (see

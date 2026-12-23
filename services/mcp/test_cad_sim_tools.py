@@ -312,9 +312,11 @@ def test_fatigue_collector_applies_and_persists_kf(monkeypatch):
                         lambda doc, study: saved.append(study) or "study")
     meta = {"doc": "doc", "theory": "goodman", "marin": {"se_corrected_mpa": 200},
             "ultimate_mpa": 400, "kf": 1.8, "stress_basis": "nominal"}
-    raw = {"ok": True, "summary": {"theories": {"goodman": {"sa_eq_mpa": 100}}}}
+    raw = {"ok": True, "summary": {"theories": {"goodman": {"sa_eq_mpa": 100}}},
+           "warnings": ["mesh_shape: the mesh misses the part"]}
     result = sim_tools._collect_job_fatigue({"meta": meta}, raw)
     assert result["ok"] is True
+    assert result["warnings"] == saved[0]["warnings"] == raw["warnings"]
     assert result["kf"] == 1.8
     assert result["fos_endurance"] == pytest.approx(200 / 180, abs=0.0001)
     assert saved[0]["kf"] == 1.8 and saved[0]["stress_basis"] == "nominal"

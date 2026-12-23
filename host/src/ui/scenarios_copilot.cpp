@@ -3822,9 +3822,20 @@ void copilotShowcaseTick(AppState& st) {
         st.chat.pop_back();
         st.status = "Ready.";
         st.statusKind = 0;
-        next(28, 4, 0.3);
+        st.checkingFiles = true;
+        next(68, 4, 0.3);
         break;
     }
+    case 68: {
+        // A first start from a hard disk: the status bar and the composer both say why it waits.
+        cscAudit("18_checking_files");
+        next(69);
+        break;
+    }
+    case 69:
+        st.checkingFiles = false;
+        next(28, 4, 0.3);
+        break;
     case 28:
         P.waiting = "default column width restored";
         ui::resetOverlayColumns();

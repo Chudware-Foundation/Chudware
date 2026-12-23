@@ -12,11 +12,14 @@
 
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <STEPControl_Writer.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include <algorithm>
@@ -227,5 +230,129 @@ TEST_CASE("shape check: every study type reports it, and warns when the mesh lea
             CHECK((said.find("temperatures and heat flow there") != std::string::npos) == heat);
             CHECK((said.find("stiffness, frequencies and stress there") != std::string::npos) == !heat);
         }
+    }
+}
+
+// Turns about x, y and z, one after the other, in degrees.
+gp_Trsf tilt(double x, double y, double z) {
+    gp_Trsf all;
+    for (const auto& [axis, degrees] :
+         {std::pair{gp_Dir(1, 0, 0), x}, {gp_Dir(0, 1, 0), y}, {gp_Dir(0, 0, 1), z}}) {
+        gp_Trsf one;
+        one.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), axis), degrees * M_PI / 180.0);
+        all = one * all;
+    }
+    return all;
+}
+
+double volume_of(const MeshOut& mesh) {
+    double volume = 0.0;
+    for (std::size_t e = 0; e + mesh.nodes_per_elem <= mesh.tets.size(); e += mesh.nodes_per_elem) {
+        const auto at = [&](int corner) {
+            const double* p = &mesh.points[static_cast<std::size_t>(mesh.tets[e + corner]) * 3];
+            return gp_Vec(p[0], p[1], p[2]);
+        };
+        volume += std::abs((at(1) - at(0)).Crossed(at(2) - at(0)).Dot(at(3) - at(0))) / 6.0;
+    }
+    return volume;
+}
+
+const std::array<std::array<double, 3>, 8> kTilts{{{0.001, 0, 0}, {0.01, 0, 0}, {0.1, 0, 0},
+    {20, 0, 0}, {37, 0, 0}, {45, 0, 0}, {37, 25, 0}, {20, 35, 50}}};
+
+TEST_CASE("a tilted part gets the mesh of the straight one") {
+    const TopoDS_Shape angle = prism({{0, 0}, {60, 0}, {60, 10}, {10, 10}, {10, 50}, {0, 50}}, 20);
+    MeshOptions options;
+    options.order = 2;
+    // Where the fine elements were asked for has to turn with the part.
+    options.local_refine.size_mm = 1.5;
+    options.local_refine.band_mm = 3.0;
+    options.local_refine.points = {10.0, 10.0, 10.0};
+    const MeshOut straight = mesh_step(Part(angle, "angle").step, options);
+    REQUIRE_MESSAGE(straight.ok, straight.error);
+    CHECK(volume_of(straight) == doctest::Approx(20000.0).epsilon(1e-6));
+    for (const auto& [x, y, z] : kTilts) {
+        CAPTURE(x);
+        CAPTURE(y);
+        const gp_Trsf turn = tilt(x, y, z);
+        MeshOptions placed = options;
+        const gp_Pnt corner = gp_Pnt(10, 10, 10).Transformed(turn);
+        placed.local_refine.points = {corner.X(), corner.Y(), corner.Z()};
+        const Part part(BRepBuilderAPI_Transform(angle, turn).Shape(), "tilted_angle");
+        const MeshOut mesh = mesh_step(part.step, placed);
+        REQUIRE_MESSAGE(mesh.ok, mesh.error);
+        CHECK(volume_of(mesh) == doctest::Approx(20000.0).epsilon(1e-6));
+        CHECK_FALSE(mesh.departure.reportable());
+        CHECK(mesh.n_nodes == doctest::Approx(straight.n_nodes).epsilon(0.02));
+        // It lies where the part lies.
+        for (const auto& [px, py, pz] : {std::array{60.0, 0.0, 0.0}, {0.0, 50.0, 20.0}}) {
+            const gp_Pnt p = gp_Pnt(px, py, pz).Transformed(turn);
+            CHECK(nearest_node(mesh, p.X(), p.Y(), p.Z()) < 1e-6);
+        }
+    }
+}
+
+TEST_CASE("frames as good as each other: noise in the part does not pick another one") {
+    // A hexagonal bar has three equal frames.
+    std::vector<double> first;
+    const auto apart = [&](const MeshOut& mesh, double cosine, double sine) {
+        double worst = 0.0;
+        for (std::size_t i = 0; i + 2 < first.size(); i += 3)
+            worst = std::max(worst, nearest_node(mesh, first[i] * cosine - first[i + 1] * sine,
+                                                 first[i] * sine + first[i + 1] * cosine,
+                                                 first[i + 2]));
+        return worst;
+    };
+    for (const double noise : {0.0, 0.0, 1e-9, -1e-9}) {
+        CAPTURE(noise);
+        BRepBuilderAPI_MakePolygon wire;
+        for (int i = 0; i < 6; ++i) {
+            const double a = M_PI / 3.0 * i + 0.2, r = 10.0 + noise * (i % 3);
+            wire.Add(gp_Pnt(r * std::cos(a), r * std::sin(a), 0.0));
+        }
+        wire.Close();
+        const Part hexagon(BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(),
+                                                 gp_Vec(0, 0, 30)).Shape(), "hexagon");
+        const MeshOut mesh = mesh_step(hexagon.step, MeshOptions());
+        REQUIRE_MESSAGE(mesh.ok, mesh.error);
+        if (first.empty()) first = mesh.points;
+        if (noise == 0.0) CHECK(mesh.points == first);
+        // Noise shifts single nodes a little. The next frame, 60 degrees on, shifts far more.
+        CHECK(apart(mesh, 1.0, 0.0) < 0.5 * apart(mesh, 0.5, std::sqrt(0.75)));
+    }
+}
+
+TEST_CASE("a tilted bar reads the stress and stretch of theory") {
+    // 20 x 10 x 100 mm in plain tension: 4000 N give 20 MPa and 0.01 mm.
+    const TopoDS_Shape bar = prism({{0, 0}, {20, 0}, {20, 10}, {0, 10}}, 100);
+    for (const auto& [x, y, z] : kTilts) {
+        CAPTURE(x);
+        CAPTURE(y);
+        const gp_Trsf turn = tilt(x, y, z);
+        const Part part(BRepBuilderAPI_Transform(bar, turn).Shape(), "tilted_bar");
+        const auto end = [&](double height) {
+            json points = json::array();
+            for (int i = 0; i <= 20; ++i)
+                for (int j = 0; j <= 10; ++j) {
+                    const gp_Pnt p = gp_Pnt(i, j, height).Transformed(turn);
+                    points.push_back({p.X(), p.Y(), p.Z()});
+                }
+            const gp_Dir n = gp_Dir(0, 0, height > 0 ? 1 : -1).Transformed(turn);
+            return json{{"points", points}, {"tol_mm", 2.0},
+                        {"face_normal", {n.X(), n.Y(), n.Z()}}, {"perp_tol_mm", 0.05}};
+        };
+        const gp_Vec pull = gp_Vec(0, 0, 4000).Transformed(turn);
+        const json result = fea_run_static(
+            {{"step_path", part.step},
+             {"mesh_order", 2},
+             {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 250.0}}},
+             {"fixtures", {end(0.0)}},
+             {"loads", {{{"faces", end(100.0)}, {"type", "force"},
+                         {"vector", {pull.X(), pull.Y(), pull.Z()}}}}}});
+        REQUIRE_MESSAGE(result.value("ok", false), result.value("error", ""));
+        CHECK_FALSE(says_shape(result));
+        CHECK(result["summary"]["max_disp_mm"].get<double>() == doctest::Approx(0.01).epsilon(0.02));
+        CHECK(result["summary"]["max_von_mises_mpa"].get<double>() ==
+              doctest::Approx(20.0).epsilon(0.05));
     }
 }

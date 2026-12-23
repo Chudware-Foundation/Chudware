@@ -31,6 +31,7 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 import trimesh
 
+from services.sim.foam_files import _header, _w
 from services.sim.lbm import _align_to_x, _compose_flow_dir
 
 # Per-preset mesh + solver budget.
@@ -193,25 +194,6 @@ def plan_mesh(mesh_mm: trimesh.Trimesh, frontal_mm2: float, speed: float, nu: fl
     return MeshPlan(box_min, box_max, tuple(int(c) for c in cells), level, level + extra, h,
                     distances, wake, layers, first,
                     frontal_mm2 * 1e-6 / section, capped)
-
-
-# --------------------------------------------------------------------------- dict header
-
-def _header(cls: str, obj: str, loc: str = "") -> str:
-    locline = f'    location    "{loc}";\n' if loc else ""
-    return (
-        "/*--------------------------------*- C++ -*----------------------------------*\\\n"
-        "| Chudware OpenFOAM bridge - generated case                                     |\n"
-        "\\*---------------------------------------------------------------------------*/\n"
-        "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
-        f"    class       {cls};\n{locline}    object      {obj};\n}}\n"
-        "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n"
-    )
-
-
-def _w(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="ascii", newline="\n")
 
 
 _FLUID_KEYS = ("density_kgm3", "kinematic_visc_m2s", "specific_heat_j_kgk", "prandtl",

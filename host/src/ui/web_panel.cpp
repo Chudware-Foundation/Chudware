@@ -87,6 +87,12 @@ void drawWebBrowserPanel(AppState& st) {
             ImGui::SameLine();
         } else if (const char* why = ui::webGapReason("web_browser")) {
             ImGui::TextWrapped("%s", why);
+        } else if (!w.web->usesWorkerEmbed()) {   // this build has a browser; it did not start
+            ImGui::TextWrapped("The in-app browser could not start. Security software on this computer may "
+                               "be blocking it. Restart Chudware to try again.");
+            if (ImGui::Button("Open in your browser"))
+                ui::openExternalHttpUrl(w.web->url().empty() ? homeUrl() : w.web->url());
+            ImGui::SameLine();
         } else {
             ImGui::TextWrapped(
                 "The in-app browser isn't available in this build (compiled without the "
@@ -174,6 +180,10 @@ void drawWebBrowserPanel(AppState& st) {
     }
     ImGui::EndChild();
 
+    if (!w.web->sandboxed())
+        ImGui::TextWrapped("This system does not let Chudware isolate web pages from the rest of "
+                           "your account. Open only sites you trust.");
+
     // ---- body: the embedded page ----------------------------------------------------------
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     if (!w.web->lastError().empty()) {
@@ -182,6 +192,9 @@ void drawWebBrowserPanel(AppState& st) {
         if (ImGui::Button("Retry")) w.web->reload(st);
         ImGui::SameLine();
         if (ImGui::Button("Go Home")) w.web->navigate(st, homeUrl());
+        ImGui::SameLine();
+        if (ImGui::Button("Open in your browser"))
+            ui::openExternalHttpUrl(w.web->url().empty() ? homeUrl() : w.web->url());
     } else {
         w.web->draw(st, avail);
     }

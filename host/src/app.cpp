@@ -135,6 +135,7 @@ inline void wasmBootReady() {
 #endif
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
 #include "ipc_discovery.h" // H2 shot: spawnDetached/resolveHostdBin for hostd bounce
+#include "util/platform_paths.h" // packagedApp
 
 #ifdef CHUDWARE_ENABLE_CEF
 #include "ui/widgets/cef/cef_app.h" // CEF process lifecycle (init/pump/shutdown)
@@ -5765,6 +5766,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #ifdef __EMSCRIPTEN__
     const bool engineTickAllowed = true;
 #else
+    core::payload_gate::showRefusal();
     // Connection startup is asynchronous. Bootstrap and the legacy handoff
     // check still wait until the interactive native shell has been swapped.
     const bool engineTickAllowed = shot || s_nativeStartup.firstFramePresented;
@@ -6010,6 +6012,18 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         if (engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
         else core::payload_gate::start();
       }
+    }
+#endif
+
+#if !defined(__EMSCRIPTEN__) && !defined(CHUDWARE_DEVELOPER_BUILD)
+    // An installed hostd checks its program files before it connects, which a hard disk makes
+    // slow. In the Store package Windows checks them instead (core/security/integrity.cpp).
+    if (!shot) {
+      static const auto launched = std::chrono::steady_clock::now();
+      static const bool checks = !chudware::platform::packagedApp();
+      st.checkingFiles = checks && engine::connectionPending() &&
+                         std::chrono::steady_clock::now() - launched > std::chrono::seconds(5) &&
+                         chudware_ipc::spawnedDaemonRunning();
     }
 #endif
 

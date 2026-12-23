@@ -554,6 +554,18 @@ void simmgr::drawEngineWarnings(const nlohmann::json &warnings) {
   }
 }
 
+// What a flow solver says about its accuracy: the cautions, and with `all` the other notes too.
+static void drawFlowNotes(const Study &s, bool all) {
+  for (const auto &note : s.solverNotes) {
+    if (std::find(s.warnings.begin(), s.warnings.end(), note) != s.warnings.end())
+      continue; // already shown as a warning
+    if (savedresult::caution(note))
+      kit::inlineStatus(note.c_str(), kit::Tone::Warn);
+    else if (all)
+      kit::dimText(note.c_str());
+  }
+}
+
 // Results step with no result. The pinned footer owns the actions (primary "Run <type>", plus
 // the blocker and "Go to <step>" when setup blocks the run), so the body says only what will
 // appear here — never the blocker again (one place per message).
@@ -565,12 +577,18 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
     kit::spinner(ru.stage.empty() ? "Solving\xe2\x80\xa6" : ru.stage.c_str());
     return;
   }
-  if (!s.draft.empty()) { // saved earlier: only the numbers and their note are kept
-    if (kit::cardBegin("last_run", "Last run", nullptr)) {
-      kit::inlineStatus(s.summary.c_str(), kit::Tone::Warn);
+  // Solved before the document was closed: the record kept the headline and its warnings.
+  if ((!s.summary.empty() || !s.warnings.empty()) && !savedresult::noResult(s.summary)) {
+    kit::inlineStatus(s.summary.empty() ? "This study was solved earlier."
+                                        : ("Last run: " + s.summary).c_str(), s.draft.empty() ? kit::Tone::Neutral : kit::Tone::Warn);
+    if (!s.draft.empty() &&
+        std::find(s.warnings.begin(), s.warnings.end(), s.draft) == s.warnings.end())
       ImGui::TextUnformatted(s.draft.c_str());
-    }
-    kit::cardEnd();
+    drawEngineWarnings(s.warnings);
+    if (isFlowFamily(s.type))
+      drawFlowNotes(s, true);
+    kit::dimText("The plot is not saved with the document, and the part may have changed since. "
+                 "Run the study again to see the full result.");
     return;
   }
   const char *body = runBlocker(s).empty() ? "Run the study to see results."
@@ -887,6 +905,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const bool thermalFlow =
       flow && (s.type == StudyType::Thermal || s.flowThermal) &&
       flowFieldPresent(s.flowFields, "temperature");
+  const bool indicative =
+      flow && savedresult::indicative(s.dragError, s.warnings, s.solverNotes);
   const nlohmann::json &sm = s.resultSummary;
   auto num = [&](const char *key, double def) {
     double v = def;
@@ -1024,12 +1044,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                   " reliability (" + kTheoryNames[m] + ").";
       }
     } else if (thermalFlow) {
-      status = s.banner.empty() ? kit::Status::Done : kit::Status::Retry;
+      status = indicative ? kit::Status::Retry : kit::Status::Done;
       chips.push_back({"Max temp", kit::fmtQuantity(s.cpMax, degC)});
       chips.push_back({"Inlet", kit::fmtQuantity(s.flowInletTempC, degC)});
       verdict = flowContext;
     } else if (flow) {
-      status = s.banner.empty() ? kit::Status::Done : kit::Status::Retry;
+      status = indicative ? kit::Status::Retry : kit::Status::Done;
       chips.push_back({"Drag", kit::fmtQuantity(s.dragN, "N")});
       chips.push_back({"Cd", kit::fmtValue(s.cd, 3), kit::Tone::Neutral,
                        "Drag coefficient."});
@@ -1037,7 +1057,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                        "Lift-to-drag ratio."});
       verdict = flowContext;
     }
-    if (flow && !s.banner.empty())
+    if (indicative)
       chips.push_back({"Qualitative", "", kit::Tone::Warn,
                        "Indicative result: see the note below."});
     addElementsChip(chips, s);
@@ -1061,9 +1081,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                       "the safety factor.",
                       kit::Tone::Neutral);
   drawEngineWarnings(s.warnings);
+  if (flow)
+    drawFlowNotes(s, false);
   if (!s.banner.empty())
-    kit::inlineStatus(("Qualitative result: " + s.banner).c_str(),
-                      kit::Tone::Warn);
+    kit::inlineStatus(s.banner.c_str(), kit::Tone::Neutral);
   if (flow && s.overlayPath.empty())
     kit::inlineStatus(
         "This run returned numerical results without a display field. "
@@ -1550,9 +1571,6 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                         kit::Tone::Info);
     kit::dimText(res.value("note", std::string()).c_str());
   } else if (s.type == StudyType::FreqResponse && haveRes) {
-    // The response is built on the modal solve, so its warnings apply here too.
-    if (const auto modal = res.find("modal_evidence"); modal != res.end() && modal->is_object())
-      drawEngineWarnings(sim::jarr(*modal, "warnings"));
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)

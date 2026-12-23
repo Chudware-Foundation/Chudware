@@ -245,9 +245,6 @@
     ]
   },
   "host": {
-    "mesh_fea": [
-      "test_draft_note"
-    ],
     "sketch": [
       "test_sketch_badge_layout",
       "test_sketch_consumers",
@@ -255,6 +252,10 @@
     ],
     "topopt": [
       "test_sim_topology"
+    ],
+    "mesh_fea": [
+      "test_draft_note",
+      "test_saved_result"
     ],
     "cam_mfg": [
       "test_cam_mirror"
@@ -298,6 +299,7 @@
     "platform": [
       "test_async_rpc",
       "test_camera_backend",
+      "test_cef_blocked",
       "test_cef_sandbox",
       "test_cef_spool_reaper",
       "test_cef_trace_bounds",
@@ -305,6 +307,7 @@
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
       "test_file_portal",
+      "test_payload_refusal",
       "test_mcp_clients",
       "test_runtime_data",
       "test_security",
@@ -332,6 +335,9 @@
     ]
   },
   "host_targets": {
+    "test_cef_blocked": [
+      "test_cef_sandbox"
+    ],
     "test_cef_trace_disabled": [
       "test_cef_trace_bounds"
     ],

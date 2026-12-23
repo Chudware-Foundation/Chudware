@@ -272,7 +272,7 @@ struct Study {
     // Result state (transient — regenerated on Run; never persisted).
     bool hasResult = false;
     std::string summary;            // human result summary text (headline, also cached in the doc)
-    std::string banner;             // permanent CFD qualitative-result banner (reynolds_note)
+    std::string banner;             // one line on a flow solve, plain information (reynolds_note)
     // Live CFD drag sparkline. BOUNDED AT INGESTION: a long OpenFOAM run streams one sample per
     // iteration for as long as it runs, so the raw stream is unbounded. `dragTrace` holds at most
     // kDragTraceCap samples, uniformly thinned by `dragTraceStride` (deterministic power-of-two

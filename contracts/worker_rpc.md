@@ -4490,6 +4490,24 @@ cells refuse them.
 - `sim_openfoam_cancel` `{job_id}` ends the solver processes.
 - `sim_caps` adds `openfoam:{available, version, hint}`.
 
+## Contact unheld-body refusal (2026-12-22)
+
+Contact is frictionless, so on a body it alone holds the contact pushes must balance the
+applied load. Every contact packet carries `contact.load_path.unsupported_fraction`: the
+largest share they leave unbalanced on such a body, of the force that body carries.
+`contact.load_path.unsupported_along_load` is the part of it along that body's own
+load. Bodies bonded together count as one, and separate bodies are judged separately. A body
+that carries under 0.01 of the load on all such bodies is not judged. Both are 0 for studies with `bolts`, for bodies on
+rollers, and when every body is grounded, since other supports carry load there.
+
+Above 0.05 in all, or 0.005 along the load, the result carries a warning starting with `contact_unheld:`,
+`plausibility.flag` is `"suspect"` and `contact_pressure_reliable` is false.
+
+Above 0.10 in all, or 0.01 along the load, the study returns `ok:false`. The error gives both, `contact` keeps the full
+evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
+
+`contact.tangential_stabilization` is now 1e-5 (it was 1e-4).
+
 ## Contact clearance stays open by default (2026-12-22)
 
 `closed_fit` now defaults to false (it was true), so the result no longer depends on whether
@@ -4515,6 +4533,31 @@ rules and skills the Copilot leaves out. It is never read from the project. A ru
 cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
 finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
 files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.
+
+## Drawing annotations stay on the model edge (2026-12-23, additive)
+
+A point of an annotation in `model_anchors` is a place on its whole model edge, whatever covers that
+edge in the view. A block that moves in front of a part changes none of the part's dimensions.
+
+- `edge_fraction` (0..1): how far along the whole edge the point lies, in the direction of the
+  selector's `axis`, or of `edge_direction` (a unit model vector) for a curve that a view shows
+  edge-on, as a straight line.
+- `visible_end` (0 or 1) instead of `edge_fraction`: the point where something covers or cuts the
+  edge, at the first or last end of its visible piece. It follows that end.
+- `placement` (12 numbers, 3 rows of 4): where an assembly component was when the annotation was
+  made. Its annotations follow the component.
+- `fraction` and `line_vector` are still written for older versions, which measure along the visible
+  piece. An anchor that has only those is placed on its whole edge from its selector and its
+  stored point.
+
+Balloons and weld symbols now have a `leader` anchor, like notes. A leader whose model edge cannot
+be found again is marked `stale`, as a dimension is: it draws as STALE and blocks the export of its
+sheet. A dimension that cannot be placed keeps its last value and is marked the same way. A hole
+callout counts a hole that is partly covered. When holes it counted are covered completely, it keeps
+its count and is marked `stale`.
+
+View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
+the model origin lies on the sheet, in mm).
 
 ## Linear elements give a draft (2026-12-23)
 

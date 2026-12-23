@@ -26,6 +26,7 @@
 #include "../icons.h"
 #include "../metrics.h"
 #include "../sim_manager.h"
+#include "saved_result.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
 #include "draft_note.h"
 #include "materials/isotropic_refusal.h"

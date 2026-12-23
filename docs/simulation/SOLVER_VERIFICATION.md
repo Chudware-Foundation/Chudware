@@ -595,6 +595,38 @@ Found in the second round, and fixed:
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
 
+### Parts that do not lie along the axes
+
+The mesh is filled from a grid along X, Y and Z. Until version 0.4.0 a tilted part got dents along
+its edges, and its stress was wrong in every kind of study. The part is now turned until its main
+faces lie along the axes, meshed, and turned back.
+
+Measured on a steel bar of 20 × 10 × 100 mm and an L bracket at the default setting with tet10,
+tilted 20 and 37 degrees about one axis, and about two and three axes:
+
+| Quantity | Theory | Straight | Tilted, before | Tilted, now |
+|---|---|---|---|---|
+| Tension, peak stress at mid length | 20 MPa | +0.2 % | +37 to +90 % | +0.2 % |
+| Bending, peak stress at mid length | beam theory | −1.4 % | +11 to +27 % | −1.4 % |
+| Tension, movement | 0.0100 mm | 0.00996 | 0.0120 to 0.0463 | 0.00996 |
+| L bracket, factor of safety | – | 8.35 | 1.27 to 4.61 | 8.35 |
+| First natural frequency of the clamped bar | 815 Hz | 816 | 799 to 810 | 816 |
+| Buckling load of the clamped bar | 82.2 kN | 82.4 | 79.9 to 80.3 | 82.4 |
+| Largest heat flux, 80 °C across the length | 40 kW/m² | 40.0 | 59 to 92 | 40.0 |
+
+Two blocks that press on each other, or are glued, were tilted together and turned 30 degrees
+against each other. The contact force follows the joint and equals the load. Peak stress differs
+by up to 3 % between the positions, because the peak sits on a sharp edge.
+
+A stem glued to its base and bent (3 mm elements) moves the same when straight and when tilted 37
+degrees. Tilted about three axes it moved 4 to 5 % less, and the result carried the `mesh_shape`
+warning: from there the nearest right-angled position is a different one, and the grid cut the
+steps of the part differently.
+
+The orientation is the frame of right angles that carries the most flat area. Faces at other angles,
+such as a chamfer or a wedge, still cross the grid, and the warning `mesh_shape` reports what is left.
+To run it again: `test_mesh_shape`.
+
 ### Electromagnetics
 
 **What these solvers assume**, in plain words. If one is false for your board, the result is about a
