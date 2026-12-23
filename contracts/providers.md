@@ -323,3 +323,18 @@ unchanged.
   must name this computer when set.
 - New code that opens a network connection or starts a networked program must go through one of
   the two modules.
+
+## Offline mode removed (contract revision 2, 2026-12-22)
+
+Supersedes the `offline_mode` parts of §5 and of "Network lockdown". The classification table in §5
+is unchanged.
+
+- The `offline_mode` key has no meaning. Readers ignore it, whatever it holds.
+- Network lockdown is on only through the administrator's machine policy. `compliance_mode:
+  "local_only"` and `copilot.location: "this_computer_only"` no longer turn it on.
+- `local_only_enabled` (`services/agent/config.py`, `core/agent/config.cpp`) is true with
+  `compliance_mode` `"redact"` or `"local_only"`, with `copilot.location: "this_computer_only"`, and
+  under network lockdown. Every provider that is not offline-safe is then refused before
+  construction and checked again after, for online turns and for the native property-panel assist.
+- The native resolver accepts the runtime's names `ollama`, `lm-studio` and `lmstudio` and reaches
+  them on their default loopback address.

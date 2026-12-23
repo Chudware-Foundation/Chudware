@@ -394,23 +394,15 @@ def provider_for_tier(tier: str | None, cfg: Optional[dict] = None):
             or os.environ.get("XAI_API_KEY")
         )
         # Fail closed: never construct XAIProvider with a missing/empty key.
-        # Offline mode also refuses cloud xai — surface the same structured error
+        # A local-model-only setting also refuses cloud xai — surface the same structured error
         # rather than N parallel 400 "Incorrect API key" storms mid-DAG (mega-1).
         key_s = str(key).strip() if key is not None else ""
         if not key_s:
             tried = ["xai-sub", "xai"]
-            offline = False
-            try:
-                offline = bool(
-                    _config.offline_enabled(merged_cfg if merged_cfg else None)
-                )
-            except Exception:  # noqa: BLE001
-                offline = False
-            if offline:
-                msg = (
-                    f"xAI tier {tier!r} unavailable: offline_mode is on and no "
-                    f"xai-sub credential is stored (cloud API key path is refused)."
-                )
+            if _config.local_only_enabled(merged_cfg or None):
+                from services.agent.role_models import local_only_message
+
+                msg = local_only_message()
             else:
                 msg = (
                     f"xAI tier {tier!r} has no credentials: no xai-sub OAuth token "

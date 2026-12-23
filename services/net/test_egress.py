@@ -15,17 +15,22 @@ from services.net import egress
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _run(tmp_path, config, code):
+# Stands in for the administrator's policy, which a test cannot set.
+LOCKED = """
+from services.net import egress
+egress.machine_locked, egress._checked_at = (lambda: True), float("-inf")
+"""
+
+
+def _run(tmp_path, config, code, locked=True):
     """Run *code* in a fresh services process whose user config.json is *config*."""
     root = tmp_path / "Chudware"
     root.mkdir(exist_ok=True)
-    if config is not None:
-        text = config if isinstance(config, str) else json.dumps(config)
-        (root / "config.json").write_text(text, encoding="utf-8")
+    (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
     env = {**os.environ, "APPDATA": str(tmp_path), "XDG_DATA_HOME": str(tmp_path),
            "PYTHONPATH": str(REPO)}
     env.pop("CHUDWARE_CELL", None)
-    done = subprocess.run([sys.executable, "-c", code], env=env, cwd=REPO, timeout=60,
+    done = subprocess.run([sys.executable, "-c", (LOCKED if locked else "") + code], env=env, cwd=REPO, timeout=60,
                           capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return done.stdout.split()
@@ -41,21 +46,18 @@ except OSError: print("tried")
 """
 
 
-@pytest.mark.parametrize("config, expected", [
-    (None, "tried"),
-    ({}, "tried"),
-    ({"compliance_mode": "redact"}, "tried"),
-    ({"offline_mode": True}, "blocked"),
-    ({"compliance_mode": "local-only"}, "blocked"),
-    ({"copilot": {"location": "this_computer_only"}}, "blocked"),
-    ('{"offline_mode": tr', "blocked"),  # half written: never read as "offline is off"
+@pytest.mark.parametrize("config, locked, expected", [
+    ({}, False, "tried"),
+    ({"offline_mode": True}, False, "tried"),  # left over from the removed setting
+    ({"compliance_mode": "redact"}, False, "tried"),
+    ({}, True, "blocked"),
 ])
-def test_a_services_process_follows_the_user_setting(tmp_path, config, expected):
-    assert _run(tmp_path, config, CONNECT) == [expected]
+def test_a_services_process_follows_only_the_policy(tmp_path, config, locked, expected):
+    assert _run(tmp_path, config, CONNECT, locked) == [expected]
 
 
 def test_lockdown_covers_urllib_and_name_lookups_and_children(tmp_path):
-    out = _run(tmp_path, {"offline_mode": True}, """
+    out = _run(tmp_path, {}, """
 import os, socket, subprocess, sys, urllib.request, services
 from services.net import egress
 def refused(call):
@@ -74,7 +76,7 @@ print(subprocess.run([sys.executable, "-c", child], capture_output=True, text=Tr
 
 
 def test_lockdown_leaves_loopback_alone(tmp_path):
-    out = _run(tmp_path, {"offline_mode": True}, """
+    out = _run(tmp_path, {}, """
 import socket, services
 with socket.create_server(("127.0.0.1", 0)) as server:
     with socket.create_connection(("localhost", server.getsockname()[1]), timeout=10):
@@ -88,7 +90,6 @@ def state(monkeypatch):
     """This process's lockdown state, restored afterwards along with its environment."""
     monkeypatch.setattr(egress, "_checked_at", float("-inf"))
     monkeypatch.setattr(egress, "_RECHECK_S", 0.0)
-    monkeypatch.setattr(egress, "_user_locked", lambda: False)
     monkeypatch.setattr(egress, "machine_locked", lambda: False)
     yield monkeypatch
     monkeypatch.setattr(egress, "machine_locked", lambda: False)
@@ -98,9 +99,9 @@ def state(monkeypatch):
 def test_the_machine_policy_overrides_the_user(state):
     from services.agent import config
 
-    assert not config.local_only_enabled({"offline_mode": False})
+    assert not config.local_only_enabled({})
     state.setattr(egress, "machine_locked", lambda: True)
-    assert config.local_only_enabled({"offline_mode": False})
+    assert config.local_only_enabled({})
     assert config.consent_tier({"telemetry_consent": "full"}) == "off"
     with pytest.raises(egress.EgressBlocked):
         socket.getaddrinfo("example.com", 443)

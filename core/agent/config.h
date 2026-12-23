@@ -20,7 +20,6 @@ using nlohmann::json;
 
 extern const char* kDefaultLocalModel;     // "gemma-4-e4b"
 extern const char* kDefaultLocalBaseUrl;   // "http://localhost:1234/v1"
-extern const char* kOfflineSetting;        // "offline_mode"
 
 // Load the ambient user config (paths_config() == %APPDATA%/Chudware/config.json).
 // Mirrors services/agent/config.py load_config(): parse the file if it exists, returning {}
@@ -28,18 +27,16 @@ extern const char* kOfflineSetting;        // "offline_mode"
 // Python agent reads, so a config-resolved provider matches the Python behavior.
 json load_config();
 
-// bool(cfg.get("offline_mode", False)).
-bool offline_enabled(const json& cfg);
-
 // compliance_mode: "off" | "redact" | "local_only" (WS3 ITAR outbound redaction).
 // Reads the top-level "compliance_mode" config key; normalized case-insensitively
 // ("localonly"/"local-only"/"local" -> "local_only"); unknown/missing -> "off".
 // Mirrors services/agent/redaction.py normalize_compliance_mode/compliance_mode.
 std::string compliance_mode(const json& cfg);
 
-// local_only_enabled: offline_enabled(cfg) || compliance_mode(cfg)=="local_only" — the
-// named WS3 equivalent of the legacy hard local-only switch. resolve_provider() refuses
-// every non-loopback provider under either (same machinery as offline_mode).
+// Whether only an AI model on this computer may be used: the setting "Sensitive data: local AI
+// model only" (compliance_mode "redact"), its config-file-only relatives (compliance_mode
+// "local_only", copilot.location "this_computer_only"), or the administrator's network lockdown.
+// resolve_provider() then refuses every non-loopback provider.
 bool local_only_enabled(const json& cfg);
 
 // urlparse(base_url).hostname lowercased ∈ {localhost,127.0.0.1,::1,[::1],0.0.0.0}.

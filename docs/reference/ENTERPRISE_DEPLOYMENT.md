@@ -119,7 +119,8 @@ Deploy the value with Group Policy Preferences or your management tool. Make sur
 administrators can write the key or file. Users cannot turn a policy off in the app; a policy
 that exists but cannot be read counts as on. Restart Chudware after a change.
 
-**`NetworkLockdown`** is the user's **Offline mode** setting, forced on. While it is on:
+**`NetworkLockdown`** keeps Chudware on this computer. There is no setting for it in the app. While
+it is on:
 
 - AI requests go only to a model on the same computer.
 - Update checks, downloads, vendor, pricing and quote lookups, web research, Box, GitHub and
@@ -172,12 +173,13 @@ Loopback traffic must stay allowed. Chudware's own parts and a local model use i
 
 - A cloud AI provider receives prompts and project details in readable form. For controlled
   data, treat that as a release to the provider and everyone with access there.
-- **Offline mode** needs a model on the same computer, for example Ollama.
-- **Sensitive data: local AI model only** also allows only a local model. Replacing names and
+- With `NetworkLockdown` on, AI needs a model on the same computer, for example Ollama.
+- **Sensitive data: local AI model only**, a setting each user can change, also allows only a local
+  model, in the Copilot and in property panels. Replacing names and
   dimensions in text cannot reliably remove technical data, so Chudware sends no prompts to a
   cloud model in this mode. Without a local model the Copilot refuses the request and says so.
   The rest of Chudware keeps its network access, including the web and vendor lookups the
-  Copilot can ask for, so this is not a compliance control: use Offline mode for that.
+  Copilot can ask for, so this is not a compliance control: use `NetworkLockdown` for that.
 - Ask and Plan modes cannot change files or run programs. Agent mode, without the policies
   above, can run any program the user can, without asking.
 - A project's own `.omp` settings and `.env` file are not used by the Copilot. `AGENTS.md` and
@@ -211,7 +213,8 @@ and your file storage, not from Chudware.
 
 ## 7. Checking a deployment
 
-1. Settings shows Offline mode on, disabled, and "Set by your organization."
+1. Settings > AI > Behavior shows **Sensitive data: local AI model only** on, disabled, and "Set by
+   your organization."
 2. **Check now** in the About window is refused.
 3. Watch the machine with your own network monitor while a user opens a project, exports,
    runs a simulation and uses the Copilot. Only loopback connections should appear.

@@ -1,7 +1,7 @@
 """``web_search(query, provider?)`` — contract ``contracts/research_tools.md`` §2.
 
 Returns the §1 answer envelope plus ``query``, ``provider``, ``results[]``. Search needs
-live network, so v1 does not cache search results: in offline mode it returns the §6
+live network, so v1 does not cache search results: under network lockdown it returns the §6
 ``offline`` degradation (use a cached ``fetch_page`` instead).
 """
 from __future__ import annotations
@@ -51,7 +51,8 @@ def web_search(
     if is_offline():
         return fail(
             "offline",
-            "Offline mode is on; web_search needs network. Disable offline_mode, or use a cached fetch_page.",
+            "Your organization keeps Chudware off the network, so it cannot search the web. "
+            "fetch_page still serves pages saved on this computer.",
         )
 
     tried: list[str] = []

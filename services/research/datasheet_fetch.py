@@ -115,7 +115,7 @@ def _read_bytes(source: str) -> tuple[Optional[bytes], Optional[dict], Optional[
     s = str(source).strip()
     if s.lower().startswith(("http://", "https://")):
         if is_offline():
-            return None, fail("offline", "Offline mode blocks fetching a remote PDF; pass a local path."), None
+            return None, fail("offline", "Your organization keeps Chudware off the network; pass a local path."), None
         try:
             from services.net.safe_http import get
             r = get(s, max_bytes=32 * 1024 * 1024, idle_timeout=30.0,

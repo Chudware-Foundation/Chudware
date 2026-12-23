@@ -11,6 +11,8 @@ import copy
 import importlib
 from typing import Any
 
+from services.net import egress
+
 # ---------------------------------------------------------------------------
 # Handoff prompt
 # ---------------------------------------------------------------------------
@@ -304,12 +306,8 @@ class SessionCommandUnavailable(RuntimeError):
 
 
 def _offline_enabled() -> bool:
-    try:
-        from services.agent.config import offline_enabled  # noqa: PLC0415
-
-        return offline_enabled()
-    except Exception:  # noqa: BLE001 - unreadable config is not an offline opt-in
-        return False
+    """Whether network lockdown is on, which keeps session upkeep out of the online runtime."""
+    return egress.locked()
 
 
 def _local_compaction(standalone: bool) -> bool:

@@ -476,7 +476,7 @@ static nlohmann::json apply_model_overrides(nlohmann::json desc, const nlohmann:
 // O1: params.provider may now also be a provider NAME string (the GUI picker's explicit
 // override) — resolved via resolve_provider(name, cfg, env) so it beats an ambient
 // CHUDWARE_PROVIDER env var, then params.model / params.reasoning_effort refine the descriptor.
-// The offline (ITAR) guard still applies — a refused name returns {error:...} as before.
+// The local-model-only guard still applies — a refused name returns {error:...} as before.
 nlohmann::json resolve_assist_provider(const nlohmann::json& params) {
     if (params.contains("provider") && params["provider"].is_object() &&
         !params["provider"].empty())

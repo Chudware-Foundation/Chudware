@@ -1026,8 +1026,11 @@ set_target_properties(test_agent_http PROPERTIES
 add_test(NAME agent_http COMMAND test_agent_http)
 
 # Network lockdown (agent/egress.cpp) and the requests it refuses: no outside network.
+# Its own egress.cpp, so that it reads a stand-in policy instead of the machine's.
 add_executable(test_agent_egress
-  tests/test_agent_egress.cpp)
+  tests/test_agent_egress.cpp agent/egress.cpp)
+target_compile_definitions(test_agent_egress PRIVATE
+  CHUDWARE_POLICY_FILE="${CMAKE_BINARY_DIR}/test_agent_egress_policy.json")
 target_include_directories(test_agent_egress PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_agent_egress PRIVATE chudware_agent)
 set_target_properties(test_agent_egress PROPERTIES
