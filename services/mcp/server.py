@@ -1022,7 +1022,7 @@ mcp = FastMCP(
         "set_view x/y are a view's geometry centre for base, section and detail views alike; "
         "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
-        "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
+        "annotations whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "
         "review again. Audit all sheets and inspect "
         "model-derived missing dimensions, hole callouts, and mismatched text overrides. "
