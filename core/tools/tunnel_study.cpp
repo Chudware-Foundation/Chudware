@@ -3,7 +3,7 @@
 // fast flows that the tunnel itself refuses.
 //
 //   tunnel_study             proven range: spheres, cubes, 2-D cylinders
-//   tunnel_study holdout     tilted spheroids and a rod, drag and lift, through tunnel_run itself
+//   tunnel_study holdout     tilted spheroids and a rod, drag and lift, and discs, through tunnel_run itself
 //   tunnel_study fast        Reynolds number 1e5, one row per body and grid (needs a GPU)
 //   options: backend=cpu|cuda|auto  only=<text in the case name>  re=<one Reynolds number>
 #include "sim/tunnel_run.h"
@@ -256,6 +256,26 @@ bool holdout(const std::string& backend, const std::string& only, double only_re
                 std::printf("\n");
                 std::fflush(stdout);
             }
+    }
+    // Sharp-edged discs across the stream, against benchmarks/openfoam/axisymmetric.py. Re and
+    // drag are on the diameter.
+    struct Disc { double thickness, re, ref; };
+    for (const Disc& c : {Disc{10, 10, 3.959}, {10, 40, 1.857}, {10, 100, 1.265}, {5, 100, 1.269}}) {
+        char name[32];
+        std::snprintf(name, sizeof name, "disc %.2f D thick", c.thickness / 100);
+        if (std::string(name).find(only) == std::string::npos || (only_re != 0.0 && c.re != only_re)) continue;
+        TunnelInput in;
+        in.tri = cylinder(c.thickness);
+        in.velocity_ms = 1.0;
+        in.nu = 0.1 / c.re;
+        in.cells_across = 0;
+        in.backend = backend;
+        const TunnelResult r = tunnel_run(in);
+        if (!r.ok) { std::printf("%-22s %5g %4d %s\n", name, c.re, 0, r.error.c_str()); ok = false; continue; }
+        const double cd = r.fine.force[0] / (kPi / 4 * 100 * 100);
+        std::printf("%-22s %5g %4d %6.0f %6.1f %8.4f %8.4f %+6.1f%%\n", name, c.re, 0, r.reynolds_width,
+                    r.fine.cells_across, cd, c.ref, 100 * (cd / c.ref - 1));
+        std::fflush(stdout);
     }
     return ok;
 }
