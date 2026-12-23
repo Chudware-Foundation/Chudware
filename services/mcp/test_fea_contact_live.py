@@ -545,16 +545,21 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
 
     doc = json.loads(tools["new_part"](name="bolted_plates_live"))["doc_id"]
     hole = picked["data"]["drawing"]["hole_mm"] / 2
+
+    def drill(name):  # a cut goes through the newest body only
+        return {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": name, "mode": "cut", "centered": True,
+            "params": {"radius": hole, "height": 80}}}
+
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Lower", "at": [0, 0, 7.5], "centered": True,
             "params": {"length": 60, "width": 60, "height": 15}}},
+        drill("Lower hole"),
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Upper", "at": [0, 0, 21], "centered": True, "merge": False,
             "params": {"length": 60, "width": 60, "height": 12}}},
-        {"op": "add_feature", "feature": {
-            "type": "cylinder", "name": "Hole", "mode": "cut", "centered": True,
-            "params": {"radius": hole, "height": 80}}},
+        drill("Upper hole"),
     ]))
     assert built.get("ok"), built
 
@@ -581,19 +586,24 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
 def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
     """{"face": ...} finds the points and sizes; the saved study keeps them as setup."""
     doc = json.loads(tools["new_part"](name="joints_by_face_live"))["doc_id"]
+
+    def drill(plate):  # a cut goes through the newest body only
+        return [{"op": "add_feature", "feature": {
+            "type": "cylinder", "name": f"{plate} hole {x}", "at": [x, 0, 0], "mode": "cut", "centered": True,
+            "params": {"radius": 4.5, "height": 80}}} for x in (-25, 25)]
+
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Lower", "at": [0, 0, 6], "centered": True,
             "params": {"length": 100, "width": 60, "height": 12}}},
+        *drill("Lower"),
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Upper", "at": [0, 0, 17], "centered": True, "merge": False,
             "params": {"length": 100, "width": 60, "height": 10}}},
-        *({"op": "add_feature", "feature": {
-            "type": "cylinder", "name": f"Hole {x}", "at": [x, 0, 0], "mode": "cut", "centered": True,
-            "params": {"radius": 4.5, "height": 80}}} for x in (-25, 25)),
+        *drill("Upper"),
     ]))
     assert built.get("ok"), built
-    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "type": "cylinder"}})["matches"]
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "cylinder"}})["matches"]
     wall = next(f for f in faces if f["kind"] == "face")
     found = cb.call("doc_joint_at", {"doc_id": doc, "kind": "bolt", "selector": wall})
     assert found["ok"] and found["hole_diameter_mm"] == pytest.approx(9), found
@@ -608,7 +618,7 @@ def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp
                   {"of": "face", "side": "right", "pick": "largest"}],
         load={"face": "top", "force": [0.0, 0.0, 3000.0]}, material="steel", mesh_size_mm=6.0, doc_id=doc,
         vtu_path=str(tmp_path / "by_face.vtu"),
-        bolts=[{"face": {"of": "face", "type": "cylinder"}, "grade": "10.9"}])))
+        bolts=[{"face": {"of": "face", "surf": "cylinder"}, "grade": "10.9"}])))
     assert out.get("ok"), out.get("error")
     assert len(out["bolts"]["bolts"]) == 2 and {b["grade"] for b in out["bolts"]["bolts"]} == {"10.9"}, out["bolts"]
     studies = cb.call("sim_study_list", {"doc_id": doc})["studies"]
@@ -629,7 +639,7 @@ def test_a_welded_rib_is_checked_with_its_softened_metal(tools, tmp_path):
             "params": {"length": 50, "width": 8, "height": 30}}},
     ]))
     assert built.get("ok"), built
-    sides = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "type": "plane"}})["matches"]
+    sides = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "plane"}})["matches"]
              if abs(abs(f["centroid"][1]) - 4) < 1e-6]
     assert len(sides) == 2, sides
     welds = []

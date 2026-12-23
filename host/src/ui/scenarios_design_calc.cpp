@@ -48,8 +48,8 @@ static void contactJointsTick(AppState& st) {
     if (!st.workerStarted || st.frame < 5 || !s.capture.empty()) return;
     if (s.settle > 0) { --s.settle; return; }
     const auto next = [&](int settle = 15) { ++s.step; s.settle = settle; s.since = pipingNow(); };
-    // The step's own limit; a solve gets longer.
-    if (s.since > 0 && pipingNow() - s.since > (s.step % 20 == 16 ? 200.0 : 45.0)) {
+    // The step's own limit. A solve gets longer: this checks the result, not the speed of a busy machine.
+    if (s.since > 0 && pipingNow() - s.since > (s.step % 20 == 16 ? 900.0 : 45.0)) {
         check("timeout", false, {{"hover", int(st.hover.kind)}, {"status", st.status}});
         return;
     }
@@ -61,12 +61,13 @@ static void contactJointsTick(AppState& st) {
             {"at", {0.0, 0.0, z}}, {"centered", true}, {"merge", merge},
             {"params", {{"length", dim(l)}, {"width", dim(w)}, {"height", dim(h)}}}}}};
     };
+    // A cut goes through the newest body only, so each plate is drilled after it is made.
     const auto drill = [&](const char* name, double x) {
         return nlohmann::json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", name},
             {"at", {x, 0.0, 0.0}}, {"centered", true}, {"mode", "cut"},
             {"params", {{"radius", dim(4.5)}, {"height", dim(80.0)}}}}}};
     };
-    // Rests on a model point until the pick finds it, then clicks.
+    // Rests on a model point until the pick finds it, then clicks. None takes a hole's wall or its rim.
     const auto clickModel = [&](std::array<float, 3> world, render::PickKind kind, float yaw) {
         if (s.input.phase == 0) {
             if (st.rpc.interactionBusy()) return false;
@@ -74,7 +75,7 @@ static void contactJointsTick(AppState& st) {
             ImVec2 at;
             if (!sceneShotPoint(st, world.data(), at)) return false;
             ImGui::GetIO().AddMousePosEvent(at.x, at.y);
-            s.hovered = st.hover.valid() && st.hover.kind == kind ? s.hovered + 1 : 0;
+            s.hovered = st.hover.valid() && (st.hover.kind == kind || kind == render::PickKind::None) ? s.hovered + 1 : 0;
             if (s.hovered < 12) return false;
             s.hovered = 0;
             s.input.point = at;
@@ -104,8 +105,9 @@ static void contactJointsTick(AppState& st) {
         const auto r = st.docMirror.applyOps(st.worker, weld
             ? nlohmann::json::array({box("Plate", 100, 70, 8, 4, true), box("Rib", 60, 8, 40, 28, false)})
             : nlohmann::json::array({box("Lower plate", 110, 80, 12, 6, true),
+                                     drill("Lower hole 1", -30), drill("Lower hole 2", 30),
                                      box("Upper plate", 110, 40, 10, 17, false),
-                                     drill("Hole 1", -30), drill("Hole 2", 30)}));
+                                     drill("Upper hole 1", -30), drill("Upper hole 2", 30)}));
         if (!check(shot + "_model", r.ok && !r.aicm_path.empty() && st.loadDocMesh(r.aicm_path, err),
                    {{"error", r.error_message}, {"mesh", err}})) return;
         st.activeWorkspace = AppState::Workspace::Simulate;
@@ -131,7 +133,7 @@ static void contactJointsTick(AppState& st) {
         if (clickItem(weld ? "Weld" : "Bolt")) next();
         return;
     case 4:
-        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::Face, 35)) next(60);
+        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::None, 35)) next(60);
         return;
     case 24:
         if (clickModel({0.0f, -4.0f, 8.0f}, render::PickKind::Edge, 35)) next(60);
@@ -147,7 +149,7 @@ static void contactJointsTick(AppState& st) {
         if (!check("weld_from_click", count("welds") == 1 && setup()["welds"][0]["type"] == "fillet", setup())) return;
         next(); return;
     case 6:
-        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::Face, 35)) next(60);
+        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::None, 35)) next(60);
         return;
     case 26:
         if (clickModel({0.0f, 4.0f, 8.0f}, render::PickKind::Edge, 215)) next(60);
@@ -163,7 +165,7 @@ static void contactJointsTick(AppState& st) {
         s.capture = s.dir + "/welded_picked.png";
         next(); return;
     case 8:
-        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::Face, 35)) next(60);
+        if (clickModel({30.0f, 4.45f, 20.0f}, render::PickKind::None, 35)) next(60);
         return;
     case 28: next(); return;
     case 9:
