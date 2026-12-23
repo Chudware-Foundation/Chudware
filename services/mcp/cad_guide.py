@@ -2899,7 +2899,7 @@ def cad_guide_text(topic: str = "") -> str:
             "side, so join the grounds, leave room for a matching network, measure, then set "
             "velocity_factor to the old value times measured / wanted frequency (ifa and pifa: times "
             "its square root, they shift about twice as fast as they lengthen). A monopole on a small board can shift only half as fast, "
-            "so repeat the step. Drive net1..netN (default ANT1..ANTN) with the "
+            "so repeat the step. No monopole or ifa has been compared with a measured board: pass that uncertainty on. Drive net1..netN (default ANT1..ANTN) with the "
             "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
             "doc_id and base_revision to add copper. No feed network is synthesized. "
             "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "

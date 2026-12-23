@@ -188,6 +188,15 @@ def test_nothing_is_simulated_unasked_or_without_openems(simulated, monkeypatch)
     assert r["fullwave"]["skipped"] and "openEMS is not ready yet" in r["warnings"]
 
 
+@pytest.mark.parametrize("tool", ("ecad_antenna_design", "ecad_antenna_analyze"))
+def test_unmeasured_kinds_say_so(simulated, tool):
+    tools = _load()
+    for kind, gap in (("monopole", "19 %"), ("ifa", "10 %"), ("pifa", "10 %")):
+        text = " ".join(_call(tools, tool, kind=kind)["warnings"])
+        assert "compared with a measured board" in text and gap in text
+    assert "Uncertain" not in " ".join(_call(tools, tool, kind="patch")["warnings"])
+
+
 def test_a_long_run_goes_on_as_a_job(simulated, monkeypatch):
     monkeypatch.setattr("services.mcp.cad_common._solve_sync_or_handoff",
                         lambda kind, fn: {"ok": True, "status": "running", "job_id": "job-1"})

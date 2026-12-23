@@ -67,6 +67,13 @@ def _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_kind,
     return design, antenna_mod.linear_array(design, array_count, spacing_mm, steer_deg)
 
 
+def _unmeasured(kind):
+    """What stands behind the numbers for a kind whose simulations no measurement has confirmed."""
+    name, gap = ("monopole", 19) if kind == "monopole" else ("inverted-F", 10)
+    return (f"Uncertain: no {name} of ours has been compared with a measured board, and a second wave solver "
+            f"puts its resonance up to {gap} % lower than openEMS does. Build and measure one before relying on it.")
+
+
 def _warnings(design, array):
     warnings = []
     feed = design["dimensions"]["feed"]
@@ -89,6 +96,7 @@ def _warnings(design, array):
                             "adds reactance that this design ignores: simulated designs matched up to 8 % above the target, "
                             "one with only -2.4 dB there. Use a thinner laminate, or simulate and retune.")
     else:
+        warnings.append(_unmeasured(design["kind"]))
         warnings.append("Join the antenna's ground to the board's. The length assumes a ground a "
                         f"fifth to a half of a wavelength on a side and {off}: leave room "
                         "for a matching network and trim against a measurement.")
