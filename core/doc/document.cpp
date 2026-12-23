@@ -2215,6 +2215,14 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             }
         }
 
+        if (st.ok && rebind_notes.other_edge()) {
+            const char* const w =
+                "Uses the edges at the places where they were picked. Versions before 0.4.0 could "
+                "use another edge on the same line here: if this part was made with one, check the "
+                "shape. Picking the edges again clears this note.";
+            st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+        }
+
         // References that re-bound by geometry match instead of reproducing the element they
         // were created on (selectors.h RebindScope). Name them, so an upstream edit that moved
         // a face cannot silently retarget this feature's refs.

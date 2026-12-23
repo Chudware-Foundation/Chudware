@@ -341,6 +341,44 @@ EdgePicks resolve_edge_picks(const TopoDS_Shape& shape, const nlohmann::json& se
                   return a.first < b.first;
               });
 
+    // The best unused edge for a selector. Edges on one line tie: the recorded place and length
+    // decide between them. An edge's number can change on any rebuild, so it only separates edges
+    // those cannot tell apart. Without `by_place` the number, or else the first edge, decides, as
+    // it did before 0.4.0.
+    struct Choice { int edge = -1; double score = 1e30, second = 1e30; };
+    bool place_decided = false;
+    const auto choose = [&](const nlohmann::json& sel, const std::vector<char>& used, bool by_place) {
+        std::optional<int> s_hint;
+        if (sel.contains("hint_index") && !sel.at("hint_index").is_null())
+            s_hint = sel.at("hint_index").get<int>();
+        Choice best; bool best_hint = false; double best_change = 0.0;
+        for (int i = 0; i < N; ++i) {
+            if (used[i]) continue;
+            double sc = score_candidate(sel, infos[i], diag);
+            bool hint = s_hint.has_value() && infos[i].hint_index == *s_hint;
+            const bool tie = std::abs(sc - best.score) <= 1e-9;
+            const double change = by_place ? selector_change(sel, infos[i]) : 0.0;
+            const bool same_place = std::abs(change - best_change) <= 1e-6;
+            place_decided |= tie && !same_place;
+            if (sc < best.score - 1e-9 ||
+                (tie && (same_place ? hint && !best_hint : change < best_change))) {
+                best.second = std::min(best.second, best.score);
+                best.edge = i; best.score = sc; best_hint = hint; best_change = change;
+            } else {
+                best.second = std::min(best.second, sc);
+            }
+        }
+        return best;
+    };
+    // unique_edge_info has no owner attribution; an owner-scoped stored pick must not
+    // silently fall back to the normal cross-owner score threshold.
+    const auto owner_unverified = [](const nlohmann::json& sel) {
+        return sel.contains("owner_feature") && sel["owner_feature"].is_string();
+    };
+    const auto limit = [&](const nlohmann::json& sel) {
+        return owner_unverified(sel) ? kOwnerlessAccept : kAccept;
+    };
+
     // Pass 2 — greedy assignment in confidence order.
     std::vector<char> used(N, 0);
     std::vector<TopoDS_Edge> resolved(M);
@@ -350,41 +388,32 @@ EdgePicks resolve_edge_picks(const TopoDS_Shape& shape, const nlohmann::json& se
         const std::size_t s = pr.second;
         const nlohmann::json& sel = sel_list[s];
         if (!valid_edge_sel(sel)) { reason[s] = "not an edge selector"; continue; }
-        std::optional<int> s_hint;
-        if (sel.contains("hint_index") && !sel.at("hint_index").is_null())
-            s_hint = sel.at("hint_index").get<int>();
-        int best = -1; double best_score = 1e30, second_score = 1e30; bool best_hint = false;
-        for (int i = 0; i < N; ++i) {
-            if (used[i]) continue;
-            double sc = score_candidate(sel, infos[i], diag);
-            bool hint = s_hint.has_value() && infos[i].hint_index == *s_hint;
-            if (sc < best_score - 1e-9 ||
-                (std::abs(sc - best_score) <= 1e-9 && hint && !best_hint)) {
-                second_score = std::min(second_score, best_score);
-                best = i; best_score = sc; best_hint = hint;
-            } else {
-                second_score = std::min(second_score, sc);
-            }
-        }
-        if (best < 0) { reason[s] = "no unused edge remains"; continue; }
-        // unique_edge_info has no owner attribution; an owner-scoped stored pick must not
-        // silently fall back to the normal cross-owner score threshold.
-        const bool owner_unverified = sel.contains("owner_feature") &&
-                                      sel["owner_feature"].is_string();
-        const double limit = owner_unverified ? kOwnerlessAccept : kAccept;
-        if (best_score >= limit) {
-            reason[s] = "best score " + fmt4g(best_score) +
-                        (owner_unverified ? " >= 0.05 (owner not confirmed)" :
-                                            " >= 0.35 (no close edge)");
+        const Choice best = choose(sel, used, true);
+        if (best.edge < 0) { reason[s] = "no unused edge remains"; continue; }
+        if (best.score >= limit(sel)) {
+            reason[s] = "best score " + fmt4g(best.score) +
+                        (owner_unverified(sel) ? " >= 0.05 (owner not confirmed)" :
+                                                 " >= 0.35 (no close edge)");
             continue;
         }
-        used[best] = 1;
-        resolved[s] = TopoDS::Edge(uniq(best + 1));
+        used[best.edge] = 1;
+        resolved[s] = TopoDS::Edge(uniq(best.edge + 1));
         ok[s] = 1;
-        record_rebind(sel, infos[best], best_score,
-                      second_score >= 1e30 ? std::numeric_limits<double>::infinity()
-                                           : second_score,
-                      owner_unverified);
+        record_rebind(sel, infos[best.edge], best.score,
+                      best.second >= 1e30 ? std::numeric_limits<double>::infinity()
+                                          : best.second,
+                      owner_unverified(sel));
+    }
+    if (place_decided) {
+        // An earlier version may have built this feature on other edges: its shape can change.
+        std::vector<char> before(N, 0);
+        for (const auto& pr : order) {
+            const nlohmann::json& sel = sel_list[pr.second];
+            if (!valid_edge_sel(sel)) continue;
+            const Choice best = choose(sel, before, false);
+            if (best.edge >= 0 && best.score < limit(sel)) before[best.edge] = 1;
+        }
+        if (before != used) record_other_edge();
     }
 
     // Assemble in ORIGINAL selector order.
