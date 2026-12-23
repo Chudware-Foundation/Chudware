@@ -244,15 +244,25 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         targets.ids.push_back(id);
         if (targets.shape.IsNull()) {
             targets.shape = body;
+            continue;
+        }
+        Bnd_Box joined_box, box;
+        if (::geom::enclosing_box(targets.shape, joined_box) &&
+            ::geom::enclosing_box(body, box) && joined_box.IsOut(box)) {
+            TopoDS_Compound compound;
+            BRep_Builder builder;
+            builder.MakeCompound(compound);
+            builder.Add(compound, targets.shape);
+            builder.Add(compound, body);
+            targets.shape = compound;
         } else {
-            if (targets.ids.size() == 2) {
-                TopoDS_Compound compound;
-                BRep_Builder builder;
-                builder.MakeCompound(compound);
-                builder.Add(compound, targets.shape);
-                targets.shape = compound;
-            }
-            BRep_Builder().Add(targets.shape, body);
+            // A boolean needs each operand free of self-intersections: with two
+            // overlapping bodies in one operand OCCT drops one of them or
+            // returns an invalid solid. Join them first.
+            targets.shape = ::geom::fuse_unify(targets.shape, body);
+            if (targets.shape.IsNull())
+                throw std::runtime_error("add: could not join body '" + id +
+                                         "' with the other bodies it touches");
         }
     }
     return targets;

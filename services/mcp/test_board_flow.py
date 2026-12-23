@@ -434,9 +434,17 @@ def test_a_header_symbol_now_has_a_default_footprint_and_lands() -> None:
     assert "J1" in placed, f"the header did not reach the board: {sorted(placed)}"
 
 
+def _need_kicad_footprints() -> None:
+    from services.mcp import core_bridge
+
+    if not core_bridge.call("ecad_kicad_status", {}).get("footprint_dir"):
+        pytest.skip("KiCad's footprint libraries are required")
+
+
 def test_a_changed_schematic_footprint_is_swapped_in_place() -> None:
     """#386: a part whose schematic footprint changed was reported updated but kept the old
     footprint. Sync swaps it, keeping id, position, angle, side and nets."""
+    _need_kicad_footprints()
     from services.mcp.ecad_common import ecad_session
     from services.mcp.ecad_tools import _ECAD
 
@@ -585,6 +593,7 @@ def test_rescued_parts_are_packed_beside_the_board_too() -> None:
 def test_sync_carries_every_symbol_field_and_pcb_set_field_edits_one() -> None:
     """#422: re-added and updated footprints came back without the schematic's LCSC field,
     and no PCB edit could set one."""
+    _need_kicad_footprints()
     import json as _json
     from services.mcp.ascii2d import apply_ascii_edits
     from services.mcp.ecad_common import ecad_session

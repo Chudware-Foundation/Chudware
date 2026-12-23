@@ -1,6 +1,7 @@
 """Hermetic consumer-visible preflight checks for annotated and ordinary G-code."""
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
@@ -130,6 +131,48 @@ def test_long_midair_hard_and_anchored_paths_fail(tmp_path,role,expected):
         assert floating['regions'][0]['z_mm']==.4
         assert floating['regions'][0]['centroid'][0]>60
         assert floating['regions'][0]['type']==role
+
+
+def _ring(z, arcs, radius=10.0):
+    """One round wall about (50, 50): two half circles, or the same wall in short lines."""
+    head = (f';LAYER_CHANGE\n;Z:{z}\n;HEIGHT:.2\n;TYPE:External perimeter\n;WIDTH:0.45\n'
+            f'G1 Z{z}\nG1 X{50 + radius} Y50\n')
+    if arcs == 'centre':
+        return head + f'G3 X{50 - radius} Y50 I{-radius} J0 E1\nG3 X{50 + radius} Y50 I{radius} J0 E1\n'
+    if arcs == 'radius':
+        return head + (f'G2 X50 Y{50 - radius} R{radius} E.5\nG2 X{50 - radius} Y50 R{radius} E.5\n'
+                       f'G2 X{50 + radius} Y50 I{radius} J0 E1\n')
+    points = [(50 + radius * math.cos(math.radians(a)), 50 + radius * math.sin(math.radians(a)))
+              for a in range(5, 361, 5)]
+    return head + ''.join(f'G1 X{x:.3f} Y{y:.3f} E.02778\n' for x, y in points)
+
+
+@pytest.mark.parametrize('arcs', ['centre', 'radius'])
+def test_arc_moves_are_followed(tmp_path, arcs):
+    """PrusaSlicer writes round walls as G2/G3 for many printers."""
+    checks, result = _verify(tmp_path, _START + _ring(.2, 'lines') + _ring(.4, arcs) + _ring(.6, 'lines') + _END)
+    floating = checks['floating_extrusion']
+    assert floating['status'] == 'pass', floating
+    assert floating['metrics']['unsupported_motion_commands'] == 0
+    assert result['stats']['by_type_mm']['External perimeter'] == pytest.approx(3 * 2 * math.pi * 10, rel=2e-3)
+    # A wider ring has nothing under it.
+    checks, _ = _verify(tmp_path, _START + _ring(.2, 'lines') + _ring(.4, arcs, radius=14.0) + _END)
+    assert checks['floating_extrusion']['status'] == 'fail'
+    assert checks['floating_extrusion']['metrics']['unsupported_motion_commands'] == 0
+
+
+def test_an_arc_bulging_off_the_bed_is_out_of_bounds(tmp_path):
+    text = _START + _layer(.2) + 'G1 X90 Y40\nG3 X90 Y60 I0 J10 E1\n' + _END
+    assert _verify(tmp_path, text)[0]['bounds']['status'] == 'pass'
+    text = _START + _layer(.2) + 'G1 X95 Y40\nG3 X95 Y60 I0 J10 E1\n' + _END
+    assert _verify(tmp_path, text)[0]['bounds']['status'] == 'fail'
+
+
+def test_an_arc_without_a_usable_centre_is_not_evaluated(tmp_path):
+    text = _START + _layer(.2) + _layer(.4) + 'G1 X10 Y10\nG3 X20 Y10 I50 J0 E1\n' + _END
+    floating = _verify(tmp_path, text)[0]['floating_extrusion']
+    assert floating['status'] == 'not_evaluated'
+    assert floating['metrics']['unsupported_motion_commands'] == 1
 
 
 def test_one_line_width_support_boundary(tmp_path):

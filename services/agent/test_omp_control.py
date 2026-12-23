@@ -738,6 +738,50 @@ def test_primary_agent_worker_no_longer_warms_the_omp_service(
     ]
 
 
+def test_a_stopping_worker_loads_nothing_it_never_used(tmp_path: Path) -> None:
+    # Loading a module only to stop it held an idle worker's exit for seconds on a busy disk.
+    code = """
+import io, sys
+from services import worker_main as w
+w._warm_prompt_cache = w._warm_omp_service = w._reconcile_bench = lambda: None
+def closed():
+    seen.update(sys.modules)
+    return iter(())
+seen = set()
+w._request_stream = closed
+w.serve()
+print(*sorted(m for m in set(sys.modules) - seen if m.startswith("services.")))
+"""
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "APPDATA": str(tmp_path), "LOCALAPPDATA": str(tmp_path),
+           "CHUDWARE_HOSTD_WORKER_LANE": "agent"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[2], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == ""
+
+
+def test_a_stopping_worker_shuts_down_what_it_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services.agent import worker_rpc
+    from services.plm import box_mirror
+    from services.reveng import gaussian_jobs
+
+    order: list[str] = []
+    monkeypatch.setattr(worker_rpc, "_shutdown_bench", lambda: order.append("bench"))
+    monkeypatch.setattr(gaussian_jobs, "shutdown", lambda: order.append("gaussian"))
+    monkeypatch.setattr(worker_rpc, "omp_shutdown", lambda: order.append("omp"))
+    monkeypatch.setattr(box_mirror, "is_enabled", lambda: True)
+    monkeypatch.setattr(box_mirror, "status", lambda: {"pending": 1})
+    monkeypatch.setattr(box_mirror, "drain", lambda **_kwargs: order.append("box"))
+    for name in ("_reconcile_bench", "_warm_omp_service", "_warm_prompt_cache"):
+        monkeypatch.setattr(worker_main, name, lambda: None)
+    monkeypatch.setenv("CHUDWARE_HOSTD_WORKER_LANE", "agent")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    worker_main.serve()
+    assert order == ["bench", "gaussian", "omp", "box"]
+
+
 def test_signal_stops_control_and_session_host(monkeypatch: pytest.MonkeyPatch) -> None:
     order: list[str] = []
     installed: dict[int, object] = {}
