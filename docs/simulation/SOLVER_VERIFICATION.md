@@ -802,6 +802,54 @@ branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), 
 the results list them. Some allowable stresses in the material tables could not be compared with a
 published copy, so check them against your own edition of the code.
 
+### Steel and wood frames, and the member code checks
+
+**What the check assumes.** The frame is elastic and drawn with its real supports, joints and releases. All loads,
+including self weight, are in the load cases. Steel is A36 or A992, wood is No. 2 Douglas fir-larch,
+spruce-pine-fir or cedar, dry and at normal temperature. Connections are strong enough.
+
+**How it works.** Forces come from a frame solution that includes sway and the loss of stiffness under compression
+(direct analysis method, AISC 360-16 chapter C). Strengths follow AISC 360-16 chapters E to H for steel and the
+2018 NDS for wood. The dead, live, snow and wind combinations of ASCE 7-16 that the loads call for are all checked.
+
+| Case | Reference | Difference |
+|---|---|---|
+| Beam bending, six cases with and without bracing, compact and slender flanges, W, HSS | AISC Design Examples F.1-1A, F.1-2A, F.1-3B, F.3, F.5, F.8B | 0.5 % |
+| Column, W14x132, 30 ft | AISC E.1A, 893 kips | 0.5 % |
+| Columns with slender walls | AISC E.2 and E.10 | 1 % |
+| Shear, W and HSS | AISC G.1, G.4, G.6 | 0.5 % |
+| Combined load, W14x99 | AISC H.1B | Strengths 0.5 %. Our ratio is higher, because bowing of the member is added |
+| Wood column and beam stability factors | Aghayere and Vigil 5.6; Dlubal KB 1714 and 1587 | 1 % |
+| Column that sways, with moment growth | AISC Commentary C2, case 2 | 3 % on moment, 5 % on deflection |
+| Portal frame that sways | Enercalc example 4 | 3 % with second-order effects |
+| 75 random 3-D frames, first order | A separate solver written for this check | 0.13 % |
+| 24 random swaying frames, moments grown by up to 32 % | The same | 0.7 % |
+
+The published values were read from pages and manuals that reproduce them; the AISC documents themselves were not
+opened.
+
+**Bracing decides most beam and column results, so it was attacked separately.** A joint shortens the unbraced
+length only if the rest of the structure holds it, in the direction that matters, with the stiffness of AISC
+Appendix 6. Three cases were worked out by hand before they were run: a 9 m beam with a loose piece hanging at
+midspan, and two columns held at mid-height in one direction only. The first version of this rule passed all three
+wrongly, at 0.85, 0.64 and 0.96; they now fail at 1.22, 1.07 and 1.11 (by hand 1.21, 1.04 and 1.06). In 60 random
+beams and columns, adding loose members never lowered a ratio.
+
+**Never a pass, reported as "not checked":** torsion of any size, bending of channels, solid bars and built-up
+shapes, deep hollow sections that could twist, other steels and wood grades, wood columns that can sway.
+**Never looked at:** connections, bolt holes, bearing, foundations, earthquakes, creep, fatigue, fire.
+
+**Defects found, and fixed:**
+
+| Where | What was wrong |
+|---|---|
+| Member check | Only yield was compared. Column buckling, sideways buckling of beams, shear, sway and snow were left out, and the member still "passed" |
+| Building-code check | Wood posts passed without a height, and fasteners by name alone |
+| Wood | Cedar was 74 % too stiff. Timbers 5 in and thicker used the stronger values of thin lumber |
+| Lumber sizes | 4x6 weak-axis inertia 29 % low; 6x8, 6x10 and 6x12 a quarter inch too shallow |
+| Load cases | Misspelled keys were ignored without a word |
+| Cost estimate | A 2.4 m wood post was priced as steel by volume, at $29,528 instead of about $47. Prices are still unverified |
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -850,6 +898,8 @@ How far each solver can be relied on today:
 | Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
 | Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
 | Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
+| Steel and wood frames, forces | Two separate solvers, AISC and Enercalc cases, section 4 | Design work for elastic frames. Turn on `second_order` when anything can sway |
+| Steel and wood member checks | Published AISC and NDS examples, section 4 | Preliminary sizing of common steel and No. 2 lumber. Read `missing_checks` and the bracing lengths in the result. An engineer must check connections and sign |
 | Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
 | 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
@@ -907,6 +957,7 @@ python -m pytest services/sim/test_independent_references.py   # the CalculiX pa
 python -m tools.foam_validation                                # needs OpenFOAM
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
+core/build-occt-linux/bin/test_structural                      # frames and member checks
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
 python benchmarks/electromagnetics/copper_loss.py              # seconds
