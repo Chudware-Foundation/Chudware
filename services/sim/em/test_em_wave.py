@@ -199,7 +199,7 @@ class TestAdapterFallback(unittest.TestCase):
         self.assertIn("installed", avail)
         if avail["installed"]:
             self.skipTest("openEMS installed here; absence path exercised on CI")
-        self.assertIn("not installed", avail["detail"])
+        self.assertRegex(avail["detail"], "not installed|not ready yet")  # Chudware sets it up on Windows
 
     def test_explicit_openems_request_raises_emsolvererror(self):
         if _openems_installed():
