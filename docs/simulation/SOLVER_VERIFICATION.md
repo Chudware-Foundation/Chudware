@@ -810,11 +810,18 @@ published copy, so check them against your own edition of the code.
 | TR-55 example 4-1 | 345 cfs | 320 cfs, 7 % low |
 | Critical buckling pressure of a buried iron pipe | DIPRA worked example (2022) | within 0.2 % |
 | Buckling limit and total outside pressure, separate case | Hand calculation | same to four digits |
+| Water networks over time, 30 random loops, 180 hours | The pipe law on every pipe and the flow balance at every node, worked separately | head loss within 0.002 % and flows balance to 1e-13 m³/s |
+| Water networks over time, 396 cases with changing demand | Each hour solved again from scratch | all converge, same heads; 134 did not converge before |
+| Pipe on 1 to 7 uneven spans | Separate beam solution | reactions and largest moment agree to 7 digits. Two equal spans had been given 25 % too little moment |
+| Runoff from a site 80 % paved, unpaved CN 61, 120 mm rain | TR-55 Figure 2-3 by hand | 93.3 mm, the same. An imported SWMM model gave 30.7 mm before, because paving was ignored |
+| Buried pipe wall thrust, wall area and ductile iron stress | NEH 636 chapter 52, examples 1 and 4 | the printed values; iron within 0.1 %. The strain formulas have no worked example and were checked by hand only |
+| Earthwork volume between surfaces | Random sampling | inside the sampling error |
 | Thrust on a bend | DIPRA method, over the outside diameter | same to four digits; it was up to 24 % low before, because the bore was used |
 
 The storm peaks are low because the storm tables in use have one value per half hour, which averages out
 the burst at the peak. The band is a measured spread between two approximate methods, not an error against measured
-floods, and other initial-loss ratios were not compared. The two methods differ by design: the graphical
+floods, at an initial loss of a tenth of
+the rain. At three tenths the same limits hold; at half the rain the peak can instead be 40 % too high, and the result says so. The two methods differ by design: the graphical
 one is itself a curve fitted to computed hydrographs.
 
 Until this check, several results could look safe when they were not: buckling counted only pressure the user
@@ -868,7 +875,7 @@ How far each solver can be relied on today:
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
 | Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater. **Do not size on an SCS storm peak**: it can be 47 % low. Give your own rainfall at steps of a quarter of the time of concentration or less |
-| Buried pipe, sewers and fitting thrust | Published worked examples and hand calculation, section 4 | Design work with your own soil values. Cover is taken at one station, wall stress and bending strain are not calculated, and a row marked "not checked" is not a pass |
+| Buried pipe, sewers and fitting thrust | Published worked examples and hand calculation, section 4 | Design work with your own soil values. Cover is checked along the whole reach. Joints, bending along the pipe and pressure rating are not checked, and a row marked "not checked" is not a pass |
 | Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
 | Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
 | Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
@@ -933,7 +940,8 @@ python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs 
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
-python -m pytest -q services/civil services/mcp/test_civil_tools.py services/mcp/test_civil_link_tools.py
+python benchmarks/civil/verify_civil.py                        # ten seconds
+python -m pytest -q services/civil services/mcp/test_civil_*.py
 ```
 
 The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.
