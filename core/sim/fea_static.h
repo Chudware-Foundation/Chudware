@@ -150,7 +150,7 @@ struct FeaStaticResult {
     // node are excluded from the reduction (see fea_static.cpp). That exclusion
     // is a decision, not a measurement, so it is reported rather than implied:
     //   summary_node[i] == 1  -> node i fed the summary scalars
-    //   summary_node[i] == 0  -> node i is inside the fixture ring
+    //   summary_node[i] == 0  -> node i is inside the fixture ring or under a weld bead
     // The array is length n_nodes and all-ones when the model has no fixed nodes
     // or when the ring would consume the whole mesh (the documented fallback).
     // A reader can therefore re-derive max_von_mises_mpa from von_mises and this
@@ -277,17 +277,21 @@ struct BondSpring {
 // A bolt (or stud) as the solver sees it: a force between two seats, each the mean motion of
 // its patch of nodes (RemotePoint). With e = sum(row_i . u_i) for each of its three rows:
 //
-//   tension = force_n + k_axial * e_axial,   side force = k_side * e_side
+//   tension = preload_n + force_n + k_axial * e_axial,   side force = k_side * e_side
 //
-// Tightening is force_n = preload with k_axial = 0 (the wrench holds the force while the
-// parts squash); in service k_axial is the real stiffness and force_n the offset that
-// reproduces the tightened state. The rows are built self-equilibrating (fea_bolts.cpp), so a
-// bolt adds no net force or moment to the model.
+// Tightening is preload_n alone, with k_axial = 0 (the wrench holds the force while the parts
+// squash); in service k_axial is the real stiffness and force_n the offset that reproduces the
+// tightened state. The rows are built self-equilibrating (fea_bolts.cpp), so a bolt adds no net
+// force or moment to the model. They may skip nodes of a finely meshed seat, because each node
+// there couples to every other. The preload has no such cost and goes to all of them.
 struct FeaBolt {
     std::vector<int> nodes;
     std::array<std::vector<std::array<double, 3>>, 3> rows;  // axial, side, side; per node
-    double force_n = 0.0;
+    std::vector<int> seat_nodes;
+    std::vector<std::array<double, 3>> seat_pull;  // axial, per seat node
+    double preload_n = 0.0, force_n = 0.0;
     double k_axial = 0.0, k_side = 0.0;  // N/mm
+    double seat_area = 0.0;              // mm^2 of part under the head or nut, the smaller one
 
     double stretch(const std::vector<double>& u, int row) const {
         double e = 0.0;
@@ -404,6 +408,9 @@ struct FeaContactOptions {
     // Measured candidate-interface element size; zero uses the median sqrt of
     // positive pair tributary areas for callers supplying springs without a mesh probe.
     double interface_h_mm = 0.0;
+    // Nodes under a weld bead, where the weld ties the parts. Like an ideal fixture the ties make a
+    // peak that grows as the mesh gets finer, so the summary leaves these nodes out too.
+    std::vector<int> weld_nodes;
 };
 
 // ── Small-strain J2 (von Mises) plasticity with isotropic hardening ─────────────

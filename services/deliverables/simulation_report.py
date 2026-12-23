@@ -156,7 +156,8 @@ def _joints(result):
             out += f"<p>Not checked: {escape(', '.join(joint['not_checked']))}.</p>"
         if key == "bolts":
             out += _records("Each bolt", joint.get("bolts"),
-                            ("name", "size", "grade", "preload_n", "bolt_force_n", "bolt_stress_mpa", "proof_used"))
+                            ("name", "size", "grade", "preload_n", "bolt_force_n", "bolt_stress_mpa", "proof_used",
+                             "head_pressure_mpa"))
             out += _records("Clamped faces", joint.get("clamped_faces"),
                             ("group", "clamp_tightened_n", "clamp_in_service_n", "clamp_kept",
                              "friction_needed_n", "friction_available_n", "slip_safety_factor"))
@@ -419,7 +420,8 @@ def _build(params):
         scope = summary or result
         if (scope.get("max_von_mises_reduction") == "node_averaged_excluding_fixture_ring2"
                 or scope.get("summary_nodes_excluded", 0) > 0):
-            parts.append("<p>The reported peak excludes two element rings beside ideal fixtures. "
+            welds = " and the strip under each weld bead" if "weld" in str(scope.get("max_von_mises_reduction")) else ""
+            parts.append(f"<p>The reported peak excludes two element rings beside ideal fixtures{welds}. "
                          "The unfiltered peak includes those nodes and can be mesh-sensitive.</p>")
     elif summary:
         parts.append(f"<p>{escape(_value(summary))}</p>")

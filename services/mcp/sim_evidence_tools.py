@@ -254,7 +254,7 @@ def _checklist_state(
             f"reduction={reduction} — it EXCLUDES "
             f"{summary.get('summary_nodes_excluded')} of "
             f"{summary.get('summary_nodes_total')} nodes (two element rings around the "
-            f"fixtures); unmasked peak max_von_mises_raw_mpa={raw_peak} MPa, "
+            f"fixtures{' and the strip under each weld bead' if 'weld' in str(reduction) else ''}); unmasked peak max_von_mises_raw_mpa={raw_peak} MPa, "
             f"min_fos_raw={summary.get('min_fos_raw')}"
         )
 

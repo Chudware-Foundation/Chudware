@@ -738,5 +738,66 @@ def test_a_welded_rib_is_checked_with_its_softened_metal(tools, tmp_path):
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
 
 
+def _drilled(tools, name, boxes, holes, radius=4.5):
+    """Centred boxes (length, width, height, middle height), each drilled at every hole."""
+    doc = json.loads(tools["new_part"](name=name))["doc_id"]
+    ops = []
+    for i, (length, width, height, z) in enumerate(boxes):
+        ops.append({"op": "add_feature", "feature": {
+            "type": "box", "name": f"Box {i}", "at": [0, 0, z], "centered": True, "merge": i == 0,
+            "params": {"length": length, "width": width, "height": height}}})
+        ops += [{"op": "add_feature", "feature": {
+            "type": "cylinder", "name": f"Hole {i} {j}", "mode": "cut", "centered": True, "at": [x, y, 0],
+            "params": {"radius": radius, "height": 80}}} for j, (x, y) in enumerate(holes)]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=ops))
+    assert built.get("ok"), built
+    return doc
+
+
+def _face_at(doc, axis, value):
+    faces = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "plane"}})["matches"]
+             if abs(f["centroid"][axis] - value) < 1e-6]
+    assert len(faces) == 1, faces
+    return faces[0]
+
+
+def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
+    """A 40 x 5 mm strip with two 9 mm holes side by side keeps 110 of its 200 mm2 there."""
+    doc = _drilled(tools, "net_section_live", [(160, 40, 5, 2.5), (30, 40, 5, 7.5)], [(0, -10), (0, 10)])
+    bolts = [{"head": [0, y, 10], "nut": [0, y, 0], "size": "M8", "grade": "8.8"} for y in (-10, 10)]
+    peaks = {}
+    for pull in (9000.0, 36000.0):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[_face_at(doc, 0, -80)], load={"face": _face_at(doc, 0, 80), "force": [pull, 0, 0]},
+            material={"name": "steel_a36", "E_mpa": 200000, "nu": 0.3, "yield_mpa": 250}, mesh_size_mm=4.0,
+            doc_id=doc, vtu_path=str(tmp_path / f"net_{pull:.0f}.vtu"), bolts=bolts)))
+        assert out.get("ok"), out.get("error")
+        peaks[pull] = out["summary"]
+    # 82 MPa between the holes is safe, also with the peak at the edge of a hole. 327 MPa is not,
+    # although the full strip beside it carries only 180.
+    assert peaks[9000.0]["min_fos"] > 1.0, peaks
+    assert peaks[36000.0]["max_von_mises_mpa"] > 36000.0 / 110, peaks
+    assert peaks[36000.0]["min_fos"] < 1.0, peaks
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_a_rib_pushed_sideways_reads_the_hand_stress_beside_its_welds(tools, tmp_path, order):
+    doc = _drilled(tools, f"pushed_rib_live_{order}", [(100, 70, 8, 4), (60, 8, 40, 28)], [])
+    welds = [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5.5, "thickness_mm": 8} for y in (-4, 4)]
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[_face_at(doc, 1, -35), _face_at(doc, 1, 35)],
+        load={"face": _face_at(doc, 2, 48), "force": [0, 900, 0]}, material="6061-T6", mesh_size_mm=4.0,
+        mesh_order=order, doc_id=doc, vtu_path=str(tmp_path / "rib.vtu"), welds=welds)))
+    assert out.get("ok"), out.get("error")
+    # Bending at the edge of the bead: 900 N x 34.5 mm / (60 x 8^2 / 6 mm3).
+    hand = 900 * 34.5 / 640
+    for row in out["welds"]["welds"]:
+        assert 0.75 * hand < row["beside_stress_mpa"] < 1.25 * hand, row
+    summary = out["summary"]
+    assert summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_and_weld_bead", summary
+    assert 0.75 * hand < summary["max_von_mises_mpa"] < 1.4 * hand, summary
+    assert summary["min_fos"] > 1.0 and out["welds"]["verdict"] == "pass", (summary, out["welds"])
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

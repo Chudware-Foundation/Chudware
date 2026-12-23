@@ -4980,7 +4980,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         skips every node within two element rings of a fixed node; the same mask sets
         min_fos and the principal/shear extrema. That decision is reported, never
         implied:
-          summary.max_von_mises_reduction  "node_averaged_excluding_fixture_ring2",
+          summary.max_von_mises_reduction  "node_averaged_excluding_fixture_ring2"
+                                           (.._ring2_and_weld_bead with welds),
                                            or "node_averaged" when nothing was excluded
           summary.max_von_mises_raw_mpa    the same reduction over ALL nodes
           summary.min_fos_raw              yield / that raw peak

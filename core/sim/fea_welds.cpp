@@ -2,6 +2,7 @@
 #include "sim/fea_welds.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -70,6 +71,7 @@ bool parse_welds(const json& welds, std::vector<WeldSpec>& out, std::string& err
                                    : "needs leg_mm, the side of the weld triangle");
             s.size = w[size].get<double>();
             s.thickness = w.value("thickness_mm", s.size);
+            s.thickness_given = w.contains("thickness_mm");
             s.process = w.value("process", std::string("mig"));
             s.filler = w.value("filler_mpa", 0.0);
             s.haz_yield = w.value("haz_yield_mpa", 0.0);
@@ -258,8 +260,45 @@ void FeaWelds::soften(const MaterialOf& material_of, const FeaMaterial& single, 
     }
 }
 
+std::vector<int> FeaWelds::under_beads() const {
+    const std::size_t n = points_.size() / 3;
+    const auto part_of = [&](std::size_t node) { return component_.empty() ? 0 : component_[node]; };
+    std::vector<char> covered(n, 0);
+    for (std::size_t i = 0; i < welds_.size(); ++i) {
+        const Weld& w = welds_[i];
+        if (w.ties.empty()) continue;
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vector3d p = RemotePoint::node(points_, static_cast<int>(k));
+            if ((p - p.cwiseMax(w.low).cwiseMin(w.high)).norm() > specs_[i].size || nearest(i, p).distance > specs_[i].size) continue;
+            if (w.parts.empty() || std::find(w.parts.begin(), w.parts.end(), part_of(k)) != w.parts.end()) covered[k] = 1;
+        }
+    }
+    std::map<int, std::array<std::size_t, 2>> count;  // per part: covered nodes, all nodes
+    for (std::size_t k = 0; k < n; ++k) {
+        auto& c = count[part_of(k)];
+        c[0] += covered[k] != 0;
+        ++c[1];
+    }
+    std::vector<int> out;
+    for (std::size_t k = 0; k < n; ++k)
+        if (covered[k] && 2 * count[part_of(k)][0] <= count[part_of(k)][1]) out.push_back(static_cast<int>(k));
+    return out;
+}
+
 json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& pairs, const FeaMaterials& table,
-                      double yield_mpa) const {
+                      double yield_mpa, const std::vector<int>& fixed_nodes) const {
+    // Two element rings beside a fixture, where the stress is the clamp's and not the weld's.
+    std::vector<char> near_fixture(points_.size() / 3, 0);
+    for (int n : fixed_nodes) near_fixture[static_cast<std::size_t>(n)] = 1;
+    for (int ring = 0; ring < 2; ++ring) {
+        std::vector<char> wider = near_fixture;
+        for (std::size_t e = 0; e < centres_.size(); ++e) {
+            const auto first = elements_.begin() + static_cast<std::ptrdiff_t>(e * stride_), last = first + static_cast<std::ptrdiff_t>(stride_);
+            if (std::any_of(first, last, [&](int n) { return near_fixture[static_cast<std::size_t>(n)] != 0; }))
+                std::for_each(first, last, [&](int n) { wider[static_cast<std::size_t>(n)] = 1; });
+        }
+        near_fixture.swap(wider);
+    }
     json rows = json::array(), warnings = json::array();
     std::string verdict = "pass";
     const auto lower = [&](const char* to) {
@@ -346,26 +385,61 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
             }
         }
 
-        // The part beside the weld. The first element row is skipped: the stress there grows
-        // without limit as the mesh gets finer.
-        const double from = std::max(s.size, w.h) + 0.5 * w.h, to = std::max(w.haz_reach, from + 1.5 * w.h);
+        // The part beside the weld, from the edge of the bead on. A coarse mesh starts one element
+        // past the ties: the stress in that row grows without limit as the mesh gets finer. The same
+        // goes for the row beside every other weld, often just across a thin part.
+        const auto row_ends = [&](std::size_t k) { return std::max(specs_[k].size, welds_[k].reach + welds_[k].h); };
+        const double from = row_ends(i), to = std::max(w.haz_reach, from + 1.5 * w.h);
         double beside = std::numeric_limits<double>::infinity(), stress = 0.0;
         for (std::size_t e = 0; e < centres_.size(); ++e) {
             const Vector3d& c = centres_[e];
             if ((c - c.cwiseMax(w.low).cwiseMin(w.high)).norm() > to || !in_part(w, e)) continue;
             const double d = nearest(i, c).distance, vm = result.element_von_mises[e];
             if (d < from || d > to || !(vm > 0.0)) continue;
-            bool at_fixture = false;
-            for (std::size_t k = 0; k < stride_; ++k)
-                at_fixture = at_fixture || !result.summary_node[static_cast<std::size_t>(elements_[e * stride_ + k])];
-            if (at_fixture) continue;
+            bool skip = false;
+            for (std::size_t k = 0; k < welds_.size() && !skip; ++k)
+                skip = (c - c.cwiseMax(welds_[k].low).cwiseMin(welds_[k].high)).norm() < row_ends(k) && nearest(k, c).distance < row_ends(k);
+            for (std::size_t k = 0; k < stride_ && !skip; ++k)
+                skip = near_fixture[static_cast<std::size_t>(elements_[e * stride_ + k])] != 0;
+            if (skip) continue;
             const double fos = (table.materials.empty() ? yield_mpa : table.materials[table.elem_material[e]].yield_mpa) / vm;
             if (fos < beside) {
                 beside = fos;
                 stress = vm;
             }
         }
-        if (std::isfinite(beside)) {
+        if (!w.ties.empty()) {
+            // What the bead covers is judged by the force on the weld. Say so when the mesh shows more.
+            double peak_fos = 1.0;
+            std::size_t peak = 0;
+            for (std::size_t e = 0; e < centres_.size(); ++e) {
+                const Vector3d& c = centres_[e];
+                const double vm = result.element_von_mises[e];
+                if ((c - c.cwiseMax(w.low).cwiseMin(w.high)).norm() > from || !in_part(w, e) || !(vm > 0.0)) continue;
+                const double fos = (table.materials.empty() ? yield_mpa : table.materials[table.elem_material[e]].yield_mpa) / vm;
+                if (fos >= peak_fos || nearest(i, c).distance > from) continue;
+                peak_fos = fos;
+                peak = e;
+            }
+            if (peak_fos < 1.0) {
+                const Vector3d& c = centres_[peak];
+                lower("marginal");
+                warn("Right at " + s.name + " the mesh shows " + fmt(result.element_von_mises[peak]) + " MPa at [" + fmt(c.x()) + ", " +
+                     fmt(c.y()) + ", " + fmt(c.z()) + "], more than the metal yields at. The bead is not in the mesh, so that spot is "
+                     "not checked. Draw the bead and solve again, or make the weld larger.");
+            }
+        }
+        // One linear element through a bent part reads about half of the real stress.
+        if (stride_ == 4 && s.thickness_given && w.h > 0.75 * s.thickness) {
+            lower("marginal");
+            warn("The mesh has only about one element through the part at " + s.name + ", which reads bending stress far too low. "
+                 "Use elements of about " + fmt(s.thickness / 3.0) + " mm, or mesh_order 2.");
+        }
+        if (!std::isfinite(beside)) {
+            lower("marginal");
+            warn("The metal beside " + s.name + " could not be judged, because the mesh is too coarse there. Use elements of about " +
+                 fmt(std::max(1.0, 0.5 * s.size)) + " mm.");
+        } else {
             row["beside_stress_mpa"] = stress;
             row["beside_safety_factor"] = beside;
             worst_beside = std::min(worst_beside, beside);

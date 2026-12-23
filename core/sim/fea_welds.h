@@ -32,6 +32,7 @@ struct WeldSpec {
     bool butt = false;
     double size = 0.0;       // leg of a fillet weld, depth of a butt weld, mm
     double thickness = 0.0;  // of the welded metal, for how much it softens
+    bool thickness_given = false;  // otherwise it is the weld size, a guess on the thin side
     double filler = 0.0, haz_yield = 0.0;  // MPa; zero: from the material
 };
 
@@ -57,8 +58,12 @@ public:
     // when welding takes nothing from this metal.
     void soften(const MaterialOf& material_of, const FeaMaterial& single, FeaMaterials& table);
 
+    // Nodes covered by the weld beads, for FeaContactOptions::weld_nodes. The bead itself is not in
+    // the mesh. A part that is mostly covered keeps all its nodes: too little would be left to judge.
+    std::vector<int> under_beads() const;
+
     nlohmann::json report(const FeaStaticResult& result, const ContactCandidateSet& pairs,
-                          const FeaMaterials& table, double yield_mpa) const;
+                          const FeaMaterials& table, double yield_mpa, const std::vector<int>& fixed_nodes) const;
 
 private:
     struct Near {  // distance from one weld's line, and where along it

@@ -76,7 +76,7 @@ clamped parts resists sliding in this study; the friction that takes is reported
 
 The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
 `bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
-proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
+proof_used, head_pressure_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
 
@@ -103,6 +103,17 @@ The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions`, `not_
 (`haz_yield_mpa, base_yield_mpa, haz_reach_mm, haz_is_estimate, haz_basis, beside_stress_mpa,
 beside_safety_factor`, and for welds that join parts `force_n, force_per_length_n_mm,
 weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, used, leg_needed_mm`).
+
+## Stress peaks at welds
+
+A weld ties the parts along its line and the bead itself is not in the mesh, so the stress at the line
+grows as the mesh gets finer. `summary.max_von_mises_mpa`, `min_fos` and the other masked keys leave out
+the nodes within one weld leg (or butt depth) of the line, besides the two element rings at fixtures, and
+`summary.max_von_mises_reduction` is then `node_averaged_excluding_fixture_ring2_and_weld_bead`.
+A part with more than half of its nodes in that strip keeps them all. `max_von_mises_raw_mpa` and
+`min_fos_raw` include every node. `welds[]` judges the strip by the force on the weld; when an element
+there is above yield, `verdict` is `marginal` at best and `warnings[]` gives the stress and the place.
+Bolts leave nothing out: the preload is an even pressure over the ring under the head and nut.
 
 ## Amendment 2026-12-22
 

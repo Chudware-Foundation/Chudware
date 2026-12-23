@@ -1869,10 +1869,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
     }
     for (const FeaBolt& b : bolts) {
-        bool valid = !b.nodes.empty() && std::isfinite(b.force_n) && std::isfinite(b.k_axial) &&
+        bool valid = !b.nodes.empty() && std::isfinite(b.force_n) && std::isfinite(b.preload_n) &&
+                     b.seat_pull.size() == b.seat_nodes.size() && std::isfinite(b.k_axial) &&
                      b.k_axial >= 0.0 && std::isfinite(b.k_side) && b.k_side >= 0.0;
         for (const auto& row : b.rows) valid = valid && row.size() == b.nodes.size();
         for (int nid : b.nodes) valid = valid && nid >= 0 && nid < n_nodes;
+        for (int nid : b.seat_nodes) valid = valid && nid >= 0 && nid < n_nodes;
         if (!valid) {
             res.error = "fea_static: invalid bolt";
             return res;
@@ -3362,7 +3364,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int d = 0; d < 3; ++d)
                     applied[d] += nodal_forces[static_cast<std::size_t>(i) * 3 + d];
             double clamp = 0.0;
-            for (const FeaBolt& b : bolts) clamp += std::abs(b.force_n);
+            for (const FeaBolt& b : bolts) clamp += std::abs(b.preload_n) + std::abs(b.force_n);
             const double force_band = 1e-4 * (applied.norm() + clamp);
             if (contact_report) contact_report->hysteresis_tol_g_mm = tol_g;
             bool set_stable = false;
@@ -3787,7 +3789,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             imbalance2 += sum * sum;
         }
         // A joint that is only tightened has no applied resultant to compare with.
-        for (const FeaBolt& b : bolts) load_scale = std::max(load_scale, std::abs(b.force_n));
+        for (const FeaBolt& b : bolts) load_scale = std::max(load_scale, std::abs(b.preload_n));
         res.equilibrium_error_pct =
             std::sqrt(imbalance2) / std::max(load_scale, 1e-9) * 100.0;
         Eigen::Vector3d support = Eigen::Vector3d::Zero(), low, high;
@@ -4150,7 +4152,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // two-element fixture patch. If the fixture consumes the whole mesh, fall
     // back to the complete field rather than fabricating a zero-stress result.
     std::vector<char> summary_node(static_cast<size_t>(n_nodes), 1);
-    if (!fixed_nodes.empty()) {
+    if (!fixed_nodes.empty() || !contact_options.weld_nodes.empty()) {
         std::vector<char> excluded(static_cast<size_t>(n_nodes), 0);
         for (int node : fixed_nodes) excluded[static_cast<size_t>(node)] = 1;
         // Two element rings put the reported peak beyond the ideal clamp's
@@ -4170,6 +4172,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             excluded.swap(expanded);
         }
+        for (int node : contact_options.weld_nodes) excluded[static_cast<size_t>(node)] = 1;
         for (int i = 0; i < n_nodes; ++i)
             summary_node[static_cast<size_t>(i)] =
                 !excluded[static_cast<size_t>(i)];
@@ -4292,12 +4295,17 @@ FeaStaticResult fea_static_solve_contact(
     // The constant part of a bolt's pull is a load like any other; its forces cancel, so the
     // applied resultant the result reports is still the study's own.
     std::vector<double> forces = nodal_forces;
-    for (const FeaBolt& b : bolts)
-        for (std::size_t i = 0; i < b.nodes.size() && i < b.rows[0].size(); ++i)
+    const auto pull = [&](const std::vector<int>& nodes, const std::vector<std::array<double, 3>>& row, double force) {
+        for (std::size_t i = 0; i < nodes.size() && i < row.size(); ++i)
             for (std::size_t c = 0; c < 3; ++c) {
-                const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c;
-                if (d < forces.size()) forces[d] -= b.force_n * b.rows[0][i][c];
+                const std::size_t d = static_cast<std::size_t>(nodes[i]) * 3 + c;
+                if (d < forces.size()) forces[d] -= force * row[i][c];
             }
+    };
+    for (const FeaBolt& b : bolts) {
+        pull(b.seat_nodes, b.seat_pull, b.preload_n);
+        pull(b.nodes, b.rows[0], b.force_n);
+    }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
                       nullptr, nullptr, cancel_token, materials, {}, bolts);

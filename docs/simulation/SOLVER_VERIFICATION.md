@@ -970,6 +970,11 @@ The results list what they leave out next to the verdict: bending and side shear
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
 root, repeated loads, flaws, and a one-sided weld being bent open.
 
+The bead of a weld is not in the mesh, and the stress right at its line grows as the mesh gets finer. The peak
+stress and safety factor of the parts leave out the strip that the bead covers, one leg wide. The force on the
+weld judges that strip. If the mesh still shows more than the yield strength there, the weld is not passed and the
+result names the place.
+
 ### Result pictures
 
 The coloured part in the app is a second place where a correct answer could be shown wrongly, so it has its

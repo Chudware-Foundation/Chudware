@@ -916,6 +916,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   // nodal peak there is clearly higher, show it separately with the reason.
   const double vmRawMpa = isStatic ? num("max_von_mises_raw_mpa", 0.0) : 0.0;
   const bool peakMasked = vmRawMpa > vmMpa * 1.05;
+  const auto reduction = sm.find("max_von_mises_reduction");
+  const bool atWelds = reduction != sm.end() && reduction->is_string() &&
+                       reduction->get<std::string>().find("weld") != std::string::npos;
   // Flow context for the verdict line: the inputs that frame the numbers
   // (speed, Reynolds), which the chips and the metric card do not repeat.
   std::string flowContext;
@@ -950,7 +953,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       chips.push_back({"Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
                        vmExceeds ? kit::Tone::Warn : kit::Tone::Neutral,
-                       peakMasked
+                       peakMasked && atWelds
+                           ? "Highest von Mises stress, leaving out the two element rings around fixed faces "
+                             "and the strip under each weld bead, where the stress depends on the mesh. Welds "
+                             "have their own check below. The color legend and 'Peak incl. weld lines' include "
+                             "those nodes, so they read higher."
+                       : peakMasked
                            ? "Highest von Mises stress, leaving out the two "
                              "element rings around fixed faces: an ideal clamp "
                              "makes the stress there depend on the mesh. The "
@@ -1075,8 +1083,13 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         kit::Tone::Warn);
 
   if (peakMasked)
-    kit::dimText("Peak stress excludes the two element rings beside fixed faces. "
-                 "The color scale and surface probes include them.");
+    kit::dimText(atWelds
+                     ? ("Peak stress and safety factor exclude the strip under each weld bead and the two "
+                        "element rings beside fixed faces. The mesh shows up to " +
+                        kit::fmtQuantity(vmRawMpa * u.stressFromMpa, stressU) + " there. Welds have their own check.")
+                           .c_str()
+                     : "Peak stress excludes the two element rings beside fixed faces. "
+                       "The color scale and surface probes include them.");
 
   drawResultAnalysis(st, s);
 
@@ -1101,9 +1114,13 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     // so the legend maximum never silently contradicts the headline.
     if (kit::cardBegin("metrics", "Key results", "results")) {
       if (peakMasked)
-        rowWithTip("fixtures", "Peak incl. fixtures",
+        rowWithTip("fixtures", atWelds ? "Peak incl. weld lines" : "Peak incl. fixtures",
                    stress("max_von_mises_raw_mpa"),
-                   "Highest nodal von Mises stress, including the nodes beside "
+                   atWelds
+                       ? "Highest nodal von Mises stress, including the nodes beside fixed faces and under weld "
+                         "beads; the color legend shows it. The bead is not in the mesh, so the stress at its "
+                         "line grows as the mesh gets finer."
+                       : "Highest nodal von Mises stress, including the nodes beside "
                    "fixed faces; the color legend shows it. The peak stress "
                    "chip leaves out two element rings there, where an ideal "
                    "clamp makes the stress depend on the mesh.");

@@ -88,6 +88,15 @@ static void contactJointsTick(AppState& st) {
         if (!item) shotScrollTo(label);
         return item && s.input.click(shotPoint(*item));
     };
+    // The results' cards carry no control to look for, so this goes by distance.
+    const auto scrolledTo = [&](float y) {
+        for (const auto& w : ui::audit::observedWindows())
+            if (w["window"].get_ref<const std::string&>().find("SimulationManager") != std::string::npos &&
+                w.value("scroll_y", 0.0f) >= y) return true;
+        if (pipingNow() - s.since > 8.0) return true;
+        shotScrollTo("Joint results", nullptr, true);
+        return false;
+    };
     const auto setup = [&] { return st.simManager->activeStudyDefinition(); };
     const auto count = [&](const char* key) {
         const auto study = setup();
@@ -239,16 +248,14 @@ static void contactJointsTick(AppState& st) {
         next(); return;
     case 18:
     case 38:
-        // On to the tables under the main numbers.
-        if (const auto* item = shotItem(weld ? "Welds" : "Bolts"); item || pipingNow() - s.since > 8.0) {
-            s.capture = s.dir + "/" + shot + "_tables.png";
-            next();
-        } else {
-            shotScrollTo(weld ? "Welds" : "Bolts", nullptr, true);
-        }
+        // On to the card under the main numbers, then to the notes at its end.
+        if (scrolledTo(300.0f)) { s.capture = s.dir + "/" + shot + "_tables.png"; next(); }
         return;
-    case 19: next(); return;
-    case 39: s.done = true; return;
+    case 19:
+    case 39:
+        if (scrolledTo(560.0f)) { s.capture = s.dir + "/" + shot + "_notes.png"; next(); }
+        return;
+    case 40: s.done = true; return;
     }
 }
 

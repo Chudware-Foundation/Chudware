@@ -1708,6 +1708,39 @@ double visit_selected_boundary_faces(const std::vector<double>& points,
     return total_area;
 }
 
+// Adds to each node of a flat face the integral of its shape function over the part of the face
+// that a bolt seat covers.
+void add_covered_area(const std::vector<double>& points, const BoundaryFacet& face, const BoltSeat& seat,
+                      std::vector<double>& w) {
+    const auto at = [&](int i) {
+        const double* p = &points[static_cast<size_t>(face.nodes[static_cast<size_t>(i)]) * 3];
+        const Eigen::Vector3d r = Eigen::Vector3d(p[0], p[1], p[2]) - seat.centre;
+        return Eigen::Vector3d(r - r.dot(seat.axis) * seat.axis);
+    };
+    const bool quadratic = face.node_count == 6;
+    for (int half = 0; half < (face.node_count == 4 ? 2 : 1); ++half) {
+        const int corner[3] = {0, 1 + half, 2 + half};
+        const Eigen::Vector3d a = at(corner[0]), b = at(corner[1]), c = at(corner[2]);
+        const double longest = std::max({(b - a).norm(), (c - b).norm(), (a - c).norm()});
+        if ((a + b + c).norm() / 3.0 - longest > seat.radius) continue;
+        const int cuts = std::clamp(static_cast<int>(std::ceil(longest / (0.05 * seat.radius))), 4, 400);
+        const double piece = 0.5 * (b - a).cross(c - a).norm() / (cuts * cuts);
+        for (int i = 0; i < cuts; ++i) {
+            for (int j = 0; j < 2 * (cuts - i) - 1; ++j) {  // upright and upside-down pieces in turn
+                const double third = (j % 2 ? 2.0 : 1.0) / 3.0;
+                const double r = (i + third) / cuts, s = (j / 2 + third) / cuts;
+                const double at_corner[3] = {1.0 - r - s, r, s};
+                if ((at_corner[0] * a + r * b + s * c).norm() > seat.radius) continue;
+                for (int k = 0; k < 3; ++k) {
+                    const double l = at_corner[k];
+                    w[static_cast<size_t>(face.nodes[static_cast<size_t>(corner[k])])] += piece * (quadratic ? l * (2.0 * l - 1.0) : l);
+                    if (quadratic) w[static_cast<size_t>(face.nodes[static_cast<size_t>(3 + k)])] += piece * 4.0 * l * at_corner[(k + 1) % 3];
+                }
+            }
+        }
+    }
+}
+
 // Accumulate the consistent boundary integral over every element face whose CORNER nodes
 // are ALL in `node_set`. For each loaded face it adds, per node:
 //   • node_w[i]   += ∫ N_i dA                  (scalar tributary, for the force split)
@@ -4801,10 +4834,14 @@ static nlohmann::json fea_run_static_impl(
                     {"error", "fea_static: the bolted parts do not touch, so there is nothing to clamp"},
                     {"notes", notes}};
     for (const BoltSpec& spec : bolt_specs) {
-        const auto face_weights = [&](const std::unordered_set<int>& nodes) {
+        const auto face_weights = [&](const std::unordered_set<int>& nodes, const BoltSeat* seat) {
             std::vector<double> w(points.size() / 3, 0.0), nw(points.size(), 0.0);
             std::string fold;
-            accumulate_face_weights(points, tets, nodes_per_elem, nodes, w, nw, fold);
+            if (seat)
+                visit_selected_boundary_faces<false>(points, tets, nodes_per_elem, nodes, fold,
+                                                     [&](const BoundaryFacet& f) { add_covered_area(points, f, *seat, w); });
+            else
+                accumulate_face_weights(points, tets, nodes_per_elem, nodes, w, nw, fold);
             return w;
         };
         std::string error;
@@ -5208,6 +5245,10 @@ static nlohmann::json fea_run_static_impl(
                         " (mm / N / MPa; fixed_nodes pins all 3 DOFs per entry, "
                         "roller_dofs pins one DOF node*3+axis)");
     }
+    if (!weld_specs.empty()) contact_solver_opts.weld_nodes = welds.under_beads();
+    const std::vector<int>& weld_nodes = contact_solver_opts.weld_nodes;
+    const char* masked_reduction = weld_nodes.empty() ? "node_averaged_excluding_fixture_ring2"
+                                                      : "node_averaged_excluding_fixture_ring2_and_weld_bead";
     FeaContactReport contact_report, tightened_report;
     json bolt_report;
     chudware::sim::FeaPlasticReport plastic_report;
@@ -5523,8 +5564,8 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(r.summary_excluded_nodes) + " of " +
             std::to_string(r.n_nodes) +
             " nodes inside the two element rings adjacent to ideal fixed "
-            "constraints (summary.max_von_mises_reduction = "
-            "node_averaged_excluding_fixture_ring2): reported peak " +
+            "constraints" + (weld_nodes.empty() ? "" : " and under weld beads") +
+            " (summary.max_von_mises_reduction = " + masked_reduction + "): reported peak " +
             std::to_string(r.max_von_mises_mpa) + " MPa, unmasked nodal peak " +
             std::to_string(r.max_von_mises_raw_mpa) +
             " MPa (summary.max_von_mises_raw_mpa). The full nodal field and the "
@@ -5551,6 +5592,7 @@ static nlohmann::json fea_run_static_impl(
             }
             if (nearest < 0 || d2 < best_d2) { best_d2 = d2; nearest = nid; }
         }
+        const bool under_bead = std::find(weld_nodes.begin(), weld_nodes.end(), r.max_von_mises_raw_node) != weld_nodes.end();
         const auto owner = nearest >= 0 ? fixture_of_node.find(nearest)
                                         : fixture_of_node.end();
         const std::string fixture_name =
@@ -5560,7 +5602,14 @@ static nlohmann::json fea_run_static_impl(
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
                       points[3 * peak], points[3 * peak + 1], points[3 * peak + 2]);
-        excluded_peak_warning =
+        if (under_bead)
+            excluded_peak_warning =
+                "peak excluded under a weld bead: the highest nodal von Mises in this solve is " +
+                std::to_string(r.max_von_mises_raw_mpa) + " MPa at " + at +
+                ", within one weld leg of a weld line. The bead is not in the mesh and the ties there make a peak that "
+                "grows as the mesh gets finer, so summary.max_von_mises_mpa (" + std::to_string(r.max_von_mises_mpa) +
+                " MPa) and min_fos leave that strip out. The welds result judges it by the force on the weld.";
+        else excluded_peak_warning =
             "peak excluded near fixtures: the highest nodal von Mises in this solve is " +
             std::to_string(r.max_von_mises_raw_mpa) + " MPa at node " +
             std::to_string(r.max_von_mises_raw_node) + " " + at + ", " +
@@ -5673,7 +5722,7 @@ static nlohmann::json fea_run_static_impl(
                   // masked von Mises number).
                   {"max_von_mises_reduction",
                    r.summary_excluded_nodes > 0
-                       ? "node_averaged_excluding_fixture_ring2"
+                       ? masked_reduction
                        : "node_averaged"},
                   {"max_von_mises_raw_mpa", round_nd(r.max_von_mises_raw_mpa, 4)},
                   {"min_fos_raw", round_nd(r.min_fos_raw, 4)},
@@ -5778,7 +5827,7 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
-        out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa);
+        out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] = kClosedFitNote;
     if (contact_enabled) {

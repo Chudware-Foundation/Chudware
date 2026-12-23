@@ -2129,6 +2129,24 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
                         (2.0 * std::log(5.0 * (c * t + 0.5 * d) / (c * t + 2.5 * d)));
     CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.2));
     CHECK(out["bolts"]["not_checked"].size() == 5);
+    // Bolt force over the washer's ring, 20 mm washer on an 11 mm hole at most.
+    CHECK(bolt["head_pressure_mpa"].get<double>() > bolt["bolt_force_n"].get<double>() / (3.1416 / 4 * (20 * 20 - 11 * 11)));
+}
+
+TEST_CASE("bolts: the stress under the head stays near the washer pressure, however fine the mesh") {
+    // The stiffness of a seat uses at most 150 of its nodes; 64 segments put more than that there.
+    for (const int segments : {32, 64}) {
+        const auto out = BoltedRings(segments).run(0, 0);
+        INFO(segments, " segments: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        const double pressure = out["bolts"]["bolts"][0]["head_pressure_mpa"].get<double>();
+        const auto& summary = out["summary"];
+        CHECK(summary["max_von_mises_mpa"].get<double>() < 1.3 * pressure);
+        CHECK(summary["max_von_mises_mpa"].get<double>() > 0.6 * pressure);
+        // Nothing beside a bolt is left out of the peak.
+        CHECK(summary["max_von_mises_raw_mpa"].get<double>() < 1.3 * pressure);
+        CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2");
+    }
 }
 
 TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
@@ -2289,6 +2307,32 @@ TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
         CHECK(out["welds"]["verdict"] == "pass");
         CHECK(out["material_id"].empty() == false);
     }
+}
+
+TEST_CASE("welds: a rib welded on both sides is not judged on the peak at the other weld") {
+    // 500 N at 30 mm bends the 6 x 40 mm rib to 500 x 30 / (40 x 6^2 / 6) = 62.5 MPa at the plate.
+    // The first row beside each weld is skipped, so the stress judged is a little less than that.
+    for (const int across : {4, 6}) {
+        const auto out = welded_rib(across, 500, 0, kMildSteel);
+        INFO(across, " elements across: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        for (const auto& w : out["welds"]["welds"]) {
+            CHECK(w["beside_stress_mpa"].get<double>() < 1.1 * 62.5);
+            CHECK(w["beside_stress_mpa"].get<double>() > 0.5 * 62.5);
+        }
+        const auto& summary = out["summary"];
+        CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_and_weld_bead");
+        CHECK(summary["max_von_mises_mpa"].get<double>() < 1.25 * 62.5);
+        CHECK(summary["max_von_mises_raw_mpa"].get<double>() >= summary["max_von_mises_mpa"].get<double>());
+    }
+}
+
+TEST_CASE("welds: one linear element through the rib is too few for a pass") {
+    const auto out = welded_rib(1, 500, 0, kMildSteel);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] != "pass");
+    CHECK(out["welds"]["warnings"].dump().find("one element through") != std::string::npos);
 }
 
 TEST_CASE("welds: in parts modelled as one piece only the metal beside the weld is judged") {
