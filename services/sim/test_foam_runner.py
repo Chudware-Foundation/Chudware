@@ -9,6 +9,7 @@ tools/foam_validation.py (opt-in, needs OpenFOAM).
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -260,11 +261,8 @@ def test_parallel_runs_use_the_mpi_setup_installed(tmp_path, monkeypatch):
     assert lines == [f"{mpi}/mpirun|{tmp_path}|-np 2 simpleFoam -parallel"]
 
 
-@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
-def test_the_openfoam_setup_installed_solves_an_exact_flow_on_two_processes(tmp_path, monkeypatch):
-    """The real program from the tools folder, started with its own MPI, not the computer's."""
-    from services.sim import foam_check, foam_case
-
+def _setups_copy(tmp_path, monkeypatch) -> Path:
+    """Chudware's own OpenFOAM package in the tools folder of this test, or skip."""
     # Tests get an empty data folder, so the package is linked into it from where it really is:
     # the folder named by CHUDWARE_OPENFOAM, or the one setup fills for this user.
     named = os.environ.get("CHUDWARE_OPENFOAM")
@@ -276,23 +274,71 @@ def test_the_openfoam_setup_installed_solves_an_exact_flow_on_two_processes(tmp_
     root.symlink_to(package)
     monkeypatch.setattr(fr, "tools_root", lambda: root.parent)
     monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
+    return root
+
+
+def _solve_exact_flow(runner, case: Path, on_line) -> None:
+    from services.sim import foam_check, foam_case
+
+    case.mkdir()
+    foam_check._write_case(case, "simpleFoam")
+    foam_case._write_decompose(case, 2)
+    runner.run(str(case), "blockMesh")
+    runner.run(str(case), "decomposePar")
+    runner.run(str(case), "simpleFoam", np=2, on_line=on_line)
+    runner.run(str(case), "reconstructPar")
+    assert foam_check._mean_speeds(case) == pytest.approx(
+        [foam_check.EXACT_MEAN] * len(foam_check.CASES), rel=foam_check.TOLERANCE)
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_the_openfoam_setup_installed_solves_an_exact_flow_on_two_processes(tmp_path, monkeypatch):
+    """The real program from the tools folder, started with its own MPI, not the computer's."""
+    root = _setups_copy(tmp_path, monkeypatch)
     runner = fr.LinuxRunner()
     assert runner.available() and runner._bashrc == str(root / "OpenFOAM-v2412/etc/bashrc")
     launcher = subprocess.run(["bash", "-c", runner._setup() + "command -v mpirun"],
                               capture_output=True, text=True).stdout.strip()
     assert Path(launcher).resolve().is_relative_to((root / "ThirdParty-v2412").resolve())
 
-    case, lines = str(tmp_path / "case"), []
-    (tmp_path / "case").mkdir()
-    foam_check._write_case(tmp_path / "case", "simpleFoam")
-    foam_case._write_decompose(tmp_path / "case", 2)
-    runner.run(case, "blockMesh")
-    runner.run(case, "decomposePar")
-    runner.run(case, "simpleFoam", np=2, on_line=lines.append)
-    runner.run(case, "reconstructPar")
+    lines: list[str] = []
+    _solve_exact_flow(runner, tmp_path / "case", lines.append)
     assert any(line.split() == ["nProcs", ":", "2"] for line in lines)
-    assert foam_check._mean_speeds(tmp_path / "case") == pytest.approx(
-        [foam_check.EXACT_MEAN] * len(foam_check.CASES), rel=foam_check.TOLERANCE)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_openfoam_does_not_load_the_packaged_apps_libraries(tmp_path, monkeypatch):
+    """The app's launcher puts its own libraries first on LD_LIBRARY_PATH. Here its C++ runtime is
+    not even a library, so a solver that looks there cannot start; libgcc_s is a good copy, which
+    would load without a sound."""
+    from services import packaged
+
+    _setups_copy(tmp_path, monkeypatch)
+    runtime = tmp_path / "app/usr/lib/cxxrt-99"
+    runtime.mkdir(parents=True)
+    (runtime / "libstdc++.so.6").write_bytes(b"not a library")
+    system = next(Path(d) / "libgcc_s.so.1" for d in ("/lib64", "/lib/x86_64-linux-gnu", "/usr/lib")
+                  if (Path(d) / "libgcc_s.so.1").is_file())
+    shutil.copy(system, runtime)
+    monkeypatch.setattr(packaged, "payload_dir", lambda: tmp_path / "app/usr/bin")
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{runtime}:{runtime.parent}:/the/users/own")
+    case, loaded = tmp_path / "case", {}
+
+    def look(line: str) -> None:
+        if loaded or not line.startswith("Time = "):
+            return
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                if (process / "comm").read_text().strip() == "simpleFoam" and \
+                        (process / "cwd").resolve() == case.resolve():
+                    loaded[process.name] = (process / "maps").read_text()
+            except OSError:
+                pass                            # another user's process, or one that just ended
+
+    _solve_exact_flow(fr.LinuxRunner(), case, look)
+    assert len(loaded) == 2
+    for maps in loaded.values():
+        assert "libgcc_s" in maps and str(tmp_path / "app") not in maps
 
 
 @pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
