@@ -422,13 +422,26 @@ def _fastener_row(cid, meta, faces, position, thread_requirements):
                 or not _positive(p.get('hole_position_mm')) or not _positive(p.get('hole_mmc_mm'))
                 or not _positive(p.get('fastener_mmc_mm'))):
             raise ValueError('position_tolerances requires joint, hole_position_mm, hole_mmc_mm and fastener_mmc_mm')
-        # ASME position zones are diametral; floating assumes equal zones for two members.
-        h = p['hole_mmc_mm']
-        allowance = (h - p['fastener_mmc_mm']) / (2 if p['joint'] == 'floating' else 1)
-        checks.append({'check': 'position_tolerance', 'status': 'pass' if p['hole_position_mm'] <= allowance else 'fail',
-                       'joint': p['joint'], 'specified_diametral_zone_mm': p['hole_position_mm'],
-                       'maximum_diametral_zone_mm': allowance,
-                       'basis': 'ASME Y14.5 fixed H−F; equal floating zones (H−F)/2 at supplied MMC; no bonus or datum shift'})
+        # Position zones are diametral. A floating fastener clears both holes, so each part may use
+        # all of H-F; a fixed one is located by the tapped or pressed hole, so the two parts share it.
+        h, f = p['hole_mmc_mm'], p['fastener_mmc_mm']
+        fixed = p['joint'] == 'fixed'
+        allowance = (h - f) / (2 if fixed else 1)
+        passed = p['hole_position_mm'] <= allowance
+        rule = '(H-F)/2 per part, equal zones on the clearance and the tapped hole' if fixed else 'H-F per part'
+        check = {'check': 'position_tolerance', 'status': 'pass' if passed else 'fail',
+                 'joint': p['joint'], 'specified_diametral_zone_mm': p['hole_position_mm'],
+                 'maximum_diametral_zone_mm': allowance,
+                 'reason': f"{p['joint']} fastener: {rule} = {allowance:g} mm; the hole is given "
+                           f"{p['hole_position_mm']:g} mm.",
+                 'basis': f'ASME Y14.5 nonmandatory Appendix B, {p["joint"]} fastener: {rule}, H and F at '
+                          'maximum material condition; no bonus or datum shift'}
+        if fixed:
+            check['assumption'] = (
+                'The tapped or pressed hole has the same zone, with a projected tolerance zone at least as '
+                'tall as the part the fastener passes through. Without it a leaning fastener can still '
+                'interfere, and this check does not cover that.')
+        checks.append(check)
     else:
         checks.append(_unknown('position_tolerance', 'Joint type and specified diametral position zones are not supplied.'))
     row['status'] = _status(checks)
@@ -513,7 +526,9 @@ def register_fastener_tools(mcp):
                        thread_requirements: Optional[dict] = None) -> str:
         """Discover placed standard screws and screen their current coaxial geometry.
         position_tolerances maps component IDs to {joint: fixed|floating,
-        hole_position_mm, hole_mmc_mm, fastener_mmc_mm}; values are diametral.
+        hole_position_mm, hole_mmc_mm, fastener_mmc_mm}; values are diametral. The limit
+        is H-F per part for floating and (H-F)/2 for fixed, which also needs a projected
+        tolerance zone on the tapped hole.
         Missing evidence is not_evaluated.
         thread_requirements maps screw IDs to {receiving_component, material_id,
         grade, pitch_mm}; material_id is a real services/sim/materials.json key.

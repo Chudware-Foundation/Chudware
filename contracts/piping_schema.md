@@ -473,3 +473,60 @@ absolute zero, gas outlet Mach above 0.3 or choked, elbow angle mismatch. Solve,
 edit: two pipe sizes meeting with no reducer. BOM: corners and joints with no elbow
 fitting, elbow angle mismatch, fittings without catalogued dimensions. Edit: a refused
 elbow angle, a run crossing a joint without connecting.
+
+### 9.6 Losses, fluids, gas and code checks (appended 2026-12-22)
+
+This section corrects §3 and §9.1-9.5 where they differ. All new keys are optional.
+
+**Runs.** `roughness_mm` (number >= 0 or null) replaces the roughness of the run's material.
+
+**Check valves.** `params.flow_direction` is `"a_to_b"` or `"b_to_a"` along the owner run's
+path. With it the valve shuts against reverse flow and the link carries
+`check_valve: "open"|"closed"`. Without it the valve is only a loss and a warning says so.
+
+**Tees.** A tee whose three legs meet at one node without a boundary flow, and that has no
+`k_model`, `k_model_run` or `k_model_branch`, loses pressure by the solved flow split: Crane
+TP-410 (2009) for combining and dividing flow, a momentum balance where both through legs feed
+the branch, and `1 + 0.3 (v/vc)^2` where the branch feeds both. K may be negative. Within 10 %
+of a leg changing direction the two neighbouring cases are interpolated. Other tees keep
+`20 fT` / `60 fT`. `piping_fitting_k` lists the losses under `by_flow_split`.
+
+**Laminar losses.** Valves and tees gain Hooper's `K1/Re` below Re 2100, fading out by 4000.
+
+**Fluids.** Water is IAPWS-IF97 region 1 with IAPWS viscosity, 0-350 °C and up to 100 MPa.
+Gases use Lee-Kesler `Z` and dense-gas viscosity, 200-1000 K and up to 10 times the critical
+pressure. A state that is not liquid water, or not a gas, is refused. Gas replies carry `Z`.
+
+**Gas.** Links solve the isothermal flow equation with the acceleration term, height and `Z`.
+They gain `choked`, `exit_pressure_abs_kpa` and `Z`; `outlet_mach` never exceeds 1. A demand
+above the choked flow returns `ok:false`.
+
+**Pumps.** Past its last point a curve continues along its last segment, with a warning.
+`speed_ratio` also applies to a curve given as an object.
+
+**Solve reply.** Links gain `dynamic_pressure_kpa`; the result gains `assumptions`. New
+warnings: static pressure below vapour pressure (nodes and high points), pump past its curve or
+run backwards, viscous liquid in a pump, Re 2100-4000, a gas-like fluid solved as a liquid.
+
+**Spec check.** Without `joint_factor`, E is 1.0 for A106-B, 0.85 for A53-B and A333-6 and 0.80
+for A312, and `design.joint_factor` is null. Each run reports its `joint_factor`. A wall needing
+`t >= D/6` or `P/SE > 0.385` does not pass, nor does a run
+below its material's Table A-1 minimum temperature. `not_checked` lists what the check leaves out.
+
+**Vessel.** Formed heads keep corroded `t/L >= 0.002`; `heads.t_thin_head_mm` is that thickness.
+
+### 9.7 Viscous pumps, tee estimates and joint factor (appended 2026-12-22)
+
+- **Viscous liquid.** `piping_operating_point` and each `piping_solve` pump accept `bep:{flow_m3h,
+  head_m, speed_rpm, stages?}`, the water best-efficiency point at the curve's measured speed. The
+  curve is then derated by ANSI/HI 9.6.7 and the reply carries `viscosity_correction:{method,
+  viscosity_cst, B, c_q, c_h_bep, c_eta}`. B of 40 or more is refused.
+- **Tees.** A warning states the possible error where the loss has no published split-dependent
+  value: a branch feeding both runs, and a tee at a boundary node or a crossing. The single-run
+  estimate (`run_loss_1d`) returns the same in `warnings`.
+- **Solving.** A network on which Newton's method circles is marched in time to its steady state.
+- **Editing.** `add_run` and `piping_route` accept `roughness_mm` (mm, or null for the material's
+  clean value).
+- **Joint factor.** The app writes `spec_inputs.joint_factor` as null for "by material", or a number
+  with `joint_factor_set: true` for a chosen one. 1.0 without that flag was written by an app whose
+  default was 1.0; it is read as "by material".

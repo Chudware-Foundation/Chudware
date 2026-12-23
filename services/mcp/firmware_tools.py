@@ -981,8 +981,7 @@ def register_firmware_tools(mcp) -> None:
 
         FlashResult fields: ``{success, output, returncode, cmd, ms}``. ``success=False``
         with a descriptive ``output`` when avrdude is absent — never an error envelope.
-        Chudware's setup installs it on Windows; elsewhere ``sudo dnf install avrdude`` /
-        ``sudo apt install avrdude``.
+        Chudware's setup installs it.
 
         [~] Live flash requires a connected AVR programmer.
         """

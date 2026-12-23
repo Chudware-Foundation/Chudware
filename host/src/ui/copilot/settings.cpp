@@ -6,6 +6,7 @@
 #include "../web_capabilities.h"    // ui::webGapReason — subscription sign-in is not a web path
 #include "../omp_descriptors.h" // ui::parseOmp* — Omp worker payload parsing
 #include "../settings_modal.h"       // SettingsRoute deep links
+#include "agent/egress.h"
 #ifdef __EMSCRIPTEN__
 #include "core/jobs.h"
 #endif
@@ -336,7 +337,7 @@ bool drawFreeAiProviderCard(AppState& st) {
     dimText("Aggregates free tiers from ~28 cloud AI providers behind one OpenAI-compatible "
             "endpoint + one unified key. Runs on YOUR machine (or a box you control) and "
             "forwards requests to real cloud providers over the internet \xe2\x80\x94 blocked "
-            "in Offline (ITAR) mode regardless of how local its own endpoint looks.");
+            "in Offline mode regardless of how local its own endpoint looks.");
     if (active) {
         ImGui::TextUnformatted("Router endpoint (base URL)");
         ImGui::SetNextItemWidth(-1);
@@ -464,7 +465,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         // A preset bundles the service base URL + model id; credentials edited below.
         ImGui::TextUnformatted("Service / model preset");
         dimText("OpenRouter (one key, many models — paid hub), Alibaba Cloud (DashScope) Qwen, "
-                "and the official DeepSeek API. CLOUD providers — Offline (ITAR) mode refuses them.");
+                "and the official DeepSeek API. CLOUD providers — Offline mode refuses them.");
         const auto& cps = ui::cloudPresets();
         std::vector<const char*> plabels;
         plabels.push_back("(choose a preset\xe2\x80\xa6)");
@@ -573,7 +574,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         // base URL; the weights must already be loaded in the local server.
         if (!useGguf) {
             ImGui::TextUnformatted("Quick preset");
-            dimText("Open-weight, self-hostable models recommended for the copilot (ITAR-safe). "
+            dimText("Open-weight, self-hostable models recommended for the copilot. "
                     "Fills the model id, vision flag, and a default base URL. The weights must "
                     "already be loaded in your local server.");
             const auto& presets = ui::localPresets();
@@ -1059,12 +1060,11 @@ void drawAISettingsBody(AppState& st, bool busy) {
     // so the control keeps most of the row), control right. Small enumerations are kit segmented
     // controls; when the remainder cannot hold every segment unelided the control drops under its
     // caption at full width — decided per row from the measured need. Segments are equal width,
-    // so a narrow column can still be too small for {"Off","Option","Encourage","Require"} even at
+    // so a narrow column can still be too small for the Project memory choices even at
     // full width; then the row becomes a full-width combo under its caption (popup bounded by
     // kit::constrainNextComboPopup, so it never grows past its frame or flips left). An option
     // name is never elided.
-    static const char* kRowLabels[] = {"Plan", "Task list", "Subagents", "Advisor",
-                                       "Max nesting", "Project memory"};
+    static const char* kRowLabels[] = {"Max nesting", "Project memory"};
     float labelCol = 0.0f;
     for (const char* l : kRowLabels) labelCol = std::max(labelCol, ImGui::CalcTextSize(l).x);
     auto segRow = [&](const char* id, const char* label, const char* tip,
@@ -1115,38 +1115,20 @@ void drawAISettingsBody(AppState& st, bool busy) {
         return ui::kit::checkbox(id, label, v, tip);
     };
 
-    // ---- Autonomy ----
-    if (ui::kit::cardBegin("q_card_autonomy", "Autonomy", "ai_panel")) {
-        static const char* kPrefLabels[] = {"Off", "Option", "Encourage", "Require"};
-        auto prefRow = [&](const char* label, const char* id, const char* tip, int* pref) {
-            int v = (*pref < 0 || *pref > 3) ? 0 : *pref;
-            if (segRow(id, label, tip, kPrefLabels, 4, &v)) {
-                *pref = v;
-                if (pref == &s.planPreference) s.planMode = (v != 0);
-                changed = true;
-            }
-        };
-        prefRow("Plan", "##q_plan_pref", "Plan preference", &s.planPreference);
-        prefRow("Task list", "##q_tasklist_pref", "Task list preference",
-                &s.taskListPreference);
-        prefRow("Subagents", "##q_sub_pref", "Subagent preference", &s.subagentPreference);
-        prefRow("Advisor", "##q_adv_pref", "Advisor preference", &s.advisorPreference);
-        if (ui::kit::checkbox("q_proactive", "Proactive advisor", &s.proactiveAdvisor,
-                              "Opt-in mid-run guidance on failures. Cheap notes by default; "
-                              "rare short advisor call only on severe streaks."))
-            changed = true;
-    }
-    ui::kit::cardEnd();
-    ui::kit::gapRow();
-
     // ---- Session ----
     if (ui::kit::cardBegin("q_card_session", "Session", "activity")) {
         if (checkFlow(true, "q_vision", "Vision", &s.vision,
                       "Send viewport screenshots so the model can see the part."))
             changed = true;
-        if (checkFlow(false, "q_offline", "Offline (local only)", &s.offlineMode,
-                      "Refuse any cloud provider; only a local endpoint is used."))
+        const bool forced = chudware::agent::machine_network_locked();
+        bool offline = forced || s.offlineMode;
+        if (checkFlow(false, "q_offline", "Offline (local only)", &offline,
+                      forced ? "Set by your organization: Chudware contacts this computer only."
+                             : "Contact this computer only: local models, no updates, downloads "
+                               "or web pages. Restart Chudware after changing it.") && !forced) {
+            s.offlineMode = offline;
             changed = true;
+        }
         checkFlow(false, "q_thoughts", "Show thoughts", &gShowThinking,
                   "Show the assistant's reasoning inline (this session only).");
     }

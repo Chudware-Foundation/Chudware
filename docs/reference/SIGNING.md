@@ -58,8 +58,9 @@ GitHub secrets cannot be read back.
 Clients only trust keys compiled into them, so rotation takes two releases:
 
 1. Add the new public key under a new id (for example `release-ci-v2`) to
-   `core/security/release_keys.h` and to `RELEASE_PUBLIC_KEYS` in
-   `packaging/github_release_manifest.py`. Release that build, signed with the
+   `core/security/release_keys.h`, to `RELEASE_PUBLIC_KEYS` in
+   `packaging/github_release_manifest.py` and to `release_public_key` in
+   `packaging/linux/install.sh`. Release that build, signed with the
    old key.
 2. Once users have updated, replace the secret, set `CHUDWARE_RELEASE_KEY_ID`
    and `CHUDWARE_RELEASE_PUBLIC_KEY` in `.github/workflows/release.yml` to the
@@ -257,5 +258,23 @@ spctl --assess --type execute --verbose=4 Chudware.app
 ## Linux
 
 AppImage, `.deb` and `.rpm` packages are not GPG-signed. Their integrity comes
-from `SHA256SUMS`, from the signed update manifest for the AppImage, and from
-the signed payload manifest that `chudware-hostd` verifies at startup.
+from `SHA256SUMS`, which `SHA256SUMS.sig` signs with the Ed25519 release key, from
+the signed update manifest for the AppImage, and from the signed payload manifest
+that `chudware-hostd` verifies at startup. `install.sh` checks these signatures
+against the keys pinned in it.
+
+To check a release by hand, on any platform with OpenSSL 3, save the public key
+and verify the list, then the files:
+
+```bash
+cat > chudware-release.pem <<'PEM'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA10NNxn9NbhHNTIztm167zPLhR3tZSdUtdoW2ykOgEPY=
+-----END PUBLIC KEY-----
+PEM
+openssl pkeyutl -verify -pubin -inkey chudware-release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The key is `release-ci-v1` from `core/security/release_keys.h`. Releases up to 0.3.10
+have no `SHA256SUMS.sig`.

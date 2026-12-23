@@ -249,6 +249,7 @@ std::string resolve_source_path(const std::string& path, const std::string& base
     const auto base = std::filesystem::u8path(base_dir);
     const auto found = chudware::util::resolveStoredRef(path, base);
     if (found.found || !found.path.empty()) return native_policy::path_utf8(found.path);
+    if (chudware::util::networkRefRefused(path, base)) return path;  // callers do not open it
     return native_policy::path_utf8(p.is_absolute() ? p : (base / p).lexically_normal());
 }
 
@@ -1070,7 +1071,8 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                                                      const std::string& base_dir) {
     // A relative desktop source needs a document/project base. In a rooted cell
     // the configured workspace supplies that base without consulting process cwd.
-    if (std::filesystem::u8path(path).is_relative() && base_dir.empty() && !native_policy::rooted())
+    const bool rooted = native_policy::rooted();
+    if (std::filesystem::u8path(path).is_relative() && base_dir.empty() && !rooted)
         throw OpError("component_source_unresolved",
                       "component source '" + path + "' is a relative path. The assembly has "
                       "no file and no project folder to resolve it. Give an absolute path, "
@@ -1078,6 +1080,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                       {{"path", path}, {"reason", "no base folder"}});
     // Preserve the caller's directory when resolving a symlinked assembly's
     // relative children. Canonical identity is only for cycle detection.
+    const std::string resolved = resolve_source_path(path, base_dir);
+    if (!rooted && chudware::util::networkRefRefused(resolved, std::filesystem::u8path(base_dir)))
+        throw OpError("component_source_refused", chudware::util::networkRefMessage(path),
+                      {{"path", path}, {"reason", "network path"}});
     const std::string abspath = absolute_source_path(path, base_dir);
     const std::string canonical = canonical_component_path(abspath);
     const auto live = native_policy::recomputing_cache ? nullptr : current_assembly_source(canonical);
@@ -2486,8 +2492,8 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     // live for this call only: every call still observes the files on disk afresh.
     std::map<std::string, json> stat_rows;
     auto append_path = [&](const std::string& source_path) {
-        if (source_path.empty()) {
-            // Keep a row for a component without a file source; compilation will
+        if (source_path.empty() || chudware::util::networkRefRefused(source_path, root)) {
+            // Keep a row for a component without a readable file source; compilation will
             // report the component failure while retaining other components' geometry.
             fp.push_back({{"path", ""}, {"size", 0}, {"mtime", 0}});
             return;
@@ -3055,6 +3061,10 @@ std::vector<std::string> component_pick_owners(const json& asm_doc, const std::s
             if (c.is_object() && c.value("id", std::string()) == cid)
                 path = component_load_path(c, base_dir, assembly_project_root(asm_doc, base_dir));
     if (path.empty()) return out;
+    if (!native_policy::rooted() && chudware::util::networkRefRefused(
+                                        resolve_source_path(path, base_dir),
+                                        std::filesystem::u8path(base_dir)))
+        return out;
     try {
         const std::string abspath = absolute_source_path(path, base_dir);
         const std::string low = lower(abspath);

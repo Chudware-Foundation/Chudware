@@ -58,8 +58,7 @@ def _research_ingest(
             "ok": False,
             "reason": "backend_not_provisioned",
             "hint": ("services.vision.research_ingest failed to import" + detail
-                     + "; the Chudware services runtime is incomplete — reprovision it "
-                       "(scripts/provision_venv.sh)"),
+                     + "; the Chudware services runtime is incomplete — reinstall Chudware"),
         }
     session_root = _session_path(session_id)
     try:

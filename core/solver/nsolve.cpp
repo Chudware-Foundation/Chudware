@@ -3,8 +3,11 @@
 // augmented Jacobian to avoid squaring an assembly's condition number.
 #include "nsolve.h"
 
+#include "row_space.h"
+
 #include <Eigen/Cholesky>
 #include <Eigen/QR>
+#include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 #include <Eigen/SparseQR>
 
@@ -193,6 +196,29 @@ std::vector<int> dependent_rows_colpiv(const Eigen::MatrixXd& J, int rank, doubl
     for (int ri = 0; ri < m; ++ri)
         if (!indep[static_cast<size_t>(ri)]) dep.push_back(ri);
     return dep;
+}
+
+// The step nearest to `g`, measured with the weights 1 / winv, that `J` does not oppose to
+// first order. nullopt when only the singular values can tell the rows of J apart.
+std::optional<Eigen::VectorXd> step_along(const Eigen::MatrixXd& J, const Eigen::VectorXd& g,
+                                          const Eigen::VectorXd& winv) {
+    const auto rows = RowSpace::of(J, 1e-7);
+    if (!rows) return std::nullopt;
+    if (rows->rank() == 0) return g;
+    std::vector<Eigen::Triplet<double>> entries;
+    for (int c = 0; c < J.cols(); ++c)
+        for (int k = 0; k < rows->rank(); ++k)
+            if (const double value = J(rows->independent()[k], c)) entries.emplace_back(k, c, value);
+    Eigen::SparseMatrix<double> A(rows->rank(), J.cols());
+    A.setFromTriplets(entries.begin(), entries.end());
+    const Eigen::SparseMatrix<double> weighted = winv.asDiagonal() * A.transpose();
+    const Eigen::SparseMatrix<double> M = A * weighted;
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(M);
+    if (ldlt.info() != Eigen::Success) return std::nullopt;
+    Eigen::VectorXd s = g;
+    for (int pass = 0; pass < 3; ++pass) s -= weighted * ldlt.solve(A * s);  // refined twice
+    if (!s.allFinite() || max_abs(A * s) > 1e-9 * max_abs(g)) return std::nullopt;
+    return s;
 }
 
 }  // namespace
@@ -632,22 +658,27 @@ Result System::drag_solve(Eigen::VectorXd x, double tol, int max_iter,
         if (max_abs(g) < 1e-12) break;
 
         Eigen::MatrixXd Jh = jacobian_of(hard, x);                  // (m, n)
-        // KKT-Schur: (Jh W^-1 Jh^T) lam = Jh g ;  s = g - W^-1 Jh^T lam.
-        Eigen::MatrixXd M = Jh * winv.asDiagonal() * Jh.transpose();
-        Eigen::VectorXd rhs = Jh * g;
-        Eigen::MatrixXd Meps = M;
-        Meps.diagonal().array() += 1e-12;
-        Eigen::VectorXd lam_k;
-        {
-            Eigen::LDLT<Eigen::MatrixXd> ldlt(Meps);
-            if (ldlt.info() == Eigen::Success) {
-                lam_k = ldlt.solve(rhs);
-                if (!lam_k.allFinite()) lam_k = lstsq(M, rhs);
-            } else {
-                lam_k = lstsq(M, rhs);
+        std::optional<Eigen::VectorXd> along;
+        if (n_vars() >= RowSpace::kLarge) along = step_along(Jh, g, winv);
+        if (!along) {
+            // KKT-Schur: (Jh W^-1 Jh^T) lam = Jh g ;  s = g - W^-1 Jh^T lam.
+            Eigen::MatrixXd M = Jh * winv.asDiagonal() * Jh.transpose();
+            Eigen::VectorXd rhs = Jh * g;
+            Eigen::MatrixXd Meps = M;
+            Meps.diagonal().array() += 1e-12;
+            Eigen::VectorXd lam_k;
+            {
+                Eigen::LDLT<Eigen::MatrixXd> ldlt(Meps);
+                if (ldlt.info() == Eigen::Success) {
+                    lam_k = ldlt.solve(rhs);
+                    if (!lam_k.allFinite()) lam_k = lstsq(M, rhs);
+                } else {
+                    lam_k = lstsq(M, rhs);
+                }
             }
+            along = g - winv.cwiseProduct(Jh.transpose() * lam_k);
         }
-        Eigen::VectorXd s = g - winv.cwiseProduct(Jh.transpose() * lam_k);
+        const Eigen::VectorXd& s = *along;
         if (!s.allFinite() || max_abs(s) < 1e-12) break;
 
         // Manifold line search: take the step, re-project, accept only on improvement.
@@ -724,7 +755,10 @@ Eigen::MatrixXd System::real_jacobian(const Eigen::VectorXd& x) {
 int System::degrees_of_freedom(const Eigen::VectorXd& x, double tol) {
     if (x.size() != n_vars())
         throw std::invalid_argument("degrees_of_freedom: x has wrong number of entries");
-    return n_vars() - numeric_rank(real_jacobian(x), tol);
+    const Eigen::MatrixXd J = real_jacobian(x);
+    if (n_vars() >= RowSpace::kLarge)
+        if (const auto rows = RowSpace::of(J, tol)) return n_vars() - rows->rank();
+    return n_vars() - numeric_rank(J, tol);
 }
 
 Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
@@ -762,12 +796,15 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
         row += b->m;
     }
 
-    const int rank = numeric_rank(J, tol);
+    std::optional<RowSpace> rows;
+    if (n >= RowSpace::kLarge) rows = RowSpace::of(J, tol);
+    const int rank = rows ? rows->rank() : numeric_rank(J, tol);
     const int dof = n - rank;
     // Interactive analyze uses a single ColPivQR attribution; the
     // exact path keeps the chronological growing-QR walk for oracle parity.
-    std::vector<int> redundant = interactive_ ? dependent_rows_colpiv(J, rank, tol)
-                                              : dependent_rows(J, rank, tol);
+    std::vector<int> redundant = rows         ? rows->dependent()
+                                 : interactive_ ? dependent_rows_colpiv(J, rank, tol)
+                                                : dependent_rows(J, rank, tol);
 
     // Which constraints does each dependent row duplicate or contradict? Express the row in
     // the basis of independent rows (unique, since that basis has full row rank); the basis
@@ -784,14 +821,22 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
         for (int k = 0; k < m_total; ++k)
             if (!dependent[static_cast<size_t>(k)]) basis.push_back(k);
         if (!basis.empty()) {
-            Eigen::MatrixXd basis_t(n, static_cast<int>(basis.size()));
-            for (size_t c = 0; c < basis.size(); ++c)
-                basis_t.col(static_cast<int>(c)) = J.row(basis[c]).transpose();
-            Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(basis_t);
+            std::optional<Eigen::ColPivHouseholderQR<Eigen::MatrixXd>> qr;
+            const auto combination = [&](const Eigen::VectorXd& dependent_row) -> Eigen::VectorXd {
+                if (rows)
+                    if (auto coef = rows->combination(dependent_row)) return *coef;
+                if (!qr) {
+                    Eigen::MatrixXd basis_t(n, static_cast<int>(basis.size()));
+                    for (size_t c = 0; c < basis.size(); ++c)
+                        basis_t.col(static_cast<int>(c)) = J.row(basis[c]).transpose();
+                    qr.emplace(basis_t);
+                }
+                return qr->solve(dependent_row);
+            };
             int column = 0;
             for (int ri : redundant) {
                 const std::string& tag = row_tag[ri];
-                const Eigen::VectorXd coef = qr.solve(J.row(ri).transpose());
+                const Eigen::VectorXd coef = combination(J.row(ri).transpose());
                 for (size_t c = 0; c < basis.size(); ++c)
                     cancels(basis[c], column) = -coef(static_cast<int>(c));
                 ++column;

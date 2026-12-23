@@ -1155,7 +1155,7 @@
     "unified_unf": {
       "#4-48":    {"tap_drill_in": 0.0935, "tap_drill_mm": 2.37,  "pct_thread": 75},
       "#6-40":    {"tap_drill_in": 0.1130, "tap_drill_mm": 2.87,  "pct_thread": 75},
-      "#8-36":    {"tap_drill_in": 0.1440, "tap_drill_mm": 3.66,  "pct_thread": 75},
+      "#8-36":    {"tap_drill_in": 0.136, "tap_drill_mm": 3.45,  "pct_thread": 75},
       "#10-32":   {"tap_drill_in": 0.1590, "tap_drill_mm": 4.04,  "pct_thread": 75},
       "1/4-28":   {"tap_drill_in": 0.2130, "tap_drill_mm": 5.41,  "pct_thread": 75},
       "5/16-24":  {"tap_drill_in": 0.2720, "tap_drill_mm": 6.91,  "pct_thread": 75},

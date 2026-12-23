@@ -596,6 +596,7 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
                                    {"max_disp_mm", p.maxDispMm}, {"global_eta", p.globalEta}});
     }
   }
+  if (!s.warnings.empty()) result["warnings"] = s.warnings;
   if (!s.solverNotes.empty()) result["solver_notes"] = s.solverNotes;
   sim::exportReport(st, study, result, probes, plots);
 }
@@ -1393,6 +1394,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.cpMax = p.cpMax;
           s.vmaxMps = p.vmaxMps;
           s.flowFields = p.flowFields;
+          s.warnings = p.warnings;
           s.solverNotes = p.solverNotes;
           if (!p.summary.empty())
             s.summary = p.summary;

@@ -19,6 +19,10 @@
 //      base folder itself, so an unrelated file of the same name higher up never wins.
 // A case-insensitive match is taken only when exactly one entry matches.
 //
+// Opening a network path makes Windows sign in to the server it names, so a reference to a
+// share or a device is not looked at (steps 1-2) unless the referring document is on that
+// same share, or the user opened a file from it in this process (networkRefRefused).
+//
 // Header-only: the kernel (open/load/inspect) and the GUI explorer thumbnails share it.
 #pragma once
 
@@ -26,6 +30,8 @@
 #include <cctype>
 #include <cwctype>
 #include <filesystem>
+#include <mutex>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -109,6 +115,76 @@ inline std::filesystem::path storedRefHere(const StoredRef& ref, const std::file
     }
     for (const auto& part : ref.parts) out /= fs::u8path(part);
     return out.lexically_normal();
+}
+
+// The "server/share" a path names, in any mix of separators and in lower case; "?" for a
+// device path ("//?/", "//./" and the NT form) other than "//?/UNC/server/share"; empty for any other.
+inline std::string networkShare(const std::string& text) {
+    auto sep = [](char c) { return c == '/' || c == '\\'; };
+    const bool nt = text.size() >= 4 && sep(text[0]) && text[1] == '?' && text[2] == '?' && sep(text[3]);
+    if (!nt && (text.size() < 2 || !sep(text[0]) || !sep(text[1]))) return {};
+    std::vector<std::string> names;
+    std::string cur;
+    for (std::size_t i = nt ? 4 : 2; i <= text.size() && names.size() < 4; ++i) {
+        if (i < text.size() && !sep(text[i])) {
+            cur.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(text[i]))));
+        } else if (!cur.empty()) {
+            names.push_back(std::move(cur));
+            cur.clear();
+        }
+    }
+    std::size_t at = 0;
+    if (nt || (!names.empty() && (names[0] == "?" || names[0] == "."))) {
+        at = nt ? 0 : 1;
+        if (names.size() <= at || names[at] != "unc") return "?";
+        ++at;
+    }
+    return (at < names.size() ? names[at] : std::string()) + "/" +
+           (at + 1 < names.size() ? names[at + 1] : std::string());
+}
+
+namespace portable_ref_detail {
+struct UserShares {
+    std::mutex mutex;
+    std::set<std::string> shares;
+};
+inline UserShares& userShares() {
+    static UserShares shares;
+    return shares;
+}
+}  // namespace portable_ref_detail
+
+// The user named `path` (opened it, or inserted it as a component): files may refer to its
+// share for the rest of this process. Never call it with a path read from a file.
+inline void allowNetworkShareOf(const std::string& path) {
+    const std::string share = networkShare(path);
+    if (share.empty() || share == "?") return;
+    auto& user = portable_ref_detail::userShares();
+    std::lock_guard<std::mutex> lock(user.mutex);
+    user.shares.insert(share);
+}
+
+// True for a reference, stored in a document of folder `base`, that must not be looked at.
+inline bool networkRefRefused(const std::string& stored, const std::filesystem::path& base) {
+    const std::string share = networkShare(stored);
+    if (share.empty()) return false;
+    if (share == "?") return true;
+#if defined(__cpp_char8_t)
+    const auto u8 = base.u8string();
+    const std::string folder(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    const std::string folder = base.u8string();
+#endif
+    if (networkShare(folder) == share) return false;
+    auto& user = portable_ref_detail::userShares();
+    std::lock_guard<std::mutex> lock(user.mutex);
+    return user.shares.count(share) == 0;
+}
+
+inline std::string networkRefMessage(const std::string& stored) {
+    return "'" + stored + "' is on a network share that this document is not on, so it was not "
+           "opened. If you trust it, open a file from that share first, or put a copy beside "
+           "the document.";
 }
 
 namespace portable_ref_detail {
@@ -228,8 +304,9 @@ inline std::filesystem::path relocateComponentRef(const std::string& stored,
 
 struct ResolvedRef {
     std::filesystem::path path;  // the existing file, or the stored path as read here
+                                 // (empty for a refused network path)
     bool found = false;
-    const char* how = "missing";  // "exact", "case", "project", "moved" or "missing"
+    const char* how = "missing";  // "exact", "case", "project", "moved", "missing" or "network"
 };
 
 // Steps 1-4 above. `projectRel` is the target's project-relative spelling, if the document
@@ -241,7 +318,8 @@ inline ResolvedRef resolveStoredRef(const std::string& stored, const std::filesy
     ResolvedRef out;
     const StoredRef ref = parseStoredRef(stored);
     if (ref.kind == StoredRef::Kind::DriveRelative) return out;
-    out.path = storedRefHere(ref, base);
+    if (networkRefRefused(stored, base)) out.how = "network";
+    else out.path = storedRefHere(ref, base);
     if (!out.path.empty() && portable_ref_detail::isFile(out.path)) {
         out.found = true;
         out.how = "exact";

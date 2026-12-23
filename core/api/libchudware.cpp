@@ -20,6 +20,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
+#include "util/portable_ref.h"
 #include "util/resource_governor.h"
 
 #include <algorithm>
@@ -1291,6 +1292,7 @@ static chudware::sourcing::Seams build_sourcing_seams() {
             std::transform(ext.begin(), ext.end(), ext.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (ext != ".step+" && ext != ".stepplus") continue;
+            if (chudware::util::networkRefRefused(path, fs::u8path(base))) continue;
             try {
                 const std::string resolved = chudware::doc::native_policy::rooted()
                     ? chudware::doc::native_policy::resolve_reference(path, base)
@@ -2217,6 +2219,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                            {"edge_mm", {{"min", r.edge_min_mm}, {"median", r.edge_median_mm},
                                         {"max", r.edge_max_mm}}},
                            {"char_len_mm", r.char_len_mm},
+                           {"shape", chudware::sim::cad_departure_json(r.departure)},
                            {"thin_wall_ratio", r.thin_wall_ratio}}},
                        {"provenance", {{"governor", chudware::sim::mesh_governor_json(r)}}},
                        {"nodes_per_elem", r.nodes_per_elem},

@@ -25,14 +25,18 @@ std::vector<std::filesystem::path> managedToolDirs(const std::filesystem::path& 
 // environment. `executable` is the running program: the lock file ships in its assets/.
 void exposeManagedTools(const std::filesystem::path& executable);
 
-// What to tell the user when a helper program is missing. Setup installs it on Windows, so
-// nobody is asked to find it there; `elsewhere` is the text for the other platforms.
-inline std::string toolNotReady([[maybe_unused]] const std::string& tool,
-                                [[maybe_unused]] const std::string& elsewhere) {
-#ifdef _WIN32
-    return tool + " is not ready yet. Chudware sets it up by itself; the status bar shows the progress.";
+// Whether setup installs `tool` on this platform. On Linux it does not install these yet, under
+// the names the callers use: the gaps in scripts/release_tools.json
+// (services/installer/test_tool_setup.py checks that none of them has a Linux download).
+inline bool setUpHere([[maybe_unused]] const std::string& tool) {
+#if defined(_WIN32)
+    return true;
+#elif defined(__APPLE__)
+    return false;
 #else
-    return elsewhere;
+    for (const char* gap : {"CalculiX", "Git", "openocd", "qemu-system-arm"})
+        if (tool == gap) return false;
+    return true;
 #endif
 }
 
@@ -42,7 +46,14 @@ inline std::string builtInNotLoaded(const std::string& part) {
     return part + " is part of Chudware but could not be loaded. Repair Chudware under Settings > Diagnostics.";
 }
 
-// The same as toolNotReady for a program that `overrideVariable` can point somewhere else. When it is set, it
+// What to tell the user when a helper program is missing. Where setup installs it, nobody is
+// asked to find it; `elsewhere` is the text for where it does not.
+inline std::string toolNotReady(const std::string& tool, const std::string& elsewhere) {
+    if (!setUpHere(tool)) return elsewhere;
+    return tool + " is not ready yet. Chudware sets it up by itself; the status bar shows the progress.";
+}
+
+// The same for a program that `overrideVariable` can point somewhere else. When it is set, it
 // is what is wrong, so the message names it.
 std::string toolNotReady(const std::string& tool, const std::string& elsewhere,
                          const char* overrideVariable);

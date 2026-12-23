@@ -34,6 +34,12 @@ struct AnalysisRow {
     double moment_z_nmm = 0.0;
     double deflection_y_mm = 0.0;
     double deflection_z_mm = 0.0;
+    // Largest tension (+) and largest compression (-) anywhere along the member.
+    double axial_max_n = 0.0;
+    double axial_min_n = 0.0;
+    double torsion_nmm = 0.0;
+    // Both ends are held sideways by supports, so the member cannot sway.
+    bool ends_laterally_supported = false;
 
     nlohmann::json to_dict() const;
 };

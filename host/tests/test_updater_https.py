@@ -34,6 +34,7 @@ _ARTIFACT = b"signed artifact bytes\n"
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     signed_artifact = b""
+    artifact_ranges: list[str | None] = []  # Range header of every signed-update request
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
         if self.path.startswith("/releases/download/"):
@@ -49,6 +50,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/objects/signed-update":
             body = self.signed_artifact
+            requested = self.headers.get("Range")
+            self.artifact_ranges.append(requested)
+            if requested:
+                start = int(requested.removeprefix("bytes=").rstrip("-"))
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+                self.send_header("Content-Length", str(len(body) - start))
+                self.end_headers()
+                self.wfile.write(body[start:])
+                return
         elif self.path in ("/objects/corrupt", "/objects/wrong-key"):
             body = _ARTIFACT
         else:
@@ -159,7 +170,7 @@ def _make_signed_update(root: Path) -> tuple[bytes, dict[str, object]]:
         # extraction and full inner-payload verification as a network update.
         artifact = (
             "#!/bin/sh\n"
-            "[ \"$1\" = --appimage-extract ] || exit 2\n"
+            "[ \"$1\" = --appimage-extract ] || { printf '%s' \"$1\" > \"$UPDATED_APP_OPENED\"; exit; }\n"
             "mkdir -p squashfs-root\n"
             f"printf '%s' '{inner.decode('utf-8')}' > squashfs-root/payload-manifest.v1.json\n"
             f"printf '%s' '{inner_signature}' > squashfs-root/payload-manifest.v1.sig\n"
@@ -317,6 +328,35 @@ def main() -> int:
                          str(root / f"metadata-{name}")],
                         env=env, check=True,
                     )
+
+                # A download that was cut off continues, and an update that is already
+                # staged is not downloaded again.
+                fixture = root / "resume"
+                updates = fixture / "data" / "updates"
+                updates.mkdir(parents=True)
+                arch = signed_manifest["arch"]
+                name = (f"Chudware-1.2.2-macos-{arch}.zip" if sys.platform == "darwin"
+                        else "Chudware-1.2.2-linux-x86_64.AppImage")
+                (updates / f"{name}.{str(signed_manifest['sha256'])[:12]}.part").write_bytes(
+                    _Handler.signed_artifact[:40])
+                (updates / "Chudware-1.1.0-old.part").write_bytes(b"abandoned")
+                _Handler.artifact_ranges.clear()
+                stage = [str(args.test_updater), "--stage-once",
+                         f"http://127.0.0.1:{manifest_port}/metadata/staged.json", str(fixture)]
+                subprocess.run(stage, env=env, check=True)
+                assert _Handler.artifact_ranges == ["bytes=40-"], _Handler.artifact_ranges
+                assert (updates / name).read_bytes() == _Handler.signed_artifact
+                assert sorted(p.name for p in updates.iterdir()) == [name, "staged.json"]
+                subprocess.run(stage, env=env, check=True)
+                assert len(_Handler.artifact_ranges) == 1, "a staged update was downloaded again"
+
+                if sys.platform == "linux":
+                    opened = root / "opened"
+                    document = "/parts/my bracket.step+"
+                    subprocess.run([str(args.test_updater), "--failed-then-restart", str(fixture), document],
+                                   env={**env, "UPDATED_APP_OPENED": str(opened)}, check=True)
+                    assert (fixture / "running-app").read_bytes() == _Handler.signed_artifact
+                    assert opened.read_text(encoding="utf-8") == document
             finally:
                 manifest_server.shutdown()
                 manifest_thread.join()
