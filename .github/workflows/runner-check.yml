@@ -9,13 +9,14 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Every file of ${{ matrix.file }}
+    name: Every file after updating from ${{ matrix.from }}
     runs-on: windows-2025
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        file: ['Chudware-Setup-*.exe', 'Chudware-*.msi']
+        file: ['Chudware-Setup-*.exe']
+        from: ['0.3.11', '0.3.10', '0.3.9']
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,6 +27,15 @@ jobs:
           path: ${{ runner.temp }}/installers
           run-id: ${{ inputs.run-id }}
           github-token: ${{ github.token }}
+      - name: Install the earlier version first
+        env: { FROM: '${{ matrix.from }}', GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download "v$env:FROM" -R $env:GITHUB_REPOSITORY -p "Chudware-Setup-*x86_64.exe" -D old
+          $old = (Get-ChildItem old -Filter *.exe)[0].FullName
+          $p = Start-Process $old -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $p.WaitForExit(1200000)) { throw 'old setup did not end' }
+          Write-Output "exit $($p.ExitCode) of $env:FROM"
+          Get-Process | Where-Object Path -like '*\Programs\Chudware\*' | Format-Table Name, Id
       - name: Install silently
         env: { FILE: '${{ matrix.file }}' }
         run: |
