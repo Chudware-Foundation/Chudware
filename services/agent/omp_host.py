@@ -4764,8 +4764,8 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
 def _binary_probe(path: str, args: tuple[str, ...]) -> str:
     """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
 
-    A probe that ran out of time says nothing about the binary, so it is not remembered:
-    one slow start used to refuse every later turn as an unsupported runtime.
+    A probe that ran out of time or could not start says nothing about the binary, so it is
+    not remembered: one such failure used to refuse every later turn as an unsupported runtime.
     """
     key = (path, _binary_identity(path), args)
     if key[1] is None:  # nothing on disk to ask
@@ -4778,10 +4778,9 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
                                   encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.SubprocessError) as exc:
+            _LOG.warning("Could not ask the copilot runtime for %s: %s", " ".join(args), exc)
             return ""
-        except (OSError, subprocess.SubprocessError):
-            text = ""
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
