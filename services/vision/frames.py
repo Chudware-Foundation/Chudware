@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from services.outside_env import outside_env
+
 from .fiducial import HAVE_CV2, VisionUnavailable, require_cv2
 
 DEFAULT_BLUR_THRESHOLD: float = 100.0
@@ -141,7 +143,7 @@ def probe_video(path: str, *, timeout: float = 3.0) -> dict[str, Any]:
             [binary, "-v", "error", "-select_streams", "v:0", "-show_entries",
              "stream=width,height,duration,nb_frames:stream_tags=rotate:"
              "stream_side_data=rotation:format=duration", "-of", "json", str(path)],
-            capture_output=True, timeout=timeout, check=True,
+            capture_output=True, timeout=timeout, check=True, env=outside_env(),
         )
         data = json.loads(proc.stdout)
         stream = data.get("streams", [])[0]
@@ -194,7 +196,7 @@ def _probe_timestamps(path: Path, duration: float, limit: int):
             [binary, "-v", "error", "-select_streams", "v:0", "-show_frames",
              "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0",
              str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-             encoding="utf-8", errors="replace",
+             encoding="utf-8", errors="replace", env=outside_env(),
         )
     except OSError:
         return None
@@ -366,7 +368,7 @@ def _ffmpeg_frames(src, choices, width, height, rotation, result):
            "-threads", "1", "-f", "rawvideo", "pipe:1"]
     with tempfile.TemporaryFile() as errors:
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, env=outside_env())
         except OSError as exc:
             raise _DecodeError(f"could not start ffmpeg: {exc}") from exc
         try:

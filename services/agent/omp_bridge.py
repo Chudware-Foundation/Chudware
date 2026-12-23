@@ -51,6 +51,7 @@ class _Control:
     ready: threading.Event = field(default_factory=threading.Event)
     result: Any = None
     error: str | None = None
+    detail: str = ""
 
 
 class _ToolContext:
@@ -229,9 +230,13 @@ class ExtensionBridge:
                 if cancel_event is not None and cancel_event.is_set():
                     raise BridgeError("cancelled", "extension operation cancelled")
                 if time.monotonic() >= deadline:
-                    raise BridgeError("timeout", "extension operation timed out")
+                    with self._lock:
+                        taken = request_id not in self._queue
+                    raise BridgeError("timeout", f"extension {operation} request timed out after {timeout:g} s "
+                                      f"({'received, no answer' if taken else 'never received'})")
             if pending.error:
-                raise BridgeError(pending.error, f"extension {operation} request failed ({pending.error})")
+                raise BridgeError(pending.error, f"extension {operation} request failed ({pending.error})"
+                                  + (f": {pending.detail}" if pending.detail else ""))
             return pending.result
         finally:
             with self._lock:
@@ -290,10 +295,16 @@ class ExtensionBridge:
             return {"accepted": False}
         if action == "poll":
             with self._lock:
+                # A command leaves the queue once the extension names it as received: the reply
+                # that carries it is lost when this process stalls longer than the extension waits.
+                if self._queue and self._queue[0] == data.get("received"):
+                    self._queue.popleft()
                 while self._queue:
-                    request_id = self._queue.popleft()
+                    request_id = self._queue[0]
                     pending = self._commands.get(request_id)
-                    if pending:
+                    if pending is None:
+                        self._queue.popleft()
+                    else:
                         return {"command": {"id": request_id, "operation": pending.operation, "arguments": pending.arguments}}
             return {"command": None}
         if action == "is_pending":
@@ -313,9 +324,12 @@ class ExtensionBridge:
                              else _CONTROL_LIMIT)
                     if _encoded_size(result) > limit:
                         pending.error = "failed"
+                        pending.detail = "the answer is too large"
                     else:
                         pending.result = result
                         pending.error = error if isinstance(error, str) and error in {"unsupported", "invalid_request", "failed", "cancelled", "busy", "timeout"} else ("failed" if error else None)
+                        detail = data.get("detail")
+                        pending.detail = detail[:300] if error and isinstance(detail, str) else ""
                     pending.ready.set()
             return {"accepted": bool(pending)}
         if action == "tool_start":

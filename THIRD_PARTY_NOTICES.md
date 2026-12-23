@@ -137,7 +137,7 @@ programs, separately installed models or browser-incompatible features are provi
 | matplotlib | 3.11.0 | LicenseRef-Matplotlib (PSF-based) | metadata | |
 | reportlab | 5.0.0 | BSD-3-Clause | PyPI (BSD) | |
 | pypdfium2 | 5.11.0 | Apache-2.0 OR BSD-3-Clause, plus PDFium and its dependencies | metadata | |
-| pypdf | 6.21.4 | BSD-3-Clause | PyPI | |
+| pypdf | 7.4.2 | BSD-3-Clause | PyPI | |
 | office-oxide | 0.1.8 | MIT OR Apache-2.0 | PyPI | |
 | fluids | 1.3.1 | MIT | metadata | |
 | PyNiteFEA | 1.0.1 | MIT | repository | |

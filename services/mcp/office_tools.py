@@ -38,6 +38,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from services.outside_env import outside_env
+
 from ._envelopes import compact_err as _err, sorted_ok as _ok
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 
@@ -434,6 +436,7 @@ def _soffice_convert(binary: str, src: Path, outdir: Path, target: str) -> Path 
             capture_output=True,
             encoding="utf-8", errors="replace",
             timeout=120,
+            env=outside_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -924,13 +927,19 @@ def register_office_tools(mcp) -> None:
             import pypdf  # noqa: PLC0415
         except ImportError:
             return _err("engine_missing", "pypdf is not installed")
-        try:
-            reader = pypdf.PdfReader(path)
-        except Exception as exc:  # noqa: BLE001
-            return _err("open_failed", str(exc))
         writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+
+        def add_pages(source: str) -> str | None:
+            try:
+                for page in pypdf.PdfReader(source).pages:
+                    writer.add_page(page)
+            except Exception as exc:  # noqa: BLE001
+                return _err("open_failed", str(exc))
+            return None
+
+        refused = add_pages(path)
+        if refused:
+            return refused
         # Same stringified-ops crash class fixed in office_edit_pptx/_apply_docx_ops.
         try:
             ops = require_list(ops, "ops",
@@ -958,12 +967,10 @@ def register_office_tools(mcp) -> None:
                 with_path = op.get("with_path")
                 if not with_path:
                     return _err("invalid_op", "merge: with_path required")
-                try:
-                    other = pypdf.PdfReader(with_path)
-                except Exception as exc:  # noqa: BLE001
-                    return _err("open_failed", str(exc))
-                for page in other.pages:
-                    writer.add_page(page)
+                with_path, refused = _admit(with_path)
+                refused = refused or add_pages(with_path)
+                if refused:
+                    return refused
             elif kind == "set_metadata":
                 writer.add_metadata({f"/{k.capitalize()}": v for k, v in op.items() if k != "op"})
             elif kind in ("edit_text", "replace_text", "reflow"):

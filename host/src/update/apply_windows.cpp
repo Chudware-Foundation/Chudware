@@ -35,7 +35,7 @@ void relaunchApp(const std::filesystem::path& executablePath,
 
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string& version,
+                                  const Manifest& manifest,
                                   const std::filesystem::path& document,
                                   std::string* error) {
     const std::filesystem::path installRoot = executablePath.parent_path();
@@ -80,7 +80,9 @@ ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
     }
     std::wstring command = quote(helper) + L" " + quote(verifiedArtifact) + L" " +
         quote(executablePath) + L" " + quote(installRoot) + L" " + session + L" " +
-        std::wstring(version.begin(), version.end()) + L" " + std::to_wstring(GetCurrentProcessId());
+        std::wstring(manifest.version.begin(), manifest.version.end()) + L" " +
+        std::to_wstring(GetCurrentProcessId()) + L" " +
+        std::wstring(manifest.sha256.begin(), manifest.sha256.end());
     if (!document.empty()) command += L" " + quote(document);
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');

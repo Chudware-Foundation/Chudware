@@ -72,8 +72,8 @@ class AnthropicSubProvider(Provider):
         })
         url = f"{AUTHORIZE_URL}?{params}"
 
-        import webbrowser
-        webbrowser.open(url)
+        from services.open_url import open_url
+        open_url(url)
 
         server = sub_auth.CallbackServer(CALLBACK_PORT, CALLBACK_PATH)
         result = server.wait_for_callback(expected_state=state)

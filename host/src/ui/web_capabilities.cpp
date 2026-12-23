@@ -22,7 +22,7 @@
 #include <sys/wait.h>
 #include <thread>
 
-#include "../platform/host_tool_env.h"
+#include "util/host_tool_env.h"
 #endif
 
 namespace ui {
@@ -164,7 +164,7 @@ bool openExternalHttpUrl(const std::string& url) {
         nullptr,
     };
     pid_t child = 0;
-    const platform::HostToolEnv env;
+    const chudware::util::HostToolEnv env;
     if (posix_spawnp(&child, opener, nullptr, nullptr, argv, env.data()) != 0) return false;
     std::thread([child]() {
         int status = 0;

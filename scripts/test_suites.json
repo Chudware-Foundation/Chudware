@@ -587,6 +587,7 @@
       "services/test_aicm_handoff.py",
       "services/test_blas_threads.py",
       "services/test_outside_env.py",
+      "services/test_outside_programs.py",
       "services/test_paths_alias.py",
       "services/test_portable_ref.py",
       "services/test_tool_output_encoding.py",

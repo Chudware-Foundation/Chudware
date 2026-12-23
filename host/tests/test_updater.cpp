@@ -605,6 +605,53 @@ void windowsRollbackTests(const fs::path& root) {
             "Windows rollback must restore a numbered file to its own path");
 }
 
+// The helper starts only the installer the app verified, and nobody can swap it meanwhile.
+void heldInstallerTests(const fs::path& root) {
+    using chudware::update::testing::holdInstallerForTest;
+    fs::remove_all(root);
+    fs::create_directories(root / "real");
+    const fs::path installer = root / "real" / "setup.exe", other = root / "other.exe";
+    const std::string digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    writeFile(installer, "abc");
+    writeFile(other, "abd");
+    fs::path held;
+    require(!holdInstallerForTest(other, digest, held), "a changed installer must be refused");
+    require(!holdInstallerForTest(installer, "", held), "a missing digest must be refused");
+    require(!holdInstallerForTest(root / "none.exe", digest, held),
+            "a missing installer must be refused");
+    {
+        const auto hold = holdInstallerForTest(installer, digest, held);
+        require(hold != nullptr, "the verified installer must be accepted");
+        require(!std::ofstream(installer, std::ios::binary | std::ios::app),
+                "a held installer must not be writable");
+        require(!MoveFileExW(other.c_str(), installer.c_str(), MOVEFILE_REPLACE_EXISTING),
+                "a held installer must not be replaceable");
+        require(!MoveFileExW(installer.c_str(), (root / "moved.exe").c_str(), 0),
+                "a held installer must not be movable");
+        require(!MoveFileExW((root / "real").c_str(), (root / "moved").c_str(), 0),
+                "the folder of a held installer must not be movable");
+    }
+    // A link to its folder can be pointed elsewhere, so the helper starts the real path.
+    const std::string link = "mklink /J \"" + (root / "link").string() + "\" \"" +
+                             (root / "real").string() + "\" >nul";
+    require(std::system(link.c_str()) == 0, "could not make the test link");
+    const auto linked = holdInstallerForTest(root / "link" / "setup.exe", digest, held);
+    require(linked && held == fs::canonical(installer),
+            "the helper must start the installer by its real path");
+
+    // Windows must still be able to start a program that is held this way.
+    wchar_t system[MAX_PATH];
+    require(GetSystemDirectoryW(system, MAX_PATH) != 0, "could not find the system folder");
+    fs::copy_file(fs::path(system) / "where.exe", root / "run.exe");
+    const HANDLE program = CreateFileW((root / "run.exe").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                       nullptr, OPEN_EXISTING, 0, nullptr);
+    require(program != INVALID_HANDLE_VALUE, "could not hold the test program");
+    require(std::system(("\"\"" + (root / "run.exe").string() + "\" /? >nul\"").c_str()) == 0,
+            "a held program must still start");
+    CloseHandle(program);
+    fs::remove(root / "link");
+}
+
 #ifdef CHUDWARE_DEVELOPER_BUILD
 // Antivirus opens a finished download to scan it and holds it without delete
 // sharing. Staging used to fail its rename at once and then throw from the
@@ -1036,6 +1083,7 @@ int main(int argc, char** argv) {
 #endif
 #if defined(_WIN32)
         windowsRollbackTests(fs::temp_directory_path() / "chudware-updater-test");
+        heldInstallerTests(fs::temp_directory_path() / "chudware-updater-installer-test");
 #ifdef CHUDWARE_DEVELOPER_BUILD
         if (argc == 1)
             heldDownloadTests(fs::temp_directory_path() / "chudware-updater-held-test");

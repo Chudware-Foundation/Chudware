@@ -25,6 +25,7 @@
     "wsl": "Part of Windows; only an alternative way to run OpenFOAM.",
     "open": "Part of macOS.",
     "osascript": "Part of macOS.",
+    "xdg-open": "Part of every Linux desktop; without it Python looks for a browser itself.",
     "notify-send": "Desktop notifications on Linux; skipped without it.",
     "flatpak": "One way to find a PrusaSlicer the user already has on Linux.",
     "nvidia-smi": "Comes with the NVIDIA driver; only asks whether there is such a GPU.",

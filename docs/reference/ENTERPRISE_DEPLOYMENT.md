@@ -165,7 +165,8 @@ Block outbound SMB (TCP 445) to other networks at the network edge as well: a fi
 network path.
 
 Block inbound connections to Chudware too. Phone photo capture opens a port on the local network
-while someone uses it.
+while someone uses it, and the photos travel over that network unencrypted. Do not use it for
+controlled parts.
 
 Loopback traffic must stay allowed. Chudware's own parts and a local model use it.
 
@@ -192,10 +193,15 @@ know it is meant to stay offline, so it still tries, and your firewall log will 
 
 ## 5. Files from outside
 
-Chudware reads many formats with large native libraries. Most run in the same process as your
-open documents, with the user's rights. Treat files from outside the way you treat Office
+Chudware reads many formats with large native libraries. STEP, IGES and BREP files, and geometry
+in parts from other computers, are read in a separate process with reduced rights. Other formats,
+such as DXF, DWG and meshes, are read with the user's rights. Treat files from outside the way you treat Office
 documents: scan them, run Chudware as a standard user, and open files you do not trust on a
 separate machine or virtual machine.
+
+**Exports.** Chudware can save and export to any folder the user can write to, including network
+drives and folders that a cloud service synchronizes. Use Windows or your file server to limit
+where users can write.
 
 ## 6. Where data is stored
 

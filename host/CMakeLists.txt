@@ -1359,7 +1359,8 @@ add_executable(test_external_open
   src/ui/file_dialog.cpp
   src/ui/web_capabilities.cpp)
 target_include_directories(test_external_open PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_external_open PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(test_external_open PRIVATE shell32 ole32 comdlg32)
@@ -1380,7 +1381,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_program(CHUDWARE_DBUS_DAEMON dbus-daemon)
     if(CHUDWARE_DBUS_DAEMON)
       add_executable(test_file_portal tests/test_file_portal.cpp src/ui/file_dialog.cpp)
-      target_include_directories(test_file_portal PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_include_directories(test_file_portal PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)
       target_compile_definitions(test_file_portal PRIVATE CHUDWARE_WITH_FILE_PORTAL)
       target_link_libraries(test_file_portal PRIVATE PkgConfig::CHUDWARE_GIO Threads::Threads)
       set_target_properties(test_file_portal PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

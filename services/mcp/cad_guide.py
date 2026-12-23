@@ -3401,7 +3401,7 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("bug_reports", "bug_report", "submit_bug_report"):
         return (
-            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?, github?)\n\n"
+            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?)\n\n"
             "Only for OUR bugs: a schema-conformant call still fails, a crash, an unknown\n"
             "method, a result that contradicts the model. Never for ordinary errors you fix by\n"
             "correcting the call. Title: the broken thing ('add_features loft rejects closed\n"
@@ -3412,9 +3412,9 @@ def cad_guide_text(topic: str = "") -> str:
             "the user's consent (agent.bug_reports_github: unset = ask once, true = always,\n"
             "false = never; Settings > AI > Tools > Bug reports). In the in-app chat the tool\n"
             "asks the user itself (Always / Not now / Never). Elsewhere it returns\n"
-            "github.reason='needs_consent' (with github.account, the GitHub login): ask the user,\n"
-            "then call again with the SAME title and github='always' (file and remember),\n"
-            "'once' (file just this one) or 'never' (remember: stay local). Never pick for them.\n"
+            "github.reason='needs_consent' (with github.account, the GitHub login): only the user\n"
+            "can allow it, by choosing Always in that setting. Tell them once; after they turn it\n"
+            "on, call again with the SAME title to file the saved report.\n"
             "github.url is the issue (a matching open issue gets a comment, action='commented').\n"
             "Never ask the user about filing before calling it (ask_user refuses such a\n"
             "question): the tool settles it, and where filing is unavailable (web demo, no\n"

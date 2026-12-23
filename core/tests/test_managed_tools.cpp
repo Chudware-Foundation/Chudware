@@ -9,6 +9,8 @@
 #include <string>
 
 #ifdef __linux__
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -102,6 +104,9 @@ TEST_CASE("temporary files go to a folder only the user can open") {
     };
     CHECK(use(shared) == own);
     CHECK(use(own) == own);  // a child process stays in it
+    const int cleaner = ::open(own.c_str(), O_RDONLY);
+    CHECK(::flock(cleaner, LOCK_EX | LOCK_NB) != 0);  // the system's cleaner takes this lock first
+    ::close(cleaner);
     fs::remove(own);
     fs::create_directory_symlink(temp.path, own);  // someone else was first
     const fs::path other = use(shared);

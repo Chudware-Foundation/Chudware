@@ -246,6 +246,27 @@ TEST_CASE("a parent without a console starts tools without opening a console win
 }
 #endif
 
+#ifdef __linux__
+TEST_CASE("tools start without the packaged app's library folders") {
+    // The launcher puts <program folder>/../lib and a folder below it first.
+    const auto program = std::filesystem::path(chudware::platform::executablePath());
+    const std::string ours = (program.parent_path().parent_path() / "lib").string();
+    const char* const set = std::getenv("LD_LIBRARY_PATH");
+    const std::string old = set ? set : "";
+    ::setenv("LD_LIBRARY_PATH", (ours + "/cxxrt-34:" + ours + ":/opt/kept").c_str(), 1);
+    const std::vector<std::string> print = {"/bin/sh", "-c", "printf %s \"${LD_LIBRARY_PATH-unset}\""};
+    const auto process = run_process(print).output;
+    const auto capture = run_capture(print, "", 30).stdout_text;
+    ::setenv("LD_LIBRARY_PATH", ours.c_str(), 1);
+    const auto alone = run_process(print).output;
+    if (set) ::setenv("LD_LIBRARY_PATH", old.c_str(), 1);
+    else ::unsetenv("LD_LIBRARY_PATH");
+    CHECK(process == "/opt/kept");
+    CHECK(capture == "/opt/kept");
+    CHECK(alone == "unset");
+}
+#endif
+
 int main(int argc, char** argv) {
     if (argc > 2 && std::string(argv[1]) == "--child")
         return child(std::vector<std::string>(argv + 2, argv + argc));

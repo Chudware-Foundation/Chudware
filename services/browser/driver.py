@@ -32,6 +32,8 @@ import subprocess
 import sys
 from typing import Any, Callable
 
+from services.outside_env import outside_env
+
 #: Env key that selects the residual PW-compatible backend.
 ENV_PW_BACKEND = "CHUDWARE_PW_BACKEND"
 
@@ -406,6 +408,7 @@ def provision_browser(name: str, *, install: bool = False) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=600,
+            env=outside_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return {
