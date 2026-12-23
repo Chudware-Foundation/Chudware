@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,9 @@ from services.installer import build_release, payload_manifest
 from services.installer.payload_manifest import build_manifest
 
 
+# The name the packer writes, so that a rename shows here.
+_PYTHON_CODE = runpy.run_path(
+    str(Path(__file__).resolve().parents[2] / "packaging/launcher/chudware_code.py"))["NAME"]
 _REQUIRED = build_release.REQUIRED_WINDOWS_RUNTIME + build_release.REQUIRED_WINDOWS_BROWSER
 
 
@@ -154,6 +158,23 @@ def test_bundled_python_runtime_ships_python_files_but_only_bytecode_of_chudware
         with pytest.raises(payload_manifest.PayloadManifestError, match=refusal):
             payload_manifest.reject_forbidden_customer_files(tmp_path)
         stray.unlink()
+
+
+@pytest.mark.parametrize("runtime", ["sidecars/python", "usr/lib/chudware-python"])
+def test_packed_python_code_is_a_library_in_every_payload(tmp_path: Path, runtime: str) -> None:
+    code = tmp_path / runtime / _PYTHON_CODE
+    code.parent.mkdir(parents=True)
+    code.write_bytes(b"bytecode")
+    (code.parent / "data.bin").write_bytes(b"data")
+    manifest, canonical, _ = build_manifest(
+        tmp_path, version="1.2.3", platform="windows", arch="x86_64", key_id="release-v1")
+    kinds = {row["path"]: row["kind"] for row in manifest["files"]}
+    assert kinds == {f"{runtime}/{_PYTHON_CODE}": "library", f"{runtime}/data.bin": "resource"}
+    # Versions already installed read the list of an update, so the kinds stay the ones they know.
+    assert payload_manifest.KINDS == {"executable", "library", "worker", "policy", "resource"}
+    code.write_bytes(b"bytecodf")
+    with pytest.raises(payload_manifest.PayloadManifestError, match="do not match"):
+        payload_manifest.verify_manifest_payload(tmp_path, canonical)
 
 
 @pytest.mark.parametrize("swap", ["worker_bin", "mcp_bin"])

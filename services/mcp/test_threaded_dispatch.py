@@ -6,6 +6,7 @@ processed and Claude Code dropped the server ("Connection closed").
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -221,6 +222,34 @@ def test_project_dir_from_roots_skips_the_checkout(monkeypatch, tmp_path):
     asyncio.run(srv._default_project_dir_from_roots(server))
     assert os.environ["CHUDWARE_PROJECT_DIR"] == str(project)
     assert os.environ["CHUDWARE_PROJECT_SAVE_DIR"] == str(project)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drive and share paths")
+@pytest.mark.parametrize("uri, expected", [
+    ("file:///C:/Work/arm%20v2", r"C:\Work\arm v2"), ("file:///c%3A/Work", r"c:\Work"),
+    ("file://localhost/D:/Work", r"D:\Work"), ("file://nas/cad/arm", r"\\nas\cad\arm")])
+def test_project_dir_from_a_windows_root(monkeypatch, uri, expected):
+    """The slash before the drive stayed on, so no client's folder was ever adopted on Windows."""
+    import asyncio
+    from types import SimpleNamespace
+
+    for k in srv._PROJECT_ROOT_VARS:
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
+
+    async def list_roots():
+        return SimpleNamespace(roots=[SimpleNamespace(uri=uri)])
+
+    session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(roots=object())),
+        list_roots=list_roots)
+    adopted = []
+    monkeypatch.setattr(srv, "_roots_checked", False)
+    monkeypatch.setattr(srv, "_project_candidate", lambda path: True)
+    monkeypatch.setattr(srv, "_adopt_project_dir", adopted.append)
+    asyncio.run(srv._default_project_dir_from_roots(
+        SimpleNamespace(get_context=lambda: SimpleNamespace(session=session))))
+    assert adopted == [expected]
 
 
 def test_project_dir_from_roots_skips_another_chudware_checkout(monkeypatch, tmp_path):

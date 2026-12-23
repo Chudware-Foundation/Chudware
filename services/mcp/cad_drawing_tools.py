@@ -3090,8 +3090,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                                              f"\"{ann.get('text') or ''}\" in "
                                              f"{view.get('view_id')} on sheet {sheet_id}: "
                                              f"{ann.get('stale_reason') or 'unresolved reference'}. "
-                                             "Restore its model reference or remove and recreate "
-                                             "the annotation before exporting.",
+                                             "Delete it and place it again before exporting.",
                                 })
                     target = (svg_path if len(sheets) == 1 else
                               _sanitize_output_path(f"{svg_stem}_{sheet_id}.svg"))
