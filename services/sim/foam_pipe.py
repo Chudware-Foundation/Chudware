@@ -582,9 +582,9 @@ ROUGH_ERROR_PCT = 8.0          # ks/D 0.001, 6.5 % under it
 # run did not settle and its average was taken.  The rest is margin for the mesh: K changes from
 # mesh to mesh faster than second order explains, so no extrapolated value is claimed.
 BEND_ERROR_PCT = (-27.0, 16.0)
-AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
+AREA_ERROR_PCT = (0.0, 12.5)     # expansion 8 to 11 % over Borda-Carnot, contraction 3 to 6 % over Idelchik
 #: Inlet Re compared with measurements, per shape (see checked_shape).
-CHECKED_RE = {"straight": (1e5, 1e5), "bend 1.5": (1e5, 1e5), "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
+CHECKED_RE = {shape: (1e5, 1e5) for shape in ("straight", "bend 1.5", "expansion", "contraction")}
 SETTLED = 0.005                # the mean loss may move this much over a round of iterations
 MAX_SWING = 0.02               # and wobble this much, peak to peak, about its mean
 ITERATIONS = 600
@@ -911,20 +911,24 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             "0.001 diameters. For a long rough pipe use the friction of piping_solve.")
     elif not straight:
         warnings.append("fitting_loss_approximate")
+        if shape.startswith("bend"):
+            caveats.append(
+                "The fitting's own loss here includes friction along the bend's arc and the extra "
+                f"loss in the pipe after it. It was found between {-band[0]:g} % low and "
+                f"{band[1]:g} % high against published values. The two bend measurements themselves "
+                "disagree: for a radius of 1.5 diameters Coffield (1995) reads 42 % above Ito "
+                "(1960, as printed in Crawford et al. 2007) at Re 1e5. The finest mesh tried, 28 "
+                "cells across, did not settle; its value in this range is an average. A finer mesh "
+                "does not test the wall functions; friction in the straight pipe before the bend "
+                "does, and reads 2.4 % under Colebrook.")
+        else:
+            caveats.append(
+                "The fitting's own loss here includes the extra loss in the pipe after it. It was "
+                f"found up to {band[1]:g} % high against published values, never low.")
         caveats.append(
-            "The fitting's own loss here includes friction along a bend's arc and the extra "
-            "loss in the pipe after the fitting. "
-            f"It was found between {-band[0]:.0f} % low and {band[1]:.0f} % "
-            "high against published values. " +
-            ("The two bend measurements themselves disagree: for a radius of 1.5 diameters "
-             "Coffield (1995) reads 42 % above Ito (1960, as printed in Crawford et al. 2007) at "
-             "Re 1e5. The finest mesh tried, 28 cells across, did not settle; its value in this "
-             "range is an average. A finer mesh does not test the wall functions; friction in the "
-             "straight pipe before the bend does, and reads 2.4 % under Colebrook. "
-             if shape.startswith("bend") else "") +
             f"Friction in the {OUTLET_LEG:.0f} diameters of pipe added after the fitting is taken "
-            f"off; that adds {leg_pct:.1f} % to the error. The correction was measured only in a "
-            "smooth straight pipe at Re 100000. Size a pump from the high end of the range.")
+            f"off; that adds {leg_pct:.1f} % to the error. How well it is known was measured only "
+            "in a smooth straight pipe at Re 100000. Size a pump from the high end of the range.")
     tested = tested and not drowned
     if not converged:
         warnings.append("not_converged")

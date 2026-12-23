@@ -419,7 +419,8 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
     assert any("measured only in a smooth straight pipe" in c for c in out["caveats"])
     low, high = out["accuracy"]["fitting_loss_error_pct"]
     assert out["accuracy"]["rating"] == "approximate" and low <= 0.0 < high
-    assert f"{-low:.0f} % low and {high:.0f} % high" in out["caveats"][0]
+    said = f"{-low:g} % low and {high:g} % high" if low else f"up to {high:g} % high"
+    assert said in out["caveats"][0]
     # The handoff compares whole losses: the figure beside one covers a true loss at either end.
     for error in (low, high):
         true = out["total_loss_pa"] / (1.0 + error / 100.0)
