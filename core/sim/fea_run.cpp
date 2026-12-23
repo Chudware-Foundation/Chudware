@@ -4985,6 +4985,7 @@ static nlohmann::json fea_run_static_impl(
     // measured free-DOF/nnz storage, not against a direct fill extrapolation.
     std::optional<chudware::sim::FeaIterativeSolverScope> iterative_fallback;
     std::string fallback_failure_advice;  // appended when the ICCG fallback fails
+    std::string slow_note;  // published with the solve's progress and in solver_notes
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
@@ -5109,6 +5110,10 @@ static nlohmann::json fea_run_static_impl(
                 fallback_failure_advice =
                     " ICCG was used because the direct factorization needs more memory "
                     "than the budget allows.";
+                slow_note =
+                    "This computer is short of memory for this mesh, so the study uses a slower "
+                    "solver and can take about ten times longer. Closing other programs or using "
+                    "a coarser mesh helps.";
                 double size_mm = study.value("target_size_mm", 0.0);
                 if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
                 const uint64_t direct_limit = chudware::governor::fea_element_limit(
@@ -5122,8 +5127,10 @@ static nlohmann::json fea_run_static_impl(
                                   " A mesh size of about %.2g mm (now %.2g mm) fits the "
                                   "direct solver.", coarser, size_mm);
                     fallback_failure_advice += buf;
+                    slow_note += buf;
                 }
             }
+            notes.push_back(slow_note);
             notes.push_back("solver: ICCG instead of the direct factorization, which "
                             "needs an estimated " +
                             std::to_string(static_cast<long long>(std::llround(
@@ -5139,7 +5146,13 @@ static nlohmann::json fea_run_static_impl(
     }
 
     const auto t_solve0 = std::chrono::steady_clock::now();
-    report_progress("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
+    if (!slow_note.empty() && progress_enabled()) {
+        json slow = progress_detail::event("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
+        slow["note"] = slow_note;
+        progress_detail::emit(slow);
+    } else {
+        report_progress("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
+    }
     chudware::prof::phases::add("setup", std::chrono::duration<double, std::milli>(
                                           t_solve0 - t_setup0).count());
     if (job.cancelled())
