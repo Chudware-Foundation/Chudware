@@ -2218,6 +2218,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                            {"edge_mm", {{"min", r.edge_min_mm}, {"median", r.edge_median_mm},
                                         {"max", r.edge_max_mm}}},
                            {"char_len_mm", r.char_len_mm},
+                           {"shape", chudware::sim::cad_departure_json(r.departure)},
                            {"thin_wall_ratio", r.thin_wall_ratio}}},
                        {"provenance", {{"governor", chudware::sim::mesh_governor_json(r)}}},
                        {"nodes_per_elem", r.nodes_per_elem},

@@ -27,11 +27,12 @@ _METRIC_COARSE = {
 # Unified coarse (UNC) TPI by nominal major diameter (in). #n sizes -> 0.060 + n*0.013.
 _UNC_TPI = {
     0.0730: 64, 0.0860: 56, 0.0990: 48, 0.1120: 40, 0.1250: 40, 0.1380: 32,
-    0.1640: 32, 0.1900: 24, 0.2500: 20, 0.3125: 18, 0.3750: 16, 0.4375: 14,
+    0.1640: 32, 0.1900: 24, 0.2160: 24, 0.2500: 20, 0.3125: 18, 0.3750: 16, 0.4375: 14,
     0.5000: 13, 0.6250: 11, 0.7500: 10, 0.8750: 9, 1.0000: 8,
 }
 _UNF_TPI = {
-    0.1250: 44, 0.1380: 40, 0.1640: 36, 0.1900: 32, 0.2500: 28, 0.3125: 24,
+    0.0600: 80, 0.0730: 72, 0.0860: 64, 0.0990: 56, 0.1120: 48,
+    0.1250: 44, 0.1380: 40, 0.1640: 36, 0.1900: 32, 0.2160: 28, 0.2500: 28, 0.3125: 24,
     0.3750: 24, 0.4375: 20, 0.5000: 20, 0.6250: 18, 0.7500: 16, 1.0000: 12,
 }
 # Numbered machine-screw sizes -> major diameter (in): D = 0.060 + 0.013*number.
@@ -125,8 +126,17 @@ def thread_spec(designation: str) -> dict:
     major_in = None
     series = "unified"
     if mi:
-        major_in = _parse_inch_size(mi.group(1))
-        tpi = float(mi.group(2))
+        tok, tpi = mi.group(1), float(mi.group(2))
+        major_in = _parse_inch_size(tok)
+        # "10-24" and "8-32" are number sizes written without the #: true when the count belongs to
+        # that number's own coarse or fine series. "1-8" and "1-12" stay one inch.
+        if tok.isdigit():
+            numbered = _NUM_SIZE_IN.get(int(tok))
+            if numbered and tpi in (_UNC_TPI.get(numbered), _UNF_TPI.get(numbered)):
+                major_in = numbered
+            elif int(tok) > 4:
+                return fail("bad_query", f"{raw!r} is not a standard number size. Write '#{tok}-{tpi:g}' for "
+                                         f"screw number {tok}, or the size in inches as a fraction.")
     else:
         mb = _INCH_BARE_RE.match(s)
         if mb:

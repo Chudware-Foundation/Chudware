@@ -16,6 +16,7 @@ from typing import Any, Callable
 from services.mcp.core_bridge import CoreError
 
 from services.agent.omp_control import ControlServer
+from services.net import egress
 
 _log = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ _MAX_POLL_WAITERS = _MAX_CONNECTIONS // 2
 # handler as well, which must still answer when the tool lets go instead of being timed out.
 _HANDLER_TIMEOUT_SECONDS = _POLL_WAIT_SECONDS + 60.0
 _OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs"})
-_ACTIONS = frozenset({"bootstrap", "tool_ack", "poll", "is_pending", "model_policy", "result", "tool_start", "tool_poll", "tool_cancel"})
+_ACTIONS = frozenset({"bootstrap", "tool_ack", "poll", "is_pending", "model_policy", "builtin_policy", "result", "tool_start", "tool_poll", "tool_cancel"})
 
 
 class BridgeError(RuntimeError):
@@ -125,6 +126,7 @@ class ExtensionBridge:
         self._tool_descriptions: dict[str, str] = {}
         self._tools_published = False
         self._keyless_providers: frozenset[str] = frozenset()
+        self._read_only = False
         self._generation = 0
         self._ack_generation = -1
         self._tools_changed = threading.Condition(self._lock)
@@ -149,6 +151,11 @@ class ExtensionBridge:
             if self._stopped:
                 raise BridgeError("stopped")
             self._keyless_providers = frozenset(providers)
+
+    def set_read_only(self, read_only: bool) -> None:
+        """Whether this turn is Ask or Plan, which may not use the runtime's own editing tools."""
+        with self._lock:
+            self._read_only = read_only
 
     def publish_tools(self, definitions: list[dict]) -> None:
         if not isinstance(definitions, list) or _encoded_size(definitions) > _FRAME_LIMIT // 2:
@@ -251,8 +258,25 @@ class ExtensionBridge:
             provider = data.get("provider")
             if not isinstance(provider, str) or not provider or len(provider) > 256:
                 return {"error": "invalid_request"}
+            from services.agent.role_models import cloud_refusal
+
+            refusal = cloud_refusal(provider)
+            if refusal is not None:
+                return {"allowed": False, "refused": refusal}
             with self._lock:
                 return {"allowed": not self._stopped and provider in self._keyless_providers}
+        if action == "builtin_policy":
+            # Asked for every call: the mode and Offline can both change under a live process.
+            from services.agent.preferences import local_model_only
+
+            with self._lock:
+                read_only = self._read_only
+            return {"restricted": read_only or not egress.agent_shell_allowed(),
+                    "network": not egress.locked() and not local_model_only(),
+                    "reason": "this chat is in Ask or Plan mode, which changes nothing; if the user "
+                              "wants changes made, tell them to switch to Agent in the mode menu "
+                              "by the message box" if read_only
+                    else "the general shell is off (Offline mode or your organization's policy)"}
         if action == "bootstrap":
             with self._lock:
                 return {"tools": self._definitions, "generation": self._generation}

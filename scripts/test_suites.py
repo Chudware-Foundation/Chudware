@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -97,6 +98,23 @@ def test_files(root: Path = ROOT) -> list[str]:
                 if name.endswith('.py') and (name.startswith('test_') or name.endswith('_test.py')):
                     result.append((Path(directory) / name).relative_to(root).as_posix())
     return sorted(result)
+
+
+def unowned_native_tests(manifest: Manifest, root: Path = ROOT) -> list[str]:
+    """Find add_test() names that no suite lists; CMake refuses to configure with one.
+
+    Names built from a variable are left to CMake.
+    """
+    result = []
+    for tree, suites in manifest.native.items():
+        lists = root / tree / 'CMakeLists.txt'
+        if not lists.is_file():
+            continue
+        code = re.sub(r'(^|\s)#.*', r'\1', lists.read_text(encoding='utf-8'), flags=re.M)
+        owned = {test for tests in suites.values() for test in tests}
+        names = set(re.findall(r'\badd_test\(\s*NAME\s+([\w.-]+)', code))
+        result += [f'{tree}: {name}' for name in sorted(names - owned)]
+    return result
 
 
 def pytest_suite(path: str, manifest: Manifest) -> str | None:

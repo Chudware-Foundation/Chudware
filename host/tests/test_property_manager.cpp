@@ -144,32 +144,24 @@ void parse_units_and_boundaries() {
     for (bool ips : {false, true}) {
         PropertyManager box; Access::open(box, "box", false, ips);
         auto& length = Access::field(box, "length", PMFieldKind::Dim);
-        assert(applyAiDimPatch(length, 1.0, ips));
-        const double aiLength = length.dimValue;
-        const json aiNumber = Access::feature(box)["params"]["length"];
         text(length, "1", ips); assert(parseFieldText(length, ips));
-        assert(length.dimValue == aiLength && aiLength == (ips ? 25.4 : 1.0));
-        assert(Access::feature(box)["params"]["length"] == aiNumber);
+        assert(length.dimValue == (ips ? 25.4 : 1.0));
         assert(Access::feature(box)["params"]["length"] ==
                json({{"value", ips ? 25.4 : 1.0}, {"expr", nullptr}}));
-        assert(applyAiDimPatch(length, json{{"expr", "width/2"}}, ips));
-        const json aiExpression = Access::feature(box)["params"]["length"];
-        assert(aiExpression["expr"] == "width/2");
         text(length, "=width/2", ips); assert(parseFieldText(length, ips));
-        assert(Access::feature(box)["params"]["length"] == aiExpression);
+        assert(Access::feature(box)["params"]["length"]["expr"] == "width/2");
 
         PropertyManager rev; Access::open(rev, "revolve", false, ips);
         auto& angle = Access::field(rev, "angle", PMFieldKind::Dim);
-        assert(applyAiDimPatch(angle, 45.0, ips) && angle.dimValue == 45.0);
         text(angle, "45", ips); assert(parseFieldText(angle, ips) && angle.dimValue == 45.0);
 
         PropertyManager sheet; Access::open(sheet, "sm_base_flange", false, ips);
         auto& ratio = Access::field(sheet, "k_factor", PMFieldKind::Dim);
-        assert(applyAiDimPatch(ratio, 0.5, ips) && ratio.dimValue == 0.5);
         text(ratio, "0.5", ips); assert(parseFieldText(ratio, ips) && ratio.dimValue == 0.5);
         pick(Access::field(sheet, "profile", PMFieldKind::SelectorWell));
         assert(Access::ready(sheet));
-        assert(!applyAiDimPatch(ratio, "2", ips) && ratio.dimValue == 0.5);
+        text(ratio, "2", ips);
+        assert(!parseFieldText(ratio, ips) && ratio.dimValue == 0.5);
         assert(!Access::ready(sheet));
         text(ratio, "0.5", ips);
         assert(parseFieldText(ratio, ips) && Access::ready(sheet));

@@ -24,7 +24,8 @@ import threading
 import time
 from typing import Any
 
-from services.plm.git_security import git_argv, git_env, valid_name, validate_location
+from services.plm.git_security import (
+    git_argv, git_env, program_setting, valid_name, validate_location)
 
 # ---------------------------------------------------------------------------
 # process helpers
@@ -77,7 +78,20 @@ def _run(args: list[str], cwd: str, *, timeout: int = _TIMEOUT,
         return {"ok": False, "code": 1, "out": "", "err": f"{type(e).__name__}: {e}"}
 
 
+# These read or create a repository without running anything its configuration names.
+_INERT = frozenset({"config", "rev-parse", "init"})
+
+
 def _git(args: list[str], cwd: str, **kw) -> dict:
+    if args[0] not in _INERT:
+        settings = _run(git_argv(["config", "--list", "--show-scope", "-z"]), cwd)
+        if not settings["ok"]:
+            return settings
+        named = program_setting(settings["out"])
+        if named:
+            return {"ok": False, "code": 1, "out": "", "refused": True,
+                    "err": f"This repository's own configuration ({named}) runs a program, so "
+                           "Chudware does not use it. Remove that setting from .git/config."}
     return _run(git_argv(args), cwd, **kw)
 
 
@@ -170,6 +184,8 @@ def status(path: str) -> dict:
     if not _have("git"):
         return _git_missing()
     r = _git(["status", "--porcelain=v2", "--branch"], path)
+    if r.get("refused"):
+        return _fail("repo_refused", r["err"])
     if not r["ok"]:
         return _fail("not_a_repo", "This folder is not a git repository yet.")
 

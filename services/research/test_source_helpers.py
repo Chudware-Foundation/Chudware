@@ -205,6 +205,15 @@ def test_thread_spec_unc_quarter_20():
     assert out["spec"]["tensile_stress_area_in2"] == pytest.approx(0.0318, abs=0.0003)
 
 
+def test_thread_spec_number_sizes_without_the_hash():
+    # Read as 10 inch and 8 inch screws before. Majors: 0.060 + 0.013 n in.
+    for text, major in (("10-24", 0.190), ("8-32 UNC", 0.164), ("4-40", 0.112), ("4-48", 0.112), ("0-80", 0.060),
+                        ("12-24", 0.216), ("#10-24", 0.190), ("1-8", 1.0), ("1-12", 1.0), ("1/4-20", 0.25)):
+        assert research.thread_spec(text)["spec"]["major_in"] == major, text
+    for text in ("10-20", "20-20"):
+        assert research.thread_spec(text)["ok"] is False, text
+
+
 def test_thread_spec_garbage():
     out = research.thread_spec("garbage")
     assert out["ok"] is False

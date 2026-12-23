@@ -1823,11 +1823,11 @@ def audit_cfd() -> None:
 
 
 # ===========================================================================
-# FAMILY 14: Structural frame analysis + D/C checks
+# FAMILY 14: Structural frame analysis
 # ===========================================================================
 
 def audit_structural() -> None:
-    print("\n--- FAMILY: structural (PyNite + services.structural.checks) ---")
+    print("\n--- FAMILY: structural (PyNite) ---")
     try:
         from Pynite import FEModel3D
     except ModuleNotFoundError as exc:
@@ -1860,20 +1860,6 @@ def audit_structural() -> None:
         except Exception as exc:  # noqa: BLE001
             _record("struct_analyze", "BROKEN",
                     f"PyNite analysis failed: {exc}")
-
-    try:
-        from services.structural.checks import dc_ratio_axial
-        force, area, fy, phi = 100000.0, 1000.0, 250.0, 0.9
-        expected = force / (phi * area * fy)
-        got = dc_ratio_axial(force, area, fy, phi)
-        err = _pct_err(got, expected)
-        _record("struct_check [axial LRFD]",
-                "VALIDATED" if err < 1e-9 else "BROKEN",
-                f"D/C={got:.9f} vs P/(phi*A*Fy)={expected:.9f} "
-                f"(err={err:.9f}%)")
-    except Exception as exc:  # noqa: BLE001
-        _record("struct_check [axial LRFD]", "BROKEN",
-                f"services.structural.checks failed: {exc}")
 
 
 # ===========================================================================

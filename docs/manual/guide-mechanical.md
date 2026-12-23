@@ -45,6 +45,9 @@ cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need f
   bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)
     ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.
     C = dynamic load rating (N) — supply from manufacturer datasheet.
+    With an axial load Fa give X and Y from the datasheet, or C0 (static rating, N) of a
+    deep-groove ball bearing to have them computed. Without either no life is returned.
+    load_basis in the answer says how Fa was counted.
     The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.
     Never fabricate C; if unknown, ask the user or mark the field TBD.
     bearing_type: 'ball' (p=3) or 'roller' (p=10/3).

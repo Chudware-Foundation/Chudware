@@ -252,6 +252,9 @@ fr1 = fr2 = fr3 = min(Sn/Sv, 1), fr4 = 1 (pad = vessel material).
   `A41 = leg41²·fr3`; `A42 = leg42²·fr4`; `A5 = (min(Dp, limit) − d − 2tn)·te·fr4`,
   limit = 2·max(d, d/2 + tn + t).
 - UG-45: neck wall ≥ max(trn + CA, tr + CA) (the UG-45(b)(4) standard-wall cap is not applied: conservative).
+  Superseded 2026-12-22: neck wall ≥ max(ta, tb), ta = trn + CA, tb = min(tb3, max(tb1, tb2)) + CA, with
+  tb3 = Table UG-45 (87.5 % of the B36.10M standard wall) and tb1 / tb2 the seamless wall at the
+  opening for the internal / external pressure taken as internal, at least 1.5 mm.
 - UG-36(c)(3) exemption: d ≤ 89 mm in a wall ≤ 10 mm, d ≤ 60 mm otherwise. UG-36(b)(1)
   large openings are warned (Appendix 1-7 not evaluated).
 - A bare failing nozzle gets `suggested_pad`: the thinnest series plate (≤ 2× wall) of
@@ -294,3 +297,13 @@ governed) plates; `external.*.t_internal_mm` keeps the internal-pressure plate.
 | `invalid_external_code` / `invalid_factor_b_chart` | not `"VIII-1"`/`"VIII-2"`; a malformed chart, or a chart with `"VIII-2"` |
 | `plate_beyond_series` | now also: no plate ≤ 150 mm carries the external pressure (add rings) |
 | `invalid_nozzle` | missing OD/wall, wall ≥ OD/2, half a pad, pad not larger than the OD, bad location |
+
+## Amendment 2026-12-22
+
+- `vessel_size` nozzles gain `neck.standard_wall_mm` (Table UG-45 + CA). With
+  `external_pressure_kpa` they gain `external:{tr_mm, trn_mm, area_required_mm2,
+  area_available_mm2, basis}`: UG-37(d)(1), half the area with tr from UG-28 / UG-33, the neck
+  counted as a long tube. `reinforcement_ok` needs both balances.
+- `duct_size` accepts `altitude_m` (ISO 2533 standard atmosphere, -500 to 11000 m) or
+  `pressure_kpa` (absolute, 20 to 1000 kPa), not both; default 101.325 kPa. `air` gains
+  `pressure_kpa` and, when given, `altitude_m`.

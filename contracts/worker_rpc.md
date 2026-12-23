@@ -3864,6 +3864,9 @@ missing and keeps current with omp's own `omp update`.
   while the user picks a provider.
 - Revised 2026-12-15: the onboarding page polls without `setup` and sends `setup:true` only
   when the user presses its install button. No start-up or catalog path installs a missing omp.
+- Revised 2026-12-22: under an administrator's `CopilotRuntimeVersion` policy, `required` is the
+  approved version, `outdated` means any other version, older or newer, and `outdated` then also
+  carries `error`. `help` names the administrator instead of the manual install.
 
 ## Hosted cells: mesh reads, component paths, saved-file announcements (append-only, 2026-12-10)
 
@@ -4419,6 +4422,20 @@ the origin.
 Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
 bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
 `hint_index`.
+
+## Mesh compared with the CAD part (2026-12-22, additive)
+
+`sim_mesh` and every solid study (`sim_run_static` with contact and fatigue, `sim_run_modal`,
+`sim_run_buckling`, `sim_run_thermal`, adaptive passes) carry `mesh_quality.shape`: the solved
+mesh measured against the corners, sharp edges and faces of its CAD part.
+
+- `measured`: false when there was no CAD model to compare with; no other field is present then.
+- `max_departure_mm`, `at_mm`, `what` (`corner`, `edge` or `face`): the largest distance from the
+  CAD part to the mesh boundary, with the sag of a straight element on a curve taken off.
+  `corner_mm`, `edge_mm`, `face_mm` give the largest of each kind.
+- `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
+- `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
+  `mesh_shape:`, and names the place and the distance.
 
 ## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
 

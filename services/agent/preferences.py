@@ -61,11 +61,19 @@ def resolve_preferences(cfg: Mapping[str, Any] | None = None, *,
             raise ValueError(f"copilot.{name} must be one of {definition.choices}")
         values[name] = value
     # Existing privacy keys remain authoritative until the Settings cutover.
-    from services.agent.config import local_only_enabled
+    from services.agent.config import compliance_mode, local_only_enabled
 
-    if local_only_enabled(dict(cfg or {})):
+    # The online runtime sends prompts itself, so nothing can redact them on the way out:
+    # "redact" must not let a cloud model through.
+    config = dict(cfg or {})
+    if local_only_enabled(config) or compliance_mode(config) == "redact":
         values["location"] = "this_computer_only"
     return CopilotPreferences(**values)
+
+
+def local_model_only(cfg: Mapping[str, Any] | None = None) -> bool:
+    """Whether the Copilot may use only a model on this computer (Offline or redaction mode)."""
+    return resolve_preferences(cfg).local_only
 
 
 TASK_RULES = {

@@ -936,7 +936,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         3DFACE/POLYFACE meshes import as mesh bodies (grouped per layer), and $INSUNITS is
         applied (the drawing units are remembered for export). Any ACIS entity that cannot be
         read is named in `warnings` by type and handle. DWG 2D entities are converted by LibreDWG
-        `dwg2dxf` (PATH or `python3 scripts/provision_libredwg.py`); without it only the 3D
+        `dwg2dxf` (Chudware's tools folder or PATH); without it only the 3D
         solids/surfaces import, with that hint as a warning. SAT/SAB (ACIS) files import too.
 
         SOLIDWORKS (.sldprt/.sldasm) and PARASOLID (.x_t/.x_b): with `resolve_features=True`
