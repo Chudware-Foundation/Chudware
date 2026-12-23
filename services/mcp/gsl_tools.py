@@ -1172,6 +1172,12 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     if warnings:
         lines.append('\nSolver warnings (state them with any number below):')
         lines.extend(f'  - {w}' for w in warnings)
+    # A flow solver says how far its drag can be trusted among its notes.
+    notes = study.get("solver_notes") or results.get("solver_notes") or results.get("notes") or []
+    notes = [n for n in notes if isinstance(n, str) and n not in warnings]
+    if notes and stype in ("flow", "thermal", "cfd_flow", "cfd_openfoam"):
+        lines.append('\nSolver notes (state any limit on accuracy with the numbers):')
+        lines.extend(f'  - {n}' for n in notes)
 
     if not results and study.get("result_summary"):
         lines.append(f'\nLast run in the app: {study["result_summary"]}')

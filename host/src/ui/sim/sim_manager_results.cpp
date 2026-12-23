@@ -569,6 +569,9 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
     kit::inlineStatus(s.summary.empty() ? "This study was solved earlier."
                                         : ("Last run: " + s.summary).c_str(), kit::Tone::Neutral);
     drawEngineWarnings(s.warnings);
+    if (isFlowFamily(s.type)) // these say how far the drag can be trusted
+      for (const auto &note : s.solverNotes)
+        kit::dimText(note.c_str());
     kit::dimText("The plot is not saved with the document, and the part may have changed since. "
                  "Run the study again to see the full result.");
     return;

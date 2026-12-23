@@ -755,12 +755,10 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
   // The panel shows these beside the warnings while the result is live; the saved headline needs
   // them too.
   auto warnings = s.warnings;
-  if (!s.banner.empty())
-    warnings.push_back("Qualitative result: " + s.banner);
   if (!s.adaptPasses.empty() && !s.adaptEtaTargetMet)
     warnings.push_back("Adaptive refinement missed the global target. Treat the stresses as under-resolved.");
   if (s.type != StudyType::Motion)
-    savedresult::setWarnings(record, s.summary, warnings);
+    savedresult::setWarnings(record, s.summary, warnings, s.solverNotes);
   return record;
 }
 
@@ -956,6 +954,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   }
   if (s.type != StudyType::Motion) {
     s.warnings = savedresult::warnings(j);
+    s.solverNotes = savedresult::notes(j);
     s.summary = j.value("result_summary", std::string());
     // Documents saved before the human summaries: "max 85.2 degC | min 20.1 degC" -> " · ", °C.
     for (const auto &[from, to] : {std::pair<const char *, const char *>{" | ", " \xc2\xb7 "},
@@ -1067,7 +1066,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   const auto before = studyToJson(current);
   auto definition = candidate;
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
-                          "last_run", "result_summary", "summary", "warnings", "provenance",
+                          "last_run", "result_summary", "summary", "warnings", "solver_notes", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
                           "n_dof", "freqs_hz"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {

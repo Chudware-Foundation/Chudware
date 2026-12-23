@@ -1,8 +1,10 @@
 // What a study record keeps of its last result once the document is closed: the headline
-// (result_summary) and the warnings that belong to it. The two are saved, shown and dropped
-// together, so a reopened number never stands without its warning. No GUI types: host/tests.
+// (result_summary), the warnings that belong to it and the solver's notes. They are saved, shown
+// and dropped together, so a reopened number never stands without its warning. No GUI types:
+// host/tests.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -13,8 +15,8 @@ namespace ui::savedresult {
 // Everything the solver, not the user, writes into a study record. It describes the setup it
 // was solved with and goes when that setup changes.
 inline constexpr const char *kKeys[] = {
-    "results",      "result",    "result_summary", "summary", "warnings", "warning", "mesh_quality",
-    "reactions",    "provenance", "advisor",       "n_nodes", "n_elems",  "n_dof",
+    "results",      "result",    "result_summary", "summary", "warnings", "warning", "solver_notes",
+    "mesh_quality", "reactions",  "provenance",     "advisor", "n_nodes",  "n_elems", "n_dof",
     "freqs_hz"};
 
 inline void erase(nlohmann::json &record) {
@@ -55,12 +57,30 @@ inline std::vector<std::string> warnings(const nlohmann::json &record) {
   return out;
 }
 
+// The solver's notes saved in a record, without the ones that are among its warnings.
+inline std::vector<std::string> notes(const nlohmann::json &record) {
+  std::vector<std::string> out;
+  const auto list = record.is_object() ? record.find("solver_notes") : record.end();
+  if (list == record.end() || !list->is_array())
+    return out;
+  const auto said = warnings(record);
+  for (const auto &item : *list)
+    if (item.is_string() && std::find(said.begin(), said.end(), item) == said.end())
+      out.push_back(item.get<std::string>());
+  return out;
+}
+
 inline void setWarnings(nlohmann::json &record, const std::string &headline,
-                        const std::vector<std::string> &list) {
-  if (list.empty() || noResult(headline))
-    record.erase("warnings");
-  else
-    record["warnings"] = list;
+                        const std::vector<std::string> &warnings,
+                        const std::vector<std::string> &notes = {}) {
+  const auto set = [&](const char *key, const std::vector<std::string> &list) {
+    if (list.empty() || noResult(headline))
+      record.erase(key);
+    else
+      record[key] = list;
+  };
+  set("warnings", warnings);
+  set("solver_notes", notes);
 }
 
 } // namespace ui::savedresult

@@ -1688,7 +1688,10 @@ void SimManager::drainSimClientJob(AppState &st) {
       else
         s.summary = "Drag " + kit::fmtQuantity(s.dragN, "N", 3) + " \xc2\xb7 lift " +
                     kit::fmtQuantity(s.liftN, "N", 3) + " \xc2\xb7 Cd " +
-                    kit::fmtValue(s.cd, 3) + " \xc2\xb7 Cl " + kit::fmtValue(s.cl, 3);
+                    kit::fmtValue(s.cd, 3) + " \xc2\xb7 Cl " + kit::fmtValue(s.cl, 3) +
+                    (s.dragError.empty() ? std::string()
+                                         : " \xc2\xb7 drag error " +
+                                               (s.dragError == "Unchecked" ? "unchecked" : s.dragError));
       s.banner = res.contains("reynolds_note") &&
                          res["reynolds_note"].is_string()
                      ? res["reynolds_note"].get<std::string>()

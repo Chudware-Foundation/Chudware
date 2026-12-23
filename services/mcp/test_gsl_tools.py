@@ -461,6 +461,8 @@ def test_describe_results_states_the_saved_warnings(monkeypatch):
         {"type": "fea_buckling", "name": "b", "results": {"load_factor": 3.0, "warnings": [said]}},
         {"type": "cfd_flow", "name": "c", "results": {"cd": 0.4, "reynolds_note": said}},
         {"type": "cfd_flow", "name": "e", "results": {"cd": 0.4, "warning": said}},
+        {"type": "cfd_openfoam", "name": "f", "results": {"cd": 0.4, "notes": [said]}},
+        {"type": "flow", "name": "g", "result_summary": "Drag 0.3 N", "solver_notes": [said]},
         {"type": "static", "name": "d", "material": "steel_1018", "warnings": [said],
          "result_summary": "Max von Mises 12 MPa"},
     ]

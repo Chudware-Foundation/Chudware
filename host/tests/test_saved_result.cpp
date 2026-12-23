@@ -38,6 +38,15 @@ int main() {
     CHECK(sr::warnings({{"warning", coarse[0]}, {"cd", 1.2}}) == coarse);
     CHECK(sr::warnings({{"results", {{"warning", coarse[0]}}}}) == coarse);
     CHECK(sr::warnings({{"warning", ""}}).empty());
+    // A flow study keeps the solver's notes on its accuracy too; a text that is already a
+    // warning is not said twice.
+    const std::vector<std::string> notes{"Expected drag error about 12%", coarse[0]};
+    json flow = {{"type", "flow"}};
+    sr::setWarnings(flow, "Drag 0.3 N", coarse, notes);
+    CHECK(sr::notes(flow) == std::vector<std::string>{notes[0]});
+    sr::setWarnings(flow, "Run failed: no answer", coarse, notes);
+    CHECK(flow == json({{"type", "flow"}}));
+    CHECK(sr::notes(json(3)).empty() && sr::notes({{"solver_notes", 1}}).empty());
     CHECK(sr::warnings({{"warnings", "text"}}).empty() && sr::warnings(json(3)).empty());
     CHECK(sr::warnings({{"results", {{"warnings", 1}}}}).empty() && sr::warnings(json::object()).empty());
     return 0;
