@@ -26,6 +26,8 @@
 #endif
 #include <termios.h>
 #include <unistd.h>
+
+#include "util/host_tool_env.h"
 #endif
 
 namespace chudware::firmware {
@@ -141,6 +143,7 @@ pid_t spawn_background(const std::vector<std::string>& argv, const std::string& 
         for (auto& value : environment) envp.push_back(value.data());
         envp.push_back(nullptr);
     }
+    const util::HostToolEnv inherited;
     const long descriptor_limit = minimal_env ? ::sysconf(_SC_OPEN_MAX) : 0;
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -163,10 +166,7 @@ pid_t spawn_background(const std::vector<std::string>& argv, const std::string& 
         }
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) _exit(127);
         if (::setsid() < 0) _exit(127);
-        if (minimal_env)
-            ::execve(executable.c_str(), cargv.data(), envp.data());
-        else
-            ::execvp(cargv[0], cargv.data());
+        ::execve(executable.c_str(), cargv.data(), minimal_env ? envp.data() : inherited.data());
         _exit(127);
     }
     return pid;

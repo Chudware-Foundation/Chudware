@@ -25,8 +25,10 @@ import time
 import threading
 import urllib.error
 import urllib.request
-import webbrowser
 from typing import Callable
+
+from services.open_url import open_url
+from services.outside_env import outside_env
 
 from .base import Provider
 from . import sub_auth
@@ -697,7 +699,7 @@ def _is_rotatable_account_error(exc: BaseException) -> bool:
 def open_verification_url(url: str) -> bool:
     """Open *url* in the user's default browser.
 
-    Tries ``webbrowser.open`` first (works for a desktop GUI process), then
+    Tries ``open_url`` first (works for a desktop GUI process), then
     ``xdg-open`` / ``open`` / ``start`` as a fallback. Returns True if a
     launcher reported success. Never raises — headless envs just return False
     so the GUI can show the URL + user_code for manual open.
@@ -705,13 +707,13 @@ def open_verification_url(url: str) -> bool:
     if not url:
         return False
     try:
-        if webbrowser.open(str(url)):
-            log.info("xai oauth: opened browser via webbrowser.open (%s)", url)
+        if open_url(str(url)):
+            log.info("xai oauth: opened browser via open_url (%s)", url)
             return True
     except Exception as exc:  # noqa: BLE001 — headless / no display is fine
-        log.info("xai oauth: webbrowser.open failed: %s", exc)
+        log.info("xai oauth: open_url failed: %s", exc)
 
-    # Fallbacks for environments where webbrowser has no graphical controller.
+    # Fallbacks for environments where it has no graphical controller.
     candidates: list[list[str]] = []
     if sys.platform.startswith("linux"):
         for bin_name in ("xdg-open", "gio"):
@@ -740,6 +742,7 @@ def open_verification_url(url: str) -> bool:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                env=outside_env(),
             )
             log.info("xai oauth: opened browser via %s (%s)", cmd[0], url)
             return True

@@ -48,6 +48,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from services.outside_env import outside_env
+
 from .cad_motion_tools import _clone_detached
 from .cad_asm_tools import run_motion_sweep
 
@@ -206,7 +208,8 @@ def _font(bold: bool, px: int):
     try:
         found = subprocess.run(["fc-match", "-f", "%{file}", pattern],
                                capture_output=True,
-                               encoding="utf-8", errors="replace", check=True).stdout.strip()
+                               encoding="utf-8", errors="replace", check=True,
+                               env=outside_env()).stdout.strip()
         if found and os.path.isfile(found):
             return ImageFont.truetype(found, px)
     except (OSError, subprocess.CalledProcessError):
@@ -344,7 +347,8 @@ def _caption_card(w: int, h: int, lines: list, out_png: str) -> str:
 # ------------------------------------------------------------------------------ encode
 def _run(cmd: list, timeout: float = 900.0) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True,
-                          encoding="utf-8", errors="replace", timeout=timeout, check=False)
+                          encoding="utf-8", errors="replace", timeout=timeout, check=False,
+                          env=outside_env())
 
 
 def _ffmpeg() -> str:
