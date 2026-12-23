@@ -254,6 +254,15 @@ def _warm_prompt_cache() -> None:
         log.debug("prompt cache warm skipped: %s", exc)
 
 
+def _save_unsaved_notes() -> None:
+    try:
+        from services.agent.project_memory import save_unsaved
+
+        save_unsaved()
+    except Exception as exc:  # noqa: BLE001 - the notes stay for the next start
+        log.warning("The last session's unsaved notes were not saved: %s", exc)
+
+
 def _warm_omp_service() -> None:
     """Warm the shared OMP catalog/auth service off the worker request lane.
 
@@ -420,6 +429,8 @@ def serve() -> None:
                 _reconcile_bench()
             if lane != "service":
                 _warm_prompt_cache()
+                if not in_cell():
+                    _save_unsaved_notes()
             # Only the process that answers the OMP auth/catalog calls needs the shared service
             # process: hostd sends those to "service", so turn workers never touch it. Nor
             # does the GUI's own worker when the GUI runs on hostd (it pins

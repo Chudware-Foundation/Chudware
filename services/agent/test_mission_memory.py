@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -34,6 +37,7 @@ def mission(tmp_path, monkeypatch):
     host = Host()
     monkeypatch.setattr(pm, "_default_host", lambda: host)
     monkeypatch.setattr(pm, "_failures", {})
+    monkeypatch.setattr(pm, "_unsaved_dir", lambda: tmp_path / "unsaved")
     dispatch = MissionDispatch(run_id="r", ledger=Ledger("r", tmp_path / "ledger.json"))
     yield dispatch, host, settings
     host.go.set()
@@ -116,6 +120,80 @@ def test_a_failed_save_is_reported_once_by_the_next_note(mission):
     assert second["ok"] and "store is locked" in second["project_memory"]
     _saved()
     assert dispatch.ledger_note("decision", {"id": "D3", "text": "c"})["project_memory"] == "saving"
+
+
+def _ended_pid():
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait(30)
+    return child.pid
+
+
+def _left_by(pid, folder, text, tries=0, transcript=""):
+    folder.mkdir(exist_ok=True)
+    note = {"root": str(folder.parent), "content": text, "source": "", "importance": 0.5}
+    (folder / f"{pid}-{text}-{tries}.json").write_text(
+        json.dumps({"note": note, "transcript": str(transcript)}), encoding="utf-8")
+
+
+def test_a_note_is_on_disk_until_omp_has_it(mission, tmp_path):
+    dispatch, host, _ = mission
+    dispatch.ledger_note("note", {"text": "Deburr all edges"})
+    [copy] = (tmp_path / "unsaved").iterdir()  # what the next worker finds if this one ends now
+    assert json.loads(copy.read_text(encoding="utf-8"))["note"]["content"] == "Deburr all edges"
+    host.go.set()
+    _saved()
+    assert list((tmp_path / "unsaved").iterdir()) == []
+
+
+def test_a_note_stays_on_disk_when_omp_gave_no_answer(mission, tmp_path):
+    dispatch, host, _ = mission
+
+    def ended(_command, _notes):
+        raise RuntimeError("RPC process stopped")
+
+    host.memory_calls = ended
+    dispatch.ledger_note("note", {"text": "a"})
+    _saved()
+    assert len(list((tmp_path / "unsaved").iterdir())) == 1
+
+
+def test_the_next_worker_saves_what_an_ended_one_left(mission, tmp_path):
+    _, host, _ = mission
+    host.go.set()
+    unsaved, ended = tmp_path / "unsaved", _ended_pid()
+    _left_by(ended, unsaved, "left")
+    _left_by(ended, unsaved, "hopeless", tries=pm._UNSAVED_TRIES)
+    _left_by(os.getppid(), unsaved, "being_saved")
+    (unsaved / f"{ended}-half-0.tmp").write_text('{"note": {"con', encoding="utf-8")
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["left"]]
+    assert [path.name for path in unsaved.iterdir()] == [f"{os.getppid()}-being_saved-0.json"]
+
+
+def test_left_notes_are_dropped_with_memory_off_or_their_chat_deleted(mission, tmp_path):
+    dispatch, host, settings = mission
+    unsaved, chat = tmp_path / "unsaved", tmp_path / "chat.json"
+    chat.write_text('{"msgs": []}', encoding="utf-8")
+    dispatch.execution_options["transcript"] = str(chat)
+    dispatch.ledger_note("note", {"text": "of a chat"})
+    [copy] = unsaved.iterdir()
+    assert json.loads(copy.read_text(encoding="utf-8"))["transcript"] == str(chat)
+    host.go.set()
+    _saved()
+    host.batches.clear()
+
+    _left_by(_ended_pid(), unsaved, "kept", transcript=chat)
+    _left_by(_ended_pid(), unsaved, "deleted", transcript=tmp_path / "gone.json")
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["kept"]] and list(unsaved.iterdir()) == []
+
+    _left_by(_ended_pid(), unsaved, "left")
+    settings["backend"] = "off"
+    pm.save_unsaved()
+    assert "project_memory" not in dispatch.ledger_note("note", {"text": "b"})
+    assert host.batches == [["kept"]] and list(unsaved.iterdir()) == []
 
 
 @pytest.mark.parametrize("backend, name", [("sharpshooter", "Decisions"), ("hindsight", "Hindsight")])

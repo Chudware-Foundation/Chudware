@@ -3731,6 +3731,8 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
                     "max_subagent_depth": turn_preferences.delegation_depth})
     options["session_id"] = session_id
     options["ledger_id"] = chat_ledger_id(session_id, project_root)
+    if sessions_dir:
+        options["transcript"] = str(Path(sessions_dir) / f"{session_id}.json")
     for key in ("mode", "plan_only", "advisor", "autonomy"):
         if key in raw_params:
             options[key] = raw_params[key]

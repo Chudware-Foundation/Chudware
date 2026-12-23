@@ -699,6 +699,7 @@ class MissionDispatch:
                                 kind=kind,
                                 source=f"ledger:{actor}",
                                 importance=0.7 if kind == "decision" else 0.5,
+                                transcript=str(self.execution_options.get("transcript") or ""),
                             )
                 except Exception as exc:  # noqa: BLE001 - the ledger has the note
                     memory = f"not saved: {exc}"

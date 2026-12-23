@@ -8,9 +8,12 @@ into the text. Only the Local and Full recall backends take notes from Chudware.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import threading
+import uuid
 from contextvars import Context, copy_context
 from pathlib import Path
 from typing import Any, Mapping
@@ -159,11 +162,90 @@ def _host_recall(
     return _apply_token_budget(out, limit, token_budget)
 
 
-#: Who asked, the request's context, and the note. Notes of different askers never mix.
-_queue: list[tuple[Any, Context, dict[str, Any]]] = []
+#: Who asked, the request's context, the note and its copy on disk. Notes of different askers
+#: never mix.
+_queue: list[tuple[Any, Context, dict[str, Any], Path | None]] = []
 _queue_lock = threading.Lock()
 _saver: threading.Thread | None = None
 _failures: dict[Any, str] = {}
+
+
+#: How many later workers try to save a note before it is given up.
+_UNSAVED_TRIES = 3
+
+
+def _unsaved_dir() -> Path:
+    from services import paths  # noqa: PLC0415
+
+    return paths.RUNTIME / "unsaved_notes"
+
+
+def _keep(note: dict[str, Any], transcript: str) -> Path | None:
+    """Write *note* to disk until Omp has it: a save takes many seconds, and closing the app
+    ends the worker within two. *transcript* is the file of the chat it comes from."""
+    path = _unsaved_dir() / f"{os.getpid()}-{uuid.uuid4().hex}-0.json"
+    temporary = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(
+            {"note": note, "transcript": transcript if transcript and Path(transcript).is_file() else ""},
+        ), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        log.warning("Could not keep a copy of a note until it is saved: %s", exc)
+        return None
+    return path
+
+
+def save_unsaved() -> None:
+    """Save the notes an earlier worker was ended too soon to save. Call once, at worker start.
+
+    One that Omp had stored after all is not doubled: Omp keeps one entry for the same text.
+    Notes of a chat deleted since are dropped, and so are all of them when Project memory now
+    takes no notes.
+    """
+    from services.agent.config import memory_backend  # noqa: PLC0415
+    from services.agent.ledger import chat_deleted  # noqa: PLC0415
+    from services.sim.jobs import pid_alive  # noqa: PLC0415
+
+    left = sorted(_unsaved_dir().glob("*.*"))
+    if not left:
+        return
+    unwanted = memory_backend() in ("off", *_OWN_CHOICE_BACKENDS)
+    for path in left:
+        pid, name, tries = path.stem.split("-")
+        if int(pid) != os.getpid() and pid_alive(int(pid)):
+            continue  # that worker is saving it
+        if path.suffix == ".tmp":
+            path.unlink(missing_ok=True)  # it ended while writing the note
+            continue
+        try:
+            # Of several workers that start together, the one that renames it saves it.
+            mine = path.rename(path.with_name(f"{os.getpid()}-{name}-{int(tries) + 1}.json"))
+        except OSError:
+            continue
+        kept = json.loads(mine.read_text(encoding="utf-8"))
+        note = kept["note"]
+        if unwanted or kept["transcript"] and chat_deleted(mine, Path(kept["transcript"])):
+            mine.unlink()
+            continue
+        if int(tries) >= _UNSAVED_TRIES:
+            log.warning("Gave up saving a note to project memory after %d tries", _UNSAVED_TRIES)
+            mine.unlink()
+            continue
+        _enqueue((None, False), note, mine)
+
+
+def _enqueue(asker: Any, note: dict[str, Any], copy: Path | None) -> str:
+    """Queue *note* for the background thread; return an earlier failure not yet reported."""
+    global _saver
+    with _queue_lock:
+        _queue.append((asker, copy_context(), note, copy))
+        failure = _failures.pop(asker, "")
+        if _saver is None:
+            _saver = threading.Thread(target=_save_queued, name="project-memory", daemon=True)
+            _saver.start()
+    return failure
 
 
 def remember(
@@ -173,14 +255,16 @@ def remember(
     kind: str = "note",
     source: str = "",
     importance: float = 0.5,
+    transcript: str = "",
 ) -> str:
     """Save a note in the background; return where it stands, for the caller to report:
     "saving" with any earlier failure, or "not copied" with the reason.
 
     A save starts an Omp process, so notes that arrive while one is being saved share the
-    next process. A failed save is logged and reported by the next call.
+    next process. A failed save is logged and reported by the next call. When the worker ends
+    before the save does, the next worker saves the note (``save_unsaved``), unless the chat
+    whose file is *transcript* was deleted.
     """
-    global _saver
     from services.agent import request_context  # noqa: PLC0415
     from services.agent.config import memory_backend  # noqa: PLC0415
 
@@ -191,13 +275,11 @@ def remember(
     note = _note(project_root, content, kind, source, importance)
     if note is None:
         return "not copied: no text"
-    asker = (request_context.owner_key(), "control_delegate" in request_context.current_context())
-    with _queue_lock:
-        _queue.append((asker, copy_context(), note))
-        failure = _failures.pop(asker, "")
-        if _saver is None:
-            _saver = threading.Thread(target=_save_queued, name="project-memory", daemon=True)
-            _saver.start()
+    delegate = "control_delegate" in request_context.current_context()
+    # The next worker saves a kept note as the desktop user, so never keep one of a cell or of a
+    # delegate, whose notes are refused.
+    copy = None if delegate or request_context.in_cell() else _keep(note, transcript)
+    failure = _enqueue((request_context.owner_key(), delegate), note, copy)
     return f"saving; an earlier note was not saved: {failure}" if failure else "saving"
 
 
@@ -208,13 +290,17 @@ def _save_queued() -> None:
             if not _queue:
                 _saver = None
                 return
-            asker, context, first = _queue[0]
-            batch = [note for who, _, note in _queue if (who, note["root"]) == (asker, first["root"])]
+            asker, context, first, _ = _queue[0]
+            batch = [(note, copy) for who, _, note, copy in _queue
+                     if (who, note["root"]) == (asker, first["root"])]
             _queue[:] = [entry for entry in _queue
                          if (entry[0], entry[2]["root"]) != (asker, first["root"])]
         reason = ""
         try:
-            for result in context.run(_default_host().memory_calls, "memory_save", batch):
+            results = context.run(_default_host().memory_calls, "memory_save", [note for note, _ in batch])
+            for result, (_, copy) in zip(results, batch):
+                if copy is not None:  # an answer, saved or refused; without one the copy stays
+                    copy.unlink(missing_ok=True)
                 try:
                     _checked("memory_save", result)
                 except ProjectMemoryUnavailable as exc:
