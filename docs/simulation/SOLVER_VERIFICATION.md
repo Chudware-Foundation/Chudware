@@ -957,8 +957,9 @@ The bolt takes less when the pull is applied away from it. On the same rings, a 
 the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
 
 A force below that least value is an open fault. Contact reaches up to one element past the edge of a part, so the
-rib finds support beside itself. A free-standing block also stands a little past the load that should tip it. Use
-at least 4 elements across a part that is bent or could tip; the results say so.
+rib finds support beside itself. Use at least 4 elements across a part that is bent. A finer mesh is not enough for
+tipping: a 6 mm wide block that tips above 100 N still counted as standing at 115 N, with 2, 4 and 6 elements across.
+Check tipping by hand. The results say both.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
 along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
