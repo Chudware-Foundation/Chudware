@@ -2704,6 +2704,26 @@ set_target_properties(test_hostd_turn_streams PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 
+# A client waits for the hostd it started and starts no second one; the test program is the
+# stand-in hostd, which production clients refuse.
+if(CHUDWARE_DEVELOPER_BUILD)
+  add_executable(test_hostd_slow_start tests/test_hostd_slow_start.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery_win.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_client.cpp)
+  target_compile_definitions(test_hostd_slow_start PRIVATE CHUDWARE_DEVELOPER_BUILD=1)
+  target_link_libraries(test_hostd_slow_start PRIVATE nlohmann_json::nlohmann_json chudware_util)
+  if(WIN32)
+    target_link_libraries(test_hostd_slow_start PRIVATE advapi32)
+  endif()
+  set_target_properties(test_hostd_slow_start PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_slow_start COMMAND test_hostd_slow_start)
+  set_tests_properties(hostd_slow_start PROPERTIES TIMEOUT 120)
+endif()
+
 # What a crashed worker leaves behind; the driver includes worker_bridge.cpp and is its own worker.
 if(UNIX)
   add_executable(test_hostd_worker_bridge_posix

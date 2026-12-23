@@ -200,6 +200,7 @@
       "hostd_cell_ownership",
       "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
+      "hostd_slow_start",
       "hostd_turn_streams",
       "hostd_worker_bridge_posix",
       "hostd_worker_bridge_windows",

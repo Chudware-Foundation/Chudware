@@ -12,12 +12,17 @@
 #include <cstring>
 #include <chrono>
 #include <csignal>
+#include <mutex>
 #include <thread>
 
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
@@ -175,6 +180,41 @@ void SingleInstance::release() {
     }
 }
 
+namespace {
+std::mutex g_spawnedMutex;
+pid_t g_spawnedPid = 0;
+int g_spawnedPidFd = -1;  // Linux: safe against pid reuse; without it the pid is asked
+
+void rememberSpawned(pid_t pid) {
+    std::lock_guard<std::mutex> lock(g_spawnedMutex);
+    if (g_spawnedPidFd >= 0) ::close(g_spawnedPidFd);
+    g_spawnedPidFd = -1;
+#ifdef SYS_pidfd_open
+    g_spawnedPidFd = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+    if (g_spawnedPidFd < 0 && errno == ESRCH) pid = 0;  // already gone
+#endif
+    g_spawnedPid = pid;
+}
+}  // namespace
+
+bool spawnedDaemonRunning() {
+    std::lock_guard<std::mutex> lock(g_spawnedMutex);
+    if (g_spawnedPid <= 0) return false;
+    if (g_spawnedPidFd >= 0) {
+        pollfd ended{g_spawnedPidFd, POLLIN, 0};
+        return ::poll(&ended, 1, 0) <= 0;
+    }
+    return ::kill(g_spawnedPid, 0) == 0;
+}
+
+bool instanceLockHeld(const std::string& key) {
+    const int fd = ::open(lockPath(key).c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool held = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd);
+    return held;
+}
+
 bool spawnDetached(const std::string& exe, const std::string& arg, std::string& err,
                    const std::atomic<bool>* cancelled) {
     if (cancelled && cancelled->load(std::memory_order_acquire)) {
@@ -204,8 +244,21 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
         return false;
     }
 #endif
+    // The daemon is a grandchild, so the intermediate child reports its pid.
+    int report[2] = {-1, -1};
+    if (::pipe(report) == 0) {
+        ::fcntl(report[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(report[1], F_SETFD, FD_CLOEXEC);
+    }
+    const auto closeReport = [&report] {
+        for (int& fd : report) {
+            if (fd >= 0) ::close(fd);
+            fd = -1;
+        }
+    };
     pid_t pid = ::fork();
     if (pid < 0) {
+        closeReport();
 #ifndef CHUDWARE_DEVELOPER_BUILD
         ::close(pinnedFd);
 #endif
@@ -215,7 +268,12 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
     if (pid == 0) {
         ::setsid();
         pid_t pid2 = ::fork();
-        if (pid2 != 0) ::_exit(0);
+        if (pid2 != 0) {
+            const ssize_t sent =
+                report[1] >= 0 ? ::write(report[1], &pid2, sizeof pid2) : 0;
+            (void)sent;  // unreported, the daemon is only not waited for by pid
+            ::_exit(0);
+        }
         int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             ::dup2(devnull, 0); ::dup2(devnull, 1); ::dup2(devnull, 2);
@@ -251,6 +309,7 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
             const pid_t reaped = ::waitpid(pid, &status, WNOHANG);
             if (reaped == pid) break;
             if (reaped < 0 && errno != EINTR) {
+                closeReport();
                 err = "hostd spawn acknowledgement failed";
                 return false;
             }
@@ -260,6 +319,7 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
                 // a daemon that may already be running work in its own process.
                 ::kill(pid, SIGKILL);
                 while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                closeReport();
                 err = cancelled->load(std::memory_order_acquire)
                     ? "aborted" : "hostd spawn acknowledgement timed out";
                 return false;
@@ -269,6 +329,16 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
     } else {
         while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
+    // Written before the intermediate child exited, so this read does not wait.
+    pid_t daemon = 0;
+    if (report[1] >= 0) ::close(report[1]);
+    report[1] = -1;
+    if (report[0] >= 0) {
+        ::fcntl(report[0], F_SETFL, O_NONBLOCK);
+        if (::read(report[0], &daemon, sizeof daemon) != sizeof daemon) daemon = 0;
+    }
+    closeReport();
+    rememberSpawned(daemon > 0 ? daemon : 0);
     return true;
 }
 
