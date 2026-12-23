@@ -21,7 +21,6 @@ namespace agent {
 
 const char* kDefaultLocalModel = "gemma-4-e4b";
 const char* kDefaultLocalBaseUrl = "http://localhost:1234/v1";
-const char* kOfflineSetting = "offline_mode";
 
 namespace {
 // Read the ACTIVE account's access_token from config.subscription_auth[provider_id].
@@ -228,19 +227,6 @@ json redaction_role_from(const json& cfg) {
 
 }  // namespace
 
-bool offline_enabled(const json& cfg) {
-    if (machine_network_locked()) return true;  // the administrator's policy, for every user
-    if (!cfg.is_object() || !cfg.contains(kOfflineSetting)) return false;
-    const json& v = cfg[kOfflineSetting];
-    if (v.is_boolean()) return v.get<bool>();
-    if (v.is_number()) return v.get<double>() != 0.0;
-    if (v.is_string()) return !v.get<std::string>().empty();
-    if (v.is_null()) return false;
-    if (v.is_array()) return !v.empty();
-    if (v.is_object()) return !v.empty();
-    return false;
-}
-
 std::string compliance_mode(const json& cfg) {
     // Mirrors redaction.py normalize_compliance_mode + compliance_mode: trim, lowercase,
     // '-' -> '_', alias localonly/local -> local_only; unknown/missing -> "off".
@@ -257,9 +243,10 @@ std::string compliance_mode(const json& cfg) {
 }
 
 bool local_only_enabled(const json& cfg) {
-    // offline_mode remains the legacy hard switch; compliance_mode=local_only is the named
-    // WS3 equivalent. "redact" also refuses cloud models, in resolve_provider.
-    return offline_enabled(cfg) || compliance_mode(cfg) == "local_only";
+    if (machine_network_locked() || compliance_mode(cfg) != "off") return true;
+    if (!cfg.is_object() || !cfg.contains("copilot") || !cfg["copilot"].is_object()) return false;
+    const json& copilot = cfg["copilot"];
+    return copilot.contains("location") && copilot["location"] == "this_computer_only";
 }
 
 bool host_is_loopback(const std::string& base_url) {
@@ -297,9 +284,7 @@ bool provider_offline_safe(const json& provider) {
 
 json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
                       const json& env) {
-    // Legacy offline_mode AND compliance_mode=local_only both refuse non-loopback
-    // providers (mirrors config.py: offline = offline_enabled or compliance==local_only).
-    bool offline = local_only_enabled(cfg);
+    const bool local_only = local_only_enabled(cfg);
     // name = (name_arg or env CHUDWARE_PROVIDER or cfg.provider or "").lower()
     std::optional<std::string> name_opt = name_arg;
     if (!name_opt || name_opt->empty()) {
@@ -316,32 +301,29 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
         return json{{"error", msg}};
     };
 
-    // Offline refusals BEFORE constructing anything (security-critical path).
-    if (offline && (name == "gemini" || name == "xai" || name == "xai-sub" ||
-                    name == "anthropic-sub" || name == "cursor" || name == "cursor-sub" ||
-                    name == "moonshot" || name == "freellmapi"))
-        return refusal(
-            std::string("offline mode is enabled (config '") + kOfflineSetting +
-            "': true): the cloud provider '" + name +
-            "' is refused. Use a local (loopback) model server instead.");
-    if (offline && (name == "anthropic" || name == "openai") && !name.empty()) {
-        if (name == "anthropic")
-            return refusal(
-                std::string("offline mode is enabled (config '") + kOfflineSetting +
-                "': true): the Anthropic cloud provider is refused. Use a local "
-                "(loopback) model server instead.");
+    const auto cloud_refusal = [&] {
+        return refusal(machine_network_locked()
+            ? "Your organization allows only AI models on this computer, so nothing was sent to the "
+              "cloud model. Choose a local model in Accounts."
+            : "\"Sensitive data: local AI model only\" is on, so nothing was sent to the cloud "
+              "model. Choose a local model in Accounts, or turn the setting off in Settings > AI > "
+              "Behavior.");
+    };
+
+    // Refuse by name BEFORE constructing anything (security-critical path).
+    if (local_only && (name == "gemini" || name == "xai" || name == "xai-sub" ||
+                       name == "anthropic" || name == "anthropic-sub" || name == "cursor" ||
+                       name == "cursor-sub" || name == "moonshot" || name == "freellmapi"))
+        return cloud_refusal();
+    if (local_only && name == "openai") {
         // openai: only allowed if a loopback base_url is configured.
         std::optional<std::string> oai_base;
         if (cfg.contains("openai") && cfg["openai"].is_object() &&
             cfg["openai"].contains("base_url") && cfg["openai"]["base_url"].is_string())
             oai_base = cfg["openai"]["base_url"].get<std::string>();
-        if (!(oai_base && host_is_loopback(*oai_base)))
-            return refusal(
-                std::string("offline mode is enabled (config '") + kOfflineSetting +
-                "': true): the OpenAI cloud provider is refused. Configure a local "
-                "(loopback) base_url, or disable offline mode in Settings.");
+        if (!(oai_base && host_is_loopback(*oai_base))) return cloud_refusal();
     }
-    if (offline && (name == "llamacpp" || name == "llama.cpp" || name == "llama-cpp")) {
+    if (local_only && (name == "llamacpp" || name == "llama.cpp" || name == "llama-cpp")) {
         json lcfg = (cfg.contains("llamacpp") && cfg["llamacpp"].is_object())
                         ? cfg["llamacpp"]
                         : json::object();
@@ -364,24 +346,17 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
             base_url = lcfg["base_url"].get<std::string>();
         else
             base_url = "http://" + host + ":" + std::to_string(port) + "/v1";
-        if (!host_is_loopback(base_url))
-            return refusal(
-                std::string("offline mode is enabled (config '") + kOfflineSetting +
-                "': true): the managed llama.cpp endpoint '" + base_url +
-                "' is not loopback, so it is refused before probing the server.");
+        if (!host_is_loopback(base_url)) return cloud_refusal();
     }
     // Subscription aliases not recognized by the native transport must not reach
-    // token refresh before the unknown-provider error in offline mode.
+    // token refresh before the unknown-provider error.
     const bool subscription_name = auth::is_subscription_name(name);
-    if (offline && subscription_name)
-        return refusal("The provider '" + name +
-                       "' cannot be used while offline mode is enabled. Use a local model "
-                       "server or turn offline mode off in Settings.");
+    if (local_only && subscription_name) return cloud_refusal();
 
     // Refresh a stale subscription OAuth token IN-PROCESS (ported from the
     // Python subscription_ensure_fresh RPC) and re-read the store so the
     // subscription branches below resolve the rotated access token. Runs after the
-    // offline refusals (no network in offline mode) and no-ops for non-subscription
+    // refusals above and no-ops for non-subscription
     // names, fresh tokens, and absent credentials. A hard auth failure surfaces as
     // a refusal — the same provider_auth gate jobs.cpp used to apply via RPC.
     if (subscription_name) {
@@ -588,31 +563,23 @@ json resolve_provider(const std::optional<std::string>& name_arg, json cfg,
             {"supports_vision", false},
             {"api_key", nullptr},
         };
+    } else if (name == "ollama" || name == "lm-studio" || name == "lmstudio") {
+        // The Copilot's names for these local servers. Both answer the OpenAI wire format.
+        desc = json{
+            {"name", "openai"},
+            {"model", py_or(cfg_str(cfg, "model"), kDefaultLocalModel)},
+            {"base_url", name == "ollama" ? "http://127.0.0.1:11434/v1" : kDefaultLocalBaseUrl},
+            {"supports_vision", false},
+            {"api_key", "local"},
+        };
     } else {
         return refusal(std::string("Unknown provider: '") + name + "'");
     }
 
-    // assert_offline_safe AFTER resolution (catches the empty-name local default
-    // + edge cases). Returns an error field instead of throwing.
-    if (offline && !provider_offline_safe(desc)) {
-        std::string n = desc.contains("name") && desc["name"].is_string()
-                            ? desc["name"].get<std::string>() : "?";
-        std::string base = "(cloud endpoint)";
-        if (desc.contains("base_url") && desc["base_url"].is_string() &&
-            !desc["base_url"].get<std::string>().empty())
-            base = desc["base_url"].get<std::string>();
-        return refusal(
-            std::string("offline mode is enabled (config '") + kOfflineSetting +
-            "': true): the resolved provider '" + n + "' -> " + base +
-            " is NOT local-only, so the run is refused. Switch to a local "
-            "(loopback) model server or disable offline mode in Settings.");
-    }
-    // Redaction mode: the scrub in providers.cpp misses names, unitless numbers and coordinates,
-    // so it does not make a cloud model acceptable.
-    if (compliance_mode(cfg) == "redact" && !provider_offline_safe(desc))
-        return refusal("\"Sensitive data: local AI model only\" is on, so nothing was sent to the "
-                       "cloud model. Choose a local model in Accounts, or turn the setting off in "
-                       "Settings > AI > Behavior.");
+    // Checked again AFTER resolution (catches the empty-name local default + edge cases). In
+    // redact mode the scrub in providers.cpp misses names, unitless numbers and coordinates, so it
+    // does not make a cloud model acceptable either.
+    if (local_only && !provider_offline_safe(desc)) return cloud_refusal();
     // Reasoning effort (Off/Low/Medium/High) flows to the provider as a hint; the
     // provider layer maps it per-backend (gemini thinkingConfig, anthropic effort).
     if (auto eff = cfg_str(cfg, "reasoning_effort"); eff && !eff->empty())

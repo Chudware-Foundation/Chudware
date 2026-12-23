@@ -45,19 +45,21 @@ def _proxied(client) -> bool:
     return client.kwargs["env"].get("HTTPS_PROXY") == egress.LOCAL_ONLY_ENV["HTTPS_PROXY"]
 
 
-@pytest.mark.parametrize("cfg, words", [
-    (REDACT, ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
-              "turn the setting off")),
-    ({"offline_mode": True}, ("Offline mode is on", "nothing was sent", "Accounts")),
+@pytest.mark.parametrize("cfg, by_policy, words", [
+    (REDACT, False, ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
+                     "turn the setting off")),
+    ({}, True, ("Your organization", "nothing was sent", "Accounts")),
 ])
-def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(settings, cfg, words):
+def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(
+        settings, monkeypatch, cfg, by_policy, words):
+    monkeypatch.setattr(egress, "machine_locked", lambda: by_policy)
     settings.update(cfg, provider="anthropic", model="claude-opus-5-5")
     with pytest.raises(ValueError) as refused:
         resolve_model_and_effort("make a bracket", {}, dict(settings), None)
     assert all(word in str(refused.value) for word in words)
 
 
-@pytest.mark.parametrize("mode", [REDACT, {"offline_mode": True}])
+@pytest.mark.parametrize("mode", [REDACT, {"compliance_mode": "local_only"}])
 @pytest.mark.parametrize("provider", ["ollama", "lm-studio", "llama.cpp"])
 def test_a_local_model_is_accepted_under_the_runtimes_own_name(settings, monkeypatch, mode, provider):
     for name in ("LM_STUDIO_BASE_URL", "LLAMA_CPP_BASE_URL"):
@@ -114,7 +116,7 @@ def test_every_model_call_and_web_tool_asks_the_current_setting(settings, tmp_pa
 
     settings.update(REDACT)
     refused = bridge._handle("model_policy", {"provider": "anthropic"})
-    assert refused == {"allowed": False, "refused": role_models.local_only_message(REDACT)}
+    assert refused == {"allowed": False, "refused": role_models.local_only_message()}
     assert bridge._handle("model_policy", {"provider": "ollama"}) == {"allowed": True}
     assert bridge._handle("builtin_policy", {})["network"] is False
 

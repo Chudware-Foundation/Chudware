@@ -224,11 +224,10 @@ def test_claude_file_not_found_maps_to_missing():
 # --------------------------------------------------------------------------- offline refusal + config wiring
 
 @pytest.mark.parametrize("name", ["claude-cli", "codex-cli"])
-def test_offline_mode_refuses_cli_providers(name):
+def test_local_model_only_refuses_cli_providers(name):
     with pytest.raises(cfg.OfflineModeError) as ei:
-        cfg.get_provider(name, {"offline_mode": True, "model": "x"})
-    assert "offline mode" in str(ei.value).lower()
-    assert name in str(ei.value)
+        cfg.get_provider(name, {"compliance_mode": "redact", "model": "x"})
+    assert "nothing was sent" in str(ei.value)
 
 
 @pytest.mark.parametrize("name", ["claude-cli", "codex-cli"])

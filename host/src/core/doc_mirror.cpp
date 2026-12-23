@@ -424,16 +424,38 @@ bool DocMirror::restoreSnapshot(const DocMirrorSnapshot& s) {
 
 // ---- resync on stale_revision ----
 
-bool DocMirror::resyncTree(WorkerClient& w) {
+// An assembly can rebuild from a changed part file without a change to its own tree, so only a
+// part's tree proves that its geometry is the same.
+static bool onlyStudiesDiffer(const nlohmann::json& before, const nlohmann::json& after) {
+    if (!before.is_object() || !after.is_object() || before.contains("components")) return false;
+    static const nlohmann::json none = nlohmann::json::array();
+    const auto studies = [](const nlohmann::json& t) -> const nlohmann::json& {
+        const auto it = t.find("studies");
+        return it == t.end() ? none : *it;
+    };
+    if (studies(before) == studies(after)) return false;
+    if (before.size() - before.count("studies") != after.size() - after.count("studies")) return false;
+    for (const auto& [key, value] : before.items()) {
+        if (key == "studies") continue;
+        const auto it = after.find(key);
+        if (it == after.end() || *it != value) return false;
+    }
+    return true;
+}
+
+bool DocMirror::resyncTree(WorkerClient& w, bool* studiesOnly) {
     if (docId_.empty()) return false;
     nlohmann::json res;
     std::string err;
     if (!w.call("doc_tree", {{"doc_id", docId_}}, res, err)) return false;
-    return storeTreeResponse(res);
+    return storeTreeResponse(res, studiesOnly);
 }
 
-bool DocMirror::storeTreeResponse(const nlohmann::json& res) {
+bool DocMirror::storeTreeResponse(const nlohmann::json& res, bool* studiesOnly) {
     if (docId_.empty() || res.contains("code")) return false;
+    const int from = revision_;
+    const bool sameModel = from >= 0 && res.contains("tree") && onlyStudiesDiffer(tree(), res["tree"]);
+    if (studiesOnly) *studiesOnly = sameModel;
     storeSolidPresence(res, true);
     revision_ = jint(res, "revision");
     if (res.contains("tree") && res["tree"].is_object()) storeTree(res["tree"]);
@@ -464,6 +486,7 @@ bool DocMirror::storeTreeResponse(const nlohmann::json& res) {
         lastTreeOnlyPayload_ = payload_;
     else
         lastTreeOnlyPayload_.reset();
+    if (sameModel && studiesOnlyCb_) studiesOnlyCb_(docId_, from, revision_);
     return true;
 }
 
@@ -932,13 +955,22 @@ std::string DocMirror::resolvePick(WorkerClient& w, uint32_t body_id,
         {"topo_id", (int)topo_id}
     };
     if (!w.call("doc_resolve_pick", params, res, err)) return {};
+    if (jstr(res, "code") == "stale_revision") {
+        bool studiesOnly = false;
+        const int stale = revision_;
+        resyncTree(w, &studiesOnly);
+        std::printf("[doc] stale_revision (pick at rev %d) \xe2\x80\x94 tree now at rev %d, %s\n", stale,
+                    revision_, studiesOnly ? "only studies changed: pick retried" : "pick discarded");
+        std::fflush(stdout);
+        if (studiesOnly) {
+            params["revision"] = revision_;
+            res = {};
+            err.clear();
+            if (!w.call("doc_resolve_pick", params, res, err)) return {};
+        }
+    }
     if (res.contains("code")) {
         err = jstr(res, "message");
-        if (jstr(res, "code") == "stale_revision") {
-            std::printf("[doc] stale_revision (pick at rev %d) \xe2\x80\x94 resyncing tree\n", revision_);
-            std::fflush(stdout);
-            resyncTree(w);
-        }
         return {};
     }
     if (document && res.contains("document_selector") && res["document_selector"].is_object())

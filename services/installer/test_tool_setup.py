@@ -194,7 +194,7 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert "stale" in gate.audit({}, [], {**lists, "gaps": {"gone": "ships in 0.4"}})[0]
     # Each platform by itself: a Windows download does not hide that Linux has none.
     windows = [tool for tool in json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
-               if tool["name"] == "ngspice"]
+               if tool["name"] == "ngspice" and tool["platform"] == "windows-x86_64"]
     found = {"ngspice": "services/x.py:1", "ngspice_con": "services/x.py:2"}
     assert all("linux-x86_64" in error for error in gate.audit(found, windows, lists))
     known = {"linux-x86_64": "only source"}
@@ -520,15 +520,17 @@ def test_a_bad_override_is_named(monkeypatch):
     assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message
 
 
-def test_no_message_says_linux_setup_brings_a_program_it_does_not():
-    """The C++ messages keep their own list of what Linux setup does not install."""
-    header = (Path(__file__).resolve().parents[2] / "core/util/managed_tools.h").read_text(encoding="utf-8")
-    listed = set(re.findall('"([^"]+)"', header.split("for (const char* gap : {")[1].split("}")[0]))
+def test_linux_setup_brings_every_program_a_message_says_it_does():
+    """The C++ messages promise the same programs on Windows and Linux."""
+    repo = Path(__file__).resolve().parents[2]
+    sources = [path.read_text(encoding="utf-8") for folder in ("core", "host/src")
+               for path in (repo / folder).rglob("*.cpp") if "extern" not in path.parts]
+    named = {name for text in sources for name in re.findall(r'toolNotReady\(\s*"([^"]+)"', text)}
     tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
-    linux = {name for tool in tools if tool["platform"] == "linux-x86_64" for name in (tool["title"], *tool["commands"])}
-    windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
-               for name in (tool["title"], *tool["commands"])}
-    assert listed and listed <= windows and not listed & linux
+    windows, linux = ({name for tool in tools if tool["platform"] == platform
+                       for name in (tool["title"], *tool["commands"])}
+                      for platform in ("windows-x86_64", "linux-x86_64"))
+    assert named & windows and named & windows <= linux
 
 
 def test_no_message_sends_the_user_to_a_script_the_packages_leave_out():

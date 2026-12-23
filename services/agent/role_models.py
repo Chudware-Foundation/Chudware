@@ -32,6 +32,7 @@ import re
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from services.net import egress
 from services.net.egress import is_loopback
 
 log = logging.getLogger(__name__)
@@ -1532,7 +1533,7 @@ def resolve_role_model(
             if restricted:
                 assert_redaction_loopback(provider, cfg=cfg)
             elif local_only and not runtime_provider_is_local(provider, cfg):
-                raise LocalOnlyRoleModelError(local_only_message(cfg))
+                raise LocalOnlyRoleModelError(local_only_message())
             return RoleModelAssignment(role, provider, model, "fixed", source=source,
                                        reason=f"Using the configured {role} model.")
     raise RoleModelError(
@@ -1549,16 +1550,14 @@ _RUNTIME_SERVER_VARIABLES = {
 }
 
 
-def local_only_message(cfg) -> str:
+def local_only_message() -> str:
     """What to tell the user when a cloud model is refused, and what they can do about it."""
-    from services.agent.config import compliance_mode, local_only_enabled
-
-    if compliance_mode(cfg) == "redact" and not local_only_enabled(cfg):
-        return ('"Sensitive data: local AI model only" is on, so the Copilot uses only a model on '
-                "this computer and nothing was sent. Choose a local model in Accounts, or turn the setting off in "
-                "Settings > AI > Behavior.")
-    return ("Offline mode is on, so the Copilot uses only a model on this computer and nothing was "
-            "sent. Choose a local model in Accounts.")
+    if egress.machine_locked():
+        return ("Your organization allows only AI models on this computer, so nothing was sent. "
+                "Choose a local model in Accounts.")
+    return ('"Sensitive data: local AI model only" is on, so Chudware uses only an AI model on '
+            "this computer and nothing was sent. Choose a local model in Accounts, or turn the setting off in "
+            "Settings > AI > Behavior.")
 
 
 def cloud_refusal(provider, cfg=None) -> str | None:
@@ -1569,7 +1568,7 @@ def cloud_refusal(provider, cfg=None) -> str | None:
     cfg = dict(load_config() or {}) if cfg is None else cfg
     if not local_model_only(cfg) or runtime_provider_is_local(provider, cfg):
         return None
-    return local_only_message(cfg)
+    return local_only_message()
 
 
 def runtime_provider_is_local(provider, cfg) -> bool:

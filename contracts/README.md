@@ -35,6 +35,9 @@ account identity field ([plm.md Appendix I](plm.md#appendix-i--reserved-hosted-r
 the manifest identifier again remains unchanged, while the live-session protocol,
 whose participant identity changed on the wire, moves to `aicad.plm-live/2`.
 
+Providers contract revision 2 removes the `offline_mode` setting ([providers.md](providers.md),
+"Offline mode removed"); the research, telemetry and event contracts carry the matching amendments.
+
 Schema ids keep the historical `aicad.` prefix for data compatibility.
 
 ## Current seams

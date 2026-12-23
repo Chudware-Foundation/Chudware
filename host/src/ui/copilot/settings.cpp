@@ -6,7 +6,6 @@
 #include "../web_capabilities.h"    // ui::webGapReason — subscription sign-in is not a web path
 #include "../omp_descriptors.h" // ui::parseOmp* — Omp worker payload parsing
 #include "../settings_modal.h"       // SettingsRoute deep links
-#include "agent/egress.h"
 #ifdef __EMSCRIPTEN__
 #include "core/jobs.h"
 #endif
@@ -231,7 +230,6 @@ static char* providerKeyBuf(Settings& s, int provider) {
     }
 }
 
-static bool localModelLoaded(const ProviderModels& pm, const std::string& id);
 
 // WASM-safe JSON accessors: present-but-null / wrong-type fields must not throw
 // (WASM builds disable exception catching → page abort on type_error.302).
@@ -336,8 +334,8 @@ bool drawFreeAiProviderCard(AppState& st) {
     const bool active = (s.provider == ui::PROV_FREELLMAPI);
     dimText("Aggregates free tiers from ~28 cloud AI providers behind one OpenAI-compatible "
             "endpoint + one unified key. Runs on YOUR machine (or a box you control) and "
-            "forwards requests to real cloud providers over the internet \xe2\x80\x94 blocked "
-            "in Offline mode regardless of how local its own endpoint looks.");
+            "forwards requests to real cloud providers over the internet, so \"Sensitive data: local "
+            "AI model only\" refuses it however local its own endpoint looks.");
     if (active) {
         ImGui::TextUnformatted("Router endpoint (base URL)");
         ImGui::SetNextItemWidth(-1);
@@ -465,7 +463,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         // A preset bundles the service base URL + model id; credentials edited below.
         ImGui::TextUnformatted("Service / model preset");
         dimText("OpenRouter (one key, many models — paid hub), Alibaba Cloud (DashScope) Qwen, "
-                "and the official DeepSeek API. CLOUD providers — Offline mode refuses them.");
+                "and the official DeepSeek API. These are cloud providers.");
         const auto& cps = ui::cloudPresets();
         std::vector<const char*> plabels;
         plabels.push_back("(choose a preset\xe2\x80\xa6)");
@@ -836,7 +834,6 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
     };
 
     auto drawGeneration = [&]() {
-    if (!s.offlineMode) {
         const ui::BridgeModelMeta* meta = composerModelMeta(st);
         ui::kit::FieldGroup group("ai_generation", "Model capabilities");
         const std::string context = meta && meta->contextWindow > 0
@@ -847,81 +844,6 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
         ui::kit::fieldReadout("output_readout", "Max response tokens", output.c_str());
         ui::kit::fieldReadout("effort_readout", "Thinking",
                               "Set per model in the composer or model assignments");
-        return;
-    }
-    // kit fields own the label column, the stacked layout on narrow panes and the "Auto"
-    // placeholder: a raw InputInt read "0" for the automatic setting, which looked like a
-    // zero-token cap / zero-token window.
-    {
-        ui::kit::FieldGroup group("ai_generation", "Model context window");
-
-        const char* effLabels[8] = {};
-        const char* effValues[8] = {};
-        ui::ModelInfo probe;
-        const ui::ModelInfo* probeP = nullptr;
-        if (const ui::BridgeModelMeta* bm = ui::bridgeModelMetaForCad(s.provider, s.model,
-                                                                      s.baseUrl)) {
-            probe = ui::modelInfoFromProbe(s.provider, s.model, bm->name, bm->contextWindow,
-                                           bm->maxTokens, bm->vision, bm->tools,
-                                           bm->reasoningEfforts, "catalog");
-            probeP = &probe;
-        }
-        int nEff = ui::reasoningEffortOptions(s.provider, s.model, effLabels, effValues, 8, probeP);
-        if (nEff > 0) {
-            int effIdx = -1;
-            for (int i = 0; i < nEff; ++i)
-                if (std::strcmp(s.reasoningEffort, effValues[i]) == 0) effIdx = i;
-            if (ui::kit::fieldEnum("effort", "Reasoning effort", &effIdx, effLabels, nEff,
-                    ui::kit::FieldOpts()
-                        .withEnumStyle(ui::kit::EnumStyle::Combo)
-                        .withHint("Default")
-                        .withTip("How much hidden reasoning the model spends before answering. "
-                                 "Higher = better planning on hard parts, slower and more "
-                                 "tokens.")) &&
-                effIdx >= 0 && effIdx < nEff) {
-                std::strncpy(s.reasoningEffort, effValues[effIdx], sizeof(s.reasoningEffort) - 1);
-                changed = true;
-            }
-        } else {
-            // Settings search has a "Reasoning effort" entry pointing here, and the chat toolbar
-            // has the same dial: say why the control is absent instead of showing nothing and
-            // letting the user conclude the search lied.
-            ui::kit::fieldReadout("effort_na", "Reasoning effort", "not offered by this model");
-        }
-
-        // 0 = automatic is stored as "absent": the field shows the "Auto" placeholder, clearing it
-        // stores 0 again, and a typed value keeps the old clamp range.
-        bool hasMt = s.maxTokens > 0;
-        int  mt    = hasMt ? s.maxTokens : 512;
-        if (ui::kit::fieldInt("maxtokens", "Max response tokens", &mt,
-                ui::kit::FieldOpts()
-                    .withPresent(&hasMt)
-                    .withHint("Auto")
-                    .withRange(512, 200000)
-                    .withTip("Output token cap per model call. Leave empty for automatic. Raise "
-                             "this if the agent reports \"budget exhausted\" or \"no JSON ops\" "
-                             "\xe2\x80\x94 a reasoning model spent its budget thinking before "
-                             "emitting the build."))) {
-            s.maxTokens = hasMt ? mt : 0;
-            changed = true;
-        }
-
-        bool hasCw = s.contextWindow > 0;
-        int  cw    = hasCw ? s.contextWindow : 2048;
-        if (ui::kit::fieldInt("ctxwindow", "Model context window", &cw,
-                ui::kit::FieldOpts()
-                    .withPresent(&hasCw)
-                    .withHint("Auto")
-                    .withRange(2048, 2000000)
-                    .withTip("The model's total token context window. Leave empty for automatic "
-                             "(from the model catalog). Set your LOCAL server's real window so "
-                             "the agent trims the prompt to fit instead of overrunning it and "
-                             "breaking the run."))) {
-            s.contextWindow = hasCw ? cw : 0;
-            changed = true;
-        }
-    }
-
     };
 
     // Two sections, two calls: the Settings Providers tab wraps each in its own glass card and
@@ -1120,15 +1042,6 @@ void drawAISettingsBody(AppState& st, bool busy) {
         if (checkFlow(true, "q_vision", "Vision", &s.vision,
                       "Send viewport screenshots so the model can see the part."))
             changed = true;
-        const bool forced = chudware::agent::machine_network_locked();
-        bool offline = forced || s.offlineMode;
-        if (checkFlow(false, "q_offline", "Offline (local only)", &offline,
-                      forced ? "Set by your organization: Chudware contacts this computer only."
-                             : "Contact this computer only: local models, no updates, downloads "
-                               "or web pages. Restart Chudware after changing it.") && !forced) {
-            s.offlineMode = offline;
-            changed = true;
-        }
         checkFlow(false, "q_thoughts", "Show thoughts", &gShowThinking,
                   "Show the assistant's reasoning inline (this session only).");
     }
@@ -1218,16 +1131,6 @@ static const char* providerShort(int provider) {
     }
     return "";
 }
-
-// A discovered local model is selectable only when the endpoint can actually serve it: when LM
-// Studio reports loaded state we require the model to be loaded; otherwise (servers without that
-// endpoint, e.g. vLLM/llama.cpp, which only list what they serve) every listed id is available.
-static bool localModelLoaded(const ProviderModels& pm, const std::string& id) {
-    if (!pm.loadedKnown) return true;
-    return std::find(pm.loaded.begin(), pm.loaded.end(), id) != pm.loaded.end();
-}
-
-
 
 // ============================ Omp model catalog + session cost (S-UI-PROV) ===
 // Omp's catalog (capabilities + $/Mtok cost) via `omp_models_list`,
@@ -2074,14 +1977,6 @@ bool bridgePickerModelUsable(const AppState& st, const BridgeModelMeta& m) {
     return st.settings.disabledProviders.count(m.provider) == 0;
 }
 
-bool pickerLocalModelUsable(const AppState& st, int provider, const std::string& id) {
-    if (provider != ui::PROV_LOCAL && provider != ui::PROV_LLAMACPP) return false;
-    const ProviderModels& pm = st.providerModels[provider];
-    return pm.ok && localModelLoaded(pm, id) &&
-           !st.settings.disabledProviders.count("local") &&
-           !st.settings.hiddenModels.count(id);
-}
-
 // True while the catalog or the provider list has no live answer ONLY because a running agent
 // turn holds the service lane. Not an error: what is saved from the last session (if anything)
 // is shown, and everything refreshes when the turn ends.
@@ -2212,37 +2107,6 @@ void drawModelDropdown(AppState& st, bool busy) {
                 std::strncpy(st.settings.model, m.id.c_str(), sizeof(st.settings.model) - 1);
                 st.settings.model[sizeof(st.settings.model) - 1] = 0;
                 st.settings.vision = m.vision;
-                picked = true;
-            }
-        }
-    }
-    // The legacy endpoint probe has no OMP provider identity, so keep its rows out of
-    // online selections. Both offline slots share one probe, so deduplicate by id.
-    std::set<std::string> seenLocal;
-    for (int lp : {ui::PROV_LOCAL, ui::PROV_LLAMACPP}) {
-        if (demoModels || !st.settings.offlineMode || catOff("local")) break;
-        const ProviderModels& pm = st.providerModels[lp];
-        if (!pm.ok) continue;
-        for (const auto& id : pm.models) {
-            if (!pickerLocalModelUsable(st, lp, id)) continue;
-            if (!seenLocal.insert(id).second) continue;
-            if (!matchq(id, providerShort(lp), id)) continue;
-            ++shown;
-            if (modelRow(st, lp, id, id, true, uid++)) {
-                st.settings.provider = lp;
-                std::strncpy(st.settings.model, id.c_str(), sizeof(st.settings.model) - 1);
-                if (!st.settings.ompProvider.empty()) st.settings.apiKey[0] = 0;
-                st.settings.ompProvider.clear();
-                // This pick may be switching AWAY from a cloud provider whose base_url is remote.
-                // Point base_url back at the local endpoint so the run hits LM Studio, not the cloud
-                // (a local model id sent to the cloud 403s). Preserve an already-loopback base_url so
-                // a custom local port survives.
-                bool loop = ui::baseUrlIsLoopback(st.settings.baseUrl);
-                if (!loop)
-                    std::strncpy(st.settings.baseUrl,
-                                 lp == ui::PROV_LLAMACPP ? "http://127.0.0.1:1234/v1"
-                                                         : "http://localhost:1234/v1",
-                                 sizeof(st.settings.baseUrl) - 1);
                 picked = true;
             }
         }

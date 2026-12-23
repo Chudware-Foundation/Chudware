@@ -1,8 +1,6 @@
 """Network lockdown: while it is on, this process talks to this computer only.
 
-Two things turn it on. The user's Offline setting does (``offline_mode``,
-``compliance_mode: local_only`` or ``copilot.location: this_computer_only`` in config.json).
-So does an administrator, for every user of the machine and with no way for them to undo it:
+An administrator turns it on, for every user of the machine and with no way for them to undo it:
 
 * Windows: DWORD ``NetworkLockdown`` = 1 in ``HKLM\\Software\\Policies\\Chudware``
 * Linux: ``{"network_lockdown": true}`` in ``/etc/chudware/policy.json``
@@ -19,7 +17,7 @@ nobody listens on and a git that accepts local repositories only. A program that
 those settings, and native code in this process that opens its own sockets, are outside its
 reach: docs/reference/ENTERPRISE_DEPLOYMENT.md has the firewall rules that cover them.
 
-core/agent/egress.cpp is the native twin: change the sources of the setting in both.
+core/agent/egress.cpp is the native twin: change where the policy is read in both.
 """
 from __future__ import annotations
 
@@ -31,7 +29,6 @@ import re
 import sys
 import threading
 import time
-from pathlib import Path
 
 POLICY_KEY = r"Software\Policies\Chudware"
 NETWORK_LOCKDOWN = ("NetworkLockdown", "network_lockdown")  # registry value, policy.json key
@@ -58,13 +55,12 @@ _NETWORK_PROGRAMS = frozenset({
 })
 _NETWORK_MARKERS = ("playwright", "patchright", "--cef-daemon")
 #: The app shows the same words (host/src/ui/web_panel.cpp).
-BROWSER_OFF = "Offline mode is on, so the in-app browser is off."
+BROWSER_OFF = "Your organization keeps Chudware off the network, so the in-app browser is off."
 
 _lock = threading.RLock()
 _installed = False
 _checked_at = float("-inf")
 _locked = False
-_user_state: tuple[object, bool] | None = None  # (config file identity, its answer)
 _saved_env: dict[str, str | None] | None = None
 
 
@@ -133,59 +129,12 @@ def agent_shell_allowed() -> bool:
     return not locked() and not _machine_policy(DISABLE_AGENT_SHELL)
 
 
-def config_locked(cfg: object) -> bool:
-    """Whether a config.json document asks for this computer only."""
-    if not isinstance(cfg, dict):
-        return False
-    mode = str(cfg.get("compliance_mode") or "").strip().lower().replace("-", "_")
-    copilot = cfg.get("copilot")
-    return (bool(cfg.get("offline_mode")) or mode in ("local_only", "localonly", "local")
-            or (isinstance(copilot, dict) and copilot.get("location") == "this_computer_only"))
-
-
-def _config_path() -> Path:
-    # This runs while the services package is being imported. Importing services.paths then
-    # would start its one-time data migration, so it is asked only once something else has
-    # loaded it.
-    paths = sys.modules.get("services.paths")
-    if paths is not None and hasattr(paths, "_base_dir"):
-        return paths.CONFIG
-    base = os.environ.get("APPDATA")
-    if not base:
-        base = (os.path.expanduser(r"~\AppData\Roaming") if os.name == "nt" else
-                os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"))
-    return Path(base) / "Chudware" / "config.json"
-
-
-def _user_locked() -> bool:
-    global _user_state
-    if os.environ.get("CHUDWARE_CELL"):
-        return False  # a hosted cell has its own egress broker and no config.json of a user
-    try:
-        path = _config_path()
-        info = path.stat()
-        identity = (str(path), info.st_mtime_ns, info.st_size)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        identity = None
-    if _user_state is not None and identity is not None and _user_state[0] == identity:
-        return _user_state[1]
-    try:
-        answer = config_locked(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        # Another process may be writing it. Never read that as "offline is off".
-        return _user_state[1] if _user_state is not None else True
-    _user_state = (identity, answer)
-    return answer
-
-
 def locked() -> bool:
     """Whether network lockdown is on, rechecked at most every two seconds."""
     global _checked_at, _locked
     with _lock:
         if time.monotonic() - _checked_at >= _RECHECK_S:
-            _locked = machine_locked() or _user_locked()
+            _locked = machine_locked()
             _checked_at = time.monotonic()
             _apply_child_env(_locked)
         return _locked
