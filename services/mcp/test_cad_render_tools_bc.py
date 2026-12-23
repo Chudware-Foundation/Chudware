@@ -70,18 +70,20 @@ def test_render_views_frames_world_point_and_marks_each_camera(block, monkeypatc
 
     def observe(*args, **kwargs):
         result = original(*args, **kwargs)
-        rendered.append(result)
+        with Image.open(result[0]) as im:
+            rendered.append((*result, np.asarray(im.convert("RGB")).copy()))
         return result
 
     monkeypatch.setattr(render, "_render_view_png", observe)
     tools = _Tools()
     render.register_cad_render_tools(tools)
-    image, _caption = tools.tools["render_views"](
+    image, caption = tools.tools["render_views"](
         doc_id=doc, target={"point": point, "radius": 12},
         views=["front", "top"], annotate=False)
     assert len(rendered) == 2
     colour = np.asarray(cc._HIGHLIGHT_PALETTE[0][0])
-    for tile, frame, _result in rendered:
+    assert "arrowheads" in caption
+    for tile, frame, _result, plain in rendered:
         with Image.open(tile) as im:
             pixels = np.asarray(im.convert("RGB"))
         height, width = pixels.shape[:2]
@@ -89,7 +91,10 @@ def test_render_views_frames_world_point_and_marks_each_camera(block, monkeypatc
         assert abs(projected[0] - width / 2) < 1
         assert abs(projected[1] - height / 2) < 1
         x, y = int(round(projected[0])), int(round(projected[1]))
-        assert np.array_equal(pixels[y, x + 10], colour)
+        for row, col in ((3, x), (height - 4, x), (y, 3), (y, width - 4)):
+            assert np.array_equal(pixels[row, col], colour)
+        # The point itself is what the caller wants to see: only the edges may change.
+        assert np.array_equal(pixels[9:-9, 9:-9], plain[9:-9, 9:-9])
     # The deliverable sheet retains both cameras' world-point evidence.
     with Image.open(image.path) as im:
         sheet = np.asarray(im.convert("RGB"))

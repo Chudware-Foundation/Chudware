@@ -235,7 +235,7 @@ _TOOL_CALL_GUIDANCE = (
     "Use the XYZ triad for orientation. Follow ID labels to their dots. A visible face can be unlabelled "
     "if its pointer or text would obscure another label. "
     "render_views accepts render_part's world-point target with radius; points are "
-    "crosshairs, not face queries (cad_guide('gsl')). "
+    "located by edge arrowheads, not face queries (cad_guide('gsl')). "
     "render_part targets may be assembly component IDs (a suppressed or unknown ID is "
     "refused by name); view.distance 0 or null auto-fits. "
     "render_part() starts with one plain isometric view and bounds. Use view='grid' for "

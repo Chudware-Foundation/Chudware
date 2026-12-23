@@ -1331,7 +1331,7 @@ def _stamp_tile(png: str, letter: str, frame: Optional[dict], legend: str = "") 
     with PILImage.open(png) as im0:
         im = im0.convert("RGB")
     draw = ImageDraw.Draw(im)
-    # Check the finished tile too: a crop, section ghost or crosshair may
+    # Check the finished tile too: a crop, section ghost or point tick may
     # extend into a reserved corner. Tile order remains explicit in the caption.
     badge, axes = _reserved_rects(*im.size)
     bg = tuple((frame or {}).get("background") or (245, 245, 245))

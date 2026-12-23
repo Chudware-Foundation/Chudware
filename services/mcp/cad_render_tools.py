@@ -804,7 +804,7 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
     """Burn the key numbers into the close-up itself, in a band below the target:
     WHAT is framed, its world extents and Z range (the number that says "this rib starts
     4 mm above the plate"), the camera, and any attachment defect in words; the defect's
-    evidence painted on the geometry; a world triad; a crosshair for a point target."""
+    evidence painted on the geometry; a world triad; edge arrowheads for a point target."""
     try:
         from PIL import Image as PILImage, ImageDraw  # noqa: PLC0415
     except Exception:  # noqa: BLE001
@@ -830,7 +830,7 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
             pass
         draw = ImageDraw.Draw(im)
     if point is not None and frame is not None:
-        _draw_crosshair(draw, frame, point)
+        _draw_point_ticks(draw, frame, point)
     if show_text:
         axes = camera and frame is not None and frame.get("r")
         im = _caption_band(im, lines, left=66 if axes else 8)
@@ -839,15 +839,25 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
     im.save(png, format="PNG")
 
 
-def _draw_crosshair(draw, frame: dict, point: tuple) -> None:
-    """Ringed crosshair on a world-point target, through the render's own camera."""
+_POINT_NOTE = (" The requested world point is where the magenta arrowheads on the image edges "
+               "line up (row and column); nothing is drawn over the model there, and no face is "
+               "selected.")
+
+
+def _draw_point_ticks(draw, frame: dict, point: tuple) -> None:
+    """Locate a world-point target by arrowheads on the image edges, in line with its row and
+    column. The point is what the caller asked to look at, so nothing is drawn over it."""
     s = _screen_xyz([point], frame)[0]
-    if math.isfinite(float(s[0])) and math.isfinite(float(s[1])):
-        x, yy = int(round(float(s[0]))), int(round(float(s[1])))
-        rgb = _HIGHLIGHT_PALETTE[0][0]
-        draw.ellipse([x - 8, yy - 8, x + 8, yy + 8], outline=rgb, width=2)
-        draw.line([(x - 13, yy), (x + 13, yy)], fill=rgb, width=2)
-        draw.line([(x, yy - 13), (x, yy + 13)], fill=rgb, width=2)
+    x, y = float(s[0]), float(s[1])
+    w, h = draw.im.size
+    if not (0 <= x < w and 0 <= y < h):     # also false for nan / inf
+        return
+    x, y, right, bottom = int(round(x)), int(round(y)), w - 1, h - 1
+    for head in ([(x - 5, 0), (x + 5, 0), (x, 8)],
+                 [(x - 5, bottom), (x + 5, bottom), (x, bottom - 8)],
+                 [(0, y - 5), (0, y + 5), (8, y)],
+                 [(right, y - 5), (right, y + 5), (right - 8, y)]):
+        draw.polygon(head, fill=_HIGHLIGHT_PALETTE[0][0], outline=(24, 26, 32))
 
 
 
@@ -1301,7 +1311,7 @@ def _with_save_note(result, note: str):
 # ------------------------------------------------------------------- planner shot grids
 def _tile_decorator(point: Optional[tuple]) -> Callable:
     """Per-tile evidence for render_shot_grid: an attachment defect painted on the tile aimed
-    at it (the pinned view carries "defect"), and a crosshair on a world-point target."""
+    at it (the pinned view carries "defect"), and edge arrowheads for a world-point target."""
     def _decorate(png: str, frame: Optional[dict], view: dict) -> None:
         defect = view.get("defect")
         if frame is None or (not defect and point is None):
@@ -1317,7 +1327,7 @@ def _tile_decorator(point: Optional[tuple]) -> Callable:
                 pass
             draw = ImageDraw.Draw(im)
         if point is not None:
-            _draw_crosshair(draw, frame, point)
+            _draw_point_ticks(draw, frame, point)
         im.save(png, format="PNG")
     return _decorate
 
@@ -1330,7 +1340,8 @@ def _shot_grid(d: str, plan: dict, *, stem: str, highlight=None,
     png, info = _sp.render_shot_grid(d, plan, highlight=highlight, emphasis_mode=emphasis_mode,
                                      annotate=annotate, background=background,
                                      decorate=_tile_decorator(point), stem=stem)
-    return png, info["caption"] + _palette_caption_block(info.get("palette"))
+    return png, (info["caption"] + (_POINT_NOTE if point is not None else "")
+                 + _palette_caption_block(info.get("palette")))
 
 
 # ------------------------------------------------------------------- study-setup figure
@@ -1838,6 +1849,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 + (", SECTION through the target (cut face hatched, removed half ghosted)"
                    if section is not None and sec is None else "") + "."
             ) + _visibility_note(ann_info)
+            if point is not None:
+                caption_extra += _POINT_NOTE
             if defect:
                 caption_extra += (f" ATTACHMENT DEFECT ({defect.get('verdict')}, camera chosen to "
                                   f"show it): {defect.get('detail')}")
@@ -2089,7 +2102,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         target (optional): frame every tile on a feature id "f2", sid, geometry query,
         or world point [x,y,z] / {"point":[x,y,z],"radius":mm}, as in render_part.
-        Geometry is emphasized; a point gets a crosshair, not a face selection.
+        Geometry is emphasized; a point is located by arrowheads on the image
+        edges, not a face selection.
 
         highlight (optional): same target vocabulary as render_part — a feature NAME ("Boss"),
         a feature id ("f2"), a sid ("F58db6d"), a query dict, or a list of those. Painted in a
@@ -2216,7 +2230,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption = (
             f"render_views of {resolved.get('label')!r}: {len(tile_paths)} labelled tiles "
             f"({', '.join(labels)}), each FRAMED on the target by the engine. "
-            + ("Crosshair marks the requested world point; no face is selected. "
+            + (_POINT_NOTE.strip() + " "
                if point is not None else
                f"Views that actually show the target: "
                f"{', '.join(seen) if seen else 'none — try inspect_section'}. ")
@@ -2573,6 +2587,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption += f" Camera: {view_label}" + (
             f", perspective fov {cam['vertical_fov_deg']:.0f} deg at {cam['distance']:.4g} mm"
             if cam.get("distance") else ", orthographic") + "."
+        if point is not None:
+            caption += _POINT_NOTE
         if clip:
             caption += (" Near-clip CUTAWAY: material between the camera and the target has been"
                         " cut away so you can see into it.")

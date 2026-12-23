@@ -1393,8 +1393,8 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   render_views(views?)   the planner's 7 complementary views (or a custom view list, e.g. the
                          6-ortho+iso drawing set). target= frames every tile on a feature,
                          sid/query, or world point [x,y,z] / {"point":[x,y,z],"radius":mm}.
-                         A point gets a crosshair, not a selected face; highlight= separately
-                         selects geometry. The caption names what each view shows.
+                         A point is located by arrowheads on the image edges, not a
+                         selected face; highlight= separately selects geometry. The caption names what each view shows.
   look_around(target)    N close-ups of one target tiled (n_views 1-8; more is an ERROR, not a
                          clamp): the planner's complementary set by default (ranked=False for an
                          even orbit), each labelled with how much of the target it shows. Tiles
