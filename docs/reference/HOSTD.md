@@ -39,9 +39,13 @@ rather than reopening on ordinary registry or change events.
   - GUI `engine_backend.cpp`: an outer retry schedule of **100, 250, 500, 1000,
     1000 ms** (**2.85 s of retry waits**), then in-process fallback if connection
     still fails. `CHUDWARE_ENGINE_DAEMON_RETRY_MS` overrides that wait budget
-    (`0` disables outer retries). Each underlying `EngineClient::connectOrSpawn()`
-    has its own **15 s** spawn/connect budget (`Options::spawnBudgetMs`); 2.85 s is
-    not a total GUI startup deadline. A `daemon_draining` refusal (see
+    (`0` disables outer retries). A daemon that is still starting is waited for
+    instead, up to **160 s** in all, and no second one is started while it runs
+    (`spawnedDaemonRunning()`): an installed daemon checks its whole payload before it
+    binds. One that ends is replaced on the next retry. After a fallback the status bar
+    and one notice ask the user to restart Chudware. Other
+    `EngineClient::connectOrSpawn()` callers wait **15 s** (`Options::spawnBudgetMs`)
+    and follow the same rule. A `daemon_draining` refusal (see
     [New connects to a draining daemon](#new-connects-to-a-draining-daemon)) stops the
     outer retry at once and never selects the in-process fallback.
 - **Single instance per key.** Linux: `flock` on `hostd-<key>.lock` held for the

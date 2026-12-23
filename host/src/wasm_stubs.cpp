@@ -35,6 +35,10 @@ bool spawnDetached(const std::string& /*exe*/, const std::string& /*arg*/, std::
     return false;
 }
 
+bool spawnedDaemonRunning() { return false; }
+
+bool instanceLockHeld(const std::string& /*key*/) { return false; }
+
 // socketPath is ignored by connectTo under EMSCRIPTEN (dials location.host/engine)
 // but EngineClient still needs a non-empty path to pass its empty-check.
 std::string socketPath(const std::string& /*key*/) { return "ws://engine"; }
