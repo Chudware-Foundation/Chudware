@@ -80,6 +80,16 @@ def test_the_chat_names_each_file_once(monkeypatch, tmp_path):
     assert len(longest) <= 240 and longest.endswith("Settings > AI > Memory.")  # omp_events._MAX_LABEL
 
 
+def test_the_chat_line_stays_in_the_transcript():
+    from services.agent.omp_events import map_rpc_frame
+
+    event = {"type": "notice", "text": "The Copilot follows"}
+    assert "lasting" not in map_rpc_frame(event)[0][1]
+    kind, payload = map_rpc_frame({**event, "lasting": True})[0]
+    assert (kind, payload["phase"], payload["text"], payload["lasting"]) == (
+        "status", "notice", "The Copilot follows", True)
+
+
 _RUNNER = MODEL + r'''
 from services import paths
 from services.agent import config, skills

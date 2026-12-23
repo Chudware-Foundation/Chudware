@@ -4455,3 +4455,11 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
+
+## A project's own instructions (additive)
+
+`agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
+rules and skills the Copilot leaves out. It is never read from the project. A run whose runtime
+cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
+finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
+files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.

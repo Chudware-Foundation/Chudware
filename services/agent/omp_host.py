@@ -1433,7 +1433,7 @@ class OmpSessionHost:
                 notes_notice = (omp_settings.project_notes_notice(notes, session.workspace_dir)
                                 if notes else "")
                 if notes_notice:
-                    opening.append({"type": "notice", "text": notes_notice})
+                    opening.append({"type": "notice", "text": notes_notice, "lasting": True})
                 message, images = _prompt_payload(
                     prompt, params.get("attachments"), params.get("images")
                 )
