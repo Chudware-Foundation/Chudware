@@ -172,7 +172,11 @@ def plan_mesh(mesh_mm: trimesh.Trimesh, frontal_mm2: float, speed: float, nu: fl
 
     # Edges and tight curvature: resolve the thickness (2V/A) of thin parts such as wings.
     thickness = 2.0 * abs(float(mesh_mm.volume)) * 1e-9 / area
-    extra = int(np.clip(math.ceil(math.log2(max(6.0 * h / thickness, 1.0))), 1, _MAX_EXTRA))
+    # Counted on the coarse preset's surface cells for every preset and for the check mesh: a
+    # count of its own would drop a level on "fine" and make its edges coarser than "medium"'s.
+    rough = _PRESETS["coarse"]
+    h_rough = max(mid / rough["n"], math.sqrt(area / rough["max_surf"]))
+    extra = int(np.clip(math.ceil(math.log2(max(6.0 * h_rough / thickness, 1.0))), 1, _MAX_EXTRA))
 
     # Prism layers, aimed at y+ = 1 on the wall cell. Where that would take more than
     # _MAX_LAYERS the wall cell is thicker and the all-y+ wall treatment carries the rest:

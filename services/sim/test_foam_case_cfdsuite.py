@@ -552,3 +552,43 @@ def test_run_openfoam_tunnel_clean_refusal_when_absent():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def _wing(chord, span, thick):
+    """A symmetrical 4-digit wing section, extruded across the flow."""
+    import numpy as np
+    x = 0.5 * (1 - np.cos(np.linspace(0, np.pi, 41)))
+    y = 5 * thick * (.2969 * x ** .5 - .126 * x - .3516 * x ** 2 + .2843 * x ** 3 - .1036 * x ** 4)
+    ring = np.concatenate([np.c_[x, y], np.c_[x, -y][-2:0:-1]]) * chord
+    n = len(ring)
+    ends = np.r_[np.c_[ring[:, 0], np.full(n, -span / 2), ring[:, 1]],
+                 np.c_[ring[:, 0], np.full(n, span / 2), ring[:, 1]]]
+    return trimesh.convex.convex_hull(ends)
+
+
+@pytest.mark.parametrize("name", ["sphere", "cube", "wing at 0", "wing at 8", "thin wing",
+                                  "short fin", "plate", "long bar", "car-sized block"])
+def test_every_finer_mesh_is_finer_at_the_edges_too(name):
+    """The extra levels at edges were counted anew for each preset, so a 12 % wing had 0.69 mm
+    cells there on medium and 0.92 mm on fine, and the check mesh of fine was the finer one."""
+    box = trimesh.creation.box
+    part = {"sphere": lambda: trimesh.creation.icosphere(subdivisions=3, radius=50),
+            "cube": lambda: box((100, 100, 100)), "wing at 0": lambda: _wing(100, 600, .12),
+            "wing at 8": lambda: _wing(100, 600, .12), "thin wing": lambda: _wing(100, 600, .06),
+            "short fin": lambda: _wing(100, 60, .10), "plate": lambda: box((4, 300, 60)),
+            "long bar": lambda: box((20, 160, 20)), "car-sized block": lambda: box((1044, 389, 288)),
+            }[name]()
+    if name == "wing at 8":
+        part.apply_transform(trimesh.transformations.rotation_matrix(math.radians(8), (0, 1, 0)))
+    size = part.extents
+
+    def cells(preset, coarsen=1.0):
+        plan = foam_case.plan_mesh(part, size[1] * size[2], 40.0, 1.5e-5, preset, coarsen)
+        return plan.h_surf, plan.h_surf / 2 ** (plan.level_max - plan.level)
+
+    presets = list(foam_case._PRESETS)
+    for preset in presets:
+        main, check = cells(preset), cells(preset, 1.5)
+        assert check == pytest.approx([1.5 * h for h in main])      # surface and edge alike
+    for lower, higher in zip(presets, presets[1:]):
+        assert cells(higher)[1] < 0.75 * cells(lower)[1], (lower, higher)
