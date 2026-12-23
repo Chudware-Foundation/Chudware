@@ -3096,6 +3096,8 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
                 "vmax_mps",
                 "cd_error",
                 "cl_error",
+                "cd_mesh_error",
+                "cd_model_error",
                 "cd_swing",
                 "y_plus",
                 "layer_coverage",
@@ -3135,9 +3137,10 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
         "preset": meta.get("preset"),
         **values,
         "steady": bool(raw.get("steady")),
+        "settled": bool(raw.get("settled")),
         "cells": raw.get("cells"),
         "turbulence": raw.get("turbulence"),
-        "converged": (not diverged),
+        "converged": not diverged and bool(raw.get("settled")),
         "iters": iters,
         "notes": list(raw.get("solver_notes") or []),
         "velocity_ms": meta.get("velocity"),
@@ -6121,11 +6124,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Solves the part in free air on two meshes, the reported one and one 1.5x coarser, and
-        returns the numerical error that the difference implies (cd_error, cl_error). That error
-        does not cover the turbulence model: check a decision against test data, above all for
-        separated flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent transition matters
-        and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
+        Solves the part in free air on two meshes, the reported one and one 1.5x coarser. cd_error
+        is the total drag error: cd_mesh_error, which the two meshes imply (-1 = could not be
+        estimated), plus cd_model_error, the largest error measured against experiments on that
+        kind of shape (streamlined, lifting, blunt, long and blunt; the notes name it). cl_error
+        is the mesh error of lift alone. Check a decision against test data, above all for long
+        blunt shapes across the flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent
+        transition matters and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
         exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs the
         official OpenFOAM build by itself on Windows and Linux.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
@@ -6138,13 +6143,16 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         CONVENTIONS match run_cfd_flow (Z-up): freestream +X, lift +Z, +aoa pitches nose up.
         velocity : m/s.   aoa : degrees.   fluid : "air" | "water".
         preset   : "coarse" (fastest) | "medium" | "fine" | "xfine" (slowest); each has 1.5x
-                   finer cells. Start coarse; refine when cd_error is too large for the decision.
+                   finer cells. Start coarse; refining lowers cd_mesh_error only.
         ref_area_mm2 : area for cd and cl; 0 = the frontal area. Give a wing its planform area.
 
-        Result (via get_job): {cd, cd_error, cl, cl_error, ld (lift/drag), drag_n, lift_n,
-        reynolds, ref_area_mm2, frontal_area_mm2, steady, cd_swing, y_plus, layer_coverage,
+        Result (via get_job): {cd, cd_error, cd_mesh_error, cd_model_error, cl, cl_error,
+        ld (lift/drag), drag_n, lift_n,
+        reynolds, ref_area_mm2, frontal_area_mm2, steady, settled, cd_swing, y_plus, layer_coverage,
         blockage, cells, converged, iters, notes}. steady=false means the flow kept shedding:
-        cd is then an average and cd_swing its peak-to-peak range. Read notes before quoting.
+        cd is then an average and cd_swing its peak-to-peak range. settled=false means the steady
+        solver found no converged answer (converged is false too and every error is -1): do not
+        quote its drag. Read notes before quoting.
         """
         try:
             velocity = _finite_float(velocity, "velocity")

@@ -511,7 +511,8 @@ FOAM_PRESETS = ("coarse", "medium", "fine", "xfine")
 #: checked finite HERE, in the child, so a NaN can never reach the spool (the result file
 #: is written with ``allow_nan=False``) and be mistaken for a missing artifact.
 _FOAM_SCALARS = ("cd", "cl", "ld", "drag_n", "lift_n", "side_n", "reynolds",
-                 "ref_area_mm2", "vmax_mps", "cd_error", "cl_error", "cd_swing", "y_plus",
+                 "ref_area_mm2", "vmax_mps", "cd_error", "cl_error",
+                 "cd_mesh_error", "cd_model_error", "cd_swing", "y_plus",
                  "layer_coverage", "blockage", "frontal_area_mm2", "side_area_mm2")
 
 
@@ -546,6 +547,7 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
             pass  # a stray temp file must not fail a finished solve
     out: dict = {"ok": True, "diverged": bool(r.diverged),
                  "steps_run": int(r.steps_run), "cells": int(r.cells), "steady": bool(r.steady),
+                 "settled": bool(r.settled),
                  "turbulence": r.turbulence, "solver_notes": list(r.solver_notes or [])}
     for key in _FOAM_SCALARS:
         out[key] = _finite(getattr(r, key), f"OpenFOAM {key}")

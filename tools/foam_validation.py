@@ -193,7 +193,7 @@ def run_case(name: str, preset: str) -> dict:
     t0 = time.time()
     r = run_openfoam_tunnel(path, speed_mps=case.speed, preset=preset, **case.kwargs)
     value = getattr(r, case.quantity)
-    stated = {"cd": r.cd_error, "cl": r.cl_error, "heat_w": r.heat_error}[case.quantity]
+    stated = {"cd": r.cd_mesh_error, "cl": r.cl_error, "heat_w": r.heat_error}[case.quantity]
     band = case.scatter * abs(reference) + max(stated, 0.0)
     return {"name": name, "quantity": case.quantity, "value": value, "stated_error": stated,
             "cd": r.cd, "cd_ref": reference, "band": (reference - band, reference + band),

@@ -88,7 +88,7 @@ system_prompt: |
   SURFACE-SPECIFIC LIMITS
   - CFD: run_cfd_flow is directional LBM; require converged=true and
     min_feature_voxels>=~8. Absolute Cd/Cl needs run_cfd_accurate: quote
-    its cd_error/cl_error, refine the preset while they matter, and report SKIP if
+    its cd_error/cl_error, refine the preset while cd_mesh_error matters, and report SKIP if
     it refuses the installed OpenFOAM.
   - Thermal: steady and transient run_fea_thermal solve on the real part mesh with
     temperature faces and flux/convection loads. Steady needs a fixed-temperature
