@@ -43,9 +43,9 @@ std::unordered_set<std::string>& trusted_digests() {
 
 // What the worker reported, or what happened to it, in one sentence that follows a colon.
 std::string failure_reason(const util::IsolatedShapes& result) {
+    const json notes = json::parse(result.notes, nullptr, /*allow_exceptions=*/false);
     switch (result.failure) {
         case ShapeBuildFailure::construction: {
-            const json notes = json::parse(result.notes, nullptr, /*allow_exceptions=*/false);
             if (notes.is_object() && notes.contains("message") && notes["message"].is_string())
                 return notes["message"].get<std::string>();
             return "the geometry data is damaged";
@@ -55,8 +55,12 @@ std::string failure_reason(const util::IsolatedShapes& result) {
         case ShapeBuildFailure::timed_out:
             return "the geometry data did not finish reading in the time allowed";
         default:
-            return "Chudware's geometry helper (chudware-shape-build-worker) is missing or could "
-                   "not start; reinstall Chudware";
+            if (notes.is_object() && notes.contains("details"))
+                return "Chudware's geometry helper (chudware-shape-build-worker) is missing or was "
+                       "changed. Reinstall Chudware to repair it";
+            return "Chudware's geometry helper (chudware-shape-build-worker) could not start. Try "
+                   "again; if it still fails, check that security software does not block it, then "
+                   "reinstall Chudware";
     }
 }
 

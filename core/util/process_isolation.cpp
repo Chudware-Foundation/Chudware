@@ -1480,7 +1480,10 @@ IsolatedShapes decode_isolated(ShapeDecodeFormat format, int request, bool allow
     IsolatedShapes result;
     const std::filesystem::path worker = worker_executable();
     const int pinned = worker.empty() ? -1 : open_verified_worker(worker);
-    if (pinned < 0) return result;
+    if (pinned < 0) {
+        result.notes = "{\"details\":{\"helper\":\"missing_or_changed\"}}";
+        return result;
+    }
     const auto deadline = decode_deadline(format, fd_size(request));
     const std::array<std::string, 6> args{
         kDecodeCommand, std::to_string(static_cast<unsigned>(format)),
@@ -1628,6 +1631,7 @@ int shape_decode_worker_main(int argc, char** argv, const ShapeWorkerDecode& dec
     bool rights_only = false;
     if (const char* fault = std::getenv("CHUDWARE_TEST_DECODE_FAULT")) {
         if (std::strcmp(fault, "crash") == 0) ::raise(SIGSEGV);
+        if (std::strcmp(fault, "unavailable") == 0) return unavailable;
         if (std::strcmp(fault, "hang") == 0)
             for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
         rights_only = std::strcmp(fault, "rights") == 0;
