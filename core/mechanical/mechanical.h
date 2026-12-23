@@ -33,16 +33,23 @@ json gear_check(const json& params);
 
 // bearing_life: ISO 281 L10 = (C/P)^p million revs; L10h = 1e6/(60*n)*L10.
 // Required: C, Fr. Optional: Fa (0), n_rpm (1000), bearing_type ("ball"|"roller"),
-// X (1), Y (0), bearing_designation (""). C is NEVER looked up — supply the
-// datasheet value. Returns BearingLifeResult.to_dict()'s exact shape.
-// Throws MechError on C<=0 / both loads<=0 / unknown type / P<=0 / n_rpm<=0.
+// bearing_designation (""). C is NEVER looked up — supply the datasheet value.
+// With an axial load, give X and Y from the datasheet, or C0 for a deep-groove ball bearing so
+// they are computed; otherwise it throws rather than leave Fa out. P is never less than Fr.
+// Throws MechError on C<=0 / no load or a negative one / unknown type / P<=0 / n_rpm<=0.
 json bearing_life(const json& params);
+
+// Equivalent load of a deep-groove ball bearing with normal clearance (ISO 281 factors as in
+// Shigley Table 11-1, Fa/C0 without f0). Fr, Fa and C0 in one unit.
+struct DeepGrooveLoad { double P, X, Y, e; };
+DeepGrooveLoad deep_groove_load(double Fr, double Fa, double C0);
 
 // Classical laminate theory and flat panel planning. See contracts/composite.md.
 json composite_layup(const json& params);
 
 // ---- single dispatch entry ------------------------------------------------------
-// Owns "gear_check", "bearing_life" and "composite_layup". Returns false when the method is not ours.
+// Owns "gear_check", "bearing_life", "composite_layup", "design_calc" and "design_calc_list"
+// (design_calc.h). Returns false when the method is not ours.
 // The result envelope is the MCP wrapper's {"ok":true, **to_dict()}; oracle
 // ValueErrors land as _err()'s {"ok":false,"error"} (no code). Missing/untyped
 // required params land as {"ok":false,"error","code":"invalid_input"}. `err` stays

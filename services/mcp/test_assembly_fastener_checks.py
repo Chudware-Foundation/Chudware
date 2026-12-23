@@ -75,14 +75,48 @@ def test_socket_uses_both_standard_diameters_and_incomplete_is_not_pass(monkeypa
     assert 'ISO 2725-1:2017 Table 3' in row['source']
 
 
-@pytest.mark.parametrize('joint,expected', [('fixed', 1.0), ('floating', .5)])
-def test_diametral_position_allowance_requires_mmc(joint, expected):
+@pytest.mark.parametrize('joint,hole,fastener,expected', [
+    # Worked floating example: 3.5 mm screws in 3.94 mm holes, 0.44 mm for each part.
+    ('floating', 3.94, 3.5, .44),
+    # Worked fixed example: M12 screw, 13.4 mm smallest hole, 0.70 mm for each part.
+    ('fixed', 13.4, 12.0, .70)])
+def test_position_allowance_matches_worked_examples(joint, hole, fastener, expected):
+    def check(zone):
+        pos = {'bolt': {'joint': joint, 'hole_position_mm': zone,
+                        'hole_mmc_mm': hole, 'fastener_mmc_mm': fastener}}
+        row = fasteners._fastener_row('bolt', _META, _fixture_faces(), pos, None)
+        return next(c for c in row['checks'] if c['check'] == 'position_tolerance')
+
+    assert check(expected - .01)['status'] == 'pass'
+    over = check(expected + .01)
+    assert over['status'] == 'fail'
+    assert over['maximum_diametral_zone_mm'] == pytest.approx(expected)
+    assert joint in over['reason'] and f'{expected:g} mm' in over['reason']
+    assert ('projected tolerance zone' in over.get('assumption', '')) == (joint == 'fixed')
+
+
+@pytest.mark.parametrize('joint', ['fixed', 'floating'])
+def test_position_zone_that_passes_always_assembles(joint):
+    """Worst case without the formula: every hole at the edge of its zone, no overlap with the screw."""
+    hole, fastener = 7.0, 6.0
+    pos = {'bolt': {'joint': joint, 'hole_position_mm': .4, 'hole_mmc_mm': hole, 'fastener_mmc_mm': fastener}}
+    row = fasteners._fastener_row('bolt', _META, _fixture_faces(), pos, None)
+    zone = next(c for c in row['checks'] if c['check'] == 'position_tolerance')['maximum_diametral_zone_mm']
+    shift = zone / 2  # a diametral zone lets each axis move by half of it
+    if joint == 'floating':  # the opening shared by two clearance holes shifted apart
+        room = hole - 2 * shift - fastener
+    else:                    # the screw stands on the shifted tapped hole
+        room = 2 * (hole / 2 - fastener / 2 - 2 * shift)
+    assert room == pytest.approx(0, abs=1e-9)
+
+
+@pytest.mark.parametrize('joint', ['fixed', 'floating'])
+def test_position_allowance_requires_mmc(joint):
     pos = {'bolt': {'joint': joint, 'hole_position_mm': .4,
                     'hole_mmc_mm': 7, 'fastener_mmc_mm': 6}}
     row = fasteners._fastener_row('bolt', _META, _fixture_faces(), pos, None)
     check = next(c for c in row['checks'] if c['check'] == 'position_tolerance')
     assert check['status'] == 'pass'
-    assert check['maximum_diametral_zone_mm'] == expected
     del pos['bolt']['hole_mmc_mm']
     with pytest.raises(ValueError):
         fasteners._fastener_row('bolt', _META, _fixture_faces(), pos, None)

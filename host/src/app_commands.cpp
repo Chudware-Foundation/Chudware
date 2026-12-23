@@ -18,6 +18,7 @@
 #include "core/app_state.h"
 #include "ui/asm_panels.h"               // C20b assembly panels
 #include "ui/cam/cam_panel.h"            // camHandleCommand
+#include "ui/design_calc_panel.h"        // openDesignCalc
 #include "ui/drawing_panel.h"            // drawingHandleCommand
 #include "ui/evaluate_dialogs.h"         // C19 Evaluate tab dialogs
 #include "ui/property_manager.h"         // PropertyManager::openForCommand
@@ -410,6 +411,11 @@ CommandRouter buildRibbonCommandRouter(const RibbonCommandHooks& hooks) {
     r.registerPrefix("sim_", [](AppState& st, const std::string& cmd) {
         st.showSimulationTools = true;
         return st.simManager && st.simManager->handleCommand(st, cmd);
+    });
+    // Calculators need no document, so they are not one of its evaluate dialogs.
+    r.registerExact("eval_calculators", [](AppState&, const std::string&) {
+        ui::openDesignCalc("bolt_select");
+        return true;
     });
     // C19: Evaluate tab -> evaluate dialogs. Falls through when declined.
     r.registerPrefix("eval_", [](AppState& st, const std::string& cmd) {

@@ -1,5 +1,7 @@
 # Release-build-only Python dependencies. Runtime dependencies remain in requirements.txt.
-# .github/workflows/release.yml installs this file into each platform's release Python.
+# .github/workflows/release.yml installs it into each platform's release Python, on Linux and
+# Windows from packaging/requirements-tools.lock. After a change here, run
+# `python packaging/python_lock.py update`.
 # Nuitka compiles the macOS sidecars (packaging/macos/build_app.sh); Linux and Windows embed
 # the pinned CPython runtime instead (packaging/stage_python_runtime.py).
 Nuitka==4.1.3; sys_platform == "darwin"

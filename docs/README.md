@@ -67,6 +67,14 @@ Exact designations rank ahead of neighboring sizes. Live searches return partial
 results and a summarized timeout notice when the shared deadline expires
 (15 seconds by default; set `CHUDWARE_PARTS_LIVE_BUDGET_S` to change it).
 
+## Bolts and other machine parts
+
+**Evaluate → Design Calculators** answers which bolts to buy, how many and what torque to use,
+and sizes welds, shafts, keys, bearings, gears, screws, springs, press fits, beams and columns.
+Every answer shows its equations. The copilot has the same calculators as `bolt_select` and
+`machine_calc` (`cad_guide('mechanical')`), and `run_fea_contact(bolts=[...])` checks a preloaded
+joint on the real parts. The [contract](../contracts/design_calc.md) lists inputs and results.
+
 ## Composite parts and tooling
 
 Use `cad_guide('composites')` and `composite_layup` to compare flat laminate stacks,

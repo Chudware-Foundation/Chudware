@@ -524,6 +524,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     def _native_drc(session) -> str:
         """Chudware's own DRC, for when KiCad's is not installed."""
+        from services.installer.tool_setup import not_ready
+
         # (Capped the same way as KiCad's: by_rule counts every finding.)
         compiled = _compile_of(session)
         violations = [v for v in (compiled.get("drc") or []) if isinstance(v, dict)]
@@ -554,8 +556,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "verdict": verdict, "violations": _errors_first(violations)[:_FINDINGS_SHOWN],
             "violation_lines": lines[:_FINDINGS_SHOWN], **_omitted(len(violations)),
             "by_rule": summary["groups"],
-            "hint": verdict + (" KiCad 10 is not installed, so this is Chudware's native DRC; "
-                               "install KiCad to cross-check with KiCad's own."),
+            "hint": verdict + (" KiCad 10 is not installed, so this is Chudware's native DRC. "
+                               + not_ready("KiCad", "Install KiCad to cross-check with KiCad's own.")),
             "next_actions": next_actions,
         })
 

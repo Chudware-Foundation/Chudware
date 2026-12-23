@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from services import worker_main
+from services.agent import omp_control
 from services.agent.omp_control import MAX_AUTH_FAILURES, ControlServer
 
 
@@ -359,6 +360,45 @@ def test_stale_socket_cleanup_and_distinct_live_instances(
         first.stop()
         second.stop()
     assert not a.exists() and not b.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX short socket directories")
+def test_short_socket_directories_of_killed_workers_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short = Path(tempfile.mkdtemp(prefix="cwt-", dir="/tmp"))
+    monkeypatch.setattr(omp_control, "_SHORT_TEMP_DIR", str(short))
+
+    def directory(name: str, *, listening: bool | None, extra: bool = False):
+        path = Path(tempfile.mkdtemp(prefix=f"cwctl-{name}-", dir=short))
+        sock = None
+        if listening is not None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(path / "omp-worker-1-2-ab.sock"))
+            if listening:
+                sock.listen(1)
+            else:
+                sock.close()
+        if extra:
+            (path / "notes.txt").write_text("keep", encoding="utf-8")
+        os.utime(path, (time.time() - 3600,) * 2)
+        return path, sock
+
+    killed, _ = directory("killed", listening=False)
+    empty, _ = directory("empty", listening=None)
+    live, live_socket = directory("live", listening=True)
+    unknown, _ = directory("unknown", listening=None, extra=True)
+    starting = Path(tempfile.mkdtemp(prefix="cwctl-starting-", dir=short))
+    long_runtime_dir = tmp_path / ("long" * 30)
+    server = ControlServer(lambda _action, _params: {}, long_runtime_dir).start()
+    try:
+        assert not killed.exists() and not empty.exists()
+        assert live.exists() and starting.exists()
+        assert (unknown / "notes.txt").exists()
+    finally:
+        server.stop()
+        live_socket.close()
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def test_response_size_and_error_details_are_bounded_and_secret_free(

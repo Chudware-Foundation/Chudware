@@ -509,3 +509,50 @@ def test_real_stack_open_saddle_refuses_missing_normal_reaction(tools, tmp_path)
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
+    """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
+    from services.mcp.mechanical_tools import register_mechanical_tools
+
+    calculators = _CaptureMCP()
+    register_mechanical_tools(calculators)
+    pull = 4000.0
+    picked = json.loads(calculators.tools["bolt_select"](
+        top_thickness_mm=12, bottom_thickness_mm=15, tension_n=pull, more={"count": 1}))
+    assert picked["ok"] and picked["verdict"] == "pass", picked
+    bolt = {**picked["data"]["fea_bolt"], "head": [0, 0, 27], "nut": [0, 0, 0]}
+
+    doc = json.loads(tools["new_part"](name="bolted_plates_live"))["doc_id"]
+    hole = picked["data"]["drawing"]["hole_mm"] / 2
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Lower", "at": [0, 0, 7.5], "centered": True,
+            "params": {"length": 60, "width": 60, "height": 15}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Upper", "at": [0, 0, 21], "centered": True, "merge": False,
+            "params": {"length": 60, "width": 60, "height": 12}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Hole", "mode": "cut", "centered": True,
+            "params": {"radius": hole, "height": 80}}},
+    ]))
+    assert built.get("ok"), built
+
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                  {"of": "face", "side": "right", "pick": "largest"}],
+        load={"face": "top", "force": [0.0, 0.0, pull]}, material="steel",
+        mesh_size_mm=5.0, doc_id=doc, vtu_path=str(tmp_path / "bolted.vtu"), bolts=[bolt])))
+    assert out.get("ok"), out.get("error")
+
+    joint = out["bolts"]
+    assert joint["verdict"] == "pass", joint
+    result, face = joint["bolts"][0], joint["clamped_faces"][0]
+    preload = picked["data"]["fea_bolt"]["preload_n"]
+    assert abs(result["preload_n"] - preload) < 1e-3 * preload, result
+    # Statics: the bolt pulls with the clamp that is left plus the whole outside pull.
+    assert abs(result["bolt_force_n"] - face["clamp_in_service_n"] - pull) < 0.01 * preload, joint
+    # The bolt takes a small share of the pull, near the share the hand calculation gives.
+    share = next(r["value"] for r in picked["results"] if r["key"] == "load_share")
+    assert 0.0 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
+    assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]

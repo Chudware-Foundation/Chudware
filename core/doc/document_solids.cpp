@@ -17,6 +17,7 @@
 #include "geom/self_check.h"
 #include "geom/surfacing.h"
 #include "geom/transform.h"
+#include "util/portable_ref.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -182,10 +183,14 @@ static bool point_inside_solids(const TopoDS_Shape& outer, const TopoDS_Shape& i
 bool DocumentCompiler::outward_solids(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     // Earlier features can leave a body as a compound, so ask each of its solids.
     for (const TopoDS_Shape& s : {a, b}) {
-        TopExp_Explorer part(s, TopAbs_SOLID);
-        if (!part.More()) return false;
-        for (; part.More(); part.Next())
-            if (!(volumes.mass_or_zero(part.Current()) > 0.0)) return false;
+        std::vector<TopoDS_Shape> solids;
+        for (TopExp_Explorer part(s, TopAbs_SOLID); part.More(); part.Next())
+            solids.push_back(part.Current());
+        if (solids.empty()) return false;
+        // Ask for a lone solid as the body itself, whose volume is already known.
+        if (solids.size() == 1) solids.front() = s;
+        for (const TopoDS_Shape& solid : solids)
+            if (!(volumes.mass_or_zero(solid) > 0.0)) return false;
     }
     return true;
 }
@@ -917,6 +922,8 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
         // No usable embedded blob — read the source file (legacy path).
         const std::string src_path = native_policy::resolve_reference(
             str_field(feat, "source_path", ""));
+        if (chudware::util::networkRefRefused(src_path, {}))
+            throw std::runtime_error("import: " + chudware::util::networkRefMessage(src_path));
         if (src_path.empty())
             throw std::runtime_error(
                 "import feature has neither embedded geometry nor 'source_path'");

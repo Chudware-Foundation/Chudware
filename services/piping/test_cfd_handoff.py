@@ -95,20 +95,10 @@ def _mock_solve_result() -> dict:
     }
 
 
-def _mock_cfd_result(drag_n: float = 0.025, area_mm2: float = 2165.0,
-                     velocity_ms: float = 0.64) -> dict:
-    """A minimal run_cfd_flow-style result for a pipe bore CFD run."""
-    return {
-        "ok": True,
-        "drag_n": drag_n,
-        "frontal_area_mm2": area_mm2,
-        "cd": 0.15,
-        "velocity_ms": velocity_ms,
-        "aoa_deg": 0.0,
-        "fluid": "water",
-        "converged": True,
-        "residual": 0.01,
-    }
+def _mock_cfd_result(loss_pa: float = 19600.0, rating: str = "verified") -> dict:
+    """A minimal run_pipe_flow-style result for a pipe bore CFD run."""
+    return {"ok": True, "total_loss_pa": loss_pa, "dp_pa": loss_pa, "converged": True,
+            "accuracy": {"rating": rating}}
 
 
 # ── group 1: internal_volume (kernel-gated) ───────────────────────────────────
@@ -249,12 +239,7 @@ def test_cfd_bc_empty_links_soft_fail():
 def test_verify_pass_within_tolerance():
     """When CFD and 1D pressures agree within 20%, verdict is PASS."""
     sr = _mock_solve_result()
-    # 1D dp from mock = 19.6 kPa; CFD: drag_n / area → match within 20%
-    # craft matching CFD: dP = 19.6 kPa => F = 19.6e3 Pa * 2165e-6 m² ≈ 0.0424 N
-    area_mm2 = 2165.0  # π * (52.5/2)² ≈ 2165 mm²
-    target_dp_pa = 19600.0
-    drag_n = target_dp_pa * area_mm2 * 1e-6  # N
-    cr = _mock_cfd_result(drag_n=drag_n, area_mm2=area_mm2)
+    cr = _mock_cfd_result(18000.0)
     res = ch.verify_pressure_drop(sr, cr, tolerance_pct=20.0)
     assert res.get("ok"), res
     assert res["pass"], f"expected PASS: {res['verdict']}"
@@ -266,7 +251,7 @@ def test_verify_fail_outside_tolerance():
     """When CFD dp is far from 1D, verdict is FAIL."""
     sr = _mock_solve_result()
     # CFD result gives wildly different pressure drop
-    cr = _mock_cfd_result(drag_n=10.0, area_mm2=2165.0)  # ~4.6 MPa — way off
+    cr = _mock_cfd_result(4.6e6)
     res = ch.verify_pressure_drop(sr, cr, tolerance_pct=20.0)
     assert res.get("ok"), res
     assert not res["pass"], f"expected FAIL: {res['verdict']}"
@@ -303,10 +288,7 @@ def test_verify_failed_cfd_soft_fail():
 def test_verify_specific_run_id():
     """When run_id is given, only that link's dp_kpa is used as the 1D budget."""
     sr = _mock_solve_result()
-    area_mm2 = 2165.0
-    dp_pa = 19600.0
-    drag_n = dp_pa * area_mm2 * 1e-6
-    cr = _mock_cfd_result(drag_n=drag_n, area_mm2=area_mm2)
+    cr = _mock_cfd_result()
     res = ch.verify_pressure_drop(sr, cr, run_id="r1")
     assert res.get("ok"), res
     assert res["dp_1d_kpa"] == pytest.approx(19.6, abs=0.1) if pytest else True
@@ -319,15 +301,18 @@ def test_verify_unknown_run_id_soft_fail():
     assert res.get("ok") is False
 
 
-def test_verify_cd_fallback_when_no_area():
-    """When frontal_area_mm2 is absent, falls back to Cd × ½ρV²."""
-    sr = _mock_solve_result()
-    cr = {"ok": True, "cd": 0.5, "velocity_ms": 0.64}  # no drag_n / area
-    res = ch.verify_pressure_drop(sr, cr)
-    assert res.get("ok"), res
-    assert res["dp_3d_kpa"] > 0, "should derive dp from Cd fallback"
-    assert any("Cd" in w or "estimated" in w for w in res.get("warnings", [])), \
-        "warning about Cd fallback expected"
+def test_verify_refuses_a_wind_tunnel_result():
+    """Drag of air blown around the bore solid is not the pressure drop inside it."""
+    cr = {"ok": True, "drag_n": 0.0424, "frontal_area_mm2": 2165.0, "cd": 0.5,
+          "velocity_ms": 0.64, "converged": True}
+    res = ch.verify_pressure_drop(_mock_solve_result(), cr)
+    assert res.get("ok") is False and "run_pipe_flow" in res["hint"]
+
+
+def test_verify_never_passes_on_an_unreliable_cfd_loss():
+    cr = _mock_cfd_result(rating="fitting_loss_unreliable")
+    res = ch.verify_pressure_drop(_mock_solve_result(), cr)
+    assert res["ok"] and not res["pass"] and res["verdict"].startswith("INCONCLUSIVE")
 
 
 # ── group 4: MCP tool smoke tests ─────────────────────────────────────────────
@@ -410,7 +395,8 @@ def main():
     test_verify_failed_cfd_soft_fail()
     test_verify_velocity_limit_flagged()
     test_verify_unknown_run_id_soft_fail()
-    test_verify_cd_fallback_when_no_area()
+    test_verify_refuses_a_wind_tunnel_result()
+    test_verify_never_passes_on_an_unreliable_cfd_loss()
     if pytest:
         test_verify_pass_within_tolerance()
         test_verify_fail_outside_tolerance()

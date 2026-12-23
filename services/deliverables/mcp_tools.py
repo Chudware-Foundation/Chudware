@@ -76,7 +76,7 @@ def register_deliverables_tools(mcp) -> None:
         Office formats (pptx/docx/xlsx/…) preview via LibreOffice headless (subprocess) → pypdfium2;
         pdf/png/csv/md preview in-process with no subprocess. If LibreOffice is not installed the
         artifact itself is untouched and only the preview degrades: {ok:false,
-        reason:"converter_missing", hint:"install libreoffice"}.
+        reason:"converter_missing", hint:...}.
         """
         return api.render_document(path)
 

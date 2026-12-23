@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Optional
 from services.agent.request_context import in_cell, root_value, sandbox_argv
 from services.mcp._envelopes import reason_err
+from services.net import egress
 from services.packaged import packaged
 from services.reentry import module_argv
 
@@ -1584,7 +1585,8 @@ def register_shell_tools(mcp) -> None:
         """Run a shell command and capture combined stdout+stderr (byte-capped).
 
         Refuses obviously destructive commands (rm -rf /, mkfs, dd of=/dev/*, fork bombs,
-        shutdown/reboot, …). When CHUDWARE_FS_ROOT is set, cwd defaults to and is jailed to
+        shutdown/reboot, …), and everything (shell_disabled) in Offline mode or when an
+        administrator turned the shell off. When CHUDWARE_FS_ROOT is set, cwd defaults to and is jailed to
         that root (a command that ``cd``s or uses absolute paths can still reach outside it
         — this is a starting-directory jail, not a full sandbox; the destructive-pattern
         guard above is the other half of the safety story, not a substitute for one).
@@ -1598,6 +1600,9 @@ def register_shell_tools(mcp) -> None:
         """
         if not command.strip():
             return _err("empty_command", "command is empty")
+        if not in_cell() and not egress.agent_shell_allowed():
+            return _err("shell_disabled",
+                        "The shell is off: Offline mode is on, or your organization turned it off.")
         for rx in _CRITICAL_SHELL_PATTERNS:
             if rx.search(command):
                 return _err("blocked",

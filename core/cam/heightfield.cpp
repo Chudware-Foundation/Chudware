@@ -273,12 +273,14 @@ double HeightField::drop_tool(double x, double y, double radius, double corner_r
         double sy = lo_.y + j * res_;
         double dy = sy - y;
         for (int i = i0; i <= i1; ++i) {
+            // The tip never sits above the node it touches, so a lower node cannot raise it.
+            double h = z_[(size_t)j * nx_ + i];
+            if (h <= tip_z) continue;
             double sx = lo_.x + i * res_;
             double dx = sx - x;
             double d  = std::sqrt(dx * dx + dy * dy);
             if (d > radius + 1e-9) continue;
 
-            double h = z_[(size_t)j * nx_ + i];
             double z_req;
             if (d <= flat_r) {
                 z_req = h;               // flat zone: tip sits on the surface

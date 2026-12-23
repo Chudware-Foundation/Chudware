@@ -394,21 +394,21 @@ def get_subagent_tool_call_budget(cfg: dict | None = None) -> int:
 
 
 # --------------------------------------------------------------------------- advisor (foreman)
-# GUI Settings / host options write ``agent.advisor`` (bool, default True).
+# GUI Settings / host options write ``agent.advisor`` (bool, default False).
 # Env ``CHUDWARE_ADVISOR`` still honored (0/false disables). Used by loop.py and
 # MissionDispatch so every agent/subagent can reach the advisor.
 
 ADVISOR_KEY = "advisor"
-DEFAULT_ADVISOR: bool = True
+DEFAULT_ADVISOR: bool = False
 
 
 def advisor_enabled(cfg: dict | None = None) -> bool:
-    """Return whether the foreman advisor is on (default True).
+    """Return whether the foreman advisor is on (default False).
 
     Precedence:
       1. Env ``CHUDWARE_ADVISOR`` — when set to 0/false/False, force off.
          When set to 1/true/True, force on (overrides config).
-      2. ``agent.advisor`` in config.json (bool, default True).
+      2. ``agent.advisor`` in config.json (bool, default False).
     """
     import os
 
@@ -424,15 +424,11 @@ def advisor_enabled(cfg: dict | None = None) -> bool:
 # --------------------------------------------------------------------------- preference enums
 # Shared with host Settings: off | option | encourage | require
 VALID_PREFERENCES = frozenset({"off", "option", "encourage", "require"})
-# Default Off: main chat should tool-call directly instead of forcing a
-# plan/intake breakdown (Settings → AI → Harness "Plan preference").
-DEFAULT_PLAN_PREFERENCE = "off"
-DEFAULT_SUBAGENT_PREFERENCE = "option"
 # Default Encourage: the copilot Task-list panel is only useful if the model
 # actually publishes to it, and before this knob existed the panel read
 # "No task list yet" on every general-lane run.
 DEFAULT_TASK_LIST_PREFERENCE = "encourage"
-DEFAULT_ADVISOR_PREFERENCE = "encourage"
+DEFAULT_ADVISOR_PREFERENCE = "off"
 DEFAULT_PROACTIVE_ADVISOR = False
 DEFAULT_MEMORY_ENABLED = True
 DEFAULT_MEMORY_TOKEN_BUDGET = 400
@@ -459,36 +455,6 @@ def _parse_preference(raw, default: str) -> str:
     if s in ("3", "required", "always"):
         return "require"
     return s if s in VALID_PREFERENCES else default
-
-
-def get_plan_preference(cfg: dict | None = None) -> str:
-    """Return plan preference string (default off). Honors legacy plan_mode bool."""
-    c = cfg if cfg is not None else load_config()
-    if not isinstance(c, dict):
-        return DEFAULT_PLAN_PREFERENCE
-    if "plan_preference" in c:
-        return _parse_preference(c.get("plan_preference"), DEFAULT_PLAN_PREFERENCE)
-    agent = c.get(AGENT_CONFIG_KEY) if isinstance(c.get(AGENT_CONFIG_KEY), dict) else {}
-    if isinstance(agent, dict) and "plan_preference" in agent:
-        return _parse_preference(agent.get("plan_preference"), DEFAULT_PLAN_PREFERENCE)
-    # Legacy bool — only honor when plan_preference was never set.
-    if "plan_mode" in c:
-        return "encourage" if bool(c.get("plan_mode")) else "off"
-    return DEFAULT_PLAN_PREFERENCE
-
-
-def get_subagent_preference(cfg: dict | None = None) -> str:
-    c = cfg if cfg is not None else load_config()
-    agent = _agent_block(c if isinstance(c, dict) else None)
-    if "subagent_preference" in agent:
-        return _parse_preference(
-            agent.get("subagent_preference"), DEFAULT_SUBAGENT_PREFERENCE
-        )
-    if isinstance(c, dict) and "subagent_preference" in c:
-        return _parse_preference(
-            c.get("subagent_preference"), DEFAULT_SUBAGENT_PREFERENCE
-        )
-    return DEFAULT_SUBAGENT_PREFERENCE
 
 
 def get_task_list_preference(cfg: dict | None = None) -> str:
@@ -526,8 +492,8 @@ def get_advisor_preference(cfg: dict | None = None) -> str:
             c.get("advisor_preference"), DEFAULT_ADVISOR_PREFERENCE
         )
     # Fall back to bool agent.advisor
-    if not advisor_enabled(c if isinstance(c, dict) else None):
-        return "off"
+    if advisor_enabled(c if isinstance(c, dict) else None):
+        return "encourage"
     return DEFAULT_ADVISOR_PREFERENCE
 
 
@@ -1402,14 +1368,16 @@ OFFLINE_SETTING = "offline_mode"
 
 def offline_enabled(cfg: dict | None = None) -> bool:
     cfg = cfg if cfg is not None else load_config()
-    return bool(cfg.get(OFFLINE_SETTING, False))
+    from services.net import egress
+
+    return bool(cfg.get(OFFLINE_SETTING, False)) or egress.machine_locked()
 
 
 # --------------------------------------------------------------------------- compliance mode (WS3)
 # ITAR-class outbound redaction. config.json "compliance_mode":
 #   "off"        — no wrapping (default)
-#   "redact"     — wrap cloud providers: deterministic + optional local-LLM scrub,
-#                  rehydrate inbound; images blocked outbound
+#   "redact"     — AI requests go only to a model on this computer; the rest of the app
+#                  keeps its network access
 #   "local_only" — refuse ALL non-loopback providers (same enforcement as offline_mode)
 # offline_mode remains the legacy hard switch and still forces local-only refusal;
 # compliance_mode=local_only is the named equivalent. See docs/design/REDACTION_DESIGN.md.
@@ -1449,7 +1417,7 @@ def consent_tier(cfg: dict) -> str:
     Offline mode hard-overrides to "off" regardless of any configured value.
     Unknown values default to "off" (external-default, safe).
     """
-    if cfg.get(OFFLINE_SETTING):
+    if local_only_enabled(cfg):
         return "off"
     tier = cfg.get("telemetry_consent", "off")
     return tier if tier in _VALID_CONSENT_TIERS else "off"
@@ -1620,10 +1588,9 @@ def get_provider(
     routing.yaml's role->source assignment (contract §14) is consulted BEFORE falling back to
     config.json's flat ``provider`` field, so configured routing.yaml sources take effect.
 
-    When ``compliance_mode == "redact"``, the resolved provider is wrapped in
-    :class:`services.agent.redaction.RedactingProvider` so outbound text is scrubbed and
-    inbound replies rehydrated. ``local_only`` (and legacy ``offline_mode``) refuse every
-    non-loopback provider before the wrap.
+    When ``compliance_mode == "redact"``, a cloud provider is refused, and a local one is
+    wrapped in :class:`services.agent.redaction.RedactingProvider`. ``local_only`` (and legacy
+    ``offline_mode``) refuse every non-loopback provider before the wrap.
     """
     if in_cell():
         # Cells have no provider credential route; a vendor SDK here would read the
@@ -1641,9 +1608,13 @@ def get_provider(
     else:
         assert_offline_safe(provider, cfg)
 
-    # WS3 redact wrap — applied AFTER offline/local-only gates so we never wrap a
-    # provider that should have been refused.
+    # The scrub misses names, unitless numbers and coordinates, so in redact mode it does not
+    # make a cloud model acceptable: only a local one is, and it is wrapped as well.
     if compliance_mode(cfg) == "redact":
+        if not provider_offline_safe(provider):
+            from .role_models import local_only_message
+
+            raise OfflineModeError(local_only_message(cfg))
         from .redaction import wrap_provider
 
         provider = wrap_provider(provider, cfg=cfg)

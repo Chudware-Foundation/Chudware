@@ -250,6 +250,8 @@ private:
     std::string withNames(const std::string& text) const;
     void drawWarnings(const nlohmann::json& result) const;
     void loadFittingDraft();
+    void drawSelectedRun(AppState& st);
+    void drawJointFactorNotice() const;
     nlohmann::json fittingDefinition() const;
     void tickFittingRequests(AppState& st);
     void startFittingCfd(AppState& st);
@@ -437,6 +439,8 @@ private:
 
     // ---- spec check form ----
     double corrosionMm_ = 1.5, millTol_ = 0.125, jointFactor_ = 1.0;
+    bool jointFactorSet_ = false;     // false: each run takes its material's factor (E sent as null)
+    bool jointWasOldDefault_ = false; // opened with the 1.0 that used to be the default: tell the user
     double fluidDensity_ = 1000.0, insulationKgm_ = 0.0;
 
     // ---- BOM form ----
@@ -509,6 +513,8 @@ private:
     float pipeLegendMin_ = 0, pipeLegendMax_ = 0;
     std::string pipeLegendTitle_, pipeLegendUnits_;
     int routeMode_ = 0, bendRadius_ = 0;
+    double roughnessMm_ = 0.0;     // new runs; roughnessSet_ false = the material's clean wall
+    bool roughnessSet_ = false;
     struct RunRow {
         std::string id, label, detail, portLabel[2], portButton[2];
         nlohmann::json native;
@@ -523,6 +529,7 @@ private:
     struct StudyRow { std::string id, title, summary; };
     std::vector<StudyRow> studyRows_;
     int fittingPalette_ = 0, fittingValve_ = 0, fittingSource_ = 0, fittingQuality_ = 0;
+    int fittingFlow_ = 0, paletteFlow_ = 0;   // kFlowWayKeys: check valves
     int paletteValve_ = 0, fittingRadius_ = 0, fittingFlangeClass_ = 0, fittingFlangeFace_ = 0;
     double paletteNps2_ = 1, paletteBeta_ = 0.5, paletteK_ = 1, fittingBranchNps_ = 2;
     double fittingAngle_ = 90, fittingNps2_ = 1, fittingBeta_ = 0.5;

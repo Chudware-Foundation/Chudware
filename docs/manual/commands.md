@@ -280,6 +280,12 @@ _Available from the EM ▸ Study ribbon group._
 
 ## Evaluate
 
+### Design
+
+#### Calculators
+
+_Available from the Evaluate ▸ Design ribbon group._
+
 ### Drawing
 
 #### Make Drawing

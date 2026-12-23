@@ -148,6 +148,12 @@ function Build-PythonSidecars {
     # Fail here, not an hour later in MakeAppx: the Store package cannot hold this name.
     $reserved = @(Get-ChildItem -LiteralPath $destination -Recurse -Force -File | Where-Object Name -eq "[Content_Types].xml")
     if ($reserved.Count) { throw "the Store package cannot hold $($reserved[0].FullName)" }
+    # The app reads these itself, at this place (host/src/core/runtime_data.h).
+    foreach ($name in @("services/sim/materials.json", "services/sim/topology_print_processes.json")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $destination "python/app/$name") -PathType Leaf)) {
+            throw "the bundled runtime holds no $name"
+        }
+    }
 }
 
 function Assert-SourceFreePayload([string]$RootPath) {

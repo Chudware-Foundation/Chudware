@@ -338,3 +338,12 @@ def test_steps_without_an_nx_writer_are_unsupported():
                      "reason": "loft has no NX journal export yet"}]
     with pytest.raises(ValueError):
         journal_text({"steps": [loft]}, "p")
+
+
+def test_text_from_the_file_stays_inside_comments_and_strings():
+    import ast
+    evil = 'x"""\nINJECTED = 1\r\nINJECTED = 1\u2028\x85INJECTED = 1\\'
+    features = [dict(f, name=evil + f["name"]) for f in BRACKET]
+    text = journal_text(_plan(features, BRACKET_EDGES, BRACKET_BORES, BRACKET_MASS, evil), evil, evil, evil)
+    names = {n.id for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Name)}
+    assert "INJECTED" not in names

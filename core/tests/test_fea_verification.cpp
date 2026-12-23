@@ -571,6 +571,18 @@ TEST_CASE("elasticity: Maxwell-Betti reciprocity holds") {
     }
 }
 
+// Loads that cancel leave no net force to compare the residual with; dividing by it
+// reported several percent for an exact solve.
+TEST_CASE("elasticity: the equilibrium error stays small when the loads cancel") {
+    const Mesh m = make_mesh(10, 3, 3, 3, [](const Vector3d& r) { return r; });
+    std::vector<double> F(m.points.size(), 0.0);
+    for (double side : {0.0, 1.0})
+        add_traction(m, 1, side, [](const Vector3d&, const Vector3d& n) -> Vector3d { return 100.0 * n; }, F);
+    const auto r = solve(m, {210000.0, 0.3}, m.on(0, 0.0), F);
+    CHECK(std::abs(r.applied_force_n[1]) < 1e-9);
+    CHECK(r.equilibrium_error_pct < 1e-6);
+}
+
 // A folded element has no valid isoparametric map: |det J| would count its negative
 // volume as stiffness. The fold below sits near an edge, where det J is still positive
 // at all four stiffness integration points, so checking those alone misses it.

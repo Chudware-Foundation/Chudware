@@ -383,11 +383,13 @@ FeaSurface fea_surface_body(const std::vector<double>& vol_points,
     }
 
     // Per-vertex normals use double accumulation so large-but-finite coordinates
-    // cannot overflow a float accumulator. Degenerate rendered triangles fail closed.
+    // cannot overflow a float accumulator. A sliver whose area is zero in float draws
+    // nothing and has no normal, so it adds none.
     const size_t nv = fs.body.pos.size() / 3;
     const size_t ntri = fs.body.idx.size() / 3;
     if (nv == 0 || ntri == 0 || fs.surf_to_vol.size() != nv) return FeaSurface{};
-    std::vector<double> normal_accum(nv * 3, 0.0);
+    std::vector<double> normal_accum(nv * 3, 0.0), area_accum(nv, 0.0);
+    std::vector<double> tri_normal(ntri * 3, 0.0);
     for (size_t ti = 0; ti < ntri; ++ti) {
         const uint32_t ia = fs.body.idx[ti * 3 + 0];
         const uint32_t ib = fs.body.idx[ti * 3 + 1];
@@ -402,23 +404,49 @@ FeaSurface fea_surface_body(const std::vector<double>& vol_points,
         const double ny = u[2] * v[0] - u[0] * v[2];
         const double nz = u[0] * v[1] - u[1] * v[0];
         const double area2 = nx * nx + ny * ny + nz * nz;
-        if (!std::isfinite(area2) || !(area2 > 0.0)) return FeaSurface{};
+        if (!std::isfinite(area2)) return FeaSurface{};
+        if (!(area2 > 0.0)) continue;
+        const double area = std::sqrt(area2);
+        tri_normal[ti * 3 + 0] = nx / area;
+        tri_normal[ti * 3 + 1] = ny / area;
+        tri_normal[ti * 3 + 2] = nz / area;
         for (uint32_t vi : {ia, ib, ic}) {
+            area_accum[vi] += area;
             normal_accum[vi * 3 + 0] += nx;
             normal_accum[vi * 3 + 1] += ny;
             normal_accum[vi * 3 + 2] += nz;
         }
     }
     fs.body.nrm.resize(nv * 3);
+    std::vector<char> no_normal(nv, 0);
     for (size_t i = 0; i < nv; ++i) {
         const double nx = normal_accum[i * 3 + 0];
         const double ny = normal_accum[i * 3 + 1];
         const double nz = normal_accum[i * 3 + 2];
         const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (!std::isfinite(len) || !(len > 0.0)) return FeaSurface{};
+        if (!std::isfinite(len)) return FeaSurface{};
+        if (!(len > 1e-6 * area_accum[i])) {
+            no_normal[i] = 1;
+            fs.body.nrm[i * 3 + 2] = 1.0f;  // stays only where every triangle is a sliver
+            continue;
+        }
         fs.body.nrm[i * 3 + 0] = static_cast<float>(nx / len);
         fs.body.nrm[i * 3 + 1] = static_cast<float>(ny / len);
         fs.body.nrm[i * 3 + 2] = static_cast<float>(nz / len);
+    }
+    // Where two sheets of the surface face each other and touch in one node, their normals
+    // cancel. Give each triangle there its own copy of the vertex, with the triangle's
+    // normal; every copy maps to the same volume node, so it shows that node's own values.
+    for (size_t k = 0; k < fs.body.idx.size(); ++k) {
+        const uint32_t vi = fs.body.idx[k];
+        const double* n = &tri_normal[k / 3 * 3];
+        if (vi >= nv || !no_normal[vi] || (n[0] == 0.0 && n[1] == 0.0 && n[2] == 0.0)) continue;
+        fs.body.idx[k] = static_cast<uint32_t>(fs.surf_to_vol.size());
+        fs.surf_to_vol.push_back(fs.surf_to_vol[vi]);
+        for (size_t c = 0; c < 3; ++c) {
+            fs.body.pos.push_back(fs.body.pos[vi * 3 + c]);
+            fs.body.nrm.push_back(static_cast<float>(n[c]));
+        }
     }
     return fs;
 }
@@ -473,18 +501,21 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& principal1,
                            const std::vector<double>& principal3,
                            const std::vector<double>& max_shear,
-                           double yield_mpa, const nlohmann::json& summary) {
+                           double yield_mpa, const nlohmann::json& summary, std::string& why) {
     (void)step_path;
     (void)summary;  // rounded summaries must never define exact contour ranges.
     try {
         chudware::prof::phases::StudyScope _study("overlay_static");
+        why = "the material has no valid yield strength";
         if (!std::isfinite(yield_mpa) || !(yield_mpa > 0.0)) return {};
+        why = "the outer surface of the mesh could not be built";
         FeaSurface fs = fea_surface_body(vol_points, tets, nodes_per_elem);
         aicm::AicmBody bt = fs.body;
         const size_t vol_nodes = vol_points.size() / 3;
-        if (bt.pos.empty() || fs.surf_to_vol.empty() ||
-            !overlay_within_cap(bt, "static_overlay"))
-            return {};
+        if (bt.pos.empty() || fs.surf_to_vol.empty()) return {};
+        why = "the mesh surface has too many triangles to draw; use a coarser mesh";
+        if (!overlay_within_cap(bt, "static_overlay")) return {};
+        why = "a result field is incomplete or holds invalid values";
 
         std::vector<double> vm_s, dm_s, dvec_s;
         if (!map_to_surface_direct(fs.surf_to_vol, von_mises, vol_nodes, 1, vm_s) ||
@@ -570,7 +601,10 @@ std::string static_overlay(const std::string& step_path,
                 !append_scalar(chunks, "fos_rankine", fos_rk, true))
                 return {};
         }
-        return publish_overlay_aicm(bt, chunks);
+        why = "the plot could not be stored";
+        const std::string uri = publish_overlay_aicm(bt, chunks);
+        if (!uri.empty()) why.clear();
+        return uri;
     } catch (...) {
         return {};
     }
@@ -581,16 +615,18 @@ std::string fatigue_overlay(const std::string& step_path,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& fatigue_fos,
                             const std::vector<double>& life_log10,
-                            const std::vector<double>& von_mises_peak) {
+                            const std::vector<double>& von_mises_peak, std::string& why) {
     (void)step_path;
     try {
         chudware::prof::phases::StudyScope _study("overlay_fatigue");
+        why = "the outer surface of the mesh could not be built";
         FeaSurface fs = fea_surface_body(vol_points, tets, nodes_per_elem);
         aicm::AicmBody bt = fs.body;
         const size_t vol_nodes = vol_points.size() / 3;
-        if (bt.pos.empty() || fs.surf_to_vol.empty() ||
-            !overlay_within_cap(bt, "fatigue_overlay"))
-            return {};
+        if (bt.pos.empty() || fs.surf_to_vol.empty()) return {};
+        why = "the mesh surface has too many triangles to draw; use a coarser mesh";
+        if (!overlay_within_cap(bt, "fatigue_overlay")) return {};
+        why = "a result field is incomplete or holds invalid values";
 
         std::vector<double> ff_s, life_s, vm_s;
         if (!map_to_surface_direct(fs.surf_to_vol, fatigue_fos, vol_nodes, 1, ff_s) ||
@@ -607,7 +643,10 @@ std::string fatigue_overlay(const std::string& step_path,
             !append_scalar(chunks, "life_log10", life_s, false) ||
             !append_scalar(chunks, "von_mises", vm_s, true))
             return {};
-        return publish_overlay_aicm(bt, chunks);
+        why = "the plot could not be stored";
+        const std::string uri = publish_overlay_aicm(bt, chunks);
+        if (!uri.empty()) why.clear();
+        return uri;
     } catch (...) {
         return {};
     }
@@ -616,17 +655,21 @@ std::string fatigue_overlay(const std::string& step_path,
 std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& vol_points,
                           const std::vector<int>& tets, int nodes_per_elem,
-                          const std::vector<double>& mode_shape, double freq_hz) {
+                          const std::vector<double>& mode_shape, double freq_hz,
+                          std::string& why) {
     (void)step_path;
     try {
         chudware::prof::phases::StudyScope _study("overlay_modal");
+        why = "the mode has no valid frequency";
         if (!std::isfinite(freq_hz) || freq_hz < 0.0) return {};
+        why = "the outer surface of the mesh could not be built";
         FeaSurface fs = fea_surface_body(vol_points, tets, nodes_per_elem);
         aicm::AicmBody bt = fs.body;
         const size_t vol_nodes = vol_points.size() / 3;
-        if (bt.pos.empty() || fs.surf_to_vol.empty() ||
-            !overlay_within_cap(bt, "modal_overlay"))
-            return {};
+        if (bt.pos.empty() || fs.surf_to_vol.empty()) return {};
+        why = "the mesh surface has too many triangles to draw; use a coarser mesh";
+        if (!overlay_within_cap(bt, "modal_overlay")) return {};
+        why = "a result field is incomplete or holds invalid values";
 
         std::vector<double> dvec_s;
         if (!map_to_surface_direct(fs.surf_to_vol, mode_shape, vol_nodes, 3, dvec_s))
@@ -647,7 +690,10 @@ std::string modal_overlay(const std::string& step_path,
         if (!append_scalar(chunks, "mode_amplitude", mag, true) ||
             !append_displacement(chunks, scale_hint, dvec_s))
             return {};
-        return publish_overlay_aicm(bt, chunks);
+        why = "the plot could not be stored";
+        const std::string uri = publish_overlay_aicm(bt, chunks);
+        if (!uri.empty()) why.clear();
+        return uri;
     } catch (...) {
         return {};
     }

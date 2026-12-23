@@ -85,6 +85,7 @@
       "mesh_mechanism",
       "mesh_quality",
       "mesh_sector",
+      "mesh_shape",
       "mesher_advanced",
       "mesher_contact",
       "mesher_thin_parts",
@@ -177,6 +178,7 @@
     "agent": [
       "agent",
       "agent_auth",
+      "agent_egress",
       "agent_http",
       "config_secrets"
     ],
@@ -297,6 +299,7 @@
       "test_external_open",
       "test_file_portal",
       "test_mcp_clients",
+      "test_runtime_data",
       "test_security",
       "test_updater",
       "test_updater_https",
@@ -422,6 +425,7 @@
       "services/mcp/test_fea_static_suite.py",
       "services/mcp/test_fea_thermal_live.py",
       "services/mcp/test_mesh_size_delivery.py",
+      "services/mcp/test_sim_setup.py",
       "services/mcp/test_vibration_tool.py",
       "services/sim/test_independent_references.py",
       "services/sim/test_solver_proofs.py",

@@ -396,7 +396,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "code_check": {
         "prompt_note": (
             "doc_path must be an aicad.structure/1 JSON doc; post_size/connection_type "
-            "run standalone without it. Preliminary check — not sealed engineering."
+            "run standalone without it, but can only fail or return not_checked, never "
+            "pass. Preliminary check — not sealed engineering."
         ),
         "timeout_s": 300,
     },
@@ -870,7 +871,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "painted magenta, load faces violet, rest desaturated, plus ONE ARROW PER LOAD "
             "ENTRY (tip on that entry's face centroid, along its own force vector, scaled "
             "to its magnitude) and the resultant burned into a band at the bottom, so two "
-            "cases on the same faces are different figures. fixtures/load are "
+            "cases on the same faces are different figures. Pressure on a curved face is drawn "
+            "as arrows spread over the wall. The caption lists setup warnings. fixtures/load are "
             "EXACTLY run_fea_static's dialect and are resolved by the same gates, so pass "
             "the identical arguments and draw this BEFORE the solve — a refusal here is "
             "the setup error the solver would have raised. Omit view to let the shot "

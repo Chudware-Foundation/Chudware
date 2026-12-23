@@ -21,6 +21,21 @@ in `services/agent/advisor/triggers.py`, `triggers.yaml` and
 `stress_concentration` and `harness_design`, as well as DFM and assembly pre-operation
 advice. Triggering guidance is not execution of a check.
 
+## Machine-design calculators
+
+`core/mechanical/design_calc.{h,cpp}` is a small framework: a `CalcDef` declares its fields
+once, and the RPC schema, the GUI form (`host/src/ui/design_calc_panel.cpp`) and the
+`machine_calc` help all come from that declaration. `fasteners.cpp` holds the thread and grade
+tables with the bolt calculators; `machine_elements.cpp` holds the rest. To add one, add its
+`CalcDef` with a `steps` entry for every equation and a textbook example in
+`core/tests/test_design_calc.cpp`; nothing else needs registering.
+
+`core/sim/fea_bolts.cpp` puts the same bolts into contact FEA. A bolt is a force between two
+seats (`FeaBolt` in `fea_static.h`), never a mesh. The preload solve has zero bolt stiffness and
+the service solve the real one, so the load share is a result. Contact in a bolted study grips
+tangentially, which is only valid while friction can supply it: the slip check is what makes
+that honest, so do not drop it. See [contracts/design_calc.md](../../contracts/design_calc.md).
+
 ## DFM
 
 `dfm_check` in `services/mcp/intake_tools.py` combines the process profile and general

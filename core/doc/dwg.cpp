@@ -37,9 +37,8 @@ const char* const kLibredwgInstallHint =
 #ifdef _WIN32
     "Chudware sets it up by itself; the status bar shows the progress. DWG export does not need it.";
 #else
-    "Install LibreDWG (GPL-3.0, run as a separate program) for DWG 2D-entity import: put its "
-    "`dwg2dxf` on PATH, or run `python3 scripts/provision_libredwg.py` to build the pinned "
-    "release into the Chudware tools folder. DWG export does not need it.";
+    "Install LibreDWG (GPL-3.0, run as a separate program) for DWG 2D-entity import and put its "
+    "`dwg2dxf` on PATH. DWG export does not need it.";
 #endif
 
 namespace {
@@ -113,6 +112,12 @@ fs::path unique_sibling(const fs::path& target, const std::string& tag) {
 
 std::string libredwg_tool(const std::string& name) {
     const std::string exe = name + kExeSuffix;
+    // The copy Chudware installed is the pinned release; PATH may hold any other.
+    const fs::path root = chudware_data_root();
+    if (!root.empty()) {
+        const fs::path managed = root / "tools" / "libredwg" / "bin" / exe;
+        if (is_executable(managed)) return native_policy::path_utf8(managed);
+    }
     if (const char* path = std::getenv("PATH"); path && *path) {
         std::string dirs(path);
         std::size_t start = 0;
@@ -125,11 +130,6 @@ std::string libredwg_tool(const std::string& name) {
             }
             start = end + 1;
         }
-    }
-    const fs::path root = chudware_data_root();
-    if (!root.empty()) {
-        const fs::path managed = root / "tools" / "libredwg" / "bin" / exe;
-        if (is_executable(managed)) return native_policy::path_utf8(managed);
     }
     return std::string();
 }

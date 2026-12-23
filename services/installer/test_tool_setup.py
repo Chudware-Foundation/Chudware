@@ -1,13 +1,17 @@
 """The unattended setup of the helper programs, against a local download server."""
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
+import re
 import shutil
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -188,6 +192,15 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert "newtool" in gate.audit({"newtool": "services/x.py:1"}, [], lists)[0]
     assert not gate.audit({"newtool": "services/x.py:1"}, [], {**lists, "gaps": {"newtool": "ships in 0.4"}})
     assert "stale" in gate.audit({}, [], {**lists, "gaps": {"gone": "ships in 0.4"}})[0]
+    # Each platform by itself: a Windows download does not hide that Linux has none.
+    windows = [tool for tool in json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+               if tool["name"] == "ngspice"]
+    found = {"ngspice": "services/x.py:1", "ngspice_con": "services/x.py:2"}
+    assert all("linux-x86_64" in error for error in gate.audit(found, windows, lists))
+    known = {"linux-x86_64": "only source"}
+    assert not gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, known)})
+    stale = {"windows-x86_64": "none", **known}
+    assert "stale" in gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, stale)})[0]
     assert gate.main() == 0
 
 
@@ -505,3 +518,104 @@ def test_a_bad_override_is_named(monkeypatch):
     monkeypatch.setenv("CHUDWARE_TEST_TOOL", "/nowhere/tool")
     message = tool_setup.not_ready("Tool", "Install it.", "CHUDWARE_TEST_TOOL")
     assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message
+
+
+def test_no_message_says_linux_setup_brings_a_program_it_does_not():
+    """The C++ messages keep their own list of what Linux setup does not install."""
+    header = (Path(__file__).resolve().parents[2] / "core/util/managed_tools.h").read_text(encoding="utf-8")
+    listed = set(re.findall('"([^"]+)"', header.split("for (const char* gap : {")[1].split("}")[0]))
+    tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+    linux = {name for tool in tools if tool["platform"] == "linux-x86_64" for name in (tool["title"], *tool["commands"])}
+    windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
+               for name in (tool["title"], *tool["commands"])}
+    assert listed and listed <= windows and not listed & linux
+
+
+def test_no_message_sends_the_user_to_a_script_the_packages_leave_out():
+    """Packages hold no scripts/ folder, and tools/ only as bytecode inside the bundled runtime."""
+    repo = Path(__file__).resolve().parents[2]
+    developer_only = re.compile(r"(scripts/|-m tools\.|tools/)provision_\w+")
+    found = []
+    for path in sorted((repo / "services").rglob("*.py")):
+        # provision.py sets up a source checkout; its messages are for one.
+        if path.name.startswith("test_") or path == repo / "services/installer/provision.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)}
+        found += [f"{path.relative_to(repo).as_posix()}:{node.lineno}: {match[0]}" for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs
+                  for match in developer_only.finditer(node.value)]
+    for path in sorted((repo / "services/agent/prompts").rglob("*.md")):
+        found += [f"{path.relative_to(repo).as_posix()}: {match[0]}"
+                  for match in developer_only.finditer(path.read_text(encoding="utf-8"))]
+    hint = (repo / "core/doc/dwg.cpp").read_text(encoding="utf-8").split("kLibredwgInstallHint =")[1].split("#endif")[0]
+    found += [f"core/doc/dwg.cpp: {match[0]}" for match in developer_only.finditer(hint)]
+    assert not found, "\n".join(found)
+
+
+def _tar(files: dict[str, bytes], mode: str = "w:xz") -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as bundle:
+        for name, data in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(data), 0o755
+            if name.endswith("/"):
+                entry.type = tarfile.DIRTYPE
+            bundle.addfile(entry, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _deb(files: dict[str, bytes]) -> bytes:
+    def member(name: bytes, data: bytes) -> bytes:
+        header = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, 0, 0, 0, b"100644", len(data))
+        return header + data + b"\n" * (len(data) % 2)
+
+    return (b"!<arch>\n" + member(b"debian-binary", b"2.0\n") + member(b"control.tar.xz", b"odd")
+            + member(b"data.tar.xz", _tar(files)))
+
+
+def test_debian_packages_unpack_without_dpkg_or_root(tmp_path):
+    """LibreOffice's Linux download is an archive of packages that install to /opt."""
+    archive = tmp_path / "office.tar.gz"
+    archive.write_bytes(_tar({
+        "top/DEBS/a.deb": _deb({"./": b"", "./opt/office/program/run": b"run"}),
+        "top/DEBS/b.deb": _deb({"./opt/office/share/help.txt": b"help", "./usr/bin/office": b"menu"}),
+    }, "w:gz"))
+    tool = {"archive": "tar.gz", "strip": 1, "steps": [["debs", "{dir}/DEBS", "opt/office"]]}
+    tool_setup.unpack(archive, tool, tmp_path / "out")
+    assert sorted(path.relative_to(tmp_path / "out").as_posix() for path in (tmp_path / "out").rglob("*")
+                  if path.is_file()) == ["program/run", "share/help.txt"]
+
+
+@pytest.mark.parametrize("content", [b"not a package", b"!<arch>\n"])
+def test_a_broken_debian_package_is_refused(tmp_path, content):
+    (tmp_path / "x.deb").write_bytes(content)
+    with pytest.raises(tool_setup.ToolSetupError):
+        tool_setup._unpack_deb(tmp_path / "x.deb", tmp_path / "out", "opt")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+@pytest.mark.parametrize("folder", ["mkdir squashfs-root", "mkdir AppDir && ln -s ./AppDir squashfs-root"])
+def test_an_appimage_unpacks_itself_without_fuse(tmp_path, folder):
+    archive = tmp_path / "tool.AppImage"
+    archive.write_text(f'#!/bin/sh\n[ "$1" = --appimage-extract ] || exit 9\n{folder}\n'
+                       "mkdir -p squashfs-root/usr/bin && echo hi > squashfs-root/usr/bin/tool\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    tool_setup.unpack(archive, {"archive": "appimage"}, out)
+    assert [path.name for path in out.iterdir()] == ["usr"] and (out / "usr/bin/tool").read_text() == "hi\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+def test_a_program_from_a_zip_can_be_started(tmp_path):
+    archive = tmp_path / "tool.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, mode in (("tool", 0o755), ("notes.txt", 0o644)):
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = mode << 16
+            bundle.writestr(entry, "x")
+    out = tmp_path / "out"
+    tool_setup.unpack(archive, {"archive": "zip"}, out)
+    assert os.access(out / "tool", os.X_OK) and not os.access(out / "notes.txt", os.X_OK)

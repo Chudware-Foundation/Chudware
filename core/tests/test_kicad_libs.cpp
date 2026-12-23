@@ -253,6 +253,35 @@ TEST_CASE("project library tables override globals and derived symbols flatten")
     CHECK(global_base[0]["libid"] == "Demo:Base");
 }
 
+TEST_CASE("a project library table reads no other environment variable and no other computer") {
+    TempDir temp;
+    const fs::path project = temp.path / "project";
+    fs::create_directories(project);
+    put(project / "local.kicad_sym", "(kicad_symbol_lib)");
+    Env appdata("APPDATA", (temp.path / "none").string());
+    Env config("XDG_CONFIG_HOME", (temp.path / "none").string());
+    Env secret("CHUDWARE_TEST_SECRET", "do-not-expand");
+    Env token("KICAD_API_TOKEN", "do-not-expand");
+    Env custom("KICAD8_SYMBOL_DIR", project.string());
+    put(project / "sym-lib-table", R"((sym_lib_table
+        (lib (name A) (type KiCad) (uri "${CHUDWARE_TEST_SECRET}/a.kicad_sym"))
+        (lib (name B) (type KiCad) (uri "%CHUDWARE_TEST_SECRET%/a.kicad_sym"))
+        (lib (name C) (type KiCad) (uri "$(KICAD_API_TOKEN)/a.kicad_sym"))
+        (lib (name D) (type KiCad) (uri "//server.invalid/s/a.kicad_sym"))
+        (lib (name E) (type KiCad) (uri "${KICAD8_SYMBOL_DIR}/local.kicad_sym"))
+        (lib (name F) (type KiCad) (uri "${KIPRJMOD}/local.kicad_sym"))))");
+    libs::set_project_dir(project.string());
+    const json symbols = libs::libraries()["symbol"];
+    CHECK(symbols.dump().find("do-not-expand") == std::string::npos);
+    CHECK(symbols.dump().find("server.invalid") == std::string::npos);
+    int readable = 0;
+    for (const auto& lib : symbols)
+        if (lib["scope"] == "project" && fs::path(lib["uri"].get<std::string>()) ==
+                                             (project / "local.kicad_sym").lexically_normal())
+            ++readable;
+    CHECK(readable == 2);
+}
+
 TEST_CASE("catalog entries span read buffers and keep their own geometry") {
     namespace kicad = chudware::ecad::kicad;
     namespace symlib = chudware::ecad::symlib;

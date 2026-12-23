@@ -117,6 +117,8 @@ Domain seams:
 - `sim_handoff.md` — cross-sim handoff and verify envelopes (`aicad.simhandoff/1`): study
   provenance refs, handoff (geometry + BCs/loads with units + provenance) and verify
   (quantity/tolerance/verdict) shapes; executable form `services/mcp/simhandoff.py`.
+- [design_calc.md](design_calc.md) — machine-design calculators (`chudware.design_calc/1`,
+  `chudware.design_calc_list/1`) and preloaded bolts in contact FEA (`study.bolts`).
 - [composite.md](composite.md) — flat laminate mechanics, material cards and panel tooling (`aicad.composite/1`).
 - [composite_fea.md](composite_fea.md) — 3D orthotropic solids, progressive damage and delamination (`aicad.composite_fea/1`).
 - `cam.md` — CAM simulation frames, G-code audit, machine profiles, job diff, machining library

@@ -312,7 +312,7 @@ inline const std::vector<ModelInfo>& builtinModels() {
     return kModels;
 }
 
-// ---- experimental local-model presets (research-backed, ITAR-safe self-hostable) ----
+// ---- experimental local-model presets (research-backed, self-hostable) ----
 // Local OpenAI-compatible servers (LM Studio / Ollama / vLLM) can serve ANY model, so these are
 // NOT live-discovered like the cloud catalog — they are one-click presets that fill the model id
 // (+ vision flag + a sensible default base URL) for the open-weight models the research flagged as
