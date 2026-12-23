@@ -371,7 +371,10 @@ def register_civil_hydro_tools(mcp) -> None:
                     event["return_period_yr"] = return_period_yr
                 result = _rational(catchment, event, c=c, area_m2=area, tc_s=tc_s)
             elif kind == "scs_runoff":
-                result = hydrology.scs_runoff_depth(p_mm, curve_number, abstraction_ratio)
+                combined, warnings, assumptions = (cn, [], []) if cn is not None else hydrology.composite_curve_number(catchment)
+                result = hydrology.scs_runoff_depth(p_mm, combined, abstraction_ratio)
+                result["warnings"].extend(warnings)
+                result["assumptions"].extend(assumptions)
             elif kind == "tc":
                 result = hydrology.time_of_concentration(cc.as_obj(segments) if segments is not None else catchment.get("tc_segments"))
             elif kind == "unit_hydrograph":
@@ -385,6 +388,8 @@ def register_civil_hydro_tools(mcp) -> None:
             elif kind == "runoff_hydrograph":
                 inputs = {**catchment, "area_m2": area, "cn": curve_number, "ia_ratio": abstraction_ratio,
                           "peak_rate_factor": prf}
+                if cn is not None:
+                    inputs["cn_basis"] = "composite"
                 if tc_s is not None:
                     inputs["tc_s"] = tc_s
                 if segments is not None:

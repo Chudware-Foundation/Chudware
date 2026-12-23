@@ -403,3 +403,17 @@ def test_unknown_hydrology_inputs_are_refused_by_name(call):
     with pytest.raises(CivilError) as error:
         call()
     assert error.value.reason == "unknown_input"
+
+
+def test_paving_of_a_pervious_curve_number_is_counted():
+    # TR-55 (1986) p. 2-9, read in the document: pervious CN 61 with 20 % connected paving gives CN 68.
+    assert h.composite_curve_number({"cn": 61, "imperv_pct": 20, "cn_basis": "pervious"})[0] == pytest.approx(68, abs=.5)
+    storm = {"t_s": [0, 300, 600], "depth_mm": [60, 60]}
+    catchment = {"area_m2": 1e5, "cn": 61, "imperv_pct": 80, "tc_s": 1200}
+    silent = h.runoff_hydrograph(catchment, storm, 300)
+    paved = h.runoff_hydrograph({**catchment, "cn_basis": "pervious"}, storm, 300)
+    assert paved["runoff_depth_mm"] == pytest.approx(h.scs_runoff_depth(120, 61+.8*37)["runoff_mm"])
+    assert paved["runoff_depth_mm"] > 2.5*silent["runoff_depth_mm"]
+    assert any("imperv_pct is not used" in w for w in silent["warnings"])
+    stated = h.runoff_hydrograph({**catchment, "cn_basis": "composite"}, storm, 300)
+    assert not any("imperv_pct" in w for w in stated["warnings"])

@@ -347,3 +347,15 @@ Optional fields below are additive; absent means the stated default.
   outside top when `outer_diameter_m` is given. `design_sizes` never proposes a pipe smaller than
   the largest one entering its upstream node.
 - **Tie-in coupling** compares heads above the tie-in elevation, with at least 1 m as the base.
+
+## Amendment 2026-12-22: curve number basis, watersheds, transforms and prices (append-only)
+
+- **Catchments** may carry `cn_basis`: `composite` (default) or `pervious`. With `pervious`, runoff uses
+  CN + (98 - CN) x `imperv_pct`/100 (TR-55 Figure 2-3); SWMM import sets it. Without `cn_basis`, a
+  nonzero `imperv_pct` gives a warning, because it is not used.
+- **Watershed** results warn when a flow path with more than twice the area passes within three cells
+  of the outlet, and when the catchment reaches the DEM edge or nodata.
+- **Coordinate transforms** and GIS import/export warn when the datum shift is worse than 1 m or its
+  accuracy is unknown.
+- **Cost:** a price entry that would price both `pipe_length_plan` and `pipe_length_3d` of one pipe is
+  refused with `double_counted_length`.

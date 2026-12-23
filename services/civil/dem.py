@@ -24,6 +24,7 @@ from .errors import CivilError
 _D8 = ((0, 1, 1), (1, 1, 2), (1, 0, 4), (1, -1, 8),
        (0, -1, 16), (-1, -1, 32), (-1, 0, 64), (-1, 1, 128))
 _CODES = {code: (dr, dc) for dr, dc, code in _D8}
+_SNAP_CELLS = 3  # An outlet read off a map is often a few cells away from the DEM's channel.
 _GEOMETRY = ("origin_x", "origin_y", "cell_size", "nrows", "ncols")
 
 
@@ -529,10 +530,12 @@ def watershed(fdir, outlet_xy):
     """Trace upstream D8 cells and their exact cell-edge Polygon/MultiPolygon.
 
     outlet_xy selects its containing cell; outer raster edges are half-open.
+    Warns when a much larger flow path passes within three cells, and when the
+    catchment touches the DEM edge: either makes the area too small.
     Holes and corner-connected components are retained, not convex-hull filled.
     Boundary coordinates remain in the projected project CRS, not RFC 7946.
     """
-    meta, directions, valid, downstream, _ = _routing(fdir)
+    meta, directions, valid, downstream, order = _routing(fdir)
     if not isinstance(outlet_xy, (list, tuple, np.ndarray)) or len(outlet_xy) != 2:
         raise CivilError("invalid_outlet")
     x, y = (_number(v, "invalid_outlet") for v in outlet_xy)
@@ -554,12 +557,30 @@ def watershed(fdir, outlet_xy):
                 mask[ar, ac] = True
                 queue.append((ar, ac))
     boundary, rings = _boundaries(mask, meta)
+    warnings = []
+    if any(_edge(int(i), int(j), valid) for i, j in zip(*np.nonzero(mask)) if (int(i), int(j)) != (r, c)):
+        warnings.append("The catchment reaches the edge of the DEM or a nodata area, so its true area may be larger. "
+                        "Use a DEM that extends beyond the divide on every side.")
+    counts = valid.ravel().astype(np.int64)
+    for i in order:
+        if downstream[i] >= 0:
+            counts[downstream[i]] += counts[i]
+    counts = counts.reshape(valid.shape)
+    own, near = int(np.count_nonzero(mask)), (r, c)
+    for i in range(max(0, r - _SNAP_CELLS), min(meta["nrows"], r + _SNAP_CELLS + 1)):
+        for j in range(max(0, c - _SNAP_CELLS), min(meta["ncols"], c + _SNAP_CELLS + 1)):
+            if valid[i, j] and counts[i, j] > counts[near]:
+                near = (i, j)
+    if counts[near] > 2 * own:
+        east, north = _center(meta, *near)
+        warnings.append(f"THE OUTLET MAY MISS THE CHANNEL: {counts[near] * meta['cell_size'] ** 2:.6g} m2 drain through ({east:.6g}, {north:.6g}), "
+                        f"within {_SNAP_CELLS} cells of the outlet, against {own * meta['cell_size'] ** 2:.6g} m2 here. Move the outlet there if that is the stream.")
     return _result("D8 upstream delineation and cell-edge tracing",
                    "Directed graph reverse reachability; raster cell-union boundary",
                    **meta, mask=mask.tolist(), cells=int(np.count_nonzero(mask)),
                    area_m2=float(np.count_nonzero(mask) * meta["cell_size"] ** 2),
                    outlet_xy_m=[x, y], outlet_cell=[r, c],
-                   boundary=boundary, boundary_rings=rings)
+                   boundary=boundary, boundary_rings=rings) | {"warnings": warnings}
 
 
 def streams(acc, threshold_cells):

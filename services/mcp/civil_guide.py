@@ -34,7 +34,7 @@ WORKFLOWS:
      Establish a projected metre CRS, vertical datum and any local-grid transform
      before merging survey/utility data. civil_crs_transform(points, src, dst,
      scale_factors=True) reports transforms/scale; it does not change the site or
-     silently transform vertical datums. Set CRS explicitly with civil_site_edit.
+     silently transform vertical datums. A warning gives the accuracy of a datum shift. Set CRS explicitly with civil_site_edit.
      civil_import(source, format, site, merge=True, options, doc_id) accepts
      landxml / geojson / geopackage / epanet / swmm / dem_ascii / dem_xyz.
      LandXML has north/east coordinate order; adapters convert foreign units.
@@ -68,7 +68,8 @@ WORKFLOWS:
      Give design_speed_kmh for sight-distance checks, a template for sections,
      and suitable stations/step. Earthwork uses average_end_area or prismoidal;
      declare shrink/swell. Stationing is horizontal distance, with no station
-     equations or superelevation. Inspect continuity, terrain coverage, grades,
+     equations or superelevation. Sight distance is for a level road: a warning
+     gives the longer downhill distance on grades over 3 %. Inspect continuity, terrain coverage, grades,
      curve checks and section intervals; cite the returned method, not a sketch.
 
   4. WATER DISTRIBUTION AND FIRE FLOW
@@ -92,7 +93,10 @@ WORKFLOWS:
 
   5. SEWER/STORM: CATCHMENTS -> HYDROLOGY -> GRAVITY -> DETENTION -> CULVERTS
      Define catchment area, outlet, C/CN and Tc basis; civil_watershed(dem_path,
-     outlet_xy, ...) delineates a D8 catchment. Inspect DEM nodata/outlet location.
+     outlet_xy, ...) delineates a D8 catchment. Heed its warnings: an outlet beside
+     the channel or a DEM that ends inside the catchment gives far too small an area.
+     cn is the composite value. For the CN of the unpaved part only, as in SWMM, set
+     cn_basis="pervious" and imperv_pct; otherwise imperv_pct is not used.
      civil_hydrology(kind, catchment_id, ...) supports tc, idf, rational,
      scs_runoff, design_storm, unit_hydrograph and runoff_hydrograph.
      Supply local IDF tables, storm depth/distribution and return period; never
@@ -178,8 +182,10 @@ WORKFLOWS:
      needs real outer_diameter_m or a material ID-to-OD table, side clearance,
      bedding depth and sample step; hydraulic diameter is NOT OD.
      civil_cost_estimate(price_book, contingency_pct, escalation, doc_id=...)
-     consumes stored qto (all stored earthwork is counted; heed the warning); no_qto means run quantities first. Users supply prices,
-     units, currency, source/date and escalation; no invented market rates.
+     Price pipe by plan OR 3D length: put item in the match, or it is refused.
+     The estimate consumes stored qto (all stored earthwork is counted; heed the
+     warning); no_qto means run quantities first. Users supply prices, units,
+     currency, source/date and escalation; no invented market rates.
      civil_schedule(tasks, start_date, day, doc_id=...) gives CPM, element-task
      4D links and optional planned state at day. Supply durations/dependencies;
      cite critical path/float and unmapped elements, not an invented build plan.

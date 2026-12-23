@@ -474,3 +474,13 @@ def test_mass_curve_requires_its_documented_zero_initial_ordinate():
     with pytest.raises(CivilError) as failure:
         align.mass_haul({"intervals": [interval]})
     assert failure.value.reason == "mass_curve_initial_ordinate_not_zero"
+
+
+def test_steep_downgrade_sight_distance_is_stated():
+    # AASHTO Green Book eq. 3-3 (from memory): .278 V t + V^2/(254 (a/9.81 - G)); 100 km/h down 6 % needs 207 m, not 185 m.
+    al = align.from_pis([[0, 0], [1000, 0]], [])
+    al["vertical"] = {"pvis": [{"station": 0, "elevation": 0, "curve_length": 0}, {"station": 500, "elevation": 30, "curve_length": 900},
+                               {"station": 1000, "elevation": 0, "curve_length": 0}]}
+    result = align.vertical_curve_checks(al, 100)
+    assert any("207 m, against 185 m" in w for w in result["warnings"])
+    assert align.vertical_curve_checks(al, 100, {"ssd_m": 207})["warnings"] == []

@@ -28,7 +28,7 @@ _TR55 = "USDA SCS TR-55, Urban Hydrology for Small Watersheds (1986), chapters 2
 _NEH16 = "USDA NRCS NEH Part 630, Chapter 16 (March 2007), Table 16-1, Appendix 16A, eqs. 16-1/16-2; https://hydrocad.net/neh/630ch16.pdf"
 _UH_STEP_TC = 0.133  # longest unit hydrograph duration as a fraction of Tc, NEH 630 ch. 16
 CATCHMENT_KEYS = {"outlet", "area_m2", "runoff_coeff", "cn", "imperv_pct", "polygon", "tc_s", "tc_segments",
-                  "ia_ratio", "peak_rate_factor", "paved"}
+                  "ia_ratio", "peak_rate_factor", "paved", "cn_basis"}
 _OUTLET_KEYS = {"rating_curve": {"stage_discharge"}, "orifice": {"cd", "diameter_m", "invert_m"},
                 "weir": {"cd", "crest_m", "shape", "width_m", "angle_deg"},
                 "riser": {"cd", "orifice_cd", "diameter_m", "crest_m"}}
@@ -476,6 +476,29 @@ def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, 
                    warnings=warnings, assumptions=assumptions)
 
 
+def composite_curve_number(catchment):
+    """Curve number of the whole catchment, with warnings and assumptions.
+
+    ``cn`` is a composite value unless ``cn_basis`` is ``pervious``, as in SWMM. Then
+    connected paving is added as CN 98: CN = CNp + (98-CNp)*imperv_pct/100
+    (TR-55 1986, Figure 2-3).
+    """
+    cn, basis, imperv = catchment.get("cn"), catchment.get("cn_basis"), catchment.get("imperv_pct")
+    if basis not in (None, "composite", "pervious"):
+        raise CivilError("invalid_input", "cn_basis must be composite or pervious", field="cn_basis")
+    if cn is None or basis == "composite" or (basis is None and not imperv):
+        return cn, [], []
+    share = _number(imperv, "imperv_pct", nonnegative=True) / 100
+    if share > 1:
+        raise CivilError("invalid_input", "imperv_pct cannot exceed 100", field="imperv_pct")
+    value = _number(cn, "cn", positive=True)
+    combined = value + (98 - value) * share if value < 98 else value
+    if basis == "pervious":
+        return combined, [], [f"CN {value:g} of the pervious area and {imperv:g} % connected paving at CN 98 combine to {combined:.3g} (TR-55 Figure 2-3)."]
+    return cn, [f"imperv_pct is not used: CN {value:g} is taken as the composite value for the whole catchment. If it describes only the unpaved "
+                f"part, the runoff is too low; set cn_basis to pervious to use CN {combined:.3g}, or to composite to confirm."], []
+
+
 def runoff_hydrograph(catchment, storm, dt_s):
     """Cumulative-CN excess differencing and UH convolution (NEH 630 ch.16).
 
@@ -500,10 +523,9 @@ def runoff_hydrograph(catchment, storm, dt_s):
     if tc is None:
         tc_result = time_of_concentration(catchment.get("tc_segments"))
         tc = tc_result["tc_s"]
-    cn_result = scs_runoff_depth(float(rainfall.sum()), catchment.get("cn"), catchment.get("ia_ratio", 0.2))
-    cn = float(catchment["cn"])
-    ratio = cn_result["ia_ratio"]
-    warnings, assumptions = [], []
+    cn, warnings, assumptions = composite_curve_number(catchment)
+    cn_result = scs_runoff_depth(float(rainfall.sum()), cn, catchment.get("ia_ratio", 0.2))
+    cn, ratio = float(cn), cn_result["ia_ratio"]
     if tc < 360:
         warnings.append(f"Tc of {tc / 60:.3g} min is below the 0.1 h (6 min) minimum of TR-55; peak flow is outside the range that method was checked for.")
     published = str(storm.get("kind", "")).startswith("scs_type_")

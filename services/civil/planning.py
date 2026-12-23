@@ -360,6 +360,7 @@ def cost_estimate(qto, price_book, *, contingency_pct=0, escalation=None):
         match = entry.get("match", {"item": code})
         if not isinstance(match, dict) or not match or not set(match) <= allowed:
             raise CivilError("invalid_price_book", "Unsupported/empty match rule", item_code=code)
+    lengths = {}
     for row in qto.get("items", []):
         qty = _number(row.get("quantity"), "quantity", minimum=0)
         basis = row.get("basis", {})
@@ -372,6 +373,12 @@ def cost_estimate(qto, price_book, *, contingency_pct=0, escalation=None):
         if len(candidates) > 1:
             raise CivilError("ambiguous_price_match", item=row["item"], item_codes=[c[0] for c in candidates])
         code, entry = candidates[0]
+        if row["item"] in ("pipe_length_plan", "pipe_length_3d"):
+            network = basis.get("network_id")
+            for element in row.get("element_ids", []):
+                if lengths.setdefault((network, element), row["item"]) != row["item"]:
+                    raise CivilError("double_counted_length", "pipe_length_plan and pipe_length_3d measure the same pipe, and both would be priced. "
+                                     "Add item to the match of the price entry to choose one.", element_id=element, item_code=code)
         if row.get("unit") != entry["unit"]:
             raise CivilError("unit_mismatch", item=row["item"], quantity_unit=row.get("unit"), price_unit=entry["unit"])
         amount = qty * entry["unit_price"]
