@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createSettingsHost } from "@oh-my-pi/pi-coding-agent/config/settings-ui";
 import { getSettingDef, getSettingsForTab, SETTING_TABS, type SettingDef, type SettingsDisplayEntry } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
+import { listCapabilities, loadCapability } from "@oh-my-pi/pi-coding-agent/capability";
 import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
 import { authProviders } from "@oh-my-pi/pi-catalog/compat/auth";
@@ -394,6 +395,19 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
       if (typeof args.content !== "string" || !args.content || (args.context !== undefined && typeof args.context !== "string") || (args.source !== undefined && typeof args.source !== "string") || (args.importance !== undefined && (typeof args.importance !== "number" || !Number.isFinite(args.importance)))) invalid();
       return await ctx.memory.save({ content: args.content, context: args.context as string | undefined,
         source: args.source as string | undefined, importance: args.importance as number | undefined });
+    }
+    case "project_notes": {
+      // Everything this runtime takes from the project folder, by kind. MCP servers never start
+      // here (--only-mcp), and there is no SSH tool.
+      keysOnly(args, []);
+      const found: Record<string, string[]> = {};
+      for (const kind of listCapabilities()) {
+        if (kind === "mcps" || kind === "ssh") continue;
+        const { items } = await loadCapability<{ _source: { level: string; path: string } }>(kind, { cwd: ctx.cwd });
+        const paths = items.filter(item => item._source.level === "project").map(item => item._source.path);
+        if (paths.length) found[kind] = [...new Set(paths)];
+      }
+      return found;
     }
     case "model_metadata": {
       keysOnly(args, []);

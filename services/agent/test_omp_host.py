@@ -4220,6 +4220,67 @@ def test_helper_applies_selected_compaction_overlay(helper_runtime, monkeypatch,
     assert "--no-extensions" in args and "--trusted-extension" in args
 
 
+def test_an_open_chat_follows_the_switch_for_the_projects_own_instructions(monkeypatch, tmp_path):
+    import yaml
+    from services import paths
+    from services.agent import config, omp_settings
+
+    off: list[str] = []
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"project_notes_off": off}})
+    monkeypatch.setattr(paths, "ROOT", tmp_path / "chudware")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    project, saved = tmp_path / "project", tmp_path / "chat.jsonl"
+    project.mkdir()
+    saved.write_text("{}\n", encoding="utf-8")
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+    chat = {"workspace_dir": str(project), "omp_session_file": str(saved), "request": "/planted now"}
+
+    def pins(client):
+        args = client.kwargs["extra_args"]
+        path = [args[index + 1] for index, arg in enumerate(args) if arg == "--config"][-1]
+        return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+
+    try:
+        for number, switched in enumerate((False, False, True, True, False)):
+            off[:] = [str(project)] if switched else []
+            result, _ = run(host, "a", f"a{number}", **chat)
+            assert result["ok"], (number, result)
+        assert len(factory.clients) == 3
+        for client, switched in zip(factory.clients, (False, True, False)):
+            args = client.kwargs["extra_args"]
+            assert ("--no-context-files" in args) is client.kwargs.get("no_rules", False) is switched
+            assert pins(client)["disabledProviders"] == [
+                "native", *(omp_settings.PROJECT_NOTE_PROVIDERS if switched else ())]
+            assert pins(client).get("advisor") == ({"enabled": False} if switched else None)
+            sent = [call["message"] for name, call in client.calls if name == "prompt"]
+            assert sent and all(text.startswith(" /planted" if switched else "/planted") for text in sent)
+
+        # The project's own plugin list can bring helper agents, so it counts at any time.
+        listed = project / ".omp" / "plugins" / "installed_plugins.json"
+        listed.parent.mkdir(parents=True)
+        listed.write_text("{}", encoding="utf-8")
+        assert run(host, "a", "a5", **chat)[0]["ok"] and len(factory.clients) == 4
+        assert pins(factory.clients[-1])["disabledProviders"] == ["native", "claude-plugins"]
+
+        off[:] = [str(project)]
+        monkeypatch.setattr(omp_host_module, "_binary_supports_flag",
+                            lambda binary, flag: flag != "--no-context-files")
+        result, _ = run(host, "b", "b1", workspace_dir=str(project))
+        assert not result["ok"] and "cannot leave them out" in json.dumps(result)
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.parametrize("notes, message, sent", [
+    (False, "/planted", " /planted"), (False, "a /planted", "a /planted"), (True, "/planted", "/planted")])
+def test_a_steer_cannot_call_a_prompt_file_of_a_project_that_is_off(notes, message, sent):
+    current = omp_host_module._Run("r", "s", project_notes=notes)
+    assert omp_host_module._literal_request(message, current) == sent
+
+
 def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(tmp_path, monkeypatch):
     from services.agent.omp_tools import HostToolBinding, dispatch_host_tool
     from services.agent.providers.omp_provider import helper_provider
