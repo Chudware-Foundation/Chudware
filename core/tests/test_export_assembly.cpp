@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -230,6 +231,64 @@ TEST_CASE("saving an assembly keeps its STEP geometry until a body changes or mo
     const std::string taller = edit({{"name", "third"}});
     CHECK(total_volume(reimport_geometry_step(taller, tmp("kept_step_taller.step"))) ==
           doctest::Approx(2500.0));
+}
+
+TEST_CASE("kept STEP geometry carries nothing but shapes and places") {
+    using namespace chudware::doc;
+    const fs::path part = tmp("bare_step_part.step+"), file = tmp("bare_step_asm.step+"),
+                   fresh = tmp("bare_step_fresh.step+");
+    save_box_part(part);
+    const std::string id = insert_native_source(part).first;
+    // The header has the time; the writer numbers its products across the whole process.
+    const auto data = [](const std::string& step) {
+        return std::regex_replace(step.substr(step.find("DATA;")), std::regex("Product [0-9]+"),
+                                  "Product");
+    };
+    doc_save(id, native_policy::path_utf8(file));
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", "k1"}, {"name", "renamed_component"}},
+        {{"op", "set_appearance"}, {"id", "k1"}, {"color", {1.0, 0.0, 0.0}}}
+    }), false);
+    doc_save(id, native_policy::path_utf8(file));
+    const std::string kept = geometry_step_of(file);
+    REQUIRE_FALSE(kept.empty());
+
+    // Another session has nothing to keep and writes all of it.
+    const std::string other =
+        doc_open(native_policy::path_utf8(file), false).at("doc_id").get<std::string>();
+    doc_save(other, native_policy::path_utf8(fresh));
+    CHECK(data(kept) == data(geometry_step_of(fresh)));
+}
+
+TEST_CASE("moving a component while its assembly is saved never keeps the old place") {
+    using namespace chudware::doc;
+    const fs::path part = tmp("racing_part.step+"), file = tmp("racing_asm.step+");
+    save_box_part(part);
+    const std::string id = insert_native_source(part).first;
+    const auto move = [&](double x) {
+        json op = {{"op", "asm_edit_component"}, {"id", "k1"},
+                   {"transform", {1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0,
+                                  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}};
+        doc_apply_ops(id, -1, json::array({std::move(op)}), false);
+    };
+    const auto saved_x = [&] {
+        const auto solids = reimport_geometry_step(geometry_step_of(file), tmp("racing.step"));
+        REQUIRE(solids.size() == 1);
+        GProp_GProps volume;
+        BRepGProp::VolumeProperties(solids[0], volume);
+        return volume.CentreOfMass().X();
+    };
+    move(0.0);
+    doc_save(id, native_policy::path_utf8(file));
+    const double home = saved_x();
+    for (int i = 1; i <= 20; ++i) {
+        std::thread saving([&] { doc_save(id, native_policy::path_utf8(file)); });
+        std::this_thread::sleep_for(std::chrono::microseconds(500 * i));
+        move(10.0 * i);
+        saving.join();
+        doc_save(id, native_policy::path_utf8(file));
+        CHECK(saved_x() - home == doctest::Approx(10.0 * i));
+    }
 }
 
 TEST_CASE("a large document is stored as one ordinary compressed member") {
