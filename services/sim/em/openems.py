@@ -273,9 +273,9 @@ class Case:
                          "--exact-endcriteria"], cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                         stderr=subprocess.STDOUT, env=_environment(),
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    atexit.register(solver.kill)  # a run handed to a background job must not outlive us
                     progress = getattr(_caller, "progress", {})
                     progress["solver_pid"] = solver.pid
-                    atexit.register(solver.kill)  # a run handed to a background job must not outlive us
                     try:
                         code = solver.wait(timeout_s)
                     finally:
@@ -338,12 +338,26 @@ class Run:
 def _read_faces(folder: Path, surface: tuple) -> list[list[tuple]]:
     """For each frequency, six (axis, side, three coordinate arrays in m, E, H)."""
     from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkCommonCore import vtkObject
     from vtkmodules.vtkIOXML import vtkXMLRectilinearGridReader
+
+    def find(name: str, hz: float, part: str) -> Path:
+        # The Linux build writes f=2450000000, the Windows one f=2450000000.000000.
+        for path in folder.glob(f"{name}_f=*_{part}.vtr"):
+            with contextlib.suppress(ValueError):
+                if math.isclose(float(path.name[len(name) + 3:-len(part) - 5]), hz, rel_tol=1e-6):
+                    return path
+        raise ValueError("no such file")
 
     def read(path: Path):
         reader = vtkXMLRectilinearGridReader()
         reader.SetFileName(str(path))
-        reader.Update()
+        shown = vtkObject.GetGlobalWarningDisplay()
+        vtkObject.GlobalWarningDisplayOff()  # a damaged file is reported below, in words
+        try:
+            reader.Update()
+        finally:
+            vtkObject.SetGlobalWarningDisplay(shown)
         grid = reader.GetOutput()
         axes = [vtk_to_numpy(c()).astype(float) for c in
                 (grid.GetXCoordinates, grid.GetYCoordinates, grid.GetZCoordinates)]
@@ -356,12 +370,11 @@ def _read_faces(folder: Path, surface: tuple) -> list[list[tuple]]:
         for index in range(6):
             field = []
             for name in ("surface_e", "surface_h"):
-                stem = f"{name}_{index}_f={hz}"
                 try:
-                    axes, size = read(folder / f"{stem}_abs.vtr")
-                    _, angle = read(folder / f"{stem}_arg.vtr")
+                    axes, size = read(find(f"{name}_{index}", hz, "abs"))
+                    _, angle = read(find(f"{name}_{index}", hz, "arg"))
                 except (AttributeError, ValueError) as exc:
-                    raise OpenEmsError(f"openEMS left no usable field record {stem}") from exc
+                    raise OpenEmsError(f"openEMS left no usable field record {name}_{index} at {hz} Hz") from exc
                 field.append(size * np.exp(1j * angle))
             faces.append((index // 2, index % 2, axes, *field))
         out.append(faces)

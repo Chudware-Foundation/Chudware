@@ -40,6 +40,42 @@ def _iris(path, opening=12.0, thick=2.0, z=20.0, inside_out=False):
 # ------------------------------------------------------------------ far field
 
 
+@pytest.mark.parametrize("spelling", ("{:.0f}", "{:.6f}"), ids=("Linux", "Windows"))
+def test_field_records_are_found_under_either_name(tmp_path, spelling, capfd):
+    """The Windows build writes f=2450000000.000000, so no antenna could be read back there."""
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    from vtkmodules.vtkCommonDataModel import vtkRectilinearGrid
+    from vtkmodules.vtkIOXML import vtkXMLRectilinearGridWriter
+
+    def write(name, value):
+        grid = vtkRectilinearGrid()
+        grid.SetDimensions(2, 3, 1)
+        for put, axis in ((grid.SetXCoordinates, [0.0, 1.0]), (grid.SetYCoordinates, [0.0, 1.0, 2.0]),
+                          (grid.SetZCoordinates, [0.0])):
+            put(numpy_to_vtk(np.array(axis), deep=True))
+        grid.GetPointData().AddArray(numpy_to_vtk(np.full((6, 3), value), deep=True))
+        writer = vtkXMLRectilinearGridWriter()
+        writer.SetFileName(str(tmp_path / name))
+        writer.SetInputData(grid)
+        writer.Write()
+
+    tones = (2_450_000_000, 2_450_100_000)
+    for size, hz in enumerate(tones, 1):
+        for index in range(6):
+            for name in ("surface_e", "surface_h"):
+                write(f"{name}_{index}_f={spelling.format(hz)}_abs.vtr", float(size))
+                write(f"{name}_{index}_f={spelling.format(hz)}_arg.vtr", math.pi / 2)
+    first, second = openems._read_faces(tmp_path, (None, None, tones))
+    assert len(first) == 6 and np.allclose(first[0][3], 1j) and np.allclose(second[5][4], 2j)
+
+    (tmp_path / f"surface_h_5_f={spelling.format(tones[0])}_abs.vtr").write_text("damaged")
+    (tmp_path / f"surface_e_0_f={spelling.format(tones[1])}_abs.vtr").unlink()
+    for wanted, record in ((tones[:1], "surface_h_5"), (tones[1:], "surface_e_0")):
+        with pytest.raises(openems.OpenEmsError, match=record):
+            openems._read_faces(tmp_path, (None, None, wanted))
+    assert capfd.readouterr() == ("", "")  # VTK used to print its own error block
+
+
 def test_far_field_of_a_short_dipole():
     """Exact fields of an ideal dipole (Balanis 4.2) on a box: 1.5 in directivity, eta (kIl)^2 / 12 pi in watts."""
     hz, moment = 1e9, 0.01
@@ -215,9 +251,13 @@ from services.sim.em import openems
 openems.find = lambda: sys.argv[1]
 case = openems.Case(1e9, 1e8, ["PEC"] * 6)
 case.lines = [[0.0, 1.0, 2.0]] * 3
-threading.Thread(target=case.run, args=(60,), daemon=True).start()
+progress = {}
+def solve():
+    with openems.cancellable(progress):
+        case.run(60)
+threading.Thread(target=solve, daemon=True).start()
 pid = pathlib.Path(sys.argv[1]).with_name("pid")
-while not (pid.exists() and pid.read_text().strip()):
+while not (progress and pid.exists() and pid.read_text().strip()):
     time.sleep(0.02)
 """
     subprocess.run([sys.executable, "-c", code, str(solver)], check=True, timeout=30,
