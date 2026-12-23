@@ -1,0 +1,23 @@
+The Copilot
+- Chats no longer fail at random
+- It remembers a project's decisions, prices machined parts and checks its own simulations
+- "Sensitive data: local AI model only" keeps all AI requests on your computer
+
+Simulation
+- Click a tool, then the faces it applies to
+- Plain forms with units, built-in materials and clearer plots
+- Results say how far to trust them, and Cancel works while meshing
+- Size bolts, welds, shafts, gears and springs with every equation shown
+
+Speed
+- Big sketches, circuit boards and assemblies respond much faster
+- Cuts and bosses on detailed parts are up to 4x faster
+
+Also new
+- From the next update on, Chudware tells you when one is ready and restarts into it
+- Clearer property panels
+- Exported STEP files no longer contain your account name or folder paths
+- Files from other people and web pages open in a sandbox
+- Flat patterns for sheet metal are ready for a laser shop
+
+We also corrected many simulation, calculator and drawing results, so rerun older ones you rely on.

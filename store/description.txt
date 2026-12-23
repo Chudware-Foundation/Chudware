@@ -1,0 +1,16 @@
+Got something you want to build?
+
+Sketch it, pull it into 3D, then change your mind as often as you like. Or tell the copilot what you're after, watch it model the part, and take over whenever you want. Every step stays editable.
+
+Once it looks right, find out where it'll bend, make the drawings, cut it on a machine or design the circuit board that goes inside. It's all in the same app.
+
+Chudware is free and open source, and you can start modeling without an account.
+
+Guides and examples: https://chudware.com
+Source code: https://github.com/Chudware-Foundation/Chudware
+
+Good to know
+On first launch, Chudware downloads the free helper programs it uses, such as KiCad and OpenFOAM. That's about 3 GB, or 12 GB once installed, and you can work while it runs.
+The copilot uses an AI provider you choose, which may charge you and will receive your prompts and model data. AI can get things wrong, so check its work. To report a bad reply, right-click it.
+Chudware is still pre-1.0. Keep a STEP copy of anything important, and have simulation results and toolpaths checked before you rely on them.
+Privacy: https://chudware.com/legal/privacy/
