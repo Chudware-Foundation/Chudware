@@ -275,8 +275,9 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   subprocesses (GPL isolation — never linked). The solver for ordinary speeds,
   where run_cfd_flow refuses. Solves in free air on two meshes and returns
   cd_error, the total drag error: cd_mesh_error (-1 = could not be estimated) plus
-  cd_model_error, the largest error measured against experiments on that kind of shape. It is
-  largest for long blunt shapes across the flow. settled=false (then converged=false and every
+  cd_model_error, which covers the worst comparable case checked against a reference. Both are -1
+  = unchecked for a kind of shape, preset or Reynolds number that was not compared: say so when
+  you quote that drag. settled=false (then converged=false and every
   error -1) means the steady solver found no converged answer, common for long blunt shapes: do
   not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
   shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
@@ -3392,7 +3393,7 @@ def cad_guide_text(topic: str = "") -> str:
             "GitHub login, offline) or already decided the report simply stays local. Call it\n"
             "after your other work, so any consent question comes at the end of the turn.\n"
             "Tell the user the link. github.ok:false with reason not_now, declined, disabled,\n"
-            "no_credentials, offline_mode, web_demo or rate_limited (5 per session) means the\n"
+            "no_credentials, local_only, web_demo or rate_limited (5 per session) means the\n"
             "report stayed local; that is fine, carry on.\n"
             "Same title twice in a session returns duplicate:true without filing again.\n"
             "After reporting, work around the problem; do not wait for a fix."

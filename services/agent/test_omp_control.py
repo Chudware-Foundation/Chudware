@@ -884,6 +884,50 @@ def test_background_imports_run_while_the_worker_waits_for_a_request():
         reader.join(timeout=30)
 
 
+_CHILD_AFTER_REDIRECT = r"""
+import ctypes, msvcrt, os, subprocess, sys
+
+output = os.dup(1)
+result = "ok"
+try:
+    if sys.argv[1] == "worker":
+        from services import worker_main
+        moved = worker_main._request_stream()
+    else:
+        from services.mcp import server
+        moved = server._install_clean_stdin(), server._install_clean_stdout()
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    for fd in (0, 1):
+        assert kernel.GetStdHandle(-10 - fd) == msvcrt.get_osfhandle(fd), "stale standard handle %d" % fd
+    # As the runtime probe starts it: nothing said about standard input.
+    done = subprocess.run([sys.executable, "-c", "pass"], capture_output=True, timeout=60)
+    assert done.returncode == 0
+except BaseException as exc:
+    result = repr(exc)
+os.write(output, result.encode())
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="standard handles are separate from descriptors on Windows only")
+@pytest.mark.parametrize("program", ["worker", "mcp"])
+def test_children_start_after_the_request_pipe_is_moved(program, tmp_path):
+    """About half of the packaged app's chat workers could not ask the copilot runtime anything.
+
+    pythonw.exe stands in for the release sidecar: the C runtime knows neither as a console
+    program, so it leaves their standard handles alone.
+    """
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.is_file():
+        pytest.skip("this Python has no pythonw.exe")
+    done = subprocess.run(
+        [str(pythonw), "-c", _CHILD_AFTER_REDIRECT, program], cwd=Path(__file__).resolve().parents[2],
+        input=b"", capture_output=True, timeout=120,
+        env={**os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path), "CHUDWARE_ORPHAN_WATCHDOG": "0"})
+    assert done.stdout.decode() == "ok", done.stderr[-2000:]
+
+
 @pytest.mark.parametrize("max_connections", [1, 4])
 def test_slow_drip_has_absolute_request_deadline(runtime_dir, max_connections):
     calls = []

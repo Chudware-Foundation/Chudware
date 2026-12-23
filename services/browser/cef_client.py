@@ -224,7 +224,7 @@ class CefDaemon:
         self._next_id = 1
 
     def _connect(self, spawn: bool = True, budget_s: float = SPAWN_BUDGET_S) -> socket.socket:
-        # A helper from before Offline mode was turned on still answers on its local socket.
+        # A helper from before the lock was turned on still answers on its local socket.
         if egress.locked():
             raise CefDaemonError(f"offline: {egress.BROWSER_OFF}", "offline")
         cef_bin = resolve_cef_bin()

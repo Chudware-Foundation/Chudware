@@ -137,7 +137,7 @@ class FoamRunner(ABC):
             else:
                 from services.installer.tool_setup import not_ready
 
-                fix = not_ready("OpenFOAM", "Run `python -m tools.provision_openfoam --install`.")
+                fix = not_ready("OpenFOAM", "Install the official v2412 package from openfoam.com.")
             raise FoamError("simpleFoam", -1, f"{reason} (in {place}). {fix}")
 
     def _check(self) -> None:

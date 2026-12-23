@@ -80,7 +80,7 @@ void drawWebBrowserPanel(AppState& st) {
     // SDK-less desktop CI build → NullWebView: keep the build-flavor message.
     if (!w.web->available()) {
         if (chudware::agent::network_locked()) {
-            ImGui::TextWrapped("Offline mode is on, so the in-app browser is off.");
+            ImGui::TextWrapped("Your organization keeps Chudware off the network, so the in-app browser is off.");
         } else if (const std::string missing = w.web->unavailableReason(); !missing.empty()) {
             ImGui::TextWrapped("%s", missing.c_str());
             if (ImGui::Button("Open in your browser")) ui::openExternalHttpUrl(homeUrl());

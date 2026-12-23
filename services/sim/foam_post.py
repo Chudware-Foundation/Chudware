@@ -267,10 +267,10 @@ def build_overlay(info: CaseInfo, internal, part
 @dataclasses.dataclass
 class FoamResult(FlowResult):
     """FlowResult plus what an engineer needs to judge an OpenFOAM number."""
-    cd_error: float = -1.0          # total error of cd: mesh plus model
+    cd_error: float = -1.0          # total error of cd: mesh plus model; -1 = unchecked
     cl_error: float = -1.0          # numerical (mesh) error of cl; -1 = could not be estimated
     cd_mesh_error: float = -1.0     # numerical (mesh) error of cd; -1 = could not be estimated
-    cd_model_error: float = 0.0     # error measured against experiments for this kind of shape
+    cd_model_error: float = -1.0    # error measured against references; -1 = unchecked
     shape_class: str = ""
     cd_swing: float = 0.0           # peak-to-peak movement of cd over the averaging window
     steady: bool = True             # False: the forces kept moving; values are averages
@@ -296,14 +296,16 @@ def mesh_error(fine: float, coarse: float, ratio: float) -> float:
     return abs(fine - coarse) / (ratio - 1.0)
 
 
-#: Kinds of shape, and the largest drag error measured on each against experiments (or, for the
-#: airfoil, NASA's CFL3D) with this set-up and the coarse and medium presets.
-MODEL_ERROR = {
-    "streamlined": 0.10,
-    "streamlined and lifting": 0.35,
-    "blunt": 0.20,
-    "long and blunt": 0.40,
+#: What was compared with references on these exact settings: kind of shape -> (error of the drag
+#: that covers the worst case, as a share of the drag; {preset: Reynolds numbers of the cases}).
+#: Anything else is unchecked and gets no error. Worst cases: 25 degree Ahmed body 16 % (sphere
+#: 3 %, cube 2 %); 6:1 wing at 4 degrees 35 %. The wing is a single case against a calculated drag
+#: (section plus lifting line), hence its wide margin.
+CHECKED = {
+    "blunt": (0.20, {"coarse": (1.0e4, 4.2e6), "medium": (4.2e6,)}),
+    "streamlined and lifting": (0.50, {"coarse": (6.0e6,)}),
 }
+_RE_SPAN = 3.0                  # a case speaks for Reynolds numbers up to this factor away
 _LONG = 3.0                     # width across the flow over height: longer than this is "long"
 _BLUNT_CD = 0.2                 # on frontal area: attached flow stays below it
 
@@ -323,10 +325,28 @@ MAX_SWING = 0.10        # peak to peak of drag or lift, as a share of the larger
 MAX_RESIDUAL = 0.01     # worst velocity component, mean initial residual of the last iterations
 
 
+SMALL_SWING = 0.02      # below this the swing says nothing about the real flow
+
+
+def _swing(run: dict) -> float:
+    return (max(run["cd_swing"], run["cl_swing"])
+            / max(abs(run["cd"]), abs(run["cl"]), 1e-12))
+
+
 def settled(run: dict) -> bool:
-    scale = max(abs(run["cd"]), abs(run["cl"]), 1e-12)
-    return (max(run["cd_swing"], run["cl_swing"]) <= MAX_SWING * scale
-            and run["residual"] <= MAX_RESIDUAL)
+    return _swing(run) <= MAX_SWING and run["residual"] <= MAX_RESIDUAL
+
+
+def forces_note(run: dict) -> str:
+    """How still the forces stood when the run ended."""
+    if run["steady"]:
+        return "forces settled."
+    swing = (f"over the last {run['window']} iterations, which the values average, Cd moved by "
+             f"{run['cd_swing']:.2g} ({100 * run['cd_swing'] / max(abs(run['cd']), 1e-12):.1f} %) "
+             f"and Cl by {run['cl_swing']:.2g} peak to peak.")
+    if _swing(run) <= SMALL_SWING:
+        return "forces settled: " + swing
+    return "forces did not settle: " + swing + " The real flow is probably unsteady."
 
 
 def unsettled_note(run: dict) -> str:
@@ -334,6 +354,15 @@ def unsettled_note(run: dict) -> str:
             f"peak, Cd by {run['cd_swing']:.2g} and Cl by {run['cl_swing']:.2g}) and the velocity "
             f"residual stands at {run['residual']:.2g}, so other solver settings would give "
             "another drag. No error can be stated.")
+
+
+def model_error(info: CaseInfo, kind: str) -> Optional[float]:
+    """Error of the drag measured on comparable cases, as a share of it; None = unchecked."""
+    share, cases = CHECKED.get(kind, (0.0, {}))
+    if not info.thermal and any(tested / _RE_SPAN <= info.reynolds <= tested * _RE_SPAN
+                                for tested in cases.get(info.preset, ())):
+        return share
+    return None
 
 
 def induced_drag_error(cl: float, cl_error: float, area_mm2: float, span_mm: float) -> float:
@@ -383,14 +412,12 @@ def postprocess(case_dir: str, info: CaseInfo, run: dict,
     notes = list(run["notes"])
     notes.append(
         f"{info.app}, {info.turbulence}, {run['cells']:,} cells, {steps} iterations; "
-        + ("forces settled." if run["steady"] else
-           f"forces did not settle (peak to peak, Cd swings {run['cd_swing']:.2g} and Cl "
-           f"{run['cl_swing']:.2g}), so the values are averages of the last {run['window']} iterations. "
-           "The real flow is probably unsteady."))
+        + forces_note(run))
     kind = shape_class(info, cd, cl)
-    model = MODEL_ERROR[kind] * abs(cd) if converged else -1.0
+    share = model_error(info, kind) if converged else None
+    model = -1.0 if share is None else share * abs(cd)
     if converged:
-        notes += accuracy_notes(info, run, rough, errors, kind, model)
+        notes += accuracy_notes(info, run, rough, errors, kind, share)
     else:
         notes.insert(0, unsettled_note(run))
 
@@ -401,9 +428,9 @@ def postprocess(case_dir: str, info: CaseInfo, run: dict,
         side_area_mm2=info.plan_area_mm2, reynolds=info.reynolds, trace=[], slices=[],
         slice_transforms=[], diverged=False, converged=converged, steps_run=steps, residual=run["residual"],
         mass_imbalance=-1.0, vmax_mps=float(np.linalg.norm(U, axis=1).max()),
-        cd_error=max(errors["cd"], 0.0) + model if converged else -1.0, cl_error=errors["cl"],
+        cd_error=-1.0 if share is None else max(errors["cd"], 0.0) + model, cl_error=errors["cl"],
         cd_mesh_error=errors["cd"], cd_model_error=model, shape_class=kind, cd_swing=run["cd_swing"],
-        steady=run["steady"], settled=converged, cells=run["cells"],
+        steady=run["steady"] or _swing(run) <= SMALL_SWING, settled=converged, cells=run["cells"],
         y_plus=run["y_plus"][2] if run["y_plus"] else -1.0,
         layer_coverage=run["layer_coverage"], blockage=info.mesh.blockage,
         turbulence=info.turbulence)
@@ -449,7 +476,7 @@ def postprocess(case_dir: str, info: CaseInfo, run: dict,
 
 
 def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dict,
-                   kind: str, model: float) -> List[str]:
+                   kind: str, share: Optional[float]) -> List[str]:
     """Plain statements about how far this result can be trusted."""
     notes: List[str] = []
     if errors["cd"] >= 0.0:
@@ -461,9 +488,22 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
     elif rough:
         notes.append("No mesh error could be estimated: the check mesh is not clearly coarser "
                      f"({rough['cells']:,} cells against {run['cells']:,}).")
-    notes.append(
-        f"Model error: Cd +/- {model:.2g}, {100 * MODEL_ERROR[kind]:.0f} %, the largest measured "
-        f"against experiments on {kind} shapes. Total: Cd +/- {max(errors['cd'], 0.0) + model:.2g}.")
+    if share is None:
+        notes.append(
+            "Unchecked: this drag has no stated accuracy. No comparable case (a "
+            f"{kind} shape, {info.preset} preset, Reynolds number near {info.reynolds:.2g}"
+            f"{', with heat transfer' if info.thermal else ''}) was compared with a reference.")
+        if kind == "long and blunt":
+            notes.append("Drag of a long blunt shape across the flow is likely too high: on a 5:1 "
+                         "plate this method read 25 to 45 % above experiment and did not settle.")
+    else:
+        model = share * abs(run["cd"])
+        basis = ("this rests on one wing and a calculated reference, not on a measurement"
+                 if kind == "streamlined and lifting" else
+                 f"no {kind} shape compared with an experiment was further off")
+        total = (f"Total: Cd +/- {errors['cd'] + model:.2g}." if errors["cd"] >= 0.0 else
+                 "That is the model error alone; the mesh error is unknown and comes on top.")
+        notes.append(f"Model error: Cd +/- {model:.2g}, {100 * share:.0f} %; {basis}. {total}")
     if run["layer_coverage"] < 70.0:
         notes.append(
             f"The boundary-layer mesh reached only {run['layer_coverage']:.0f} % of its intended "
@@ -480,7 +520,7 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
         notes.append(
             "Drag of a lifting body reads high on practical meshes. Measured with this set-up: a "
             "NACA 0012 section 5 to 15 % high at 10 degrees and 25 % high at 15 degrees; a wing of "
-            "aspect ratio 6 at 4 degrees 20 to 35 % high on the coarse and medium presets, with "
+            "aspect ratio 6 at 4 degrees up to 55 % above section drag plus lifting-line drag, with "
             "lift 9 % low to 8 % high. Stall was not checked for wings.")
     if info.mesh.capped:
         notes.append("The part is long or intricate for this preset: surface cells were enlarged "

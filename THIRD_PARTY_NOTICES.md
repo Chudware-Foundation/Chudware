@@ -19,7 +19,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | system library | Provided by the operating system or package manager. The Linux AppImage may carry it in its bundled dependency closure. |
 | Python runtime package | Wheel installed into the Chudware Python runtime from `requirements.txt`; release builds compile these into the Python sidecars. |
 | downloaded at runtime | Fetched from upstream only when the user requests the feature. |
-| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. |
+| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. Six of the Linux programs are builds that Chudware makes and publishes separately ([section 7](#7-subprocess-only-tools)). |
 | model weights downloaded on demand | Fetched only on explicit user request, or supplied by the user. Never bundled. |
 
 ## License files in this repository
@@ -220,7 +220,7 @@ the notices below, which the originals require. The full texts are in
 
 Chudware drives the following separate programs through files, command-line arguments,
 standard streams or local sockets; it never links or imports them into its processes.
-Chudware does not distribute them. On Windows its setup downloads the programs marked
+Chudware does not distribute them, except the Linux builds named below. On Windows its setup downloads the programs marked
 "setup" from their own projects, at the versions, addresses and checksums pinned in
 `services/installer/tools.lock.json`, which also names each one's source code. The browser
 image installs ngspice as a separate Fedora executable, not in a Chudware
@@ -228,20 +228,27 @@ binary. Each program retains its own license; copyleft obligations (GPL source o
 the AGPL network clause) apply to whoever distributes or hosts that program. Licenses
 below are as published upstream.
 
+On Linux, CalculiX, Git, LibreDWG, ngspice, OpenOCD and QEMU have no official build that setup can
+install, so Chudware compiles them from the projects' own sources and publishes them in its
+[`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1)
+release. They are unofficial builds, not made or endorsed by the original projects. Each one's
+complete source and build scripts are on the same page as its `-source.tar`, and its license texts
+are in its `licenses` folder.
+
 | Tool | License (SPDX) | How it is obtained |
 |---|---|---|
 | PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows, else user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
 | OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
-| CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows, else user install, `PATH` or `CHUDWARE_CCX` |
+| CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows and Linux, else user install, `PATH` or `CHUDWARE_CCX` |
 | OpenFOAM | GPL-3.0-or-later | setup on Windows and Linux (official packages, SHA-256 pinned, with the libraries they need on Linux), else user install |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
-| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
-| ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
+| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows and Linux; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
+| ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows and Linux; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
 | pandoc | GPL-2.0-or-later | user install |
 | LibreOffice (headless) | MPL-2.0 | setup on Windows, else user install |
 | ODA File Converter | proprietary freeware | user install |
-| git | GPL-2.0-only | setup on Windows, else user install; optional accelerator for the PLM vault |
-| QEMU (`qemu-system-arm`) | GPL-2.0-only | setup on Windows, else user install |
+| git | GPL-2.0-only | setup on Windows and Linux, else user install; optional accelerator for the PLM vault |
+| QEMU (`qemu-system-arm`) | GPL-2.0-only | setup on Windows and Linux, else user install |
 | Renode | MIT | setup on Windows, else user install |
 | probe-rs | MIT OR Apache-2.0 | setup on Windows, else user install |
 | esptool | GPL-2.0-or-later | setup on Windows, else user install |
@@ -249,7 +256,7 @@ below are as published upstream.
 | ESP-IDF | Apache-2.0 | user install |
 | arduino-cli | GPL-3.0-only | setup on Windows, else user install |
 | avrdude | GPL-2.0-or-later | setup on Windows, else user install |
-| OpenOCD | GPL-2.0-or-later | setup on Windows, else user install |
+| OpenOCD | GPL-2.0-or-later | setup on Windows and Linux, else user install |
 | clangd | Apache-2.0 WITH LLVM-exception | user install |
 | COLMAP | BSD-3-Clause | user install, `COLMAP_BIN` |
 | Meshroom / AliceVision | MPL-2.0 | user install, `MESHROOM_BIN` |

@@ -176,8 +176,8 @@ def _sim_caps(params: dict) -> dict:
 
 def _openfoam_missing() -> str:
     from services.installer.tool_setup import not_ready
-    return not_ready("OpenFOAM", "OpenFOAM is not available on this machine. Run "
-                                 "`python -m tools.provision_openfoam --install`.")
+    return not_ready("OpenFOAM", "OpenFOAM is not available on this machine. Install the "
+                                 "official v2412 package from openfoam.com.")
 
 
 def _sim_openfoam_start(params: dict) -> dict:

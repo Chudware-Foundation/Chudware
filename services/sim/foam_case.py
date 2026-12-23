@@ -80,6 +80,7 @@ class CaseInfo:
     side_dir: Tuple[float, float, float]   # +Y in case space
     iters: int
     n_proc: int
+    preset: str = "coarse"
     part_patch: str = "part"
     # Thermal (buoyantSimpleFoam) extras — defaults describe a pure-aero (simpleFoam) case.
     app: str = "simpleFoam"
@@ -349,7 +350,7 @@ def build_case(case_dir: str, stl_path: str,
         plan_area_mm2=_projected_area_mm2(world_mesh, axes=(0, 1)), ref_area_mm2=ref_mm2,
         size_mm=tuple(float(v) for v in np.ptp(aligned.bounds, axis=0)),
         drag_dir=(1.0, 0.0, 0.0), lift_dir=(0.0, 0.0, 1.0), side_dir=(0.0, 1.0, 0.0),
-        iters=iters, n_proc=n_proc, mesh=plan)
+        iters=iters, n_proc=n_proc, preset=preset, mesh=plan)
 
     # ---- mesh dicts (identical for aero and thermal) ----
     _write_blockmesh(case, plan.box_min, plan.box_max, *plan.cells)

@@ -788,7 +788,7 @@ def _offline_provider_for_tier(tier: str, cfg: dict[str, Any]):
     override = str(os.environ.get("CHUDWARE_PROVIDER") or "").strip().lower()
     configured = str(cfg.get("provider") or "").strip().lower()
     local_names = {"mock", "llamacpp", "llama.cpp", "llama-cpp", "vllm"}
-    offline_cfg = {**cfg, "offline_mode": True}
+    offline_cfg = {**cfg, "compliance_mode": "local_only"}
     if override in local_names:
         provider = config.get_provider(name=override, cfg=offline_cfg)
     else:

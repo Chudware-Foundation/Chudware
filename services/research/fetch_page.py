@@ -264,13 +264,8 @@ def fetch_page(
     _fetcher: Optional[Callable[[str], tuple[str, str, str]]] = None,
 ) -> dict:
     """Fetch ``url`` -> markdown with provenance, using the local cache and honoring
-    offline mode. ``_fetcher`` is a test seam (defaults to :func:`_http_get`)."""
-    if _fetcher is None:
-        try:
-            _validate_public_url(url)
-        except OutboundPolicyError as exc:
-            return fail("bad_url", f"Provide a public HTTPS URL ({exc}).")
-    elif not _valid_url_syntax(url):
+    network lockdown. ``_fetcher`` is a test seam (defaults to :func:`_http_get`)."""
+    if not _valid_url_syntax(url):
         return fail("bad_url", "Provide an absolute HTTPS URL.")
 
     store = cache if cache is not None else Cache()
@@ -284,8 +279,18 @@ def fetch_page(
     if offline:
         return fail(
             "offline",
-            "Offline mode is on and this URL is not cached. Disable offline_mode or fetch it while online.",
+            "Your organization keeps Chudware off the network and this page is not saved on this computer.",
         )
+
+    # Only now: this looks the host up, and a saved page must open without a connection.
+    if _fetcher is None:
+        try:
+            _validate_public_url(url)
+        except OutboundPolicyError as exc:
+            stale = store.get(url, tier=tier, allow_stale=True)
+            if stale is not None:
+                return _from_cache(stale, offline=False)
+            return fail("bad_url", f"Provide a public HTTPS URL ({exc}).")
 
     try:
         fetched = (_fetcher or _http_get)(url)

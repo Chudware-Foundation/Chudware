@@ -823,7 +823,7 @@ def test_apply_pending_cookies_sync_injects_and_consumes(tmp_profiles):
     lambda mgr, sid: mgr.input(sid, [{"type": "key", "key": "Enter"}]),
     lambda mgr, sid: mgr.start(url="https://example.test/other"),
 ])
-def test_offline_mode_closes_an_open_page_instead_of_using_it(tmp_profiles, monkeypatch, call):
+def test_network_lockdown_closes_an_open_page_instead_of_using_it(tmp_profiles, monkeypatch, call):
     mgr, made = _make_manager()
     sid = mgr.start(url="https://example.test/")["id"]
     monkeypatch.setattr(embed.egress, "locked", lambda: True)
@@ -834,7 +834,7 @@ def test_offline_mode_closes_an_open_page_instead_of_using_it(tmp_profiles, monk
     assert mgr.frame(sid)["reason"] == "no_such_session"
 
 
-def test_offline_mode_closes_an_open_page_nobody_touches(tmp_profiles, monkeypatch):
+def test_network_lockdown_closes_an_open_page_nobody_touches(tmp_profiles, monkeypatch):
     mgr, made = _make_manager()
     sid = mgr.start(url="https://example.test/")["id"]
     assert mgr._reap_idle() == []

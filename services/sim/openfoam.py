@@ -139,8 +139,8 @@ def _require_runner():
         from services.installer.tool_setup import not_ready
 
         raise RuntimeError(
-            not_ready("OpenFOAM", "OpenFOAM is not available. Install the conda-forge "
-                                  "`openfoam` package.")
+            not_ready("OpenFOAM", "OpenFOAM is not available. Install the official "
+                                  "v2412 package from openfoam.com.")
         )
     runner.require_sound()
     return runner

@@ -6177,8 +6177,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Covers the flows run_cfd_flow (the built-in LBM) refuses.
         Solves the part in free air on two meshes, the reported one and one 1.5x coarser. cd_error
         is the total drag error: cd_mesh_error, which the two meshes imply (-1 = could not be
-        estimated), plus cd_model_error, the largest error measured against experiments on that
-        kind of shape (streamlined, lifting, blunt, long and blunt; the notes name it). cl_error
+        estimated), plus cd_model_error, which covers the worst comparable case checked against a
+        reference. Both are -1 = unchecked for a kind of shape, preset or Reynolds number that was
+        not compared (the notes say so); do not present that drag as accurate. cl_error
         is the mesh error of lift alone. Check a decision against test data, above all for long
         blunt shapes across the flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent
         transition matters and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
@@ -6243,7 +6244,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "skipped": True,
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           "Run `python -m tools.provision_openfoam --install`.")
+                                           "Install the official v2412 package from openfoam.com.")
                         + " The built-in run_cfd_flow only covers Reynolds numbers up to 1000.",
                     }
                 )
