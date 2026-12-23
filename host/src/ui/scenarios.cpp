@@ -230,24 +230,43 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
     const auto* target = exact ? exact : shotItem(label, false, window);
     const nlohmann::json* pane = nullptr;
     size_t depth = 0;
-    for (const auto& w : ui::audit::observedWindows()) {
+    float range = 0.0f;
+    // An open popup holds the control when the page under it does not.
+    const auto& windows = ui::audit::observedWindows();
+    const auto isPopup = [](const nlohmann::json& w) {
+        return w["window"].get_ref<const std::string&>().rfind("##Popup_", 0) == 0;
+    };
+    const bool popup = !target && std::any_of(windows.begin(), windows.end(), [&](const nlohmann::json& w) {
+        return isPopup(w) && w.value("wheel_enabled", false) && w.value("scroll_max_y", 0.0f) > 0.0f;
+    });
+    for (const auto& w : windows) {
         if (!w.value("wheel_enabled", false) || w.value("scroll_max_y", 0.0f) <= 0.0f) continue;
         const auto& name = w["window"].get_ref<const std::string&>();
         if (target) {
             const auto& owner = (*target)["window"].get_ref<const std::string&>();
             if (owner != name && (owner.size() <= name.size() ||
                 owner.compare(0, name.size(), name) != 0 || owner[name.size()] != '/')) continue;
+            // A pane already at its end leaves the rest of the way to the pane around it.
+            const auto& r = (*target)["full_rect"];
+            const auto& clip = w["rect"];
+            const bool up = r[1].get<float>() < clip[1].get<float>();
+            const float at = w.value("scroll_y", 0.0f);
+            if (up ? at <= 0.5f : at >= w.value("scroll_max_y", 0.0f) - 0.5f) continue;
+        } else if (popup) {
+            if (!isPopup(w)) continue;
         } else if (window && (name.find(window) != std::string::npos ||
                    (std::strstr(window, "##ai_") && name.find("##tab_") != std::string::npos))) {
             // Scan the requested editor or its Settings scroll body for unsubmitted controls.
         } else if (name.find("SimulationManager") == std::string::npos &&
                    name.find("Firmware") == std::string::npos &&
                    name.find("firmware") == std::string::npos) continue;
-        // With a submitted target use its nearest scrolling ancestor. Without one, scan the
-        // outer setup body rather than trapping wheel input inside a multiline JSON editor.
-        if (!pane || (target ? name.size() > depth : name.size() < depth)) {
+        // With a submitted target use its nearest scrolling ancestor. Without one, scan the pane
+        // with the most to scroll: at a large text size the form scrolls inside a pane that does too.
+        const float most = w.value("scroll_max_y", 0.0f);
+        if (!pane || (target ? name.size() > depth : most > range)) {
             pane = &w;
             depth = name.size();
+            range = most;
         }
     }
     if (!pane) return;

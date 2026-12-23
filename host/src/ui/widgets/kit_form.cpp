@@ -1912,7 +1912,9 @@ bool disclosure(const char* label, bool openAtFirst) {
     const bool open = ImGui::CollapsingHeader((shown + "###" + label).c_str(),
                                               openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0);
     [[maybe_unused]] ImGuiContext& g = *GImGui;
-    IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label, g.LastItemData.StatusFlags);
+    IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label,
+                                g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Openable |
+                                    (open ? ImGuiItemStatusFlags_Opened : 0));
     if (shown != full) itemTooltip(full.c_str());
     return open;
 }

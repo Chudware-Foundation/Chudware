@@ -78,6 +78,7 @@ struct SimAuditShot {
     std::vector<std::string> only;
     int studyBefore = 0;
     double waitStart = 0.0, subStart = 0.0, t0 = 0.0;
+    int retypes = 0;  // clicks repeated because the field had not taken the focus
     size_t idx = 0;
     int part = 0;             // which screenful of the current state's scrolling pane
     ImGuiID scrolled = 0;     // that pane, and where the state itself had scrolled it to
@@ -312,6 +313,7 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
             g_simNavigation = ShotNavigation();
             if (open) open(st, sm);
             A.subStart = pipingNow();
+            A.retypes = 0;
             A.sub = 1;
             return SaEnter::Again;
         }
@@ -321,6 +323,14 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
         if (at >= controls.size()) return SaEnter::Done;
         const std::string& control = controls[at];
         if (control[0] == '=') {
+            if (phase == 0 && !io.WantTextInput) {  // the click before did not reach the field
+                if (++A.retypes > 5) {
+                    saMissing(A, name, control);
+                    return SaEnter::Done;
+                }
+                A.sub -= kPhases;
+                return SaEnter::Again;
+            }
             if (phase == 0) io.AddInputCharactersUTF8(control.c_str() + 1);
             else if (phase == 2) io.AddKeyEvent(ImGuiKey_Enter, true);
             else if (phase == 3) io.AddKeyEvent(ImGuiKey_Enter, false);
