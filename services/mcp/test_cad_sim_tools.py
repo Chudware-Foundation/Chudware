@@ -2411,6 +2411,23 @@ def test_collect_static_forwards_the_engines_mechanism_and_plausibility_evidence
     assert persisted[0]["warnings"] == [warning], persisted[0]
 
 
+def test_bolts_stay_setup_in_the_saved_study_after_a_job(monkeypatch):
+    """The job drops the study, yet the record keeps the bolts and puts their results apart."""
+    persisted: list = []
+    monkeypatch.setattr(sim_tools, "_persist_study",
+                        lambda doc, record: persisted.append(record) or "study-11")
+    bolts = [{"head": [0, 0, 20], "nut": [0, 0, 0], "size": "M8", "grade": "10.9"}]
+    ctx = {"doc": "doc-11", "material": _MATERIAL, "material_arg": "steel",
+           "study": {"bolts": bolts, "bolt_friction": 0.2, "fixtures": [[0, 0, 0]] * 1000}}
+    meta = sim_tools._job_meta(ctx, [])
+    assert "study" not in meta
+    report = {"verdict": "pass", "bolts": [{"name": "Bolt 1"}]}
+    out = sim_tools._collect_static(json.loads(json.dumps(meta)), {**_STATIC_RAW, "bolts": report}, [])
+    assert out["ok"] is True and out["bolts"] == report, out
+    assert persisted[0]["bolts"] == bolts and persisted[0]["bolt_friction"] == 0.2, persisted[0]
+    assert persisted[0]["joint_results"] == {"bolts": report}, persisted[0]
+
+
 def test_collect_static_omits_plausibility_when_the_engine_sent_none(monkeypatch):
     """A key the engine did not send stays ABSENT, not a null the reader must interpret."""
     monkeypatch.setattr(sim_tools, "_persist_study", lambda doc, record: "study-10")

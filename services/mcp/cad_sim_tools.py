@@ -2524,8 +2524,7 @@ def _collect_static(
         **evidence,
     }
     # Bolts and welds are setup under these keys, so a reopened study runs with them again.
-    joints = {k: v for k, v in (ctx.get("study") or {}).items()
-              if k in ("bolts", "bolt_friction", "welds")}
+    joints = ctx.get("joints")
     if joints:
         study_record["joint_results"] = {k: evidence[k] for k in ("bolts", "welds") if k in evidence}
         study_record.update(joints)
@@ -3264,6 +3263,11 @@ def _job_meta(ctx: dict, notes: list, extra: Optional[dict] = None) -> dict:
     put megabytes into a SQLite column for no reader.
     """
     meta = {k: v for k, v in ctx.items() if k != "study"}
+    # The few numbers of each bolt and weld do go along: the saved study needs them as setup.
+    joints = {k: v for k, v in (ctx.get("study") or {}).items()
+              if k in ("bolts", "bolt_friction", "welds")}
+    if joints:
+        meta["joints"] = joints
     meta["notes"] = list(notes)
     if extra:
         meta.update(extra)
