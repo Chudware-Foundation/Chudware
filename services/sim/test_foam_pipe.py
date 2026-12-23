@@ -198,8 +198,43 @@ def test_recovery_still_under_way_at_the_end_of_the_leg_is_reported():
          for n, s in info.stations.items()}
     out = fp.loss_from_stations(info, p.__getitem__)
     # Friction above the developed level belongs to the fitting, and more of it lies beyond.
-    assert out["dp"] == pytest.approx(0.1 + 0.17 * g * 15, rel=1e-6)
-    assert out["outlet_recovery_left"] == pytest.approx(1.7 * g, rel=1e-6)
+    over = 1.17 - fp.OUTLET_FRICTION
+    assert out["dp"] == pytest.approx(0.1 + over * g * 15, rel=1e-6)
+    assert out["outlet_recovery_left"] == pytest.approx(10.0 * over * g, rel=1e-6)
+
+
+def test_a_straight_bore_loses_its_friction_whatever_the_outlet_leg_does():
+    info = fp.PipeCase(1e5, 10.0, 20, 43.0, (6.0, 60.0), 1.0, 1.0,
+                       {**{f"in{i}": float(i) for i in range(1, 6)},
+                        **{f"out{i}": 60.0 * s for i, s in enumerate(fp.OUT_STATIONS, 1)}}, 2.0)
+    g = fp.colebrook(1e5) / 2
+    p = {n: (0.99 * g * 60 + g * (8 - s)) if n.startswith("in") else 0.99 * g * s
+         for n, s in info.stations.items()}
+    assert fp.loss_from_stations(info, p.__getitem__)["dp"] == pytest.approx(2.0 * g, rel=1e-6)
+
+
+def test_rounds_are_read_in_the_order_they_were_solved(tmp_path):
+    for start in (0, 600, 1200, 1800):
+        folder = tmp_path / "postProcessing" / "in1" / str(start)
+        folder.mkdir(parents=True)
+        (folder / "surfaceFieldValue.dat").write_text(
+            "# Time p\n" + "".join(f"{start + i} {i}\n" for i in (10, 600)))
+    rows = fp.read_station(str(tmp_path), "in1")
+    assert list(rows[:, 0]) == [10, 600, 610, 1200, 1210, 1800, 1810, 2400]
+
+
+def test_stations_sit_at_the_centres_of_the_long_outlet_cells(tmp_path):
+    mesh = fp.load_bore(_straight(tmp_path / "s.stl"))
+    info = fp.build_case(str(tmp_path / "c"), mesh,
+                         _ends(mesh, {"point": [20, 0, 0], "normal": [1, 0, 0]}), 1e5, 14)
+    text = (tmp_path / "c" / "system" / "extrudeMeshDict").read_text()
+    layers = int(text.split("nLayers ")[1].split(";")[0])
+    edges = np.concatenate([[0.0], np.cumsum(fp.LEG_GROWTH ** np.arange(layers))])
+    edges = 54.0 * (1.0 - edges / edges[-1])                     # distances from the outlet
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    for i in range(1, 9):
+        assert np.abs(centres - info.stations[f"out{i}"]).min() < 1e-6
+    assert info.straight == pytest.approx(2.0, rel=5e-3)      # a polygon is a little narrower
 
 
 def test_laminar_and_transitional_flow_is_refused(tmp_path):

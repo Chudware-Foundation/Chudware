@@ -43,6 +43,9 @@ RECYCLE = 4.0
 OUTLET_LEG = 60.0
 OUTLET_MESHED = 6.0            # of them meshed with the fitting; the rest is extruded
 LEG_GROWTH = 1.025
+#: Friction in the extruded outlet leg over that in the inlet leg, solved in a straight pipe at
+#: Re 1e5: 0.997 on 14 cells across, 0.995 on 20.  Over 60 diameters 0.1 % of it is 0.001 in K.
+OUTLET_FRICTION = 0.996
 MAX_CELLS = 3_000_000
 
 
@@ -219,6 +222,7 @@ class PipeCase:
     area_ratio: float                     # outlet / inlet area
     outlet_diameter: float                # case units
     stations: Dict[str, float] = field(default_factory=dict)   # name -> distance from its end
+    straight: float = 0.0          # length of a straight bore of one section, else 0
 
 
 def wall_layers(re_: float, h: float, rel_rough: float) -> Tuple[float, float, int]:
@@ -325,14 +329,18 @@ def build_case(case_dir: str, mesh: trimesh.Trimesh, ends: Tuple[End, End], reyn
         length = (outlet_meshed - 3.0 if ratio > 1.0 else inlet_leg - 1.0) * d
         wide = (tip - back * d, tip + back * length, reach)
     _write_snappy(case, h, layers, seed, levels, wide)
-    _write_extrusion(case, (outlet_leg - outlet_meshed) * ratio, h if ratio > 1.0 else fine_h,
-                     out_normal)
+    out_cells = _write_extrusion(case, (outlet_leg - outlet_meshed) * ratio,
+                                 h if ratio > 1.0 else fine_h, out_normal)
+    size = h if ratio < 1.0 else fine_h
+    in_cells = np.arange(0.13 * size if ratio >= 1.0 else 0.5 * size - 0.37 * fine_h, inlet_leg, size)
     _write_solver(case, reynolds, iterations, rel_rough)
     info = PipeCase(reynolds=reynolds, scale_mm=d_in, cells_across=cells_across,
                     y_plus=y_plus,
                     legs=(inlet_leg, outlet_leg * ratio), area_ratio=ends[1].area / ends[0].area,
-                    outlet_diameter=ratio)
-    _write_control(case, info, iterations, surfaces, out_point, out_normal)
+                    outlet_diameter=ratio, straight=(
+                        float(np.linalg.norm(ends[1].point - ends[0].point)) / d_in
+                        if is_straight(mesh, ends) else 0.0))
+    _write_control(case, info, iterations, surfaces, out_point, out_normal, in_cells, out_cells)
     return info
 
 
@@ -396,18 +404,23 @@ def _write_snappy(case: Path, h: float, layers: Dict[str, Tuple[float, int]],
        "meshQualityControls { #include \"meshQualityDict\" }\nmergeTolerance 1e-7;\n")
 
 
-def _write_extrusion(case: Path, length: float, first: float, along: np.ndarray) -> None:
+def _write_extrusion(case: Path, length: float, first: float, along: np.ndarray) -> np.ndarray:
     """The far outlet leg: the outlet's own faces swept along the axis, the cells growing.
 
     One direction for all points: with each point's own normal the leg opens like a diffuser.
+    Returns the layers' centres as distances from the outlet.
     """
     layers = math.ceil(math.log(1.0 + length * (LEG_GROWTH - 1.0) / first) / math.log(LEG_GROWTH))
+    thick = LEG_GROWTH ** np.arange(layers)
+    thick *= length / thick.sum()
+    centres = length - np.cumsum(thick) + 0.5 * thick
     _w(case / "system" / "extrudeMeshDict", _header("dictionary", "extrudeMeshDict", "system") +
        "constructFrom mesh;\nsourceCase \"<case>\";\nsourcePatches (outlet);\n"
        "exposedPatchName outlet;\nflipNormals false;\nextrudeModel linearDirection;\n"
        f"nLayers {layers};\nexpansionRatio {LEG_GROWTH:g};\n"
        "linearDirectionCoeffs { direction (" + " ".join(f"{v:.12g}" for v in along) +
        f"); thickness {length:.10g}; }}\nmergeFaces false;\nmergeTol 0;\n")
+    return centres
 
 
 def _write_solver(case: Path, reynolds: float, iterations: int, rel_rough: float) -> None:
@@ -473,8 +486,15 @@ def _write_solver(case: Path, reynolds: float, iterations: int, rel_rough: float
 
 
 def _write_control(case: Path, info: PipeCase, iterations: int, surfaces: Dict[str, np.ndarray],
-                   out_point: np.ndarray, out_normal: np.ndarray) -> None:
+                   out_point: np.ndarray, out_normal: np.ndarray,
+                   in_cells: np.ndarray, out_cells: np.ndarray) -> None:
     in_leg, out_leg = info.legs
+
+    def centre_of(cells: np.ndarray, s: float) -> float:
+        # surfaceFieldValue reports the value of the cell a plane cuts, never one interpolated to
+        # the plane, so a station belongs at a cell centre: a long cell is up to 1.4 D here.
+        return float(cells[np.argmin(np.abs(cells - s))])
+
     funcs = []
 
     def station(name: str, p: np.ndarray, n: np.ndarray, radius: float, s: float) -> None:
@@ -493,11 +513,11 @@ def _write_control(case: Path, info: PipeCase, iterations: int, surfaces: Dict[s
     reach = 0.6 * float(np.ptp(surfaces["inlet"].reshape(-1, 3), axis=0).max())
     centre = np.zeros(3)
     for i in range(1, 6):
-        s = in_leg * i / 6.0
+        s = centre_of(in_cells, in_leg * i / 6.0)
         station(f"in{i}", centre + np.array([s, 0.0, 0.0]), np.array([1.0, 0.0, 0.0]), reach, s)
     reach = 0.6 * float(np.ptp(surfaces["outlet"].reshape(-1, 3), axis=0).max())
     for i, share in enumerate(OUT_STATIONS, 1):
-        s = out_leg * share
+        s = centre_of(out_cells, out_leg * share)
         station(f"out{i}", out_point - out_normal * s, out_normal, reach, s)
     funcs.append("    yPlus { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; "
                  "executeControl writeTime; }")
@@ -535,7 +555,9 @@ def recycle_inlet(case_dir: str) -> int:
 def read_station(case_dir: str, name: str) -> np.ndarray:
     """(iteration, mean pressure) rows of one station."""
     rows: List[List[float]] = []
-    for f in sorted((Path(case_dir) / "postProcessing" / name).glob("*/surfaceFieldValue*.dat")):
+    # One folder per round, named by its first iteration: 600 comes before 1200.
+    for f in sorted((Path(case_dir) / "postProcessing" / name).glob("*/surfaceFieldValue*.dat"),
+                    key=lambda f: float(f.parent.name)):
         for line in f.read_text(encoding="ascii").splitlines():
             if line and not line.startswith("#"):
                 v = line.split()
@@ -581,14 +603,17 @@ def loss_from_stations(info: PipeCase, value: Callable[[str], float]) -> dict:
     g_before, _ = fit(["out4", "out5", "out6"])
     in_leg, out_leg = info.legs
     if abs(info.area_ratio - 1.0) < 0.02:
-        # Same pipe on both sides: the developed gradient is the inlet leg's own.
-        developed = -g_in
+        # Same pipe on both sides: the leg's developed gradient follows from the inlet leg's.
+        developed = -g_in * OUTLET_FRICTION
         left = abs(g_out - developed) * 10.0          # the wake decays over about 10 diameters
     else:
         # The outlet pipe's own recovered gradient; its change along the leg bounds what is left.
         developed = g_out
         left = 0.4 * abs(g_before - g_out) * out_leg
-    return {"dp": (p_in + g_in * in_leg) - (p_out + developed * out_leg),
+    dp = (p_in + g_in * in_leg) - (p_out + developed * out_leg)
+    if info.straight:                      # its loss is its friction; no leg to take off
+        dp = -g_in * info.straight
+    return {"dp": dp,
             "inlet_gradient": -g_in, "outlet_gradient": g_out, "outlet_recovery_left": left}
 
 
