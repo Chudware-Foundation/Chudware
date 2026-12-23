@@ -4548,6 +4548,27 @@ more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
 `summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
 the peak outside a tenth of the square root of the candidate contact area from those edges.
 
+## Hidden lines from a triangle mesh addendum (2026-12-22)
+
+Drawing views keep their exact lines (edges, silhouettes, cut edges, and the provenance of
+each), but which stretches are `visible` and which `hidden` is now decided against a triangle
+mesh of the bodies instead of by `HLRBRep_Algo::Hide()`. The reply's shape is unchanged. A
+visible stretch ends where the line crosses the outline of the face that covers it, or runs into
+that face, on the exact curves and surfaces. Where neither can be told, as along a line that
+touches the outline, it ends where the mesh puts it, off by about the mesh deflection: 1/5000 of
+the body's size, between 0.002 and 0.1 mm in the model.
+
+- Where only the faces right beside a line may hide it, as in a groove finer than the mesh,
+  the exact faces decide.
+- Of lines that coincide in the view, more than one may be in `visible`.
+- A visible stretch shorter than 1/3000 of the view is drawn as hidden.
+- When a body cannot be meshed at all, `Hide()` still decides.
+
+`drawing_auto_balloon` supersedes the on-demand component projection of the Drawing Auto Balloon
+section: a component's `anchor` and `bbox` come from its own lines in the combined view, read
+from their provenance. `bbox` therefore covers what the view shows of the component. Only a
+view of the polygonal fallback, whose lines have no source, still projects components alone.
+
 ## A project's own instructions (additive)
 
 `agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
@@ -4586,6 +4607,8 @@ the model origin lies on the sheet, in mm).
 - An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
   the drawing is refreshed. It has no `model_anchors`. Detail views and views that look at an angle
   (isometric) do not show a size of the part and get none; one from an older version is `lost`.
+  The same goes for a view with `approximate`: its lines come from triangles, because the exact
+  outline came out empty.
 - `ordinate_dim` gains `model_anchors` with `origin` and `a`, each a list of `{line}` or
   `{arc, center}` anchors that agree on the measured coordinate, and `stale`/`stale_reason`.
 - An anchor is stored only when it leads back to the point it was made for, so an annotation is
