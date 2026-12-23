@@ -43,6 +43,7 @@ OPENFOAM_APPS = (
     "utilities/postProcessing/dataConversion/foamToVTK",
     "solvers/basic/potentialFoam", "solvers/incompressible/simpleFoam",
     "solvers/heatTransfer/buoyantSimpleFoam", "solvers/heatTransfer/chtMultiRegionFoam",
+    "solvers/heatTransfer/chtMultiRegionFoam/chtMultiRegionSimpleFoam",
 )
 
 
