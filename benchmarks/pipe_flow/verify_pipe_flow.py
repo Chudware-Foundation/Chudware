@@ -185,6 +185,13 @@ def laminar():
         show(f"curved pipe R/r 10, Re {re}, {c} cells: f/f straight",
              -np.polyfit(*s.T, 1)[0] * D / q / (64 / re),
              21.5 * dean / (1.56 + math.log10(dean)) ** 5.73, note(out))
+    for c in (12, 20):
+        path = bend_path(10, 14.528, 10, 90)
+        x, y, tx, ty = path[-1]
+        out, q = solve(tube(path, circle(D / 2)), [x, y, 0, -tx, -ty, 0], 472.1, cells_across=c)
+        # No measurement: laminar OpenFOAM, 14 and 20 cells across, 59 D of pipe after the bend.
+        show(f"90 degree bend R/D 1.45, Re 472, {c} cells: K", out["dp_pa"] / q -
+             64 / 472.1 * (2 + math.pi / 2 * 1.4528), 1.43, note(out))
     area = (1 / 2.6) ** 2
     for re, k in ((4, 4.305), (60, 1.311)):
         out, q = solve(stepped(10, 20, 26, 78), [98, 0, 0, -1, 0, 0], re)

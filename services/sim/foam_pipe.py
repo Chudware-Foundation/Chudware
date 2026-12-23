@@ -843,12 +843,6 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     from services.sim.openfoam import _require_runner
 
     runner = _require_runner()
-    if hasattr(runner, "require_sound"):
-        runner.require_sound()
-    else:
-        from services.sim.foam_check import check_build
-
-        check_build(runner.run)
 
     solved = []
     for i, (name, across) in enumerate(CELLS.items()):
@@ -1033,7 +1027,7 @@ def solve_bore(native: Callable[[dict], dict], params: dict, emit: Callable[[dic
                 out["hint"] = f"OpenFOAM did not solve this bore: {problem}. " + out["hint"]
             return refusal(out)
     out = {**survey, **foam}
-    for key in ("pressure_profile", "probes", "mass_imbalance", "steps", "voxels", "dp_domain_pa",
+    for key in ("pressure_profile", "probes", "mass_imbalance", "steps", "voxels", "dp_domain_pa", "dp_run_ends_pa",
                 "extended_legs"):
         out.pop(key, None)            # they describe the unsolved survey
     out["hint"] = ("dp_pa is the static pressure drop between the inlet and outlet planes, "

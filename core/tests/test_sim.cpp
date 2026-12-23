@@ -1777,9 +1777,8 @@ TEST_CASE("pipe_flow: a laminar fitting quotes an error only where a reference w
         return rating(bend_tube(2.0 * D, radius, 2.0 * D, 0.5 * D, 48, 48),
                       {{"point", {end, end, 0.0}}, {"normal", {0, -1, 0}}}, re);
     };
-    CHECK(bend(5.0 * D, 500.0) == "approximate");
-    CHECK(bend(5.0 * D, 1500.0) == "unchecked");
-    CHECK(bend(1.5 * D, 500.0) == "unchecked");
+    CHECK(bend(5.0 * D, 200.0) == "unchecked");
+    CHECK(bend(1.5 * D, 200.0) == "unchecked");
     auto widen = [&](double from, double to, double r2, double re) {  // from < to is a cone
         return rating(stepped_duct({{0.0, from, 5.0}, {to, 60.0, r2}}, 0.0, 0.0, 64),
                       {{"point", {60.0, 0.0, 0.0}}, {"normal", {-1, 0, 0}}}, re);
@@ -1789,13 +1788,40 @@ TEST_CASE("pipe_flow: a laminar fitting quotes an error only where a reference w
     CHECK(widen(20.0, 32.0, 13.0, 60.0) == "unchecked");
 }
 
+TEST_CASE("pipe_flow: a laminar bend's loss counts the whole wake, however short its outlet") {
+    // At Re 200 the wake fades over 17 D; with 5 D of pipe after the bend K read a third low.
+    const double D = 10.0, re = 200.0, radius = 1.5 * D, in = 2.0 * D;
+    auto solve = [&](double out) {
+        const double x = in + radius;
+        const auto r = chudware::sim::run_pipe_flow(
+            {bend_tube(in, radius, out, 0.5 * D, 48, 48)},
+            {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+             {"outlet", {{"point", {x, radius + out, 0.0}}, {"normal", {0, -1, 0}}}},
+             {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3}, {"mean_velocity_ms", re * 1e-4},
+             {"cells_across", 10}});
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        CHECK(r["converged"] == true);
+        const double q = 0.5 * 1000.0 * std::pow(re * 1e-4, 2);
+        const double friction = 64.0 / re * (in + 0.5 * std::acos(-1.0) * radius + out) / D;
+        return std::pair<double, double>{r["total_loss_pa"].get<double>() / q - friction,
+                                         r["dp_run_ends_pa"].get<double>() / q - friction};
+    };
+    const auto [k_short, ends_short] = solve(1.0 * D);
+    const auto [k_long, ends_long] = solve(20.0 * D);
+    MESSAGE("K ", k_short, " with 1 D of outlet, ", k_long, " with 20 D; between the ends ", ends_short);
+    // 1 % of friction over the 19 D between the two is 0.06, on K 1.3.
+    CHECK(k_short == doctest::Approx(k_long).epsilon(0.05).scale(0));
+    CHECK(ends_short < 0.85 * k_short);   // the rest arises beyond the outlet plane
+    CHECK(ends_long == doctest::Approx(k_long).epsilon(0.05).scale(0));
+}
+
 TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
     // One aicad.piping/1 run: 10 mm bore, 2 D inlet leg, 90-degree LR elbow (bend radius
-    // 1.5 D), 3 D outlet leg, Re 1500. Both end legs are extended to 5 D straight (+30 / +20 mm) with dp read
-    // between the run's own end planes.
+    // 1.5 D), 3 D outlet leg, Re 300. The inlet leg is extended to 5 D straight, the outlet leg to the
+    // 24 D the laminar wake takes.
     const double D = 10.0, rb = 1.5 * D, l_in = 2.0 * D, l_out = 3.0 * D;
     const auto shell = bend_tube(l_in, rb, l_out, 0.5 * D, 48, 24);
-    const double re = 1500.0, rho = 998.21, mu = 1.0016e-3, pi = 3.14159265358979323846;
+    const double re = 300.0, rho = 998.21, mu = 1.0016e-3, pi = 3.14159265358979323846;
     const double U = re * mu / (rho * D * 1e-3);
     const double xc = l_in + rb;  // the polyline corner the arc rounds
     nlohmann::json piping = {
@@ -1823,10 +1849,10 @@ TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
     const auto r = chudware::sim::run_pipe_flow({shell}, p, &chudware::piping::run_loss_1d);
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
     CHECK(r["regime"] == "laminar");
-    // Straight legs: inlet 2 D -> 5 D, outlet 3 D (polyline leg minus the arc take-out) -> 5 D.
+    // Straight legs: inlet 2 D -> 5 D, outlet 3 D (polyline leg minus the arc take-out) -> 24 D.
     REQUIRE(r.contains("extended_legs"));
     CHECK(r["extended_legs"]["inlet_mm"].get<double>() == doctest::Approx(3.0 * D).epsilon(0.01));
-    CHECK(r["extended_legs"]["outlet_mm"].get<double>() == doctest::Approx(2.0 * D).epsilon(0.01));
+    CHECK(r["extended_legs"]["outlet_mm"].get<double>() == doctest::Approx(21.0 * D).epsilon(0.01));
     CHECK(r["path_length_mm"].get<double>() <
           r["extended_legs"]["domain_path_length_mm"].get<double>() - 4.0 * D);
     CHECK(r["dp_domain_pa"].get<double>() > r["dp_pa"].get<double>());

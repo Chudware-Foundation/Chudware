@@ -4153,6 +4153,7 @@ void PipingPanel::drawFlowForm(AppState& st) {
                             std::fabs(ratio - 1.0) <= 0.25 ? kit::Tone::Ok : kit::Tone::Warn});
         }
     }
+    if (jhas(flow_, "dp_run_ends_pa")) rows.push_back({"Drop between run ends", dpQ(flow_, "dp_run_ends_pa")});
     rows.push_back({"Mean velocity", qtyQ(flow_, "mean_velocity_ms", Q::Vel, us_)});
     rows.push_back({"Reynolds", val(flow_, "reynolds")});
     rows.push_back({"Hydraulic diameter", qtyQ(flow_, "hydraulic_diameter_mm", Q::Len, us_)});

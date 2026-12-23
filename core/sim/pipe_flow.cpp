@@ -61,6 +61,11 @@ constexpr int kDefaultCellsAcross = 20;
 // Straight end legs (diameters) the domain is extended to: developed inflow, and the wake of a
 // fitting clear of the constant-pressure outlet.
 constexpr double kEndLegDiameters = 5.0;
+// A laminar wake decays over a length proportional to Re. Measured on 90 degree bends of radius
+// 1.45 and 5 D: K comes within 1 % of its final value 10 D after the bend at Re 100, 36 D at
+// Re 472 and 70 D at Re 1000.
+double laminar_wake_diameters(double re) { return std::max(kEndLegDiameters, 3.0 + 0.07 * re); }
+constexpr double kMaxWakeDiameters = 73.0;  // Re 1000; at Re 2000 a longer leg did not settle
 constexpr double kDefaultMaxFluidCells = 3.0e6;
 constexpr double kMaxDenseCells = 48.0e6;
 // Peak memory of the solver per fluid cell (fields, faces, gradients, multigrid) and of the
@@ -765,6 +770,9 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         // are lengthened to kEndLegDiameters diameters (as far as the cell budget allows) and dp
         // is read between the given end planes.
         double ext_in = 0.0, ext_out = 0.0;
+        double leg_out_d = kEndLegDiameters;  // straight pipe wanted after the last fitting
+        double leg_in_want = 0.0;             // mm added before the first one
+        bool wake_cut = false;                // laminar, and that length did not fit
         bool straight = false;  // one constant section from inlet to outlet
         bool constant = false;  // the same section all along, bends included
         bool checked_step = false;  // the sudden round 1:2.6 expansion compared with a reference
@@ -805,8 +813,26 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             // A uniform inlet profile asks for the entrance loss at the given plane.
             const double want_in = profile_req == "uniform" ? 0.0 :
                 std::max(0.0, kEndLegDiameters * run_d_mm - run_in_straight_mm);
-            const double want_out =
-                std::max(0.0, kEndLegDiameters * run_out_d_mm - run_out_straight_mm);
+            const double bore_mm2 = std::acos(-1.0) / 4.0 * run_d_mm * run_d_mm;
+            const double re_out = (has_u ? u_given : q_given / (bore_mm2 * 1e-6)) * rho_phys /
+                                  mu_phys * run_d_mm * 1e-3 * run_d_mm / run_out_d_mm;
+            if (re_out < 2300.0) leg_out_d = laminar_wake_diameters(re_out);
+            const double full_out = std::max(0.0, leg_out_d * run_out_d_mm - run_out_straight_mm);
+            leg_in_want = want_in;
+            double want_out = std::min(full_out, kMaxWakeDiameters * run_out_d_mm);
+            {
+                // A long leg must not blow up the grid's bounding box, which would coarsen the cells.
+                const double h = voxel_req > 0.0 ? voxel_req : std::min(run_d_mm, run_out_d_mm) / cells_across;
+                const auto box = [&](double leg) {
+                    const V3 end = outlet.p - outlet.n * leg;
+                    const double r = 0.5 * run_out_d_mm;
+                    return ((std::max(hi.x, end.x + r) - std::min(lo.x, end.x - r)) / h + 6.0) *
+                           ((std::max(hi.y, end.y + r) - std::min(lo.y, end.y - r)) / h + 6.0) *
+                           ((std::max(hi.z, end.z + r) - std::min(lo.z, end.z - r)) / h + 6.0);
+                };
+                while (want_out > kEndLegDiameters * run_out_d_mm && box(want_out) > 0.8 * kMaxDenseCells)
+                    want_out *= 0.9;
+            }
             if (want_in + want_out > 0.0) {
                 // Cell budget at the resolution the run will get.
                 const double v_pred = voxel_req > 0.0 ? voxel_req : std::min(run_d_mm, run_out_d_mm) / cells_across;
@@ -823,15 +849,20 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 if (want_out * scale > 0.0 &&
                     extrude_cap(shells, outlet.p, outlet.n, want_out * scale, tol))
                     ext_out = want_out * scale;
-                if ((want_in > 0.0 && ext_in < want_in) || (want_out > 0.0 && ext_out < want_out)) {
+                wake_cut = re_out < 2300.0 && ext_out < full_out;
+                if ((want_in > 0.0 && ext_in < want_in) || (full_out > 0.0 && ext_out < full_out)) {
                     warnings.push_back("end_legs_short");
                     caveats.push_back(
                         "The straight end legs could not all be extended to " +
-                        fmt("%.0f", kEndLegDiameters) + " D (inlet +" + fmt("%.0f", ext_in) +
+                        fmt("%.0f", kEndLegDiameters) + " D and " + fmt("%.0f", leg_out_d) +
+                        " D (inlet +" + fmt("%.0f", ext_in) +
                         " of " + fmt("%.0f", want_in) + " mm, outlet +" + fmt("%.0f", ext_out) +
-                        " of " + fmt("%.0f", want_out) + " mm: " +
-                        (scale < 1.0 ? "cell budget" : "no planar end cap on the port plane") +
-                        "); losses next to a short leg read high.");
+                        " of " + fmt("%.0f", full_out) + " mm: " +
+                        (scale < 1.0 || (ext_out > 0.0 && ext_out >= 0.999 * want_out && want_out < full_out)
+                             ? "cell budget"
+                             : "no planar end cap on the port plane") +
+                        "); " + (wake_cut ? "part of the last fitting's loss is missing."
+                                                : "losses next to a short leg read high."));
                 }
                 if (ext_in > 0.0 || ext_out > 0.0)
                     if (json bad = measure(); !bad.is_null()) return bad;
@@ -1029,7 +1060,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         const pipefv::Potential pot = pipefv::path_potential(M, g, threads);
         std::vector<int32_t> slice_of(N);
         std::vector<double> slice_s, slice_vol, slice_len;  // centre distance (mm), volume, length
-        double path_mm = 0.0, bend_radius_mm = 1e300;  // the tightest one along the path
+        double path_mm = 0.0;
         {
             std::vector<int32_t> order(N);
             std::iota(order.begin(), order.end(), 0);
@@ -1087,13 +1118,6 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 }
             for (size_t c = 0; c < nodes.size(); ++c)
                 centre[c] = g.o + centre[c] * (v / std::max(weight[c], 1e-300));
-            // Over two spacings, so that the scatter of single centres does not read as a bend.
-            for (size_t c = 2; c + 2 < nodes.size(); ++c) {
-                const V3 p = centre[c] - centre[c - 2], q = centre[c + 2] - centre[c];
-                const double turn = std::atan2(norm(cross(p, q)), dot(p, q));
-                bend_radius_mm = std::min(bend_radius_mm,
-                                          0.5 * (norm(p) + norm(q)) / std::max(turn, 1e-9));
-            }
             slice_s.assign(ns, 0.0);
             slice_s[0] = std::max(0.0, dot(centre[0] - inlet.p, inlet.n));
             for (size_t c = 1; c < nodes.size(); ++c) {
@@ -1383,8 +1407,23 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             LineFit down = window_fit(path_mm - 0.5 * tail, path_mm - 2.0 * v);
             if (!down.ok) down = window_fit(s_run_out - 1.5 * v, s_run_out + 1.5 * v);
             if (down.ok) p_run_out = down.a + down.b * s_run_out;
+            // Same bore on both sides: carry the pressure at the far end back with the developed
+            // gradient of the inlet leg. A line through a fading wake is too steep, and took a tenth
+            // off K.
+            const LineFit up = window_fit(dh_mm, 3.5 * dh_mm);
+            const LineFit end = window_fit(path_mm - dh_mm, path_mm - 2.0 * v);
+            if (!turbulent && constant && ext_in >= 0.999 * leg_in_want && up.ok && up.b < 0.0 && end.ok) {
+                const double s_end = path_mm - 0.5 * dh_mm;
+                p_run_out = end.a + end.b * s_end - up.b * (s_end - s_run_out);
+            }
         }
         const double dp_pa = p_run_in - p_run_out;
+        // What a gauge at each end plane would read: the wake beyond the outlet plane is left out.
+        double dp_ends_pa = dp_pa;
+        if (ext_out > 0.0) {
+            const LineFit at = window_fit(s_run_out - 1.5 * v, s_run_out + 1.5 * v);
+            if (at.ok) dp_ends_pa = p_run_in - (at.a + at.b * s_run_out);
+        }
         const double run_path_mm = s_run_out - s_run_in;
         // Profile along the run (s from the run's inlet plane, gauge to its outlet plane); an
         // extended run's legs show as s < 0 and s > path_length_mm.
@@ -1407,11 +1446,10 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             caveats.push_back(
                 "The run's straight end legs were extended for the solve (inlet +" +
                 fmt("%.0f", ext_in) + " mm, outlet +" + fmt("%.0f", ext_out) + " mm, to " +
-                fmt("%.0f", kEndLegDiameters) +
-                " D) so the inflow is developed and the bend wake clears the outlet boundary. "
-                "dp_pa is between the run's own end planes, the outlet pressure taken from the "
-                "developed downstream gradient extrapolated back to the run end (the convention "
-                "standard K-factors use, so it includes the downstream recovery loss); "
+                fmt("%.0f", kEndLegDiameters) + " and " + fmt("%.0f", leg_out_d) +
+                " D). dp_pa counts the whole loss of the last fitting, also the part that arises in "
+                "the pipe after the run, as standard K-factors do. Between the run's own end planes "
+                "alone the drop is " + fmt("%.4g", dp_ends_pa) + " Pa (dp_run_ends_pa); "
                 "dp_domain_pa (" + fmt("%.4g", dp_domain) + " Pa) spans the extended domain.");
 
         // Darcy straight-pipe friction estimate over the same path for comparison.
@@ -1452,17 +1490,14 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         } else if (!turbulent && !bent) {
             rate(true, 3.0, "exact laminar friction of round, square and annular ducts");
         } else if (!turbulent && constant) {
-            const char* basis = "developed laminar flow in a curved pipe against Ito";
-            const double radius = bend_radius_mm / dh_mm;
-            if (re_phys > 1100.0 || !round || radius < 4.0 || radius > 6.0)
-                unchecked(basis, "laminar bends were checked in round pipe at a bend radius of 5 "
-                                 "diameters, up to Re 1000");
-            else
-                rate(false, 10.0, basis);
+            unchecked("no measured loss of a whole laminar bend",
+                      "in laminar bends only the friction inside the curve was compared with "
+                      "measurements, not the loss in the pipe after it (one 90 degree bend of "
+                      "radius 1.45 D at Re 472 agrees with OpenFOAM within 3 %)");
         } else if (!turbulent) {
             const char* basis = "laminar 1:2.6 sudden expansion against Miranda, Pinho & "
                                 "Oliveira 2003; reads low";
-            if (!checked_step || re_phys < 3.6 || re_phys > 66.0)
+            if (!checked_step || wake_cut || re_phys < 3.6 || re_phys > 66.0)
                 unchecked(basis, "of the laminar area changes only a sudden 1:2.6 expansion was "
                                  "checked, at Re 4 and 60");
             else
@@ -1579,11 +1614,17 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                     " mm (piping_solve uses it) — pass roughness_mm for the commercial-pipe "
                     "1-D figure.");
             }
+            if (one_d.is_object() && !turbulent && piping_bends > 0)
+                caveats.push_back(
+                    "The 1-D elbow loss in laminar flow is Hooper's correlation, which reads about "
+                    "1.4 times higher than two solvers: for one 90 degree bend of radius 1.45 D at "
+                    "Re 472 it gives K 1.99, this solver 1.41 and OpenFOAM 1.43. It is on the safe "
+                    "side for a pressure drop.");
         }
         std::string hint =
             std::string(ext_in > 0.0 || ext_out > 0.0
-                            ? "dp_pa is the pressure drop between the run's own end planes "
-                              "(end legs extended for the solve; dp_domain_pa spans the domain)"
+                            ? "dp_pa is the pressure drop with the last fitting's whole loss; "
+                              "dp_run_ends_pa is the drop between the run's own end planes"
                             : "dp_pa is the pressure drop between the inlet and outlet planes") +
             std::string(turbulent ? " (steady RANS)" : "");
         if (!one_d.is_null()) {
@@ -1603,6 +1644,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             {"ok", true},
             {"dp_pa", dp_pa},
             {"total_loss_pa", total_loss_pa},
+            {"dp_run_ends_pa", dp_ends_pa},
             {"outlet_area_mm2", area_out_mm2},
             {"accuracy", accuracy},
             {"mean_velocity_ms", u_phys},

@@ -109,7 +109,7 @@ WORKFLOW:
   branch flow, custom transitions — and compare its total_loss_pa with the 1-D
   link dP. Read accuracy {rating, dp_error_pct} first: straight ducts are
   'verified' on the built-in solver (laminar, and turbulent from Re 50000); a laminar
-  5 D bend (Re to 1000) and a sudden 1:2.6 expansion (Re 4 to 60) are 'approximate';
+  sudden 1:2.6 expansion (Re 4 to 60) is 'approximate', a laminar bend 'unchecked';
   turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' at
   Re 1e5 for smooth 90 degree bends of radius 1.5 D, sudden 1:2 expansions and 2:1
   contractions; any other shape or Re is 'unchecked'. Without it, and for
@@ -137,6 +137,12 @@ WORKFLOW:
   Colebrook on 14 and on 20 cells across. The missing pressure drop grows with length,
   so for a long rough run take the friction of piping_solve, not the 3-D solve. The
   built-in solver reads 14% low at a sand grain of 0.01 D.
+  Laminar bends: dp_pa counts the last bend's whole loss, most of which arises in the
+  pipe after it (over 10 D at Re 100, 36 D at Re 472, 70 D at Re 1000);
+  dp_run_ends_pa is the drop between the run's own ends. The 1-D elbow loss there is
+  Hooper's correlation, about 1.4 times higher than two solvers: one 90 degree bend of
+  radius 1.45 D at Re 472, K 1.99 against 1.41 (built-in) and 1.43 (OpenFOAM). That is
+  the safe side for a pressure drop; bends close together lose less than the sum.
   'unchecked' (warning
   outside_checked_range) = no measurement at that shape or Re, so no error figure:
   do not size from it; use piping_fitting_k.

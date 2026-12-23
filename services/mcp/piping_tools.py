@@ -1730,7 +1730,9 @@ def register_piping_tools(mcp) -> None:
         + the run's elbow/tee/reducer/flange K-factors, as piping_solve computes them),
         ``cfd_over_one_d`` and ``one_d_breakdown {friction_pa, fittings:[{id,type,K,dp_pa}]}``
         — compare total_loss_pa against that. End legs are lengthened for the solve;
-        ``dp_pa`` is always between the given end planes. ``dp_pa`` includes the kinetic-energy
+        ``dp_pa`` counts the last fitting's whole
+        loss, also the part arising in the pipe after the outlet plane; ``dp_run_ends_pa``
+        (built-in solver) is the drop between the given end planes alone. ``dp_pa`` includes the kinetic-energy
         change where the area changes, ``total_loss_pa`` does not. With a ``doc_id`` the result
         is saved as a ``pipe_flow`` study (``name``).
         """
