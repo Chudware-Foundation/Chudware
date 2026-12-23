@@ -6392,20 +6392,41 @@ def test_stop_ends_a_turn_that_only_waits_for_its_job(monkeypatch):
     assert len(_terminals(emitted)) == 1
 
 
-@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("omp", 1), OSError(9, "The handle is invalid")])
-def test_a_failed_runtime_probe_is_asked_again(tmp_path, monkeypatch, failure):
-    binary = tmp_path / "omp"
-    binary.write_text("x")
-    replies = [failure,
-               types.SimpleNamespace(stdout="  --config <file>", stderr="")]
+def _runtime_that_first(tmp_path, failure):
+    """An omp whose first start fails as *failure* says and whose next one answers."""
+    script = tmp_path / "omp.py"
+    script.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        f"seen = pathlib.Path({str(tmp_path / 'seen')!r})\n"
+        "if not seen.exists():\n"
+        "    seen.write_text('x')\n"
+        f"    failure = {failure!r}\n"
+        "    if failure == 'slow':\n"
+        "        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "        time.sleep(60)\n"
+        "    sys.exit(3 if failure == 'crash' else 0)\n"
+        "print('  --config=<value>  Load a file')\n", encoding="utf-8")
+    launcher = tmp_path / ("omp.cmd" if os.name == "nt" else "omp")
+    launcher.write_text(f'@"{sys.executable}" "{script}" %*\n' if os.name == "nt"
+                        else f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    return str(launcher)
 
-    def fake_run(*_args, **_kwargs):
-        reply = replies.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
 
-    monkeypatch.setattr(omp_host_module.subprocess, "run", fake_run)
-    assert omp_host_module._binary_supports_flag(str(binary), "--config") is False
-    assert omp_host_module._binary_supports_flag(str(binary), "--config") is True
-    assert omp_host_module._binary_supports_flag(str(binary), "--config") is True
+@pytest.mark.parametrize("failure", ["slow", "crash", "silent"])
+def test_a_runtime_that_did_not_answer_is_not_called_too_old(tmp_path, monkeypatch, failure):
+    # 0.3.9 gave the runtime 10 s, read a slow start (an antivirus scan of the 390 MB file) as
+    # "--config is not supported", and refused every later turn until the app was restarted.
+    allowed = omp_host_module._FLAG_PROBE_TIMEOUT_SECONDS
+    assert allowed >= 60
+    binary = _runtime_that_first(tmp_path, failure)
+    host = omp_host_module.OmpSessionHost()
+    monkeypatch.setattr(host, "_rpc_factory", lambda: None)
+    monkeypatch.setattr(host, "_resolve_binary", lambda required: binary)
+    if failure == "slow":
+        monkeypatch.setattr(omp_host_module, "_FLAG_PROBE_TIMEOUT_SECONDS", 2.0)
+    with pytest.raises(RuntimeError, match="did not start.*Send your message again"):
+        host._make_client({}, no_session=False)
+    monkeypatch.setattr(omp_host_module, "_FLAG_PROBE_TIMEOUT_SECONDS", allowed)
+    assert omp_host_module._binary_supports_flag(binary, "--config") is True
+    assert omp_host_module._binary_supports_flag(binary, "--other") is False

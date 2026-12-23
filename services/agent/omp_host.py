@@ -2991,6 +2991,8 @@ class OmpSessionHost:
                 kwargs["append_system_prompt"] = system_text
             if binary is not None:
                 kwargs["executable"] = binary
+                if self._client_factory is None:
+                    _require_answering_runtime(binary)
                 if not _binary_supports_flag(binary, "--config"):
                     raise HelperCompletionError("helper runtime requires --config support")
                 overlay = _cad_session_overlay("off", compaction_settings)
@@ -3592,6 +3594,8 @@ class OmpSessionHost:
         factory = self._rpc_factory()
 
         binary = self._resolve_binary(required=self._client_factory is None)
+        if binary is not None and self._client_factory is None and not no_session:
+            _require_answering_runtime(binary)
         session_dir = _nonempty_string(params.get("omp_session_dir"))
         tempdir = None
         clean_env = None
@@ -4795,7 +4799,7 @@ def _binary_identity(path: str) -> tuple | None:
     return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
-_PROBE_OUTPUT: dict[tuple[str, tuple | None, tuple[str, ...]], str] = {}
+_PROBE_OUTPUT: dict[tuple[str, tuple | None], str] = {}
 _FLAG_SUPPORT_LOCK = threading.Lock()
 _FLAG_PROBE_TIMEOUT_SECONDS = 120.0  # 37 s was measured on a PC busy with builds
 _TEMPLATE_WARNED: set[tuple[str, tuple | None, str]] = set()
@@ -4822,29 +4826,34 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
     return template
 
 
-def _binary_probe(path: str, args: tuple[str, ...]) -> str:
-    """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
+def _binary_help(path: str) -> str:
+    """``<path> --help``, run once per binary identity; "" when the runtime gave no answer.
 
-    A probe that ran out of time or could not start says nothing about the binary, so it is
+    No answer (too slow, could not start, crashed) says nothing about the binary, so it is
     not remembered: one such failure used to refuse every later turn as an unsupported runtime.
     """
-    key = (path, _binary_identity(path), args)
+    key = (path, _binary_identity(path))
     if key[1] is None:  # nothing on disk to ask
         return ""
     with _FLAG_SUPPORT_LOCK:
         text = _PROBE_OUTPUT.get(key)
     if text is None:
-        try:
-            proc = subprocess.run([path, *args], capture_output=True,
-                                  encoding="utf-8", errors="replace",
-                                  timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
-            text = f"{proc.stdout}\n{proc.stderr}"
-        except (OSError, subprocess.SubprocessError) as exc:
-            _LOG.warning("Could not ask the copilot runtime for %s: %s", " ".join(args), exc)
+        from services.agent import omp_runtime
+
+        text = omp_runtime.ask(path, "--help", _FLAG_PROBE_TIMEOUT_SECONDS)
+        if not text.strip():
             return ""
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
+
+
+def _require_answering_runtime(path: str) -> None:
+    """Refuse the turn when the runtime gave no answer, instead of calling it too old."""
+    if not _binary_help(path):
+        raise RuntimeError(
+            "The copilot runtime did not start. The computer may be busy, or an antivirus scan may "
+            "be holding it. Send your message again in a minute.")
 
 
 #: CAD processes load none of the user's MCP servers. An allowlist naming a server no
@@ -4873,7 +4882,7 @@ def _binary_supports_flag(path: str, flag: str) -> bool:
     A binary that cannot be probed (timeout, crash, missing) does not get the flag:
     passing an unknown flag would stop the session from starting at all.
     """
-    text = _binary_probe(path, ("--help",))
+    text = _binary_help(path)
     return re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", text) is not None
 
 

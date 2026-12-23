@@ -453,7 +453,12 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
 
 
 def _run_version(path: str, timeout: float = _VERSION_TIMEOUT_SECONDS) -> str:
-    """``omp --version``'s output, or "" when it fails or outlasts *timeout*.
+    """``omp --version``'s output, or "" when it fails or outlasts *timeout*."""
+    return ask(path, "--version", timeout)
+
+
+def ask(path: str, flag: str, timeout: float) -> str:
+    """``omp <flag>``'s output, or "" when it fails or outlasts *timeout*.
 
     The output goes to a file, not a pipe: on Windows, ``subprocess.run`` waits forever
     after its timeout while anything the child started still holds the pipe open. A
@@ -461,14 +466,15 @@ def _run_version(path: str, timeout: float = _VERSION_TIMEOUT_SECONDS) -> str:
     """
     with tempfile.TemporaryFile() as out:
         try:
-            process = subprocess.Popen([path, "--version"], stdin=subprocess.DEVNULL, stdout=out,
+            process = subprocess.Popen([path, flag], stdin=subprocess.DEVNULL, stdout=out,
                                        stderr=subprocess.STDOUT, **_no_window())
-        except OSError:
+        except OSError as exc:
+            _LOG.warning("omp %s could not start: %s", flag, exc)
             return ""
         try:
             code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _LOG.warning("omp --version did not finish within %d s: %s", timeout, path)
+            _LOG.warning("omp %s did not finish within %d s: %s", flag, timeout, path)
             if os.name == "nt":
                 try:
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
@@ -480,7 +486,10 @@ def _run_version(path: str, timeout: float = _VERSION_TIMEOUT_SECONDS) -> str:
             return ""
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
-    return text if code == 0 else ""
+    if code != 0:
+        _LOG.warning("omp %s failed with exit code %d: %s", flag, code, text[-500:])
+        return ""
+    return text
 
 
 def update(path: str) -> tuple[bool, str]:
