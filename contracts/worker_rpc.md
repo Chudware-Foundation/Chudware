@@ -4557,7 +4557,8 @@ visible stretch ends where the line crosses the outline of the face that covers 
 that face, on the exact curves and surfaces. Where neither can be told, as along a line that
 touches the outline, it ends where the mesh puts it, off by about the mesh deflection: 1/5000 of
 the body's size, between 0.002 and 0.1 mm in the model. A line is looked at between every two
-crossings with outlines in front of it, so a stretch counts however short it is.
+crossings with outlines in front of it, so a stretch counts however short it is. The exact faces
+confirm the middle of each stretch.
 
 - Where only the faces right beside a line may hide it, as in a groove finer than the mesh,
   the exact faces decide.

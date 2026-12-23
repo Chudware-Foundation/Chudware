@@ -338,6 +338,7 @@ struct LineOnFace {
     TopoDS_Edge edge;  // as the face, taken forward, uses it
     TopoDS_Face face;
     int piece;
+    int index;  // of the face, in the mesh
 };
 
 // The lines of the view that bound its faces: their edges and silhouettes.
@@ -529,7 +530,9 @@ public:
                       2.0 * pieces[static_cast<std::size_t>(use.piece)].deflection};
             double first, last;
             side.pcurve = BRep_Tool::CurveOnSurface(use.edge, use.face, first, last);
-            if (!side.pcurve.IsNull()) sides_.push_back(std::move(side));
+            if (side.pcurve.IsNull()) continue;
+            if (side.inside || side.surface.GetType() >= GeomAbs_BezierSurface) loose_.push_back(use.index);
+            sides_.push_back(std::move(side));
         }
     }
 
@@ -552,29 +555,10 @@ public:
         return seen_from(u, Look::Exact, only, found);
     }
 
-    // Whether the exact faces surely hide it. A silhouette, or an edge of a freeform face, runs a
-    // little off its surface, which can then cover a point as near as the one above: it has to be
-    // hidden from farther off too.
-    bool hidden_clearly(double u) const {
-        if (seen_from(u, Look::Exact)) return false;
-        const bool off_surface = std::any_of(sides_.begin(), sides_.end(), [](const Side& side) {
-            return side.inside || side.surface.GetType() >= GeomAbs_BezierSurface;
-        });
-        return !off_surface || !seen_from(u, Look::ExactClear);
-    }
-
 private:
     // What is asked whether it hides a point, and how far off the line that point is.
-    enum class Look { Facets, ExactNearby, Exact, ExactClear };
-    static double distance(Look look) {
-        switch (look) {
-            case Look::Facets: return 1.0;
-            case Look::ExactNearby: return 0.05;
-            case Look::Exact: return 0.005;
-            case Look::ExactClear: return 0.2;
-        }
-        return 1.0;
-    }
+    enum class Look { Facets, ExactNearby, Exact };
+    static double distance(Look look) { return look == Look::Facets ? 1.0 : look == Look::Exact ? 0.005 : 0.05; }
 
     struct Side {
         BRepAdaptor_Surface surface;
@@ -586,9 +570,11 @@ private:
         double clear;  // how far to keep from the surface, whose facets stand off it
     };
 
-    // Whether something hides `point`, which is off the line as `look` asks.
-    bool hides(const gp_Pnt& point, const Side& side, Look look, const std::vector<int>* only,
-               std::vector<int>* found) const {
+    // Whether something hides the point beside `line` that is as far off it as `look` asks, of the
+    // distance `off`.
+    bool hides(const gp_Pnt& line, const gp_Vec& off, const Side& side, Look look,
+               const std::vector<int>* only, std::vector<int>* found) const {
+        const gp_Pnt point = line.Translated(off * distance(look));
         int face = -1;
         if (look == Look::Facets) {
             face = occluders_.hiding(point, side.piece);
@@ -606,8 +592,21 @@ private:
                 if (above > 0) break;
                 if (above < 0) unsure.push_back(f);
             }
-            if (face < 0)
-                face = exact_.hiding(point, occluders_, unsure, distance(look) * side.clear);
+            // A silhouette, or an edge of a freeform face, runs a little off its surface, which can
+            // then cover a point as near as this one. What that surface has right in front of the
+            // point hides it only if it does from farther off too.
+            const auto own = std::stable_partition(unsure.begin(), unsure.end(), [&](int f) {
+                return std::find(loose_.begin(), loose_.end(), f) == loose_.end();
+            });
+            const std::vector<int> loose(own, unsure.end());
+            unsure.erase(own, unsure.end());
+            if (face < 0) face = exact_.hiding(point, occluders_, unsure, distance(look) * side.clear);
+            if (face < 0) face = exact_.hiding(point, occluders_, loose, 4.0 * side.clear);
+            if (face < 0) {
+                face = exact_.hiding(point, occluders_, loose, distance(look) * side.clear);
+                if (face >= 0)
+                    face = exact_.hiding(line.Translated(off * 0.2), occluders_, loose, 0.2 * side.clear);
+            }
         }
         if (found && face >= 0) found->push_back(face);
         return face >= 0;
@@ -636,9 +635,8 @@ private:
             gp_Vec normal = surface_normal(side, uv);
             if (normal.SquareMagnitude() == 0) continue;
             if (side.inside) {
-                const gp_Pnt out = point.Translated((side.reversed ? -normal : normal) *
-                                                     (near_by * side.clear));
-                seen = seen || !hides(out, side, look, only, found);
+                seen = seen || !hides(point, (side.reversed ? -normal : normal) * side.clear, side, look,
+                                      only, found);
                 continue;
             }
             // Into the face, which lies left of its edges.
@@ -672,15 +670,13 @@ private:
             const gp_Vec middle = besides[0].into + besides[1].into;
             const double half = std::sqrt(0.5 * (1.0 - besides[0].into.Dot(besides[1].into)));
             if (middle.Magnitude() > 1e-3)
-                seen = !hides(point.Translated(middle.Normalized() *
-                                               (near_by * side.clear / std::max(half, 0.1))),
-                              side, look, only, found);
+                seen = !hides(point, middle.Normalized() * (side.clear / std::max(half, 0.1)), side, look,
+                              only, found);
         }
         for (const Beside& at : besides) {
             const double facing = at.normal.Dot(toward);
             if (at.side->solid ? facing < 1e-6 : std::abs(facing) < 1e-6) continue;
-            seen = seen || !hides(at.point.Translated(at.normal * (near_by * at.side->clear)),
-                                  *at.side, look, only, found);
+            seen = seen || !hides(at.point, at.normal * at.side->clear, *at.side, look, only, found);
         }
         return seen;
     }
@@ -695,6 +691,7 @@ private:
 
     BRepAdaptor_Curve curve_;
     std::vector<Side> sides_;
+    std::vector<int> loose_;  // the faces of this line that it may run a little off
     const Occluders& occluders_;
     const ExactFaces& exact_;
     const Outlines& outlines_;
@@ -825,9 +822,7 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     finish(last, true);
     for (Stretch& stretch : stretches) {
         // Beside an outline that it does not cross, a line can lie too near for the facets to tell.
-        const double middle = 0.5 * (stretch.from + stretch.to);
-        stretch.seen = stretch.seen ? !sight.hidden_clearly(middle)
-                                    : sight.visible_exactly(middle, nullptr, nullptr);
+        stretch.seen = sight.visible_exactly(0.5 * (stretch.from + stretch.to), nullptr, nullptr);
         // One that shows for less than a sample between ends that are not exact is the meshes
         // disagreeing.
         if (!stretch.seen || (stretch.to - stretch.from < step && !stretch.exact))
@@ -1015,7 +1010,7 @@ void hide_by_mesh(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, cons
                 const TopoDS_Edge& e = TopoDS::Edge(edge.Current());
                 const std::size_t line = begin + static_cast<std::size_t>(edges.FindIndex(e)) - 1;
                 if (line < lines.size())
-                    lines[line].uses.push_back({e, f, piece});
+                    lines[line].uses.push_back({e, f, piece, *known});
                 outlines.add(*known, e);
             }
         }
