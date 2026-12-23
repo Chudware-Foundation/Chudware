@@ -25,7 +25,6 @@ def settings(monkeypatch):
     """The user's config.json, which the test may change while a chat is open."""
     current: dict = {}
     monkeypatch.setattr(config, "load_config", lambda *_a, **_k: dict(current))
-    monkeypatch.setattr(egress, "machine_locked", lambda: False)
     for name in ("OLLAMA_BASE_URL", "OLLAMA_HOST"):
         monkeypatch.delenv(name, raising=False)
     return current
@@ -45,18 +44,13 @@ def _proxied(client) -> bool:
     return client.kwargs["env"].get("HTTPS_PROXY") == egress.LOCAL_ONLY_ENV["HTTPS_PROXY"]
 
 
-@pytest.mark.parametrize("cfg, by_policy, words", [
-    (REDACT, False, ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
-                     "turn the setting off")),
-    ({}, True, ("Your organization", "nothing was sent", "Accounts")),
-])
-def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(
-        settings, monkeypatch, cfg, by_policy, words):
-    monkeypatch.setattr(egress, "machine_locked", lambda: by_policy)
-    settings.update(cfg, provider="anthropic", model="claude-opus-5-5")
+def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(settings):
+    settings.update(REDACT, provider="anthropic", model="claude-opus-5-5")
     with pytest.raises(ValueError) as refused:
         resolve_model_and_effort("make a bracket", {}, dict(settings), None)
-    assert all(word in str(refused.value) for word in words)
+    for words in ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
+                  "turn the setting off"):
+        assert words in str(refused.value)
 
 
 @pytest.mark.parametrize("mode", [REDACT, {"compliance_mode": "local_only"}])

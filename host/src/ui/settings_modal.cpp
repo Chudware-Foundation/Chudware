@@ -39,7 +39,6 @@
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
-#include "agent/egress.h"
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
@@ -4430,8 +4429,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
                            "profiles to sketch2d, places them on the right plane/face, and "
                            "verifies orientation with vision before committing.");
             } else if (std::strcmp(key, "memory") == 0) {
-                helpMarker("Project memory distiller — writes durable decisions/notes to "
-                           ".plm/memory.db. Does not design geometry.");
+                helpMarker("Project memory distiller — writes durable decisions and notes "
+                           "about the project. Does not design geometry.");
             } else if (std::strcmp(key, "cam") == 0) {
                 helpMarker("CAM / toolpath specialist — stock, setups, operations, post.");
             } else if (std::strcmp(key, "sim") == 0) {
@@ -4647,10 +4646,8 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
 
         ImGui::TableNextColumn();
         {
-            const bool forced = chudware::agent::machine_network_locked();
-            bool localOnly = forced || std::strcmp(settings.complianceMode, "off") != 0;
-            if (ui::kit::checkbox("h_redact", privacyLabel, &localOnly, nullptr, !forced,
-                                  "Set by your organization.",
+            bool localOnly = std::strcmp(settings.complianceMode, "off") != 0;
+            if (ui::kit::checkbox("h_redact", privacyLabel, &localOnly, nullptr, true, nullptr,
                                   ImMax(1.0f, ImGui::GetContentRegionAvail().x - helpWidth))) {
                 std::snprintf(settings.complianceMode, sizeof(settings.complianceMode), "%s",
                               localOnly ? "redact" : "off");

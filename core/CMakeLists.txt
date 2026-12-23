@@ -976,7 +976,6 @@ target_include_directories(chudware_aicm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # CRT to match chudware_miniz / the DLL heap.
 add_library(chudware_agent STATIC
   agent/http.cpp
-  agent/egress.cpp
   agent/auth.cpp
   agent/providers.cpp
   agent/paths.cpp
@@ -1024,18 +1023,6 @@ target_link_libraries(test_agent_http PRIVATE chudware_agent)
 set_target_properties(test_agent_http PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_http COMMAND test_agent_http)
-
-# Network lockdown (agent/egress.cpp) and the requests it refuses: no outside network.
-# Its own egress.cpp, so that it reads a stand-in policy instead of the machine's.
-add_executable(test_agent_egress
-  tests/test_agent_egress.cpp agent/egress.cpp)
-target_compile_definitions(test_agent_egress PRIVATE
-  CHUDWARE_POLICY_FILE="${CMAKE_BINARY_DIR}/test_agent_egress_policy.json")
-target_include_directories(test_agent_egress PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_agent_egress PRIVATE chudware_agent)
-set_target_properties(test_agent_egress PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME agent_egress COMMAND test_agent_egress)
 
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths
@@ -2527,8 +2514,6 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
-    agent/egress.cpp                  # network lockdown for the programs hostd starts
-    agent/paths.cpp
     hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)

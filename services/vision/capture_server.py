@@ -22,8 +22,6 @@ from socketserver import ThreadingMixIn
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
-from services.net import egress
-
 try:
     import qrcode  # type: ignore
     import base64 as _b64
@@ -391,7 +389,6 @@ def start_session(port: int = 8742, token: Optional[str] = None,
     By default binds only to the selected LAN interface. Pass a specific local interface
     (e.g. 127.0.0.1 for local-only use). Wildcard binds are refused.
     """
-    egress.require("phone photo capture")
     if token is None:
         token = secrets.token_urlsafe(16)
     bind_host = bind_host or _lan_ip()

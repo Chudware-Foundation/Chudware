@@ -495,8 +495,6 @@ else()
     src/core/payload_gate.cpp   # startup payload verification off the first-frame path
     ../core/security/mldsa65.cpp
     ../core/agent/http.cpp
-    ../core/agent/egress.cpp    # network lockdown: every native request asks it
-    ../core/agent/paths.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
     src/update/windows_update_window.cpp
@@ -866,9 +864,7 @@ add_executable(test_updater
   src/update/apply_macos.cpp
   ../core/util/randombytes.cpp
   ../core/util/tweetnacl.c
-  ../core/agent/http.cpp
-  ../core/agent/egress.cpp
-  ../core/agent/paths.cpp)
+  ../core/agent/http.cpp)
 target_include_directories(test_updater PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -1326,11 +1322,9 @@ add_test(NAME test_cef_spool_reaper
 
 # --- WebView2 backend against real pages on 127.0.0.1 (skips without the runtime) ---
 if(CHUDWARE_ENABLE_WEBVIEW2)
-  add_executable(test_webview2_browser tests/test_webview2_browser.cpp
-    ../core/agent/egress.cpp ../core/agent/paths.cpp)
-  target_include_directories(test_webview2_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-  target_link_libraries(test_webview2_browser PRIVATE chudware_webview2 ws2_32 nlohmann_json::nlohmann_json)
+  add_executable(test_webview2_browser tests/test_webview2_browser.cpp)
+  target_include_directories(test_webview2_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_webview2_browser PRIVATE chudware_webview2 ws2_32)
   set_target_properties(test_webview2_browser PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME test_webview2_browser COMMAND test_webview2_browser)

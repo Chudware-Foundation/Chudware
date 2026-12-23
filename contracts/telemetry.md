@@ -459,5 +459,5 @@ consent grant.
 
 ## Amendment (2026-12-22): Offline mode removed
 
-`offline_enabled` above reads `local_only_enabled` (`providers.md`, "Offline mode removed"): the tier
-is forced to `"off"` whenever only a local AI model is allowed.
+`offline_enabled` above reads `local_only_enabled` (`providers.md`, "Offline mode and network
+lockdown removed"): the tier is forced to `"off"` whenever only a local AI model is allowed.

@@ -1109,8 +1109,7 @@ def register_research_tools(mcp: FastMCP) -> None:
         Returns ranked results plus (for providers that offer one) an LLM-ready `answer`,
         each with `source_url` for provenance. `provider` is optional: Tavily is used when
         `TAVILY_API_KEY` is set, else the keyless DuckDuckGo fallback (labeled
-        `confidence:"limited"`). Under an
-        administrator's network lockdown it returns `{ok:false, reason:"offline"}`.
+        `confidence:"limited"`).
         Use this to FIND sources, then `research_fetch_page` to READ one.
         """
         try:
@@ -1126,9 +1125,8 @@ def register_research_tools(mcp: FastMCP) -> None:
 
         Caches per-user locally (keyed by URL) with tiered freshness — `tier` is one of
         `pricing` (hours), `datasheet` (days), `standard` (~immutable); pick by how fast
-        the fact changes. `fetched_ts` and `cached` are always surfaced. Network
-        lockdown serves the cache only (`confidence:"offline"`) or `{ok:false, reason:"offline"}`
-        on a miss. Quote the returned `content` verbatim for any factual claim.
+        the fact changes. `fetched_ts` and `cached` are always surfaced. Without a
+        connection a saved copy is served, however old. Quote the returned `content` verbatim for any factual claim.
 
         A long page comes in parts: `content` holds `limit` characters from `offset`, and
         `next_offset` is where the next part starts. `find` starts the part at the first

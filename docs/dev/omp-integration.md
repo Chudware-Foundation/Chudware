@@ -11,7 +11,7 @@ files from the folder it starts in: it starts in Chudware's own folder and switc
 The session overlay disables OMP's `native` discovery provider, the only source of project
 `.omp` settings, and repeats the user's own `disabledProviders` because an overlay list replaces
 theirs. For every call of an OMP built-in the extension asks the bridge for the turn's
-`builtin_policy`: Ask and Plan turns and the `NetworkLockdown` and `DisableAgentShell` policies leave only
+`builtin_policy`: Ask and Plan turns and the `DisableAgentShell` policy leave only
 read-only built-ins and a `bash` that accepts nothing but mounted CAD commands
 (`onlyCadCommands`). An unknown built-in, or no answer, is refused.
 

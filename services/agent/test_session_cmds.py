@@ -140,9 +140,8 @@ class TestHandoffDocument(unittest.TestCase):
     def test_online_handoff_requires_session_id(self) -> None:
         from services.agent import session_cmds as sc
 
-        with patch.object(sc, "_offline_enabled", return_value=False):
-            with self.assertRaises(sc.SessionCommandUnavailable):
-                sc.handoff_document(_history())
+        with self.assertRaises(sc.SessionCommandUnavailable):
+            sc.handoff_document(_history())
 
     def test_not_live_session_writes_handoff_from_transcript(self) -> None:
         from services.agent import omp_host
@@ -150,7 +149,7 @@ class TestHandoffDocument(unittest.TestCase):
 
         host = _FakeOmpHost()
         host.result = {"ok": False, "reason": "session_not_live"}
-        with patch.object(sc, "_offline_enabled", return_value=False), patch.object(
+        with patch.object(
             omp_host, "get_default_omp_host", return_value=host
         ), patch.object(sc, "_run_one_shot_role", return_value=_SAMPLE_HANDOFF) as run:
             doc = sc.handoff_document(_history(), focus="fillets", session_id="conversation-7")
@@ -164,7 +163,7 @@ class TestHandoffDocument(unittest.TestCase):
         self.assertIn("Additional focus: fillets", kwargs["request"])
 
         host.result = {"ok": False, "reason": "session_busy"}
-        with patch.object(sc, "_offline_enabled", return_value=False), patch.object(
+        with patch.object(
             omp_host, "get_default_omp_host", return_value=host
         ), patch.object(sc, "_run_one_shot_role") as run:
             with self.assertRaises(sc.SessionCommandUnavailable):

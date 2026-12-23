@@ -1380,12 +1380,10 @@ def compliance_mode(cfg: dict | None = None) -> str:
 
 
 def local_only_enabled(cfg: dict | None = None) -> bool:
-    """Whether only an AI model on this computer may be used: the user's setting ("Sensitive data:
-    local AI model only") or the administrator's network lockdown."""
-    from services.net import egress
-
+    """Whether only an AI model on this computer may be used ("Sensitive data: local AI model
+    only")."""
     cfg = cfg if cfg is not None else load_config()
-    if egress.machine_locked() or compliance_mode(cfg) != "off":
+    if compliance_mode(cfg) != "off":
         return True
     copilot = cfg.get("copilot")
     return isinstance(copilot, dict) and copilot.get("location") == "this_computer_only"

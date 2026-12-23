@@ -23,7 +23,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "agent/egress.h"
 #include "agent/http.h"
 #include "security/integrity.h"
 #include "security/mldsa65.h"
@@ -914,7 +913,6 @@ struct Updater::Impl {
             error = "could not create temporary update download";
             return false;
         }
-        if (!agent::egress_allowed(manifest.url)) { error = agent::kEgressBlocked; return false; }
 #if defined(_WIN32)
         // WinHTTP streaming implementation is kept local so an installer-sized
         // artifact is never accumulated in memory by agent::http_get.
@@ -1050,10 +1048,6 @@ struct Updater::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             version = currentVersion;
             executable = executablePath;
-        }
-        if (!agent::egress_allowed(manifestUrl())) {
-            setStatus(State::Idle, nullptr, agent::kEgressBlocked);
-            return true;
         }
         const auto response = agent::http_get(manifestUrl(), {}, 8000);
         if (response.status == 404) {

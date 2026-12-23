@@ -3,7 +3,7 @@
 thread_spec, standard_section, datasheet_fetch.
 
 No network: every network-capable path (material_lookup's web_search fallback,
-datasheet_fetch's http(s) branch) is either not exercised or force-offlined via a test
+datasheet_fetch's http(s) branch) is either not exercised or replaced via a test
 seam. Runnable via ``pytest``, matching the convention in
 ``services/research/test_research.py``.
 """
@@ -19,9 +19,8 @@ from services.research.eng_calc import check_stress
 from services.research.unit_convert import normalizer_source
 from services.net import safe_http
 
-# Submodule object (not the package-level re-export) so we can monkeypatch its
-# module-bound ``is_offline`` name — same pattern as test_research.py's _OfflineToggle.
-material_lookup_mod = importlib.import_module("services.research.material_lookup")
+# Submodule objects (not the package-level re-exports) so we can monkeypatch their names.
+web_search_mod = importlib.import_module("services.research.web_search")
 datasheet_fetch_mod = importlib.import_module("services.research.datasheet_fetch")
 
 
@@ -170,10 +169,9 @@ def test_material_lookup_empty_query():
     assert out["reason"] == "bad_query"
 
 
-def test_material_lookup_miss_degrades_offline(monkeypatch):
-    # Force the module's bound is_offline() True so an unknown material never reaches
-    # web_search (keeps this test offline regardless of the ambient network state).
-    monkeypatch.setattr(material_lookup_mod, "is_offline", lambda: True)
+def test_material_lookup_miss_without_a_connection(monkeypatch):
+    monkeypatch.setattr(web_search_mod, "web_search",
+                        lambda *_a, **_k: {"ok": False, "reason": "network", "hint": "no connection"})
     out = research.material_lookup("unobtanium_xyz")
     assert out["ok"] is False
 

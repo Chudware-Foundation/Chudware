@@ -73,7 +73,7 @@ def harness_context_block() -> str:
 - Units: millimeters unless the user says otherwise.
 - Tools: MCP tool families (cad, ecad, cam, sim, plm, …). Call real tools — never invent measurements.
 - Verify-before-done: after mutations run describe_part / measure / verify_battery / check_sketch as appropriate.
-- Project memory: durable notes under the PLM project `.plm/memory.db` (token-budgeted recall each turn).
+- Project memory: durable notes kept per project (token-budgeted recall each turn).
 - Roles: specialized YAML cards (see the role catalog). `delegate(role, brief, budget_tokens)` spawns a subagent — nesting capped by agent.max_subagent_depth.
 - Ledger / mission: dimensions and decisions go to the ledger with provenance — never recall a number without a driver.
 - Docs: user/GUI-owned docs are sacred; agent-minted docs can be cleaned up. Prefer editing the active part.

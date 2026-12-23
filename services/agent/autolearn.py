@@ -108,9 +108,7 @@ def maybe_capture_after_turn(
             f"{_CAPTURE_SUMMARY_PREFIX} After {tool_calls} tool call(s) "
             f"(stop={stop or 'n/a'}): {summary or req_snip or 'turn completed'}."
         )
-        mid = _pm.remember(
-            root, body, kind="auto_learn", source="autolearn", importance=0.4
-        )
+        mid = _pm.remember(root, body, source="autolearn", importance=0.4)
         out = {"ok": True, "skipped": False, "memory_id": mid, "tool_calls": tool_calls}
         return out
     except Exception as exc:  # noqa: BLE001 — never break the turn
