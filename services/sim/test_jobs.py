@@ -386,7 +386,7 @@ def test_openfoam_job_drops_the_overlay_it_does_not_report(tmp_path, geometry, m
     overlay.write_bytes(b"mesh")
     monkeypatch.setattr(openfoam, "run_openfoam_tunnel", lambda *_a, **_k: SimpleNamespace(
         diverged=False, steps_run=3, solver_notes=[], overlay_path=str(overlay),
-        cells=10, steady=True, turbulence="kOmegaSST",
+        cells=10, steady=True, settled=True, turbulence="kOmegaSST",
         **dict.fromkeys(J._FOAM_SCALARS, 1.0)))
     out = J._stage_openfoam_tunnel({"stl_path": str(geometry), "speed_mps": 10.0},
                                    lambda _event: None)
@@ -407,8 +407,8 @@ def test_openfoam_job_keeps_the_overlay_and_direction_for_the_panel(tmp_path, ge
         seen.update(kwargs)
         return SimpleNamespace(**{
             **dict.fromkeys((*J._FOAM_SCALARS, "cp_min", "cp_max"), 1.0),
-            "diverged": False, "steps_run": 3, "cells": 9, "steady": True, "turbulence": "sst", "solver_notes": [], "converged": True,
-            "reynolds_note": "Re 1", "overlay_path": str(overlay), "scalar_fields": ["pressure_cp"]})
+            "diverged": False, "steps_run": 3, "cells": 9, "steady": True, "turbulence": "sst", "solver_notes": [], "converged": False,
+            "settled": False, "reynolds_note": "Not settled", "overlay_path": str(overlay), "scalar_fields": ["pressure_cp"]})
 
     monkeypatch.setattr(openfoam, "run_openfoam_tunnel", run)
     out = J._stage_openfoam_tunnel(
@@ -416,7 +416,8 @@ def test_openfoam_job_keeps_the_overlay_and_direction_for_the_panel(tmp_path, ge
          "overlay": True}, lambda _event: None)
     assert seen["direction"] == (0.0, 1.0, 0.0) and seen["sideslip_deg"] == 3.0
     assert out["overlay_aicm"] == str(overlay) and overlay.exists()
-    assert out["converged"] is True and out["frontal_area_mm2"] == 1.0
+    assert out["settled"] is False and out["converged"] is False
+    assert out["reynolds_note"] == "Not settled" and out["frontal_area_mm2"] == 1.0
 
 
 def test_openfoam_job_runs_the_requested_fluid(geometry, monkeypatch):
