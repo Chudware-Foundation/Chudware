@@ -39,7 +39,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  WINDOWS_SUITES: sim,platform,mesh_fea,geom
+  # Every suite in scripts/test_suites.json.
+  WINDOWS_SUITES: geom,sketch,drawing,assembly,mesh_fea,sim,topopt,cam_mfg,ecad,formats,agent,parts,platform,render,gui,infra
   # Match release.yml for pinned source trees below the runner work directory.
   GIT_CONFIG_COUNT: '1'
   GIT_CONFIG_KEY_0: core.longpaths

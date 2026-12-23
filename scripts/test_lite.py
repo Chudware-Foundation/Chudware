@@ -943,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
                 timings[test] = elapsed
             if test is not None and result == 'PASS':
                 for line in output.splitlines():
-                    if line.startswith('SKIPPED ['):
+                    if line.startswith('SKIPPED [') or re.search(r'\b\d+ (passed|skipped)\b.* in \d', line):
                         print(f'  {line}', flush=True)
     print('\nSuite                                      Result       Seconds')
     for label, result, elapsed, reason in records:
