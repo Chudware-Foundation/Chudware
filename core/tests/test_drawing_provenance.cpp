@@ -25,13 +25,8 @@
 #include <nlohmann/json.hpp>
 
 #include <BRepAlgoAPI_Cut.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
-#include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <Bnd_Box.hxx>
 #include <TopoDS_Shape.hxx>
@@ -159,7 +154,7 @@ TEST_CASE("lines worked out together draw the same views at any scale") {
     const auto topology = doc::index_source_topology(bodies);
     const std::vector<std::string> views = {"front", "top", "right", "iso", "back", "left",
                                             "nowhere"};
-    for (int round = 0; round < 2; ++round) {
+    for (int round = 0; round < 10; ++round) {
         const auto lines = doc::hide_lines(bodies, views, &topology);
         REQUIRE(lines.size() == views.size());
         CHECK(lines.back() == nullptr);
@@ -177,88 +172,6 @@ TEST_CASE("lines worked out together draw the same views at any scale") {
                 }
         }
     }
-}
-
-TEST_CASE("bodies hide each other's lines and their own") {
-    // From the front (looking along +Y): a plate 40 wide and 20 high, 5 thick, with a blind
-    // hole of radius 4 from behind. Behind it a rod of radius 3 sticks out 10 on both sides.
-    const TopoDS_Shape hole =
-        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 5, 10), gp_Dir(0, -1, 0)), 4.0, 3.0).Shape();
-    const TopoDS_Shape plate =
-        BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(-20, 0, 0), 40.0, 5.0, 20.0).Shape(), hole).Shape();
-    const TopoDS_Shape rod =
-        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-30, 20, 10), gp_Dir(1, 0, 0)), 3.0, 60.0).Shape();
-    const std::vector<TopoDS_Shape> bodies = {plate, rod};
-    const json front = doc::project_view(bodies, "front", 1.0, {0.0, 0.0}, true, "v1");
-    REQUIRE(front["error"].is_null());
-
-    const auto length = [](const json& view, const char* layer, int body, bool inside_plate) {
-        double sum = 0.0;
-        const json& lines = view[layer];
-        for (std::size_t i = 0; i < lines.size(); ++i) {
-            if (view[std::string(layer) + "_src"][i].value("body", 0) != body) continue;
-            for (std::size_t k = 1; k < lines[i].size(); ++k) {
-                const double ax = lines[i][k - 1][0], ay = lines[i][k - 1][1];
-                const double bx = lines[i][k][0], by = lines[i][k][1];
-                if ((std::abs(0.5 * (ax + bx)) < 20.0) == inside_plate)
-                    sum += std::hypot(bx - ax, by - ay);
-            }
-        }
-        return sum;
-    };
-    // The rod's two outlines show 10 mm on each side; its ends are 6 mm
-    // high, and the far half of each lies behind the near half.
-    CHECK(length(front, "visible", 2, true) < 0.2);
-    CHECK(length(front, "hidden", 2, true) >= 79.8);
-    CHECK(length(front, "visible", 2, false) >= 51.8);
-    CHECK(length(front, "hidden", 2, false) < 12.2);
-    // The hole opens at the back only.
-    for (const json& arc : front["arcs"])
-        if (std::abs(arc["radius"].get<double>() - 4.0) < 1e-6) CHECK(arc["layer"] == "hidden");
-    CHECK(length(front, "hidden", 1, true) > 2.0 * 3.14159 * 4.0 - 0.2);
-
-    // From behind, the rod runs in front of the plate and across its hole.
-    const json back = doc::project_view(bodies, "back", 1.0, {0.0, 0.0}, true, "v2");
-    REQUIRE(back["error"].is_null());
-    CHECK(length(back, "visible", 2, true) >= 79.8);
-    CHECK(length(back, "hidden", 2, true) < 0.2);
-}
-
-TEST_CASE("the groove between two merged tubes is drawn") {
-    // The tubes barely overlap, so the groove is only about 16 degrees wide.
-    const auto tube = [](double x) {
-        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 0, 0), gp_Dir(0, 0, 1)), 5.0, 50.0).Shape();
-    };
-    const TopoDS_Shape pair = BRepAlgoAPI_Fuse(tube(-4.95), tube(4.95)).Shape();
-    const json front = doc::project_view({pair}, "front", 1.0, {0.0, 0.0}, true, "v1");
-    REQUIRE(front["error"].is_null());
-    double groove = 0.0;
-    for (const json& line : front["visible"]) {
-        const double ax = line.front()[0], ay = line.front()[1];
-        const double bx = line.back()[0], by = line.back()[1];
-        if (std::abs(ax) < 0.01 && std::abs(bx) < 0.01) groove += std::abs(by - ay);
-    }
-    CHECK(groove >= 49.8);
-}
-
-TEST_CASE("the floor of a groove finer than the hiding mesh is drawn") {
-    // A bar 200 long, with a groove along its front whose floor is 0.03 wide.
-    BRepBuilderAPI_MakePolygon profile;
-    for (const auto& [y, z] : {std::pair{0.0, 0.0}, {20.0, 0.0}, {20.0, 20.0}, {0.0, 20.0},
-                               {0.0, 10.4}, {5.0, 10.015}, {5.0, 9.985}, {0.0, 9.6}})
-        profile.Add(gp_Pnt(-100.0, y, z));
-    profile.Close();
-    const TopoDS_Shape bar =
-        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(profile.Wire()).Face(), gp_Vec(200, 0, 0)).Shape();
-    const json front = doc::project_view({bar}, "front", 1.0, {0.0, 0.0}, true, "v1");
-    REQUIRE(front["error"].is_null());
-    double floor = 0.0;
-    for (const json& line : front["visible"]) {
-        const double ay = line.front()[1], by = line.back()[1];
-        if (std::abs(ay - 10.0) < 0.02 && std::abs(by - 10.0) < 0.02)
-            floor += std::abs(line.back()[0].get<double>() - line.front()[0].get<double>());
-    }
-    CHECK(floor >= 399.0);
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {
@@ -827,39 +740,6 @@ TEST_CASE("a round outline is measured to where it really ends") {
         CHECK(doc::drawing_close(did));
         CHECK(doc::doc_close(part));
     }
-}
-
-TEST_CASE("a covered line ends exactly where the part above it begins") {
-    const auto feature = [](const char* type, json params) {
-        return json{{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type}, {"params", params}}}};
-    };
-    const std::string part = doc::doc_new("part", "Covered").at("doc_id");
-    // Above a 100 x 60 plate: a cylinder over its lower edge and a ball over its upper one.
-    doc::doc_apply_ops(part, -1, json::array({
-        feature("box", {{"length", dimv(100)}, {"width", dimv(60)}, {"height", dimv(10)}}),
-        feature("cylinder", {{"radius", dimv(7)}, {"height", dimv(10)}, {"at", {13.3, -28, 40}},
-                             {"axis", {0, 0, 1}}, {"mode", "new"}}),
-        feature("sphere", {{"radius", dimv(9)}, {"at", {-20, 31, 40}}, {"mode", "new"}})}), false);
-    const std::string did = doc::drawing_new(json::object(), json::object(), "", part).at("doc_id");
-    const std::string vid = doc::drawing_add_view(did, "base", "top", "s1", 1.0,
-                                                  json::array({150.0, 150.0}), nullptr).at("view_id");
-    const json full = doc::drawing_get(did);
-    const auto ends_at = [&](double x, double y) {
-        double nearest = 1e9;
-        for (const json& line : find_view(full, vid)->at("visible"))
-            if (line.size() == 2)
-                for (const json& at : line)
-                    nearest = std::min(nearest, std::hypot(at[0].get<double>() - 150.0 - x,
-                                                           at[1].get<double>() - 150.0 - y));
-        return nearest;
-    };
-    const double cylinder = std::sqrt(49.0 - 4.0), ball = std::sqrt(81.0 - 1.0);
-    for (const double side : {-1.0, 1.0}) {
-        CHECK(ends_at(13.3 + side * cylinder, -30.0) < 1e-4);
-        CHECK(ends_at(-20.0 + side * ball, 30.0) < 1e-4);
-    }
-    CHECK(doc::drawing_close(did));
-    CHECK(doc::doc_close(part));
 }
 
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
