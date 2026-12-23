@@ -262,6 +262,7 @@ void SimClient::startCancelLocked(bool allowSettled) {
         curJobId_.empty() || cancelRequested_.exchange(true))
         return;
 
+    if (openfoamJob_) return;  // runOpenfoam sees cancelRequested_ and stops the job itself
     cancelInFlight_ = true;
     const std::string jobId = curJobId_;
     try {
@@ -305,8 +306,8 @@ nlohmann::json SimClient::caps() {
         std::lock_guard<std::mutex> lk(capsMtx_);
         return capsCache_;
     }
-    // The Python simulation child was retired. Every method launched by this client now routes
-    // through routeSimToCpp, whose STL-shaped flow implementation is explicitly LBM-only.
+    // The Python simulation child was retired. Every heat-transfer method launched by this client
+    // routes through routeSimToCpp, which has no OpenFOAM.
     // Calling the old Python sim_caps here cannot work: ensureStarted() marks the synthetic C++
     // backend ready but deliberately creates no stdio pipe for non-routed methods. Report the
     // capability of the route we actually own instead of caching a failed probe forever.
@@ -319,7 +320,7 @@ nlohmann::json SimClient::caps() {
         {"openfoam", false},
         {"openfoam_kind", ""},
         {"openfoam_version", ""},
-        {"note", "The desktop C++ flow backend supports LBM; OpenFOAM is not routed by SimClient."},
+        {"note", "Heat transfer on OpenFOAM is not routed by SimClient."},
     };
     capsQueried_ = true;
     return capsCache_;
@@ -361,6 +362,42 @@ void SimClient::recordIterationLocked(SimIteration it) {
     }
     iterations_.push_back(std::move(it));
     iterationRevision_.fetch_add(1);
+}
+
+bool SimClient::runOpenfoam(const nlohmann::json& params, nlohmann::json& result, std::string& err,
+                            const WorkerClient::EventFn& onEvent) {
+    if (!engine::call("sim_openfoam_start", params, result, err, 60000)) return false;
+    if (!result.value("ok", false)) return true;  // a refusal, with its reason
+    const nlohmann::json job = {{"job_id", result.value("job_id", std::string())}};
+    for (int lost = 0; lost < 30;) {
+        for (int i = 0; i < 10 && !cancelRequested_.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        nlohmann::json st;
+        if (cancelRequested_.load()) {
+            if (!engine::call("sim_openfoam_cancel", job, st, err, 20000)) return false;
+            if (st.value("ok", false))
+                result = {{"cancelled", true}, {"message", "cancelled"}};
+            else
+                result = {{"ok", false}, {"error", "OpenFOAM could not be stopped: " +
+                                                       st.value("error", std::string("no reason given"))}};
+            return true;
+        }
+        // The job outlives a restart of the services worker: give it 30 polls to come back.
+        if (!engine::call("sim_openfoam_status", job, st, err, 15000)) { ++lost; continue; }
+        lost = 0;
+        const std::string state = st.value("state", std::string("failed"));
+        if (state == "done") {
+            result = st["result"];
+            return true;
+        }
+        if (state == "failed" || state == "cancelled") {
+            result = {{"ok", false}, {"cancelled", state == "cancelled"},
+                      {"error", st.value("error", std::string("the OpenFOAM run was stopped"))}};
+            return true;
+        }
+        onEvent(st);
+    }
+    return false;
 }
 
 bool SimClient::launch(const std::string& method, nlohmann::json params,
@@ -480,10 +517,11 @@ bool SimClient::launch(const std::string& method, nlohmann::json params,
         params["study"]["job_id"] = curJobId_;
     else
         params["job_id"] = curJobId_;
+    openfoamJob_ = method == "sim_run_flow" && params.value("solver", std::string()) == "openfoam";
 
     try {
         launchThread_ = std::thread(
-            [this, method, params = std::move(params)]() mutable {
+            [this, method, openfoam = openfoamJob_, params = std::move(params)]() mutable {
                 WorkerClient::EventFn onEvent = [this](const nlohmann::json& d) {
                     // Legacy sim_progress and native sim.progress both map onto SimProgress;
                     // anything else the stream carries is not progress and is not queued.
@@ -521,7 +559,8 @@ bool SimClient::launch(const std::string& method, nlohmann::json params,
                     // silent), so it waits without a transport deadline instead of abandoning
                     // a still-running solve at the hour mark.
                     const int timeoutMs = method == "sim_run_topology" ? -1 : 3'600'000;
-                    ok = worker_.call(method, params, result, err, timeoutMs, onEvent);
+                    ok = openfoam ? runOpenfoam(params, result, err, onEvent)
+                                  : worker_.call(method, params, result, err, timeoutMs, onEvent);
                 } catch (const std::exception& ex) {
                     err = ex.what();
                 } catch (...) {

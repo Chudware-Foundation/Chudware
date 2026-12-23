@@ -19,7 +19,7 @@
 4. Steady and transient thermal use the real mesh with °C temperature faces,
    W/m² flux and W/(m²·K) convection. Steady needs a temperature/convection datum;
    schedules require transient. Flux-only transient heat-up is valid.
-5. CFD uses m/s and air|water; LBM is trends only. Motion uses degrees/mm and
+5. CFD uses m/s and air|water; run_cfd_flow stops at Reynolds number 1000. Motion uses degrees/mm and
    `stop`+`steps>=2`. EM uses GHz/mm (antenna APIs use Hz) and needs `em_status`
    before openEMS.
 
