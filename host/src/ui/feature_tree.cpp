@@ -968,10 +968,14 @@ static void applyNestedMaterialOnDisk(AppState& st, const std::string& absPath,
     if (!st.worker.call("doc_save",
             nlohmann::json{{"doc_id", did}, {"path", absPath}}, saveRes, err) ||
         saveRes.contains("code")) {
-        const std::string msg = saveRes.contains("code")
-            ? saveRes.value("message", std::string("save failed")) : err;
+        const std::string code = saveRes.contains("code")
+            ? saveRes.value("code", std::string()) : std::string();
+        const std::string msg = code.empty() ? err : saveRes.value("message", code);
         st.addLog("[material] save component failed: " + msg);
-        st.toast(ui::ToastLevel::Error, "Assign Material: save failed");
+        // The part is open in another tab or in a copilot chat, and that document owns the file.
+        st.toast(ui::ToastLevel::Error, code == "path_bound_to_other_doc"
+            ? "Assign Material: this part is already open. Assign it in the open part, or close the part first."
+            : "Assign Material: save failed");
         nlohmann::json cl; std::string cerr;
         st.worker.call("doc_close", nlohmann::json{{"doc_id", did}}, cl, cerr);
         return;

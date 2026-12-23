@@ -3249,8 +3249,11 @@ void AppState::exitComponentEdit() {
         rpc.call("doc_save", nlohmann::json{{"doc_id", componentDocId}, {"path", sourcePath}},
                  [this, switchBack, componentDocId](const core::RpcResult& r) {
                      --rebuildsInFlight;
-                     if (!r.ok) {
-                         addLog("[asm] exit-edit: component save failed: " + r.err);
+                     // The engine reports a refused save as a result with a code.
+                     const std::string code = r.result.is_object()
+                         ? r.result.value("code", std::string()) : std::string();
+                     if (!r.ok || !code.empty()) {
+                         addLog("[asm] exit-edit: component save failed: " + (r.ok ? code : r.err));
                          toast(ui::ToastLevel::Warn, "Component didn't save");
                      } else {
                          addLog("[asm] exit-edit: component saved (" + componentDocId + ")");
