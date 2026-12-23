@@ -30,6 +30,11 @@
 
 namespace ui {
 namespace kit {
+namespace detail {   // kit.cpp
+float placeOnLine(float width);
+std::string wrapWords(const char* text, float maxW);
+}
+
 namespace {
 
 // ---- ratios (never sizes) -----------------------------------------------------------------------
@@ -37,6 +42,7 @@ constexpr float kTooltipWrapEm   = 26.0f;  // same measure as kit.cpp's tooltips
 constexpr float kPaneLabelFrac   = 0.48f;  // value column starts this far across the pane...
 constexpr float kPaneLabelMaxMul = 1.6f;   // ...but never more than 1.6 pmLabelCol() in
 constexpr float kMinValueFrames  = 4.0f;   // inline needs >= 4 frame heights of value width
+constexpr float kTextNeedEm      = 14.0f;  // a text field asks for at most this much value width
 constexpr float kLabelInkA       = 0.85f;  // field label = current ink, slightly secondary
 constexpr float kUnitInkA        = 0.62f;  // unit suffix / disabled caption = dim ink
 constexpr float kDisabledA       = 0.55f;
@@ -480,6 +486,15 @@ double clampNoted(double v, const FieldOpts& o, EditState& fs) {
     return v;
 }
 
+// Paragraphs and native JSON need a readable line. A single line asks for the width of its own text,
+// so a name (or the hint of an empty field) moves below its label instead of being cut short.
+float textNeed(const char* text, const FieldOpts& o) {
+    if (o.lines > 1) return ImGui::GetFontSize() * 16.0f;
+    if (!text || !text[0]) return 0.0f;
+    return ImMin(ImGui::CalcTextSize(text).x + ImGui::GetStyle().FramePadding.x * 2.0f,
+                 ImGui::GetFontSize() * kTextNeedEm);
+}
+
 // ---- text-mode numeric cell ------------------------------------------------------------------------
 enum class Cell { None, Value, Empty, Invalid };
 
@@ -536,9 +551,11 @@ Cell numberCell(const char* cid, const char* hint, double disp, bool has, bool i
     const ImGuiInputTextFlags flags =
         (integer ? ImGuiInputTextFlags_CharsDecimal : ImGuiInputTextFlags_CharsScientific) |
         ImGuiInputTextFlags_AutoSelectAll;
-    inputString(cid, hint, &s.text, flags);
+    const std::string shownHint = elide(hint, ImMax(width - preW - pad.x * 2.0f, ui::metrics::stroke(1.0f)));
+    inputString(cid, hint ? shownHint.c_str() : nullptr, &s.text, flags);
     if (paint) ImGui::PopStyleColor();
     if (preW > 0.0f) ImGui::PopStyleVar();
+    if (hint && s.text.empty() && shownHint != hint) itemTooltip(hint);
     focusRing();
 
     const ImVec2 a  = ImGui::GetItemRectMin();
@@ -555,6 +572,11 @@ Cell numberCell(const char* cid, const char* hint, double disp, bool has, bool i
         float       tw    = ImGui::CalcTextSize(shown.c_str()).x;
         if (tw > inR - inL) {   // grouping does not fit: the compact draft text instead
             shown = s.text;
+            tw    = ImGui::CalcTextSize(shown.c_str()).x;
+        }
+        if (tw > inR - inL) {   // still too long: a shortened number, all of it on hover
+            if (ImGui::IsItemHovered()) tooltip(shown.c_str());
+            shown = elide(shown.c_str(), inR - inL);
             tw    = ImGui::CalcTextSize(shown.c_str()).x;
         }
         const float x = tw <= inR - inL ? inR - tw : inL;
@@ -581,22 +603,45 @@ const float* axisRole(int axis) {
 }
 
 // ---- text cell (string draft) ---------------------------------------------------------------------
-// Returns true when the text committed; the committed text is the state's draft.
+// Returns true when the text committed; the committed text is the state's draft. At rest a text too
+// long for the box ends in "..." and shows in full on hover.
 bool textCell(const char* cid, const char* cur, float width, const FieldOpts& o,
               const std::string** committed) {
     const ImGuiID gid = ImGui::GetID(cid);
     EditState&    s   = stateFor(gid);
-    if (ImGui::GetActiveID() != gid) s.text.assign(cur ? cur : "");
+    const bool    active = ImGui::GetActiveID() == gid;
+    if (!active) s.text.assign(cur ? cur : "");
+    bool cut = false;
     if (o.lines > 1) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const float h = ImGui::GetTextLineHeight() * (float)o.lines + st.FramePadding.y * 2.0f;
         inputStringMultiline(cid, &s.text, ImVec2(width, h));
     } else {
+        const ImVec2 pad  = ImGui::GetStyle().FramePadding;
+        const float  room = ImMax(width - pad.x * 2.0f, ui::metrics::stroke(1.0f));
+        const ImU32  ink  = inkU32();
+        const std::string shown = elide(s.text.c_str(), room);
+        const std::string hint  = elide(o.hint, room);
+        cut = !active && shown != s.text;
+        if (cut) ImGui::PushStyleColor(ImGuiCol_Text, roleVec(palette.text, 0.0f));
         ImGui::SetNextItemWidth(width);
-        inputString(cid, o.hint, &s.text, 0);
+        inputString(cid, o.hint ? hint.c_str() : nullptr, &s.text, 0);
+        if (cut) {
+            ImGui::PopStyleColor();
+            const ImVec2 a = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddText(ImVec2(a.x + pad.x, a.y + pad.y), ink, shown.c_str());
+        } else if (s.text.empty() && o.hint && hint != o.hint) {
+            itemTooltip(o.hint);
+        }
     }
     focusRing();
-    valueTip(o);
+    if (cut) {
+        std::string both(cur ? cur : "");
+        if (!o.disabled && o.tip && o.tip[0]) both.append("\n\n").append(o.tip);
+        itemTooltip(both.c_str());
+    } else {
+        valueTip(o);
+    }
     if (!ImGui::IsItemDeactivated()) return false;
     if (std::strcmp(s.text.c_str(), cur ? cur : "") == 0) return false;
     *committed = &s.text;
@@ -996,17 +1041,17 @@ float fieldValueColumnX() {
 // ==================================================================================================
 namespace {
 
-// The disabled reason as one dim caption line starting at `x` (elided; full text on hover).
+// The disabled reason as a dim caption starting at `x`, wrapped before `right`.
 void disabledCaption(const char* reason, float x, float right) {
     if (!reason || !reason[0]) return;
     ImGui::SetCursorScreenPos(ImVec2(x, ImGui::GetCursorScreenPos().y));
-    const std::string shown = elide(reason, ImMax(right - x, ui::metrics::stroke(1.0f)));
     ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     ink.w *= kUnitInkA;
     ImGui::PushStyleColor(ImGuiCol_Text, ink);
-    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImMax(right - x, ui::metrics::stroke(1.0f)));
+    ImGui::TextUnformatted(reason);
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    if (shown != reason && ImGui::IsItemHovered()) tooltip(reason);
 }
 
 float beginField(const char* id, const char* label, const FieldOpts& o, const FieldKind& k) {
@@ -1161,14 +1206,15 @@ void fieldReadout(const char* id, const char* label, const char* value, const Fi
                   Tone valueTone) {
     const float       w = fieldBegin(id, label, o);
     const char*       v = value ? value : "";
-    const std::string shown = elide(v, w);
+    const std::string shown = detail::wrapWords(v, w);
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, valueTone == Tone::Neutral
                                              ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
                                              : toneVec(valueTone));
     ImGui::TextUnformatted(shown.c_str());
     ImGui::PopStyleColor();
-    if (!o.disabled && ImGui::IsItemHovered()) tooltip(shown != v ? v : o.tip);
+    const bool cut = shown.find("...") != std::string::npos && shown != v;
+    if (!o.disabled && ImGui::IsItemHovered()) tooltip(cut ? v : o.tip);
     fieldEnd();
 }
 
@@ -1177,7 +1223,7 @@ void fieldReadout(const char* id, const char* label, const char* value, const Fi
 // ==================================================================================================
 bool fieldNumber(const char* id, const char* label, double* v, const FieldOpts& o) {
     if (!v) return false;
-    const float  w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float  w   = beginField(id, label, o, FieldKind{true, textNeed(o.hint, o)});
     EditState&   fs  = fieldState();
     const bool   has = !o.present || *o.present;
     double       nd  = 0.0;
@@ -1219,6 +1265,22 @@ bool fieldNumber(const char* id, const char* label, double* v, const FieldOpts& 
     return committed;
 }
 
+bool numberInput(const char* id, double* v, float width, const char* tip, int sigFigs) {
+    if (!v) return false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, chipRound());
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, ui::metrics::stroke(1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, roleVec(palette.controlBorder));
+    double      nd = 0.0;
+    std::string bad;
+    const Cell  c  = numberCell(id, nullptr, *v, true, false, sigFigs, width, &nd, &bad);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    itemTooltip(tip);
+    if (c != Cell::Value || !std::isfinite(nd) || nd == *v) return false;
+    *v = nd;
+    return true;
+}
+
 bool fieldNumber(const char* id, const char* label, float* v, const FieldOpts& o) {
     if (!v) return false;
     double     t = (double)*v;
@@ -1229,7 +1291,7 @@ bool fieldNumber(const char* id, const char* label, float* v, const FieldOpts& o
 
 bool fieldInt(const char* id, const char* label, int* v, const FieldOpts& o) {
     if (!v) return false;
-    const float w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float w   = beginField(id, label, o, FieldKind{true, textNeed(o.hint, o)});
     EditState&  fs  = fieldState();
     const bool  has = !o.present || *o.present;
     double      nd  = 0.0;
@@ -1467,8 +1529,11 @@ bool fieldSlider(const char* id, const char* label, double* v, double lo, double
     char loTxt[64], hiTxt[64];
     std::snprintf(loTxt, sizeof(loTxt), "%.*f", dec, dlo);
     std::snprintf(hiTxt, sizeof(hiTxt), "%.*f", dec, dhi);
-    const float cellW = ImMax(ImMax(ImGui::CalcTextSize(loTxt).x, ImGui::CalcTextSize(hiTxt).x) +
-                                  st.FramePadding.x * 2.0f,
+    // The value itself can carry more digits than either end of the range.
+    const std::string now = groupedNumber(toDisp(*v, o), false, o.sigFigs);
+    const float cellW = ImMax(ImMax(ImMax(ImGui::CalcTextSize(loTxt).x, ImGui::CalcTextSize(hiTxt).x),
+                                    ImGui::CalcTextSize(now.c_str()).x) +
+                                  st.FramePadding.x * 2.0f + ui::metrics::stroke(1.0f),
                               h * kSliderCellMinFr);
 
     const float w = beginField(id, label, o, FieldKind{true, cellW + gap + h * kSliderTrackMinFr});
@@ -1603,7 +1668,7 @@ bool fieldSlider(const char* id, const char* label, float* v, float lo, float hi
 // ==================================================================================================
 bool fieldText(const char* id, const char* label, char* buf, std::size_t n, const FieldOpts& o) {
     if (!buf || n == 0) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, 0.0f});
+    const float        w   = beginField(id, label, o, FieldKind{true, ImMax(textNeed(buf, o), textNeed(o.hint, o))});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", buf, w, o, &txt);
     if (r) copyToBuf(*txt, buf, n);
@@ -1613,9 +1678,7 @@ bool fieldText(const char* id, const char* label, char* buf, std::size_t n, cons
 
 bool fieldText(const char* id, const char* label, std::string* v, const FieldOpts& o) {
     if (!v) return false;
-    // Paragraphs and native JSON need a readable line, not the scalar value column.
-    const float need = o.lines > 1 ? ImGui::GetFontSize() * 16.0f : 0.0f;
-    const float        w   = beginField(id, label, o, FieldKind{true, need});
+    const float        w   = beginField(id, label, o, FieldKind{true, ImMax(textNeed(v->c_str(), o), textNeed(o.hint, o))});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", v->c_str(), w, o, &txt);
     if (r) *v = *txt;
@@ -1681,6 +1744,11 @@ bool checkbox(const char* id, const char* label, bool* v, const char* tip, bool 
     const char*  lab = label ? label : "";
     const float box = ImGui::GetTextLineHeight();
     const float gap = ui::metrics::U(2.0f);
+    if (maxWidth <= 0.0f) {   // no width given: wrap where the window would cut the label off
+        const float need = box + (lab[0] ? gap + ImGui::CalcTextSize(lab).x : 0.0f);
+        const float room = detail::placeOnLine(need);
+        if (need > room) maxWidth = room;
+    }
     const float wrap = maxWidth > 0.0f ? ImMax(1.0f, maxWidth - box - gap) : 0.0f;
     const ImVec2 ts = ImGui::CalcTextSize(lab, nullptr, false, wrap);
     const float h = ImMax(ImGui::GetFrameHeight(), ts.y);
@@ -1809,6 +1877,46 @@ bool enumCombo(const char* id, int* sel, const char* const* items, int n, float 
     const bool changed = comboCore("##combo", sel, n, arrayItem, items, w, FieldOpts());
     ImGui::PopID();
     return changed;
+}
+
+void listPage(const char* id, int count, int* first, int* last, int perPage) {
+    ImGui::PushID(id);
+    ImGuiStorage* state = ImGui::GetStateStorage();
+    const ImGuiID pageId = ImGui::GetID("page"), countId = ImGui::GetID("count");
+    const int known    = state->GetInt(countId, -1);
+    const int lastPage = ImMax(0, (count - 1) / perPage);
+    int       page     = ImClamp(state->GetInt(pageId, 0), 0, lastPage);
+    if (known >= 0 && count > known) page = lastPage;
+    if (lastPage > 0) {
+        const int from = page * perPage;
+        dimText((std::to_string(from + 1) + " to " + std::to_string(ImMin(from + perPage, count)) +
+                 " of " + std::to_string(count)).c_str());
+        int turn = 0;
+        if (secondaryButton("Previous", page > 0, "This is the first page.")) turn = -1;
+        ImGui::SameLine();
+        if (secondaryButton("Next", page < lastPage, "This is the last page.")) turn = 1;
+        page += turn;
+    }
+    *first = page * perPage;
+    *last  = ImMin(*first + perPage, count);
+    state->SetInt(pageId, page);
+    state->SetInt(countId, count);
+    ImGui::PopID();
+}
+
+bool disclosure(const char* label, bool openAtFirst) {
+    const std::string full(label, ImGui::FindRenderedTextEnd(label));
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() -
+                       ImGui::GetStyle().FramePadding.x;
+    const std::string shown = elide(full.c_str(), ImMax(room, ui::metrics::stroke(1.0f)));
+    const bool open = ImGui::CollapsingHeader((shown + "###" + label).c_str(),
+                                              openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    [[maybe_unused]] ImGuiContext& g = *GImGui;
+    IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label,
+                                g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Openable |
+                                    (open ? ImGuiItemStatusFlags_Opened : 0));
+    if (shown != full) itemTooltip(full.c_str());
+    return open;
 }
 
 bool fieldCombo(const char* id, const char* label, int* sel, const std::vector<std::string>& items,

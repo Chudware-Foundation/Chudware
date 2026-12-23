@@ -1662,18 +1662,31 @@ AcisPayloads parse_acdsdata(const std::vector<dxf::Tag>& tags) {
     return out;
 }
 
-// Fold the native DWG reader's ACIS entities into the converted DXF: payloads by handle, and
-// any entity dwg2dxf dropped (LibreDWG skips SURFACE classes) is re-created as a stub entity
-// in the model space or block that owns it, on its layer.
+// Fold the native DWG reader's ACIS entities into the converted DXF: payloads by handle, any
+// entity dwg2dxf wrote as a proxy (LibreDWG 0.15 does that with LOFTEDSURFACE) gets its real
+// type back, and any it dropped is re-created as a stub entity in the model space or block
+// that owns it, on its layer.
 void merge_native_acis(const DwgNativeInfo& native, const std::vector<dxf::Tag>& tags,
                        std::vector<dxf::Entity>& entities, dxf::Blocks& blocks,
                        AcisPayloads& payloads, std::vector<std::string>& notes) {
+    auto hex_handle = [](std::uint64_t h) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(h));
+        return std::string(buf);
+    };
+    std::unordered_map<std::string, std::string> acis_types;  // entity handle -> type
+    for (const DwgAcisEntity& a : native.acis) acis_types[hex_handle(a.handle)] = a.type;
     std::set<std::string> present;
-    auto note_handles = [&present](const std::vector<dxf::Entity>& list) {
-        for (const dxf::Entity& e : list) present.insert(handle_key(dxf::get_s(e, 5)));
+    auto note_handles = [&](std::vector<dxf::Entity>& list) {
+        for (dxf::Entity& e : list) {
+            const std::string key = handle_key(dxf::get_s(e, 5));
+            present.insert(key);
+            if (e.type != "ACAD_PROXY_ENTITY") continue;
+            if (const auto t = acis_types.find(key); t != acis_types.end()) e.type = t->second;
+        }
     };
     note_handles(entities);
-    for (const auto& [name, block] : blocks) note_handles(block.entities);
+    for (auto& [name, block] : blocks) note_handles(block.entities);
 
     std::unordered_map<std::string, std::string> layer_names;   // LAYER handle -> name
     std::unordered_map<std::string, std::string> record_names;  // BLOCK_RECORD handle -> name
@@ -1681,11 +1694,6 @@ void merge_native_acis(const DwgNativeInfo& native, const std::vector<dxf::Tag>&
         if (t.type == "LAYER") layer_names[handle_key(dxf::get_s(t, 5))] = dxf::get_s(t, 2);
         if (t.type == "BLOCK_RECORD") record_names[handle_key(dxf::get_s(t, 5))] = dxf::get_s(t, 2);
     }
-    auto hex_handle = [](std::uint64_t h) {
-        char buf[24];
-        std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(h));
-        return std::string(buf);
-    };
     for (const DwgAcisEntity& a : native.acis) {
         const std::string key = hex_handle(a.handle);
         if (!a.data.empty()) payloads[key] = a.data;

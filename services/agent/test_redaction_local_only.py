@@ -25,7 +25,6 @@ def settings(monkeypatch):
     """The user's config.json, which the test may change while a chat is open."""
     current: dict = {}
     monkeypatch.setattr(config, "load_config", lambda *_a, **_k: dict(current))
-    monkeypatch.setattr(egress, "machine_locked", lambda: False)
     for name in ("OLLAMA_BASE_URL", "OLLAMA_HOST"):
         monkeypatch.delenv(name, raising=False)
     return current
@@ -45,18 +44,13 @@ def _proxied(client) -> bool:
     return client.kwargs["env"].get("HTTPS_PROXY") == egress.LOCAL_ONLY_ENV["HTTPS_PROXY"]
 
 
-@pytest.mark.parametrize("cfg, by_policy, words", [
-    (REDACT, False, ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
-                     "turn the setting off")),
-    ({}, True, ("Your organization", "nothing was sent", "Accounts")),
-])
-def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(
-        settings, monkeypatch, cfg, by_policy, words):
-    monkeypatch.setattr(egress, "machine_locked", lambda: by_policy)
-    settings.update(cfg, provider="anthropic", model="claude-opus-5-5")
+def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(settings):
+    settings.update(REDACT, provider="anthropic", model="claude-opus-5-5")
     with pytest.raises(ValueError) as refused:
         resolve_model_and_effort("make a bracket", {}, dict(settings), None)
-    assert all(word in str(refused.value) for word in words)
+    for words in ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
+                  "turn the setting off"):
+        assert words in str(refused.value)
 
 
 @pytest.mark.parametrize("mode", [REDACT, {"compliance_mode": "local_only"}])
@@ -237,6 +231,14 @@ def server(name, address, failing):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def handle(self):
+            # Stopping omp resets the connections it kept open. Reporting that from these daemon
+            # threads would write to stderr while Python exits, which ends it with a fatal error.
+            try:
+                super().handle()
+            except ConnectionError:
+                pass
+
         def log_message(self, *_args):
             pass
 
@@ -316,6 +318,47 @@ finally:
     host.shutdown()
 print(json.dumps({"hits": hits, "ok": result.get("ok"), "result": str(result)[:1500]}))
 '''
+
+
+# In place of the real runtime: the connections it keeps open, all reset when it is stopped.
+_STAND_IN_HOST = r'''
+import http.client, json, os, socket, struct, sys, time, types
+from pathlib import Path
+
+
+class OmpSessionHost:
+    def run_turn(self, _params, _emit):
+        models = json.loads((Path(os.environ["PI_CODING_AGENT_DIR"]) / "models.yml").read_text("utf-8"))
+        self.kept = []
+        for provider in models["providers"].values():
+            for _ in range(4):
+                connection = http.client.HTTPConnection(provider["baseUrl"].split("/")[2])
+                connection.request("POST", "/v1/chat/completions", b"{}")
+                connection.getresponse().read()
+                connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(
+                    "hh" if os.name == "nt" else "ii", 1, 0))  # close() sends a reset
+                self.kept.append(connection)
+        return {"ok": True}
+
+    def shutdown(self):
+        for connection in self.kept:
+            connection.close()
+        time.sleep(1)  # long enough for every server thread to say what it has to say
+
+
+sys.modules["services.agent.omp_host"] = types.SimpleNamespace(OmpSessionHost=OmpSessionHost)
+'''
+
+
+def test_the_stand_in_servers_say_nothing_when_the_runtime_is_stopped(tmp_path, monkeypatch):
+    """A server thread writing to stderr while the process exits ends it with 0xC0000409."""
+    pytest.importorskip("omp_rpc")
+    monkeypatch.setenv("CHUDWARE_OMP_TEST_BIN", sys.executable)  # never started
+    completed = _run_official(tmp_path, "off", _STAND_IN_HOST + _NETWORK_RUNNER, {
+        "LEAK_TEST_ROOT": str(tmp_path), "LEAK_TEST_PATH": "sharpshooter",
+        "PI_CODING_AGENT_DIR": str(tmp_path / "agent")})
+    assert json.loads(completed.stdout)["hits"] == {"local": 4, "cloud": 4}
+    assert completed.stderr == ""
 
 
 @pytest.mark.parametrize("path", ["fallback", "sharpshooter", "mnemopi", "image"])

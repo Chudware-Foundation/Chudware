@@ -1625,7 +1625,6 @@ def test_legacy_session_adapters_never_rewrite_online_omp_history(monkeypatch):
         }
 
     commands = SimpleNamespace(
-        _offline_enabled=lambda: False,
         compact_session=compact_session,
         shake_session=lambda *args, **kwargs: shake_calls.append((args, kwargs)),
     )

@@ -3,7 +3,7 @@
 thread_spec, standard_section, datasheet_fetch.
 
 No network: every network-capable path (material_lookup's web_search fallback,
-datasheet_fetch's http(s) branch) is either not exercised or force-offlined via a test
+datasheet_fetch's http(s) branch) is either not exercised or replaced via a test
 seam. Runnable via ``pytest``, matching the convention in
 ``services/research/test_research.py``.
 """
@@ -19,9 +19,8 @@ from services.research.eng_calc import check_stress
 from services.research.unit_convert import normalizer_source
 from services.net import safe_http
 
-# Submodule object (not the package-level re-export) so we can monkeypatch its
-# module-bound ``is_offline`` name — same pattern as test_research.py's _OfflineToggle.
-material_lookup_mod = importlib.import_module("services.research.material_lookup")
+# Submodule objects (not the package-level re-exports) so we can monkeypatch their names.
+web_search_mod = importlib.import_module("services.research.web_search")
 datasheet_fetch_mod = importlib.import_module("services.research.datasheet_fetch")
 
 
@@ -170,10 +169,9 @@ def test_material_lookup_empty_query():
     assert out["reason"] == "bad_query"
 
 
-def test_material_lookup_miss_degrades_offline(monkeypatch):
-    # Force the module's bound is_offline() True so an unknown material never reaches
-    # web_search (keeps this test offline regardless of the ambient network state).
-    monkeypatch.setattr(material_lookup_mod, "is_offline", lambda: True)
+def test_material_lookup_miss_without_a_connection(monkeypatch):
+    monkeypatch.setattr(web_search_mod, "web_search",
+                        lambda *_a, **_k: {"ok": False, "reason": "network", "hint": "no connection"})
     out = research.material_lookup("unobtanium_xyz")
     assert out["ok"] is False
 
@@ -207,11 +205,28 @@ def test_thread_spec_unc_quarter_20():
 
 def test_thread_spec_number_sizes_without_the_hash():
     # Read as 10 inch and 8 inch screws before. Majors: 0.060 + 0.013 n in.
-    for text, major in (("10-24", 0.190), ("8-32 UNC", 0.164), ("4-40", 0.112), ("4-48", 0.112), ("0-80", 0.060),
-                        ("12-24", 0.216), ("#10-24", 0.190), ("1-8", 1.0), ("1-12", 1.0), ("1/4-20", 0.25)):
+    for text, major in (("10-24", 0.190), ("8-32 UNC", 0.164), ("4-40", 0.112), ("0-80", 0.060),
+                        ("No. 10-32", 0.190), ("1-8", 1.0), ("1-12 UNF-2B", 1.0), ("1 1/4-7", 1.25),
+                        ("1-1/4-7 UNC", 1.25), ('1/4"-20', 0.25), ("3/8-16 UNC-2A", 0.375), ("12-24", 0.216)):
         assert research.thread_spec(text)["spec"]["major_in"] == major, text
-    for text in ("10-20", "20-20"):
+    assert research.thread_spec("M8x1.25-6H")["spec"]["pitch_mm"] == 1.25
+    assert research.thread_spec("M8-6g")["spec"]["pitch_mm"] == 1.25
+
+
+def test_thread_spec_refuses_what_cannot_be_a_thread():
+    for text in ("M8x5", "M8x20", "10-20", "20-20", "1/4-4", "0/1-20", "M0"):
         assert research.thread_spec(text)["ok"] is False, text
+
+
+def test_thread_stress_areas_against_published_tables():
+    # Shigley Tables 8-1 and 8-2 (ISO 898-1 and ASME B1.1 values).
+    for text, area in (("M3", 5.03), ("M5", 14.2), ("M8", 36.6), ("M10", 58.0), ("M12", 84.3), ("M16", 157),
+                       ("M20", 245), ("M24", 353), ("M30", 561), ("M36", 817), ("M10x1.25", 61.2), ("M20x1.5", 272)):
+        assert abs(research.thread_spec(text)["spec"]["tensile_stress_area_mm2"] / area - 1) < 0.005, text
+    for text, area in (("#4-40", 0.00604), ("#10-24", 0.0175), ("#10-32", 0.0200), ("1/4-20", 0.0318), ("1/4-28", 0.0364),
+                       ("3/8-16", 0.0775), ("1/2-13", 0.1419), ("5/8-11", 0.226), ("3/4-10", 0.334), ("7/8-9", 0.462),
+                       ("1-8", 0.606), ("1-12", 0.663), ("9/16-12", 0.182)):
+        assert abs(research.thread_spec(text)["spec"]["tensile_stress_area_in2"] / area - 1) < 0.005, text
 
 
 def test_thread_spec_garbage():

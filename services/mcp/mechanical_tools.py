@@ -135,15 +135,16 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         pitch_diameter: float,
         J: float,
         I: float,
-        Ko: float = 1.0,
-        Kv: float = 1.0,
-        Ks: float = 1.0,
-        Km: float = 1.0,
-        KB: float = 1.0,
-        Cf: float = 1.0,
+        Ko: Optional[float] = None,
+        Kv: Optional[float] = None,
+        Ks: Optional[float] = None,
+        Km: Optional[float] = None,
+        KB: Optional[float] = None,
+        Cf: Optional[float] = None,
         Cp: float = 191.0,
         allowable_bending_stress: Optional[float] = None,
         allowable_contact_stress: Optional[float] = None,
+        mate_teeth: Optional[int] = None,
     ) -> str:
         """AGMA spur-gear tooth bending and contact (pitting) stress check.
 
@@ -157,18 +158,26 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
             pitch_diameter: Pitch diameter of the pinion, mm.
             J: Bending-strength geometry factor (AGMA 908; supply from charts or textbook).
             I: Contact-strength geometry factor (AGMA 908; supply from charts or textbook).
-            Ko: Overload factor (>=1.0; default 1.0 = smooth power source).
+            Ko, Kv, Ks, Km, KB, Cf: load factors. One left out counts as 1.0, the best case, and
+                is named in notes; give at least Kv and Km for a real pair.
+            Ko: Overload factor (>=1.0; 1.0 = smooth power source).
             Kv: Dynamic factor (>=1.0; accounts for pitch-line velocity error).
-            Ks: Size factor (default 1.0; enter from AGMA table for large gears).
-            Km: Load-distribution factor (>=1.0; default 1.0 for narrow, well-aligned).
-            KB: Rim-thickness factor (bending equation only; default 1.0 = solid gear).
-            Cf: Surface condition factor (contact equation only; default 1.0 normal finish).
+            Ks: Size factor (enter from AGMA table for large gears).
+            Km: Load-distribution factor (>=1.0; 1.0 only for narrow, well-aligned gears).
+            KB: Rim-thickness factor (>=1.0, bending equation only; 1.0 = solid gear).
+            Cf: Surface condition factor (contact equation only; 1.0 normal finish).
             Cp: Elastic coefficient, MPa^0.5 (default 191.0 = steel/steel, Shigley's Table 14-8).
             allowable_bending_stress: S_t (MPa) -- optional. Required for SF_bending.
             allowable_contact_stress: S_c (MPa) -- optional. Required for SF_contact.
+            mate_teeth: Teeth of the larger gear -- optional. Adds contact_ratio and
+                min_pinion_teeth (fewer and the teeth interfere) for standard 20 degree
+                full-depth teeth; without it notes say the mesh is not checked.
 
-        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact, disclaimer}.
-        SF values are null when allowable stresses are not supplied.
+        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact,
+        SF_contact_load, contact_ratio, min_pinion_teeth, notes, disclaimer}. Read notes: they
+        name interference and what is not checked (scuffing, lubricant film). SF values are null when allowable stresses are not
+        supplied. SF_contact compares stresses; SF_contact_load, its square, is the margin on load
+        and is the one to compare with SF_bending.
 
         Reference: Budynas & Nisbett, Shigley's Mechanical Engineering Design, 10th ed., Ch. 14.
         AGMA 2001-D04 (formulas are publicly described in open textbooks; this is a clean-room
@@ -185,6 +194,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                 "Ko": Ko, "Kv": Kv, "Ks": Ks, "Km": Km, "KB": KB, "Cf": Cf, "Cp": Cp,
                 "allowable_bending_stress": allowable_bending_stress,
                 "allowable_contact_stress": allowable_contact_stress,
+                "mate_teeth": mate_teeth,
             }))
         except Exception as e:
             return _err(e)
@@ -223,8 +233,9 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                 Y are then computed from Fa/C0 (ISO 281).
 
         Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, X, Y, load_basis, p_exponent,
-                      bearing_designation, disclaimer}. load_basis says how the axial load was
-        counted; P_equiv_N is never less than Fr.
+                      bearing_designation, static_safety_factor, notes, disclaimer}. load_basis
+        says how the axial load was counted; P_equiv_N is never less than Fr. static_safety_factor
+        (C0 over the static load) is null without C0; notes say what was not checked.
 
         Reference: ISO 281:2007 (life equation); Shigley's Mechanical Engineering Design,
         10th ed., Ch. 11 (Budynas & Nisbett). Formula is published in open textbooks;

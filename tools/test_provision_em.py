@@ -1,145 +1,58 @@
-"""Deterministic offline tests for tools.provision_em (no network / no build).
-
-Monkeypatches the import probe and candidate interpreter list so present/absent
-cases are reproducible. Prints wall-times (no expected-time gating).
-"""
+"""tools.provision_em: pinned, without root and without touching a Python environment. Offline."""
 from __future__ import annotations
 
-import sys
-import time
-from pathlib import Path
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-_REPO = Path(__file__).resolve().parent.parent
-if str(_REPO) not in sys.path:
-    sys.path.insert(0, str(_REPO))
-
-from tools import provision_em as pe  # noqa: E402
+from tools import provision_em as pe
 
 
 @pytest.fixture
-def isolate(monkeypatch, tmp_path):
-    """Redirect prefix/src and neuter real import probes by default."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+def absent(monkeypatch, tmp_path):
     monkeypatch.setenv("CHUDWARE_OPENEMS", str(tmp_path / "openEMS"))
-    monkeypatch.delenv("CHUDWARE_PYTHON", raising=False)
-    monkeypatch.delenv("CHUDWARE_PYTHON", raising=False)
-    (tmp_path / "home").mkdir()
-    yield tmp_path
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(pe.sys, "platform", "linux")
+    return tmp_path
 
 
-def test_status_absent(isolate, monkeypatch):
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [Path("/no/such/python")])
-    monkeypatch.setattr(
-        pe, "_import_probe",
-        lambda py: (False, None, f"interpreter missing: {py}"),
-    )
-    t0 = time.perf_counter()
-    st = pe.status()
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_status_absent={dt:.4f}s")
-    assert st["tool"] == "openems"
-    assert st["installed"] is False
-    assert st["hint"]
-    assert "PyPI" in st["hint"] or "build" in st["hint"].lower()
+def test_absent_is_reported_and_exits_1(absent, capsys):
+    assert pe.main([]) == 1
+    assert '"installed": false' in capsys.readouterr().out
 
 
-def test_report_absent_exits_1(isolate, monkeypatch, capsys):
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [])
-    t0 = time.perf_counter()
-    rc = pe.report()
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_report_absent_exits_1={dt:.4f}s")
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "No openEMS" in out
+def _record(monkeypatch, head):
+    commands = []
+
+    def run(command, **_):
+        commands.append([str(part) for part in command])
+        return SimpleNamespace(stdout=head + "\n", returncode=0)
+    monkeypatch.setattr(pe.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(pe.subprocess, "run", run)
+    return commands
 
 
-def test_report_present_exits_0(isolate, monkeypatch, capsys):
-    fake_py = isolate / "venv" / "bin" / "python"
-    fake_py.parent.mkdir(parents=True)
-    fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
-    fake_py.chmod(0o755)
-
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [fake_py])
-    monkeypatch.setattr(
-        pe, "_import_probe",
-        lambda py: (True, "0.37.0-test", "openEMS + CSXCAD python modules importable"),
-    )
-    t0 = time.perf_counter()
-    rc = pe.report()
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_report_present_exits_0={dt:.4f}s")
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "openEMS detected" in out
-    assert "0.37.0-test" in out
+def test_the_build_is_pinned_and_needs_no_root(absent, monkeypatch):
+    commands = _record(monkeypatch, pe.COMMIT)
+    pe.install()
+    words = {word for command in commands for word in command}
+    assert {"git", "cmake", pe.VERSION, f"-DCMAKE_INSTALL_PREFIX={absent / 'openEMS'}"} <= words
+    assert not {"sudo", "dnf", "apt-get", "pip"} & words
 
 
-def test_status_present(isolate, monkeypatch):
-    fake_py = isolate / "py"
-    fake_py.write_text("x", encoding="utf-8")
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [fake_py])
-    monkeypatch.setattr(
-        pe, "_import_probe",
-        lambda py: (True, "1.2.3", "openEMS + CSXCAD python modules importable"),
-    )
-    t0 = time.perf_counter()
-    st = pe.find_openems()
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_status_present={dt:.4f}s")
-    assert st["installed"] is True
-    assert st["python"] == str(fake_py)
-    assert st["version"] == "1.2.3"
-    assert st["hint"] is None
+def test_other_source_is_not_built(absent, monkeypatch, capsys):
+    commands = _record(monkeypatch, "0" * 40)
+    assert pe.install() is False
+    assert not any("cmake" in command for command in commands)
+    assert "refusing" in capsys.readouterr().out
 
 
-def test_main_json_absent(isolate, monkeypatch, capsys):
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [])
-    t0 = time.perf_counter()
-    rc = pe.main(["--json"])
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_main_json_absent={dt:.4f}s")
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "installed" in out
+def test_a_failed_build_names_the_packages(absent, monkeypatch, capsys):
+    monkeypatch.setattr(pe.shutil, "which", lambda name: f"/usr/bin/{name}")
 
-
-def test_install_idempotent_when_present(isolate, monkeypatch, capsys):
-    fake_py = isolate / "py"
-    fake_py.write_text("x", encoding="utf-8")
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [fake_py])
-    monkeypatch.setattr(
-        pe, "_import_probe",
-        lambda py: (True, "0.1", "ok"),
-    )
-    called = {"n": 0}
-
-    def _no_build():
-        called["n"] += 1
-        raise AssertionError("must not rebuild when already present")
-
-    monkeypatch.setattr(pe, "install_linux", _no_build)
-    monkeypatch.setattr(pe, "install_windows", _no_build)
-
-    t0 = time.perf_counter()
-    rc = pe.main(["--install"])
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_install_idempotent_when_present={dt:.4f}s")
-    assert rc == 0
-    assert called["n"] == 0
-    out = capsys.readouterr().out
-    assert "already available" in out
-
-def test_windows_install_prints_recipe(isolate, monkeypatch, capsys):
-    monkeypatch.setattr(pe, "_candidate_pythons", lambda: [])
-    # find_openems returns absent because candidates empty / probe not reached.
-    t0 = time.perf_counter()
-    ok = pe.install_windows()
-    dt = time.perf_counter() - t0
-    print(f"WALL_TIME test_windows_install_prints_recipe={dt:.4f}s")
-    assert ok is False
-    out = capsys.readouterr().out
-    assert "Windows" in out
-    assert "docs.openems.de" in out or "MSVC" in out
+    def fail(command, **_):
+        raise subprocess.CalledProcessError(1, command)
+    monkeypatch.setattr(pe.subprocess, "run", fail)
+    assert pe.install() is False
+    assert "vtk" in capsys.readouterr().out

@@ -542,3 +542,55 @@ def test_loopback_origin_policy_applies_before_join(tmp_path: Path) -> None:
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def _box(name: str, length: float) -> dict[str, Any]:
+    return {"op": "add_feature", "feature": {"type": "box", "name": name, "params": {
+        key: {"value": value, "expr": None}
+        for key, value in (("length", length), ("width", 20), ("height", 5))}}}
+
+
+def test_production_engine_never_reports_an_unsaved_batch(tmp_path: Path) -> None:
+    """The engine reports a refused save and a rolled-back batch in its reply. Both were
+    ignored, so a live session on a file open elsewhere committed edits it never saved."""
+    from services.mcp import core_bridge as cb
+    from services.plm.server import ProductionEngine
+
+    if not cb.available():
+        pytest.skip("needs the native core")
+    path = tmp_path / "part.step+"
+    doc = cb.call("doc_new", {"kind": "part", "name": "part"})["doc_id"]
+
+    def saved() -> list[str]:
+        return [feature["name"] for feature in _read_document(path)["features"]]
+
+    async def scenario() -> None:
+        engine = ProductionEngine(path)
+        await engine.open()
+        try:
+            # The host still has the item open in the app.
+            state = await engine.apply_ops([_box("Long", 60)])
+            assert [f["name"] for f in state["document"]["features"]] == ["Base", "Long"]
+            assert saved() == ["Base", "Long"]
+            # Its stale copy cannot overwrite the session's work.
+            assert cb.call("doc_save", {"doc_id": doc, "path": str(path)})["ok"] is False
+
+            with pytest.raises(EngineRejected) as refused:  # adds nothing: rolled back
+                await engine.apply_ops([_box("Inside", 9)])
+            assert refused.value.reason == "semantic_rejection"
+
+            path.write_bytes(path.read_bytes() + b"changed outside")
+            with pytest.raises(EngineRejected) as refused:
+                await engine.apply_ops([_box("Unsaved", 90)])
+            assert refused.value.reason == "save_failed"
+            state = await engine.snapshot()
+            assert [f["name"] for f in state["document"]["features"]] == ["Base", "Long"]
+        finally:
+            await engine.close()
+
+    try:
+        cb.call("doc_apply_ops", {"doc_id": doc, "base_revision": -1, "ops": [_box("Base", 30)]})
+        cb.call("doc_save", {"doc_id": doc, "path": str(path)})
+        asyncio.run(scenario())
+    finally:
+        cb.call("doc_close", {"doc_id": doc})

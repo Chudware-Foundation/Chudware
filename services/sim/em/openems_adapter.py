@@ -1,79 +1,116 @@
-"""openEMS FDTD adapter — the primary full-wave EM backend.
+"""openEMS adapter: rectangular waveguide sections, empty or with metal inside, in three dimensions.
 
-openEMS (https://openems.de, GPLv3) is driven through its official Python
-interface (``openEMS`` + ``CSXCAD`` modules), imported LAZILY inside this
-adapter only — the modules run in the Python sim-worker process and are never
-linked into the C++ core (license containment, contracts/license_debt.md).
+* :meth:`OpenEmsAdapter.build_plan` turns a request into plain data (mesh, ports, pulse) and
+  refuses what cannot be solved. It never starts the solver.
+* :meth:`OpenEmsAdapter._execute` runs the plan through :mod:`services.sim.em.openems`, which
+  starts openEMS as a separate program, and returns the waves at both ports.
+* :meth:`driven` and :meth:`timedomain` shape the result.
 
-Structure — three layers so the pipeline is testable without the solver binary:
-
-* :meth:`OpenEmsAdapter.build_plan` — PURE: spec -> normalised simulation plan
-  (drawing unit, mesh lines, ports, boundaries, excitation, geometry items).
-* :meth:`OpenEmsAdapter._execute` — the ONLY method that imports/runs openEMS.
-  Returns raw per-port modal voltage spectra (and time signals on request).
-* :meth:`driven` / :meth:`timedomain` — plan -> execute -> JSON result shaping.
-
-Tests (test_em.py) drive the full driven/timedomain pipeline with ``_execute``
-replaced by an analytic synthesiser (mock-proven, not all-skip): the plan
-builder, S-parameter math and result shaping are all exercised for real.
-
-Not installed on this machine?  ``available()`` says so and points at the
-install recipe (docs/reference/EM_SIMULATION.md).  openEMS has no PyPI wheel — it is a
-source build (CSXCAD + openEMS C++ libs + python bindings) or a distro package.
+The two measurement planes are ``length_mm`` apart, at z = 0 and z = ``length_mm``; the guide runs on
+beyond both, holding the source on one side and an absorbing end on each.
 """
 
 from __future__ import annotations
 
 import math
 import os
-import tempfile
-from typing import Dict, Optional
+from typing import Dict
 
 from .adapters import (
     EmAdapter, EmSolverError, _bounded_int, _finite_float, _positive_range,
     _validate_result_finite, dominant_mode, resolve_cross_section, sparam_payload,
 )
-from .analytic import C0
+from . import openems
+from .analytic import C0, ETA0
 
-def _lines(lo: float, hi: float, step: float) -> list:
-    """Uniform mesh lines covering [lo, hi] inclusive with spacing <= step."""
-    n = max(2, int(math.ceil((hi - lo) / step)) + 1)
-    return [round(lo + (hi - lo) * i / (n - 1), 6) for i in range(n)]
+#: Cells between a measurement plane and the absorbing end; the source stands half way.
+_LEAD_CELLS = 12
+
+def _fitted(span: float, step: float, faces: list) -> list:
+    """Mesh lines from 0 to ``span``, at most ``step`` apart, at every face and finer beside it.
+
+    openEMS does not count a line lying exactly on the face of an STL body as metal, which would make
+    the body a cell too small, so the line goes a thousandth of a step inside it."""
+    at = [0.0]
+    for face, out in faces:
+        line = face - out * step / 1000
+        if at[-1] + step / 20 < line < span - step / 20:
+            at.append(line)
+    at.append(span)
+    return [round(float(v), 7) for v in openems.graded_lines(at, [step, *[step / 4] * (len(at) - 2), step], step)]
 
 
-_INSTALL = ("no PyPI wheel — build from source: "
-            "https://docs.openems.de/install (Fedora: dnf install cmake gcc-c++ "
-            "tinyxml-devel hdf5-devel vtk-devel boost-devel CGAL-devel, then "
-            "`pip install .` in CSXCAD/python and openEMS/python), "
-            "or use the openSUSE/Ubuntu packages; see docs/reference/EM_SIMULATION.md")
+def _flat_faces(path: str) -> tuple[list[list[tuple[float, int]]], float]:
+    """Flat faces of an STL body square to x, y and z, each as (position, direction out of the metal),
+    and the share of its area that is not square to an axis."""
+    import numpy as np
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkIOGeometry import vtkSTLReader
+
+    reader = vtkSTLReader()
+    reader.SetFileName(path)
+    reader.Update()
+    mesh = reader.GetOutput()
+    if not mesh.GetNumberOfPolys():
+        raise EmSolverError(f"geometry stl_path holds no triangles: {path}")
+    points = vtk_to_numpy(mesh.GetPoints().GetData()).astype(float)
+    corner = points[vtk_to_numpy(mesh.GetPolys().GetConnectivityArray()).reshape(-1, 3)]
+    normal = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
+    area = np.linalg.norm(normal, axis=1)
+    # Triangles may be wound either way; a closed body wound outwards has a positive volume.
+    out = -1 if np.einsum("ij,ij->", corner[:, 0], np.cross(corner[:, 1], corner[:, 2])) < 0 else 1
+    faces, square = [], np.zeros(len(area), bool)
+    for axis in range(3):
+        flat = (abs(normal[:, axis]) > 0.99999 * area) & (area > 0)
+        square |= flat
+        faces.append(sorted({(round(float(at), 6), out * (1 if way > 0 else -1))
+                             for at, way in zip(corner[flat][:, 0, axis], normal[flat][:, axis])}))
+    return faces, float(area[~square].sum() / area.sum())
+
+
+def _mode_functions(mode: str, a: float, b: float) -> tuple[list[str], list[str]]:
+    """Transverse E and H of a TEmn or TMmn mode over the wall-to-wall section (Pozar 3.3)."""
+    m, n = int(mode[2]), int(mode[3])
+    kx, ky = m * math.pi / a, n * math.pi / b
+    along_x, along_y = f"cos({kx!r}*x)*sin({ky!r}*y)", f"sin({kx!r}*x)*cos({ky!r}*y)"
+    ex, ey = (ky, -kx) if mode.startswith("TE") else (kx, ky)
+    return ([f"{ex!r}*{along_x}", f"{ey!r}*{along_y}", "0"],
+            [f"{-ey!r}*{along_y}", f"{ex!r}*{along_x}", "0"])
+
+
+def _quality(raw: dict) -> dict:
+    """What the run itself says about its reliability."""
+    out = {"settled": bool(raw.get("settled", True))}
+    if not out["settled"]:
+        out["warning"] = ("the fields had not died away when the step limit was reached, so the spectra "
+                          "are smeared: raise max_timesteps")
+    if raw.get("sloped_share", 0) > 0.01:
+        out["note"] = ("part of the metal is sloped or curved and is modelled as steps of one cell; "
+                       "raise cells_per_wavelength until the result stops changing")
+    if raw.get("warnings"):
+        out["solver_messages"] = raw["warnings"][:5]
+    return out
 
 
 class OpenEmsAdapter(EmAdapter):
     name = "openems"
     kind = "fdtd"
-    license = "GPLv3 (python module in separate sim-worker process; never linked into core)"
-    linkage = "python-module"
+    license = "GPL-3.0-or-later (separate program; never linked or imported)"
+    linkage = "external-process"
     capabilities = ("driven", "timedomain")
-    install_hint = _INSTALL
+    install_hint = ("Chudware sets openEMS up on Windows. There is no ready-made Linux build yet; name a copy you have in "
+                    "CHUDWARE_OPENEMS.")
 
     # ------------------------------------------------------------ availability
     def available(self) -> Dict:
-        try:
-            import openEMS  # noqa: F401  (lazy, GPL containment)
-            import CSXCAD   # noqa: F401
-            ver = getattr(openEMS, "__version__", None)
-            return {"installed": True, "version": ver,
-                    "detail": "openEMS + CSXCAD python modules importable"}
-        except Exception as exc:  # noqa: BLE001
-            return {"installed": False, "version": None,
-                    "detail": f"import failed: {exc}"}
+        return openems.status()
 
     # ------------------------------------------------------------ plan (pure)
     def build_plan(self, spec: dict, broadband: bool = False) -> dict:
         """Normalise an RPC spec into an openEMS simulation plan (no solver calls).
 
-        The plan is plain data: mm-unit mesh lines, two rectangular-waveguide
-        modal ports along +z, PEC side walls, PML_8 ends, Gaussian excitation.
+        The plan is plain data: mesh lines in mm, two modal ports along +z, perfectly
+        conducting side walls, absorbing ends, a Gaussian pulse.
 
         Time-domain f0_ghz/bw_ghz map directly to SetGaussExcite's centre and
         Gaussian bandwidth parameter (not a full-width conversion), matching
@@ -102,7 +139,7 @@ class OpenEmsAdapter(EmAdapter):
         else:
             start_ghz, stop_ghz = _positive_range(
                 spec, "f_start_ghz", "f_stop_ghz",
-                fc_hz / 1e9 * 0.8, fc_hz / 1e9 * 2.0)
+                fc_hz / 1e9 * (0.8 if broadband else 1.15), fc_hz / 1e9 * 2.0)
         f_start, f_stop = start_ghz * 1e9, stop_ghz * 1e9
         if not math.isfinite(f_start) or not math.isfinite(f_stop):
             raise EmSolverError("frequency range is outside the supported numeric range")
@@ -160,7 +197,8 @@ class OpenEmsAdapter(EmAdapter):
         cells_per_wavelength = _bounded_int(
             spec.get("cells_per_wavelength", 20), "cells_per_wavelength", 10, 200)
         lam_min_mm = C0 / (mesh_frequency * math.sqrt(cs["eps_r"])) * 1e3
-        res_mm = min(lam_min_mm / cells_per_wavelength, a_mm / 15.0, b_mm / 15.0)
+        res_mm = min(lam_min_mm / cells_per_wavelength, *(
+            wall / 15.0 * min(1.0, 20.0 / cells_per_wavelength) for wall in (a_mm, b_mm)))
         if not math.isfinite(res_mm) or res_mm <= 0.0:
             raise EmSolverError("openEMS mesh resolution is degenerate")
         spans = {"x": a_mm, "y": b_mm, "z": length_mm}
@@ -176,136 +214,108 @@ class OpenEmsAdapter(EmAdapter):
             raise EmSolverError(
                 "openEMS mesh exceeds the adapter capability limit "
                 f"({line_counts}, {mesh_cells} cells)")
+        geom, body = spec.get("geometry") or {}, None
+        faces = [[], [], []]
+        if isinstance(geom, dict) and geom.get("stl_path"):
+            path = str(geom["stl_path"])
+            if not os.path.isfile(path):
+                raise EmSolverError(f"geometry stl_path not found: {path}")
+            faces, sloped = _flat_faces(path)
+            body = {
+                "kind": "stl-metal", "path": path,
+                "priority": _bounded_int(geom.get("priority", 10), "geometry.priority", 0, 1000),
+                "sloped_share": sloped,
+            }
+        elif geom:
+            raise EmSolverError(
+                "unsupported geometry spec — v1 supports {'stl_path': ...} (export the "
+                "doc body via export_part first); direct doc tess intake is not yet supported")
+        lead = [res_mm * n for n in range(1, _LEAD_CELLS + openems.PML_CELLS + 1)]
         mesh = {
-            "x": _lines(0.0, a_mm, res_mm),
-            "y": _lines(0.0, b_mm, res_mm),
-            "z": _lines(0.0, length_mm, res_mm),
+            "x": _fitted(a_mm, res_mm, faces[0]),
+            "y": _fitted(b_mm, res_mm, faces[1]),
+            "z": [round(-v, 6) for v in lead[::-1]] + _fitted(length_mm, res_mm, faces[2])
+                 + [round(length_mm + v, 6) for v in lead],
         }
-        # Ports occupy a finite propagation-direction box. Their measurement planes
-        # (the box stops in openEMS) remain at 15% and 85% of the guide, while the
-        # excitation boxes extend five target cells toward their respective PMLs.
-        z1 = round(length_mm * 0.15, 6)
-        z2 = round(length_mm * 0.85, 6)
-        port_depth = min(5.0 * res_mm, length_mm * 0.1)
-        if z2 <= z1 or not math.isfinite(port_depth) or port_depth <= 0.0:
-            raise EmSolverError("waveguide length is too short to separate the modal ports")
         plan = {
             "unit_m": 1e-3,
             "cross_section": cs,
             "mode": md["name"],
             "fc_hz": fc_hz,
             "length_mm": length_mm,
+            "a_mm": a_mm, "b_mm": b_mm,
             "boundaries": ["PEC", "PEC", "PEC", "PEC", "PML_8", "PML_8"],
             "excitation": {"type": "gaussian", "f0_hz": f0, "fc_hz": fbw},
             "freq": {"start_hz": f_start, "stop_hz": f_stop,
                      "n": _bounded_int(spec.get("n_freq", 201), "n_freq", 2, 100_001)},
-            "ports": [
-                {"nr": 0, "start_z_mm": z1 - port_depth, "stop_z_mm": z1,
-                 "excite": 1, "mode": md["name"], "a_mm": a_mm, "b_mm": b_mm},
-                {"nr": 1, "start_z_mm": z2 + port_depth, "stop_z_mm": z2,
-                 "excite": 0, "mode": md["name"], "a_mm": a_mm, "b_mm": b_mm},
-            ],
-            "port_separation_mm": z2 - z1,
-            "geometry": [],
-            "nr_ts": _bounded_int(spec.get("max_timesteps", 200_000),
+            "ports": [{"nr": 0, "plane_z_mm": 0.0, "source_z_mm": round(-lead[_LEAD_CELLS // 2 - 1], 6)},
+                      {"nr": 1, "plane_z_mm": length_mm}],
+            "port_separation_mm": length_mm,
+            "geometry": [body] if body else [],
+            "nr_ts": _bounded_int(spec.get("max_timesteps", 400_000),
                                    "max_timesteps", 1, 10_000_000),
             "end_criteria": _finite_float(
-                spec.get("end_criteria", 1e-4), "end_criteria", positive=True),
+                spec.get("end_criteria", 1e-5), "end_criteria", positive=True),
             "mesh": mesh,
         }
         if plan["end_criteria"] >= 1.0:
             raise EmSolverError("end_criteria must be less than 1")
-        geom = spec.get("geometry") or {}
-        if isinstance(geom, dict) and geom.get("stl_path"):
-            path = str(geom["stl_path"])
-            if not os.path.isfile(path):
-                raise EmSolverError(f"geometry stl_path not found: {path}")
-            plan["geometry"].append({
-                "kind": "stl-metal", "path": path,
-                "priority": _bounded_int(geom.get("priority", 10), "geometry.priority", 0, 1000),
-            })
-        elif geom:
-            raise EmSolverError(
-                "unsupported geometry spec — v1 supports {'stl_path': ...} (export the "
-                "doc body via export_part first); direct doc tess intake is not yet supported")
         return plan
 
     # ------------------------------------------------------------ solver seam
     def _execute(self, plan: dict, want_time: bool = False) -> dict:
-        """Run openEMS on a plan. Returns raw port spectra (+ time signals).
+        """Run openEMS on a plan. Returns the waves at the ports (and time signals).
 
         {"freq_hz": [...], "p1_inc": [complex...], "p1_ref": [...], "p2_ref": [...],
+         "settled": bool, "warnings": [...],
          "time": {"t_s": [...], "port1_v": [...], "port2_v": [...]}?}
-        THE ONLY method that touches the GPL modules; tests replace it.
         """
         import numpy as np
-        try:
-            from CSXCAD import ContinuousStructure
-            from openEMS import openEMS
-        except Exception as exc:  # noqa: BLE001
-            raise EmSolverError(f"openEMS not installed — {_INSTALL} ({exc})")
 
-        fdtd = openEMS(NrTS=plan["nr_ts"], EndCriteria=plan["end_criteria"])
-        exc_ = plan["excitation"]
-        fdtd.SetGaussExcite(exc_["f0_hz"], exc_["fc_hz"])
-        fdtd.SetBoundaryCond(plan["boundaries"])
-        csx = ContinuousStructure()
-        fdtd.SetCSX(csx)
-        mesh = csx.GetGrid()
-        mesh.SetDeltaUnit(plan["unit_m"])
-        for axis in ("x", "y", "z"):
-            mesh.AddLine(axis, plan["mesh"][axis])
-        for g in plan["geometry"]:
-            if g["kind"] == "stl-metal":
-                metal = csx.AddMetal("stl_geom")
-                reader = metal.AddPolyhedronReader(g["path"], priority=g["priority"])
-                reader.ReadFile()
-        ports = []
-        for p in plan["ports"]:
-            start = [0.0, 0.0, p["start_z_mm"]]
-            stop = [p["a_mm"], p["b_mm"], p["stop_z_mm"]]
-            mesh.AddLine("z", [p["start_z_mm"], p["stop_z_mm"]])
-            ports.append(fdtd.AddRectWaveGuidePort(
-                p["nr"], start, stop, "z", p["a_mm"] * plan["unit_m"],
-                p["b_mm"] * plan["unit_m"], p["mode"], excite=p["excite"]))
-        fr = plan["freq"]
-        # RectWGPort.CalcPort in openEMS 0.37 evaluates beta with a real sqrt and
-        # therefore returns NaNs at/below modal cutoff. Driven sweeps must fall back
-        # to the analytic uniform-guide model for that band. A time-domain run still
-        # uses its broadband excitation, but its reported modal spectrum is sampled
-        # only where the port impedance is defined by this binding.
+        fr, cs = plan["freq"], plan["cross_section"]
         if not want_time and fr["start_hz"] <= plan["fc_hz"]:
             raise EmSolverError(
-                "openEMS RectWGPort post-processing requires f_start_ghz above "
-                f"the {plan['mode']} cutoff ({plan['fc_hz'] / 1e9:.6g} GHz); "
-                "use solver='analytic-uniform' for a sweep through cutoff")
-        spectrum_start = (max(fr["start_hz"], plan["fc_hz"] * (1.0 + 1e-9))
-                          if want_time else fr["start_hz"])
-        if spectrum_start >= fr["stop_hz"]:
-            raise EmSolverError(
-                "openEMS time-domain spectrum has no samples above modal cutoff")
-        freq = np.linspace(spectrum_start, fr["stop_hz"], fr["n"])
-        sim_path = tempfile.mkdtemp(prefix="chudware_em_")
-        fdtd.Run(sim_path, cleanup=True)
-        for p in ports:
-            p.CalcPort(sim_path, freq)
-        out = {
-            "freq_hz": freq.tolist(),
-            "p1_inc": np.asarray(ports[0].uf_inc, dtype=complex),
-            "p1_ref": np.asarray(ports[0].uf_ref, dtype=complex),
-            "p2_ref": np.asarray(ports[1].uf_ref, dtype=complex),
-        }
+                f"openEMS cannot separate the waves at or below the {plan['mode']} cutoff "
+                f"({plan['fc_hz'] / 1e9:.6g} GHz): set f_start_ghz above it, or use "
+                "solver='analytic-uniform' for a sweep through cutoff")
+        start = max(fr["start_hz"], plan["fc_hz"] * (1.0 + 1e-3)) if want_time else fr["start_hz"]
+        if start >= fr["stop_hz"]:
+            raise EmSolverError("the pulse has no spectrum above the mode's cutoff")
+        case = openems.Case(plan["excitation"]["f0_hz"], plan["excitation"]["fc_hz"], plan["boundaries"],
+                            end_db=10 * math.log10(plan["end_criteria"]), max_steps=plan["nr_ts"],
+                            background_er=cs["eps_r"])
+        case.lines = [np.asarray(plan["mesh"][axis]) for axis in "xyz"]
+        for item in plan["geometry"]:
+            case.stl(case.metal("body"), item["path"], item["priority"])
+        e_field, h_field = _mode_functions(plan["mode"], plan["a_mm"], plan["b_mm"])
+        wall = (plan["a_mm"], plan["b_mm"])
+        source = plan["ports"][0]["source_z_mm"]
+        case.excite("source", (0, 0, source), (*wall, source), (1, 1, 0), weight=e_field)
+        for port in plan["ports"]:
+            z = port["plane_z_mm"]
+            case.probe(f"port{port['nr']}_u", 10, (0, 0, z), (*wall, z), mode=e_field)
+            case.probe(f"port{port['nr']}_i", 11, (0, 0, z), (*wall, z), normal=2, mode=h_field)
+        try:
+            run = case.run()
+        except openems.OpenEmsError as exc:
+            raise EmSolverError(str(exc)) from exc
+        hz = np.linspace(start, fr["stop_hz"], fr["n"])
+        root = np.sqrt(1.0 - (plan["fc_hz"] / hz) ** 2)
+        eta = ETA0 / math.sqrt(cs["eps_r"])
+        wave = eta / root if plan["mode"].startswith("TE") else eta * root
+        ahead, back = [], []
+        for port in plan["ports"]:
+            u, i = run.port(f"port{port['nr']}", hz)
+            ahead.append((u + wave * i) / 2.0)
+            back.append((u - wave * i) / 2.0)
+        out = {"freq_hz": hz.tolist(), "p1_inc": ahead[0], "p1_ref": back[0], "p2_ref": ahead[1],
+               "settled": run.settled, "warnings": run.warnings(),
+               "sloped_share": max([g["sloped_share"] for g in plan["geometry"]], default=0.0)}
         if want_time:
-            # openEMS keeps per-port time-domain voltages after CalcPort (u_data)
-            try:
-                t = np.asarray(ports[0].u_data.ui_time[0])
-                out["time"] = {
-                    "t_s": t.tolist(),
-                    "port1_v": np.real(ports[0].u_data.ui_val[0]).tolist(),
-                    "port2_v": np.real(ports[1].u_data.ui_val[0]).tolist(),
-                }
-            except Exception as exc:  # noqa: BLE001
-                out["time_error"] = f"time signals unavailable: {exc}"
+            (t, port1), (_, port2) = run.probes["port0_u"], run.probes["port1_u"]
+            count = min(len(port1), len(port2))
+            out["time"] = {"t_s": t[:count].tolist(), "port1_v": port1[:count].tolist(),
+                           "port2_v": port2[:count].tolist()}
         return out
 
     # ------------------------------------------------------------ analyses
@@ -321,7 +331,7 @@ class OpenEmsAdapter(EmAdapter):
                   "length_mm": plan["length_mm"],
                   "port_separation_mm": plan["port_separation_mm"],
                   **sparam_payload(freq, s11, s21),
-                  "solver_detail": {"method": "openEMS FDTD, modal waveguide ports",
+                  "solver_detail": {**_quality(raw), "method": "openEMS FDTD, modal waveguide ports",
                                     "mesh_cells": [len(plan["mesh"][ax]) for ax in "xyz"],
                                     "boundaries": plan["boundaries"]}}
         _validate_result_finite(result)
@@ -375,7 +385,7 @@ class OpenEmsAdapter(EmAdapter):
                   "excitation": {"f0_ghz": plan["excitation"]["f0_hz"] / 1e9,
                                  "bw_ghz": plan["excitation"]["fc_hz"] / 1e9,
                                  "shape": "gaussian-modulated sine"},
-                  "solver_detail": {"method": "openEMS FDTD broadband run"},
+                  "solver_detail": {**_quality(raw), "method": "openEMS FDTD broadband run"},
                   "t_ns": np.round(t_s * 1e9, 6).tolist(),
                   "ports": {"port1_v": port1.tolist(), "port2_v": port2.tolist()}}
         freq, inc, reflected, transmitted = self._validated_spectra(raw)

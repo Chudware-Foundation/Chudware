@@ -16,7 +16,6 @@
 #include "include/wrapper/cef_helpers.h"
 
 #include "cef_platform.h"
-#include "agent/egress.h"
 #include "cef_spool_reaper.h"
 #include "cef_stealth.h"
 
@@ -285,7 +284,6 @@ int execute_subprocess(int argc, char** argv) {
 }
 
 bool initialize(bool persistent_global) {
-    if (chudware::agent::network_locked()) return false;  // network lockdown: no web pages
     if (g_initialized) return true;
     if (g_init_attempted) return false;   // prior fail — do not re-enter CefInitialize
     if (g_start_gate) g_start_gate();

@@ -742,8 +742,8 @@ def register_print_tools(mcp: FastMCP) -> None:
         """Which slicer slice_part will run (PrusaSlicer, subprocess only), or how to install it.
 
         Returns {ok, slicer:{kind, version, source, profiles_dir, identity}, vendors:[...]} when a
-        stock PrusaSlicer is usable, else {ok:false, reason, install} with the exact command
-        (Linux: a per-user Flathub install, no root). Never download or hand-assemble a slicer
+        stock PrusaSlicer is usable, else {ok:false, reason, install} with what to tell the
+        user. Never download or hand-assemble a slicer
         yourself — slice_part only trusts the discovered install."""
         try:
             install, catalog = slicer_session()

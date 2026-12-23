@@ -30,9 +30,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "cam_cost_estimate": {
         "prompt_note": (
-            "Runs cam_simulate internally for cycle time — the doc just needs "
-            "CAM ops, not a pre-run sim. Unknown material returns ok=false; "
-            "pass material= to override."
+            "Runs cam_simulate internally for cycle time — the part needs an open "
+            "CAM job, not a pre-run sim. No job, several jobs (pass cam_doc_id=) or "
+            "an unknown material (pass material=) returns ok=false with the reason."
         ),
         "timeout_s": 180,
     },

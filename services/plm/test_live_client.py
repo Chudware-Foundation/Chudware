@@ -250,7 +250,8 @@ def test_manager_lifecycle_and_local_doc_application(monkeypatch) -> None:
     def core_call(method, params):
         calls.append((method, params))
         if method == "attach_doc": return {"ok": True}
-        if method == "doc_snapshot": return {"document": document}
+        if method == "doc_tree": return {"tree": {**document, "id": "doc-local"}}
+        if method == "doc_list": return {"docs": []}
         if method == "doc_apply_ops": return {"revision": 1, "tree": {}}
         raise AssertionError(method)
     monkeypatch.setattr(LiveClientManager, "_profile", staticmethod(
@@ -261,7 +262,7 @@ def test_manager_lifecycle_and_local_doc_application(monkeypatch) -> None:
                               local_doc_id="doc-local")
         assert result["local_doc_id"] == "doc-local"
         assert calls[0] == ("attach_doc", {"doc_id": "doc-local", "mode": "rw"})
-        assert calls[1] == ("doc_snapshot", {"doc_id": "doc-local"})
+        assert calls[1] == ("doc_tree", {"doc_id": "doc-local"})
         assert calls[2][0] == "doc_apply_ops"
         assert manager.running
     finally:

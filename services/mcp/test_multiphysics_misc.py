@@ -359,6 +359,32 @@ def test_struct_check_result_blocks_design_review_and_verify(tmp_path):
     outcome = review._invoke_tool("dc_ratio", lambda: result, {}, verify._check_dc_ratio_default)
     assert outcome["passed"] is False
     assert "lateral-torsional" in outcome["reason"], outcome
+    # A null ratio (not fully checked) is described as such, not as an exceeded limit.
+    detail = review._check_detail_fail("dc_ratio", result)
+    assert "not fully checked" in detail and "lateral-torsional" in detail, detail
+
+
+@_STRUCT_ENGINE
+def test_struct_check_passes_a_fully_checked_beam(tmp_path):
+    """A square tube cannot buckle sideways, so its bending check is complete."""
+    path = _cantilever_doc(tmp_path, 2000.0, 0.1)
+    doc = json.loads(Path(path).read_text())
+    doc["elements"][0].update(section_name="RHS100x100x5", material="steel_a36")
+    doc["load_cases"][0]["self_weight"] = True
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(_structural_tools()["struct_check"](path, load_combo="DEAD_ONLY"))
+    assert r["ok"] is True and r["passed"] is True and r["self_weight_included"] is True, r
+    doc["load_cases"][0]["distributed"]["w_n_per_mm"] = 20.0
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(_structural_tools()["struct_check"](path, load_combo="DEAD_ONLY"))
+    assert r["passed"] is False and r["results"][0]["status"] == "evaluated", r
+
+
+@_STRUCT_ENGINE
+def test_struct_analyze_second_order_reaches_the_solver(tmp_path):
+    r = json.loads(_structural_tools()["struct_analyze"](
+        _cantilever_doc(tmp_path, 2000.0, 0.1), load_combo="DEAD_ONLY", second_order=True))
+    assert r["ok"] is True and r["second_order"] is True, r
 
 
 @_STRUCT_ENGINE

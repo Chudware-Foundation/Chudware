@@ -830,7 +830,7 @@ def _offline_provider_for_tier(tier: str, cfg: dict[str, Any]):
         else:
             raise ValueError(f"tier {tier!r} is not an explicit offline benchmark tier")
     if not config.provider_offline_safe(provider):
-        raise config.OfflineModeError(
+        raise config.LocalModelOnlyError(
             f"benchmark tier {tier!r} resolved a non-local provider"
         )
     return provider

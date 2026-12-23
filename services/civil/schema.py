@@ -79,6 +79,51 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+# Fields that a hydraulic solver, check, takeoff or export reads.
+_NETWORK_KEYS = {
+    "junctions": {"elevation", "demand_m3s", "demands", "pattern", "emitter", "emitter_coefficient"},
+    "reservoirs": {"head", "pattern"},
+    "tanks": {"elevation", "init_level", "min_level", "max_level", "diameter", "min_volume_m3", "volume_curve", "overflow"},
+    "pipes": {"from", "to", "length", "diameter", "outer_diameter_m", "roughness", "minor_loss", "status", "material",
+              "vertices", "start_elevation_m", "end_elevation_m"},
+    "pumps": {"from", "to", "curve", "curve_id", "speed", "speed_pattern", "status", "vertices"},
+    "valves": {"from", "to", "type", "diameter", "setting", "minor_loss", "status", "vertices"},
+    "nodes": {"type", "rim", "invert", "diameter", "inflow_m3s", "catchment", "loss_k", "outfall_tailwater"},
+    "conduits": {"from", "to", "shape", "diameter", "outer_diameter_m", "width", "height", "side_slope", "length", "n",
+                 "inlet_invert", "outlet_invert", "material", "vertices", "closed", "allow_adverse_slope"},
+    "options": {"duration_s", "hydraulic_step_s", "pattern_step_s", "pattern_start_s", "demand_model", "p_min_m", "p_req_m",
+                "pda_exponent", "viscosity_m2s", "accuracy", "max_iter", "demand_multiplier", "default_pattern",
+                "quality_step_s", "report_start_s", "report_step_s", "start_clocktime_s", "statistic"},
+}
+_LABEL_KEYS = {"id", "name", "x", "y", "z", "description", "desc", "notes", "note", "tag", "source", "provenance"}
+
+
+def refuse_unknown(data, allowed, name):
+    """Refuse a mapping with a field that nothing reads, such as a misspelt load.
+
+    Labels, notes and fields kept from an import (swmm_, epanet_, leading _) are allowed.
+    """
+    unknown = sorted(str(key) for key in data if key not in allowed and key not in _LABEL_KEYS
+                     and not str(key).startswith(("_", "swmm_", "epanet_")))
+    if unknown:
+        raise CivilError("unknown_input", f"{name}: no calculation reads {', '.join(repr(k) for k in unknown)}. "
+                         "Correct the spelling, or remove it (use notes for remarks).",
+                         unknown=unknown, allowed=sorted(allowed))
+
+
+def refuse_unknown_network_keys(network, *, water):
+    """``refuse_unknown`` for every node, link and option of a network."""
+    if not isinstance(network, dict):
+        return
+    for collection in ("junctions", "reservoirs", "tanks", "pipes", "pumps", "valves") if water else ("nodes", "conduits"):
+        elements = network.get(collection)
+        for element in elements if isinstance(elements, (list, tuple)) else ():
+            if isinstance(element, dict):
+                refuse_unknown(element, _NETWORK_KEYS[collection], f"{collection} {element.get('id')}")
+    if water and isinstance(network.get("options"), dict):
+        refuse_unknown(network["options"], _NETWORK_KEYS["options"], "options")
+
+
 def validate(model: dict) -> list[str]:
     """Check all §3 collections, references, dimensions, TIN indices and continuity.
 

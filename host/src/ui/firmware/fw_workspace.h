@@ -35,7 +35,6 @@ void seedFirmwareShotFixture();
 // Same canonical scenario and draft consumed by Emulate's fw_sim_run; useful for
 // observable gesture smoke checks without relying on a particular emulator install.
 nlohmann::json firmwareScenarioDefinition();
-std::string firmwareScenarioRawText();
 bool firmwareScenarioDraftValid();
 bool configureFirmwareScenario(const nlohmann::json& definition, std::string& error);
 void openFirmwareEmulationSetup();

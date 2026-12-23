@@ -63,6 +63,7 @@ void drawToasts(AppState& st);
 // toast (the toast queue lock is held while it runs) — use st.rpc.call / async work, which posts
 // from its completion callback on a later frame.
 void toastWithAction(AppState& st, ToastLevel level, std::string msg,
-                     std::string actionLabel, std::function<void(AppState&)> action);
+                     std::string actionLabel, std::function<void(AppState&)> action,
+                     double ttl = 0.0);  // seconds; 0 = the level's default plus time to act
 
 }  // namespace ui

@@ -18,7 +18,6 @@
 
 #include "agent/providers.h"
 #include "agent/config.h"
-#include "agent/egress.h"
 #include "agent/ask.h"
 #include "agent/pm_assist.h"
 
@@ -459,7 +458,7 @@ TEST_CASE("compliance_mode normalization") {
     CHECK(local_only_enabled(json{{"copilot", {{"location", "this_computer_only"}}}}));
     // A leftover from the removed Offline mode means nothing, whatever it holds.
     for (const json& old : {json(true), json("yes"), json(nullptr), json::array({1})})
-        if (!machine_network_locked()) CHECK_FALSE(local_only_enabled(json{{"offline_mode", old}}));
+        CHECK_FALSE(local_only_enabled(json{{"offline_mode", old}}));
 }
 
 TEST_CASE("redaction scrub: dimension + part number round-trip") {

@@ -496,14 +496,16 @@ class MissionDispatch:
         budget_tokens: int = 800,
         run_id: str | None = None,
     ) -> dict:
-        """Return the design ledger for this run, rendered within *budget_tokens*.
+        """Return this chat's design ledger, rendered within *budget_tokens*.
+
+        run_id counts only when it names another chat's notes in the same project.
 
         section filters to one of brief | requirements | decisions | dimensions |
         questions | stage_log | artifacts | criterion_results | features |
         geometry_specs | linkages | build_nodes | mfg_plans | manifest; omit
         (or section="all"/"*") for the full rendered ledger.
         """
-        led = self._ledger(run_id)
+        led = self._ledger(run_id, reading=True)
         if led is None:
             return {"ok": False, "error": "no ledger bound to this mission run"}
         # Resolve the model's spelling to a canonical section (shared vocabulary):
@@ -569,7 +571,7 @@ class MissionDispatch:
         run_id: str | None = None,
         **extra: Any,
     ) -> dict:
-        """Append a structured event to this run's design ledger.
+        """Append a structured event to this chat's design ledger.
 
         kind: brief | decision | dimension | question | requirement | stage |
         artifact | note | criterion_result | feature | geometry_spec | linkage |
@@ -663,7 +665,8 @@ class MissionDispatch:
             return {"ok": False, "error": str(exc)}
         try:
             event = led.append(actor, kind, body)
-            # Best-effort project memory: durable decisions/notes for later turns.
+            # Project memory: durable decisions/notes for later turns.
+            memory = ""
             if kind in ("decision", "note", "requirement", "dimension", "brief"):
                 try:
                     from services.agent.config import (  # noqa: PLC0415
@@ -678,24 +681,22 @@ class MissionDispatch:
                             self, "workspace_dir", None
                         )
                         _path = _pm.resolve_project_root(_root) or workspace_dir()
-                        _text = str(
-                            body.get("text")
-                            or body.get("summary")
-                            or body.get("value")
-                            or ""
-                        ).strip()
-                        if not _text and body.get("id"):
-                            _text = f"{kind}: {body.get('id')}"
+                        _text = str(body.get("text") or body.get("summary") or "").strip()
+                        _name = body.get("name") or body.get("title") or body.get("id") or ""
+                        if not _text and body.get("value") not in (None, ""):
+                            _unit = body.get("unit") or body.get("units") or ""
+                            _text = f"{_name}: {body['value']} {_unit}".strip()
+                        _text = _text or str(_name)
                         if _text and _path is not None:
-                            _pm.remember(
+                            memory = _pm.remember(
                                 _path,
                                 _text,
                                 kind=kind,
                                 source=f"ledger:{actor}",
                                 importance=0.7 if kind == "decision" else 0.5,
                             )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - the ledger has the note
+                    memory = f"not saved: {exc}"
             return {
                 "ok": True,
                 "seq": event["seq"],
@@ -703,14 +704,19 @@ class MissionDispatch:
                 "kind": kind,
                 "ts": event["ts"],
                 **({"aliased_from": raw_kind} if raw_kind != kind else {}),
+                **({"project_memory": memory} if memory else {}),
             }
         except Exception as exc:  # noqa: BLE001 — error is data for the model
             return {"ok": False, "error": f"ledger write failed: {exc}"}
 
-    def _ledger(self, run_id: str | None = None):
+    def _ledger(self, run_id: str | None = None, *, reading: bool = False):
         """The bound ledger.  A model-supplied run_id for a DIFFERENT run is
         ignored in favour of the mission's own — a node never writes outside its
-        run (scoping is the point of this layer).
+        run (scoping is the point of this layer).  Reading another chat's ledger
+        of the same project is allowed: that is how a new chat continues a mission.
+
+        A chat's ledger is ``ledger_id`` (see ``chat_ledger_id``), shared by its
+        messages, helpers and mission steps; without one it is the run's own.
 
         Non-mission runs (the general_agent linear entry) build a dispatch with
         ledger=None while every role card still advertises ledger_get/
@@ -719,13 +725,23 @@ class MissionDispatch:
         instead of failing an advertised tool; memoized so sub-agents spawned
         later inherit the same object.
         """
-        if self.ledger is None and self.run_id:
-            try:
-                from services.agent.ledger import Ledger  # noqa: PLC0415
+        from services.agent.ledger import (  # noqa: PLC0415
+            Ledger,
+            run_ledger_exists,
+            same_project,
+        )
 
-                self.ledger = Ledger.load(str(self.run_id))
+        own = str(self.execution_options.get("ledger_id") or self.run_id or "")
+        if (reading and run_id and run_id != own and same_project(own, run_id)
+                and run_ledger_exists(run_id)):
+            return Ledger.load(run_id)
+        if self.ledger is None and own:
+            try:
+                self.ledger = Ledger.load(own)
             except Exception:  # noqa: BLE001 — fall back to structured error
                 return None
+        elif isinstance(self.ledger, Ledger):
+            self.ledger.refresh()
         return self.ledger
 
     # ------------------------------------------------------------------ plan

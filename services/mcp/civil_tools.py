@@ -128,7 +128,8 @@ def _compact(result, detail=False):
 
 def _earthwork(entry, key, result):
     runs = dict(entry.get("results", {}).get("earthwork") or {})
-    runs[key] = {k: v for k, v in result.items() if k not in ("ok", "hint", "next_actions")}
+    runs[key] = {**{k: v for k, v in result.items() if k not in ("ok", "hint", "next_actions")},
+                 "result_revision": cc.RESULT_REVISION}
     cc.store_result(entry, "earthwork", runs)
 
 
@@ -504,6 +505,7 @@ def register_civil_tools(mcp):
         """Analyze contours, slope, profile, volume, volume_to_elevation or stage_storage.
         UNITS: SI m; volumes m³, slopes %, contour interval/base/elevation/step in m.
         volume: selected surface is top, other_surface_id bottom; positive difference is fill.
+        volume_to_elevation: earthwork to grade the surface to elevation; ground above it is cut.
         stage_storage needs polygon+stages; profile needs polyline; contours needs interval.
         Volume runs persist full results under earthwork; read-only arrays recompute from TIN.
         Returns: engineering summary/counts; detail=True includes contour/facet/profile arrays.
@@ -705,16 +707,22 @@ def register_civil_tools(mcp):
             doc = cc.target_doc(doc_id)
             entry = cc.resolve_site(site, doc)
             ground = terrain.surface_sampler(schema.find(entry["model"], "surfaces", surface_id)) if surface_id else None
-            volumes = []
-            for run in (entry.get("results", {}).get("earthwork") or {}).values():
+            volumes, counted = [], []
+            for key, run in (entry.get("results", {}).get("earthwork") or {}).items():
                 if not isinstance(run, dict):
                     continue
+                if key.startswith("volume_to_elevation:"):
+                    cc.require_current(run, key)
                 volume = run.get("volumes", run)
                 if "total_cut_m3" in volume:
                     volume = {**volume, "cut_m3": volume["total_cut_m3"], "fill_m3": volume["total_fill_m3"]}
                 if "cut_m3" in volume and "fill_m3" in volume:
                     volumes.append(volume)
+                    counted.append(key)
             result = planning.quantity_takeoff(entry["model"], ground=ground, trench=cc.as_obj(trench), surfaces_volume=volumes)
+            if len(counted) > 1:
+                result["warnings"].append(f"Earthwork from {len(counted)} stored analyses is listed and would all be priced ({', '.join(counted)}). "
+                                          "If two of them measure the same ground, keep one.")
             cc.store_result(entry, "qto", result)
             return _finish(result, entry=entry, doc_id=doc, next_actions=("civil_cost_estimate", "civil_export"))
         return cc.run_tool(body)
@@ -736,6 +744,7 @@ def register_civil_tools(mcp):
             qto = entry.get("results", {}).get("qto")
             if qto is None:
                 raise CivilError("no_qto", "Run civil_quantities for this site first")
+            cc.require_current(qto, "qto")
             result = planning.cost_estimate(qto, cc.as_obj(price_book), contingency_pct=contingency_pct,
                                             escalation=cc.as_obj(escalation))
             cc.store_result(entry, "cost", result)

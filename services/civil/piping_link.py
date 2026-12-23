@@ -13,6 +13,7 @@ import math
 from typing import Callable
 
 from services.mcp import simhandoff as sh
+from .checks import withhold
 from .errors import CivilError
 
 _G = 9.80665
@@ -257,11 +258,17 @@ def _exchange(result, tie, row, rho):
             "piping_pressure_kpa": pressure}
 
 
-def _relative(a, b):
+def _relative(a, b, floor=0.0):
     # Symmetric relative error: zero/zero is exactly zero; zero/nonzero is one.
     # This convention avoids infinite JSON percentages and is declared in envelopes.
-    denominator = max(abs(a), abs(b))
+    denominator = max(abs(a), abs(b), floor)
     return abs(a - b) / denominator if denominator else 0.0
+
+
+def _head_error(head, other, elevation):
+    # Relative to the pressure head. Against the elevation datum, 1 % of a site at
+    # 1500 m would be 15 m of head.
+    return _relative(head-elevation, other-elevation, floor=1.0)
 
 
 def _validated(envelope):
@@ -293,8 +300,11 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
         for quantity, units, source, target_value in (
                 (f"head:{tid}", "m", row["head_m"], row["piping_head_m"]),
                 (f"flow:{tid}", "m3/s", applied[tid], row["civil_demand_m3s"])):
-            deviation = _relative(source, target_value) * 100.0
+            deviation = 100.0 * (_head_error(source, target_value, row["elevation_m"]) if units == "m"
+                                 else _relative(source, target_value))
             checks.append(sh.check(quantity, units, source, target_value, deviation, tol_rel * 100.0, deviation <= tol_rel * 100.0))
+    if not converged:
+        checks.append(sh.check("coupling_converged", "1", 1.0, 0.0, 100.0, tol_rel * 100.0, False))
     to_piping = _validated(sh.build_handoff(
         "civil_to_piping", civil, piping,
         geometry=[sh.geometry_ref("doc", "doc", inline=e["doc"], derived_by="civil_tie_in", units="mm", meta={"piping_doc_id": d}) for d, e in entries.items()],
@@ -307,9 +317,11 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
         meta={"network_id": network_id, "flow_sign": "positive withdrawal; negative civil inflow"}))
     verify = _validated(sh.build_verify(
         "civil_to_piping", civil, piping, checks,
-        ("PASS" if all(c["pass"] for c in checks) else "FAIL") + ": final tie-in head and exchanged flow agreement; convergence stability reported separately.",
+        ("PASS: final tie-in head and exchanged flow agree." if all(c["pass"] for c in checks) else
+         "FAIL: final tie-in head or exchanged flow does not agree." if converged else
+         "FAIL: the coupled iteration did not converge, so no agreement counts as a pass."),
         handoff_id=to_piping["id"], warnings=warnings,
-        advisories=[{"name": "relative_error_definition", "detail": "abs(a-b)/max(abs(a),abs(b)); zero/zero=0"},
+        advisories=[{"name": "relative_error_definition", "detail": "abs(a-b)/max(abs(a),abs(b)); zero/zero=0; heads are measured above the tie-in elevation, with at least 1 m as the base"},
                     {"name": "iteration_stability", "detail": {"converged": converged}}]))
     return {"handoff_civil_to_piping": to_piping, "handoff_piping_to_civil": to_civil, "verify": verify}
 
@@ -346,7 +358,7 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
     ties = _ties(model, network_id, piping_inputs.get("tie_in_ids") if isinstance(piping_inputs, dict) else None)
     entries, rho, assumptions = _inputs(piping_inputs, ties)
     assumptions += ["Steady incompressible coupling; civil base junction demands are preserved and plant exchanges are additive.",
-                    "Relative deviations use abs(a-b)/max(abs(a),abs(b)); zero/zero=0."]
+                    "Relative deviations use abs(a-b)/max(abs(a),abs(b)); zero/zero=0. Heads are compared above the tie-in elevation, with at least 1 m as the base."]
     base_demands = {t["civil_node"]: _number(_junction(network, t["civil_node"]).get("demand_m3s", 0.0), "junction.demand_m3s") for t in ties}
     if any(_junction(network, t["civil_node"]).get("pattern") is not None for t in ties):
         raise CivilError("unsupported_tie_in_pattern", "Tie-in junction demand must be unpatterned so imposed exchange remains unscaled")
@@ -383,10 +395,10 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
                     raise
                 raise CivilError("piping_solver_failed", exc.hint, solver_reason=exc.reason) from exc
             rows[tid]["civil_flow_m3s"] = applied[tid] if tie["direction"] == "supply" else -applied[tid]
-        head_change = max(_relative(rows[t]["head_m"], previous[t]["head_m"]) for t in rows) if previous is not None else None
+        head_change = max(_head_error(rows[t]["head_m"], previous[t]["head_m"], rows[t]["elevation_m"]) for t in rows) if previous is not None else None
         flow_change = max(_relative(rows[t]["flow_m3s"], previous[t]["flow_m3s"]) for t in rows) if previous is not None else None
         exchange_error = max(_relative(applied[t], rows[t]["civil_demand_m3s"]) for t in rows)
-        head_error = max(_relative(rows[t]["head_m"], rows[t]["piping_head_m"]) for t in rows)
+        head_error = max(_head_error(rows[t]["head_m"], rows[t]["piping_head_m"], rows[t]["elevation_m"]) for t in rows)
         history.append({"iteration": iteration, "head_change_rel": head_change, "flow_change_rel": flow_change,
                         "flow_exchange_residual_rel": exchange_error, "head_agreement_rel": head_error,
                         "tie_ins": deepcopy(rows)})
@@ -406,6 +418,8 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
     warnings = list(dict.fromkeys(warnings))
     civil_result = deepcopy(civil_result)
     civil_result["network_id"] = network_id
+    if not converged:
+        civil_result["checks"] = withhold(civil_result["checks"], "Not checked: the coupled iteration did not converge.")
     civil_result["density_kgm3"] = rho
     envelopes = _envelopes(network_id, ties, rows, solved_entries, applied, converged, tol_rel, warnings)
     return {"ok": True, "converged": converged, "iterations": len(history), "history": history,
@@ -450,6 +464,10 @@ def civil_to_fea_handoff(result: dict, *, target_doc_id: str | None = None,
         reason = "force_direction_required" if "thrust_kn" in result else "load_selection_required"
         raise CivilError(reason, "Supply force_vector_n or the selected buried pressure_kpa; scalar thrust and unselected Marston alternatives are insufficient")
     warnings = list(result.get("warnings", []))
+    for verdict, text in ((False, "failed"), (None, "were not made")):
+        names = sorted({row["check"] for row in result.get("checks", []) if row["pass"] is verdict})
+        if names:
+            warnings.append(f"These source checks {text}: {', '.join(names)}.")
     if face_selector is None:
         warnings.append("Loads are unbound: select the target bearing/crown face before running FEA.")
     source_tool = "civil_thrust" if "force_vector_n" in digest else "civil_buried"

@@ -32,10 +32,16 @@
 namespace ui {
 
 namespace simmgr {}
+
+// Fields for a heat source that switches on and off or changes in steps; `path` is where the
+// schedule is stored and `schedule` what is stored there (null: constant).
+void addHeatSchedule(const std::string &path, const nlohmann::json &schedule,
+                     const std::string &group, std::vector<form::Setting> &out);
 using namespace simmgr;
 
 namespace simmgr {
 
+constexpr double kLbIn3PerGcm3 = 0.0361273;
 
 // ---- liquid-glass v2: shared FeatureManager-column surface (host contract
 // §H4) ---------------- The Simulation tree body is drawn EMBEDDED inside

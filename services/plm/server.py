@@ -214,14 +214,26 @@ class ProductionEngine:
         if self.doc_id is None:
             raise EngineRejected("engine_unavailable", "The document engine is not open.")
         try:
-            await self._call("doc_apply_ops", {
+            before = await self._call("doc_checkpoint", {"doc_id": self.doc_id})
+            applied = await self._call("doc_apply_ops", {
                 "doc_id": self.doc_id,
                 "base_revision": self.revision,
                 "with_tess": False,
                 "ops": ops,
             })
+            # The engine reports a batch it rolled back in the reply, not as an error.
+            if applied.get("ok") is False or applied.get("rejected_tree") is not None:
+                raise EngineRejected("semantic_rejection",
+                                     "The document engine rejected this operation batch.")
             state = await self.snapshot()
-            await self.save()
+            try:
+                await self.save()
+            except EngineRejected:
+                # A rejected batch changes nothing: the next one must not carry it along.
+                await self._call("doc_revert", {"doc_id": self.doc_id,
+                                                "checkpoint": before["checkpoint"]})
+                await self.snapshot()
+                raise
             return state
         except EngineRejected:
             raise
@@ -244,9 +256,14 @@ class ProductionEngine:
         if self.doc_id is None:
             return
         try:
-            await self._call("doc_save", {"doc_id": self.doc_id, "path": str(self.item_path)})
+            # The session is the authority for the item, so it saves even while the app on this
+            # computer has the file open (force). A file changed on disk is still refused.
+            saved = await self._call("doc_save", {
+                "doc_id": self.doc_id, "path": str(self.item_path), "force": True})
         except Exception as exc:
             raise EngineRejected("save_failed", "The authoritative item could not be saved.") from exc
+        if saved.get("ok") is False:
+            raise EngineRejected("save_failed", "The authoritative item could not be saved.")
 
     async def close(self) -> None:
         if self.doc_id is None:

@@ -37,8 +37,8 @@ double opt_num(const json& p, const char* key, double dflt) {
 // Optional-None numeric: null/absent -> no value (Python's Optional[float] = None).
 bool opt_none_num(const json& p, const char* key, double& out) {
     const auto it = p.find(key);
-    if (it == p.end() || it->is_null() || !it->is_number()) return false;
-    out = it->get<double>();
+    if (it == p.end() || it->is_null()) return false;
+    out = opt_num(p, key, 0.0);
     return true;
 }
 
@@ -63,6 +63,20 @@ DeepGrooveLoad deep_groove_load(double Fr, double Fa, double C0) {
     return {std::max(Fr, 0.56 * Fr + YY * Fa), 0.56, YY, ee};
 }
 
+SpurMesh spur_mesh(int pinion_teeth, int gear_teeth) {
+    // Lengths in modules, along the line of action. Contact past the point where that line touches a
+    // base circle is not involute any more: that is interference, and it carries no load properly.
+    const double phi = 20 * std::acos(-1.0) / 180, s = std::sin(phi), c = std::cos(phi);
+    const double line = (pinion_teeth + gear_teeth) / 2.0 * s;
+    const auto reach = [&](int z) {
+        const double tip = z / 2.0 + 1, base = z / 2.0 * c;
+        return std::min(std::sqrt(tip * tip - base * base), line);
+    };
+    const double m = static_cast<double>(gear_teeth) / pinion_teeth;
+    return {(reach(pinion_teeth) + reach(gear_teeth) - line) / (std::acos(-1.0) * c),
+            2 / ((1 + 2 * m) * s * s) * (m + std::sqrt(m * m + (1 + 2 * m) * s * s))};
+}
+
 json gear_check(const json& params) {
     const double Wt = req_num(params, "Wt");
     const double module = req_num(params, "module");
@@ -84,6 +98,11 @@ json gear_check(const json& params) {
         throw MechError("Geometry factors J and I must be positive.");
     if (Wt <= 0)
         throw MechError("Tangential load Wt must be positive.");
+    for (const auto& [key, value] : {std::pair{"Ko", Ko}, {"Kv", Kv}, {"Km", Km}, {"KB", KB}})
+        if (!(value >= 1.0))
+            throw MechError(std::string(key) + " must be at least 1. Older AGMA tables give the dynamic factor as a "
+                            "number under 1; enter its reciprocal.");
+    if (!(Ks > 0) || !(Cf > 0) || !(Cp > 0)) throw MechError("Ks, Cf and Cp must be positive.");
 
     // AGMA bending stress (Shigley's Eq. 14-15, SI form).
     const double sigma_b = Wt * Ko * Kv * Ks * (Km * KB / J) / (face_width * module);
@@ -98,12 +117,55 @@ json gear_check(const json& params) {
     const json sf_c_j = opt_none_num(params, "allowable_contact_stress", sf_c)
                             ? json(sf_c / sigma_c)
                             : json();
+    json notes = json::array();
+    std::string left;
+    for (const char* key : {"Ko", "Kv", "Ks", "Km", "KB", "Cf"}) {
+        const auto it = params.find(key);
+        if (it == params.end() || it->is_null()) left += (left.empty() ? "" : ", ") + std::string(key);
+    }
+    if (!left.empty())
+        notes.push_back("Not given and taken as 1, the best case: " + left +
+                        ". Speed (Kv) and alignment (Km) alone often raise the load by a third or more.");
+    if (!sf_b_j.is_null() || !sf_c_j.is_null())
+        notes.push_back("The allowable stresses must already carry the life, reliability and temperature factors "
+                        "(Shigley Eq. 14-41, 14-42).");
+    double mate = 0;
+    json ratio, fewest;
+    if (opt_none_num(params, "mate_teeth", mate)) {
+        const double teeth = pitch_diameter / module;
+        const long z = std::lround(teeth);
+        if (mate != std::floor(mate) || mate < 1 || mate > 100000) throw MechError("mate_teeth must be a whole number of teeth.");
+        if (z < 1 || std::fabs(teeth - z) > 0.02 * teeth)
+            throw MechError("pitch_diameter / module is not a whole number of teeth, so the mesh cannot be checked.");
+        if (mate < z)
+            throw MechError("mate_teeth is less than the teeth of this gear. pitch_diameter must be that of the "
+                            "smaller gear, the pinion.");
+        const SpurMesh mesh = spur_mesh(static_cast<int>(z), static_cast<int>(mate));
+        ratio = mesh.contact_ratio;
+        fewest = mesh.min_pinion_teeth;
+        if (z < mesh.min_pinion_teeth)
+            notes.insert(notes.begin(), "Interference: standard 20 degree full-depth teeth dig into each other here. The pinion has " +
+                         std::to_string(z) + " teeth and needs " + std::to_string(static_cast<long>(std::ceil(mesh.min_pinion_teeth))) +
+                         " at this ratio, or profile-shifted teeth. The stresses below do not hold for this pair.");
+        else if (z < 17)
+            notes.push_back("Under 17 teeth a standard pinion cut with a rack or hob is undercut and weaker; J must allow for it.");
+    } else {
+        notes.push_back("Contact ratio, tooth interference and undercut are not checked. Give mate_teeth to check them "
+                        "for standard 20 degree full-depth teeth.");
+    }
+    notes.push_back("Not checked: scuffing, and the lubricant film. For helical teeth J, I and the transverse module must be helical values.");
+    notes.push_back("This is one member of the pair. Run it again for the other gear with its own J and allowable stresses.");
 
     return {
         {"sigma_bending_MPa", sigma_b},
         {"sigma_contact_MPa", sigma_c},
         {"SF_bending", sf_b_j},
         {"SF_contact", sf_c_j},
+        // Contact stress grows with the square root of the load: this one compares with SF_bending.
+        {"SF_contact_load", sf_c_j.is_null() ? json() : json(std::pow(sf_c / sigma_c, 2))},
+        {"contact_ratio", ratio},
+        {"min_pinion_teeth", fewest},
+        {"notes", notes},
         {"disclaimer", kDisclaimer},
     };
 }
@@ -178,6 +240,21 @@ json bearing_life(const json& params) {
     if (n_rpm <= 0)
         throw MechError("Shaft speed n_rpm must be positive.");
     const double L10h = 1000000.0 / (60.0 * n_rpm) * L10_mrev;
+    json notes = json::array(), static_factor;
+    if (!given("n_rpm")) notes.push_back("Speed was not given, so the hours are for 1000 rpm.");
+    if (P > 0.5 * C)
+        notes.push_back("The load is over half of C, where the life formula is no longer reliable and gives too long a life.");
+    if (btype == "ball" && C0 > 0) {
+        static_factor = C0 / std::max(Fr, 0.6 * Fr + 0.5 * Fa);  // ISO 76, deep-groove ball bearing
+        if (static_factor.get<double>() < 1.0)
+            notes.push_back("The static load is over C0: the balls dent the races. Do not use this bearing at this load.");
+    } else {
+        notes.push_back("Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a "
+                        "shock or a load at standstill end a bearing early.");
+    }
+    notes.push_back("This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good "
+                    "alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning "
+                    "(often about 1 % of C).");
 
     return {
         {"L10_million_rev", L10_mrev},
@@ -188,6 +265,8 @@ json bearing_life(const json& params) {
         {"load_basis", basis},
         {"p_exponent", p},
         {"bearing_designation", designation},
+        {"static_safety_factor", static_factor},
+        {"notes", notes},
         {"disclaimer", kDisclaimer},
     };
 }

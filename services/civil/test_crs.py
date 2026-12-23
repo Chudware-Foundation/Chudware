@@ -62,3 +62,9 @@ def test_crs_refusals(operation, reason):
     with pytest.raises(CivilError) as exc:
         operation()
     assert exc.value.reason == reason
+
+
+def test_poor_datum_transformations_are_called_out():
+    # WGS 84 to NAD 83 is published with 4 m accuracy (EPSG:1188); a map projection alone is exact.
+    assert any("4 m" in w for w in crs.transform([500000, 4400000], "EPSG:32617", "EPSG:26917")["warnings"])
+    assert crs.transform([-81, 40], "EPSG:4326", "EPSG:32617")["warnings"] == []

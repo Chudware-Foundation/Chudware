@@ -69,8 +69,7 @@ def resolve_preferences(cfg: Mapping[str, Any] | None = None, *,
 
 
 def local_model_only(cfg: Mapping[str, Any] | None = None) -> bool:
-    """Whether the Copilot may use only a model on this computer (their setting or the
-    administrator's network lockdown)."""
+    """Whether the Copilot may use only a model on this computer."""
     return resolve_preferences(cfg).local_only
 
 
