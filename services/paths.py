@@ -216,6 +216,9 @@ def _is_private_dir(path: str) -> bool:
             and not info.st_mode & 0o077)
 
 
+_temp_folder_hold: int | None = None  # open until the process ends
+
+
 def use_private_temp_folder() -> None:
     """Linux: use a temporary folder only this user can open, here and in every child process.
 
@@ -223,11 +226,20 @@ def use_private_temp_folder() -> None:
     same at their start (``usePrivateTempFolder`` in ``platform_paths.cpp``); this is for a
     process that another program started, such as an MCP server.
     """
-    base = tempfile.gettempdir()
-    if not sys.platform.startswith("linux") or _is_private_dir(base):
+    global _temp_folder_hold
+    if not sys.platform.startswith("linux"):
         return
-    folder = owned_tmp_dir(base) or tempfile.mkdtemp(prefix="chudware-")
-    os.environ["TMPDIR"] = tempfile.tempdir = folder
+    import fcntl  # noqa: PLC0415 — not on Windows
+    folder = tempfile.gettempdir()
+    if not _is_private_dir(folder):
+        folder = owned_tmp_dir(folder) or tempfile.mkdtemp(prefix="chudware-")
+        os.environ["TMPDIR"] = tempfile.tempdir = folder
+    # systemd-tmpfiles deletes what is old in /tmp, but leaves a locked folder alone.
+    try:
+        _temp_folder_hold = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(_temp_folder_hold, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        pass
 
 
 def owned_tmp_dir(base: str = "/tmp") -> str | None:
