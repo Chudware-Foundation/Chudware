@@ -1881,6 +1881,8 @@ void SimManager::drawHandoffPanel(AppState &st) {
     ImGui::BeginDisabled(ho_.running || ho_.heatsinkRunning);
     bool changed = false;
     if (kit::cardBegin("setup", "Thermal setup", "study_thermal_fea")) {
+      kit::dimText("Solves a simplified board: one solid with averaged material and simplified "
+                   "component bodies. The result lists every assumption.");
       kit::FieldGroup g("env", "Copper I\xc2\xb2R trace heating");
       int ei = (ho_.envIdx < 0 || ho_.envIdx > 2) ? 0 : ho_.envIdx;
       if (kit::fieldEnum("env", "Environment", &ei, kEnvLabels, 3,
@@ -2026,6 +2028,14 @@ void SimManager::drawHandoffPanel(AppState &st) {
       kit::itemTooltip(raw.c_str());
     }
     sim::warningsList(ho_.result);
+    const nlohmann::json &assumptions = sim::jarr(ho_.result, "assumptions");
+    if (!assumptions.empty()) {
+      if (kit::cardBegin("assumptions", "Model assumptions", "study_thermal_fea"))
+        for (const auto &a : assumptions)
+          if (a.is_string())
+            kit::dimText(("\xe2\x80\xa2 " + a.get<std::string>()).c_str());
+      kit::cardEnd();
+    }
     drawProvenance(ho_.result);
   }
 

@@ -1434,6 +1434,9 @@ void SimManager::drawEmPanel(AppState &st) {
   const int page = solverUp ? gEmPage[fi] : kEmSetup;
 
   kit::panelBodyBegin(kPages[fi][page]);
+  kit::dimText(emForm_ != EmForm::Eigenmode && em_.stlPath[0]
+                   ? "Solves the STL file picked in Setup. The open part is not used."
+                   : "Solves only the waveguide section entered in Setup. The open part is not used.");
   if (emStatus_ < 0 &&
       kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
                                            : "Electromagnetics solver not installed",
