@@ -1235,7 +1235,7 @@
   "reverse_engineer_product": "Reverse-engineer hand-off (contracts/sourcing.md §2b): when match_model finds NO confident repo match (fallback.how == \"reverse_engineer\") …",
   "review_drawing": "Render and inspect a drawing as pixels plus exact sheet-mm metadata.",
   "run_cfd_accurate": "Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).",
-  "run_cfd_flow": "Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds.",
+  "run_cfd_flow": "Slow, small or viscous external flow over the current part/assembly (built-in LBM).",
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
   "run_fea_composite": "Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.",
@@ -3037,10 +3037,10 @@
    "prompt_note": "Inspect attached pixels plus sheet-mm JSON and clear layout/title/material warnings after the last mutation. layout_clean is not release certification; for release follow with audit_drawing against real requirements. A requested non-release draft may be exported without audit."
   },
   "run_cfd_accurate": {
-   "prompt_note": "OpenFOAM external-aero RANS; the tool capability-checks first and returns ok:false, skipped:true when unavailable. Always returns job_id when started; poll get_job. Inputs are velocity m/s, aoa degrees, fluid air|water. Start preset='coarse', then refine; only quote Cd/Cl when converged is true."
+   "prompt_note": "OpenFOAM external-aero RANS; the tool capability-checks first and returns ok:false, skipped:true when unavailable. Always returns job_id when started; poll get_job. Inputs are velocity m/s, aoa degrees, fluid air|water. Start preset='coarse', then refine; quote Cd/Cl with cd_error/cl_error, only when converged is true (settled:false = no usable drag), and say so when steady is false."
   },
   "run_cfd_flow": {
-   "prompt_note": "Built-in directional LBM: velocity is m/s, aoa degrees, fluid is air|water; freestream +X and lift +Z. Check V² force scaling/dynamic pressure, but absolute Cd is uncalibrated. Require converged=true and min_feature_voxels>=~8, then refine cells; use run_cfd_accurate for absolute coefficients. background=True for cells>=120.",
+   "prompt_note": "Built-in LBM for slow external flow: proven only up to Reynolds number 1000 on the part's width (air: 0.3 m/s on 50 mm). Above it returns code=outside_proven_range and no force: follow next_actions (run_cfd_accurate), never estimate. velocity m/s, aoa degrees, fluid air|water, freestream +X, lift +Z. Quote drag_error_pct with the drag.",
    "timeout_s": 300
   },
   "run_fea_adaptive": {

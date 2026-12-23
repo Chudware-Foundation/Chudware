@@ -1,11 +1,11 @@
-// core/sim/flow_run.cpp — see flow_run.h. Voxelize triangle soup -> wind-tunnel LBM.
-// Domain layout + lattice-param derivation mirror engine/sim/lbm.py::run_wind_tunnel; the
-// trimesh voxelize+fill is replaced by a self-contained X-scanline parity fill (per body).
+// core/sim/flow_run.cpp: see flow_run.h. Geometry checks, axes, units, notes and the overlay
+// around the wind tunnel itself (tunnel_run.h), and the voxel fill the internal-flow solver uses.
 #include "sim/flow_run.h"
 #include "sim/sim_cache.h"
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
 #include "sim/overlay.h"
+#include "sim/tunnel_run.h"
 #include "util/thread_pool.h"
 
 #include <nlohmann/json.hpp>
@@ -28,6 +28,7 @@
 #include <map>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -35,8 +36,6 @@ namespace chudware {
 namespace sim {
 
 namespace {
-
-constexpr double kCs2 = 1.0 / 3.0;  // lattice speed of sound squared
 
 struct V3 { double x, y, z; };
 
@@ -134,73 +133,50 @@ void voxelize_body(const std::vector<float>& pos, const std::vector<uint32_t>& i
 
 namespace {
 
-nlohmann::json lbm_to_json(const LbmResult& R) {
+// Scalars only: runs that keep the flow field are not cached.
+nlohmann::json result_to_json(const LbmResult& R) {
     return nlohmann::json{
-        {"ok", R.ok},
-        {"error", R.error},
-        {"nx", R.nx},
-        {"ny", R.ny},
-        {"nz", R.nz},
-        {"ux", R.ux},
-        {"uy", R.uy},
-        {"uz", R.uz},
-        {"rho", R.rho},
-        {"cd", R.cd},
-        {"drag_n", R.drag_n},
-        {"lift_n", R.lift_n},
-        {"side_n", R.side_n},
-        {"frontal_area_mm2", R.frontal_area_mm2},
-        {"steps_run", R.steps_run},
-        {"diverged", R.diverged},
-        {"residual", R.residual},
-        {"mass_imbalance", R.mass_imbalance},
-        {"converged", R.converged},
-        {"voxel_mm", R.voxel_mm},
-        {"grid_origin_mm", R.grid_origin_mm},
-        {"ref_length_mm", R.ref_length_mm},
-        {"min_feature_mm", R.min_feature_mm},
-        {"min_feature_voxels", R.min_feature_voxels},
-        {"warning", R.warning},
-        {"backend", R.backend},
-        {"backend_fallback", R.backend_fallback},
+        {"nx", R.nx}, {"ny", R.ny}, {"nz", R.nz},
+        {"cd", R.cd}, {"drag_n", R.drag_n}, {"lift_n", R.lift_n}, {"side_n", R.side_n},
+        {"frontal_area_mm2", R.frontal_area_mm2}, {"steps_run", R.steps_run},
+        {"residual", R.residual}, {"converged", R.converged},
+        {"voxel_mm", R.voxel_mm}, {"ref_length_mm", R.ref_length_mm},
+        {"min_feature_mm", R.min_feature_mm}, {"min_feature_voxels", R.min_feature_voxels},
+        {"warning", R.warning}, {"backend", R.backend}, {"backend_fallback", R.backend_fallback},
+        {"drag_pressure_n", R.drag_pressure_n}, {"moment_nm", R.moment_nm},
+        {"drag_rms_n", R.drag_rms_n}, {"lift_rms_n", R.lift_rms_n},
+        {"width_mm", R.width_mm}, {"reynolds_width", R.reynolds_width},
+        {"cells_across", R.cells_across}, {"averaged_widths", R.averaged_widths},
+        {"sampling_error_pct", R.sampling_error_pct}, {"grid_change_pct", R.grid_change_pct},
+        {"drag_error_pct", R.drag_error_pct},
     };
 }
 
-LbmResult lbm_from_json(const nlohmann::json& j) {
+LbmResult result_from_json(const nlohmann::json& j) {
     LbmResult R;
-    R.ok = j.value("ok", false);
-    R.error = j.value("error", std::string());
-    R.nx = j.value("nx", 0);
-    R.ny = j.value("ny", 0);
-    R.nz = j.value("nz", 0);
-    if (j.contains("ux") && j["ux"].is_array()) R.ux = j["ux"].get<std::vector<float>>();
-    if (j.contains("uy") && j["uy"].is_array()) R.uy = j["uy"].get<std::vector<float>>();
-    if (j.contains("uz") && j["uz"].is_array()) R.uz = j["uz"].get<std::vector<float>>();
-    if (j.contains("rho") && j["rho"].is_array()) R.rho = j["rho"].get<std::vector<float>>();
-    R.cd = j.value("cd", 0.0);
-    R.drag_n = j.value("drag_n", 0.0);
-    R.lift_n = j.value("lift_n", 0.0);
-    R.side_n = j.value("side_n", 0.0);
-    R.frontal_area_mm2 = j.value("frontal_area_mm2", 0.0);
-    R.steps_run = j.value("steps_run", 0);
-    R.diverged = j.value("diverged", false);
-    R.residual = j.value("residual", -1.0);
-    R.mass_imbalance = j.value("mass_imbalance", -1.0);
-    R.converged = j.value("converged", false);
-    R.voxel_mm = j.value("voxel_mm", 0.0);
-    if (j.contains("grid_origin_mm"))
-        R.grid_origin_mm = j["grid_origin_mm"].get<std::array<double, 3>>();
-    R.ref_length_mm = j.value("ref_length_mm", 0.0);
-    R.min_feature_mm = j.value("min_feature_mm", 0.0);
-    R.min_feature_voxels = j.value("min_feature_voxels", 0);
-    R.warning = j.value("warning", std::string());
-    R.backend = j.value("backend", std::string());
-    R.backend_fallback = j.value("backend_fallback", std::string());
+    R.ok = true;
+    j.at("nx").get_to(R.nx); j.at("ny").get_to(R.ny); j.at("nz").get_to(R.nz);
+    j.at("cd").get_to(R.cd); j.at("drag_n").get_to(R.drag_n);
+    j.at("lift_n").get_to(R.lift_n); j.at("side_n").get_to(R.side_n);
+    j.at("frontal_area_mm2").get_to(R.frontal_area_mm2); j.at("steps_run").get_to(R.steps_run);
+    j.at("residual").get_to(R.residual); j.at("converged").get_to(R.converged);
+    j.at("voxel_mm").get_to(R.voxel_mm); j.at("ref_length_mm").get_to(R.ref_length_mm);
+    j.at("min_feature_mm").get_to(R.min_feature_mm);
+    j.at("min_feature_voxels").get_to(R.min_feature_voxels);
+    j.at("warning").get_to(R.warning); j.at("backend").get_to(R.backend);
+    j.at("backend_fallback").get_to(R.backend_fallback);
+    j.at("drag_pressure_n").get_to(R.drag_pressure_n); j.at("moment_nm").get_to(R.moment_nm);
+    j.at("drag_rms_n").get_to(R.drag_rms_n); j.at("lift_rms_n").get_to(R.lift_rms_n);
+    j.at("width_mm").get_to(R.width_mm); j.at("reynolds_width").get_to(R.reynolds_width);
+    j.at("cells_across").get_to(R.cells_across); j.at("averaged_widths").get_to(R.averaged_widths);
+    j.at("sampling_error_pct").get_to(R.sampling_error_pct);
+    j.at("grid_change_pct").get_to(R.grid_change_pct);
+    j.at("drag_error_pct").get_to(R.drag_error_pct);
     return R;
 }
 
 // Content-addressed key for a wind-tunnel call: geometry + every FlowParams field.
-// progress_path and job_id are intentionally excluded (side-channel / run-control only).
+// progress_path, job_id and n_steps are left out: they do not change the answer.
 std::string cfd_input_hash(const std::vector<std::vector<float>>& body_pos,
                            const std::vector<std::vector<uint32_t>>& body_idx,
                            const FlowParams& fp) {
@@ -212,14 +188,13 @@ std::string cfd_input_hash(const std::vector<std::vector<float>>& body_pos,
         bodies.push_back(std::move(body));
     }
     nlohmann::json inputs = {
-        {"solver_revision", 6},
+        {"solver_revision", 7},
         {"bodies", bodies},
         {"velocity_ms", fp.velocity_ms},
         {"aoa_deg", fp.aoa_deg},
         {"nu_fluid", fp.nu_fluid},
         {"rho_fluid", fp.rho_fluid},
         {"cells", fp.cells},
-        {"n_steps", fp.n_steps},
     };
     return chudware::sim::cache::hash_cfd(inputs);
 }
@@ -343,244 +318,112 @@ LbmResult run_wind_tunnel(const std::vector<std::vector<float>>& body_pos,
                            << ",\"n_steps\":" << total << ",\"stage\":\"lbm_solve\"}";
         }
     };
-    const std::string input_hash = cfd_input_hash(body_pos, body_idx, fp);
-    {
+    // Longest span of the part in the wind frame: the length of the reported Reynolds number.
+    // Tunnel axes are x downstream, y lift (CAD Z), z side (CAD Y); a positive angle of attack
+    // pitches the nose up about CAD Y.
+    const double a = fp.aoa_deg * 3.14159265358979323846 / 180.0;
+    const double ca = std::cos(a), sa = std::sin(a);
+    TunnelInput in;
+    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+    for (size_t b = 0; b < body_pos.size(); ++b) {
+        const std::vector<float>& p = body_pos[b];
+        for (size_t t = 0; t < valid_body_idx[b].size(); t += 3) {
+            double c[3][3];
+            for (int k = 0; k < 3; ++k) {
+                const size_t i = static_cast<size_t>(valid_body_idx[b][t + k]) * 3;
+                const double x = p[i], y = p[i + 1], z = p[i + 2];
+                c[k][0] = x * ca + z * sa;
+                c[k][1] = -x * sa + z * ca;
+                c[k][2] = y;
+                for (int axis = 0; axis < 3; ++axis) {
+                    lo[axis] = std::min(lo[axis], c[k][axis]);
+                    hi[axis] = std::max(hi[axis], c[k][axis]);
+                    in.tri.push_back(c[k][axis]);
+                }
+            }
+        }
+    }
+    const double part[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
+    const double longest = std::max({part[0], part[1], part[2]});
+    if (longest <= 1e-6) { R.error = "degenerate bounding box"; return R; }
+    if (reynolds_out) *reynolds_out = fp.velocity_ms * longest * 1e-3 / fp.nu_fluid;
+
+    const std::string input_hash = fp.fields ? std::string() : cfd_input_hash(body_pos, body_idx, fp);
+    if (!fp.fields) {
         auto hit = chudware::sim::cache::lookup(chudware::sim::cache::Kind::Cfd, input_hash);
         if (hit.hit) {
-            R = lbm_from_json(hit.result);
-            // Reynolds is a pure function of inputs; recompute cheaply for the out-param.
-            if (reynolds_out) {
-                double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
-                for (const auto& p : body_pos)
-                    for (size_t i = 0; i + 2 < p.size(); i += 3) {
-                        lo[0] = std::min(lo[0], (double)p[i]);
-                        hi[0] = std::max(hi[0], (double)p[i]);
-                        lo[1] = std::min(lo[1], (double)p[i + 1]);
-                        hi[1] = std::max(hi[1], (double)p[i + 1]);
-                        lo[2] = std::min(lo[2], (double)p[i + 2]);
-                        hi[2] = std::max(hi[2], (double)p[i + 2]);
-                    }
-                const double longest = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
-                *reynolds_out =
-                    (fp.nu_fluid > 0)
-                        ? fp.velocity_ms * (longest * 1e-3) / fp.nu_fluid
-                        : 0.0;
-            }
-            on_progress(fp.n_steps, fp.n_steps);
+            R = result_from_json(hit.result);
+            on_progress(1, 1);
             return R;
         }
     }
 
-    // Per-phase record (prof/phases.h): setup+voxelize / solve (the nested lbm_run also
-    // opens its own "lbm" study with the init/loop/output split) / post.
     chudware::prof::phases::StudyScope _study("flow_run");
-    const auto t_setup0 = std::chrono::steady_clock::now();
-
-    // Axis convention: the LBM kernel measures DRAG along its X and LIFT along its Y. Chudware is
-    // Z-up, so we want lift to come out along CAD +Z. Map CAD (x,y,z) -> LBM (x, z, y): flow on X,
-    // CAD-up(Z) -> LBM-Y(lift), CAD-Y(span) -> LBM-Z. Angle of attack is a pitch about the span
-    // axis (CAD-Y) applied in the CAD X-Z plane BEFORE the swap, so +AoA tilts the nose up and
-    // grows lift on LBM-Y.
-    const double a = -fp.aoa_deg * 3.14159265358979323846 / 180.0;
-    const double ca = std::cos(a), sa = std::sin(a);
-
-    // ── Step 1: compute the PART bounding box in the LBM (rotated) frame.
-    // This pass over the ORIGINAL body_pos vertices is kept strictly separate from the
-    // in-place mutation below so that the domain-offset shift applied during voxelization
-    // can never contaminate part[] / lo[] / hi[].  ref_length_mm and the Reynolds
-    // characteristic length must reflect the PART geometry, not the padded domain.
-    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
-    bool any = false;
-    for (const auto& p : body_pos)
-        for (size_t i = 0; i + 2 < p.size(); i += 3) {
-            const double x = p[i], y = p[i + 1], z = p[i + 2];
-            const double xr = x * ca + z * sa, zr = -x * sa + z * ca;  // pitch about CAD-Y
-            // LBM frame: axis-0=xr (flow), axis-1=zr (lift=CAD-Z), axis-2=y (span=CAD-Y)
-            lo[0] = std::min(lo[0], xr); hi[0] = std::max(hi[0], xr);
-            lo[1] = std::min(lo[1], zr); hi[1] = std::max(hi[1], zr);
-            lo[2] = std::min(lo[2],   y); hi[2] = std::max(hi[2],   y);
-            any = true;
-        }
-    if (!any) { R.ok = false; R.error = "empty geometry"; return R; }
-
-    // ── Step 2: build the rotated+axis-swapped working copy used for voxelization.
-    // This mutates the copy in-place; lo[]/hi[] are already final from Step 1.
-    std::vector<std::vector<float>> pos = body_pos;
-    for (auto& p : pos)
-        for (size_t i = 0; i + 2 < p.size(); i += 3) {
-            const double x = p[i], y = p[i + 1], z = p[i + 2];
-            const double xr = x * ca + z * sa, zr = -x * sa + z * ca;
-            p[i]     = (float)xr;  // LBM X (flow)
-            p[i + 1] = (float)zr;  // LBM Y (lift) = CAD-Z after pitch
-            p[i + 2] = (float)y;   // LBM Z (span) = CAD-Y
-        }
-
-    double part[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
-    double longest = std::max({part[0], part[1], part[2]});
-    if (longest <= 1e-6) { R.ok = false; R.error = "degenerate bounding box"; return R; }
-
-    // Wind-tunnel domain (mm): up 1x, part, down 3x; lateral 1x each side (matches lbm.py).
-    double lat = std::max(longest, 10.0), up = std::max(longest, 10.0), dn = std::max(3.0 * longest, 30.0);
-    double dom[3] = {up + part[0] + dn, lat + part[1] + lat, lat + part[2] + lat};
-    double dom_longest = std::max({dom[0], dom[1], dom[2]});
-    int cells = std::max(16, fp.cells);
-    double voxel = dom_longest / cells;
-    int Nx = std::max(4, (int)std::ceil(dom[0] / voxel));
-    int Ny = std::max(4, (int)std::ceil(dom[1] / voxel));
-    int Nz = std::max(4, (int)std::ceil(dom[2] / voxel));
-
-    // Governor: the lattice must fit the HOST's memory budget (was a hard-coded 2 GB —
-    // too big for an 8 GB laptop, needlessly small on a big box). ~256 B/cell covers the
-    // two f-field copies (19 dirs × f32 × 2 = 152 B), macros (16 B), mask (1 B) and the
-    // collision scratch. Degrade gracefully: shrink the resolution (cells ~ cbrt(mem))
-    // and note it in R.warning, refusing only at the floor.
-    std::string governor_note;
-    {
-        constexpr double kBytesPerCell = 256.0;
-        const uint64_t mem_budget = chudware::governor::budget_bytes();
-        for (int tries = 0; tries < 4; ++tries) {
-            const double need = (double)Nx * Ny * Nz * kBytesPerCell;
-            if (mem_budget == UINT64_MAX || need <= (double)mem_budget) break;
-            const int cells_new = std::max(
-                16, (int)std::floor(cells * std::cbrt((double)mem_budget / need)));
-            if (cells_new >= cells) {  // at the floor and still over budget: refuse clearly
-                std::string why;
-                chudware::governor::admit((uint64_t)need, "CFD flow lattice", why);
-                R.ok = false;
-                R.error = why;
-                return R;
-            }
-            if (governor_note.empty()) {
-                char buf[192];
-                std::snprintf(buf, sizeof buf,
-                              "governor: grid reduced %d->%d cells to fit this machine's "
-                              "memory budget (raise CHUDWARE_MEM_FRAC for more resolution)",
-                              cells, cells_new);
-                governor_note = buf;
-            }
-            cells = cells_new;
-            voxel = dom_longest / cells;
-            Nx = std::max(4, (int)std::ceil(dom[0] / voxel));
-            Ny = std::max(4, (int)std::ceil(dom[1] / voxel));
-            Nz = std::max(4, (int)std::ceil(dom[2] / voxel));
-        }
-    }
-
-    // Keep anonymous/direct calls safe even when the adaptive governor is disabled.
-    // The mask is allocated before lbm_run can apply its own size checks, so validate
-    // multiplication and an absolute 8 GiB lattice ceiling here.
-    constexpr size_t kHardMaxCells = (size_t{8} << 30) / 256;
-    if (static_cast<size_t>(Nx) >
-            std::numeric_limits<size_t>::max() / static_cast<size_t>(Ny) ||
-        static_cast<size_t>(Nx) * static_cast<size_t>(Ny) >
-            std::numeric_limits<size_t>::max() / static_cast<size_t>(Nz)) {
-        R.error = "CFD grid dimensions overflow addressable memory";
-        return R;
-    }
-    const size_t ncell = static_cast<size_t>(Nx) * static_cast<size_t>(Ny) *
-                         static_cast<size_t>(Nz);
-    if (ncell > kHardMaxCells) {
-        R.error = "CFD grid exceeds the absolute 8 GiB lattice safety limit";
-        return R;
-    }
-    // Offset geometry into the domain corner with the pads, then voxelize each body (OR).
-    double off[3] = {up - lo[0], lat - lo[1], lat - lo[2]};
-    std::vector<uint8_t> mask(ncell, 0);
-    for (size_t b = 0; b < pos.size(); ++b) {
-        auto& shifted = pos[b];  // working copy is no longer needed in the unshifted frame
-        for (size_t i = 0; i + 2 < shifted.size(); i += 3) {
-            shifted[i] += (float)off[0]; shifted[i + 1] += (float)off[1]; shifted[i + 2] += (float)off[2];
-        }
-        voxelize_body(shifted, valid_body_idx[b], mask, Nx, Ny, Nz, voxel);
-    }
-    size_t solid_cells = 0;
-    for (uint8_t m : mask) solid_cells += m;
-    if (solid_cells == 0) { R.ok = false; R.error = "voxelization produced no solid cells"; return R; }
-
-    // Lattice params from the physical inlet speed (mirror lbm.py).
-    const double speed = fp.velocity_ms;
-    const double dx_m = voxel * 1e-3;
-    constexpr double u_lat = 0.05;
-    const double dt_s = u_lat * dx_m / speed;
-    const double L_char_m = longest * 1e-3;
-    const double reynolds = speed * L_char_m / fp.nu_fluid;
-    const double requested_nu_lat = fp.nu_fluid * dt_s / (dx_m * dx_m);
-    // BGK becomes numerically fragile as tau approaches 0.5.  The fast LBM route is
-    // intentionally a qualitative reduced-Re model at high physical Reynolds numbers:
-    // keep at least the validated tau floor below, and disclose the resulting
-    // effective Reynolds number.
-    // tau=0.55 is the validated stability floor for the single-relaxation-time
-    // kernel; lower values keep too little numerical viscosity for a bounded
-    // coarse lattice and do not settle within the advertised presets.
-    constexpr double kMinTau = 0.55;
-    const double nu_lat = std::max(requested_nu_lat, kCs2 * (kMinTau - 0.5));
-    const bool viscosity_limited = nu_lat > requested_nu_lat * (1.0 + 1e-12);
-    const double tau0 = nu_lat / kCs2 + 0.5;
-    if (!std::isfinite(reynolds) || !std::isfinite(tau0) ||
-        tau0 <= 0.500001 || tau0 > 2.0) {
-        R.error = "flow setup is outside the BGK stability range: tau=" +
-                  std::to_string(tau0) +
-                  " (refine the grid, reduce speed, or increase viscosity)";
-        return R;
-    }
-    if (reynolds_out) *reynolds_out = reynolds;
-
-    LbmParams lp;
-    lp.u_lat = u_lat;
-    lp.tau0 = tau0;
-    lp.voxel_mm = voxel;
-    lp.dx_m = dx_m;
-    lp.dt_s = dt_s;
-    lp.rho_air = fp.rho_fluid;
-
-    // The kernel schedules wall-clock heartbeats independently of convergence.
-    const auto t_solve0 = std::chrono::steady_clock::now();
-    chudware::prof::phases::add("voxelize", std::chrono::duration<double, std::milli>(
-                                             t_solve0 - t_setup0).count());
-    R = lbm_run(mask, Nx, Ny, Nz, lp, fp.n_steps, on_progress, should_cancel);
+    const auto t_solve = std::chrono::steady_clock::now();
+    in.velocity_ms = fp.velocity_ms;
+    in.nu = fp.nu_fluid;
+    in.cells_across = fp.cells / 5.0;
+    in.fields = fp.fields;
+    in.on_progress = on_progress;
+    in.should_cancel = should_cancel;
+    TunnelResult T = tunnel_run(in);
     chudware::prof::phases::add("solve", std::chrono::duration<double, std::milli>(
-                                          std::chrono::steady_clock::now() - t_solve0).count());
-    R.grid_origin_mm = {-off[0], -off[1], -off[2]};
-
-    // Resolution diagnostics. The grid pitch is set from the DOMAIN's longest span, so a thin
-    // feature (a 4 mm wing/tail edge) can fall below one voxel and vanish — the real cause of
-    // "lift ~0" and the frontal-area collapse seen at low `cells`. Surface the pitch, the smallest
-    // part dimension, and how many voxels span it so the caller can warn rather than trust a
-    // silently-unresolved solve. (Note `part[]` here is in LBM axes: [0]=flow, [1]=lift, [2]=span.)
-    const double min_part = std::min({part[0], part[1], part[2]});
-    R.voxel_mm = voxel;
+                                          std::chrono::steady_clock::now() - t_solve).count());
+    const TunnelRun& run = T.fine;
+    R.steps_run = run.steps;
+    R.diverged = T.diverged;
+    R.backend = T.backend;
+    R.backend_fallback = T.backend_fallback;
     R.ref_length_mm = longest;
-    R.min_feature_mm = min_part;
-    R.min_feature_voxels = (voxel > 0.0) ? (int)std::floor(min_part / voxel) : 0;
-    if (R.ok && R.min_feature_voxels < 4) {
-        R.warning = "coarse grid: the smallest part dimension (" +
-                    std::to_string((int)std::round(min_part)) + " mm) spans only " +
-                    std::to_string(R.min_feature_voxels) + " voxel(s) at " +
-                    std::to_string((int)std::round(voxel)) + " mm pitch — thin features are "
-                    "under-resolved (lift/forces unreliable). Raise `cells` so the thinnest "
-                    "feature spans >= 8 voxels, or simulate the wing/section alone.";
+    R.min_feature_mm = std::min({part[0], part[1], part[2]});
+    R.width_mm = T.width_mm;
+    R.reynolds_width = T.reynolds_width;
+    R.unsupported = T.unsupported;
+    if (!T.ok) { R.error = T.error; return R; }
+
+    const LbmBox& finest = run.grid.grid.level.back();
+    R.nx = finest.nx; R.ny = finest.ny; R.nz = finest.nz;
+    R.voxel_mm = run.grid.pitch_mm.back();
+    R.min_feature_voxels = static_cast<int>(std::floor(R.min_feature_mm / R.voxel_mm));
+    // Newtons per mm^2 of drag area, newton metres per mm^3.
+    const double q = 0.5 * fp.rho_fluid * fp.velocity_ms * fp.velocity_ms;
+    const double newton = q * 1e-6, newton_metre = q * 1e-9;
+    R.frontal_area_mm2 = run.grid.frontal_mm2;
+    R.drag_n = run.force[0] * newton;
+    R.lift_n = run.force[1] * newton;
+    R.side_n = run.force[2] * newton;
+    R.drag_pressure_n = run.pressure[0] * newton;
+    R.cd = run.force[0] / R.frontal_area_mm2;
+    // The tunnel axes are a mirror image of (downstream, side, lift), so moments change sign.
+    R.moment_nm = {-run.moment[0] * newton_metre, -run.moment[2] * newton_metre,
+                   -run.moment[1] * newton_metre};
+    R.drag_rms_n = run.rms[0] * newton;
+    R.lift_rms_n = run.rms[1] * newton;
+    R.cells_across = run.cells_across;
+    R.averaged_widths = run.averaged;
+    R.residual = run.sampling;
+    R.converged = run.converged;
+    R.sampling_error_pct = 100.0 * run.drag_sampling;
+    R.grid_change_pct = 100.0 * T.grid_change;
+    R.drag_error_pct = 100.0 * T.drag_error;
+    R.field = std::move(T.field);
+
+    std::vector<std::string> warnings;
+    char buf[200];
+    if (!run.converged) {
+        std::snprintf(buf, sizeof buf,
+                      "the unsteady forces were still uncertain by %.0f%% of the drag after averaging over "
+                      "%.0f body widths of flow", 100.0 * run.sampling, run.averaged);
+        R.error = std::string("flow solve did not converge: ") + buf;
+        return R;
     }
-    if (viscosity_limited) {
-        const double effective_re =
-            u_lat * (L_char_m / dx_m) / nu_lat;
-        char buf[256];
-        std::snprintf(
-            buf, sizeof buf,
-            "LBM stability viscosity raised tau to %.3f: effective lattice Re %.0f "
-            "versus physical Re %.0f. Forces are qualitative; use OpenFOAM for "
-            "engineering high-Reynolds predictions.",
-            tau0, effective_re, reynolds);
-        R.warning = R.warning.empty() ? std::string(buf) : (R.warning + "; " + buf);
-    }
-    if (!governor_note.empty())
-        R.warning = R.warning.empty() ? governor_note : (R.warning + "; " + governor_note);
-    if (R.ok && !R.converged) {
-        R.ok = false;
-        R.error = "flow solve did not converge: drag residual=" +
-                  std::to_string(R.residual) + ", mass imbalance=" +
-                  std::to_string(R.mass_imbalance);
-    }
-    if (R.ok) chudware::sim::cache::store(chudware::sim::cache::Kind::Cfd, input_hash, lbm_to_json(R));
+    if (fp.rho_fluid < 50.0 && fp.velocity_ms > 100.0)
+        warnings.push_back("this solver is incompressible: above about 100 m/s in air the real drag is higher");
+    if (!T.note.empty()) warnings.push_back(T.note);
+    for (const std::string& w : warnings) R.warning += (R.warning.empty() ? "" : "; ") + w;
+    R.ok = true;
+    if (!fp.fields)
+        chudware::sim::cache::store(chudware::sim::cache::Kind::Cfd, input_hash, result_to_json(R));
     return R;
     } catch (const std::bad_alloc&) {
         R.ok = false;
@@ -593,6 +436,23 @@ LbmResult run_wind_tunnel(const std::vector<std::vector<float>>& body_pos,
     }
 }
 
+nlohmann::json flow_quality_json(const LbmResult& R) {
+    return nlohmann::json{
+        {"drag_error_pct", R.drag_error_pct},
+        {"sampling_error_pct", R.sampling_error_pct},
+        {"grid_change_pct", R.grid_change_pct},
+        {"reynolds_width", R.reynolds_width},
+        {"width_mm", R.width_mm},
+        {"cells_across", R.cells_across},
+        {"averaged_widths", R.averaged_widths},
+        {"drag_pressure_n", R.drag_pressure_n},
+        {"moment_nm", R.moment_nm},
+        {"drag_rms_n", R.drag_rms_n},
+        {"lift_rms_n", R.lift_rms_n},
+        {"backend", R.backend},
+    };
+}
+
 // ────────────────────────────────────────────────────────────────────────────────────────────
 // run_flow_stl — see flow_run.h. STL-shaped front-end mirroring the retired Python sim
 // worker's sim_run_flow (engine_oracle/sim/worker.py + engine_oracle/sim/lbm.py).
@@ -600,16 +460,13 @@ LbmResult run_wind_tunnel(const std::vector<std::vector<float>>& body_pos,
 
 namespace {
 
-// Grid presets — mirror engine_oracle/sim/lbm.py::_PRESETS exactly.
-struct FlowPreset { int cells; int steps; };
-FlowPreset flow_preset(const std::string& name, bool& known) {
-    known = true;
-    if (name == "coarse") return {48, 1500};
-    if (name == "medium") return {64, 3000};
-    if (name == "fine")   return {96, 6000};
-    if (name == "xfine")  return {128, 10000};
-    known = false;
-    return {48, 1500};
+// FlowParams::cells of each preset; 0 for an unknown name.
+int preset_cells(const std::string& name) {
+    if (name == "coarse") return 48;
+    if (name == "medium") return 64;
+    if (name == "fine")   return 96;
+    if (name == "xfine")  return 128;
+    return 0;
 }
 
 }  // namespace
@@ -648,131 +505,262 @@ nlohmann::json flow_error(const std::string& code, const std::string& msg) {
     return nlohmann::json{{"ok", false}, {"error", msg}, {"code", code}, {"message", msg}};
 }
 
-// Package the solved field without repeating voxelization. Zero density marks
-// the solid nodes (lbm_run clears their populations before its final macros).
-std::string flow_overlay(const std::vector<float>& model_pos,
-                         const std::vector<float>& rotated_pos,
-                         const std::vector<uint32_t>& idx, const LbmResult& R,
-                         const Vec3& drag, const Vec3& side, const Vec3& lift,
-                         double speed_ms) {
-    if (idx.size() / 3 > kMaxOverlayTris || R.nx < 2 || R.ny < 2 ||
-        R.nz < 2 || R.voxel_mm <= 0.0) return {};
-    const size_t cells = (size_t)R.nx * R.ny * R.nz;
-    if (R.rho.size() != cells || R.ux.size() != cells ||
-        R.uy.size() != cells || R.uz.size() != cells) return {};
-    auto cell = [&](int x, int y, int z) {
-        return ((size_t)x * R.ny + y) * R.nz + z;
+// Reads the nested field: the finest level that holds the point, trilinear between cell centres.
+struct FieldReader {
+    const std::vector<FlowField>& level;
+    // Velocity over the free stream at a tunnel point (mm); false outside or in the body.
+    bool velocity(const Vec3& p, Vec3& u, double* pitch = nullptr) const {
+        for (size_t l = level.size(); l-- > 0;) {
+            const FlowField& f = level[l];
+            const double g[3] = {(p.x - f.corner_mm[0]) / f.pitch_mm - 0.5,
+                                 (p.y - f.corner_mm[1]) / f.pitch_mm - 0.5,
+                                 (p.z - f.corner_mm[2]) / f.pitch_mm - 0.5};
+            int c[3];
+            bool inside = true;
+            for (int a = 0; a < 3; ++a) {
+                c[a] = static_cast<int>(std::floor(g[a]));
+                inside = inside && c[a] >= 0 && c[a] + 1 < f.n[a];
+            }
+            if (!inside) continue;
+            u = {0.0, 0.0, 0.0};
+            double weight = 0.0;
+            for (int k = 0; k < 8; ++k) {
+                const int d[3] = {k >> 2 & 1, k >> 1 & 1, k & 1};
+                double w = 1.0;
+                for (int a = 0; a < 3; ++a) w *= d[a] ? g[a] - c[a] : 1.0 - (g[a] - c[a]);
+                const size_t i = at(f, c[0] + d[0], c[1] + d[1], c[2] + d[2]);
+                if (empty(f, i)) continue;
+                u.x += w * f.ux[i]; u.y += w * f.uy[i]; u.z += w * f.uz[i];
+                weight += w;
+            }
+            if (weight < 0.5) return false;
+            u = vscale(u, 1.0 / weight);
+            if (pitch) *pitch = f.pitch_mm;
+            return vnorm(u) > 1e-6;
+        }
+        return false;
+    }
+    // Nearest fluid cell of the finest level within four cells; false when there is none.
+    bool wall(const Vec3& p, float& cp, float& speed) const {
+        const FlowField& f = level.back();
+        const double g[3] = {(p.x - f.corner_mm[0]) / f.pitch_mm - 0.5,
+                             (p.y - f.corner_mm[1]) / f.pitch_mm - 0.5,
+                             (p.z - f.corner_mm[2]) / f.pitch_mm - 0.5};
+        int c[3];
+        for (int a = 0; a < 3; ++a) c[a] = static_cast<int>(std::lround(g[a]));
+        double best = std::numeric_limits<double>::infinity();
+        for (int r = 0; r <= 4 && best > (r - 0.5) * (r - 0.5); ++r)
+            for (int x = std::max(0, c[0] - r); x <= std::min(f.n[0] - 1, c[0] + r); ++x)
+                for (int y = std::max(0, c[1] - r); y <= std::min(f.n[1] - 1, c[1] + r); ++y)
+                    for (int z = std::max(0, c[2] - r); z <= std::min(f.n[2] - 1, c[2] + r); ++z) {
+                        const size_t i = at(f, x, y, z);
+                        const double d = (x - g[0]) * (x - g[0]) + (y - g[1]) * (y - g[1]) + (z - g[2]) * (z - g[2]);
+                        if (d >= best || empty(f, i)) continue;
+                        best = d;
+                        cp = f.cp[i];
+                        speed = static_cast<float>(vnorm({f.ux[i], f.uy[i], f.uz[i]}));
+                    }
+        return std::isfinite(best);
+    }
+    static size_t at(const FlowField& f, int x, int y, int z) {
+        return (static_cast<size_t>(x) * f.n[1] + y) * f.n[2] + z;
+    }
+    // The solver zeroes the cells inside the body.
+    static bool empty(const FlowField& f, size_t i) {
+        return f.ux[i] == 0.0f && f.uy[i] == 0.0f && f.uz[i] == 0.0f && f.cp[i] == 0.0f;
+    }
+};
+
+// Shading normals of a triangle soup: each corner averages the triangles that meet at its point and
+// face within 40 degrees of its own, so curved faces look smooth and real edges stay sharp.
+void smooth_soup_normals(const std::vector<float>& pos, aicm::CowVec<float>& nrm) {
+    const std::vector<float> own(nrm.begin(), nrm.end());  // area-weighted, one triangle per corner
+    std::vector<uint32_t> order(pos.size() / 3);
+    std::iota(order.begin(), order.end(), 0u);
+    auto less = [&](uint32_t a, uint32_t b) {
+        return std::lexicographical_compare(&pos[a * size_t(3)], &pos[a * size_t(3)] + 3,
+                                            &pos[b * size_t(3)], &pos[b * size_t(3)] + 3);
     };
-    auto world = [&](const Vec3& p) {
-        const double x = R.grid_origin_mm[0] + (p.x + 0.5) * R.voxel_mm;
-        const double y = R.grid_origin_mm[1] + (p.y + 0.5) * R.voxel_mm;
-        const double z = R.grid_origin_mm[2] + (p.z + 0.5) * R.voxel_mm;
-        return Vec3{drag.x * x + lift.x * y + side.x * z,
-                    drag.y * x + lift.y * y + side.y * z,
-                    drag.z * x + lift.z * y + side.z * z};
+    std::sort(order.begin(), order.end(), less);
+    auto normal = [&](uint32_t v) {
+        return Vec3{own[v * size_t(3)], own[v * size_t(3) + 1], own[v * size_t(3) + 2]};
     };
-    auto inside = [&](const Vec3& p) {
-        return p.x >= 0.0 && p.x < R.nx - 1 && p.y >= 0.0 &&
-               p.y < R.ny - 1 && p.z >= 0.0 && p.z < R.nz - 1;
+    const double fold = std::cos(40.0 * 3.14159265358979323846 / 180.0);
+    for (size_t i = 0, j; i < order.size(); i = j) {
+        for (j = i + 1; j < order.size() && !less(order[i], order[j]);) ++j;
+        for (size_t a = i; a < j; ++a) {
+            const Vec3 n = normal(order[a]);
+            Vec3 sum = n;
+            for (size_t b = i; b < j; ++b) {
+                const Vec3 m = normal(order[b]);
+                const double dot = n.x * m.x + n.y * m.y + n.z * m.z;
+                if (b == a || dot < fold * vnorm(n) * vnorm(m)) continue;
+                sum = {sum.x + m.x, sum.y + m.y, sum.z + m.z};
+            }
+            const double length = vnorm(sum);
+            const float unit[3] = {(float)sum.x, (float)sum.y, (float)sum.z};
+            if (length > 0.0)
+                for (int k = 0; k < 3; ++k) nrm[order[a] * size_t(3) + k] = (float)(unit[k] / length);
+        }
+    }
+}
+
+// The surface of the result plot. A drawing's triangles are too coarse to carry the pressure (a
+// block has corners only), so their edges are halved until none is longer than a solver cell. Two
+// triangles that share an edge split it alike, so no cracks open.
+struct PlotSurface {
+    std::vector<float> model, tunnel, normal;  // three corners per triangle
+};
+PlotSurface refine_surface(const std::vector<float>& model, const std::vector<float>& tunnel,
+                           const aicm::CowVec<float>& normal, double cell_mm) {
+    using Corner = std::array<float, 9>;  // model, tunnel and normal vectors
+    using Triangle = std::array<Corner, 3>;
+    auto middle = [](const Corner& a, const Corner& b) {
+        Corner m;
+        for (size_t k = 0; k < m.size(); ++k) m[k] = 0.5f * (a[k] + b[k]);
+        return m;
     };
-    auto velocity = [&](const Vec3& p, Vec3& u) {
-        if (!inside(p)) return false;
-        const int ix = (int)std::lround(p.x), iy = (int)std::lround(p.y),
-                  iz = (int)std::lround(p.z);
-        if (R.rho[cell(ix, iy, iz)] <= 0.0f) return false;
-        const int x = (int)std::floor(p.x), y = (int)std::floor(p.y),
-                  z = (int)std::floor(p.z);
-        const double tx = p.x - x, ty = p.y - y, tz = p.z - z;
-        u = {0.0, 0.0, 0.0};
-        double weight = 0.0;
-        for (int a = 0; a < 2; ++a)
-            for (int b = 0; b < 2; ++b)
-                for (int c = 0; c < 2; ++c) {
-                    const size_t i = cell(x + a, y + b, z + c);
-                    if (R.rho[i] <= 0.0f) continue;
-                    const double w = (a ? tx : 1.0 - tx) *
-                                     (b ? ty : 1.0 - ty) * (c ? tz : 1.0 - tz);
-                    u.x += w * R.ux[i]; u.y += w * R.uy[i]; u.z += w * R.uz[i];
-                    weight += w;
+    const size_t corners = model.size() / 3;
+    const size_t most = std::max<size_t>(400000, 2 * corners / 3);  // triangles; else larger pieces
+    PlotSurface out;
+    for (double longest = cell_mm;; longest *= 1.5) {
+        out = {};
+        auto split = [&](const Corner& a, const Corner& b) {
+            const double x = double(a[0]) - b[0], y = double(a[1]) - b[1], z = double(a[2]) - b[2];
+            return x * x + y * y + z * z > longest * longest;
+        };
+        std::vector<Triangle> stack;
+        for (size_t v = 0; v + 2 < corners && out.model.size() <= 9 * most; v += 3) {
+            Triangle first;
+            for (size_t c = 0; c < 3; ++c)
+                for (size_t k = 0; k < 3; ++k) {
+                    first[c][k] = model[3 * (v + c) + k];
+                    first[c][3 + k] = tunnel[3 * (v + c) + k];
+                    first[c][6 + k] = normal[3 * (v + c) + k];
                 }
-        if (weight <= 0.0) return false;
-        u = vscale(u, 1.0 / weight);
-        return vnorm(u) > 1e-9;
+            stack.push_back(first);
+            while (!stack.empty() && out.model.size() <= 9 * most) {
+                Triangle t = stack.back();
+                stack.pop_back();
+                int cuts = 0;
+                bool cut[3];
+                for (int e = 0; e < 3; ++e) cuts += cut[e] = split(t[e], t[(e + 1) % 3]);
+                if (!cuts) {
+                    for (const Corner& c : t) {
+                        out.model.insert(out.model.end(), c.begin(), c.begin() + 3);
+                        out.tunnel.insert(out.tunnel.end(), c.begin() + 3, c.begin() + 6);
+                        out.normal.insert(out.normal.end(), c.begin() + 6, c.end());
+                    }
+                    continue;
+                }
+                // Turn it so that a lone cut is edge 0 and a lone whole edge is edge 2.
+                int turn = 0;
+                while (cuts < 3 && (cuts == 1 ? !cut[turn] : cut[(turn + 2) % 3])) ++turn;
+                std::rotate(t.begin(), t.begin() + turn, t.end());
+                const Corner ab = middle(t[0], t[1]);
+                if (cuts == 1) {
+                    stack.push_back({t[0], ab, t[2]});
+                    stack.push_back({ab, t[1], t[2]});
+                    continue;
+                }
+                const Corner bc = middle(t[1], t[2]);
+                stack.push_back({ab, t[1], bc});
+                if (cuts == 2) {
+                    stack.push_back({t[0], ab, bc});
+                    stack.push_back({t[0], bc, t[2]});
+                    continue;
+                }
+                const Corner ca = middle(t[2], t[0]);
+                stack.push_back({t[0], ab, ca});
+                stack.push_back({ab, bc, ca});
+                stack.push_back({ca, bc, t[2]});
+            }
+        }
+        if (out.model.size() <= 9 * most) return out;
+    }
+}
+
+// Surface pressure and speed, streamlines and a mid-span slice of the time-averaged flow.
+// `cp_range` is the lowest and highest pressure coefficient on the surface.
+std::string flow_overlay(const std::vector<float>& model_pos,
+                         const std::vector<float>& rotated_pos, const LbmResult& R,
+                         const Vec3& drag, const Vec3& side, const Vec3& lift,
+                         double speed_ms, float (&cp_range)[2]) {
+    if (model_pos.size() / 9 > kMaxOverlayTris || R.field.empty()) return {};
+    const FieldReader field{R.field};
+    auto world = [&](const Vec3& p) {
+        return Vec3{drag.x * p.x + lift.x * p.y + side.x * p.z,
+                    drag.y * p.x + lift.y * p.y + side.y * p.z,
+                    drag.z * p.x + lift.z * p.y + side.z * p.z};
     };
+    // Area-weighted normals, one triangle per corner, then smoothed over curved faces.
+    aicm::CowVec<float> normal;
+    normal.assign(model_pos.size(), 0.0f);
+    for (size_t t = 0; t + 8 < model_pos.size(); t += 9) {
+        const float* p = &model_pos[t];
+        const Vec3 n = vcross({p[3] - p[0], p[4] - p[1], p[5] - p[2]},
+                              {p[6] - p[0], p[7] - p[1], p[8] - p[2]});
+        for (size_t c = t; c < t + 9; c += 3) {
+            normal[c] = (float)n.x;
+            normal[c + 1] = (float)n.y;
+            normal[c + 2] = (float)n.z;
+        }
+    }
+    smooth_soup_normals(model_pos, normal);
+    PlotSurface surface = refine_surface(model_pos, rotated_pos, normal, field.level.back().pitch_mm);
+    const size_t corners = surface.model.size() / 3;
+    std::vector<uint32_t> order(corners);
+    std::iota(order.begin(), order.end(), 0u);
+    std::vector<float> cp(corners), speed(corners);
+    Vec3 lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
+    double speed_max = speed_ms;
+    for (size_t v = 0; v < corners; ++v) {
+        const size_t k = v * 3;
+        // The rotated soup is (downstream, side, lift); the tunnel is (downstream, lift, side).
+        const Vec3 p{surface.tunnel[k], surface.tunnel[k + 2], surface.tunnel[k + 1]};
+        lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
+        hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
+        if (!field.wall(p, cp[v], speed[v])) return {};  // no fabricated wall sample
+        speed[v] *= (float)speed_ms;
+        speed_max = std::max(speed_max, (double)speed[v]);
+        const double n = vnorm({surface.normal[k], surface.normal[k + 1], surface.normal[k + 2]});
+        if (n > 0.0) for (size_t a = 0; a < 3; ++a) surface.normal[k + a] /= (float)n;
+    }
+    const auto range = std::minmax_element(cp.begin(), cp.end());
+    cp_range[0] = *range.first;
+    cp_range[1] = *range.second;
     aicm::AicmBody body;
     body.body_id = 1;
     body.name = "Flow surface";
-    body.pos.insert_end(model_pos.begin(), model_pos.end());
-    body.idx.insert_end(idx.begin(), idx.end());
-    body.nrm.assign(model_pos.size(), 0.0f);
-    body.faces.push_back({1, 0, (uint32_t)(idx.size() / 3), 6});
-    for (size_t t = 0; t + 2 < idx.size(); t += 3) {
-        const size_t a = (size_t)idx[t] * 3, b = (size_t)idx[t + 1] * 3,
-                     c = (size_t)idx[t + 2] * 3;
-        const Vec3 n = vcross({model_pos[b] - model_pos[a], model_pos[b+1] - model_pos[a+1],
-                              model_pos[b+2] - model_pos[a+2]},
-                             {model_pos[c] - model_pos[a], model_pos[c+1] - model_pos[a+1],
-                              model_pos[c+2] - model_pos[a+2]});
-        for (size_t v : {a, b, c}) {
-            body.nrm[v] += (float)n.x;
-            body.nrm[v + 1] += (float)n.y;
-            body.nrm[v + 2] += (float)n.z;
-        }
-    }
-    std::vector<float> cp(model_pos.size() / 3), speed(cp.size());
-    Vec3 lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
-    double speed_max = speed_ms;
-    for (size_t v = 0; v < cp.size(); ++v) {
-        const size_t k = v * 3;
-        const Vec3 p{(rotated_pos[k] - R.grid_origin_mm[0]) / R.voxel_mm - 0.5,
-                     (rotated_pos[k + 2] - R.grid_origin_mm[1]) / R.voxel_mm - 0.5,
-                     (rotated_pos[k + 1] - R.grid_origin_mm[2]) / R.voxel_mm - 0.5};
-        lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
-        hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
-        const int x = (int)std::lround(p.x), y = (int)std::lround(p.y), z = (int)std::lround(p.z);
-        size_t nearest = cells;
-        double best = std::numeric_limits<double>::infinity();
-        for (int radius = 0; radius <= 4; ++radius) {
-            for (int a = std::max(0, x-radius); a <= std::min(R.nx-1, x+radius); ++a)
-                for (int b = std::max(0, y-radius); b <= std::min(R.ny-1, y+radius); ++b)
-                    for (int c = std::max(0, z-radius); c <= std::min(R.nz-1, z+radius); ++c) {
-                        const size_t i = cell(a,b,c);
-                        if (R.rho[i] <= 0.0f) continue;
-                        const double d = (a-p.x)*(a-p.x) + (b-p.y)*(b-p.y) + (c-p.z)*(c-p.z);
-                        if (d < best) { best = d; nearest = i; }
-                    }
-            if (best < (radius + 0.5) * (radius + 0.5)) break;
-        }
-        if (nearest == cells) return {};  // no fabricated wall sample
-        cp[v] = (float)std::clamp((2.0 / 3.0) * (R.rho[nearest] - 1.0) / (0.05 * 0.05), -3.0, 1.5);
-        speed[v] = (float)(vnorm({R.ux[nearest], R.uy[nearest], R.uz[nearest]}) * speed_ms / 0.05);
-        speed_max = std::max(speed_max, (double)speed[v]);
-        const double n = vnorm({body.nrm[k], body.nrm[k+1], body.nrm[k+2]});
-        if (n > 0.0) for (size_t a = 0; a < 3; ++a) body.nrm[k+a] /= (float)n;
-    }
+    body.pos = std::move(surface.model);
+    body.nrm = std::move(surface.normal);
+    body.idx = std::move(order);
+    body.faces.push_back({1, 0, (uint32_t)(corners / 3), 6});
     std::vector<std::vector<float>> streams, stream_speed, slices, slice_speed;
     streams.reserve(180); stream_speed.reserve(180);
     auto append = [&](std::vector<float>& line, std::vector<float>& values, const Vec3& p, double s) {
         const Vec3 w = world(p);
         line.insert(line.end(), {(float)w.x, (float)w.y, (float)w.z});
-        values.push_back((float)(s * speed_ms / 0.05));
+        values.push_back((float)(s * speed_ms));
     };
+    const double size = R.width_mm;
     // 180 seeds, at most 450 points each: <81k segments even on a very fine grid.
     for (int a = 0; a < 15; ++a) for (int b = 0; b < 12; ++b) {
-        Vec3 p{std::max(1.0, lo.x - 3.0),
-               std::clamp(lo.y + (hi.y-lo.y) * (-0.25 + 1.5 * (a+0.5)/15), 1.0, (double)R.ny-2),
-               std::clamp(lo.z + (hi.z-lo.z) * (-0.25 + 1.5 * (b+0.5)/12), 1.0, (double)R.nz-2)};
+        Vec3 p{lo.x - size,
+               lo.y + (hi.y - lo.y) * (-0.25 + 1.5 * (a + 0.5) / 15),
+               lo.z + (hi.z - lo.z) * (-0.25 + 1.5 * (b + 0.5) / 12)};
         std::vector<float> line, values;
         line.reserve(450*3); values.reserve(450);
-        for (int j = 0; j < 450; ++j) {
+        for (int j = 0; j < 450 && p.x < hi.x + 8.0 * size; ++j) {
             Vec3 u;
-            if (!velocity(p,u)) break;
-            const double s = vnorm(u), dt = 0.65 / s;
+            double pitch = 0.0;
+            if (!field.velocity(p, u, &pitch)) break;
+            const double s = vnorm(u), dt = 0.65 * pitch / s;
             append(line,values,p,s);
             const Vec3 mid{p.x+0.5*dt*u.x, p.y+0.5*dt*u.y, p.z+0.5*dt*u.z};
             Vec3 um;
-            if (!velocity(mid,um)) break;
-            const double h = std::min(dt, 0.65 / vnorm(um));
+            if (!field.velocity(mid, um)) break;
+            const double h = std::min(dt, 0.65 * pitch / vnorm(um));
             p = {p.x+h*um.x, p.y+h*um.y, p.z+h*um.z};
         }
         if (values.size() >= 2) {
@@ -781,20 +769,21 @@ std::string flow_overlay(const std::vector<float>& model_pos,
     }
     // Mid-span velocity vectors: sampled field data, speed in m/s on both endpoints.
     for (int a = 0; a < 40; ++a) for (int b = 0; b < 24; ++b) {
-        const Vec3 p{1.0+(R.nx-3.0)*(a+0.5)/40,
-                     1.0+(R.ny-3.0)*(b+0.5)/24, 0.5*(lo.z+hi.z)};
+        const Vec3 p{lo.x - 1.5 * size + (hi.x - lo.x + 6.5 * size) * (a + 0.5) / 40,
+                     lo.y - 1.5 * size + (hi.y - lo.y + 3.0 * size) * (b + 0.5) / 24,
+                     0.5 * (lo.z + hi.z)};
         Vec3 u;
-        if (!velocity(p,u)) continue;
-        const double s = vnorm(u);
-        const Vec3 end{p.x+u.x/s, p.y+u.y/s, p.z+u.z/s};
+        if (!field.velocity(p, u)) continue;
+        const double s = vnorm(u), length = 0.1 * size / s;
+        const Vec3 end{p.x+length*u.x, p.y+length*u.y, p.z+length*u.z};
         Vec3 unused;
-        if (!velocity(end,unused)) continue;
+        if (!field.velocity(end, unused)) continue;
         std::vector<float> line, values;
         append(line,values,p,s); append(line,values,end,s);
         slices.push_back(std::move(line)); slice_speed.push_back(std::move(values));
     }
     std::vector<std::vector<uint8_t>> chunks;
-    chunks.push_back(aicm::scalar_chunk(1,"pressure_cp",cp,-3.0f,1.5f));
+    chunks.push_back(aicm::scalar_chunk(1,"pressure_cp",cp,cp_range[0],cp_range[1]));
     chunks.push_back(aicm::scalar_chunk(1,"velocity",speed,0.0f,(float)speed_max));
     chunks.push_back(aicm::lines_chunk("streamlines",streams,&stream_speed));
     chunks.push_back(aicm::lines_chunk("slices",slices,&slice_speed));
@@ -838,9 +827,8 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
                           "speed must be positive; angles/roughness/reference area must be finite");
     }
 
-    bool preset_known = true;
-    const FlowPreset preset = flow_preset(params.value("preset", std::string("coarse")), preset_known);
-    if (!preset_known)
+    const int preset = preset_cells(params.value("preset", std::string("coarse")));
+    if (preset == 0)
         return flow_error("invalid_params", "unknown preset (coarse|medium|fine|xfine)");
 
     // Fluid (default air). Explicit invalid values are rejected rather than silently replaced.
@@ -893,8 +881,9 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
     fp.aoa_deg = 0.0;  // baked into the rotation above
     fp.nu_fluid = nu_fluid;
     fp.rho_fluid = rho_fluid;
-    fp.cells = params.value("cells", preset.cells);
-    fp.n_steps = params.value("n_steps", preset.steps);
+    fp.cells = params.value("cells", preset);
+    fp.n_steps = params.value("n_steps", fp.n_steps);
+    fp.fields = want_overlay;
     if (fp.cells < 16 || fp.n_steps <= 0)
         return flow_error("invalid_params", "cells must be >= 16 and n_steps must be positive");
     fp.progress_path = params.value("progress_path", std::string());
@@ -903,7 +892,8 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
     double reynolds = 0.0;
     LbmResult R = run_wind_tunnel({pos}, {idx}, fp, &reynolds);
     if (!R.ok) {
-        const std::string code = R.diverged ? "solver_diverged" :
+        const std::string code = R.unsupported ? "outside_proven_range" :
+                                 R.diverged ? "solver_diverged" :
                                  (!R.converged && R.residual >= 0.0 ? "not_converged" :
                                   "sim_flow_error");
         nlohmann::json err = flow_error(code, R.error.empty() ? "flow solve failed" : R.error);
@@ -911,37 +901,14 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
         err["converged"] = R.converged;
         err["steps_run"] = R.steps_run;
         err["residual"] = R.residual;
-        err["mass_imbalance"] = R.mass_imbalance;
         return err;
     }
 
-    // ── Roughness skin-friction multiplier (qualitative) — mirror lbm.py ──
     std::vector<std::string> notes;
-    double drag_n = R.drag_n;
+    const double drag_n = R.drag_n;
     const double lift_n = R.lift_n;
-    const double L_char_m = R.ref_length_mm * 1e-3;
-    const double friction_frac = 0.5;  // assumed friction fraction of total drag (oracle)
-    double roughness_factor = 1.0;
-    char nbuf[256];
-    if (roughness_um > 0.0 && L_char_m > 0.0) {
-        const double ks_m = roughness_um * 1e-6;
-        const double re_clamp = std::min(std::max(reynolds, 1e3), 1e9);
-        const double cf_smooth = 0.074 * std::pow(re_clamp, -0.2);
-        const double l_over_ks = std::max(L_char_m / ks_m, 1.0 + 1e-6);
-        const double cf_rough = std::pow(1.89 + 1.62 * std::log10(l_over_ks), -2.5);
-        roughness_factor = (cf_smooth > 0.0) ? std::max(1.0, cf_rough / cf_smooth) : 1.0;
-        std::snprintf(nbuf, sizeof nbuf,
-                      "Roughness Ks=%.1f um, Re=%.0f: Cf_smooth=%.4f, Cf_rough=%.4f, "
-                      "drag x%.3f on the friction fraction (~%.0f%%) - QUALITATIVE.",
-                      roughness_um, reynolds, cf_smooth, cf_rough,
-                      1.0 + friction_frac * (roughness_factor - 1.0), friction_frac * 100.0);
-        notes.push_back(nbuf);
-    } else {
-        notes.push_back("Roughness: smooth wall (Ks=0).");
-    }
-    if (roughness_factor > 1.0) drag_n *= (1.0 + friction_frac * (roughness_factor - 1.0));
-
-    // ── Coefficients (mirror lbm.py: user ref area override, else auto frontal) ──
+    char nbuf[512];
+    // Coefficients on the caller's reference area, else the frontal area.
     const double ref_area_used_mm2 = (ref_area_mm2 > 0.0) ? ref_area_mm2 : R.frontal_area_mm2;
     const char* ref_area_src = (ref_area_mm2 > 0.0) ? "user" : "auto-frontal";
     const double ref_area_m2 = ref_area_used_mm2 * 1e-6;
@@ -953,39 +920,37 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
     }
     const double ld = (std::abs(drag_n) > 1e-9) ? lift_n / drag_n : 0.0;
 
-    // vmax from the returned lattice velocity field (u_lat = 0.05, fixed in run_wind_tunnel).
-    double vmax_lat = 0.0;
-    for (size_t i = 0; i < R.ux.size(); ++i) {
-        const double m = std::sqrt((double)R.ux[i] * R.ux[i] + (double)R.uy[i] * R.uy[i] +
-                                   (double)R.uz[i] * R.uz[i]);
-        if (m > vmax_lat) vmax_lat = m;
+    double vmax_mps = 0.0;
+    if (!R.field.empty()) {
+        const FlowField& f = R.field.back();
+        for (size_t i = 0; i < f.ux.size(); ++i)
+            vmax_mps = std::max(vmax_mps, speed_mps * vnorm({f.ux[i], f.uy[i], f.uz[i]}));
     }
-    const double vmax_mps = vmax_lat * (speed_mps / 0.05);
 
-    // ── Notes / reynolds_note (mirror the oracle's formats) ──
-    const double u_lat = 0.05, cs2 = 1.0 / 3.0;
-    const double dx_m = R.voxel_mm * 1e-3;
-    const double dt_s = (speed_mps > 0.0) ? u_lat * dx_m / speed_mps : 0.0;
-    const double requested_nu_lat = nu_fluid * dt_s / (dx_m * dx_m);
-    constexpr double kMinTau = 0.55;
-    const double nu_lat = std::max(requested_nu_lat, cs2 * (kMinTau - 0.5));
-    const double tau0 = nu_lat / cs2 + 0.5;
-    const double effective_re =
-        (nu_lat > 0.0 && dx_m > 0.0) ? u_lat * (L_char_m / dx_m) / nu_lat : 0.0;
     std::snprintf(nbuf, sizeof nbuf,
-                  "Domain %dx%dx%d, voxel %.2f mm; fluid %s (rho=%.1f kg/m^3, nu=%.2e m^2/s); "
-                  "physical Re=%.0f, effective LBM Re=%.0f; u_lat=%.3f, tau=%.3f; "
-                  "AoA=%.1f deg, sideslip=%.1f deg; ref area=%.1f mm^2 (%s).",
-                  R.nx, R.ny, R.nz, R.voxel_mm, fluid_name.c_str(), rho_fluid, nu_fluid,
-                  reynolds, effective_re, u_lat, tau0, aoa_deg, sideslip_deg,
-                  ref_area_used_mm2, ref_area_src);
-    notes.insert(notes.begin(), nbuf);
-    notes.push_back(
-        "QUALITATIVE LBM (Smagorinsky LES, half-way bounce-back) - not a validated CFD result.");
+                  "%.0f cells of %.3g mm across the part's %.3g mm width, coarser away from it; %s "
+                  "(rho=%.4g kg/m^3, nu=%.3g m^2/s); AoA=%.1f deg, sideslip=%.1f deg; ref area=%.1f mm^2 (%s).",
+                  R.cells_across, R.voxel_mm, R.width_mm, fluid_name.c_str(), rho_fluid, nu_fluid,
+                  aoa_deg, sideslip_deg, ref_area_used_mm2, ref_area_src);
+    notes.push_back(nbuf);
+    std::snprintf(nbuf, sizeof nbuf,
+                  "Averaged over %.0f body widths of flow: sampling error %.1f%% of the drag; drag moved "
+                  "%.1f%% from a run on 1.5 times larger cells.",
+                  R.averaged_widths, R.sampling_error_pct, R.grid_change_pct);
+    notes.push_back(nbuf);
+    std::snprintf(nbuf, sizeof nbuf,
+                  "Expected drag error about %.0f%%, from comparisons with experiment and published solutions. "
+                  "Lift was only compared on two spheroids and a rod, and was up to 15%% off.",
+                  R.drag_error_pct);
+    notes.push_back(nbuf);
+    if (roughness_um > 0.0)
+        notes.push_back("Surface roughness is not modelled by this solver: the forces are for a smooth wall.");
     std::string overlay_path;
+    float cp_range[2] = {0.0f, 0.0f};
     if (want_overlay) {
         try {
-            overlay_path = flow_overlay(model_pos, pos, idx, R, drag_dir, side_dir, lift_dir, speed_mps);
+            overlay_path = flow_overlay(model_pos, pos, R, drag_dir, side_dir, lift_dir, speed_mps,
+                                        cp_range);
         } catch (const std::exception& e) {
             notes.push_back(std::string("Flow overlay could not be packaged: ") + e.what());
         }
@@ -995,18 +960,9 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
     }
     if (!R.warning.empty()) notes.push_back(R.warning);
 
-    std::string reynolds_note;
-    {
-        char rbuf[384];
-        std::snprintf(rbuf, sizeof rbuf,
-                      "%s physical Re ~%.0f; effective LBM Re ~%.0f "
-                      "(u_lat=%.3f, tau=%.3f, Nu_lat=%.4f, dx=%.2f mm, dt=%.3f us, "
-                      "rho=%.1f kg/m^3, nu=%.2e m^2/s) - QUALITATIVE result; use a full CFD "
-                      "solver for engineering decisions.",
-                      fluid_name.c_str(), reynolds, effective_re, u_lat, tau0, nu_lat,
-                      dx_m * 1e3, dt_s * 1e6, rho_fluid, nu_fluid);
-        reynolds_note = rbuf;
-    }
+    std::snprintf(nbuf, sizeof nbuf, "%s, Re %.3g on the longest side (%.4g mm), %.3g on the width (%.3g mm)",
+                  fluid_name.c_str(), reynolds, R.ref_length_mm, R.reynolds_width, R.width_mm);
+    const std::string reynolds_note = nbuf;
 
     nlohmann::json out{
         {"ok", true},
@@ -1021,11 +977,10 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
         {"ref_area_mm2", ref_area_used_mm2},
         {"reynolds_note", reynolds_note},
         {"diverged", R.diverged},
-        // The C++ kernel keeps no drag history (the oracle's trace list); the panel's live
-        // sparkline is driven by the progress_path side-channel instead.
+        // No drag history is kept; the panel's live view follows progress_path instead.
         {"trace", nlohmann::json::array()},
-        {"cp_min", -3.0},  // legend clamp, same constants as the oracle
-        {"cp_max", 1.5},
+        {"cp_min", cp_range[0]},  // on the surface; 0 without an overlay
+        {"cp_max", cp_range[1]},
         {"vmax_mps", vmax_mps},
         {"solver_notes", notes},
         {"scalar_fields", overlay_path.empty() ? nlohmann::json::array()
@@ -1034,13 +989,13 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
         {"steps_run", R.steps_run},
         {"converged", R.converged},
         {"residual", R.residual},
-        {"mass_imbalance", R.mass_imbalance},
         {"voxel_mm", R.voxel_mm},
         {"min_feature_mm", R.min_feature_mm},
         {"min_feature_voxels", R.min_feature_voxels},
         {"grid", {R.nx, R.ny, R.nz}},
     };
     if (!R.warning.empty()) out["warning"] = R.warning;
+    out.update(flow_quality_json(R));
     return out;
     } catch (const nlohmann::json::exception& e) {
         return flow_error("invalid_params", std::string("invalid flow parameter type: ") + e.what());

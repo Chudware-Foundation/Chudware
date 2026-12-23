@@ -49,7 +49,7 @@ MSVC = ("concrt140.dll", "msvcp140*.dll", "vccorlib140.dll", "vcomp140.dll", "vc
 BUILD_FILES = ("core/CMakeLists.txt", "core/cmake/*.cmake", "host/CMakeLists.txt", "host/cmake/*.cmake",
                "scripts/fetch_cef_posix.sh", "scripts/fetch_cef_windows.ps1")
 CPYTHON = ("sidecars/python3*.dll", "sidecars/python/DLLs/*", "usr/lib/chudware-python/lib/libpython3*")
-OWN = ("chudware*.exe", "libchudware*.dll", "sidecars/chudware-*.exe")
+OWN = ("chudware*.exe", "chudware*.dll", "libchudware*.dll", "sidecars/chudware-*.exe")
 
 
 def matches(path: str, patterns: tuple[str, ...] | list[str]) -> bool:

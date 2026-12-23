@@ -27,7 +27,8 @@
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
-extern char** environ;
+
+#include "util/host_tool_env.h"
 #endif
 
 namespace chudware::firmware {
@@ -356,7 +357,8 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
         for (auto& entry : environment) environment_ptrs.push_back(entry.data());
         environment_ptrs.push_back(nullptr);
     }
-    char** child_environment = minimal_env ? environment_ptrs.data() : environ;
+    const util::HostToolEnv inherited;
+    char* const* child_environment = minimal_env ? environment_ptrs.data() : inherited.data();
     PosixFd input;
     long descriptor_bound = 0;
     if (minimal_env) {

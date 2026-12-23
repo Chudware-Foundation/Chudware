@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <string>
 
 namespace chudware::update {
@@ -25,6 +26,10 @@ bool restoreWindowsSnapshotForTest(const std::filesystem::path& installRoot,
                                    const std::filesystem::path& rollbackRoot,
                                    const std::filesystem::path& stateFile,
                                    std::string* error = nullptr);
+// The open installer handle, or null when the file is not the one `sha256` names.
+std::shared_ptr<void> holdInstallerForTest(const std::filesystem::path& installer,
+                                           const std::string& sha256,
+                                           std::filesystem::path& held);
 }
 #endif
 

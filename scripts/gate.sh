@@ -717,7 +717,7 @@ stage_pytest() {
                 unit_args=(-n "$workers" --dist loadfile)
             fi
         fi
-        "$venv_py" -m pytest "$dir" -q --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
+        "$venv_py" -m pytest "$dir" -q -rfEs --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
 
         # exit 5 = no tests collected in this unit — an environment SKIP, not a pass
         if [ "$rc" -eq 5 ]; then
@@ -757,6 +757,8 @@ stage_pytest() {
         if [ "$rc" -eq 0 ]; then
             echo "PASS  ($summary_line)"
             record "pytest/$dir         PASS    $summary_line"
+            # Name every skipped test: one that stops running must show in the log.
+            grep -E '^SKIPPED \[' "$out_file" | sed 's/^/    /' || true
         elif [ "$rc" -eq 1 ]; then
             # rc=1 = collection succeeded and one or more tests failed
             echo "FAIL  ($summary_line)"

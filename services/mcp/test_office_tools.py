@@ -105,6 +105,45 @@ def test_office_edit_pdf_unknown_op_names_the_closed_vocabulary(tmp_path):
         assert word in out["hint"]
 
 
+def test_office_edit_pdf_page_operations_keep_the_right_pages(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    def pdf(name, *texts):
+        path = tmp_path / name
+        page = canvas.Canvas(str(path))
+        for text in texts:
+            page.drawString(72, 720, text)
+            page.showPage()
+        page.save()
+        return str(path)
+
+    mcp, out = _mcp(), str(tmp_path / "out.pdf")
+    got = _call(mcp, "office_edit_pdf", {
+        "path": pdf("a.pdf", "one", "two", "three"), "out_path": out, "ops": [
+            {"op": "merge", "with_path": pdf("b.pdf", "four")},
+            {"op": "delete", "page": 1},
+            {"op": "rotate", "page": 0, "degrees": 90},
+            {"op": "set_metadata", "title": "Pages"}]})
+    assert got["ok"] and got["pages"] == 3
+    read = _call(mcp, "office_read_pdf", {"path": out})
+    assert [page["text"].strip() for page in read["pages"]] == ["one", "three", "four"]
+    result = pypdf.PdfReader(out)
+    assert [page.rotation for page in result.pages] == [90, 0, 0]
+    assert result.metadata.title == "Pages"
+
+
+def test_office_edit_pdf_reports_a_damaged_file(tmp_path):
+    good, bad = _tiny_pdf(tmp_path), tmp_path / "bad.pdf"
+    # Opens, but its catalog has no list of pages. Same length, so every offset still holds.
+    raw = Path(good).read_bytes()
+    assert b"/Pages " in raw
+    bad.write_bytes(raw.replace(b"/Pages ", b"/Pagez "))
+    for path, ops in ((str(bad), []), (good, [{"op": "merge", "with_path": str(bad)}])):
+        got = _call(_mcp(), "office_edit_pdf",
+                    {"path": path, "ops": ops, "out_path": str(tmp_path / "out.pdf")})
+        assert got["ok"] is False and got["reason"] == "open_failed"
+
+
 def test_office_edit_pdf_still_rejects_reflow_as_unsupported(tmp_path):
     """Recognized-but-unsupported ops (edit_text/replace_text/reflow) must keep
     their distinct ``unsupported_op`` reason, not fall into the generic
@@ -385,6 +424,10 @@ def test_office_tools_do_not_bypass_the_file_policy(tmp_path, monkeypatch, make_
     # A document outside the project still opens, unless it sits in a credential location.
     assert _call(mcp, "office_read_pdf", {"path": _tiny_pdf(tmp_path)})["ok"]
     got = _call(mcp, "office_read_pdf", {"path": str(keys / "notes.pdf")})
+    assert got["reason"] == "blocked_sensitive_path"
+    got = _call(mcp, "office_edit_pdf", {
+        "path": _tiny_pdf(tmp_path), "out_path": str(root / "merged.pdf"),
+        "ops": [{"op": "merge", "with_path": str(keys / "notes.pdf")}]})
     assert got["reason"] == "blocked_sensitive_path"
 
     # Ordinary work inside the project is unaffected.

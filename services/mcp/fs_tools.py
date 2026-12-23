@@ -83,6 +83,7 @@ from typing import Any, Optional
 from services.agent.request_context import in_cell, root_value, sandbox_argv
 from services.mcp._envelopes import reason_err
 from services.net import egress
+from services.outside_env import outside_env
 from services.packaged import packaged
 from services.reentry import module_argv
 
@@ -1631,6 +1632,8 @@ def register_shell_tools(mcp) -> None:
             argv = sandbox_argv(["/bin/sh", "-c", command]) if in_cell() else command
             proc = subprocess.Popen(
                 argv, shell=not in_cell(), cwd=workdir,
+                # A cell's launcher is ours and needs the app's libraries.
+                env=None if in_cell() else outside_env(),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 start_new_session=os.name == "posix",
                 creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),

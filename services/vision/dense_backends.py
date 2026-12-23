@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from services.outside_env import outside_env
+
 from .reveng_provision import OPENMVS_TOOLS, brush_executable, openmvs_install_dir
 
 
@@ -51,6 +53,7 @@ def _run(cmd: list[str], *, cwd: Optional[str] = None) -> tuple[bool, str]:
             capture_output=True,
             encoding="utf-8", errors="replace",
             cwd=cwd,
+            env=outside_env(),
         )
         return True, ""
     except subprocess.CalledProcessError as exc:
@@ -365,7 +368,8 @@ def run_brush(
 
         with log_path.open("wb") as log:
             proc = subprocess.Popen(command, cwd=str(dataset), stdout=log,
-                                    stderr=subprocess.STDOUT, start_new_session=owned_group)
+                                    stderr=subprocess.STDOUT, start_new_session=owned_group,
+                                    env=outside_env())
             if progress:
                 progress("training", 0, "Brush training started", None)
             next_publish = 0.0

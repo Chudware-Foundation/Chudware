@@ -420,6 +420,10 @@ def serve() -> None:
                 _reconcile_bench()
             if lane != "service":
                 _warm_prompt_cache()
+                if not in_cell():
+                    from services.agent.project_memory import watch_unsaved
+
+                    watch_unsaved()
             # Only the process that answers the OMP auth/catalog calls needs the shared service
             # process: hostd sends those to "service", so turn workers never touch it. Nor
             # does the GUI's own worker when the GUI runs on hostd (it pins

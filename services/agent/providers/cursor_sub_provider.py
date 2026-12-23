@@ -1044,8 +1044,8 @@ class CursorSubProvider(Provider):
         })
         url = f"{LOGIN_URL}?{params}"
 
-        import webbrowser
-        webbrowser.open(url)
+        from services.open_url import open_url
+        open_url(url)
 
         data = self._poll(uuid_, verifier)
         return self._store_tokens(data)

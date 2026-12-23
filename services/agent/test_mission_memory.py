@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -28,12 +31,14 @@ class Host:
 def mission(tmp_path, monkeypatch):
     from services.agent import config
 
-    settings = {"backend": "mnemopi"}
+    settings = {"backend": "mnemopi", "learn": True}
     monkeypatch.setattr(config, "memory_backend", lambda cfg=None: settings["backend"])
+    monkeypatch.setattr(config, "memory_learn_enabled", lambda cfg=None: settings["learn"])
     monkeypatch.setattr(config, "workspace_dir", lambda cfg=None: tmp_path)
     host = Host()
     monkeypatch.setattr(pm, "_default_host", lambda: host)
     monkeypatch.setattr(pm, "_failures", {})
+    monkeypatch.setattr(pm, "_unsaved_dir", lambda: tmp_path / "unsaved")
     dispatch = MissionDispatch(run_id="r", ledger=Ledger("r", tmp_path / "ledger.json"))
     yield dispatch, host, settings
     host.go.set()
@@ -116,6 +121,163 @@ def test_a_failed_save_is_reported_once_by_the_next_note(mission):
     assert second["ok"] and "store is locked" in second["project_memory"]
     _saved()
     assert dispatch.ledger_note("decision", {"id": "D3", "text": "c"})["project_memory"] == "saving"
+
+
+def _ended_pid():
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait(30)
+    return child.pid
+
+
+def _left_by(pid, folder, text, tries=0, transcript=""):
+    folder.mkdir(exist_ok=True)
+    note = {"root": str(folder.parent), "content": text, "source": "", "importance": 0.5}
+    (folder / f"{pid}-{text}-{tries}.json").write_text(
+        json.dumps({"note": note, "transcript": str(transcript), "transcript_seen": bool(transcript)}),
+        encoding="utf-8")
+
+
+def test_a_note_is_on_disk_until_omp_has_it(mission, tmp_path):
+    dispatch, host, _ = mission
+    dispatch.ledger_note("note", {"text": "Deburr all edges"})
+    [copy] = (tmp_path / "unsaved").iterdir()  # what the next worker finds if this one ends now
+    assert json.loads(copy.read_text(encoding="utf-8"))["note"]["content"] == "Deburr all edges"
+    host.go.set()
+    _saved()
+    assert list((tmp_path / "unsaved").iterdir()) == []
+
+
+def test_a_note_stays_on_disk_when_omp_gave_no_answer(mission, tmp_path):
+    dispatch, host, _ = mission
+
+    def ended(_command, _notes):
+        raise RuntimeError("RPC process stopped")
+
+    host.memory_calls = ended
+    dispatch.ledger_note("note", {"text": "a"})
+    _saved()
+    assert len(list((tmp_path / "unsaved").iterdir())) == 1
+
+
+def test_the_next_worker_saves_what_an_ended_one_left(mission, tmp_path):
+    _, host, _ = mission
+    host.go.set()
+    unsaved, ended = tmp_path / "unsaved", _ended_pid()
+    _left_by(ended, unsaved, "left")
+    _left_by(ended, unsaved, "hopeless", tries=pm._UNSAVED_TRIES)
+    _left_by(os.getppid(), unsaved, "being_saved")
+    (unsaved / f"{ended}-half-0.tmp").write_text('{"note": {"con', encoding="utf-8")
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["left"]]
+    assert [path.name for path in unsaved.iterdir()] == [f"{os.getppid()}-being_saved-0.json"]
+
+
+def test_left_notes_are_dropped_with_memory_off_or_their_chat_deleted(mission, tmp_path):
+    dispatch, host, settings = mission
+    unsaved, chat = tmp_path / "unsaved", tmp_path / "chat.json"
+    chat.write_text('{"msgs": []}', encoding="utf-8")
+    dispatch.execution_options["transcript"] = str(chat)
+    dispatch.ledger_note("note", {"text": "of a chat"})
+    [copy] = unsaved.iterdir()
+    assert json.loads(copy.read_text(encoding="utf-8"))["transcript"] == str(chat)
+    host.go.set()
+    _saved()
+    host.batches.clear()
+
+    _left_by(_ended_pid(), unsaved, "kept", transcript=chat)
+    _left_by(_ended_pid(), unsaved, "deleted", transcript=tmp_path / "gone.json")
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["kept"]] and list(unsaved.iterdir()) == []
+
+    _left_by(_ended_pid(), unsaved, "left")
+    settings["backend"] = "off"
+    pm.save_unsaved()
+    assert "project_memory" not in dispatch.ledger_note("note", {"text": "b"})
+    assert host.batches == [["kept"]] and list(unsaved.iterdir()) == []
+
+    _left_by(_ended_pid(), unsaved, "left")
+    settings.update(backend="local", learn=False)
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["kept"]] and list(unsaved.iterdir()) == []
+
+
+@pytest.mark.parametrize("damaged", [
+    b'{"note": {"root": "C:/x", "con', b"[]", b"\xff\xfe\x00", b"[" * 100_000,
+    b'{"note": {"content": "a", "source": "", "importance": 0.5}, "transcript": "", "transcript_seen": false}',
+    b'{"note": {"root": 5, "content": "a", "source": "", "importance": 0.5}, "transcript": "", "transcript_seen": false}',
+    b'{"note": {"root": "x", "content": "a", "source": "", "importance": NaN}, "transcript": "", "transcript_seen": false}',
+], ids=["cut off", "list", "not text", "deep", "no root", "wrong type", "nan"])
+def test_a_damaged_file_does_not_hold_up_the_notes_behind_it(mission, tmp_path, caplog, damaged):
+    dispatch, host, _ = mission
+    host.go.set()
+    unsaved, ended = tmp_path / "unsaved", _ended_pid()
+    _left_by(ended, unsaved, "good")
+    (unsaved / f"{ended}-aaa-0.json").write_bytes(damaged)  # sorts before the good one
+    (unsaved / "Thumbs.db").write_bytes(b"x")
+    (unsaved / "a-b-c.json").write_bytes(b"x")
+    pm.save_unsaved()
+    _saved()
+    assert host.batches == [["good"]]
+    assert sorted(path.name for path in unsaved.iterdir()) == ["Thumbs.db", "a-b-c.json"]
+    assert "damaged" in caplog.text and "C:/x" not in caplog.text
+    assert dispatch.ledger_note("note", {"text": "new"})["project_memory"] == "saving"
+    _saved()
+    assert host.batches == [["good"], ["new"]]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_an_error_in_the_saving_thread_does_not_stop_later_notes(mission, tmp_path):
+    dispatch, host, _ = mission
+    host.go.set()
+    pm._enqueue((None, False), {"content": "no root"}, None)
+    _saved()
+    assert pm._saver is None
+    pm._queue.clear()
+    dispatch.ledger_note("note", {"text": "later"})
+    _saved()
+    assert host.batches == [["later"]]
+
+
+@pytest.mark.parametrize("change", ["off", "learning off", "chat deleted"])
+def test_waiting_notes_are_deleted_at_once_when_unwanted(mission, tmp_path, change):
+    dispatch, host, settings = mission
+    unsaved, chat = tmp_path / "unsaved", tmp_path / "chat.json"
+    dispatch.execution_options["transcript"] = str(chat)
+    dispatch.ledger_note("note", {"text": "first"})  # being saved; its new chat has no file yet
+    assert host.started.wait(10)
+    pm.drop_unwanted()
+    assert len(list(unsaved.iterdir())) == 1
+    chat.write_text('{"msgs": []}', encoding="utf-8")
+    dispatch.ledger_note("note", {"text": "waiting"})
+    _left_by(os.getppid(), unsaved, "other_worker", transcript=chat)
+    pm.drop_unwanted()
+    assert len(list(unsaved.iterdir())) == 3
+    if change == "chat deleted":
+        chat.unlink()
+    else:
+        settings.update({"off": {"backend": "off"}, "learning off": {"learn": False}}[change])
+    pm.drop_unwanted()
+    left = {json.loads(path.read_text(encoding="utf-8"))["note"]["content"] for path in unsaved.iterdir()}
+    assert not left & {"waiting", "other_worker"}
+    host.go.set()
+    _saved()
+    assert host.batches == [["first"]]  # already handed to Omp; the waiting one never is
+
+
+def test_an_autolearn_note_names_its_chat(mission, tmp_path):
+    from services.agent import autolearn
+
+    chat = tmp_path / "chat.json"  # not written yet
+    cfg = {"agent": {"autolearn_enabled": True, "autolearn_auto_continue": True}}
+    assert autolearn.maybe_capture_after_turn(
+        request="build a spindle", result=None, tool_calls=99, project_root=str(tmp_path),
+        cfg=cfg, transcript=str(chat))["ok"]
+    [copy] = (tmp_path / "unsaved").iterdir()
+    kept = json.loads(copy.read_text(encoding="utf-8"))
+    assert kept["transcript"] == str(chat) and kept["transcript_seen"] is False
 
 
 @pytest.mark.parametrize("backend, name", [("sharpshooter", "Decisions"), ("hindsight", "Hindsight")])

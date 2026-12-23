@@ -19,6 +19,8 @@ import shutil
 import subprocess
 from typing import Any
 
+from services.outside_env import outside_env
+
 from .base import Provider
 
 log = logging.getLogger(__name__)
@@ -231,6 +233,7 @@ class CodexCliProvider(Provider):
                 encoding="utf-8", errors="replace",
                 timeout=self.timeout,
                 check=False,
+                env=outside_env(),
             )
         except FileNotFoundError as exc:
             raise RuntimeError(MISSING_CLI_MSG) from exc

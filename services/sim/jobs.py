@@ -519,7 +519,9 @@ FOAM_PRESETS = ("coarse", "medium", "fine", "xfine")
 #: checked finite HERE, in the child, so a NaN can never reach the spool (the result file
 #: is written with ``allow_nan=False``) and be mistaken for a missing artifact.
 _FOAM_SCALARS = ("cd", "cl", "ld", "drag_n", "lift_n", "side_n", "reynolds",
-                 "ref_area_mm2", "vmax_mps")
+                 "ref_area_mm2", "vmax_mps", "cd_error", "cl_error",
+                 "cd_mesh_error", "cd_model_error", "cd_swing", "y_plus",
+                 "layer_coverage", "blockage", "frontal_area_mm2", "side_area_mm2")
 
 
 def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
@@ -536,25 +538,33 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
     emit({"stage": "mesh", "pct": 0, "text": "queued"})
     r = run_openfoam_tunnel(
         stl,
-        direction=(1.0, 0.0, 0.0),
+        direction=tuple(_vec3(payload.get("direction") or [1.0, 0.0, 0.0], "direction")),
+        sideslip_deg=_finite(payload.get("sideslip_deg", 0.0), "sideslip_deg"),
         speed_mps=_finite(payload.get("speed_mps"), "speed_mps"),
         preset=str(payload.get("preset") or "coarse"),
         aoa_deg=_finite(payload.get("aoa_deg", 0.0), "aoa_deg"),
-        fluid=fluid if isinstance(fluid, dict) else None,
+        ref_area_mm2=_finite(payload.get("ref_area_mm2", 0.0), "ref_area_mm2"),
+        fluid={"density_kgm3": fluid["rho"], "kinematic_visc_m2s": fluid["nu"]} if fluid else None,
         on_progress=lambda ev: emit({"stage": ev.get("stage", ""),
                                      "pct": ev.get("pct", 0),
                                      "text": ev.get("text", "")}))
-    # The job result carries no overlay, so the one the run wrote to temp is ours to drop.
-    if r.overlay_path:
+    # Only the app's panel shows the overlay; for every other caller it is ours to drop.
+    if r.overlay_path and not payload.get("overlay"):
         try:
             Path(r.overlay_path).unlink(missing_ok=True)
         except OSError:
             pass  # a stray temp file must not fail a finished solve
     out: dict = {"ok": True, "diverged": bool(r.diverged),
-                 "steps_run": int(r.steps_run),
-                 "solver_notes": list(r.solver_notes or [])}
+                 "steps_run": int(r.steps_run), "cells": int(r.cells), "steady": bool(r.steady),
+                 "settled": bool(r.settled),
+                 "turbulence": r.turbulence, "solver_notes": list(r.solver_notes or [])}
     for key in _FOAM_SCALARS:
         out[key] = _finite(getattr(r, key), f"OpenFOAM {key}")
+    if payload.get("overlay"):
+        out.update({key: _finite(getattr(r, key), f"OpenFOAM {key}")
+                    for key in ("cp_min", "cp_max")},
+                   converged=bool(r.converged), reynolds_note=str(r.reynolds_note),
+                   overlay_aicm=r.overlay_path or "", scalar_fields=list(r.scalar_fields))
     return out
 
 
@@ -938,6 +948,8 @@ def _validate_openfoam_payload(payload: dict) -> None:
     if _finite(payload.get("speed_mps"), "openfoam_tunnel speed_mps") <= 0.0:
         raise ValueError("openfoam_tunnel speed_mps must be > 0")
     _finite(payload.get("aoa_deg", 0.0), "openfoam_tunnel aoa_deg")
+    if _finite(payload.get("ref_area_mm2", 0.0), "openfoam_tunnel ref_area_mm2") < 0.0:
+        raise ValueError("openfoam_tunnel ref_area_mm2 must be >= 0 (0 = frontal area)")
     preset = payload.get("preset", "coarse")
     if preset not in FOAM_PRESETS:
         raise ValueError(f"openfoam_tunnel preset must be one of {list(FOAM_PRESETS)}")

@@ -557,7 +557,11 @@ static void attachParentConsole() {
 }
 #endif
 
+#if defined(_WIN32) && defined(CHUDWARE_ENABLE_CEF)
+int chudwareMain(int argc, char** argv) {   // RunWinMain calls it (cef/cef_win_main.cpp)
+#else
 int main(int argc, char** argv) {
+#endif
     startup_trace::mark("main entry");
 #ifdef __EMSCRIPTEN__
     // Web client: skip desktop CLI modes entirely. Report progress via Module.setStatus
@@ -696,8 +700,8 @@ int main(int argc, char** argv) {
     chudware::platform::exposeManagedTools(executable);
     startup_trace::mark("managed tools on PATH");
 #ifdef CHUDWARE_ENABLE_CEF
-    // A separate subprocess executable (chudware_cef_helper) is configured via
-    // CefSettings.browser_subprocess_path, so this main binary is ALWAYS the
+    // Chromium's child processes never get here: on Linux they run chudware_cef_helper,
+    // and on Windows RunWinMain (cef_win_main.cpp) handles them. So this is ALWAYS the
     // browser process and must NOT call CefExecuteProcess. Initialise CEF HERE,
     // before GLFW/X11 grab the display and signal handlers — CefInitialize wants
     // to bootstrap Chromium first. Only when the CEF backend is selected.
@@ -891,6 +895,10 @@ int main(int argc, char** argv) {
     };
     if (argc >= 2 && argv[1] && argv[1][0] != '-') {
         const auto doc = documentArg(argc, argv);
+        if (doc.empty())
+            // On Windows the browser's program changes the current folder to its own first
+            // (docs/design/cef_webview.md), so a relative path cannot be resolved.
+            std::fprintf(stderr, "chudware: cannot find %s; give the full path\n", argv[1]);
         return hard_exit(runGuiWithUpdater(doc.empty() ? nullptr : doc.c_str()));
     }
     // GUI opens immediately and provisions the runtime in-app (with progress) if needed.

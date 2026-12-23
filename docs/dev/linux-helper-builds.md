@@ -89,6 +89,10 @@ three processors, while other work was running there.
 | PrusaSlicer 2.9.6 | 1 h 20 min | Command line only. Most of that is its own pinned libraries, OCCT and Z3 above all |
 | OpenFOAM v2412 | 2 h 20 min | Only the programs `services/sim/foam_runner.py` needs, with its own OpenMPI, which is set to run on one computer so that it does not ask for ssh. Uses the system's C++ library |
 
+To add one program to OpenFOAM, compile only that one against the libraries of the published
+package. In the same build folder (`/base/build/openfoam/src/openfoam`) with the same compiler the
+result is byte for byte that of a full build; recompile a program the package already has to prove it.
+
 If one of them turns out not to be practical, leave it out, keep its entry in the `gaps` list of
 `scripts/release_tools.json`, and say so. Do not replace it with someone else's build.
 
@@ -98,7 +102,8 @@ Most of these programs are under the GPL, and PrusaSlicer is under the AGPL. Who
 program built by us also has to hand out its exact source and the scripts that built it.
 
 - They get GitHub releases of their own, marked as **pre-releases**: `linux-tools-1` has the first
-  six, `linux-tools-2` has OpenFOAM and PrusaSlicer, and `linux-tools-3` has LibreDWG 0.15.
+  six, `linux-tools-2` has OpenFOAM and PrusaSlicer, `linux-tools-3` has LibreDWG 0.15, and
+  `linux-tools-4` has OpenFOAM with one more solver.
   The updater, `install.sh` and the website read the latest full release, and `release.yml` the
   newest one that is not a pre-release, so none of them can pick it up. A tag without `v` in front
   starts no release build.
