@@ -130,8 +130,9 @@ gp_Ax2 hlr_frame(const Vec3& view_dir, const Vec3& screen_x) {
                   gp_Dir(screen_x[0], screen_x[1], screen_x[2]));
 }
 
-// Discretize one projected (2D, z~0) edge into a list of [x,y] sheet points.
-// Mirrors _edge_to_polyline: lines stay 2-point, curves use GCPnts_TangentialDeflection.
+// Discretize one projected (2D, z~0) edge into a list of [x,y] sheet points: lines stay 2-point,
+// curves use GCPnts_TangentialDeflection plus the points where they reach farthest in x or y,
+// which is where the size of a round outline is measured.
 std::vector<std::array<double, 2>> edge_to_polyline(const TopoDS_Edge& edge,
                                                     double lin_defl, double ang_defl) {
     std::vector<std::array<double, 2>> pts;
@@ -144,8 +145,37 @@ std::vector<std::array<double, 2>> edge_to_polyline(const TopoDS_Edge& edge,
     } else {
         try {
             GCPnts_TangentialDeflection disc(ad, lin_defl, ang_defl);
+            // The direction of travel at `u`, as signs; 0 where the point itself is an extreme.
+            const auto heading = [&](double u) {
+                gp_Pnt p;
+                gp_Vec v;
+                ad.D1(u, p, v);
+                const double still = 1e-9 * v.Magnitude();
+                const auto sign = [&](double d) { return d > still ? 1 : d < -still ? -1 : 0; };
+                return std::array<int, 2>{sign(v.X()), sign(v.Y())};
+            };
+            std::array<int, 2> from = heading(disc.Parameter(1));
             for (int i = 1; i <= disc.NbPoints(); ++i) {
                 gp_Pnt p = disc.Value(i);
+                if (i > 1) {
+                    const std::array<int, 2> to = heading(disc.Parameter(i));
+                    std::vector<double> turns;
+                    for (std::size_t axis = 0; axis < 2; ++axis) {
+                        if (from[axis] * to[axis] >= 0) continue;
+                        double lo = disc.Parameter(i - 1), hi = disc.Parameter(i);
+                        for (int k = 0; k < 40; ++k) {
+                            const double mid = 0.5 * (lo + hi);
+                            (heading(mid)[axis] == from[axis] ? lo : hi) = mid;
+                        }
+                        turns.push_back(0.5 * (lo + hi));
+                    }
+                    if (turns.size() == 2 && turns[0] > turns[1]) std::swap(turns[0], turns[1]);
+                    for (const double u : turns) {
+                        const gp_Pnt q = ad.Value(u);
+                        pts.push_back({q.X(), q.Y()});
+                    }
+                    from = to;
+                }
                 pts.push_back({p.X(), p.Y()});
             }
         } catch (...) {
@@ -532,12 +562,8 @@ void expand_bbox_with_arcs(json& bbox, const json& arcs) {
         minx = std::min(minx, x); miny = std::min(miny, y);
         maxx = std::max(maxx, x); maxy = std::max(maxy, y);
     };
-    // Only CLOSED circles get the analytic extent: a full circle reaches cx±r and cy±r on
-    // all four sides unconditionally (the cylinder-rim / hole case that drives D6). Partial
-    // arcs are left to their tessellation — their start/end parameters are in the circle's
-    // OWN local frame (not screen X), so we cannot reliably map a world-cardinal extreme to
-    // the curve span without re-deriving the local axes, and their tiny undershoot rarely
-    // sets the dimensioned extreme anyway. Conservative: never widen past the real geometry.
+    // Only CLOSED circles: a full circle reaches cx±r and cy±r on all four sides. A partial
+    // arc is drawn through the points where it reaches farthest (edge_to_polyline).
     for (const auto& arc : arcs) {
         if (!arc.is_object() || !arc.contains("center")) continue;
         if (!arc.value("closed", false)) continue;
