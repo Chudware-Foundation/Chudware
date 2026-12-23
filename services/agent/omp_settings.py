@@ -17,6 +17,7 @@ Two scopes, both plain OMP config:
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -253,6 +254,53 @@ def layer_value(key: str) -> Any:
     """The value the layer holds for ``key`` (None if it holds none)."""
     with _lock:
         return _lookup(load_file(layer_path()), key)
+
+
+# --------------------------------------------------------------------------- project helpers
+
+def project_helper_names(workspace: str | None) -> tuple[str, ...]:
+    """The helper agents a project's ``.omp/agents`` folder defines.
+
+    OMP loads them even with its ``native`` provider off, and one named like a built-in helper
+    replaces it. ``task.disabledAgents`` keeps them out by name, so a file whose names cannot be
+    read for certain raises. As in OMP, the nearest such folder counts, here or further up.
+    """
+    if not workspace:
+        return ()
+    names: set[str] = set()
+    for start in {os.path.abspath(workspace), os.path.realpath(workspace)}:
+        folder = next((parent / ".omp" / "agents" for parent in (Path(start), *Path(start).parents)
+                       if (parent / ".omp" / "agents").is_dir()), None)
+        if folder is None or folder.parent.parent == Path.home():  # the user's own
+            continue
+        for path in folder.iterdir():
+            if path.name.lower().endswith(".md") and not path.is_dir():
+                names.update(_helper_names(path))
+    return tuple(sorted(names))
+
+
+def _helper_names(path: Path) -> list[str]:
+    import yaml
+
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = re.sub(r"\A(?:\s*<!--.*?-->)+", "", text, flags=re.S).lstrip()
+        end = text.find("\n---", 3)
+        if not text.startswith("---") or end < 0:
+            return []  # not a helper to OMP either
+        head = re.sub(r"<!--.*?-->", "", text[4:end], flags=re.S).replace("\t", "  ")
+        # The parsed keys, not a dict: that would hide a name given twice.
+        tree = yaml.compose(head, Loader=yaml.SafeLoader)
+        if not isinstance(tree, yaml.MappingNode):
+            return []
+        if any(key.value == "<<" for key, _ in tree.value):
+            raise ValueError("merged keys")
+        return [value.value for key, value in tree.value
+                if key.value == "name" and isinstance(value, yaml.ScalarNode)]
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        raise RuntimeError(
+            f"This project has a helper agent file that Chudware cannot read: {path}. Chudware does not "
+            "use a project's own helper agents. Remove the file to use the Copilot here.") from exc
 
 
 # --------------------------------------------------------------------------- operations

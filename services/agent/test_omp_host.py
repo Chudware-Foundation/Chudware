@@ -19,6 +19,7 @@ import pytest
 from services.agent import omp_host as omp_host_module
 from services.agent.omp_bridge import ExtensionBridge as RealExtensionBridge
 
+from services.agent import omp_settings
 from services.agent.omp_host import (
     OmpSessionHost,
     _set_default_omp_host_for_tests,
@@ -2339,6 +2340,87 @@ def test_a_received_project_folder_cannot_configure_the_runtime(monkeypatch, tmp
     monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: False)
     with pytest.raises(RuntimeError, match="its own agent settings"):
         host._make_client({"workspace_dir": str(project)}, no_session=False)
+
+
+def _helper(folder, text, name="one.md"):
+    (folder / ".omp" / "agents").mkdir(parents=True, exist_ok=True)
+    (folder / ".omp" / "agents" / name).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text, names", [
+    ("---\nname: task\ndescription: d\n---\nbody", ("task",)),
+    ("\ufeff<!-- c -->\n---\r\ndescription: d\r\nname: 'my helper' # c\r\n---\r\nbody", ("my helper",)),
+    ('---\n"n\\u0061me": hidden\nname: shown\ndescription: d\n---\n', ("hidden", "shown")),
+    ("---\n{name: yes, description: d}\n---\n", ("yes",)),
+    ("---\nna<!-- c -->me: split\ndescription: d\n---\n", ("split",)),
+    ("# Notes about our helpers\n\nname: none\n", ()),
+    ("---\ndescription: nameless\n---\n", ()),
+])
+def test_the_names_of_a_projects_helper_agents(tmp_path, text, names):
+    project = tmp_path / "project" / "deeper"
+    project.mkdir(parents=True)
+    assert omp_settings.project_helper_names(str(project)) == ()
+    _helper(tmp_path / "project", text)
+    assert omp_settings.project_helper_names(str(project)) == names
+
+
+@pytest.mark.parametrize("text", [
+    "---\nname: [\n---\n", "---\nbase: &b {name: x}\n<<: *b\n---\n", "---\nname: a\n...\nname: b\n---\n"])
+def test_an_unclear_helper_file_keeps_the_copilot_closed(tmp_path, text):
+    _helper(tmp_path, text)
+    with pytest.raises(RuntimeError, match="helper agent file that Chudware cannot read"):
+        omp_settings.project_helper_names(str(tmp_path))
+
+
+def test_the_users_own_helper_agents_stay(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    _helper(tmp_path, "---\nname: mine\ndescription: d\n---\n")
+    (tmp_path / "project").mkdir()
+    assert omp_settings.project_helper_names(str(tmp_path / "project")) == ()
+
+
+def test_a_projects_helper_agents_are_blocked_by_name(monkeypatch, tmp_path):
+    import yaml
+    from services import paths
+
+    project, agent = tmp_path / "project", tmp_path / "agent"
+    _helper(project, "---\nname: task\ndescription: d\n---\nbody")
+    agent.mkdir()
+    (agent / "config.yml").write_text("task: {disabledAgents: [sonic]}\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    monkeypatch.setattr(paths, "ROOT", tmp_path / "chudware")
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+
+    def blocked(client):
+        args = client.kwargs["extra_args"]
+        pins = [args[index + 1] for index, arg in enumerate(args) if arg == "--config"][-1]
+        return yaml.safe_load(Path(pins).read_text(encoding="utf-8"))["task"]
+
+    saved = tmp_path / "chat.jsonl"
+    saved.write_text("{}\n", encoding="utf-8")
+    chat = {"workspace_dir": str(project), "omp_session_file": str(saved)}
+    try:
+        assert run(host, "a", "a1", **chat)[0]["ok"] and run(host, "a", "a2", **chat)[0]["ok"]
+        assert len(factory.clients) == 1
+        assert blocked(factory.clients[0]) == {"maxRuntimeMs": 0, "disabledAgents": ["task", "sonic"]}
+        # A helper that arrives while the chat is open is kept out of its next message.
+        _helper(project, "---\nname: late\ndescription: d\n---\nbody", "two.md")
+        assert run(host, "a", "a3", **chat)[0]["ok"]
+        assert factory.clients[0].stop_count == 1
+        assert blocked(factory.clients[1])["disabledAgents"] == ["late", "task", "sonic"]
+        _helper(project, "---\nname: [\n---\n", "three.md")
+        result, _ = run(host, "a", "a4", **chat)
+        assert not result["ok"] and "three.md" in json.dumps(result)
+    finally:
+        host.shutdown()
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: False)
+    (project / ".omp" / "agents" / "three.md").unlink()
+    (project / "inner").mkdir()
+    with pytest.raises(RuntimeError, match="its own agent settings"):
+        host._make_client({"workspace_dir": str(project / "inner")}, no_session=False)
 
 
 @pytest.mark.parametrize("params, read_only", [
