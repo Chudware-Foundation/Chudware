@@ -67,7 +67,7 @@ pypdfium2==5.11.0           # BSD (pdfium) — PDF -> PNG page rasterization for
 # (rotate/delete/merge/metadata). python-pptx/openpyxl/python-docx are reused from above.
 # office-oxide (MIT/Apache-2.0): fast native extract for docx/xlsx/pptx/doc/xls/ppt — preferred
 # read path in extract_office(); falls back to the Python libs when absent or unsupported.
-pypdf==6.21.4                # BSD-3 — PDF metadata + page-level ops (rotate/delete/merge)
+pypdf==7.4.2                 # BSD-3 — PDF metadata + page-level ops (rotate/delete/merge)
 office-oxide==0.1.8          # MIT/Apache-2.0 — fast Office text extraction (yfedoseev/office_oxide)
 # piping discipline module (engine/piping): B36.10/19 pipe schedule tables via fluids (MIT).
 # fitting geometry is a bundled CSV (public manufacturer dims); ASME text is not shipped.
