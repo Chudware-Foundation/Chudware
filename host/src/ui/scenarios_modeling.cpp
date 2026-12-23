@@ -1089,6 +1089,7 @@ void docShotTick(AppState& st) {
                 std::printf("docshot: %d warning(s) saved, %s after reopening\n", (int)D.warnings.size(),
                             kept == D.warnings ? "the same" : "NOT the same");
                 if (kept != D.warnings) { docShotFail("warnings_lost", kept.dump()); return; }
+                if (st.legendOn || st.colormapOn) { docShotFail("stale_legend", st.legendTitle); return; }
                 st.simManager->handleCommand(st, "sim_results");
                 D.capture = "reopened";
                 D.step = 6;
