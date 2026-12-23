@@ -436,8 +436,10 @@ def test_a_study_saved_with_the_old_carbon_numbers_is_refused():
     with pytest.raises(ValueError, match="composite_layup"):
         cc._resolve_material({"name": "Carbon Fiber (UD, iso-equivalent)", "E_mpa": 135000, "nu": 0.3,
                               "density_g_cm3": 1.6, "yield_mpa": 1500})
-    with pytest.raises(ValueError, match="composite_layup"):
+    # Someone whose metal really has these numbers is told what to change, and it works.
+    with pytest.raises(ValueError, match="change yield_mpa slightly, to 1499"):
         cc._resolve_material({"E_mpa": 135000, "nu": 0.3, "yield_mpa": 1500})
+    assert cc._resolve_material({"E_mpa": 135000, "nu": 0.3, "yield_mpa": 1499})["yield_mpa"] == 1499
     # Only the two values together identify it: a material of the user's own keeps working.
     for own in ({"E_mpa": 135000, "yield_mpa": 900}, {"E_mpa": 120000, "yield_mpa": 1500}):
         assert cc._resolve_material({"nu": 0.3, **own})["E_mpa"] == own["E_mpa"]
@@ -452,7 +454,7 @@ def test_the_engine_itself_refuses_the_old_carbon_numbers():
     for method, material in (("sim_run_static", old), ("sim_run_modal", old), ("sim_run_buckling", old),
                              ("sim_run_static", {"per_body": {"1": old}, "default": steel})):
         out = cb.call(method, {"study": {**study, "material": material}, "n_modes": 1})
-        assert out["ok"] is False and "composite_layup" in out["error"], (method, out)
+        assert out["ok"] is False and "1499" in out["error"], (method, out)
     # A steel-like alloy of the user's own with the same stiffness still solves.
     doc = _call("new_part", {"name": "own_alloy", "fresh": True})["doc_id"]
     _call("add_features", {"doc_id": doc, "ops": [

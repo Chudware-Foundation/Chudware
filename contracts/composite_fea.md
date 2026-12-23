@@ -168,7 +168,8 @@ relying on strength or failure predictions.
 - `solution_error` in each step replaces the free residual as the accuracy test and must stay below 1e-3. It is the
   relative error of the solved stresses in the energy norm, measured by iterative refinement with residuals in twice
   the working precision. `relative_residual` is now the force imbalance over the applied force, without a 1 N floor:
-  the old test depended on the size of the load and refused correct answers for length/thickness of 200.
+  the old test depended on the size of the load and refused correct answers for length/thickness of 200. The top-level
+  `solution_error` is the largest of the run, and `warnings` states it above 1e-4.
 - `mesh_not_converged` adds `raise`: `refinements`, `layers_per_ply` or `mesh_size_mm`.
 - `failure.governing` adds `local_spread_pct`, how far the governing element stands from the average with its neighbours,
   and `at_support`. `warnings` reports either when it matters.

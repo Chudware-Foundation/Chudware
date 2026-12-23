@@ -8,9 +8,10 @@
 
 namespace chudware::sim {
 // Largest accepted relative stress error from the equation solve, far below that of any mesh.
-// Moving a thin strip about changes only the rounding: the real change was 1 to 36 times smaller
-// than this estimate at length/thickness 200 to 2000 and interface stiffness 1e7 to 1e9.
+// Moving a part about changes only the rounding. In 36 cases (straight and 45 degree strips, a thick
+// plate, a thin part with a hole) deflection and peak stress changed less than this estimate each time.
 constexpr double solution_error_limit = 1e-3;
+constexpr double solution_error_notice = 1e-4;
 
 // b - A x for a symmetric matrix stored as its lower triangle, summed in twice the working
 // precision. Nearly equal terms cancel here, and plain sums would leave only their rounding.

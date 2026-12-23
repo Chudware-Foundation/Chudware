@@ -8,8 +8,11 @@ Takes under a minute. References:
           first held to the four-layer values printed in arXiv:1312.4032, Table 2.
   strip   NAFEMS R0031 test 1. Targets 684 MPa, -4.1 MPa and -1.06 mm as printed in the Abaqus benchmark
           guide, 4.9.1. Size, layup and first support as printed in Ansys VMR031-T1, elastic constants as
-          printed by Ansys and Altair. The original report was not read.
+          printed by Ansys and Altair. The original report was not read. Ansys lists the second support at
+          45 mm; 40 mm, the mirror of the first at 10 mm on a 50 mm strip, is our reading.
   cure    Laminate theory with rotated tensors, separate from core/mechanical/composite.cpp.
+  moved   The same part at five places in space. Only rounding changes, so the change in deflection and
+          peak ply stress must stay below the reported solution_error.
 Exits 1 when a result leaves its band.
 """
 from __future__ import annotations
@@ -165,6 +168,8 @@ def strip() -> None:
     # The target is laminate theory. A solid also sees the line load itself, which adds 2.2 % within
     # 1.5 mm of midspan, and the free edge, which adds 0.9 %. Both hold on a mesh twice as fine.
     check("NAFEMS R0031/1: highest bending stress", r["ply_peaks"][0]["stress_mpa"][0], 684, 4)
+    print("       of which about +2.2 % is the line load, within 1.5 mm of it, and +0.9 % the free edge; not the mesh.\n"
+          "       Original report not read; second support taken at 40 mm, where Ansys prints 45.")
     shear = [p["traction_mpa"][0] for p in r["interface_points"]
              if p["plies"][0] == 1 and abs(p["at_mm"][0] - 7.5) < 1.01]
     check("NAFEMS R0031/1: interlaminar shear", float(np.mean(shear)), 4.1, 3)
@@ -208,6 +213,71 @@ def cure(card: dict) -> None:
           transverse_stress(angles, t, card, [20, 0, 0], -100), .01)
 
 
+# ------------------------------------------------------------------ rounding in the solve
+
+def clamped(points: list, triangles: list, angles: tuple, t: float, k: float, refinements: int) -> dict:
+    """Held at x = 0, tip load at the far end, plies of thickness t."""
+    e, end, h = 1e-6, max(p[0] for p in points), t * len(angles)
+    return {"mesh": {"points_mm": points, "triangles": triangles, "refinements": refinements},
+            "reference": [1, 0, 0], "interfaces": stiff_joints(len(angles), k),
+            "plies": [{"material": "ud_carbon_epoxy_55", "angle_deg": a, "thickness_mm": t} for a in angles],
+            "constraints": [{"box_mm": [[-e, -e, -e], [e, 21, h + e]], "displacement_mm": [0, 0, 0]}],
+            "loads": [{"box_mm": [[end - e, -e, -e], [end + e, 21, h + e]], "force_n": [0, 0, 1e-4]}]}
+
+
+def holed() -> tuple[list, list]:
+    """60 x 20 mm with an 8 mm hole in the middle."""
+    points, triangles, index = [], [], {}
+
+    def point(x: float, y: float) -> int:
+        key = round(x, 7), round(y, 7)
+        if key not in index:
+            index[key] = len(points)
+            points.append([x, y, 0.])
+        return index[key]
+
+    def quad(a: int, b: int, c: int, d: int) -> None:
+        triangles.extend([[a, b, c], [a, c, d]])
+
+    def ring(i: int, j: int) -> int:
+        c, s = np.cos(np.pi * (j % 32) / 16), np.sin(np.pi * (j % 32) / 16)
+        r = 4 + (10 / max(abs(c), abs(s)) - 4) * (i / 4) ** 1.3
+        return point(30 + r * c, 10 + r * s)
+
+    for i in range(4):
+        for j in range(32):
+            quad(ring(i, j), ring(i + 1, j), ring(i + 1, j + 1), ring(i, j + 1))
+    ys = sorted({y for x, y in index if abs(x - 40) < 1e-6})
+    for start in (0, 40):
+        for x in np.linspace(start, start + 20, 6)[:-1]:
+            for low, high in zip(ys, ys[1:]):
+                quad(point(x, low), point(x + 4, low), point(x + 4, high), point(x, high))
+    return points, triangles
+
+
+def moved() -> None:
+    global failed
+    rows = grid(np.linspace(0, 100, 11), np.linspace(0, 20, 3))
+    for name, study in (
+            ("thick plate a/h 5", plate_study("ud_carbon_epoxy_55", 100., 20., 4, .001)),
+            ("strip 0/0, L/h 200, K 1e9", clamped(*rows, (0, 0), .25, 1e9, 0)),
+            ("strip 45/45, L/h 200, K 1e8", clamped(*rows, (45, 45), .25, 1e8, 2)),
+            ("strip 45/-45, L/h 200, K 1e8", clamped(*rows, (45, -45), .25, 1e8, 2)),
+            ("hole, 0/90, L/h 300, K 1e8", clamped(*holed(), (0, 90), .1, 1e8, 0))):
+        found = []
+        for d in ((0, 0, 0), (37.31, -11.7, 3.3), (-61.13, 5.9, -7.7), (3.1, 71.7, .37), (211.7, -3.3, 19.9)):
+            r = solve({**study, "mesh": {**study["mesh"], "points_mm": (np.array(study["mesh"]["points_mm"]) + d).tolist()},
+                       **{k: [{**c, "box_mm": (np.array(c["box_mm"]) + d).tolist()} for c in study[k]]
+                          for k in ("constraints", "loads")}})
+            found.append((r["summary"]["max_displacement_mm"],
+                          max(np.abs(p["stress_mpa"]).max() for p in r["ply_peaks"]), r["solution_error"]))
+        w, stress, estimate = np.array(found).T
+        real = max(np.ptp(w) / w[0], np.ptp(stress) / stress[0])
+        failed |= not real < estimate.min()
+        print(f"{'ok  ' if real < estimate.min() else 'FAIL'} {'moved: ' + name:<52} {real:>11.2g} {estimate.min():>11.2g}"
+              "  (largest change, and the estimate it must stay below)")
+
+
 def main() -> int:
     registry = json.loads((ROOT / "core/data/materials/registry.json").read_text(encoding="utf-8"))
     card = registry["materials"]["ud_carbon_epoxy_55"]["mechanical"]
@@ -215,6 +285,7 @@ def main() -> int:
     plates(card)
     strip()
     cure(card)
+    moved()
     return int(failed)
 
 

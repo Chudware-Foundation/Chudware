@@ -349,14 +349,34 @@ TEST_CASE("A very thin plate solves the same at any load size") {
     s["plies"].push_back(s["plies"][0]);
     s["interfaces"] = json::parse(R"([{"plies":[1,2],"K_n_mm3":1e7,"normal_mpa":1e5,"shear_mpa":1e5,
         "GI_n_mm":1e4,"GII_n_mm":1e4,"eta":1,"source":"test"}])");
-    for (const double force : {.01, 100.}) {
+    auto warned = [](const json& r) {
+        return r["warnings"].dump().find("Rounding in the equation solve") != std::string::npos;
+    };
+    for (const double stiffness : {1e7, 1e8}) for (const double force : {.01, 100.}) {
+        CAPTURE(stiffness);
+        s["interfaces"][0]["K_n_mm3"] = stiffness;
         s["loads"][0]["force_n"] = {0, 0, force};
         const auto r = run(s);
         // PL^3/3EI for the bonded 20 x 0.5 mm section.
         const double beam = force * 1e6 / 3 / (130000 * 20 * .125 / 12);
         CHECK(r["summary"]["max_displacement_mm"].get<double>() == Approx(beam).epsilon(.01));
-        CHECK(r["summary"]["solution_error"].get<double>() < chudware::sim::solution_error_limit);
+        CHECK(r["solution_error"].get<double>() < 1e-4);
+        CHECK(!warned(r));
     }
+    // Stiffer than needed: solved, with the estimate stated.
+    s["interfaces"][0]["K_n_mm3"] = 1e9;
+    const auto r = run(s);
+    CHECK(r["summary"]["max_displacement_mm"].get<double>() ==
+          Approx(100 * 1e6 / 3 / (130000 * 20 * .125 / 12)).epsilon(.01));
+    CHECK(r["solution_error"].get<double>() > 1e-4);
+    CHECK(warned(r));
+    // Length/thickness 500 at 1e8 is out of reach, and says so.
+    s["interfaces"][0]["K_n_mm3"] = 1e8;
+    for (auto& ply : s["plies"]) ply["thickness_mm"] = .1;
+    const auto refused = fea_run_composite(s);
+    CHECK(refused["code"] == "nonconvergence");
+    CHECK(refused["error"].get<std::string>().find("Lower K_n_mm3") != std::string::npos);
+    CHECK(refused["error"].get<std::string>().find("too thin for its length") != std::string::npos);
 }
 
 TEST_CASE("Cure stress stays fixed while the safety factor scales the loads") {

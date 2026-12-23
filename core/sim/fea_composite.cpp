@@ -368,6 +368,7 @@ struct Model {
     // A temperature given with the loads scales with them. One left from curing (`held`) stays whole.
     bool held = false;
     double artificial_ratio = 0, factor = 0, heat = 0;
+    bool softened = false;
     Vector cooled;  // displacements after cooling alone, when held
     double relative_residual = 0, solution_error = 0, min_volume = 1e300, max_edge = 0, mass = 0;
     double longest = 0, tallest = 0;  // element size along the plies and through them
@@ -578,6 +579,7 @@ struct Model {
                 }
             }
         }
+        softened |= change > 0;
         if (change > 1e-9) return false;
         for (auto& e : elements)
             for (auto& q : e.points) q.committed = q.damage;
@@ -946,7 +948,7 @@ json solve(const json& study, const SimCancelToken& token) {
     const auto solid = make_mesh(mesh, specs);
     Model model(solid, plies, study);
     json history = json::array(), failing = nullptr;
-    double mesh_error = -1, cooling_index = 0;
+    double mesh_error = -1, cooling_index = 0, solve_error = 0;
     bool judged = false;
     model.held = temperature.held && dt != 0;
     std::vector<double> steps;
@@ -972,7 +974,9 @@ json solve(const json& study, const SimCancelToken& token) {
                          "control."}};
             model.equilibrium(factor, model.held ? 1 : factor);
             const bool accurate = model.solution_error < solution_error_limit;
-            if (model.update() || !accurate) {
+            // Damage read from a solve that is out of balance means nothing, so do not look for it.
+            const bool intact = !model.softened;
+            if ((!accurate && intact) || model.update() || !accurate) {
                 // A fully separated structure can still have a nonsingular numerical
                 // stiffness. Refuse apparent equilibrium supported by that floor.
                 if (model.artificial_ratio > 1e-4)
@@ -995,6 +999,7 @@ json solve(const json& study, const SimCancelToken& token) {
                 break;
             }
         }
+        solve_error = std::max(solve_error, model.solution_error);
         if (cooling) model.cooled = model.u;
         // Judge the mesh on cooling and on the first step that carries load, before any ply softens.
         if ((cooling || !judged) && model.u.cwiseAbs().maxCoeff() > 0) {
@@ -1059,6 +1064,15 @@ json solve(const json& study, const SimCancelToken& token) {
             "The safety factor scales delta_t_c together with the loads. Give stress_free_c and service_c "
             "instead to keep the cure stress fixed while the loads grow.");
     out["mesh_error_pct"] = std::max(0., mesh_error);
+    out["solution_error"] = solve_error;
+    if (solve_error > solution_error_notice) {
+        char text[256];
+        std::snprintf(text, sizeof text,
+                      "Rounding in the equation solve may shift deflection and stress by up to about %.2g%%, on top of "
+                      "the mesh error, because the part is very thin or its interfaces are very stiff.",
+                      100 * solve_error);
+        model.warnings.push_back(text);
+    }
     json not_checked = {"buckling and large deflection", "bearing, pull-through, bolt contact and joints",
                         "impact damage", "fatigue and creep", "moisture and hot/wet strength loss",
                         "ply drops, wrinkles, voids and fiber drape"};
