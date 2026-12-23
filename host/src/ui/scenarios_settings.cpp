@@ -932,7 +932,7 @@ void settingsRouteTick(AppState& st) {
     // Every AI tab and section route is reached through search: tabs, then sections inside tabs.
     static const char* queries[] = {"Session knobs", "Model roles", "Role prompts",
         "Skill editor", "Rule triggers", "Artifact validity", "Tool families", "Prompt assembly",
-        "Plan preference", "Harness organization", "Vision routing", "Compaction",
+        "Task list preference", "Harness organization", "Vision routing", "Compaction",
         "Project memory", "Auto-Learn", "LSP", "Max subagent nesting", "Maintenance",
         "Developer", "AI provider"};
     static const char* windows[] = {"##ai_harness_session", "##ai_basic_models", "##roleeditor",

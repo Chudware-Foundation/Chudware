@@ -93,6 +93,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  A mesh_shape warning means the mesh cuts off or fills a corner, edge or face of the part;
+  it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
+  deflection and stress there belong to a different shape: re-solve finer and compare, and
+  say so when you quote the result.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -4033,7 +4037,10 @@ def cad_guide_text(topic: str = "") -> str:
             "  dims format (list of dicts):\n"
             "    { name, nominal, tol, direction (+1/-1), ref?, assumed? }\n"
             "    tol = half-tolerance (± value, >= 0).\n"
-            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts).\n"
+            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts); its size\n"
+            "    is the sensitivity (0.5 for a diameter that acts as a radius).\n"
+            "    Unequal limits: enter the middle size as nominal and half the band as tol.\n"
+            "    rss assumes independent, centred parts with tol at 3 sigma: see notes[].\n"
             "    assumed = true if tol was defaulted (honest-degrade: reported separately).\n\n"
             "  mode: 'worst_case' | 'rss' | 'both' (default).\n\n"
             "HONEST DEGRADE: if the CAD doc lacks tolerance data on a dimension, pass\n"
@@ -4205,6 +4212,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)\n"
             "    ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.\n"
             "    C = dynamic load rating (N) — supply from manufacturer datasheet.\n"
+            "    With an axial load Fa give X and Y from the datasheet, or C0 (static rating, N) of a\n"
+            "    deep-groove ball bearing to have them computed. Without either no life is returned.\n"
+            "    load_basis in the answer says how Fa was counted.\n"
             "    The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.\n"
             "    Never fabricate C; if unknown, ask the user or mark the field TBD.\n"
             "    bearing_type: 'ball' (p=3) or 'roller' (p=10/3).\n\n"
