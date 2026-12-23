@@ -781,7 +781,7 @@ _FULL_INSTRUCTIONS = (
         "thread_starts, cycle='canned'|'longhand').\n"
         "DOMAIN TOOLS: cam_* (machining toolpaths — cad_guide('cam')), ecad_* (schematic/PCB), "
         "piping_* (pipe networks: piping_route obstacle-avoiding routing -> piping_solve -> "
-        "piping_spec_check ASME B31.3 -> piping_bom spools, run_pipe_flow internal-flow CFD, "
+        "piping_spec_check ASME B31.3 -> piping_bom spools, run_pipe_flow internal-flow CFD (read accuracy.rating), "
         "persisted per doc and reloaded with piping_load, piping_pump_drive sizes a network "
         "pump's electric motor — cad_guide('piping')), vessel_size "
         "(ASME VIII-1 pressure vessels: shell/heads, vacuum by UG-28 or VIII-2 4.4, nozzle UG-37; "

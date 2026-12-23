@@ -309,8 +309,9 @@ def test_verify_refuses_a_wind_tunnel_result():
     assert res.get("ok") is False and "run_pipe_flow" in res["hint"]
 
 
-def test_verify_never_passes_on_an_unreliable_cfd_loss():
-    cr = _mock_cfd_result(rating="fitting_loss_unreliable")
+@pytest.mark.parametrize("rating", ["not_converged", "unchecked", "approximate"])
+def test_verify_never_passes_on_an_unreliable_cfd_loss(rating):
+    cr = _mock_cfd_result(rating=rating)
     res = ch.verify_pressure_drop(_mock_solve_result(), cr)
     assert res["ok"] and not res["pass"] and res["verdict"].startswith("INCONCLUSIVE")
 
