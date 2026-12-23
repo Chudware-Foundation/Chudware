@@ -2866,7 +2866,7 @@ if(TARGET test_nsolve)
   if(NOT CHUDWARE_DEVELOPER_BUILD)
     foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
             import_roundtrip export_assembly insert_component interference mesh_reference
-            simulate_motion cam_extract)
+            simulate_motion cam_extract parts_place)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()
