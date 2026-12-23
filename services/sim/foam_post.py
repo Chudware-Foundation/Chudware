@@ -309,21 +309,19 @@ CHECKED = {
 }
 _RE_SPAN = 3.0                  # a case speaks for Reynolds numbers up to this factor away
 _LONG = 3.0                     # width across the flow over height: longer than this is "long"
-_BLUNT_CD = 0.2                 # on frontal area: attached flow stays below it, unless it lifts
+_BLUNT_CD = 0.2                 # on frontal area: attached flow stays below it, unless it lifts a lot
 _LIFTING, _BLUNT_CROSS = 3.0, 2.0   # force across the flow over drag; the car body has 1.6
 
 
 def shape_class(info: CaseInfo, cd: float, cl: float, cs: float = 0.0) -> str:
     """Which measured error applies: judged by the force across the flow (lift ``cl`` and side
     force ``cs``), by the drag on the frontal area, which says whether the flow separated, and by
-    the proportions across the flow. A short wing at an angle passes the drag limit by its lift."""
+    the proportions across the flow."""
     cross = math.hypot(cl, cs)
-    if cross > _LIFTING * abs(cd):
-        return "streamlined and lifting"
     if cd * info.ref_area_mm2 / info.frontal_area_mm2 < _BLUNT_CD:
-        return "streamlined"
+        return "streamlined and lifting" if cross > _LIFTING * abs(cd) else "streamlined"
     if cross > _BLUNT_CROSS * abs(cd):
-        return "blunt and lifting"      # between the two: nothing like it was compared
+        return "strongly lifting"       # a wing or a plate at a larger angle: unchecked
     across = sorted(info.size_mm[1:])
     return "long and blunt" if across[1] >= _LONG * across[0] else "blunt"
 
@@ -524,7 +522,7 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
             "At this Reynolds number a clean, smooth surface keeps part of its boundary layer "
             "laminar. That transition is not predicted: friction is computed as (nearly) fully "
             "turbulent, and the sudden drag drop of smooth round shapes above Re 2e5 is missed.")
-    if kind == "streamlined and lifting":
+    if kind in ("streamlined and lifting", "strongly lifting"):
         # benchmarks/openfoam/naca0012.py (against NASA's CFL3D), and a 100 x 600 mm wing against
         # the drag of its section with the same model plus lifting-line induced drag.
         notes.append(
@@ -532,7 +530,8 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
             "NACA 0012 section 5 to 15 % high at 10 degrees and 25 % high at 15 degrees; a wing of "
             "aspect ratio 6 up to 55 % above calculated drag at 4 degrees, and 27 to 35 % above "
             "measured drag at 4 and 8 degrees; its lift 9 % low to 8 % high. Stall was not checked "
-            "for wings.")
+            "for wings. This was measured on a wing section with a rounded nose; a flat plate at an "
+            "angle was not compared.")
     if info.mesh.capped:
         notes.append("The part is long or intricate for this preset: surface cells were enlarged "
                      "to stay within its size budget. A finer preset resolves it better.")

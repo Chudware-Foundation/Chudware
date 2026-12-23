@@ -193,26 +193,27 @@ def test_the_kind_of_shape_decides_the_model_error():
         "streamlined and lifting"
 
 
-def test_a_short_wing_at_an_angle_is_not_called_blunt():
-    """Its lift alone gives it a frontal drag of 0.23, and "blunt" stated 20 % on a drag that
-    read 27 to 34 % above NACA Report 460."""
+def test_a_strong_force_across_the_flow_is_neither_blunt_nor_checked():
+    """A short wing at 8.3 degrees has a frontal drag of 0.23 through its lift alone, and "blunt"
+    stated 20 % on a drag that read 27 to 34 % above NACA Report 460."""
     from services.sim.foam_post import accuracy_notes, model_error, shape_class
 
-    wing = _info((100, 600, 22), 10460, 60000)
-    fin = _info((100, 22, 600), 10460, 60000)
-    unknown = {"cd": -1.0, "cl": -1.0}
-    for info, cl, cs in ((wing, 0.573, 0.0), (fin, 0.0, -0.573), (fin, 0.405, 0.405)):
-        kind = shape_class(info, 0.0401, cl, cs)
-        assert kind == "streamlined and lifting"
-        for share in (model_error(info, kind), None):       # inside and outside the checked range
-            notes = accuracy_notes(info, {"cd": 0.0401, "cl": cl, "layer_coverage": 95.0}, None,
-                                   unknown, kind, share)
-            assert any("lifting body reads high" in note for note in notes)
-            assert not any("5:1 plate" in note for note in notes)
+    wing, fin = _info((100, 600, 22), 10460, 60000), _info((100, 22, 600), 10460, 60000)
+    plate = _info((100, 300, 22), 6700, 30000)              # 5 mm thick, at 10 degrees
+    for info, cd, cl, cs in ((wing, 0.0401, 0.573, 0.0), (fin, 0.0401, 0.0, -0.573),
+                             (fin, 0.0401, 0.405, 0.405), (plate, 0.16, 0.75, 0.0)):
+        kind = shape_class(info, cd, cl, cs)
+        assert kind == "strongly lifting" and model_error(info, kind) is None
+        text = " ".join(accuracy_notes(info, {"cd": cd, "cl": cl, "layer_coverage": 95.0}, None,
+                                       {"cd": -1.0, "cl": -1.0}, kind, None))
+        assert "Unchecked" in text and "lifting body reads high" in text
+        assert "flat plate at an angle was not compared" in text and "5:1 plate" not in text
+    # 4 degrees keeps its 50 %, upright too.
+    gentle = _info((100, 600, 19), 11000, 60000)
+    assert shape_class(gentle, 0.021, 0.0, 0.29) == "streamlined and lifting"
+    assert model_error(gentle, "streamlined and lifting") == 0.50
     ahmed = _info((1044, 389, 288), 112000, re=4.176e6)
     assert shape_class(ahmed, 0.341, 0.551) == "blunt" and model_error(ahmed, "blunt") == 0.20
-    kind = shape_class(ahmed, 0.341, 2.5 * 0.341)
-    assert kind == "blunt and lifting" and model_error(ahmed, kind) is None
     # A long bar tilted a little stays what it was.
     assert shape_class(_info((4, 300, 60), 18000), 1.2, 1.9 * 1.2) == "long and blunt"
 
