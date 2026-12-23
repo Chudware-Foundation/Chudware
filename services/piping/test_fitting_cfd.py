@@ -86,11 +86,11 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
     result = fc.compute({"type": "custom", "params": {"k_model": {"kind": "constant", "K": 7}}},
                         geometry=geometry, fluid={"rho": 1000, "mu": 0.001}, rpc=rpc)
     assert result["ok"]
-    assert [p["K"] for p in result["points"]] == pytest.approx([0.3, 0.3])
+    assert [p["K"] for p in result["points"]] == pytest.approx([0.3])
     assert result["deviation_pct"] == pytest.approx(20)
-    assert [p["error_pct"] for p in result["points"]] == [15, 15]
+    assert [p["error_pct"] for p in result["points"]] == [15]
     assert result["k_model"]["provenance"]["engine"] == "openfoam-internal"
-    assert len(payloads) == 2
+    assert len(payloads) == 1 and "friction" in result["K_definition"]
     assert all(p["method"] == "sim_run_pipe_flow" and p["solver"] == "auto" for p in payloads)
     assert result["k_model"]["provenance"]["converged"] is True
     assert result["accuracy"]["rating"] == "verified"
@@ -114,7 +114,10 @@ def test_the_k_range_follows_the_measured_bias():
     # A loss known to read 12 % low to exact, meshes 3 % apart.
     raw = {"total_loss_pa": 999.0, "accuracy": {"fitting_loss_error_pct": [-12.0, 0.0],
                                                "mesh_difference_pct": 3.0, "dp_error_pct": 15.0}}
-    assert fc.k_range(raw, 0.2, 1000.0) == pytest.approx([0.2 / 1.03, 0.2 / 0.85])
+    assert fc.k_range(raw, 0.2, 1000.0, 0.0) == pytest.approx([0.2 / 1.03, 0.2 / 0.85])
+    # The bend's own friction, left out of K, was part of the loss the error was measured on.
+    assert fc.k_range(raw, 0.2, 1000.0, 0.05) == pytest.approx([0.25 / 1.03 - 0.05,
+                                                               0.25 / 0.85 - 0.05])
 
 
 def test_worker_status_cancel_never_wait_for_solver(monkeypatch):

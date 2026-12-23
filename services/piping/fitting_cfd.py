@@ -95,8 +95,19 @@ def fit_two_k(points: list[dict], inner_dia_mm: float) -> dict:
     return {"K1": slope * scale, "Kinf": intercept / (1 + 1 / diameter_in)}
 
 
-def k_range(raw: dict, k: float, dynamic: float) -> list[float]:
-    """[low, high] the true K lies in, from the solve's measured error."""
+#: What the K of this module means; the references it is judged by count the arc friction too.
+K_DEFINITION = (
+    "Total-pressure loss minus straight-pipe Darcy friction (Colebrook) along the centreline, over "
+    "rho V^2/2 at the inlet. For a generated elbow the centreline runs corner to corner, as in "
+    "piping_solve, so adding K to that friction gives the whole loss. The extra loss in the pipe "
+    "after the fitting is included.")
+
+
+def k_range(raw: dict, k: float, dynamic: float, own_friction: float) -> list[float]:
+    """[low, high] the true K lies in, from the solve's measured error.
+
+    ``own_friction`` is the friction K leaves out but the error was measured with: the bend's.
+    """
     accuracy = raw["accuracy"]
     band = accuracy.get("fitting_loss_error_pct")
     if band is None:                     # an error of the whole loss, friction included
@@ -105,7 +116,8 @@ def k_range(raw: dict, k: float, dynamic: float) -> list[float]:
     mesh = float(accuracy.get("mesh_difference_pct") or 0.0)
     # K = true K x (1 + error), with the errors found between band[0] and band[1].
     low, high = (float(band[0]) - mesh) / 100, (float(band[1]) + mesh) / 100
-    return [k / (1 + high), k / (1 + low)]
+    whole = k + own_friction
+    return [max(0.0, whole / (1 + high) - own_friction), whole / (1 + low) - own_friction]
 
 
 def make_k_model(points: list[dict], inner_dia_mm: float, provenance: dict) -> dict:
@@ -194,7 +206,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             if not props.get("ok"):
                 return props
             rho, mu = _positive(props["rho"], "density"), _positive(props["mu"], "viscosity")
-        res = sorted(float(x) for x in (reynolds or ([3e4, 1e5] if quality == "quick" else [3e4, 1e5, 1e6])))
+        res = sorted(float(x) for x in (reynolds or [1e5]))
         with tempfile.TemporaryDirectory(prefix="fitting_k_") as directory:
             payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN}
             params = {"density_kgm3": rho, "viscosity_pas": mu,
@@ -270,7 +282,11 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                 k = (float(raw["total_loss_pa"]) - float(friction)) / dynamic
                 if not math.isfinite(k) or k < 0:
                     return _err("invalid_cfd_k", f"Re {re:g}: CFD pressure loss minus friction gives K={k}; refine the geometry/resolution")
-                points.append({"re": re, "K": k, "K_range": k_range(raw, k, dynamic),
+                # The elbow section has one straight diameter each side; in a bore given by the
+                # caller the bend's share is unknown, so all of the friction counts.
+                share = 1.0 if geometry else 1.0 - diameter / math.dist(inlet["point"], (0, 0, 0))
+                own = share * float(friction) / dynamic
+                points.append({"re": re, "K": k, "K_range": k_range(raw, k, dynamic, own),
                                "rating": accuracy["rating"], "dp_pa": raw["dp_pa"],
                                "total_loss_pa": raw["total_loss_pa"], "velocity_ms": velocity,
                                "error_pct": accuracy.get("dp_error_pct"),
@@ -296,6 +312,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             provenance["fit_method"] = "nonnegative_least_squares_hooper_2k"
             model = make_k_model(points, diameter, provenance)
             out = {"ok": True, "k_model": model, "points": points, "warnings": warnings,
+                   "K_definition": K_DEFINITION,
                    "accuracy": provenance["accuracy"]}
             reference = copy.deepcopy(fitting)
             reference.setdefault("params", {}).pop("k_model", None)

@@ -554,9 +554,8 @@ ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
 BEND_ERROR_PCT = (-27.0, 12.0)   # 90 degree bends: 26 % under Coffield, 11 % over Ito
 AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
 #: Inlet Re compared with measurements, per shape (see checked_shape).
-CHECKED_RE = {"straight": (3e4, 1e6), "bend 1.5": (3e4, 1e6), "bend 3": (1e5, 1e5),
-              "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
-SETTLED = 0.005                # the mean loss may move this much between quarters of a round
+CHECKED_RE = {"bend 1.5": (1e5, 1e5), "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
+SETTLED = 0.005                # the mean loss may move this much over a round of iterations
 MAX_SWING = 0.02               # and wobble this much, peak to peak, about its mean
 ITERATIONS = 600
 MAX_ROUNDS = 5
@@ -655,11 +654,14 @@ def _split(runner, case_dir: str, ranks: int) -> int:
 
 
 def settling(loss: np.ndarray, window: int) -> Tuple[float, float]:
-    """(change of the mean, peak-to-peak swing) of the loss over the last window, relative.
+    """(change of the mean over the last round, peak-to-peak swing at its end), relative.
 
-    The iteration ends in a small steady wobble, so single values say little about a trend.
+    The iteration ends in a small steady wobble, so the last quarter of the round is compared with
+    its first quarter by their means: single values say little about a trend.
     """
-    last, before = loss[-window:], loss[-2 * window:-window]
+    if len(loss) < 4 * window:
+        return math.inf, math.inf
+    last, before = loss[-window:], loss[-4 * window:-3 * window]
     mean = max(abs(float(last.mean())), 1e-12)
     return abs(float(last.mean() - before.mean())) / mean, float(np.ptp(last)) / mean
 
@@ -709,10 +711,12 @@ def solve_case(runner, case_dir: str, mesh: trimesh.Trimesh, ends: Tuple[End, En
         runner.run(case_dir, "simpleFoam", on_line=on_line, np=ranks)
         rows = {n: read_station(case_dir, n) for n in info.stations}
         length = min(len(v) for v in rows.values())
+        if length < 4 * window * k:
+            raise FoamError("simpleFoam", -1, f"the run stopped early, at iteration {10 * length}")
         now = loss_from_stations(info, lambda n: rows[n][length - window:length, 1].mean())
         drift, swing = settling(np.array(
             [loss_from_stations(info, lambda n, i=i: rows[n][i, 1])["dp"]
-             for i in range(length - 2 * window, length)]), window)
+             for i in range(length - 4 * window, length)]), window)
         if drift <= SETTLED and swing <= MAX_SWING:
             break
     y_plus = read_y_plus(case_dir)
@@ -741,7 +745,7 @@ def checked_shape(mesh: trimesh.Trimesh, ends: Tuple[End, End]) -> Optional[str]
     """Which of the measured shapes this bore is (a CHECKED_RE key), or None.
 
     Read from the end planes, the volume and the wall area alone: round 90 degree bends of radius
-    1.5 to 3 diameters, and sudden 1:1.5 to 1:2 expansions and 2:1 contractions.
+    1.5 to 3 diameters, and sudden 1:2 expansions and 2:1 contractions.
     """
     if any(4.0 * math.pi * e.area / e.perimeter ** 2 < 0.97 for e in ends):
         return None
@@ -769,7 +773,7 @@ def checked_shape(mesh: trimesh.Trimesh, ends: Tuple[End, End]) -> Optional[str]
     wall = a.perimeter * first + b.perimeter * (length - first) + abs(b.area - a.area)
     if not 0.0 < first < length or abs((float(mesh.area) - a.area - b.area) / wall - 1.0) > 0.01:
         return None                                                       # tapered, not sudden
-    return ("expansion" if 1.45 <= ratio <= 2.05 else
+    return ("expansion" if 1.95 <= ratio <= 2.05 else
             "contraction" if 1.95 <= 1.0 / ratio <= 2.05 else None)
 
 
@@ -848,14 +852,15 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     if not tested:
         warnings.append("outside_checked_range")
         caveats.append(
-            "No error figure: the solver was compared with measurements on round straight pipe (Re "
-            "30000 to 1e6, roughness to 0.001 of the diameter) and, smooth, on 90 degree bends of "
-            "radius 1.5 diameters (Re 30000 to 1e6) and 3 diameters, sudden 1:1.5 and 1:2 "
-            "expansions and 2:1 contractions (Re 100000). This case is outside that.")
+            "No error figure: the solver was compared with references at Re 100000 in smooth round "
+            "bores only, on 90 degree bends of radius 1.5 diameters, sudden 1:2 expansions and "
+            "2:1 contractions. This case is outside that.")
     elif not straight:
         warnings.append("fitting_loss_approximate")
         caveats.append(
-            f"The fitting's own loss was found between {-band[0]:.0f} % low and {band[1]:.0f} % "
+            "The fitting's own loss here includes friction along a bend's arc and the extra "
+            "loss in the pipe after the fitting. "
+            f"It was found between {-band[0]:.0f} % low and {band[1]:.0f} % "
             "high against published values. " +
             ("The two bend measurements themselves disagree: for a radius of 1.5 diameters "
              "Coffield (1995) reads 42 % above Ito (1960) at Re 1e5 and 20 % at 1e6. "

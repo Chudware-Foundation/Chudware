@@ -110,8 +110,8 @@ WORKFLOW:
   link dP. Read accuracy {rating, dp_error_pct} first: straight ducts are
   'verified' on the built-in solver (laminar, and turbulent from Re 50000); a laminar
   5 D bend (Re to 1000) and a sudden 1:2.6 expansion (Re 4 to 60) are 'approximate';
-  turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' for
-  90 degree bends of radius 1.5 to 3 D, sudden 1:1.5 to 1:2 expansions and 2:1
+  turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' at
+  Re 1e5 for smooth 90 degree bends of radius 1.5 D, sudden 1:2 expansions and 2:1
   contractions; any other shape or Re is 'unchecked'. Without it, and for
   turbulent orifices, valves and tees, the call is refused (openfoam_required): use
   piping_solve or piping_fitting_k. Re 2300-4000 is 'transitional'. piping_cfd_handoff(doc, boundary, run_id) +

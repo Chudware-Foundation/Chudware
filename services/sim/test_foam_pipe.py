@@ -309,7 +309,7 @@ def test_only_the_measured_shapes_count_as_checked(tmp_path):
         out = {"point": [10 + radius, 10 + radius, 0], "normal": [0, 1, 0]}
         assert shape(_bend(tmp_path / "b.stl", radius), out) == name, radius
     out = {"point": [20, 0, 0], "normal": [1, 0, 0]}
-    for r1, r2, name in ((5.0, 5.0, "straight"), (5.0, 10.0, "expansion"), (5.0, 7.5, "expansion"),
+    for r1, r2, name in ((5.0, 5.0, "straight"), (5.0, 10.0, "expansion"), (5.0, 7.5, None),
                          (5.0, 15.0, None), (10.0, 5.0, "contraction"), (7.5, 5.0, None)):
         assert shape(_straight(tmp_path / "s.stl", r1=r1, r2=r2), out) == name, (r1, r2)
     x = (1.0, 0.0, 0.0)
@@ -322,8 +322,10 @@ def test_a_steady_wobble_is_settled_and_a_slow_trend_is_not():
     step = np.arange(60.0)
     wobble = 0.145 * (1.0 + 0.003 * np.sin(2.0 * math.pi * step / 6.5))    # seen on a real bend
     drift, swing = fp.settling(wobble, 15)
-    assert drift < 0.1 * fp.SETTLED and 0.005 < swing < fp.MAX_SWING
-    assert fp.settling(wobble * (1.0 + 0.0005 * step), 15)[0] > fp.SETTLED
+    assert drift < 0.2 * fp.SETTLED and 0.005 < swing < fp.MAX_SWING
+    slow = wobble * (1.0 + 0.01 * step / 59.0)                             # 1 % over the round
+    assert fp.settling(slow, 15)[0] > fp.SETTLED
+    assert fp.settling(wobble[:40], 15) == (math.inf, math.inf)            # stopped early
     assert fp.settling(0.145 * (1.0 + 0.03 * np.sin(step)), 15)[1] > fp.MAX_SWING
 
 
@@ -362,7 +364,7 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
     assert ("fitting_loss_approximate" in out["warnings"]) == (kind != "straight")
     if kind == "straight":
         assert "fitting_loss_error_pct" not in out["accuracy"]
-        assert out["accuracy"]["rating"] == "verified"
+        assert out["accuracy"]["rating"] == "unchecked"     # no reference run on these meshes yet
         return
     low, high = out["accuracy"]["fitting_loss_error_pct"]
     assert out["accuracy"]["rating"] == "approximate" and low <= 0.0 < high

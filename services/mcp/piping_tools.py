@@ -1114,10 +1114,11 @@ def register_piping_tools(mcp) -> None:
         """Compute a fitting's CFD loss curve K(Re), optionally apply it to the saved network.
 
         fitting is a spec, or fitting_id selects a network fitting and its run's NPS/
-        schedule. quick solves Re 3e4 and 1e5, standard 1e6 as well; ``reynolds`` lists others
+        schedule. both quality settings solve Re 1e5, the only one checked so far; ``reynolds`` lists others
         (OpenFOAM: 30000 or more). Turbulent points need OpenFOAM and are refused without it
         (reason openfoam_required): the built-in solver reads turbulent fitting losses low.
-        K is the total-pressure loss minus straight-pipe friction, on the inlet velocity;
+        K is the total-pressure loss minus straight-pipe friction along the centreline, on the
+        inlet velocity (``K_definition`` has the details; add it to piping_solve's friction);
         each point carries ``K_range``, where the true K lies by the solver's measured error, and
         ``rating``. Fittings are rated approximate, never verified: quote K with its range.
         Elbows have generated bore geometry. Other types require geometry={stl_path
@@ -1701,7 +1702,8 @@ def register_piping_tools(mcp) -> None:
         minutes; end planes must be flat end caps; Re 30000 or more). Those losses are rated
         ``approximate``: the two bend measurements used (Ito 1960, Coffield 1995) themselves
         disagree by 20 to 42%. ``unchecked`` means solved but never compared with a measurement at
-        these conditions (another bend radius or angle, a taper, another Re): no error figure, so
+        these conditions (anything but a smooth 90 degree bend of radius 1.5 D, a sudden 1:2
+        expansion or a 2:1 contraction at Re 1e5): no error figure, so
         do not size from it. Without
         OpenFOAM, and for turbulent orifices, valves, tees and chambers, the call is refused
         (``openfoam_required``): use the handbook K of piping_solve or piping_fitting_k.
