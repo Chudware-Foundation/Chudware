@@ -48,6 +48,11 @@ void words() {
     CHECK(labelFromKey("k_w_mk") == "K");
     CHECK(unitFromKey("k_w_mk") == "W/(m K)");
     CHECK(unitFromKey("yield_mpa") == "MPa");
+    CHECK(labelFromKey("viscosity_cst") == "Viscosity");
+    CHECK(unitFromKey("viscosity_cst") == "cSt");
+    CHECK(labelFromKey("displacement_cc_rev") == "Displacement");
+    CHECK(unitFromKey("displacement_cc_rev") == "cc/rev");
+    CHECK(unitFromKey("volume_l") == "L");
     CHECK(unitFromKey("t_init_c") == "degC");
     CHECK(labelFromKey("wallTempC") == "Wall temp C");
     CHECK(unitFromKey("criterion").empty());

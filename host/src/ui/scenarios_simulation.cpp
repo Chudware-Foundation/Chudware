@@ -2583,7 +2583,8 @@ void simInteractiveTick(AppState& st) {
             }
             I.edited["mesh_order"] = I.edited["order"] = modal ? 1 : 2;
         } else {
-            I.edited["loads"][0]["ambient_c"] = 75.0;
+            // The solver's own name for it is kept in step with the one the agent used.
+            I.edited["loads"][0]["ambient_c"] = I.edited["loads"][0]["t_amb_c"] = 75.0;
         }
         st.selection.clear();
         st.simManager->handleCommand(st, thermal ? "sim_fixture" : "sim_mesh");
