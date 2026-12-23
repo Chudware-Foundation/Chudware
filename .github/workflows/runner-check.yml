@@ -9,14 +9,18 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Every file after updating from ${{ matrix.from }}
+    name: Every file of ${{ matrix.file }} ${{ matrix.from && format('after {0}', matrix.from) }}
     runs-on: windows-2025
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        file: ['Chudware-Setup-*.exe']
-        from: ['0.3.11', '0.3.10', '0.3.9']
+        include:
+          - { file: 'Chudware-Setup-*.exe', from: '0.3.11' }
+          - { file: 'Chudware-Setup-*.exe', from: '0.3.10' }
+          - { file: 'Chudware-Setup-*.exe', from: '0.3.9' }
+          - { file: 'Chudware-Setup-*.exe', from: '' }
+          - { file: 'Chudware-*.msi', from: '' }
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,6 +32,7 @@ jobs:
           run-id: ${{ inputs.run-id }}
           github-token: ${{ github.token }}
       - name: Install the earlier version first
+        if: matrix.from != ''
         env: { FROM: '${{ matrix.from }}', GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release download "v$env:FROM" -R $env:GITHUB_REPOSITORY -p "Chudware-Setup-*x86_64.exe" -D old
@@ -83,3 +88,5 @@ jobs:
           '@ | Set-Content verify.py
           $env:PYTHONPATH = '.'
           python verify.py
+      - name: Open every file format again as administrator
+        run: python packaging/smoke_sidecars.py --payload $env:ROOT
