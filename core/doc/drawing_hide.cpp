@@ -552,10 +552,29 @@ public:
         return seen_from(u, Look::Exact, only, found);
     }
 
+    // Whether the exact faces surely hide it. A silhouette, or an edge of a freeform face, runs a
+    // little off its surface, which can then cover a point as near as the one above: it has to be
+    // hidden from farther off too.
+    bool hidden_clearly(double u) const {
+        if (seen_from(u, Look::Exact)) return false;
+        const bool off_surface = std::any_of(sides_.begin(), sides_.end(), [](const Side& side) {
+            return side.inside || side.surface.GetType() >= GeomAbs_BezierSurface;
+        });
+        return !off_surface || !seen_from(u, Look::ExactClear);
+    }
+
 private:
     // What is asked whether it hides a point, and how far off the line that point is.
-    enum class Look { Facets, ExactNearby, Exact };
-    static double distance(Look look) { return look == Look::Facets ? 1.0 : look == Look::Exact ? 0.005 : 0.05; }
+    enum class Look { Facets, ExactNearby, Exact, ExactClear };
+    static double distance(Look look) {
+        switch (look) {
+            case Look::Facets: return 1.0;
+            case Look::ExactNearby: return 0.05;
+            case Look::Exact: return 0.005;
+            case Look::ExactClear: return 0.2;
+        }
+        return 1.0;
+    }
 
     struct Side {
         BRepAdaptor_Surface surface;
@@ -806,7 +825,9 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     finish(last, true);
     for (Stretch& stretch : stretches) {
         // Beside an outline that it does not cross, a line can lie too near for the facets to tell.
-        stretch.seen = sight.visible_exactly(0.5 * (stretch.from + stretch.to), nullptr, nullptr);
+        const double middle = 0.5 * (stretch.from + stretch.to);
+        stretch.seen = stretch.seen ? !sight.hidden_clearly(middle)
+                                    : sight.visible_exactly(middle, nullptr, nullptr);
         // One that shows for less than a sample between ends that are not exact is the meshes
         // disagreeing.
         if (!stretch.seen || (stretch.to - stretch.from < step && !stretch.exact))
