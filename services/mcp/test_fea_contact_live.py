@@ -724,7 +724,9 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
         return out
 
     # Without a load the study shows the joint as tightened.
-    tightened = solve()["bolts"]
+    alone = solve()
+    assert "moment_error" not in json.dumps(alone.get("warnings") or []), alone["warnings"]
+    tightened = alone["bolts"]
     for force in (tightened["bolts"][0]["bolt_force_n"], tightened["clamped_faces"][0]["clamp_in_service_n"]):
         assert force == pytest.approx(bolt["preload_n"], rel=0.01), tightened
 

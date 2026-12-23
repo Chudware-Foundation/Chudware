@@ -3941,9 +3941,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         support /= std::max(supports, 1);
         const Eigen::Map<const Eigen::Vector3d> force(applied), moment(m_applied), held(m_reaction);
-        const double scale = std::max((moment - support.cross(force)).norm(),
-                                      0.01 * force.norm() * (high - low).norm());
-        res.moment_error_pct = (moment + held).norm() / std::max(scale, 1e-9) * 100.0;
+        const double size = (high - low).norm();
+        // The last two keep rounding from counting as an error when nothing turns the part.
+        const double scale = std::max({(moment - support.cross(force)).norm(),
+                                       0.01 * force.norm() * size, 1e-6 * load_scale * size, 1e-9});
+        res.moment_error_pct = (moment + held).norm() / scale * 100.0;
         prof.mark("reactions");
     }
 

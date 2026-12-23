@@ -2259,10 +2259,11 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10) {
+    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false) {
         Mesh m;
         add_tube(m, lower_radial, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
         add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        if (collar) add_tube(m, 3, 32, 6, 20.0, 26.0, 8.0, 24.0, 0.0, 0.0);  // around both rings
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
@@ -2303,6 +2304,7 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
           doctest::Approx(20000).epsilon(1e-3));
     CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    CHECK(out["reactions"]["moment_error_pct"].get<double>() < 0.1);  // rounding is no lost moment
     CHECK(out["bolts"]["verdict"] == "pass");
     // Shigley Eq. 8-20 for 40 mm of steel under an M10 head (d_w = 1.5 d): 2.6e6 N/mm.
     const double t = 40.0, d = 10.0, c = 0.5774;
@@ -2429,6 +2431,16 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
     REQUIRE(slid["ok"] == true);
     CHECK(slid["bolts"]["clamped_faces"][0]["slip_safety_factor"].get<double>() < 1.0);
     CHECK(slid["bolts"]["verdict"] == "fail");
+}
+
+TEST_CASE("bolts: a part that fits around the joint is not judged as a clamped face") {
+    // Like a dowel in its hole: it is held by its shape, no bolt presses it, and it only helps.
+    const auto held = BoltedRings(32, 10, true).run(1500, 0);
+    INFO(held.dump().substr(0, 3000));
+    REQUIRE(held["ok"] == true);
+    CHECK(held["bolts"]["clamped_faces"].size() == 1);
+    CHECK(held["bolts"]["verdict"] == "pass");
+    CHECK(held["bolts"]["not_checked"].back().get<std::string>().find("no bolt clamps") != std::string::npos);
 }
 
 TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {

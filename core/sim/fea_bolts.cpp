@@ -115,7 +115,8 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
 
 // Friction each clamped face needs so that nothing slides: the net sideways force and twist the
 // load puts on the zone around each bolt. The grip that only balances itself there (the parts
-// squash sideways around a tight bolt) moves nothing.
+// squash sideways around a tight bolt) moves nothing. Parts pressed together mainly across the
+// bolts, like a pin in its hole, are held by their shape and have no entry.
 std::map<int, double> friction_needed(const std::vector<double>& points, const std::vector<ContactSpring>& springs,
                                       const std::vector<BoltSpec>& bolts, const Contact& before, const Contact& after) {
     struct Zone {
@@ -123,6 +124,7 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
         double twist = 0.0, press = 0.0, press_arm = 0.0;
     };
     std::map<int, std::vector<Zone>> zones;
+    std::map<int, double> across;  // above zero: pressed more across the bolts than along them
     for (std::size_t p = 0; p < springs.size(); ++p) {
         // Where the force acts; the pair's other node is only near it when the meshes differ.
         const Eigen::Vector3d at = RemotePoint::node(
@@ -145,12 +147,14 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
         z.force += added;
         z.twist += arm.cross(added).dot(axis);
         z.press += after.press[p];
+        const Eigen::Vector3d normal(springs[p].normal[0], springs[p].normal[1], springs[p].normal[2]);
+        across[springs[p].group] += (before.press[p] + after.press[p]) * (0.5 - std::abs(normal.dot(axis)));
         z.press_arm += after.press[p] * arm.norm();
     }
     std::map<int, double> need;
     for (const auto& [group, around] : zones)
         for (const Zone& z : around)
-            need[group] += std::hypot(z.force.norm(), z.press_arm > 0.0 ? z.twist * z.press / z.press_arm : 0.0);
+            if (!(across[group] > 0.0)) need[group] += std::hypot(z.force.norm(), z.press_arm > 0.0 ? z.twist * z.press / z.press_arm : 0.0);
     return need;
 }
 
@@ -384,10 +388,15 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             lower("marginal");
         }
     }
+    bool other_contact = false;
     double least_kept = 1.0, least_slip = std::numeric_limits<double>::infinity();
     for (const auto& [group, before] : tight.clamp) {
         const double after = service.clamp.at(group);
         if (!(std::max(before, after) > 0.0)) continue;  // never touch
+        if (!needed.count(group)) {
+            other_contact = true;
+            continue;
+        }
         const double need = needed.at(group), have = friction * after;
         const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
         faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},
@@ -406,7 +415,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     if (least_slip < 1.0) {
         lower("fail");
         warnings.push_back("The parts would slide: friction cannot hold this sideways load, so the stresses here, which assume "
-                           "they grip, do not apply. Raise the preload, add bolts, or add dowel pins.");
+                           "they grip, do not apply. Raise the preload, add bolts, or add dowel pins sized by hand for the "
+                           "whole sideways load: this study does not show pins taking over.");
     } else if (least_slip < 1.5) {
         lower("marginal");
     }
@@ -426,6 +436,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                 "The pressure under a head or nut is even over the ring it covers.",
                 "With bolts, this study does not check whether a part tips over: check tipping by hand. Use at "
                 "least 4 elements across a part that bends."}}};
+    if (other_contact)
+        report["not_checked"].push_back("sliding between parts that no bolt clamps, like a pin along its hole");
     return last;
 }
 
