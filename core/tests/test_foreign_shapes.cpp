@@ -33,6 +33,14 @@
 #include "environment_test_support.h"
 #include "util/process_isolation.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <sddl.h>
+#endif
+
 using namespace chudware::doc;
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -260,6 +268,41 @@ TEST_CASE("the worker can neither write a file nor start a program") {
     const std::string blob = brep_cache_encode({BRepPrimAPI_MakeBox(1, 1, 1).Shape()});
     CHECK(error_of([&] { read_saved_bodies(blob, false); }) == "cache.brep: can:");
     CHECK(fs::is_empty(folder.path));
+}
+#endif
+
+#if defined(_WIN32)
+// What this process creates belongs to Administrators and the system, as in an elevated session.
+struct ElevatedDefaults {
+    HANDLE token = nullptr;
+    std::vector<unsigned char> previous;
+    ElevatedDefaults() {
+        REQUIRE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &token));
+        DWORD size = 0;
+        GetTokenInformation(token, TokenDefaultDacl, nullptr, 0, &size);
+        previous.resize(size);
+        REQUIRE(GetTokenInformation(token, TokenDefaultDacl, previous.data(), size, &size));
+        PSECURITY_DESCRIPTOR described = nullptr;
+        REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;BA)(A;;GA;;;SY)", SDDL_REVISION_1, &described, nullptr));
+        TOKEN_DEFAULT_DACL elevated{};
+        BOOL present = FALSE, defaulted = FALSE;
+        const bool set =
+            GetSecurityDescriptorDacl(described, &present, &elevated.DefaultDacl, &defaulted) &&
+            SetTokenInformation(token, TokenDefaultDacl, &elevated, sizeof(elevated));
+        LocalFree(described);
+        REQUIRE(set);
+    }
+    ~ElevatedDefaults() {
+        SetTokenInformation(token, TokenDefaultDacl, previous.data(), sizeof(TOKEN_DEFAULT_DACL));
+        CloseHandle(token);
+    }
+};
+
+TEST_CASE("the worker reads geometry for a program that runs as administrator") {
+    const std::string blob = brep_cache_encode({BRepPrimAPI_MakeBox(1, 1, 1).Shape()});
+    ElevatedDefaults elevated;
+    CHECK(error_of([&] { CHECK(read_saved_bodies(blob, false).size() == 1); }) == "");
 }
 #endif
 

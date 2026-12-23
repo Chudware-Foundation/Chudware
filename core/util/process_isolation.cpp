@@ -71,6 +71,7 @@ extern char** environ;
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <aclapi.h>
 #include <csignal>
 #include <fcntl.h>
 #include <io.h>
@@ -515,6 +516,37 @@ bool set_token_integrity(HANDLE token, DWORD level) {
 
 // This process's own token without its privileges and administrator group, at low integrity: the
 // worker cannot write to the user's files, settings or other programs.
+// Let the token's own user open what its processes create. An elevated session grants that to
+// Administrators only, a group the restricted token no longer counts as, so its process could
+// not even open itself: it failed to start, or never finished starting.
+bool grant_own_user(HANDLE token) {
+    const auto read = [&](TOKEN_INFORMATION_CLASS what) {
+        DWORD size = 0;
+        ::GetTokenInformation(token, what, nullptr, 0, &size);
+        std::vector<unsigned char> data(size);
+        if (!size || !::GetTokenInformation(token, what, data.data(), size, &size)) data.clear();
+        return data;
+    };
+    const auto user = read(TokenUser), current = read(TokenDefaultDacl);
+    if (user.empty() || current.empty()) return false;
+    EXPLICIT_ACCESSW entry{};
+    entry.grfAccessPermissions = GENERIC_ALL;
+    entry.grfAccessMode = GRANT_ACCESS;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    entry.Trustee.ptstrName =
+        reinterpret_cast<LPWSTR>(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid);
+    TOKEN_DEFAULT_DACL granted{};
+    if (::SetEntriesInAclW(1, &entry,
+                           reinterpret_cast<const TOKEN_DEFAULT_DACL*>(current.data())->DefaultDacl,
+                           &granted.DefaultDacl) != ERROR_SUCCESS)
+        return false;
+    const bool set =
+        ::SetTokenInformation(token, TokenDefaultDacl, &granted, sizeof(granted)) != 0;
+    ::LocalFree(granted.DefaultDacl);
+    return set;
+}
+
 HANDLE restricted_token() {
     HANDLE raw = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(),
@@ -526,7 +558,8 @@ HANDLE restricted_token() {
     if (!::CreateRestrictedToken(own.value, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, nullptr, 0,
                                  nullptr, 0, nullptr, &reduced))
         return nullptr;
-    if (set_token_integrity(reduced, SECURITY_MANDATORY_LOW_RID)) return reduced;
+    if (grant_own_user(reduced) && set_token_integrity(reduced, SECURITY_MANDATORY_LOW_RID))
+        return reduced;
     ::CloseHandle(reduced);
     return nullptr;
 }
