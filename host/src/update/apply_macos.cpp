@@ -48,7 +48,7 @@ void relaunchApp(const std::filesystem::path& executablePath, const std::filesys
 
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string&,
+                                  const Manifest&,
                                   const std::filesystem::path&,
                                   std::string* error) {
     const std::filesystem::path bundle = executablePath.parent_path().parent_path().parent_path();
