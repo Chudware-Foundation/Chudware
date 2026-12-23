@@ -5387,6 +5387,36 @@ std::optional<Eigen::Matrix3d> turn_to_axes(const TopoDS_Shape &shape) {
         area += f.area;
     return area;
   };
+  // Of the 24 ways to lay a frame along the axes, the smallest turn.
+  const auto smallest_turn = [](const Eigen::Matrix3d &frame) {
+    Eigen::Matrix3d turn = Eigen::Matrix3d::Identity();
+    double least = -std::numeric_limits<double>::infinity();
+    std::array<int, 3> order{0, 1, 2};
+    do {
+      for (int signs = 0; signs < 8; ++signs) {
+        Eigen::Matrix3d way;
+        for (int row = 0; row < 3; ++row)
+          way.row(row) = (signs >> row & 1 ? -1.0 : 1.0) * frame.col(order[row]).transpose();
+        if (way.determinant() > 0.0 && way.trace() > least + 1e-9) {
+          least = way.trace();
+          turn = way;
+        }
+      }
+    } while (std::next_permutation(order.begin(), order.end()));
+    return turn;
+  };
+  // Frames as good as each other, such as the three of a hexagonal bar, differ only by
+  // rounding, so that must not pick one: the smallest turn wins, then the first in a
+  // fixed order.
+  const auto before = [](const Eigen::Matrix3d &a, const Eigen::Matrix3d &b) {
+    if (std::abs(a.trace() - b.trace()) > 1e-6)
+      return a.trace() > b.trace();
+    for (int i = 0; i < 9; ++i)
+      if (std::abs(a(i) - b(i)) > 1e-6)
+        return a(i) > b(i);
+    return false;
+  };
+  const double same_area = 1e-6 * total;
   double best_area = aligned(Eigen::Matrix3d::Identity()) + 1e-3 * total;
   std::optional<Eigen::Matrix3d> best;
   const auto consider = [&](const Eigen::Vector3d &u, const Eigen::Vector3d &v) {
@@ -5395,9 +5425,12 @@ std::optional<Eigen::Matrix3d> turn_to_axes(const TopoDS_Shape &shape) {
     frame.col(1) = (v - v.dot(u) * u).normalized();
     frame.col(2) = frame.col(0).cross(frame.col(1));
     const double area = aligned(frame);
-    if (area > best_area) {
-      best_area = area;
-      best = frame;
+    if (area < best_area - (best ? same_area : 0.0))
+      return;
+    const Eigen::Matrix3d turn = smallest_turn(frame);
+    if (!best || area > best_area + same_area || before(turn, *best)) {
+      best_area = best ? std::max(best_area, area) : area;
+      best = turn;
     }
   };
   for (std::size_t i = 0; i < flat.size(); ++i) {
@@ -5411,24 +5444,7 @@ std::optional<Eigen::Matrix3d> turn_to_axes(const TopoDS_Shape &shape) {
     if (!square)
       consider(flat[i].n, flat[i].n.unitOrthogonal());
   }
-  if (!best)
-    return std::nullopt;
-  // Of the 24 ways to lay that frame along the axes, the smallest turn.
-  Eigen::Matrix3d turn = Eigen::Matrix3d::Identity();
-  double least = -std::numeric_limits<double>::infinity();
-  std::array<int, 3> order{0, 1, 2};
-  do {
-    for (int signs = 0; signs < 8; ++signs) {
-      Eigen::Matrix3d way;
-      for (int row = 0; row < 3; ++row)
-        way.row(row) = (signs >> row & 1 ? -1.0 : 1.0) * best->col(order[row]).transpose();
-      if (way.determinant() > 0.0 && way.trace() > least) {
-        least = way.trace();
-        turn = way;
-      }
-    }
-  } while (std::next_permutation(order.begin(), order.end()));
-  return turn;
+  return best;
 }
 
 void turn_points(const Eigen::Matrix3d &turn, std::vector<double> &points) {

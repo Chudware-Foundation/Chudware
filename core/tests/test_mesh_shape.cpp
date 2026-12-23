@@ -290,6 +290,36 @@ TEST_CASE("a tilted part gets the mesh of the straight one") {
     }
 }
 
+TEST_CASE("frames as good as each other: noise in the part does not pick another one") {
+    // A hexagonal bar has three equal frames.
+    std::vector<double> first;
+    const auto apart = [&](const MeshOut& mesh, double cosine, double sine) {
+        double worst = 0.0;
+        for (std::size_t i = 0; i + 2 < first.size(); i += 3)
+            worst = std::max(worst, nearest_node(mesh, first[i] * cosine - first[i + 1] * sine,
+                                                 first[i] * sine + first[i + 1] * cosine,
+                                                 first[i + 2]));
+        return worst;
+    };
+    for (const double noise : {0.0, 0.0, 1e-9, -1e-9}) {
+        CAPTURE(noise);
+        BRepBuilderAPI_MakePolygon wire;
+        for (int i = 0; i < 6; ++i) {
+            const double a = M_PI / 3.0 * i + 0.2, r = 10.0 + noise * (i % 3);
+            wire.Add(gp_Pnt(r * std::cos(a), r * std::sin(a), 0.0));
+        }
+        wire.Close();
+        const Part hexagon(BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(),
+                                                 gp_Vec(0, 0, 30)).Shape(), "hexagon");
+        const MeshOut mesh = mesh_step(hexagon.step, MeshOptions());
+        REQUIRE_MESSAGE(mesh.ok, mesh.error);
+        if (first.empty()) first = mesh.points;
+        if (noise == 0.0) CHECK(mesh.points == first);
+        // Noise shifts single nodes a little. The next frame, 60 degrees on, shifts far more.
+        CHECK(apart(mesh, 1.0, 0.0) < 0.5 * apart(mesh, 0.5, std::sqrt(0.75)));
+    }
+}
+
 TEST_CASE("a tilted bar reads the stress and stretch of theory") {
     // 20 x 10 x 100 mm in plain tension: 4000 N give 20 MPa and 0.01 mm.
     const TopoDS_Shape bar = prism({{0, 0}, {20, 0}, {20, 10}, {0, 10}}, 100);
