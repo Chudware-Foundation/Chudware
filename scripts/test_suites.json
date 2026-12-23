@@ -303,6 +303,7 @@
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
       "test_file_portal",
+      "test_payload_refusal",
       "test_mcp_clients",
       "test_runtime_data",
       "test_security",
