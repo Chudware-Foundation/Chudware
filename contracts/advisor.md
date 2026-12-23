@@ -76,6 +76,12 @@ truncation is by whole entries, never mid-entry.
 
 MCP: `ledger_get(run_id, section?, budget_tokens?)`, `ledger_note(run_id, kind, payload)`.
 
+In the app's chat the ledger belongs to the chat (`chat_ledger_id`), not to one message's
+`run_id`: later messages, helpers and mission steps share it, whatever `run_id` the call names.
+Naming another chat's ledger of the same project reads it; nothing writes to it. The first
+message of a new chat carries the project's latest notes unless project memory is off, and the
+notes of deleted chats are left out.
+
 ## §3 Advisory block (`aicad.advisory/1`)
 
 Produced by the foreman after tool calls / node steps; injected as a delimited block:
