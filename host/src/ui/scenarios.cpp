@@ -275,6 +275,8 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
         });
         pane = scan[(size_t)(N.wheels / 40) % scan.size()];
     }
+    // Half steps while searching, so a strip shorter than a full one skips no control.
+    const float pace = target ? 1.0f : 0.5f;
     if (!pane) return;
     const ImGuiID id = (*pane)["id"].get<ImGuiID>();
     if (N.window != id) { N.window = id; N.direction = -1.0f; N.ticks = 0; }
@@ -303,7 +305,7 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
     // Hover on one frame before wheeling; ImGui routes the wheel using the hovered window.
     io.AddMousePosEvent(center.x, center.y);
     if (N.ticks++ % 4 != 1) return;
-    io.AddMouseWheelEvent(0.0f, wheel);
+    io.AddMouseWheelEvent(0.0f, wheel * pace);
     ++N.wheels;
     if (N.evidence.size() >= 64) N.evidence.erase(N.evidence.begin());
     N.evidence.push_back({{"target", label}, {"window", (*pane)["window"]},

@@ -301,8 +301,9 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
 }
 
 // Real clicks on the named controls, one after the other. "=text" types into the field clicked before
-// it and presses Enter; "?name" is skipped where the layout has no such control. `window` is where a
-// control that has not been drawn yet is looked for.
+// it and presses Enter; "?name" is skipped where the control after it is there already, such as the
+// options of a list that a wide pane shows without a drop-down. `window` is where a control that has
+// not been drawn yet is looked for.
 static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimManager&)> open,
                       std::vector<std::string> controls, const char* window = nullptr) {
     SaStep s;
@@ -324,7 +325,7 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
         if (at >= controls.size()) return SaEnter::Done;
         const bool optional = controls[at][0] == '?';
         const std::string control = controls[at].substr(optional ? 1 : 0);
-        if (optional && phase == 0 && !shotItem(control.c_str())) {
+        if (optional && phase == 0 && !shotItem(control.c_str()) && shotItem(controls[at + 1].c_str())) {
             A.sub += kPhases;
             return SaEnter::Again;
         }
