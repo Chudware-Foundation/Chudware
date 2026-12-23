@@ -46,6 +46,18 @@ int main() {
     CHECK(sr::notes(flow) == std::vector<std::string>{notes[0]});
     sr::setWarnings(flow, "Run failed: no answer", coarse, notes);
     CHECK(flow == json({{"type", "flow"}}));
+    // Only a result that says it is a guide is marked as one: a stated error and neutral notes
+    // are not a caution, an unchecked drag, a warning or a limiting note is.
+    const std::vector<std::string> neutral{
+        "Expected drag error about 12%, from comparisons with experiment and published solutions.",
+        "10 cells of 1.41 mm across the part's 14.1 mm width, coarser away from it; air",
+        "Model error: Cd +/- 0.05, 10 %; no compact shape compared with an experiment was further off."};
+    CHECK(!sr::indicative("\xc2\xb1" "12%", {}, neutral));
+    CHECK(!sr::indicative("", {}, {}));
+    CHECK(sr::indicative("Unchecked", {}, neutral));
+    CHECK(sr::indicative("\xc2\xb1" "12%", coarse, neutral));
+    CHECK(sr::indicative("\xc2\xb1" "12%", {}, {neutral[0], "The boundary-layer mesh reached only 40 % of its "
+                         "intended thickness, so skin friction and separation are less reliable."}));
     CHECK(sr::notes(json(3)).empty() && sr::notes({{"solver_notes", 1}}).empty());
     CHECK(sr::warnings({{"warnings", "text"}}).empty() && sr::warnings(json(3)).empty());
     CHECK(sr::warnings({{"results", {{"warnings", 1}}}}).empty() && sr::warnings(json::object()).empty());

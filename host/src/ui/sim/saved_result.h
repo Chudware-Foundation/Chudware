@@ -70,6 +70,22 @@ inline std::vector<std::string> notes(const nlohmann::json &record) {
   return out;
 }
 
+// Whether a flow solver's note limits what its numbers can be used for. The texts are
+// accuracy_notes() and the volume check in services/sim/foam_post.py.
+inline bool caution(const std::string &note) {
+  for (const char *words : {"Unchecked", "likely too high", "reads high", "less reliable", "too coarse"})
+    if (note.find(words) != std::string::npos)
+      return true;
+  return false;
+}
+
+// A flow result that is only a guide: its drag error was never checked, or the solver says so.
+inline bool indicative(const std::string &dragError, const std::vector<std::string> &warnings,
+                       const std::vector<std::string> &notes) {
+  return dragError.rfind("Unchecked", 0) == 0 || !warnings.empty() ||
+         std::any_of(notes.begin(), notes.end(), caution);
+}
+
 inline void setWarnings(nlohmann::json &record, const std::string &headline,
                         const std::vector<std::string> &warnings,
                         const std::vector<std::string> &notes = {}) {
