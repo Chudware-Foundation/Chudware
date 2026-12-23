@@ -29,7 +29,10 @@
 #    include <cstdint>
 #    include <cstdio>
 #    include <cstring>
+#    include <fcntl.h>
 #    include <fstream>
+#    include <sys/file.h>
+#    include <sys/stat.h>
 #  endif
 #endif
 
@@ -155,6 +158,33 @@ std::filesystem::path developerSourceRoot() {
         }
     }
     return {};
+#endif
+}
+
+void usePrivateTempFolder() {
+#if defined(__linux__)
+    // The rule ipc_discovery.cpp applies: a real folder, the user's own, closed to others.
+    const auto isPrivate = [](const std::string& path) {
+        struct stat st{};
+        return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+               st.st_uid == ::getuid() && (st.st_mode & 077) == 0;
+    };
+    const char* current = std::getenv("TMPDIR");
+    const std::string base = current && *current ? current : "/tmp";
+    std::string folder = base;
+    if (!isPrivate(base)) {
+        folder = base + "/chudware-" + std::to_string(::getuid());
+        ::mkdir(folder.c_str(), 0700);
+        if (!isPrivate(folder)) {  // someone else made it first
+            folder = base + "/chudware-XXXXXX";
+            if (!::mkdtemp(folder.data())) return;
+        }
+        ::setenv("TMPDIR", folder.c_str(), 1);
+    }
+    // systemd-tmpfiles deletes what is old in /tmp, but leaves a locked folder alone. Open until
+    // the process ends.
+    const int hold = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (hold >= 0) ::flock(hold, LOCK_SH | LOCK_NB);
 #endif
 }
 

@@ -544,6 +544,11 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 | Ply failure factor, maximum stress, Tsai-Hill and Tsai-Wu | Separate derivation, 200 random stacks and loads | none to 14 digits |
 | 3-D composite strips [0/90/0], [90/0/90] and 30°, five to six meshes each | Laminate beam theory | every accepted mesh within 5 % in deflection; the coarsest are refused |
 | 3-D composite plate [0/90/0], length 4, 10 and 50 thicknesses | Exact elasticity (own derivation) | 0.8 to 1 % |
+| 3-D composite plate [0/90/0], length 4 to 200 thicknesses, 12 x 12 quarter mesh | same | 0.3 to 0.6 % low in deflection |
+| 3-D composite strip, NAFEMS R0031 test 1 | Published targets, read in two vendors' manuals; the original report was not read, and one support position is our reading | deflection within 0.2 %, peak stress 702 against 684 MPa, interlaminar shear 4.15 against 4.1 MPa |
+| Thin 3-D strip, length 200 thicknesses | Beam theory | within 0.3 %. It was refused before |
+| Cure stress and safety factor, cooling first and then load | Separate laminate theory, 200 random stacks | none to 13 digits; 52 of the 200 fail from cooling alone, and the tool says so |
+| Stated rounding error of the 3-D solve | Same part at four or five places in space, 36 cases of five shapes | the real change was always below the stated error, by a factor of 1.3 or more |
 | "Quasi-isotropic carbon epoxy" limit, 75 MPa | Separate search over every load direction, in plane and bending | lowest first-ply failure 75.2 MPa |
 | OpenFOAM drag, sphere at Re 10 000 | Experiment, about 0.47 | 0.33, 0.38, 0.53 on three finer meshes: 30 % low to 12 % high, not settled |
 | OpenFOAM drag, cube at Re 10 000 | Experiment, about 1.05 | 1.70, 1.74, 1.71: 61 to 66 % high, and refining does not help |
@@ -1004,8 +1009,8 @@ How far each solver can be relied on today:
 | Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
 | Steel and wood frames, forces | Two separate solvers, AISC and Enercalc cases, section 4 | Design work for elastic frames. Turn on `second_order` when anything can sway |
 | Steel and wood member checks | Published AISC and NDS examples, section 4 | Preliminary sizing of common steel and No. 2 lumber. Read `missing_checks` and the bracing lengths in the result. An engineer must check connections and sign |
-| Composite layup | Separate derivation | Stiffness, ply stress and first-ply failure, design work with your own material data. The built-in cards are illustrative. Delamination, holes, joints, buckling, impact and fatigue are listed as not checked |
-| 3-D composites | Laminate beam theory and exact plates, section 4; delamination by exact cases in its own tests | Design work with a finer mesh as a check. It refuses a mesh whose estimated stress error is over 15 %, but that estimate covers the whole part, so refine at local peaks yourself |
+| Composite layup | Separate derivation | Stiffness, ply stress and first-ply failure, design work with your own material data. The built-in cards are illustrative. Give the cure and service temperature: cure stress alone can crack a laminate. Delamination, holes, joints, buckling, impact and fatigue are listed as not checked |
+| 3-D composites | Laminate beam theory and exact plates, section 4; delamination by exact cases in its own tests | Design work with a finer mesh as a check. It refuses a mesh whose estimated stress error is over 15 %, but that estimate covers the whole part, so refine at local peaks yourself and do not judge strength at a clamp. Parts longer than about 200 thicknesses may be refused |
 | "Carbon fiber" with no layup given | Not possible | Refused by FEA: strength is about 1800 MPa along the fibers and 40 MPa across them. The quasi-isotropic entry is for in-plane loads; in bending the plate can be 2.4 times softer |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
 
@@ -1065,6 +1070,7 @@ python -m pytest services/ecad/test_antenna.py services/sim/em
 core/build-occt-linux/bin/test_structural                      # frames and member checks
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
+python benchmarks/composites/verify_composites.py              # a minute; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/machine_elements/references.py               # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler

@@ -36,6 +36,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from services.outside_env import outside_env
+
 
 class _CcxWorkdirOwner:
     """Lifetime owner for an unretained successful CalculiX work directory."""
@@ -214,7 +216,7 @@ def run_ccx(inp_text: str, job: str = "job", timeout: Optional[float] = None,
         try:
             proc = subprocess.run(
                 [ccx, "-i", job], cwd=workdir, capture_output=True, encoding="utf-8", errors="replace",
-                timeout=timeout,
+                timeout=timeout, env=outside_env(),
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"ccx timed out after {timeout:.0f}s",

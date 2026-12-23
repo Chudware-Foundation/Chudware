@@ -27,6 +27,7 @@
 #include "../metrics.h"
 #include "../sim_manager.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
+#include "materials/isotropic_refusal.h"
 
 namespace ui {
 
@@ -1329,9 +1330,11 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
     }
     return true;
   }
+  bool oldCarbon = false;
   auto elastic = [&](const nlohmann::json &leaf) {
     const double e = number(leaf, "E_mpa", 0.0);
     const double nu = number(leaf, "nu", 1.0);
+    oldCarbon |= !chudware::materials::isotropic_refusal(leaf).empty();
     return std::isfinite(e) && e > 0.0 && std::isfinite(nu) && nu > -1.0 && nu < 0.5;
   };
   bool valid = elastic(material) ||
@@ -1345,10 +1348,13 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
     if (material.contains("default"))
       valid = elastic(material["default"]) && valid;
   }
+  if (oldCarbon) {
+    blocker = "Old carbon fiber values, true only along fibers. Pick another material.";
+    return false;
+  }
   if (!valid) {
     blocker = library && !(library->E_mpa > 0.0) && material.empty()
-                  ? "This material has no single stiffness or strength (a laminate depends on its "
-                    "ply angles). Pick another material or define native properties."
+                  ? "This material's strength depends on its layup. Pick another or ask Chat for a layup check."
                   : "Define positive modulus and Poisson ratio between -1 and 0.5.";
     return false;
   }

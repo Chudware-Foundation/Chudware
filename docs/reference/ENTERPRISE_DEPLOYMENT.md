@@ -192,8 +192,9 @@ know it is meant to stay offline, so it still tries, and your firewall log will 
 
 ## 5. Files from outside
 
-Chudware reads many formats with large native libraries. Most run in the same process as your
-open documents, with the user's rights. Treat files from outside the way you treat Office
+Chudware reads many formats with large native libraries. STEP, IGES and BREP files, and geometry
+in parts from other computers, are read in a separate process with reduced rights. Other formats,
+such as DXF, DWG and meshes, are read with the user's rights. Treat files from outside the way you treat Office
 documents: scan them, run Chudware as a standard user, and open files you do not trust on a
 separate machine or virtual machine.
 

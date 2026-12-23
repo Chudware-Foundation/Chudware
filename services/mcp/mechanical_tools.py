@@ -103,6 +103,8 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         membrane_n_per_mm: Optional[list[float]] = None,
         moment_n: Optional[list[float]] = None,
         delta_t_c: float = 0.0,
+        stress_free_c: Optional[float] = None,
+        service_c: Optional[float] = None,
         panel: Optional[dict] = None,
         custom_cards: Optional[dict] = None,
     ) -> str:
@@ -111,13 +113,15 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         List plies tool side first, each with material, angle_deg and cured thickness_mm.
         Use ud_carbon_epoxy_55, ud_eglass_epoxy_55 or ud_aramid_epoxy_55 for comparison
         only. Supply custom_cards for tested systems. Loads are [x,y,xy] resultants
-        per width (N/mm, N mm/mm). delta_t_c is uniform from the stress-free state.
+        per width (N/mm, N mm/mm). Give stress_free_c (near the cure temperature)
+        and service_c to include cure stress, or delta_t_c, the uniform change from the stress-free state.
         Returns ABD, effective moduli, local face stresses and failure.safety_factor, the lowest of
         maximum stress, Tsai-Hill and Tsai-Wu. Report not_checked too: a laminate below these limits
         can still delaminate, buckle or fail at a hole. A panel adds stock, supplies, part_search inputs and tool
         sizing. See cad_guide('composites') for the panel and custom card formats.
         """
-        params = {"plies": plies, "delta_t_c": delta_t_c, "membrane_n_per_mm": membrane_n_per_mm,
+        params = {"plies": plies, "delta_t_c": delta_t_c or None, "stress_free_c": stress_free_c,
+                  "service_c": service_c, "membrane_n_per_mm": membrane_n_per_mm,
                   "moment_n": moment_n, "panel": panel, "custom_cards": custom_cards}
         try:
             return _dumps(cb.call("composite_layup", {k: v for k, v in params.items() if v is not None}))

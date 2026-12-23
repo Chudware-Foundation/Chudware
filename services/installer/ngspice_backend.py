@@ -41,6 +41,7 @@ import tempfile
 import time
 from typing import Any, Optional
 
+from services.outside_env import outside_env
 from services.portable_ref import network_refused, network_share
 
 # Analyses this backend can hand to ngspice; anything else stays on MNA.
@@ -94,7 +95,7 @@ def ngspice_version(path: Optional[str] = None) -> str:
         return ""
     try:
         out = subprocess.run([p, "--version"], capture_output=True, encoding="utf-8", errors="replace",
-                             timeout=10).stdout
+                             timeout=10, env=outside_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     m = re.search(r"ngspice-(\d+(?:\.\d+)*)", out)

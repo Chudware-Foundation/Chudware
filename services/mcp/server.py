@@ -358,7 +358,7 @@ _LITE_INSTRUCTIONS = (
     "submit_bug_report, after your other work; never ask the user about filing first (where "
     "GitHub filing is unavailable or decided it just saves locally - say so). It files a public "
     "GitHub issue only with the user's OK - on "
-    "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+    "github.reason needs_consent only they can allow it, in the app's Settings > AI > Tools; "
     "give the user github.url (cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
@@ -492,7 +492,7 @@ _FULL_INSTRUCTIONS = (
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
         "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
         "submit_bug_report; it files a public GitHub issue only with the user's OK - on "
-        "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+        "github.reason needs_consent only they can allow it, in the app's Settings > AI > Tools; "
         "give the user github.url (cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
@@ -565,7 +565,7 @@ _FULL_INSTRUCTIONS = (
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
         "FEA cannot establish laminate strength and refuses 'carbon fiber'. For in-plane loads on a "
         "carbon plate with an unknown laminate, material='quasi-isotropic carbon epoxy' is a derived "
-        "equivalent; report it as an assumption. Always report what a composite result lists in "
+        "equivalent; report it as an assumption. Give cured laminates stress_free_c and service_c. Always report what a composite result lists in "
         "not_checked.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
@@ -2484,6 +2484,8 @@ def _exit_now_after_engine_drain() -> None:
 
 def main() -> None:
     _reexec_with_fast_malloc()  # fast-allocator preload (best-effort, before any core alloc)
+    from services.paths import use_private_temp_folder
+    use_private_temp_folder()
     # Arm the sweeps AFTER the possible re-exec (execve does not run atexit handlers)
     # and BEFORE anything can build geometry.
     _install_shutdown_savers()

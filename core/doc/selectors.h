@@ -124,10 +124,14 @@ public:
     RebindScope& operator=(const RebindScope&) = delete;
     // The notes recorded since construction (or the previous take()), moved out.
     std::vector<RebindNote> take();
+    // Whether record_other_edge() was called in this scope.
+    bool other_edge() const { return other_edge_; }
 
 private:
     RebindScope* prev_;
     std::vector<RebindNote> notes_;
+    bool other_edge_ = false;
+    friend void record_other_edge();
     friend void record_rebind(const nlohmann::json&, const TopoInfo&, double, double, bool);
 };
 
@@ -135,6 +139,10 @@ private:
 // bind that reproduces the stored centroid (1e-3 mm) and area/length (1e-4 relative).
 void record_rebind(const nlohmann::json& selector, const TopoInfo& bound, double best_score,
                    double second_score, bool owner_fallback);
+
+// Record that versions before 0.4.0 resolved the feature's picks to other edges on the same
+// lines. No-op without an active RebindScope.
+void record_other_edge();
 
 // One warning sentence for a feature's notes: each ref with its moved distance, score and
 // margin, capped at a few entries ("+N more"). Empty when `notes` is empty.
@@ -196,5 +204,9 @@ ResolveResult resolve(const nlohmann::json& selector,
 // for the hint_index fallback exactly as the Python oracle does.
 double score_candidate(const nlohmann::json& selector, const TopoInfo& candidate,
                        double bbox_diag);
+
+// How far (mm) a candidate's centre and length or area are from the selector's: what tells
+// edges on one line apart, which score_candidate deliberately scores the same.
+double selector_change(const nlohmann::json& selector, const TopoInfo& candidate);
 
 }  // namespace chudware::doc

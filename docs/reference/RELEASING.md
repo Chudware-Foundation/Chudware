@@ -98,11 +98,11 @@ python3 -m venv .venv-smoke
 
 It verifies health, nonempty HTML/JS/WASM/data with MIME/isolation/cache/CSP
 headers, hostile Host and HTTP/WebSocket Origin refusal, a real native 10 mm box
-build, authorized AICM download, native save/download/reopen and the non-AI
-`parts_list_categories` Python worker. Loading states and asynchronous events
+build, authorized AICM download, native save/download/reopen, STEP, IGES and BREP
+import and the non-AI `parts_list_categories` Python worker. Loading states and asynchronous events
 are handled explicitly; a health response or `hello` alone cannot pass it.
-It uses one fresh `chudware-smoke-<uuid>.step+` name and closes only its own
-documents. By default it deletes only that exact unchanged file.
+It uses one fresh `chudware-smoke-<uuid>` name and closes only its own
+documents. The three exchange files are removed as soon as they are read. By default it deletes only that exact unchanged file.
 
 For restart acceptance, explicitly keep its file and a new local receipt:
 
@@ -440,7 +440,9 @@ manifests. Updates are not a license check or support deadline.
    update installs the next time the app starts.
 3. On Windows `chudware-update-helper.exe` installs it. It shows one small "Updating Chudware"
    window from the moment the app closes until it opens again, and runs `Setup.exe` with
-   `/VERYSILENT`, so the setup wizard never appears. It keeps the old version as hard links
+   `/VERYSILENT`, so the setup wizard never appears. It checks the SHA-256 of `Setup.exe` again
+   and keeps the file open, so it cannot change before or during the install. It keeps the old
+   version as hard links
    and puts it back if the install or its verification fails. A launch during the install
    exits; the helper opens the app. Linux replaces the AppImage and restarts in place.
 4. After a failed install the old version opens again and offers a retry. It does not repeat

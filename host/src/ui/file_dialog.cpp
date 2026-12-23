@@ -446,7 +446,7 @@ void revealInFileManager(const std::string& path) {
 #include <utility>
 
 #include "file_dialog.h"
-#include "../platform/host_tool_env.h"
+#include "util/host_tool_env.h"
 #ifdef CHUDWARE_WITH_FILE_PORTAL
 #include <gio/gio.h>
 #endif
@@ -493,7 +493,7 @@ pid_t spawnArgs(const std::vector<std::string>& args, int outputFd = -1,
         argv.push_back(const_cast<char*>(arg.c_str()));
     }
     argv.push_back(nullptr);
-    platform::HostToolEnv env;
+    chudware::util::HostToolEnv env;
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) != 0) return -1;
     int error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",

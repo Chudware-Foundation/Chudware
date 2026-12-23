@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -193,6 +196,35 @@ def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path,
     made.rmdir()
     made.symlink_to(tmp_path)
     assert paths.owned_tmp_dir() is None              # a planted link
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="elsewhere it is private already")
+def test_temporary_files_go_to_a_folder_only_the_user_can_open(tmp_path, monkeypatch):
+    from services import paths
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    own = shared / f"chudware-{os.getuid()}"
+
+    def use(folder):
+        monkeypatch.setenv("TMPDIR", str(folder))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+        paths.use_private_temp_folder()
+        assert os.environ["TMPDIR"] == tempfile.gettempdir()
+        assert Path(tempfile.gettempdir()).stat().st_mode & 0o777 == 0o700
+        return Path(tempfile.gettempdir())
+
+    assert use(shared) == own
+    assert use(own) == own            # a child process stays in it
+    import fcntl
+    with pytest.raises(BlockingIOError):  # the system's cleaner takes this lock first
+        fd = os.open(own, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    own.rmdir()
+    own.symlink_to(tmp_path)          # someone else was first
+    other = use(shared)
+    assert other != own and other.parent == shared and not other.is_symlink()
 
 
 def _windows_access_list(path):

@@ -17,6 +17,8 @@ import time
 from collections import deque
 from typing import Any, Callable
 
+from services.outside_env import outside_env
+
 JAR_ENV = "CHUDWARE_FREEROUTING_JAR"
 _JAVA_MIN = 21
 
@@ -53,7 +55,7 @@ def command() -> list[str]:
 def java_major(java: str) -> int:
     try:
         done = subprocess.run([java, "-version"], capture_output=True, timeout=60,
-                              stdin=subprocess.DEVNULL, **_quiet())
+                              stdin=subprocess.DEVNULL, env=outside_env(), **_quiet())
     except (OSError, subprocess.SubprocessError):
         return 0
     found = re.search(r'version "(\d+)(?:\.(\d+))?', (done.stderr + done.stdout).decode("utf-8", "replace"))
@@ -98,7 +100,7 @@ def route(dsn: str, ses: str, *, passes: int = 100, threads: int = 0, timeout_s:
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, cwd=os.path.dirname(os.path.abspath(ses)),
-                                   **_quiet())
+                                   env=outside_env(), **_quiet())
     except OSError as exc:
         raise RouterUnavailable(f"Freerouting did not start ({exc})") from exc
     killed = threading.Event()
