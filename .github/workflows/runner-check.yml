@@ -33,8 +33,8 @@ jobs:
           if ($found.Count -ne 1) { throw "found $($found.Count)" }
           $f = $found[0].FullName; Write-Output "$((Get-FileHash $f).Hash) $($found[0].Name)"
           if ($f -like '*.msi') {
-            $p = Start-Process msiexec -ArgumentList '/i', "`"$f`"", '/qn', '/norestart' -Wait -PassThru
-            $root = "$env:ProgramFiles\Chudware"
+            $p = Start-Process msiexec -ArgumentList '/a', "`"$f`"", '/qn', 'TARGETDIR=C:\unpacked' -Wait -PassThru
+            $root = (Get-ChildItem C:\unpacked -Recurse -Filter payload-manifest.v1.json | Select-Object -First 1).DirectoryName
           } else {
             $p = Start-Process $f -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
             if (-not $p.WaitForExit(1200000)) { throw 'setup did not end' }
