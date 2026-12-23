@@ -5231,6 +5231,8 @@ static nlohmann::json fea_run_static_impl(
                       json{{"applied_n", round_nd(contact_resolution.applied_load_n, 4)},
                            {"carried_n", round_nd(contact_resolution.carried_load_n, 4)},
                            {"fraction", round_nd(contact_resolution.load_fraction, 6)},
+                           {"unsupported_fraction",
+                            round_nd(contact_resolution.unsupported_fraction, 6)},
                            {"note", contact_resolution.load_path_note}}},
                      {"pairs", json::array()}};
         body["penalty_stiffness_range_n_per_mm"] = json::array();
@@ -5294,8 +5296,41 @@ static nlohmann::json fea_run_static_impl(
                                            applied[1] * applied[1] +
                                            applied[2] * applied[2]);
         if (bolts.empty()) {
-            fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
-                                             !held_by_contact_only.empty());
+            // What the contact normals leave unbalanced on each contact-held body; bodies
+            // bonded together count as one. A roller also carries load, so a body on
+            // rollers is not judged.
+            std::unordered_set<int> bonded, on_roller;
+            for (const BondSpring& s : bond_springs) {
+                bonded.insert(contact_set.component[static_cast<size_t>(s.a)]);
+                bonded.insert(contact_set.component[static_cast<size_t>(s.b)]);
+            }
+            const auto body = [&](int component) { return bonded.count(component) ? -1 : component; };
+            for (int nid : roller_nodes)
+                on_roller.insert(body(contact_set.component[static_cast<size_t>(nid)]));
+            std::map<int, std::array<double, 3>> left;
+            double loads = 0.0;  // summed node by node, so opposed loads do not cancel
+            for (size_t i = 0; i < n_comp && i * 3 + 2 < nodal_forces.size(); ++i) {
+                if (held.count(contact_set.component[i]) == 0) continue;
+                auto& sum = left[body(contact_set.component[i])];
+                for (size_t d = 0; d < 3; ++d) sum[d] += nodal_forces[i * 3 + d];
+                loads += std::hypot(nodal_forces[i * 3], nodal_forces[i * 3 + 1],
+                                    nodal_forces[i * 3 + 2]);
+            }
+            for (const FeaContactGroup& g : contact_report.groups) {
+                const auto& pair = contact_set.group_components.at(static_cast<size_t>(g.group));
+                for (int side = 0; side < 2; ++side) {
+                    if (held.count(pair[static_cast<size_t>(side)]) == 0) continue;
+                    auto& sum = left[body(pair[static_cast<size_t>(side)])];
+                    for (size_t d = 0; d < 3; ++d) sum[d] += side == 0 ? -g.force_n[d] : g.force_n[d];
+                }
+            }
+            double unbalanced = 0.0;
+            for (const auto& [id, sum] : left)
+                if (on_roller.count(id) == 0)
+                    unbalanced = std::max(unbalanced, std::hypot(sum[0], sum[1], sum[2]));
+            fea_contact_resolution_load_path(
+                contact_resolution, applied_n, total_force, !held_by_contact_only.empty(),
+                loads > kLoadPathMinAppliedN ? unbalanced / loads : 0.0);
         } else {  // the bolts share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;
@@ -5788,12 +5823,19 @@ static nlohmann::json fea_run_static_impl(
         const bool measurable = bbox_diag > 0.0 && std::isfinite(r.max_disp_mm);
         const double ratio = measurable ? r.max_disp_mm / bbox_diag : 0.0;
         const bool implausible = measurable && ratio > 1.0;
+        const bool unheld =
+            contact_resolution.unsupported_fraction > kWarnUnsupportedFraction;
         out["plausibility"] =
             json{{"max_disp_over_bbox_diag",
                   measurable ? json(round_nd(ratio, 6)) : json(nullptr)},
                  {"bbox_diag_mm", measurable ? json(round_nd(bbox_diag, 6))
                                              : json(nullptr)},
-                 {"flag", implausible ? "implausible" : "ok"}};
+                 {"flag", implausible ? "implausible" : unheld ? "suspect" : "ok"}};
+        if (unheld) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
+        }
         if (implausible) {
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();

@@ -321,6 +321,9 @@ struct ContactResolution {
     double applied_load_n = 0.0;
     double carried_load_n = 0.0;
     double load_fraction = 0.0;
+    // Share of that load the contact normals did NOT balance on some contact-held body,
+    // which only the solve's tangential stabilization was left to hold.
+    double unsupported_fraction = 0.0;
     bool contact_carries_load = false;
     // Why the load path is not proven — empty exactly when it is. Populated for
     // both non-carrying shapes: the redundant interface (nothing is held by
@@ -379,6 +382,15 @@ inline bool criterion_is(const char* criterion, const char* expected) {
 // seat shares load with a second interface or a bolted tie, and still refuses the
 // 9.9-of-1500-N shape (fraction 0.0066) that a doubly-grounded fixture produces.
 inline constexpr double kMinLoadFraction = 0.5;
+// Frictionless contact pushes along its normals only, so on a body it alone holds those
+// pushes must balance the load. What they leave over rests on the tangential
+// stabilization, a numerical aid and not a support: the body slides until the aid is
+// stretched far enough, and every stress after that is fiction. Sound studies leave up to
+// 1.7 % (a pin in a bushing, 6 mm elements); a plate pushed off its pin left 4.7 to 12 %
+// while reporting a converged 13,300 MPa. In between the result is returned with a
+// warning. The distance slid is no guide: it scales with the load and the mesh.
+inline constexpr double kWarnUnsupportedFraction = 0.02;
+inline constexpr double kMaxUnsupportedFraction = 0.04;
 // Below this the applied resultant on the contact-held bodies is treated as
 // absent rather than small: there is no load to trace, so no fraction to judge.
 inline constexpr double kLoadPathMinAppliedN = 1e-9;
@@ -427,8 +439,12 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 //     resultant, and the interface picks up less than kMinLoadFraction of it. That
 //     is a broken model (over-constrained fixtures, or an interface that separated)
 //     dressed as a converged answer, so it REFUSES: resolved false with a reason.
+// `unsupported_fraction` above kMaxUnsupportedFraction refuses the same way: the body is
+// not held, whatever share of the load the interface shows. Above kWarnUnsupportedFraction
+// the result stands, with a note and pressure_reliable false.
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only);
+                                      bool held_by_contact_only,
+                                      double unsupported_fraction = 0.0);
 
 }  // namespace chudware::sim

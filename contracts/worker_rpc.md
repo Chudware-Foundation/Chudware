@@ -4436,3 +4436,17 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
+
+## Contact unheld-body refusal (2026-12-22)
+
+Contact is frictionless, so on a body it alone holds the contact pushes must balance the
+applied load. Every contact packet carries `contact.load_path.unsupported_fraction`: the
+largest force they leave unbalanced on such a body, over the summed nodal loads on those
+bodies. Bodies bonded together count as one. It is 0 for studies with `bolts`, for bodies on
+rollers, and when every body is grounded, since other supports carry load there.
+
+Above 0.02 the result carries a warning starting with `contact_unheld:`,
+`plausibility.flag` is `"suspect"` and `contact_pressure_reliable` is false.
+
+Above 0.04 the study returns `ok:false`. The error gives the share, `contact` keeps the full
+evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.
