@@ -196,7 +196,6 @@ void HydraulicPanel::drawCircuitForm(AppState& st) {
                 selectedHose_ = -1;
                 focusEditor_ = true;
             }
-            IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), title.c_str(), GImGui->LastItemData.StatusFlags);
             if (!ports.empty()) {
                 // Words on the row's own line: the tooltip of the row names the ports.
                 const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
@@ -235,7 +234,6 @@ void HydraulicPanel::drawCircuitForm(AppState& st) {
                 selectedHose_ = i;
                 focusHose_ = true;
             }
-            IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), title.c_str(), GImGui->LastItemData.StatusFlags);
             ImGui::PopID();
         }
     }

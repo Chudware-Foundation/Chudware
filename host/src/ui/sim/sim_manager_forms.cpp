@@ -1319,9 +1319,9 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
     if (!s.meshTypeUsed.empty())
       rows.push_back({"Element type", s.meshTypeUsed});
     rows.push_back({"Mesher", "Polyhedral-FEA"});
-    if (!s.meshNote.empty())
-      rows.push_back({"Note", s.meshNote});
     kit::keyValueCard("meshstats", "Mesh statistics", "mesh", rows);
+    if (!s.meshNote.empty())
+      kit::dimText(("Mesh note: " + s.meshNote + ".").c_str());
     if (!meshPreviewSegs_.empty() && meshPreviewStudyId_ == s.id) {
       // Honest LOD disclosure: the preview may be decimated; the solve never is.
       if (meshPreviewEdgesShown_ < meshPreviewEdgesTotal_ || meshPreviewCoarse_) {

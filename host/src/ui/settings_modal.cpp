@@ -8910,7 +8910,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 ImGui::BeginChild("##tool_recv_preview",
                                   ImVec2(boxW, 110 * sc), true);
                 ImGui::PushFont(st.fonts.mono);
-                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW - 12 * sc);
+                ImGui::PushTextWrapPos(0.0f);  // the room left beside the scrollbar
                 ImGui::TextUnformatted(
                     s_previewText.empty() ? "(empty)" : s_previewText.c_str());
                 ImGui::PopTextWrapPos();

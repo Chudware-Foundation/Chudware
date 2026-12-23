@@ -810,6 +810,7 @@ bool row(const char* id, const char* title, const RowStyle& style) {
         ImGui::Dummy(ImVec2(w, h));
     } else {
         clicked = ImGui::InvisibleButton("##kit_rowhit", ImVec2(w, h));
+        IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), title ? title : "", GImGui->LastItemData.StatusFlags);
         hovered = ImGui::IsItemHovered();
     }
     paintRow(p0, p1, hovered, style.selected);

@@ -833,7 +833,7 @@ inline bool drawFwScenarioEditor(FwScenarioEditor& editor, nlohmann::json& canon
                 }
                 if (kit::secondaryButton("Move track earlier", i > 0, nullptr, ImVec2(-1, 0))) { moveFrom = static_cast<int>(i); moveTo = moveFrom - 1; }
                 if (kit::secondaryButton("Move track later", i + 1 < tracks.size(), nullptr, ImVec2(-1, 0))) { moveFrom = static_cast<int>(i); moveTo = moveFrom + 1; }
-                changed |= drawFwScenarioValue("parameters", "Target, timing and events", tracks[i]);
+                changed |= drawFwScenarioValue("parameters", "Timing and events", tracks[i]);
                 changed |= drawFwScenarioTrackOptions(tracks[i], canonical);
             }
             kit::cardEnd();

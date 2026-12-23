@@ -535,14 +535,28 @@ bool stepper(const char* id, const StepItem* steps, int count, int* current,
     // Compact track: one text line plus a U(1) pad each side (shorter than a frame) — the
     // pinned chrome must leave the scroll body most of the pane.
     const float           h     = txtH + ui::metrics::U(1.0f) * 2.0f;
-    const float           segW  = avail / (float)count;
     const float           gr    = txtH * kGlyphFrac;
     const float           gap   = ui::metrics::U(1.0f);
+    const float           chevW = txtH * 0.5f;   // room kept clear around each boundary chevron
     const float           rnd   = chipRound();
     const float           inset = ui::metrics::U(0.75f);   // wash/underline stay off the track edge
     const ImVec2          p0    = ImGui::GetCursorScreenPos();
     const int             cur   = *current;
     bool                  changed = false;
+
+    // Equal segments, unless a longer label needs room that a shorter one can spare.
+    std::vector<float> segX((size_t)count + 1, 0.0f), need((size_t)count);
+    float total = 0.0f, widest = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        need[(size_t)i] = ImGui::CalcTextSize(steps[i].label ? steps[i].label : "").x + chevW * 2.0f +
+                          txtH + gap + ui::metrics::px(1.0f);
+        total += need[(size_t)i];
+        widest = ImMax(widest, need[(size_t)i]);
+    }
+    const bool shared = widest > avail / (float)count && total <= avail;
+    for (int i = 0; i < count; ++i)
+        segX[(size_t)i + 1] = segX[(size_t)i] + (shared ? need[(size_t)i] + (avail - total) / (float)count
+                                                        : avail / (float)count);
 
     dl->AddRectFilled(p0, ImVec2(p0.x + avail, p0.y + h), role(palette.frameBg, kTrackA), rnd);
     dl->AddRect(p0, ImVec2(p0.x + avail, p0.y + h), role(palette.border), rnd, 0,
@@ -550,7 +564,8 @@ bool stepper(const char* id, const StepItem* steps, int count, int* current,
 
     for (int i = 0; i < count; ++i) {
         const StepItem& s = steps[i];
-        const ImVec2    sMin(p0.x + segW * (float)i, p0.y);
+        const float     segW = segX[(size_t)i + 1] - segX[(size_t)i];
+        const ImVec2    sMin(p0.x + segX[(size_t)i], p0.y);
         const ImVec2    sMax(sMin.x + segW, p0.y + h);
 
         ImGui::PushID(i);
@@ -570,7 +585,6 @@ bool stepper(const char* id, const StepItem* steps, int count, int* current,
         }
 
         // Label group (status mark + label), centred in the segment between the chevrons.
-        const float       chevW  = txtH * 0.5f;   // room kept clear around each boundary chevron
         const float       labMax = ImMax(segW - chevW * 2.0f - txtH - gap, 0.0f);
         const std::string lab    = elide(s.label ? s.label : "", labMax);
         const float       lw     = ImGui::CalcTextSize(lab.c_str()).x;
@@ -607,7 +621,7 @@ bool stepper(const char* id, const StepItem* steps, int count, int* current,
     }
     // Boundary chevrons last so no wash paints over them; centred on the label line.
     for (int i = 1; i < count; ++i)
-        paintChevron(dl, ImVec2(p0.x + segW * (float)i, p0.y + h * 0.5f), txtH * 0.22f,
+        paintChevron(dl, ImVec2(p0.x + segX[(size_t)i], p0.y + h * 0.5f), txtH * 0.22f,
                      role(palette.textDim));
 
     float bottom = p0.y + h;
@@ -1131,14 +1145,15 @@ Canvas canvasFrame(const char* id, const ImVec2& size, const char* hint, float k
     const std::vector<std::string> lines =
         hasHint ? detail::wrapLines(hint, hintR - (p0.x + padX()), 2, &cut) : std::vector<std::string>();
     const float stripH  = (hasHint || keyW > 0.0f)
-                              ? txtH * (float)ImMax((int)lines.size(), 1) + padY() * 2.0f : 0.0f;
+                              ? txtH * (float)(cut ? 1 : ImMax((int)lines.size(), 1)) + padY() * 2.0f : 0.0f;
     c.strip = ImRect(ImVec2(p0.x, p1.y - stripH), p1);
     c.inner = ImRect(ImVec2(p0.x + t, p0.y + t), ImVec2(p1.x - t, p1.y - stripH - (stripH > 0.0f ? t : 0.0f)));
     if (stripH > 0.0f) {
         c.dl->AddLine(ImVec2(p0.x + t, c.strip.Min.y), ImVec2(p1.x - t, c.strip.Min.y),
                       role(palette.border), t);
         if (hasHint) {
-            for (size_t i = 0; i < lines.size(); ++i)
+            // A hint too long for the strip is left to its tooltip: half a sentence helps nobody.
+            for (size_t i = 0; !cut && i < lines.size(); ++i)
                 c.dl->AddText(ImVec2(p0.x + padX(), c.strip.Min.y + padY() + txtH * (float)i),
                               role(palette.textDim), lines[i].c_str());
             if (cut && c.hovered && c.strip.Contains(ImGui::GetIO().MousePos)) tooltip(hint);

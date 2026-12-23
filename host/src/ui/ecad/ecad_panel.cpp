@@ -382,7 +382,7 @@ void drawKicadStatus() {
         return;
     }
     if (!g_kicadStatus.value("found", false)) {
-        ui::kit::chip(chudware::platform::toolNotReady("KiCad", "KiCad not found — install KiCad 10").c_str(), ui::kit::Tone::Warn, true);
+        ui::kit::inlineStatus(chudware::platform::toolNotReady("KiCad", "KiCad not found — install KiCad 10").c_str(), ui::kit::Tone::Warn);
         return;
     }
     const std::string version = g_kicadStatus.value("version", std::string());

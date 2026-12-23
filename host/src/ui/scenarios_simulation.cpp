@@ -3197,7 +3197,7 @@ void simInteractiveTick(AppState& st) {
                 target = &item; break;
             }
         if (!target || !target->value("visible", false)) {
-            shotScrollTo("##kit_rowhit", windowName.c_str(), true);
+            shotScrollTo("##kit_rowhit", windowName.c_str(), true, target);
             return;
         }
         I.report["actions"].push_back({{"action", "Locate exact drag-created hose list row"},
@@ -3906,6 +3906,72 @@ void simInteractiveTick(AppState& st) {
         if (!check("motion_reorder_preserves_native_ranges", drivers.size() == 2 &&
                    drivers[0] == before[1] && drivers[1] == before[0], persisted)) return;
         I.capture = I.dir + "/13_motion_driver_reorder.png";
+        siNext(); break;
+    }
+    case 51:
+        if (!siSeek("Done", p)) return;
+        siGesture(p, p, false, "Close the Motion setup");
+        siNext(); break;
+    case 52:
+        if (!siSeek("Motion 1", p)) return;
+        siGesture(p, p, false, "Select the Motion study in the list");
+        siNext(); break;
+    case 53: {
+        // The row shows its icon buttons while the pointer is on it; Delete is the last one.
+        if (!siItem("Motion 1", q)) return;
+        bool shown = false;
+        for (const auto& item : ui::audit::observedItems()) {
+            if (item.value("native_label", std::string()) != "##kit_iconhit" ||
+                !item.value("visible", false)) continue;
+            const ImVec2 centre = shotPoint(item);
+            const auto& r = item["rect"];
+            if (q.y < r[1].get<float>() || q.y > r[3].get<float>() || (shown && centre.x < p.x)) continue;
+            p = centre;
+            shown = true;
+        }
+        if (!shown) return;
+        siGesture(p, p, false, "Click the study's delete icon");
+        siNext(); break;
+    }
+    case 54: {
+        if (!siSeek("Delete", p) || st.rpc.interactionBusy()) return;
+        // Another client saves the study first, so the delete lands two revisions ahead of the app.
+        nlohmann::json study, saved;
+        std::string error;
+        if (!siStudy(st, I.doc, I.study, study)) return;
+        study["metadata"]["other_client"] = "saved";
+        if (!st.worker.call("sim_study_edit", {{"doc_id", I.doc}, {"study_id", I.study}, {"study", study}},
+                            saved, error, 15000) || saved.contains("code")) {
+            siFail("motion_delete_outside_edit", error.empty() ? saved.dump() : error); return;
+        }
+        I.report["motion_delete"] = {{"shown_revision", st.docMirror.revision()},
+                                     {"saved_revision", saved.value("revision", 0)}};
+        siGesture(p, p, false, "Confirm deleting the Motion study");
+        siNext(); break;
+    }
+    case 55: {
+        nlohmann::json list, tree;
+        std::string error;
+        if (st.rpc.interactionBusy() || st.simManager->activeStudyId() == I.study) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("motion_delete", "The study is still listed.");
+            return;
+        }
+        if (!st.worker.call("sim_study_list", {{"doc_id", I.doc}}, list, error, 15000) ||
+            !st.worker.call("doc_tree", {{"doc_id", I.doc}}, tree, error, 15000)) {
+            siFail("motion_delete_read", error); return;
+        }
+        const int engine = tree.value("revision", -1);
+        if (st.docMirror.revision() != engine && pipingNow() - I.stepStarted < 20.0) return;
+        bool gone = true;
+        for (const auto& study : list.value("studies", nlohmann::json::array()))
+            gone &= study.value("id", std::string()) != I.study;
+        auto& evidence = I.report["motion_delete"];
+        evidence["engine_revision"] = engine;
+        evidence["revision"] = st.docMirror.revision();
+        if (!check("motion_delete_catches_up_with_an_edit_elsewhere",
+                   gone && st.docMirror.revision() == engine &&
+                   engine >= evidence["shown_revision"].get<int>() + 2, evidence)) return;
+        I.capture = I.dir + "/14_motion_deleted.png";
         I.report["ok"] = true;
         I.report["seconds"] = pipingNow() - I.started;
         I.done = true;
