@@ -285,7 +285,7 @@ class PowerShellCefTests(unittest.TestCase):
             # Let the selected shell load its own built-in modules. Python may
             # have inherited PowerShell 7's module path for Windows PowerShell 5.
             env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-            result = subprocess.run([POWERSHELL, "-NoProfile", "-File",
+            result = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                      str(ROOT / "scripts/fetch_cef_windows.ps1"),
                                      "-DestinationRoot", str(directory), "-Offline"],
                                     capture_output=True, text=True, timeout=30, env=env)

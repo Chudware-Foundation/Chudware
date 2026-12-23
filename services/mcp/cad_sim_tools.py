@@ -2336,6 +2336,11 @@ def _evidence_fields(res: dict) -> dict:
     return {k: res[k] for k in _EVIDENCE_KEYS if res.get(k) is not None}
 
 
+def _solver_warnings(res: dict) -> dict:
+    """Only the engine's warnings, for a reply whose numbers are derived from the solve."""
+    return {"warnings": res["warnings"]} if res.get("warnings") else {}
+
+
 def _setup_fields(ctx: dict, res: dict) -> dict:
     """The resolved setup, and what its numbers say about this result."""
     out: dict = {}
@@ -2836,6 +2841,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "stress_basis": meta.get("stress_basis"),
             "material": mat.get("name", meta.get("material_arg")),
             **_setup_fields(meta, {}),
+            **_solver_warnings(raw),
         }
     )
     sid = _persist_study(
@@ -2855,6 +2861,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
             },
+            **_solver_warnings(raw),
         },
     )
     life["saved_to_study"] = bool(sid)
@@ -7358,7 +7365,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
            resolution:{...}, held_by_contact_only:[component ids held ONLY by contact],
-           contact_carries_load, load_path:{applied_n, carried_n, fraction, note},
+           contact_carries_load, load_path:{applied_n, carried_n, fraction,
+           unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
@@ -7389,7 +7397,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         selection rule above). If a body IS held only by contact and the interface
         still takes less than half of what is applied to it, the study is REFUSED:
         a converged solve that routes the load elsewhere answers a different
-        question. load_path.note carries the diagnosis in both cases and is empty
+        question. It is REFUSED too when the body is free to slide: contact here is frictionless
+        and pushes along its normals only, and what those pushes leave unbalanced has
+        nothing holding it. unsupported_fraction is that share of the load (refused above
+        0.10, warned above 0.05) and unsupported_along_load the part along the load itself
+        (0.01 and 0.005). The warning starts with contact_unheld and sets
+        plausibility.flag "suspect". Press the body onto the faces it rests on, raise
+        max_gap_mm to reach the face it moves toward, or model what really holds it:
+        bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
         exactly when the interface is the load path.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart

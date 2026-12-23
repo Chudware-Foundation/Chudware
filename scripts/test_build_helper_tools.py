@@ -148,6 +148,20 @@ def test_programs_are_tried_on_the_systems_the_packages_are_tested_on():
     assert f"{ROOT}:/tool:ro" in " ".join(command) and "--memory=8g" in command
 
 
+@pytest.mark.parametrize("speed, wrong", [(1.0078125, False), (0.56, True)])
+def test_an_openfoam_that_gets_channel_flow_wrong_is_refused(monkeypatch, speed, wrong):
+    def run(command, **_options):
+        case = Path(next(part for part in command if part.endswith(":/case"))[:-len(":/case")])
+        assert (case / "system/blockMeshDict").is_file()
+        (case / "3000").mkdir(exist_ok=True)
+        rows = "\n".join([f"({speed} {speed} {speed})"] * 768)
+        (case / "3000/U").write_text(f"internalField nonuniform List<vector>\n768\n(\n{rows}\n)\n;\n")
+        return builder.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(builder.subprocess, "run", run)
+    assert ("incorrectly" in builder.flow_error("podman", "fedora:44", ROOT)) == wrong
+
+
 def test_a_stopped_build_continues_without_repeating_finished_commands(tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "needed_sources", lambda tool: [])
     count = tmp_path / "count"

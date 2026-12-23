@@ -12,6 +12,12 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__linux__)
+#include "platform/desktop_launch.h"
+#include "platform/message_window.h"
+#include "ui/anim.h"
+
+#include <chrono>
 #endif
 
 namespace core::payload_gate {
@@ -25,6 +31,9 @@ struct State {
     bool armed = false;
     bool started = false;
     bool passed = false;
+    std::thread::id mainThread;
+    std::string refusal;  // Linux: what the main thread is to show before it ends the process
+    bool refusalTaken = false;
 };
 
 // Never destroyed: the verifying thread is detached and every native exit is a hard exit.
@@ -33,20 +42,41 @@ State& state() {
     return *s;
 }
 
+#if defined(_WIN32) || defined(__linux__)
+std::string refusalText(const char* repair, const std::string& why) {
+    return std::string("Chudware cannot start because its installed files are damaged or incomplete.\n\n") +
+           repair + "\n\nDetails: " + why;
+}
+#endif
+
 #ifdef _WIN32
 // The window may already be on screen when the refusal comes, and a GUI launch has no
 // console to read it from. require() never returns after a failure, so nothing from the
 // payload starts while the dialog is open.
 void explainRefusal(const std::string& why) {
-    const std::string text =
-        "Chudware cannot start because its installed files are damaged or incomplete.\n\n"
-        "Reinstall Chudware to repair it.\n\nDetails: " + why;
+    const std::string text = refusalText("Reinstall Chudware to repair it.", why);
     std::wstring wide(text.size() + 1, L'\0');
     const int n = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(),
                                       static_cast<int>(wide.size()));
     if (n <= 0) return;
     MessageBoxW(nullptr, wide.c_str(), L"Chudware cannot start",
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+#elif defined(__linux__)
+// A launch from the menu has no terminal, and a window belongs to the main thread. That one
+// takes the text in its next frame, or in require(). Returns when it is too busy to.
+void explainRefusal(State& s, const std::string& why) {
+    std::unique_lock<std::mutex> lock(s.mutex);
+    const std::string executable = s.executable.string();
+    const bool appImage = platform::guiInstallPath(executable) != executable;
+    s.refusal = refusalText(appImage ? "Download the AppImage again to repair it."
+                                     : "Reinstall the Chudware package to repair it.", why);
+    lock.unlock();
+    s.passedCv.notify_all();
+    ui::anim::wakeLoop();
+    lock.lock();
+    if (s.passedCv.wait_for(lock, std::chrono::seconds(10), [&s] { return s.refusalTaken; }))
+        s.passedCv.wait(lock, [] { return false; });  // the main thread ends the process
 }
 #endif
 
@@ -57,6 +87,7 @@ void arm(const std::filesystem::path& executable, bool tellUser) {
     std::lock_guard<std::mutex> lock(s.mutex);
     s.executable = executable;
     s.tellUser = tellUser;
+    s.mainThread = std::this_thread::get_id();
     s.armed = true;
 }
 
@@ -90,6 +121,10 @@ void start() {
             if (tellUser)
                 explainRefusal(std::string(chudware::security::integrityReasonName(
                                    verified.reason)) + ": " + verified.detail);
+#elif defined(__linux__)
+            if (tellUser)
+                explainRefusal(s, std::string(chudware::security::integrityReasonName(
+                                      verified.reason)) + ": " + verified.detail);
 #else
             (void)tellUser;
 #endif
@@ -120,7 +155,26 @@ void require() {
     start();
     State& s = state();
     std::unique_lock<std::mutex> lock(s.mutex);
-    s.passedCv.wait(lock, [&s] { return !s.armed || s.passed; });
+    const bool main = std::this_thread::get_id() == s.mainThread;
+    s.passedCv.wait(lock, [&s, main] {
+        return !s.armed || s.passed || (main && !s.refusal.empty());
+    });
+    lock.unlock();
+    showRefusal();
+}
+
+void showRefusal() {
+#ifdef __linux__
+    State& s = state();
+    std::unique_lock<std::mutex> lock(s.mutex);
+    if (s.refusal.empty() || std::this_thread::get_id() != s.mainThread) return;
+    s.refusalTaken = true;
+    const std::string text = s.refusal;
+    lock.unlock();
+    s.passedCv.notify_all();
+    platform::showMessageWindow("Chudware cannot start", text);
+    std::_Exit(chudware::security::kIntegrityFailureExitCode);
+#endif
 }
 
 }  // namespace core::payload_gate

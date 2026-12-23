@@ -484,6 +484,9 @@ def daemon_socket_alive(hostd_bin: Optional[Path] = None) -> bool:
 # losers) get reaped instead of lingering as zombies in this process — 12 such
 # zombies were observed parented to MCP servers (2026-07-11 perf audit).
 _SPAWNED: list = []
+# The hostd this process last started per endpoint, so a later connect waits for one that is
+# still checking its files instead of starting another on the same disk.
+_SPAWNED_AT: dict = {}
 
 
 def _reap_spawned() -> None:
@@ -626,15 +629,15 @@ class DaemonClient:
     SPAWN_COOLDOWN_S = 5.0
     SPAWN_COOLDOWN_MAX_S = 60.0
     # How long a live spawned daemon may take to bind its endpoint before the rendezvous
-    # counts as broken. On Windows the startup payload integrity check hashes every
-    # executable/library (~800 MB) under Defender's on-read scan BEFORE the pipe binds:
+    # counts as broken. The startup payload integrity check hashes every executable/library
+    # (~800 MB) BEFORE the endpoint binds, on Windows under Defender's on-read scan:
     # measured 5.8-6.4 s cold on the dev box (2026-11-13), so the old 5 s bound failed
     # every cold spawn ("hostd rendezvous broken", then a spawn cooldown) — the
     # "chudware-hostd failed to start" errors the HERC rover agents hit. The first start
     # after an install scans every file for the first time: 68-85 s on the dev box with
     # three engines starting at once (2026-12-21), so 25 s failed the first agent turn.
-    SPAWN_BIND_GRACE_S = 150.0 if sys.platform == "win32" else 5.0
-    CONNECT_BUDGET_S = 160.0 if sys.platform == "win32" else 15.0
+    SPAWN_BIND_GRACE_S = 150.0
+    CONNECT_BUDGET_S = 160.0
     # The kind this connection's hello declares. hostd fixes a connection's kind at its
     # first hello, so a test that stands in for another client sets it before connect().
     client_kind = "mcp"
@@ -692,7 +695,11 @@ class DaemonClient:
             pass
         deadline = time.monotonic() + budget_s
         backoff = 0.05
-        child = None
+        child = _SPAWNED_AT.get(self._sock_path)
+        if child is not None and child.poll() is not None:
+            child = None
+        earlier = child is not None
+        child_spawned_at = time.monotonic()
         child_gone_at = 0.0
         spawn_tried = False
         payload_refused = False
@@ -721,6 +728,8 @@ class DaemonClient:
                 except OSError as e:
                     if not spawn:
                         raise DaemonError(f"hostd not running ({e})") from e
+                    if earlier and child.poll() is not None:
+                        child, earlier = None, False  # it ended: start a new one
                     if child is None:
                         # Spawn gate. call() re-enters connect(spawn=True) for EVERY
                         # RPC whose socket is None, and the budget/backoff in this
@@ -745,15 +754,14 @@ class DaemonClient:
                             child = _spawn_hostd_detached(hostd)
                         except OSError as se:
                             raise DaemonError(f"cannot spawn {hostd}: {se}") from se
+                        _SPAWNED_AT[self._sock_path] = child
                         child_spawned_at = time.monotonic()
                     else:
                         # Broken-rendezvous fast-fail (observed in the wild: a daemon
-                        # holds the singleton flock but serves no socket). Two shapes:
-                        # our spawn EXITED (lost the flock race) and the incumbent's
-                        # socket still refuses after a 2 s grace, or our spawn is
-                        # ALIVE but stuck waiting on the flock — a healthy cold spawn
-                        # binds its socket within SPAWN_BIND_GRACE_S (bind precedes
-                        # OCCT load, but not the payload integrity check).
+                        # holds the singleton lock but serves no endpoint): our spawn
+                        # EXITED (lost the lock race) and the incumbent's endpoint still
+                        # refuses after a 2 s grace. A live spawn is not that: a loser
+                        # exits within 5 s, so it is still checking its files.
                         now = time.monotonic()
                         exited = child.poll() is not None
                         if exited and child.returncode == HOSTD_INTEGRITY_FAILURE_EXIT:
@@ -768,16 +776,14 @@ class DaemonClient:
                             child_gone_at = now
                         still_starting = (not exited
                                           and now - child_spawned_at > self.SPAWN_BIND_GRACE_S)
-                        if still_starting and sys.platform == "win32":
-                            # A Windows hostd that loses the singleton race exits at once, so
-                            # a live child is not wedged: it is still checking its files.
+                        if still_starting:
                             raise DaemonError(
                                 f"chudware-hostd is still starting after "
                                 f"{now - child_spawned_at:.0f}s ({e}). The first start after an "
-                                "install or update checks every program file and can take "
+                                "install or update checks its program files and can take "
                                 "minutes. Nothing is broken: wait a minute, then retry."
                             ) from e
-                        if (exited and now - child_gone_at > 2.0) or still_starting:
+                        if exited and now - child_gone_at > 2.0:
                             raise DaemonError(
                                 "hostd rendezvous broken: a daemon holds the singleton "
                                 f"lock but its socket is unreachable ({e}). It is wedged "

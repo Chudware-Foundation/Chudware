@@ -53,6 +53,7 @@
 #include "payload_gate.h"
 #include "../mesh.h"
 #include "../renderer.h"
+#include "../ui/sim_manager.h"  // clearResultOverlay on a document change
 
 #include "../render/aicm_loader.h"
 #include "../render/id_pass.h"
@@ -2132,6 +2133,12 @@ bool AppState::pollWorkerStartup() {
     workerBootPending = false;
     workerStarted = result.started;
     werr = std::move(result.workerError);
+    if (engine::daemonUnavailable()) {
+        toast(ui::ToastLevel::Warn,
+              "The Copilot and this window are not using the same engine. Restart Chudware.");
+        addLog("[daemon] the shared engine did not start in time; this window uses its own. "
+               "Restart Chudware to see the Copilot's documents here.");
+    }
     if (workerStarted) {
         status = "Ready.";
         statusKind = 0;
@@ -3009,6 +3016,7 @@ void AppState::unloadDocMesh() {
 }
 
 void AppState::clearViewportForNewDoc() {
+    if (simManager) simManager->clearResultOverlay(*this);  // as in restoreDocState
     ++meshGen_;
     committedMeshDocId.clear();
     committedMeshRevision = -1;
@@ -3123,6 +3131,9 @@ void AppState::captureDocState(DocSession& s) {
 // (selItems / hover / pickStatus) is intentionally left on `s` and restored by switchToTab AFTER
 // loadDocMesh — loadDocMesh clears the live selection, so restoring it earlier would be wiped.
 void AppState::restoreDocState(DocSession& s) {
+    // The result view (colours, legend, value label, deformed shape) is global viewport state: take
+    // it down so the leaving document's result never stands beside the entering document's part.
+    if (simManager) simManager->clearResultOverlay(*this);
     bodyVisible  = std::move(s.bodyVisible);
     docBodyIds   = std::move(s.docBodyIds);
     componentHiddenOverrides = std::move(s.componentHiddenOverrides);

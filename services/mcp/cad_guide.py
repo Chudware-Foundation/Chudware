@@ -226,7 +226,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
-  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  as a mechanism, and so is a part that can slide or turn: contact.load_path.
+  unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
+  they alone hold and unsupported_along_load the part of it along the load (warned above
+  0.05 or 0.005, refused above 0.10 or 0.01). Press the part onto the faces it rests on, or fix the
+  direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
   Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
@@ -1853,7 +1857,8 @@ DELIVERABLES (export_drawing)
   - add_chamfer_dimension accepts a chamfer edge SID or sheet anchor, with optional feature_ref;
     symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
-    Dimensions whose anchors cannot be re-resolved are stale and must be reattached.
+    Annotations stay on their model edge whatever covers it, and follow a moved component.
+    Those whose anchors cannot be re-resolved are stale and must be reattached.
     To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,
     except credential/key destinations, including companions.
@@ -3124,7 +3129,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  describe_results([doc_id], [study_name])\n"
             "    Narrates the latest (or named) FEA/CFD study on a part: max von Mises stress,\n"
             "    max displacement, factor of safety, margin vs yield, the fixed/loaded faces\n"
-            "    named by sid, modal frequencies, and mesh convergence caveat.\n"
+            "    named by sid, modal frequencies, and mesh convergence caveat. Solver warnings\n"
+            "    saved with the study come first: repeat them with the numbers.\n"
             "    Use INSTEAD of dumping run_fea_static / run_fea_modal JSON.\n"
             "    Returns a graceful 'no results attached' message when no study exists.\n\n"
             "  describe_assembly([doc_id])\n"

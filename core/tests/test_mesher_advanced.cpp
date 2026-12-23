@@ -683,6 +683,8 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     SUBCASE("a 3 GiB study budget is admitted on the mesh's own factor or refused") {
         limited = true;
     }
+    bool off_seat = false;
+    SUBCASE("a plate pushed off its seat is refused, not answered") { off_seat = true; }
     SUBCASE("an 8 GiB study budget delivers the interface") {}
     // Pin a DIRECT solver: ambient ICCG would bypass the direct-memory admission.
     // The limited study keeps the full bore, so it runs the factorization this build
@@ -747,12 +749,14 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
                 fix.push_back({bore_x + dx, y, pin_z + dz});
             }
     // Load: pull the plate up over the pin, so the bottom of the bore bears on the seat
-    // it already touches. Pushed down instead, the plate leaves that seat for the top of
-    // the bore, 0.7 mm away and so outside max_gap_mm, and off to one side nothing on a
-    // frictionless pin stops it turning: whether such a study settles is chance.
-    const json load = plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
+    // it already touches. Pushed down at its far end instead, the plate leaves that seat
+    // for the top of the bore, 0.7 mm away and so outside max_gap_mm, and nothing on a
+    // frictionless pin stops it turning: that study must be refused.
+    const json load =
+        off_seat ? plane_grid_z(plate_x - 10.0, plate_x, 0.0, wall, plate_z)
+                 : plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
     const double requested = 0.35, force = 250.0 * wall;
-    json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/-force);
+    json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/off_seat ? force : -force);
     study["contact"] = json{{"enabled", true},
                             {"max_gap_mm", 0.4},
                             {"max_iterations", 25},
@@ -785,6 +789,16 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     MESSAGE("bore contract: compact_scalar=" << compact
             << ", wall " << secs << " s, notes "
             << r.value("notes", json::array()).dump());
+    if (off_seat) {
+        REQUIRE_FALSE(r.value("ok", true));
+        CHECK_FALSE(r.contains("summary"));
+        // Whether the active set settles is chance; neither outcome may pass as an answer.
+        const std::string error = r.value("error", "");
+        CHECK_MESSAGE((error.find("not held against this load") != std::string::npos ||
+                       error.find("active set did not settle") != std::string::npos),
+                      error);
+        return;
+    }
     if (limited) {
         // The solid-calibrated element model does not fit 3 GiB. The study is delivered by
         // the 8 GiB study's direct solve when the factor this mesh's own graph fills does
