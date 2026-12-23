@@ -5232,7 +5232,9 @@ static nlohmann::json fea_run_static_impl(
                            {"carried_n", round_nd(contact_resolution.carried_load_n, 4)},
                            {"fraction", round_nd(contact_resolution.load_fraction, 6)},
                            {"unsupported_fraction",
-                            round_nd(contact_resolution.unsupported_fraction, 6)},
+                            round_nd(contact_resolution.unsupported.total, 6)},
+                           {"unsupported_along_load",
+                            round_nd(contact_resolution.unsupported.along_load, 6)},
                            {"note", contact_resolution.load_path_note}}},
                      {"pairs", json::array()}};
         body["penalty_stiffness_range_n_per_mm"] = json::array();
@@ -5307,12 +5309,15 @@ static nlohmann::json fea_run_static_impl(
             const auto body = [&](int component) { return bonded.count(component) ? -1 : component; };
             for (int nid : roller_nodes)
                 on_roller.insert(body(contact_set.component[static_cast<size_t>(nid)]));
-            std::map<int, std::array<double, 3>> left;
+            std::map<int, std::array<double, 3>> left, load;
             double loads = 0.0;  // summed node by node, so opposed loads do not cancel
             for (size_t i = 0; i < n_comp && i * 3 + 2 < nodal_forces.size(); ++i) {
                 if (held.count(contact_set.component[i]) == 0) continue;
-                auto& sum = left[body(contact_set.component[i])];
-                for (size_t d = 0; d < 3; ++d) sum[d] += nodal_forces[i * 3 + d];
+                const int id = body(contact_set.component[i]);
+                for (size_t d = 0; d < 3; ++d) {
+                    left[id][d] += nodal_forces[i * 3 + d];
+                    load[id][d] += nodal_forces[i * 3 + d];
+                }
                 loads += std::hypot(nodal_forces[i * 3], nodal_forces[i * 3 + 1],
                                     nodal_forces[i * 3 + 2]);
             }
@@ -5324,13 +5329,21 @@ static nlohmann::json fea_run_static_impl(
                     for (size_t d = 0; d < 3; ++d) sum[d] += side == 0 ? -g.force_n[d] : g.force_n[d];
                 }
             }
-            double unbalanced = 0.0;
-            for (const auto& [id, sum] : left)
-                if (on_roller.count(id) == 0)
-                    unbalanced = std::max(unbalanced, std::hypot(sum[0], sum[1], sum[2]));
+            ContactUnsupported unsupported;
+            for (const auto& [id, sum] : left) {
+                if (on_roller.count(id) != 0 || !(loads > kLoadPathMinAppliedN)) continue;
+                const auto& f = load[id];
+                const double net = std::hypot(f[0], f[1], f[2]);
+                unsupported.total =
+                    std::max(unsupported.total, std::hypot(sum[0], sum[1], sum[2]) / loads);
+                if (net > kLoadPathMinAppliedN)
+                    unsupported.along_load = std::max(
+                        unsupported.along_load,
+                        std::abs(sum[0] * f[0] + sum[1] * f[1] + sum[2] * f[2]) / net / loads);
+            }
             fea_contact_resolution_load_path(
                 contact_resolution, applied_n, total_force, !held_by_contact_only.empty(),
-                loads > kLoadPathMinAppliedN ? unbalanced / loads : 0.0);
+                unsupported);
         } else {  // the bolts share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
             contact_resolution.carried_load_n = total_force;
@@ -5824,7 +5837,8 @@ static nlohmann::json fea_run_static_impl(
         const double ratio = measurable ? r.max_disp_mm / bbox_diag : 0.0;
         const bool implausible = measurable && ratio > 1.0;
         const bool unheld =
-            contact_resolution.unsupported_fraction > kWarnUnsupportedFraction;
+            contact_resolution.unsupported.total > kWarnUnsupported.total ||
+            contact_resolution.unsupported.along_load > kWarnUnsupported.along_load;
         out["plausibility"] =
             json{{"max_disp_over_bbox_diag",
                   measurable ? json(round_nd(ratio, 6)) : json(nullptr)},

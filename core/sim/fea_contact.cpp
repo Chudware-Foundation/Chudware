@@ -960,7 +960,7 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
                                       bool held_by_contact_only,
-                                      double unsupported_fraction) {
+                                      const ContactUnsupported& unsupported) {
     resolution.applied_load_n = applied_load_n;
     resolution.carried_load_n = carried_load_n;
     resolution.load_fraction = 0.0;
@@ -1000,31 +1000,23 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         return;
     }
     resolution.load_fraction = carried_load_n / applied_load_n;
-    resolution.unsupported_fraction = unsupported_fraction;
-    const bool held = unsupported_fraction <= kMaxUnsupportedFraction;
+    resolution.unsupported = unsupported;
+    const auto over = [&](const ContactUnsupported& limit) {
+        return unsupported.total > limit.total || unsupported.along_load > limit.along_load;
+    };
+    const bool held = !over(kMaxUnsupported);
     resolution.contact_carries_load = held && resolution.load_fraction >= kMinLoadFraction;
-    if (resolution.contact_carries_load && unsupported_fraction <= kWarnUnsupportedFraction) return;
-    if (resolution.contact_carries_load) {
-        std::snprintf(
-            text, sizeof(text),
-            "the contact pushes leave %.3g %% of the applied load unbalanced on a body held "
-            "only by contact (sound studies stay under %.0f %%), so it may be sliding and its "
-            "displacement and stress are doubtful. Check that the load presses it onto the "
-            "faces it rests on, refine interface_size_mm, or fix the direction it can slide in",
-            100.0 * unsupported_fraction, 100.0 * kWarnUnsupportedFraction);
-        resolution.load_path_note = text;
-        resolution.pressure_reliable = false;
-        return;
-    }
-    if (!held) std::snprintf(
+    if (resolution.contact_carries_load && !over(kWarnUnsupported)) return;
+    if (!held || resolution.contact_carries_load) std::snprintf(
         text, sizeof(text),
-        "a body held only by contact is not held against this load: the contact pushes "
-        "leave %.3g %% of the applied load unbalanced (limit %.0f %%), so without "
-        "friction it slides or turns and its displacement and stress mean nothing. "
-        "Check that the load presses the body onto the faces it rests on, and that "
-        "max_gap_mm reaches the face it moves toward. Otherwise fix the direction it "
-        "can slide in, or bond the interface if friction or a fastener really holds it",
-        100.0 * unsupported_fraction, 100.0 * kMaxUnsupportedFraction);
+        "a body held only by contact %s held against this load: the contact pushes leave "
+        "%.3g %% of it unbalanced (%.3g %% along the load itself), so without friction the "
+        "body slides or turns and its displacement and stress %s. Press it onto the faces it "
+        "rests on, or raise max_gap_mm to reach the face it moves toward. If something else "
+        "holds it in the real assembly, model that: bolts=[...], a fixture, or a bonded "
+        "interface. Friction is not modelled",
+        held ? "may not be" : "is not", 100.0 * unsupported.total,
+        100.0 * unsupported.along_load, held ? "are doubtful" : "mean nothing");
     else std::snprintf(
         text, sizeof(text),
         "the contact did not carry the load: %.4g N of the %.4g N applied to the "
@@ -1039,7 +1031,7 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         100.0 * kMinLoadFraction);
     resolution.load_path_note = text;
     resolution.pressure_reliable = false;
-    if (resolution.resolved) {
+    if (resolution.resolved && !resolution.contact_carries_load) {
         resolution.reason = resolution.load_path_note;
         resolution.resolved = false;
     }

@@ -224,7 +224,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
   as a mechanism, and so is a part that can slide or turn: contact.load_path.
   unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
-  they alone hold (warned above 0.02, refused above 0.04). Press the part onto the faces it rests on, or fix the
+  they alone hold and unsupported_along_load the part of it along the load (warned above
+  0.05 or 0.005, refused above 0.10 or 0.01). Press the part onto the faces it rests on, or fix the
   direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.

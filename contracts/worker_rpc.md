@@ -4442,11 +4442,12 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 Contact is frictionless, so on a body it alone holds the contact pushes must balance the
 applied load. Every contact packet carries `contact.load_path.unsupported_fraction`: the
 largest force they leave unbalanced on such a body, over the summed nodal loads on those
-bodies. Bodies bonded together count as one. It is 0 for studies with `bolts`, for bodies on
+bodies. `contact.load_path.unsupported_along_load` is the part of it along that body's own
+load. Bodies bonded together count as one. Both are 0 for studies with `bolts`, for bodies on
 rollers, and when every body is grounded, since other supports carry load there.
 
-Above 0.02 the result carries a warning starting with `contact_unheld:`,
+Above 0.05 in all, or 0.005 along the load, the result carries a warning starting with `contact_unheld:`,
 `plausibility.flag` is `"suspect"` and `contact_pressure_reliable` is false.
 
-Above 0.04 the study returns `ok:false`. The error gives the share, `contact` keeps the full
+Above 0.10 in all, or 0.01 along the load, the study returns `ok:false`. The error gives both, `contact` keeps the full
 evidence, and `contact_carries_load` and `contact_pressure_reliable` are false.

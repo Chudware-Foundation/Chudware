@@ -305,6 +305,25 @@ def test_bonded_plate_bushing_and_contact_pin_transmit_bearing_load(tools, tmp_p
     assert material["per_body"]["3"]["material_id"] != material["per_body"]["1"]["material_id"]
 
 
+@pytest.mark.parametrize("sizes", [
+    {"mesh_size_mm": 10.0},  # far coarser than advised
+    {"mesh_size_mm": 4.0, "interface_size_mm": 1.0, "min_size_mm": 0.5},
+], ids=["coarse", "fine"])
+def test_a_pin_levered_in_its_bushing_is_not_called_loose(tools, sizes):
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"],
+        load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+        interfaces={"bonded": [[1, 2]], "contact": [[2, 3]], "default": "free"},
+        bond_gap_mm=0.05, max_gap_mm=0.4, max_iterations=100,
+        doc_id=_plate_bushing_pin(tools, "contact_live_levered_pin"), **sizes)))
+    assert out.get("ok"), json.dumps(out)
+    path = out["contact"]["load_path"]
+    # The facets of the bore push the pin along its axis, never along the load.
+    assert path["unsupported_along_load"] < 0.005, path
+    assert out["plausibility"]["flag"] == "ok", out["plausibility"]
+    assert "contact_unheld" not in json.dumps(out.get("warnings") or []), out["warnings"]
+
+
 def test_deferred_unmatched_interface_refusal_keeps_diagnostics(tools):
     from services.mcp.cad_sim_tools import _build_contact_study
     from services.sim import jobs

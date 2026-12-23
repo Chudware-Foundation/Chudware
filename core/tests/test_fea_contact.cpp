@@ -1264,7 +1264,7 @@ TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
     REQUIRE(flat["ok"] == true);
     CHECK(flat["plausibility"]["flag"] == "ok");
     CHECK(flat["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
-    const json slight = rest_on(1.7);  // sin = 3.0 %: answered, with a warning
+    const json slight = rest_on(4.0);  // sin = 7.0 %: answered, with a warning
     INFO(slight.dump());
     REQUIRE(slight["ok"] == true);
     CHECK(slight["plausibility"]["flag"] == "suspect");
@@ -1379,7 +1379,7 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     chudware::sim::fea_contact_resolution_after_solve(
         loose, held_rep.active_pairs, 0.88 * F, held_rep.groups[0].contact_area_mm2);
     chudware::sim::fea_contact_resolution_load_path(loose, F, 0.88 * F,
-                                                    /*held_by_contact_only=*/true, 0.12);
+                                                    /*held_by_contact_only=*/true, {0.12, 0.12});
     CHECK(loose.load_fraction > chudware::sim::kMinLoadFraction);
     CHECK_FALSE(loose.contact_carries_load);
     CHECK_FALSE(loose.pressure_reliable);
@@ -1388,10 +1388,16 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     chudware::sim::ContactResolution doubtful = res;
     chudware::sim::fea_contact_resolution_after_solve(
         doubtful, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
-    chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, 0.03);
+    chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, {0.06, 0.0});
     CHECK(doubtful.resolved);
     CHECK_FALSE(doubtful.pressure_reliable);
     CHECK(doubtful.load_path_note.find("doubtful") != std::string::npos);
+    chudware::sim::ContactResolution levered = res;  // a pin held only by its bore
+    chudware::sim::fea_contact_resolution_after_solve(
+        levered, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(levered, F, F, true, {0.03, 0.001});
+    CHECK(levered.pressure_reliable);
+    CHECK(levered.load_path_note.empty());
 
     std::printf("(j) seated pad: pad held by contact -> %.1f N of %.0f N crosses "
                 "(fraction %.3f, %d active pairs) reliable=%d; both bodies grounded "
