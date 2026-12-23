@@ -861,7 +861,7 @@ def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
     if isinstance(fea_result, dict):
         summ = fea_result.get("summary") or fea_result
         detail = {k: summ.get(k) for k in
-                  ("max_von_mises_mpa", "max_disp_mm", "min_fos") if k in summ}
+                  ("max_von_mises_mpa", "max_disp_mm", "min_fos", "fos_note", "draft") if k in summ}
         detail.update(loose_elements.marks(summ))
         if detail:
             advisories = [{"name": "fea_static_summary", "detail": detail}]

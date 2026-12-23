@@ -49,6 +49,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   hang on the part by their corners only; stress and movement there can be false. Read
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
   quote both, or re-solve finer. A real peak in a sharp corner is never marked this way.
+  When one of several picked faces lies wholly on such elements the numbers stay, but fos_note
+  names the face and there is no min_fos, life or verdict: re-solve finer before quoting any.
+  part_not_held refuses a movement above ten times the part's own size: fix the body it names.
+  Between one and ten times min_fos is null with fos_note, and fatigue gives no life: quote no
+  margin or verdict, and find out why the part moves so far.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.

@@ -182,6 +182,7 @@ struct ThermalFrame {
 struct ThermalTransientResult {
     std::vector<ThermalFrame> frames;  // requested frames + the final step, ascending time
     std::vector<double> envelope_max;  // per-node max temperature over the WHOLE run
+    std::vector<double> envelope_min;  // per-node min temperature over the whole run
                                        // (including the initial condition)
     double max_temp = 0.0;       // global max over the run (max of envelope_max)
     double max_temp_time = 0.0;  // step time at which the global max was first reached

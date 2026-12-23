@@ -1610,6 +1610,13 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
     return sm["theories"].contains(key) ? sm["theories"][key].value("sa_eq_mpa", 0.0) : 0.0;
   };
   int m = (s.fatigueMethod < 0 || s.fatigueMethod > 4) ? 0 : s.fatigueMethod;
+  if (const std::string noLife = loosenote::noSafetyFactor(sm); !noLife.empty()) {
+    std::vector<kit::KeyValueItem> rows;
+    for (int t = 0; t < 5; ++t)
+      rows.push_back({kTheoryNames[t], kit::fmtQuantity(saEq(t) * k, su)});
+    kit::keyValueCard("ftheory", "Equivalent alternating stress", nullptr, rows);
+    return;
+  }
 
   // ---- confidence: re-bands life live with no re-solve ----
   if (kit::cardBegin("confidence", "Confidence", nullptr)) {

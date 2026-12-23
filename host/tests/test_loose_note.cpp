@@ -30,5 +30,13 @@ int main() {
     CHECK(std::string(ln::fieldKey("von_mises").key) == "max_von_mises_raw_mpa");
     CHECK(ln::fieldKey("max_shear").factor == 0.5 && ln::fieldKey("disp_x").factor == 0.0);
     CHECK(!ln::affected(summary, ln::fieldKey("mode_1").key));
+    // Legend and panel quote one number for the rest of the part, also when only the legend's own
+    // peak, which includes the fixtures, is on a loose element.
+    CHECK(*ln::legendElsewhere(summary, "von_mises") == 9.572 && !ln::legendElsewhere(summary, "fos"));
+    CHECK(*ln::legendElsewhere(summary, "displacement_mag") == 0.0064);
+    // A part that moves more than its own size has a reason instead of a safety factor.
+    CHECK(ln::noSafetyFactor({{"min_fos", nullptr}, {"fos_note", "Not valid: x"}}) == "Not valid: x");
+    CHECK(ln::noSafetyFactor(summary).empty() && ln::noSafetyFactor(json(3)).empty());
+    CHECK(ln::noSafetyFactor({{"min_fos", 15.0}, {"fos_note", "15 or more"}}).empty());
     return 0;
 }

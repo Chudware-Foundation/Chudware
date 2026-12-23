@@ -105,7 +105,8 @@ void SimManager::applyResultField(AppState &st, Study &s) {
   if (s.type == StudyType::Static && !supports(kStaticFields))
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
-    st.activeScalarField = "fatigue_fos";
+    st.activeScalarField = loosenote::noSafetyFactor(s.resultSummary).empty() ? "fatigue_fos"
+                                                                              : "von_mises";
   else if ((s.type == StudyType::Modal || s.type == StudyType::Buckling) &&
            (!shapeModeOf(st.activeScalarField) ||
             st.activeScalarField !=
@@ -228,8 +229,11 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
   const bool fatigueLoose = s.type == StudyType::Fatigue &&
                             loosenote::affected(resultSummary, "crit_sigma_a");
   if (fatigueLoose || loosenote::affected(resultSummary, loose.key)) {
-    std::string note = std::string(lowest ? "Lowest" : "Highest") + " value is on a loose element";
-    std::optional<double> rest = loosenote::elsewhere(resultSummary, loose.key);
+    std::string note = std::string(lowest ? "Lowest" : "Highest") + ": on a loose element";
+    std::optional<double> rest =
+        st.activeScalarField == "temperature"
+            ? loosenote::elsewhere(resultSummary, loose.key)
+            : loosenote::legendElsewhere(resultSummary, st.activeScalarField);
     if (fatigueLoose) {
       loose.factor = 0.0;
       if (st.activeScalarField == "fatigue_fos") {
@@ -242,7 +246,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
       }
     }
     if (rest && loose.factor > 0.0)
-      note += ". Elsewhere: " + kit::fmtQuantity(*rest * loose.factor * fromSI, unit.c_str(), 4);
+      note += "\nElsewhere: " + kit::fmtQuantity(*rest * loose.factor * fromSI, unit.c_str(), 4);
     st.legendNote += (st.legendNote.empty() ? "" : "\n") + note;
     if (extreme_.present) extreme_.text += " (loose element)";
   }
@@ -1017,11 +1021,13 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (fosLoose && !fosRest)
           verdict = "No verdict: the whole part lies on or beside loose elements of the mesh.";
       }
+      if (const std::string noFos = loosenote::noSafetyFactor(sm); !noFos.empty()) {
+        status = kit::Status::Failed;
+        chips.push_back({"Min FoS", "Not valid", kit::Tone::Err,
+                         "The note below says why. Solve again with that corrected."});
+        verdict = noFos + ". No verdict can be given.";
+      }
       const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
-      if (peakLoose)
-        if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
-          chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
-                           kit::Tone::Neutral, kLooseTip});
       chips.push_back({peakLoose ? "Peak stress, on a loose element" : "Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
                        vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
@@ -1032,6 +1038,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                              "color legend and 'Peak incl. fixtures' include those "
                              "nodes, so they read higher."
                            : "Highest von Mises stress in the part."});
+      if (peakLoose)
+        if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
+          chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
+                           kit::Tone::Neutral, kLooseTip});
       if (!s.adaptPasses.empty())
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
@@ -1056,11 +1066,18 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       const double SeD =
           reliability_ke(s.fatigueReliability) * num("se_corrected_mpa", 0.0);
       const double Sut = num("sut_mpa", 0.0);
+      const std::string noLife = loosenote::noSafetyFactor(sm);
+      if (!noLife.empty()) {
+        status = kit::Status::Failed;
+        chips.push_back({"Fatigue FoS and life", "Not valid", kit::Tone::Err,
+                         "The note below says why. Solve again with that corrected."});
+        verdict = noLife + ". No life can be given.";
+      }
       double saeq = 0.0;
       const auto &th = sm["theories"];
       if (th.contains(kTheoryKeys[m]) && th[kTheoryKeys[m]].is_object())
         finiteNumber(th[kTheoryKeys[m]], "sa_eq_mpa", saeq);
-      if (SeD > 0.0 && Sut > 0.0) {
+      if (noLife.empty() && SeD > 0.0 && Sut > 0.0) {
         const double ffos = saeq > 1e-9 ? SeD / saeq : 15.0;
         const double life = sn_life(saeq, SeD, Sut);
         const bool infinite = life >= 1e6;
@@ -1353,7 +1370,9 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       std::vector<int> idx;
       std::vector<const char *> labels;
       for (int i = 0; i < n; ++i)
-        if (!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) {
+        if (flow ? flowFieldPresent(s.flowFields, arr[i].chunk)
+                 : loosenote::noSafetyFactor(s.resultSummary).empty() ||
+                       !lowIsBad(arr[i].chunk)) {
           idx.push_back(i);
           labels.push_back(arr[i].label);
         }
@@ -1564,6 +1583,11 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
           chips.push_back({"Shown: mode " + std::to_string(shown), "factor " + kit::fmtValue(factor, 4)});
         verdict = buckles ? "Buckles before the applied load is reached."
                           : "Stable at the applied load.";
+        if (const std::string noVerdict = loosenote::noSafetyFactor(res); !noVerdict.empty()) {
+          status = kit::Status::Failed;
+          chips[0].tone = kit::Tone::Warn;
+          verdict = noVerdict + ". No verdict can be given.";
+        }
       }
     } else if (s.type == StudyType::Contact && haveRes) {
       double applied = 0.0, reaction = 0.0;

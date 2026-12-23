@@ -136,6 +136,8 @@ def _check_buckling_default(r: dict) -> bool:
     (the part does NOT buckle below the applied load)."""
     if not r.get("ok", False) or r.get("skipped"):
         return False
+    if r.get("fos_note"):  # a face hangs on loose mesh elements: a number, but no verdict
+        return False
     factor = r.get("critical_load_factor")
     return (isinstance(factor, (int, float)) and not isinstance(factor, bool)
             and math.isfinite(factor) and factor >= 1.0)

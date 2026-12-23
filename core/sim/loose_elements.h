@@ -30,11 +30,14 @@ nlohmann::json loose_elements_json(const LooseTets& loose, const std::vector<dou
 std::vector<std::uint8_t> loose_zone(const LooseTets& loose, const std::vector<int>& tets,
                                      int nodes_per_elem, std::size_t n_nodes);
 
-// Where the fixtures, loads and attached masses of a study land. `refusal` names the first one that rests on
-// loose elements only; `warnings` names those that rest on them in part. `nodes_of` resolves one
-// face selection to mesh nodes, as the study itself does.
+// Where the fixtures, loads and attached masses of a study land. `refusal`: all fixtures together,
+// or everything picked for one load, rest on loose elements only. `no_verdict`: one of several
+// faces does, so the solve goes ahead but its result gives no safety factor and no verdict; the
+// text names the face and the place. `warnings` holds that and the faces that rest on them in
+// part. `nodes_of` resolves one face selection to mesh nodes, as the study itself does.
 struct LooseSelections {
     std::string refusal;
+    std::string no_verdict;
     std::vector<std::string> warnings;
 };
 LooseSelections check_loose_selections(const nlohmann::json& study, const LooseTets& loose,

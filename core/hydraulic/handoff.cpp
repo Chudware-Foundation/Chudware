@@ -554,7 +554,7 @@ ojson verify_fea_envelope(const ojson& handoff, double tolerance_pct,
         const ojson summ_j = fea_result.value("summary", ojson(nullptr));
         const ojson summ = py_truthy(summ_j) ? summ_j : fea_result;
         ojson detail = ojson::object();
-        for (const char* k : {"max_von_mises_mpa", "max_disp_mm", "min_fos"}) {
+        for (const char* k : {"max_von_mises_mpa", "max_disp_mm", "min_fos", "fos_note", "draft"}) {
             if (summ.is_object() && summ.contains(k)) detail[k] = summ[k];
         }
         if (!detail.empty()) {

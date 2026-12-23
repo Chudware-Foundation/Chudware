@@ -14,7 +14,7 @@ import signal
 import time
 
 from . import sim_setup as _setup
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -2374,7 +2374,8 @@ def _collect_static(
             "doc_id": d,
             "error": "static solver reported success without a result summary.",
         }
-    needed = ("max_von_mises_mpa", "max_disp_mm", "min_fos")
+    no_fos = part_movement.no_safety_factor(summary)
+    needed = ("max_von_mises_mpa", "max_disp_mm") + (() if no_fos else ("min_fos",))
     try:
         values = {k: _finite_float(summary.get(k), f"summary.{k}") for k in needed}
         counts = {
@@ -2501,7 +2502,9 @@ def _collect_static(
         out.update(advisor_record)
     # min_fos saturates at 15 (core/sim/fea_static.cpp clamp_fos) — say so, otherwise a cap
     # is read as a computed margin.
-    if values["min_fos"] >= _FOS_CAP:
+    if no_fos:
+        out["fos_note"] = no_fos
+    elif values["min_fos"] >= _FOS_CAP:
         out["fos_note"] = (
             f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
             '"15 or more", never as exactly 15.'
@@ -2841,6 +2844,11 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "doc_id": d,
             "error": f"fatigue setup or post-processing failed: {exc}",
         }
+    if no_fos := part_movement.no_safety_factor(raw["summary"]):
+        for row in (life, *life["theories"].values()):
+            row.update(cycles=None, regime="not_valid", fos_endurance=None)
+        life.pop("loose_elements", None)
+        life["fos_note"] = no_fos
     life.update(
         {
             "ok": True,
@@ -2869,6 +2877,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "regime": life["regime"],
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
+                **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
                 **({"loose_elements": life["loose_elements"]} if "loose_elements" in life else {}),
             },
             **_solver_warnings(raw),
@@ -3999,6 +4008,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
     row["max_von_mises_mpa"] = summary.get("max_von_mises_mpa")
     row["max_disp_mm"] = summary.get("max_disp_mm")
     row["min_fos"] = summary.get("min_fos")
+    if no_fos := part_movement.no_safety_factor(summary):
+        row["fos_note"] = no_fos
     if out.get("study_id"):
         row["study_id"] = out["study_id"]
     # The ladder row is what a released packet quotes, and max_von_mises_mpa is a
@@ -4995,7 +5006,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         The scalar keeps its value and gets "<key>_note" beside it; loose_elements.elsewhere
         has the same scalar for the rest of the part and elsewhere_at_mm its place. Quote
         both, or solve with a smaller mesh_size_mm; never sign off a marked scalar alone.
-        A fixture or load that rests only on such elements is refused.
+        A study whose fixtures all rest only on such elements, or a load that does, is refused.
+        When one of several picked faces does, the numbers stay but every min_fos is null, with the
+        face and the place in fos_note: give no safety factor and no verdict.
 
         summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress at an ideal fully
         fixed constraint is a discretization singularity, so the summary reduction
@@ -5037,7 +5050,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         A mesh whose components do not ALL reach a fixture is REFUSED, not solved: an
         island free to translate and rotate has no unique answer, and the equilibrium
         residual cannot see it (a mechanism carries no load, so the residual is tiny
-        BECAUSE the model is broken). When plausibility.flag is "implausible" the peak
+        BECAUSE the model is broken). A movement above ten times the part's own size is
+        refused (code part_not_held: no stress, with the place that moves most). Between one
+        and ten times, min_fos and its variants are null with the reason in fos_note: give no
+        margin, verdict or life from such a result. When plausibility.flag is "implausible" the peak
         displacement exceeded the part's own bounding-box diagonal — the small-strain
         assumption is broken, "warnings" says so at the top level, and the numbers are
         diagnostics rather than a deflection.

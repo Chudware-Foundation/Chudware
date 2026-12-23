@@ -4567,15 +4567,36 @@ corners. They are held, but a force or support on them acts on a few points.
 - `mesh_quality.loose_elements`: `elements`, `groups` and `places_mm` (up to ten group middles).
   Absent when there are none. What counts as loose follows from how the elements are held, not
   from the stress.
-- A fixture, load or attached mass whose whole selection lies on loose elements is refused, in the
+- A study is refused when all its fixtures, or everything picked for one load, one attached mass
+  or one face held at a temperature, lie on loose elements only, in the
   static, contact, modal, buckling and thermal studies and those built on them. The error names it,
   counted from 1, and the place. One that touches them in part gives a warning. Entries with the
   same `selector` count as one selection.
+- When one of several faces lies on loose elements only, the study solves. The warning and
+  `summary.fos_note` (`fos_note` at the top level for `sim_run_buckling`) name the face and the
+  place. Every `min_fos*` is null, and `sim_run_fatigue` draws neither safety factor nor life.
 - `summary.loose_elements`, only when a summary value lies on a loose element or on one that
   touches it: `affected` (the keys), `at_mm`, `elsewhere` (the same values over the rest of the
   part, `null` when there is none) and `elsewhere_at_mm`. Each affected key also gets
   `<key>_note`. The value itself is unchanged. For `sim_run_fatigue` the keys are `crit_sigma_a`,
-  `crit_sigma_m` and `theories`. In `sim_run_thermal` the transient `min_temp_c` is not checked.
+  `crit_sigma_m` and `theories`.
+- Entries of `hot_spots` and `low_fos_regions` there carry `on_loose_element` true.
 - `material.body_summary.<body>.note` and `adapt.passes[].note` mark the same for one body and one
   adaptive pass.
 - The warnings start with `loose_elements:`.
+
+## Movement larger than the part (2026-12-23)
+
+The solves are linear and assume small movements. `plausibility.max_disp_over_bbox_diag` is the
+largest movement divided by the diagonal of the mesh.
+
+- Above 10 the study is refused: `ok` false, `code` `part_not_held`, no stress and no safety factor.
+  `plausibility.max_disp_at_mm` and the error give the place that moves most. Static, contact,
+  plastic, adaptive, fatigue, buckling and composite studies.
+- Above 1 and up to 10 a static result keeps its fields. `min_fos`, `min_fos_raw`,
+  `min_fos_tresca`, `min_fos_rankine` and each body's `min_fos`, where present, are null, `summary.fos_note` says
+  why, and `factor_of_safety`, `element_factor_of_safety` and `low_fos_regions` are absent. A
+  composite result has `verdict` `not_valid` with `limit_reached` and `safety_factor` null.
+  Fatigue and buckling are refused with `movement_too_large`, because a life or a load factor is
+  all they give. Buckling measures the movement at the critical load, not at the reference load.
+- 1 and below: unchanged.

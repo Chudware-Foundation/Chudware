@@ -1307,7 +1307,7 @@ ThermalTransientResult fea_thermal_transient(
     if (!opts.init_temps.empty()) T_full = opts.init_temps;
     for (int i = 0; i < n_nodes; ++i)
         if (is_fixed[i]) T_full[i] = pres_temp[i];
-    res.envelope_max = T_full;
+    res.envelope_max = res.envelope_min = T_full;
     double gmax = T_full[0], gmin = T_full[0], gmax_t = 0.0;
     for (double v : T_full) {
         gmax = std::max(gmax, v);
@@ -1497,6 +1497,7 @@ ThermalTransientResult fea_thermal_transient(
         for (int i = 0; i < n_nodes; ++i) {
             if (T_full[i] > res.envelope_max[i])
                 res.envelope_max[i] = T_full[i];
+            res.envelope_min[i] = std::min(res.envelope_min[i], T_full[i]);
             if (T_full[i] > gmax) {
                 gmax = T_full[i];
                 gmax_t = t_next;

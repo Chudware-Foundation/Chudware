@@ -1731,7 +1731,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult = nlohmann::json::object();
       for (const char *key : {"modes", "critical_load_factor", "critical_load_n",
                               "reference_load_n", "mesh_quality", "provenance",
-                              "vtu_path"})
+                              "fos_note", "vtu_path"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3) + " \xc2\xb7 critical load " +
@@ -1896,8 +1896,9 @@ void SimManager::drainSimClientJob(AppState &st) {
         if (!finiteNumber(s.resultSummary, "max_von_mises_mpa", vm) ||
             vm <= 0.0 ||
             !finiteNumber(s.resultSummary, "max_disp_mm", disp) ||
-            disp <= 0.0 || !finiteNumber(s.resultSummary, "min_fos", fos) ||
-            fos <= 0.0) {
+            disp <= 0.0 ||
+            (loosenote::noSafetyFactor(s.resultSummary).empty() &&
+             (!finiteNumber(s.resultSummary, "min_fos", fos) || fos <= 0.0))) {
           rejectResult(
               "static solver returned zero or non-finite response fields");
           return;
@@ -1935,7 +1936,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
-        if (loosenote::affected(sm, "crit_sigma_a")) {
+        if (const std::string noLife = loosenote::noSafetyFactor(sm); !noLife.empty()) {
+          s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 " + noLife;
+        } else if (loosenote::affected(sm, "crit_sigma_a")) {
           const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]);
           s.summary += " (on a loose mesh element" +
                        (rest && *rest > 1e-9 ? ", elsewhere FoS " + kit::fmtValue(SeD / *rest, 3)
@@ -1957,14 +1960,18 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary = "Max von Mises " + mpa(sm.value("max_von_mises_mpa", 0.0)) +
                     rest("max_von_mises_mpa", mpa) + " \xc2\xb7 max displacement " +
                     mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
-                    " \xc2\xb7 min FoS " + fosText(sm.value("min_fos", 0.0)) +
-                    rest("min_fos", fosText);
+                    " \xc2\xb7 min FoS ";
+        const std::string noFos = loosenote::noSafetyFactor(sm);
+        s.summary += noFos.empty() ? fosText(sm.value("min_fos", 0.0)) + rest("min_fos", fosText)
+                                   : noFos;
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
       showSolvedField(st, s, res,
                       s.type == StudyType::Modal     ? "mode_amplitude"
-                      : s.type == StudyType::Fatigue ? "fatigue_fos"
+                      : s.type == StudyType::Fatigue &&
+                              loosenote::noSafetyFactor(s.resultSummary).empty()
+                          ? "fatigue_fos"
                                                      : "von_mises",
                       uiActive);
     }

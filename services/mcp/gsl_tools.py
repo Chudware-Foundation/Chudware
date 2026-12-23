@@ -35,7 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1209,12 +1209,17 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         if spots:
             peak = spots[0]
             peak_fos = peak.get("factor_of_safety")
+            if part_movement.no_safety_factor(results):
+                peak_fos = "not valid"
             if peak_fos == 15:
                 peak_fos = "15 or more"
             lines.append(f'  Unmasked peak node: {peak.get("location_mm")} mm, '
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
                          f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '
                          'Face attribution is approximate.')
+            if peak.get("on_loose_element"):
+                lines.append('  Warning: that node is on a loose element of the mesh, so its '
+                             'stress may be false.')
             if peak.get("sharp_edge_warning"):
                 lines.append(f'  Warning: {peak["sharp_edge_warning"]}')
         else:
@@ -1225,7 +1230,11 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         else:
             lines.append('  Max displacement: not available')
 
-        if fos is not None:
+        no_fos = part_movement.no_safety_factor(results)
+        if no_fos:
+            lines.append(f'  Min factor of safety: {no_fos}. Give no margin, verdict or life '
+                         'from this result; find out why the part moves so far.')
+        elif fos is not None:
             shown = "15 or more (solver cap)" if fos == 15 else f"{fos:.2f}"
             lines.append(f'  Min factor of safety: {shown}; '
                          'a single-mesh yield ratio is not a strength verdict.')

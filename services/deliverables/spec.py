@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 from .errors import DeliverableError
 
 
@@ -88,9 +88,10 @@ def _resolve_ref(name: str, value: dict, attached: dict) -> dict:
         # The engine holds a static factor of safety at 15.
         return "15 or more" if key.startswith("min_fos") and number == 15 else _fmt(number, unit, rnd)
 
-    text = shown(raw)
     scope = payload.get("summary") if key.startswith("summary.") else payload
     name_in_scope = key.rsplit(".", 1)[-1]
+    no_fos = part_movement.no_safety_factor(scope) if name_in_scope.startswith("min_fos") else ""
+    text = no_fos or shown(raw)
     if loose_elements.affected(scope, name_in_scope):
         rest = loose_elements.elsewhere(scope, name_in_scope)
         text += " (on a loose mesh element, may be false" + (

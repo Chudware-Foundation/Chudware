@@ -220,14 +220,50 @@ TEST_CASE("a load or fixture on loose elements only is refused, with the place")
   study["fixtures"] = json::array({cold, hot});
   refused(fea_run_thermal(study), "fixture 2");
 
+  study = block.study(force({{"facesets", {on_loose(), on_loose()}}}), bottom());
+  refused(fea_run_static(study), "face 1 of load 1 (Push)");
+
   // One face query can arrive as several entries: only all of them together count.
   json split = on_loose(), rest = bottom();
   split["selector"] = rest["selector"] = "face:planar";
   study = block.study(force(top()), rest);
   study["fixtures"].push_back(split);
-  const json out = fea_run_static(study);
-  CHECK_MESSAGE(out.value("ok", false), out.value("error", ""));
-  CHECK(warned(out, "fixture 1 (face:planar) rests partly on loose elements"));
+  CHECK(fea_run_static(study).value("ok", false));
+}
+
+TEST_CASE("one of several picked faces on loose elements only: numbers, but no verdict") {
+  const Block block(true);
+  json fixed = block.study(force(top()), bottom());
+  fixed["fixtures"].push_back(on_loose());
+  const std::pair<json, const char*> cases[] = {
+      {fixed, "Not valid: fixture 2 rests only on loose elements of the mesh near "},
+      {block.study(force({{"facesets", {top(), on_loose()}}}), bottom()),
+       "Not valid: face 2 of load 1 (Push) acts only on loose elements of the mesh near "}};
+  for (const auto& [study, why] : cases) {
+    const json out = fea_run_static(study);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    const json& summary = out["summary"];
+    const std::string note = summary.value("fos_note", "");
+    CAPTURE(note);
+    CHECK(has(note, why));
+    CHECK(has(note, "near [1.667, 0.3333, 10.67] mm"));
+    CHECK(warned(out, "no safety factor and no verdict"));
+    CHECK(summary["max_von_mises_mpa"].get<double>() > 0.0);
+    CHECK(summary["max_disp_mm"].get<double>() > 0.0);
+    for (const char* key : {"min_fos", "min_fos_raw", "min_fos_tresca", "min_fos_rankine"})
+      CHECK(summary[key].is_null());
+    CHECK_FALSE(out.contains("factor_of_safety"));
+    CHECK_FALSE(out.contains("low_fos_regions"));
+  }
+  json cycles = cases[1].first;
+  cycles["fatigue"] = {{"ultimate_mpa", 400.0}, {"yield_mpa", 250.0}};
+  const json life = fea_run_fatigue(cycles);
+  REQUIRE_MESSAGE(life.value("ok", false), life.value("error", ""));
+  CHECK(has(life["summary"].value("fos_note", ""), cases[1].second));
+  const json buckles = fea_run_buckling(cases[1].first, 1, 1e9);
+  REQUIRE_MESSAGE(buckles.value("ok", false), buckles.value("error", ""));
+  CHECK(has(buckles.value("fos_note", ""), cases[1].second));
+  CHECK(buckles["critical_load_factor"].get<double>() > 0.0);
 }
 
 TEST_CASE("a headline value on a loose element stays, marked, with the value elsewhere") {
@@ -252,18 +288,21 @@ TEST_CASE("a headline value on a loose element stays, marked, with the value els
     CHECK(rest > 0.0);
     CHECK(summary["loose_elements"]["elsewhere_at_mm"][key].size() == 3);
   }
+  CHECK(out["hot_spots"][0]["on_loose_element"] == true);
+  CHECK(out["low_fos_regions"][0]["on_loose_element"] == true);
   // Recompute the value elsewhere from the fields the result carries.
-  double rest = 0.0;
-  const auto& x = block.points;
-  for (int n = 0; n < 216; ++n) {
-    // The loose corners are (0,0), (4,0), (0,4) on top; a cube reaches 2 mm.
-    bool near = false;
+  // The loose corners are (0,0), (4,0), (0,4) on top; a cube reaches 2 mm.
+  const auto near = [&](int n) {
+    const auto at = [&](int c) { return block.points[3 * n + c].get<double>(); };
     for (const auto& c : {std::array{0.0, 0.0}, {4.0, 0.0}, {0.0, 4.0}})
-      near = near || (std::fabs(x[3 * n].get<double>() - c[0]) < 2.5 &&
-                      std::fabs(x[3 * n + 1].get<double>() - c[1]) < 2.5 &&
-                      x[3 * n + 2].get<double>() > 7.5);
-    if (!near) rest = std::max(rest, out["von_mises"][n].get<double>());
-  }
+      if (std::fabs(at(0) - c[0]) < 2.5 && std::fabs(at(1) - c[1]) < 2.5 && at(2) > 7.5) return true;
+    return false;
+  };
+  double rest = 0.0;
+  for (int n = 0; n < 216; ++n)
+    if (!near(n)) rest = std::max(rest, out["von_mises"][n].get<double>());
+  for (const auto& spot : out["hot_spots"])
+    if (!near(spot["node"])) CHECK_FALSE(spot.contains("on_loose_element"));
   CHECK(summary["loose_elements"]["elsewhere"]["max_von_mises_raw_mpa"].get<double>() >=
         doctest::Approx(rest).epsilon(1e-6));
 
@@ -285,35 +324,77 @@ TEST_CASE("the same block without the loose element carries no mark") {
   CHECK_FALSE(warned(out, ""));
 }
 
-// The mesher leaves loose elements on this part at this size. When it no longer does, this case
-// has nothing left to show and goes; the block above keeps the marking covered.
-TEST_CASE("a force over a whole face of the turned L: the false 31 MPa is marked") {
-  const Part part(l_section(5.0), "chudware_loose_l.step", turned());
-  const json fixture = part.face({0, 0, 0}, {40, 0, 0}, {0, 40, 0}, gp_Dir(0, 0, -1));
-  const json out = part.solve(0.09, fixture,
-                              part.face({0, 0, 0}, {40, 0, 0}, {0, 0, 60}, gp_Dir(0, -1, 0)),
-                              part.dir(gp_Dir(0, 1, 0), 100.0));
+TEST_CASE("the lowest temperature over time on a loose element is marked") {
+  // Cold air on the loose element and the face around it, over a block at 20 degrees.
+  json study = Block(true).study(force(on_both()), bottom());
+  study["fixtures"][0]["temp_c"] = 20.0;
+  study["material"]["cp_j_kgk"] = 460.0;
+  study["loads"] = json::array(
+      {json{{"type", "convection"}, {"faces", on_both()}, {"h", 5000.0}, {"t_amb_c", -50.0}}});
+  study["transient"] = {{"t_end_s", 5.0}, {"dt_s", 0.5}, {"t_init_c", 20.0}};
+  const json out = fea_run_thermal(study);
   REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
-  REQUIRE(out["mesh_quality"].contains("loose_elements"));
   const json& summary = out["summary"];
   CAPTURE(summary.dump());
-  REQUIRE(summary.contains("loose_elements"));
-  const json& loose = summary["loose_elements"];
-  for (const char* key : {"max_von_mises_mpa", "min_fos", "max_tresca_mpa"}) {
-    CAPTURE(key);
-    CHECK(std::find(loose["affected"].begin(), loose["affected"].end(), key) !=
-          loose["affected"].end());
-  }
-  CHECK(warned(out, "partly on loose elements"));
-  const double shown = summary["max_von_mises_mpa"];
-  const double rest = loose["elsewhere"]["max_von_mises_mpa"];
-  CHECK(shown > 25.0);
-  // 6.6 MPa in the middle of an element in the independent solve, read at the nodes here.
-  CHECK(rest > 5.0);
-  CHECK(rest < 12.0);
-  // The movement of the part is right (0.0068 mm independently) and stays unmarked.
-  CHECK(summary["max_disp_mm"].get<double>() == doctest::Approx(0.0068).epsilon(0.1));
-  CHECK_FALSE(summary.contains("max_disp_mm_note"));
+  REQUIRE(summary.contains("max_temp_time_s"));
+  CHECK(has(summary.value("min_temp_c_note", ""), "may be false"));
+  CHECK(summary["loose_elements"]["elsewhere"]["min_temp_c"].get<double>() >
+        summary["min_temp_c"].get<double>());
+}
+
+// The mesher used to leave loose elements on tilted parts and rarely does now, so this mesh of an
+// L with 5 mm legs is made here, with one loose element on the loaded leg. The force along the held
+// leg bends that leg by the same moment over its whole length, and the loaded leg by less, so the
+// real peak is in the held leg.
+TEST_CASE("a real peak away from the loose element stays unmarked") {
+  constexpr int kLong = 17, kDeep = 5, kWall = 2;  // nodes; cells of 2.5 mm
+  const auto node = [](int i, int j, int k) { return i + kLong * (j + kLong * k); };
+  json points = json::array(), tets = json::array();
+  for (int k = 0; k < kDeep; ++k)
+    for (int j = 0; j < kLong; ++j)
+      for (int i = 0; i < kLong; ++i)
+        for (const int c : {i, j, k}) points.push_back(2.5 * c);
+  constexpr int paths[6][2] = {{1, 2}, {1, 4}, {2, 1}, {2, 4}, {4, 1}, {4, 2}};
+  for (int k = 0; k + 1 < kDeep; ++k)
+    for (int j = 0; j + 1 < kLong; ++j)
+      for (int i = 0; i + 1 < kLong; ++i) {
+        if (i >= kWall && j >= kWall) continue;
+        for (const auto& p : paths) {
+          const auto corner = [&](int bits) {
+            return node(i + (bits & 1), j + (bits >> 1 & 1), k + (bits >> 2 & 1));
+          };
+          int t[4] = {corner(0), corner(p[0]), corner(p[0] | p[1]), corner(7)};
+          if (p[0] * 2 % 7 != p[1]) std::swap(t[1], t[2]);  // odd orders are left-handed
+          for (const int n : t) tets.push_back(n);
+        }
+      }
+  for (const double c : {1.0, 26.0, 12.0}) points.push_back(c);
+  for (const int n : {node(0, 10, 4), node(2, 10, 4), node(0, 12, 4), kLong * kLong * kDeep})
+    tets.push_back(n);
+  const auto end = [&](int axis) {
+    std::vector<std::array<double, 3>> out;
+    for (int k = 0; k < kDeep; ++k)
+      for (int across = 0; across <= kWall; ++across)
+        out.push_back(axis == 0 ? std::array{40.0, 2.5 * across, 2.5 * k}
+                                : std::array{2.5 * across, 40.0, 2.5 * k});
+    return at(out);
+  };
+  json load = force(end(1));
+  load["vector"] = {50.0, 0.0, 0.0};
+  const json out = fea_run_static({{"points", points}, {"tets", tets}, {"nodes_per_elem", 4},
+                                   {"material", steel()}, {"fixtures", json::array({end(0)})},
+                                   {"loads", json::array({load})}});
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+  CHECK(out["mesh_quality"]["loose_elements"]["elements"] == 1);
+  CAPTURE(out["summary"].dump());
+  CHECK_FALSE(out["summary"].contains("max_von_mises_mpa_note"));
+  CHECK_FALSE(out["summary"].contains("min_fos_note"));
+  for (const auto& spot : out["hot_spots"])
+    if (spot.value("included_in_summary", false)) {
+      CHECK(spot["location_mm"][1].get<double>() <= 5.0 + 1e-6);
+      CHECK_FALSE(spot.contains("on_loose_element"));
+      break;
+    }
 }
 
 TEST_CASE("a real peak in a sharp inner corner or at a hole is not marked") {
@@ -340,10 +421,9 @@ TEST_CASE("a real peak in a sharp inner corner or at a hole is not marked") {
     MESSAGE("corner peak at " << at.X() << ", " << at.Y() << ", " << at.Z() << ": "
                               << out["summary"]["max_von_mises_mpa"] << " MPa, loose "
                               << out["mesh_quality"].value("loose_elements", json()).dump());
-    // Within one element of the inner edge, although the turned part has loose elements too.
+    // Within one element of the inner edge.
     CHECK(std::hypot(at.X() - 5.0, at.Y() - 5.0) <
           out["mesh_quality"]["char_len_mm"].get<double>());
-    if (turn) CHECK(out["mesh_quality"].contains("loose_elements"));
 
     // A 100 x 40 x 6 mm plate with a 6 mm hole, pulled at its ends.
     const Part plate(BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 100, 40, 6).Shape(),

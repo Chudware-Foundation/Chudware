@@ -49,6 +49,15 @@ inline std::optional<double> fatigueElsewhere(const nlohmann::json &summary, con
   return value->get<double>();
 }
 
+// Why a result has no safety factor, life or verdict (core/sim/part_movement.h and
+// loose_elements.h), empty when it has one.
+inline std::string noSafetyFactor(const nlohmann::json &summary) {
+  const nlohmann::json *fos = child(&summary, "min_fos");
+  const nlohmann::json *note = child(&summary, "fos_note");
+  return (!fos || fos->is_null()) && note && note->is_string() ? note->get<std::string>()
+                                                               : std::string();
+}
+
 // Place (mm) of the marked value ("at_mm") or of the one elsewhere ("elsewhere_at_mm").
 inline std::optional<std::array<double, 3>> place(const nlohmann::json &summary, const char *which,
                                                   const std::string &key) {
@@ -102,6 +111,21 @@ inline FieldKey fieldKey(const std::string &field) {
     if (field == entry.field)
       return entry.key;
   return {};
+}
+
+// The value the legend gives for the rest of the part. The panel leaves the elements at the
+// fixtures out of stress and safety factor, so the legend quotes the same number.
+inline std::optional<double> legendElsewhere(const nlohmann::json &summary,
+                                             const std::string &field) {
+  const std::string key = field == "von_mises" ? "max_von_mises_mpa"
+                          : field == "fos"     ? "min_fos"
+                                               : fieldKey(field).key;
+  if (affected(summary, key))
+    return elsewhere(summary, key);
+  const nlohmann::json *value = child(&summary, key);
+  if (!value || !value->is_number())
+    return {};
+  return value->get<double>();
 }
 
 } // namespace ui::loosenote

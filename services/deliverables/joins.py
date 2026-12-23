@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 
 
 def _now() -> str:
@@ -109,6 +109,9 @@ def fea_static(result: dict, result_id: str = "fea1", ts: str | None = None) -> 
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     payload.update(loose_elements.marks(r))
+    if note := part_movement.no_safety_factor(r):
+        payload.pop("margin", None)
+        payload.update(min_fos=None, fos_note=note)
     return attach(result_id, "run_fea_static", payload, ts)
 
 

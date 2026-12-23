@@ -343,7 +343,9 @@ TEST_CASE("A coarse mesh that is too tall asks for more layers, not smaller tria
 }
 
 TEST_CASE("A very thin plate solves the same at any load size") {
-    // Length/thickness 200. The old force balance test refused this above about 1 N.
+    // Length/thickness 200. The old force balance test refused this above about 1 N. At 80 N the
+    // plate moves 9.6 times its own size: a check of the equation solve only. At the
+    // earlier 100 N it moved 12 times its size, which is beyond a linear study and now refused.
     auto s = strip(10, 2);
     s["plies"][0]["thickness_mm"] = .25;
     s["plies"].push_back(s["plies"][0]);
@@ -352,7 +354,7 @@ TEST_CASE("A very thin plate solves the same at any load size") {
     auto warned = [](const json& r) {
         return r["warnings"].dump().find("Rounding in the equation solve") != std::string::npos;
     };
-    for (const double stiffness : {1e7, 1e8}) for (const double force : {.01, 100.}) {
+    for (const double stiffness : {1e7, 1e8}) for (const double force : {.01, 80.}) {
         CAPTURE(stiffness);
         s["interfaces"][0]["K_n_mm3"] = stiffness;
         s["loads"][0]["force_n"] = {0, 0, force};
@@ -367,7 +369,7 @@ TEST_CASE("A very thin plate solves the same at any load size") {
     s["interfaces"][0]["K_n_mm3"] = 1e9;
     const auto r = run(s);
     CHECK(r["summary"]["max_displacement_mm"].get<double>() ==
-          Approx(100 * 1e6 / 3 / (130000 * 20 * .125 / 12)).epsilon(.01));
+          Approx(80 * 1e6 / 3 / (130000 * 20 * .125 / 12)).epsilon(.01));
     CHECK(r["solution_error"].get<double>() > 1e-4);
     CHECK(warned(r));
     // Length/thickness 500 at 1e8 is out of reach, and says so. Every result warns of that limit.
@@ -445,4 +447,22 @@ TEST_CASE("A solve that is out of balance is refused at any load size, and a goo
         x = Vector::Zero(n);
         CHECK(refine(lower, b, x, good) > limit);
     }
+}
+
+TEST_CASE("A strip that moves more than its own size has no safety factor or verdict") {
+    // The strip is 102 mm long corner to corner and moves 0.193 mm per newton.
+    auto s = strip(10, 2);
+    s["loads"][0]["force_n"] = {0, 0, 1057};
+    const auto r = run(s);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["plausibility"]["max_disp_over_bbox_diag"].get<double>() == Approx(2).epsilon(.02));
+    CHECK(r["verdict"] == "not_valid");
+    CHECK(r["limit_reached"].is_null());
+    CHECK(r["summary"]["safety_factor"].is_null());
+    CHECK(r["failure"]["safety_factor"].is_null());
+    CHECK(r["history"].back()["safety_factor"].is_null());
+    s["loads"][0]["force_n"] = {0, 0, 6340};
+    const auto refused = fea_run_composite(s);
+    CHECK(refused["ok"] == false);
+    CHECK(refused["code"] == "part_not_held");
 }

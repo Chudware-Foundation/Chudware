@@ -64,9 +64,10 @@ closes a requirement:
    low equilibrium error alone cannot prove connectivity or exclude a mechanism.
    `thin_wall_ratio` under 1 warns that the wall is under-resolved; refine to
    h <= wall thickness before relying on a bending result.
-   `plausibility.flag == "implausible"` means the peak displacement exceeded the part's
-   own bounding-box diagonal, so the small-strain assumption is gone, `warnings` says so,
-   and a convergence leg in that state is marked `implausible` and cannot converge.
+   A movement above ten times the part's own size is refused (`part_not_held`: fix the body at
+   the place it names). Between one and ten times, `plausibility.flag == "implausible"`, every
+   `min_fos` is null and `fos_note` says why: give no margin, verdict or life, and find out why
+   the part moves so far. Such a convergence leg is marked `implausible` and cannot converge.
 3. **Keep the field.** `vtu_dir` on the ladder, or `vtu_path=<absolute .vtu>` on a single
    solve, so displacement/von Mises are inspectable outside the tool; `provenance`
    records engine build, polymesh commit, solver, mesher and timestamp. To re-solve ONE

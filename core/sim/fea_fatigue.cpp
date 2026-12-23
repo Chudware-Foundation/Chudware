@@ -248,6 +248,18 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         if (!st.value("ok", false)) return st;  // propagate {ok:false,error}
         if (post_job.cancelled())
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};
+        // A life comes from this stress alone, so without a valid stress there is none.
+        if (st["plausibility"]["flag"] == "implausible")
+            return json{{"ok", false},
+                        {"code", "movement_too_large"},
+                        {"error", "fatigue: no life can be given, because the part moves more "
+                                  "than its own size under this load. Run a static study with the "
+                                  "same setup to see where it moves."},
+                        {"plausibility", st["plausibility"]}};
+
+        // A face that hangs on loose elements only (sim/loose_elements.h): stresses, but no safety
+        // factor and no life.
+        const std::string no_life = st["summary"].value("fos_note", "");
 
         std::vector<double> vm = json_doubles(st.value("von_mises", json::array()));
         const int n_nodes = st.contains("n_nodes") && st["n_nodes"].is_number()
@@ -489,6 +501,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 return json{{"ok", false}, {"error", "fatigue: cancelled"}};
             if (rm.ok && rm.points.size() / 3 == vm.size()) {
                 std::string why;
+                if (!no_life.empty()) {
+                    fatigue_fos.clear();
+                    life_log10.clear();
+                }
                 overlay_path = fatigue_overlay(study["step_path"].get<std::string>(),
                                                rm.points, rm.tets, rm.nodes_per_elem,
                                                fatigue_fos, life_log10, vm, why);
@@ -535,6 +551,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                   {"status", limit_morrow ? "mean_stress_limit_exceeded" : "ok"}}}}}}},
             {"solver_notes", notes}};
         (void)crit_i;
+        if (!no_life.empty()) res["summary"]["fos_note"] = no_life;
         // The stress field came from a static solve, so what that solve says about
         // its mesh holds for the life computed from it.
         for (const char* key : {"warnings", "mesh_quality"})

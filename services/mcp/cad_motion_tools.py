@@ -22,7 +22,7 @@ import math
 import os
 import tempfile
 
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 from .cad_asm_tools import (
     _HandoffRefused, _MOTION_MAX_STEPS, _dynamics_duration, _mesh_fineness,
     _solve_report, component_source_file, handoff_frame, handoff_setup,
@@ -1691,6 +1691,8 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                         "max_von_mises_mpa": summary.get("max_von_mises_mpa"),
                         "max_disp_mm": summary.get("max_disp_mm"),
                         "min_fos": summary.get("min_fos"),
+                        **({"fos_note": no_fos}
+                           if (no_fos := part_movement.no_safety_factor(summary)) else {}),
                         **loose_elements.marks(summary),
                         "reactions": {
                             "applied_force_local_n":
@@ -1738,7 +1740,9 @@ def register_cad_motion_tools(mcp: FastMCP) -> None:
                     result["summary"] = (
                         f"{len(solved)}/{len(rows)} positions solved | worst at driver "
                         f"{worst['position']:.4g}: {worst['max_von_mises_mpa']:.4g} MPa, "
-                        f"min FoS {'15 or more' if worst['min_fos'] == 15 else worst['min_fos']}")
+                        "min FoS " + (part_movement.no_safety_factor(worst) or
+                                      ("15 or more" if worst["min_fos"] == 15
+                                       else str(worst["min_fos"]))))
                     if marked:
                         # A false peak in one pose must not hide the worst real one.
                         def part_stress(r):

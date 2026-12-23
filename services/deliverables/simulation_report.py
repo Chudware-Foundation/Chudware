@@ -6,7 +6,7 @@ from html import escape
 import json
 import math
 
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 
 _STYLE = """
 *{box-sizing:border-box}
@@ -107,8 +107,12 @@ def _table(rows, headers=()):
 
 
 def _rows(data, prefix="", depth=0):
+    no_fos = part_movement.no_safety_factor(data)
     for key, value in data.items():
-        if key in _SKIP or key.endswith(("_path", "_dir")) or value is None or value == "":
+        if no_fos and key.startswith("min_fos"):
+            yield prefix + _label(key), no_fos
+            continue
+        if key in _SKIP or (no_fos and key == "fos_note") or key.endswith(("_path", "_dir")) or value is None or value == "":
             continue
         name = prefix + _label(key)
         marked = loose_elements.note(data, key)

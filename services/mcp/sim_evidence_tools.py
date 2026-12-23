@@ -64,7 +64,7 @@ from .cad_common import (
 from .daemon_bridge import resolve_hostd_bin
 from .model_card import read_member
 from services import child_memory
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 
 
 # --------------------------------------------------------------------------------- shared
@@ -381,7 +381,9 @@ def _checklist_state(
             f"min_fos={summary.get('min_fos')} is reported against the solver's yield and "
             f"is derived from max_von_mises_mpa ({reduction_note}); state the explicit "
             "allowable (yield/SF) you release against, and whether the released FoS is "
-            "the masked one (min_fos) or the unmasked one (min_fos_raw)." + marked("min_fos"),
+            "the masked one (min_fos) or the unmasked one (min_fos_raw)." + marked("min_fos")
+            if not part_movement.no_safety_factor(summary) else
+            part_movement.no_safety_factor(summary) + ". There is no margin to release.",
         ),
         item(
             _CHECKLIST[13],

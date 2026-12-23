@@ -25,7 +25,7 @@ import sys
 import time
 from typing import Any, Optional
 
-from services.sim import loose_elements
+from services.sim import loose_elements, part_movement
 
 # ---------------------------------------------------------------------------
 # Argument adapters for checks that require non-doc_id args.
@@ -1495,6 +1495,10 @@ def _extract_score(check_name: str, reward_shape: str,
                         val = src[key]
                         if key == "match_pct":
                             score = min(float(val) / 100.0, 1.0)
+                        elif key == "min_fos" and part_movement.no_safety_factor(src):
+                            score = 0.0
+                            findings.append({"check": check_name, "ok": False,
+                                             "detail": part_movement.no_safety_factor(src)})
                         elif key == "min_fos":
                             score = min(float(val) / 2.0, 1.0)  # FoS 2+ → 1.0
                             if loose_elements.affected(src, key):

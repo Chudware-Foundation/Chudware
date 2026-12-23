@@ -504,7 +504,9 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& yield_mpa, const nlohmann::json& summary,
                            std::string& why) {
     (void)step_path;
-    (void)summary;  // rounded summaries must never define exact contour ranges.
+    // Rounded summaries must never define exact contour ranges. A null safety factor means the
+    // solver gives none, so there is none to draw either.
+    const bool with_fos = !(summary.contains("min_fos") && summary["min_fos"].is_null());
     try {
         chudware::prof::phases::StudyScope _study("overlay_static");
         why = "the material has no valid yield strength";
@@ -554,7 +556,7 @@ std::string static_overlay(const std::string& step_path,
         std::vector<std::vector<uint8_t>> chunks;
         if (!append_scalar(chunks, "von_mises", vm_s, true) ||
             !append_scalar(chunks, "displacement_mag", dm_s, true) ||
-            !append_scalar(chunks, "fos", fos_s, true) ||
+            (with_fos && !append_scalar(chunks, "fos", fos_s, true)) ||
             !append_displacement(chunks, scale_hint, dvec_s))
             return {};
 
@@ -603,8 +605,8 @@ std::string static_overlay(const std::string& step_path,
             }
             if (!append_scalar(chunks, "tresca", tr_s, true) ||
                 !append_scalar(chunks, "abs_principal", ap_s, true) ||
-                !append_scalar(chunks, "fos_tresca", fos_tr, true) ||
-                !append_scalar(chunks, "fos_rankine", fos_rk, true))
+                (with_fos && (!append_scalar(chunks, "fos_tresca", fos_tr, true) ||
+                              !append_scalar(chunks, "fos_rankine", fos_rk, true))))
                 return {};
         }
         why = "the plot could not be stored";
@@ -635,8 +637,10 @@ std::string fatigue_overlay(const std::string& step_path,
         why = "a result field is incomplete or holds invalid values";
 
         std::vector<double> ff_s, life_s, vm_s;
-        if (!map_to_surface_direct(fs.surf_to_vol, fatigue_fos, vol_nodes, 1, ff_s) ||
-            !map_to_surface_direct(fs.surf_to_vol, life_log10, vol_nodes, 1, life_s) ||
+        const bool with_life = !fatigue_fos.empty();  // none when no life can be given
+        if ((with_life &&
+             (!map_to_surface_direct(fs.surf_to_vol, fatigue_fos, vol_nodes, 1, ff_s) ||
+              !map_to_surface_direct(fs.surf_to_vol, life_log10, vol_nodes, 1, life_s))) ||
             !map_to_surface_direct(fs.surf_to_vol, von_mises_peak, vol_nodes, 1, vm_s))
             return {};
         for (double x : ff_s)
@@ -645,8 +649,8 @@ std::string fatigue_overlay(const std::string& step_path,
             if (x < 0.0) return {};
 
         std::vector<std::vector<uint8_t>> chunks;
-        if (!append_scalar(chunks, "fatigue_fos", ff_s, true) ||
-            !append_scalar(chunks, "life_log10", life_s, false) ||
+        if ((with_life && (!append_scalar(chunks, "fatigue_fos", ff_s, true) ||
+                           !append_scalar(chunks, "life_log10", life_s, false))) ||
             !append_scalar(chunks, "von_mises", vm_s, true))
             return {};
         why = "the plot could not be stored";

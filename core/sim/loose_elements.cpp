@@ -116,15 +116,16 @@ LooseSelections check_loose_selections(const json& study, const LooseTets& loose
         if (!is_loose[e])
             for (std::size_t j = 0; j < stride; ++j) on_part[static_cast<std::size_t>(t[j])] = 1;
     }
+    // Fixtures hold the part together, so they count together. A load, a mass and a face held at a
+    // temperature each act by themselves.
+    struct Role {
+        std::string first;  // the first face on loose elements only
+        bool held = false;  // some face reaches the part itself
+        bool warned = false;
+    };
     const auto look = [&](const char* list, const char* what, const char* verb) {
         if (!study.contains(list) || !study[list].is_array()) return;
-        // The tools send one face query as several entries with the same "selector".
-        struct Item {
-            std::string name;
-            std::vector<int> where;  // selected nodes on loose elements
-            bool held = false;       // something of it reaches the part itself
-        };
-        std::vector<std::pair<std::string, Item>> items;
+        std::vector<std::pair<std::string, Role>> roles;
         for (std::size_t i = 0; i < study[list].size(); ++i) {
             const json& entry = study[list][i];
             if (!entry.is_object()) continue;
@@ -135,57 +136,81 @@ LooseSelections check_loose_selections(const json& study, const LooseTets& loose
                 if (from->contains(field) && (*from)[field].is_string() &&
                     !(*from)[field].get<std::string>().empty()) {
                     name += " (" + (*from)[field].get<std::string>() + ")";
+                    // The tools send one face query as several entries with the same "selector".
                     if (field == std::string("selector")) key = (*from)[field].get<std::string>();
                     break;
                 }
-            auto at = std::find_if(items.begin(), items.end(),
+            if (what == std::string("fixture") && !entry.contains("temp_c")) key = "fixtures";
+            auto at = std::find_if(roles.begin(), roles.end(),
                                    [&](const auto& x) { return x.first == key; });
-            if (at == items.end()) at = items.insert(items.end(), {key, {name, {}, false}});
-            Item& item = at->second;
+            if (at == roles.end()) at = roles.insert(roles.end(), {key, {}});
+            Role& role = at->second;
 
-            const std::vector<int> ids = nodes_of(faces);
-            std::vector<std::uint8_t> in(n_nodes, 0);
-            for (const int n : ids) in[static_cast<std::size_t>(n)] = 1;
-            // Outer facets of the selection, and which of them belong to a loose element.
-            std::map<Facet, std::pair<int, std::size_t>> facets;
-            for (std::size_t e = 0; e < is_loose.size(); ++e)
-                for (const auto& f : kFacets) {
-                    const int* t = &tets[e * stride];
-                    const Facet facet = sorted(Facet{t[f[0]], t[f[1]], t[f[2]]});
-                    if (std::all_of(facet.begin(), facet.end(),
-                                    [&](int n) { return in[static_cast<std::size_t>(n)] != 0; }))
-                        ++facets.emplace(facet, std::pair{0, e}).first->second.first;
+            const bool several = faces.contains("facesets") && faces["facesets"].is_array();
+            const std::size_t count = several ? faces["facesets"].size() : 1;
+            for (std::size_t k = 0; k < count; ++k) {
+                const std::vector<int> ids = nodes_of(several ? faces["facesets"][k] : faces);
+                std::vector<int> where;  // selected nodes on loose elements
+                bool held = false;
+                std::vector<std::uint8_t> in(n_nodes, 0);
+                for (const int n : ids) in[static_cast<std::size_t>(n)] = 1;
+                // Outer facets of the face, and which of them belong to a loose element.
+                std::map<Facet, std::pair<int, std::size_t>> facets;
+                for (std::size_t e = 0; e < is_loose.size(); ++e)
+                    for (const auto& f : kFacets) {
+                        const int* t = &tets[e * stride];
+                        const Facet facet = sorted(Facet{t[f[0]], t[f[1]], t[f[2]]});
+                        if (std::all_of(facet.begin(), facet.end(),
+                                        [&](int n) { return in[static_cast<std::size_t>(n)] != 0; }))
+                            ++facets.emplace(facet, std::pair{0, e}).first->second.first;
+                    }
+                std::size_t outer = 0;
+                for (const auto& [facet, owner] : facets) {
+                    if (owner.first != 1) continue;
+                    ++outer;
+                    if (is_loose[owner.second])
+                        where.insert(where.end(), facet.begin(), facet.end());
+                    else
+                        held = true;
                 }
-            std::size_t outer = 0;
-            for (const auto& [facet, owner] : facets) {
-                if (owner.first != 1) continue;
-                ++outer;
-                if (is_loose[owner.second])
-                    item.where.insert(item.where.end(), facet.begin(), facet.end());
-                else
-                    item.held = true;
+                if (outer == 0)
+                    for (const int n : ids)  // no whole facet, such as a point load
+                        if (on_part[static_cast<std::size_t>(n)]) held = true;
+                        else where.push_back(n);
+                role.held = role.held || held;
+                if (where.empty()) continue;
+                const std::string place_text = place(middle(where, points));
+                if (!held) {
+                    if (role.first.empty())
+                        role.first = (count > 1 ? "face " + std::to_string(k + 1) + " of " : "") +
+                                     name + " " + verb + " only on loose elements of the mesh near " +
+                                     place_text;
+                } else if (!role.warned) {
+                    role.warned = true;
+                    out.warnings.push_back(
+                        "loose_elements: " + name + " " + verb +
+                        " partly on loose elements of the mesh, for example near " + place_text +
+                        ". They hang on the part by their corners, so stress and movement right "
+                        "there can be false. Use a smaller element size and compare.");
+                }
             }
-            if (outer > 0) continue;
-            for (const int n : ids)  // no whole facet, such as a point load
-                if (on_part[static_cast<std::size_t>(n)]) item.held = true;
-                else item.where.push_back(n);
         }
-        for (const auto& [_, item] : items) {
-            if (item.where.empty()) continue;
-            const std::string at = place(middle(item.where, points));
-            if (!item.held) {
-                out.refusal = item.name + " " + verb +
-                              " only on loose elements of the mesh near " + at +
+        for (const auto& [_, role] : roles) {
+            if (role.first.empty()) continue;
+            if (!role.held) {
+                out.refusal = role.first +
                               ". They hang on the part by their corners, so the movement and "
                               "stress there would be false. Use a smaller element size, or "
                               "select a larger face.";
                 return;
             }
-            out.warnings.push_back(
-                "loose_elements: " + item.name + " " + verb +
-                " partly on loose elements of the mesh, for example near " + at +
-                ". They hang on the part by their corners, so stress and movement right there "
-                "can be false. Use a smaller element size and compare.");
+            if (out.no_verdict.empty()) out.no_verdict = "Not valid: " + role.first;
+            out.warnings.insert(
+                out.warnings.begin(),
+                "loose_elements: " + role.first +
+                    ". Such elements hang on the part by their corners, so this face does not act "
+                    "on the part as in reality. The numbers are for finding the place only: no "
+                    "safety factor and no verdict follow from them. Use a smaller element size.");
         }
     };
     look("fixtures", "fixture", "rests");
