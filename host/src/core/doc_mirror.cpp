@@ -965,6 +965,7 @@ std::string DocMirror::resolvePick(WorkerClient& w, uint32_t body_id,
         if (studiesOnly) {
             params["revision"] = revision_;
             res = {};
+            err.clear();
             if (!w.call("doc_resolve_pick", params, res, err)) return {};
         }
     }
