@@ -558,13 +558,30 @@ void updatePhoneQrTexture(RevEngState& s) {
     }
 }
 
+void clearPhoneLink(RevEngState& s) {
+    s.phoneUrl.clear();
+    s.phoneQr.clear();
+    if (s.phoneQrTex) {
+        ::reveng::freeTexture(s.phoneQrTex);
+        s.phoneQrTex = 0;
+        s.phoneQrW = s.phoneQrH = 0;
+    }
+}
+
 // Adopt the {upload_url, qr, photo_count} envelope shared by the fresh-start and
-// already-running responses.
+// already-running responses. An expired session has no link but may still hold photos, so it
+// stays active until the user stops it.
 void adoptPhoneSession(RevEngState& s, const nlohmann::json& res) {
     s.phoneActive = true;
     s.phonePort   = res.value("port", s.phonePort);
     s.phoneUrl    = res.value("upload_url", s.phoneUrl);
     s.phoneCount  = res.value("photo_count", s.phoneCount);
+    if (res.value("expired", false)) {
+        clearPhoneLink(s);
+        s.phoneStatus = "The phone link expired after 30 minutes without use. Stop the capture to "
+                        "get the photos, then start a new one.";
+        return;
+    }
     if (res.contains("qr") && res["qr"].is_string()) {
         const std::string qr = res["qr"].get<std::string>();
         if (qr != s.phoneQr) {
@@ -612,6 +629,10 @@ void kickStartPhoneCapture(AppState& st) {
         }
         if (!r.result.value("ok", false)) {
             // A session already running on this port is a usable outcome, not a failure.
+            if (r.result.value("expired", false)) {
+                adoptPhoneSession(s2, r.result);
+                return;
+            }
             if (r.result.contains("upload_url")) {
                 adoptPhoneSession(s2, r.result);
                 s2.phoneStatus = r.result.value("reason",
@@ -706,13 +727,7 @@ void kickStopPhoneCapture(AppState& st, bool attach) {
             }
         }
         s2.phoneCount = count;
-        s2.phoneUrl.clear();
-        s2.phoneQr.clear();
-        if (s2.phoneQrTex) {
-            ::reveng::freeTexture(s2.phoneQrTex);
-            s2.phoneQrTex = 0;
-            s2.phoneQrW = s2.phoneQrH = 0;
-        }
+        clearPhoneLink(s2);
 
         if (photos.empty()) {
             s2.phoneStatus = "Capture stopped. No photos were received.";
@@ -856,14 +871,14 @@ void drawPhoneTab(AppState& st, const std::string& sid) {
                          kit::Level::Busy);
     } else {
         // ---- QR hero ----
-        const float side = std::min(mx::reThumbLg(), ImGui::GetContentRegionAvail().x);
-        kit::HeroPreview("re_phone_qr", s.phoneQrTex, s.phoneQrW, s.phoneQrH,
-                         ImVec2(side, side),
-                         "Scan with your phone's camera",
-                         "QR unavailable on this worker \xe2\x80\x94 type the URL below instead");
-        kit::GapControl();
-
         if (!s.phoneUrl.empty()) {
+            const float side = std::min(mx::reThumbLg(), ImGui::GetContentRegionAvail().x);
+            kit::HeroPreview("re_phone_qr", s.phoneQrTex, s.phoneQrW, s.phoneQrH,
+                             ImVec2(side, side),
+                             "Scan with your phone's camera",
+                             "QR unavailable on this worker \xe2\x80\x94 type the URL below instead");
+            kit::GapControl();
+
             kit::KeyValueRow("open on phone", s.phoneUrl.c_str(), kit::Level::Ok);
             if (kit::SecondaryButton("Copy URL")) ImGui::SetClipboardText(s.phoneUrl.c_str());
             ImGui::SameLine(0.0f, mx::reCtlGap());
