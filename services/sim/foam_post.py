@@ -299,10 +299,11 @@ def mesh_error(fine: float, coarse: float, ratio: float) -> float:
 #: What was compared with references on these exact settings: kind of shape -> (error of the drag
 #: that covers the worst case, as a share of the drag; {preset: Reynolds numbers of the cases}).
 #: Anything else is unchecked and gets no error. Worst cases: 25 degree Ahmed body 16 % (sphere
-#: 3 %, cube 2 %); 6:1 wing at 4 degrees 35 %, against section drag plus lifting-line drag.
+#: 3 %, cube 2 %); 6:1 wing at 4 degrees 35 %. The wing is a single case against a calculated drag
+#: (section plus lifting line), hence its wide margin.
 CHECKED = {
     "blunt": (0.20, {"coarse": (1.0e4, 4.2e6), "medium": (4.2e6,)}),
-    "streamlined and lifting": (0.40, {"coarse": (6.0e6,)}),
+    "streamlined and lifting": (0.50, {"coarse": (6.0e6,)}),
 }
 _RE_SPAN = 3.0                  # a case speaks for Reynolds numbers up to this factor away
 _LONG = 3.0                     # width across the flow over height: longer than this is "long"
@@ -497,9 +498,12 @@ def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dic
                          "plate this method read 25 to 45 % above experiment and did not settle.")
     else:
         model = share * abs(run["cd"])
-        notes.append(
-            f"Model error: Cd +/- {model:.2g}, {100 * share:.0f} %; no {kind} shape compared with "
-            f"a reference was further off. Total: Cd +/- {max(errors['cd'], 0.0) + model:.2g}.")
+        basis = ("this rests on one wing and a calculated reference, not on a measurement"
+                 if kind == "streamlined and lifting" else
+                 f"no {kind} shape compared with an experiment was further off")
+        total = (f"Total: Cd +/- {errors['cd'] + model:.2g}." if errors["cd"] >= 0.0 else
+                 "That is the model error alone; the mesh error is unknown and comes on top.")
+        notes.append(f"Model error: Cd +/- {model:.2g}, {100 * share:.0f} %; {basis}. {total}")
     if run["layer_coverage"] < 70.0:
         notes.append(
             f"The boundary-layer mesh reached only {run['layer_coverage']:.0f} % of its intended "

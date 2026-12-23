@@ -174,7 +174,7 @@ def test_a_lifting_result_says_that_its_drag_reads_high():
     run = {"cd": 0.021, "cl": 0.29, "layer_coverage": 95.0}
     unknown = {"cd": -1.0, "cl": -1.0}
     wing = accuracy_notes(_info((100, 600, 19), 11000, 60000), run, None, unknown,
-                          "streamlined and lifting", 0.40)
+                          "streamlined and lifting", 0.50)
     brick = accuracy_notes(_info((100, 100, 100), 10000), dict(run, cd=1.05), None, unknown,
                            "blunt", 0.20)
     assert any("lifting body reads high" in note for note in wing)
@@ -205,6 +205,15 @@ def test_an_error_is_stated_only_for_what_was_compared_and_covers_it():
             ("streamlined and lifting", 6.0e6, "coarse", 0.02126, 0.0, (0.0138,))):
         share = model_error(_info((1, 1, 1), 1.0, re=re, preset=preset), kind)
         assert all(abs(cd - known) <= mesh + share * cd for known in references)
+
+    # No mesh error, as for the sphere: the figure must not pass for a total.
+    run = {"cd": 0.4315, "cl": 0.07, "layer_coverage": 100.0, "cells": 38688}
+    rough = {"cd": 0.4474, "cl": -0.12, "cells": 33112, "cd_swing": 0.0, "cl_swing": 0.001,
+             "residual": 1e-4}
+    text = " ".join(accuracy_notes(_info((100, 100, 100), 7854, re=1e4), run, rough,
+                                   {"cd": -1.0, "cl": -1.0}, "blunt", 0.20))
+    assert "No mesh error could be estimated" in text and "model error alone" in text
+    assert "Total" not in text
 
     def unchecked(kind, re, preset, thermal=False):
         info = _info((1, 1, 1), 1.0, re=re, preset=preset)
