@@ -54,6 +54,7 @@ public:
             flat.piece = t.piece;
             flat.face = t.face;
             flat.overlap = 2.0 * mesh.pieces[static_cast<std::size_t>(t.piece)].deflection;
+            coarsest_ = std::max(coarsest_, flat.overlap);
             flat.top = -1e300;
             for (int k = 0; k < 3; ++k) {
                 flat.p[k] = to_view(t.corners[k]);
@@ -89,6 +90,7 @@ public:
     }
 
     double size() const { return size_; }
+    double coarsest() const { return coarsest_; }  // how far off two of the meshes can be, together
     const gp_Dir& toward_viewer() const { return z_; }
 
     // Whether something lies between the viewer and `point`, which is just outside the surface
@@ -131,8 +133,9 @@ public:
         return false;
     }
 
-    // The faces with a triangle above `point` or within `reach` of being above it.
-    std::vector<int> faces_above(const gp_Pnt& point, double reach) const {
+    // The faces with a triangle above `point` or within `reach` of being above it, up to the
+    // height of a wall beside a groove, or all the way to the viewer.
+    std::vector<int> faces_above(const gp_Pnt& point, double reach, bool to_viewer) const {
         std::vector<int> faces;
         if (flat_.empty()) return faces;
         const std::array<double, 3> q = to_view(point);
@@ -141,8 +144,8 @@ public:
                 for (const int i : grid_[static_cast<std::size_t>(y) * cells_ + x]) {
                     const Flat& t = flat_[static_cast<std::size_t>(i)];
                     if (t.top <= q[2] - reach) break;
-                    bool beside = std::min({t.p[0][2], t.p[1][2], t.p[2][2]}) >
-                                  q[2] + 2.0 * kNearby * reach;
+                    bool beside = !to_viewer && std::min({t.p[0][2], t.p[1][2], t.p[2][2]}) >
+                                                    q[2] + 2.0 * kNearby * reach;
                     for (int a = 0; a < 2 && !beside; ++a)
                         beside = std::min({t.p[0][a], t.p[1][a], t.p[2][a]}) > q[a] + reach ||
                                  std::max({t.p[0][a], t.p[1][a], t.p[2][a]}) < q[a] - reach;
@@ -173,7 +176,7 @@ private:
     gp_Dir x_, y_, z_;
     std::vector<Flat> flat_;
     std::vector<std::vector<int>> grid_;
-    double low_[2] = {0, 0}, size_ = 1.0;
+    double low_[2] = {0, 0}, size_ = 1.0, coarsest_ = 0.0;
     int cells_ = 1;
 };
 
@@ -250,15 +253,20 @@ public:
     // that alone may hide it, as in a groove that narrows to nothing, the exact faces decide
     // from much nearer.
     bool visible(double u) const {
-        if (seen_from(u, 1.0)) return true;
+        if (seen_from(u, Look::Facets)) return true;
         if (sides_.empty()) return false;
         const Side& side = sides_.front();
         return occluders_.opens_beside(curve_.Value(u), side.piece, 1.5 * side.clear) &&
-               seen_from(u, kNear);
+               seen_from(u, Look::ExactNearby);
     }
 
+    // The same from the exact faces alone, which is slow.
+    bool visible_exactly(double u) const { return seen_from(u, Look::Exact); }
+
 private:
-    static constexpr double kNear = 0.05;
+    // What is asked whether it hides a point, and how far off the line that point is.
+    enum class Look { Facets, ExactNearby, Exact };
+    static double distance(Look look) { return look == Look::Facets ? 1.0 : look == Look::Exact ? 0.005 : 0.05; }
 
     struct Side {
         BRepAdaptor_Surface surface;
@@ -270,18 +278,20 @@ private:
         double clear;  // how far to keep from the surface, whose facets stand off it
     };
 
-    // Whether something hides `point`, which is `near_by` times the clear distance off the line.
-    bool hides(const gp_Pnt& point, const Side& side, double near_by) const {
-        if (near_by == 1.0) return occluders_.hides(point, side.piece);
+    // Whether something hides `point`, which is off the line as `look` asks.
+    bool hides(const gp_Pnt& point, const Side& side, Look look) const {
+        if (look == Look::Facets) return occluders_.hides(point, side.piece);
+        const bool all = look == Look::Exact;
         return exact_.hide(point, occluders_.toward_viewer(),
-                           occluders_.faces_above(point, side.clear), near_by * side.clear,
-                           2.0 * kNearby * side.clear);
+                           occluders_.faces_above(point, all ? occluders_.coarsest() : side.clear, all),
+                           distance(look) * side.clear, all ? 1e100 : 2.0 * kNearby * side.clear);
     }
 
     // An edge is seen where a face beside it that is turned to the viewer is seen; a
     // silhouette where the space just outside its surface is. The foot of a wall seen
     // edge-on falls on the top of that wall, which is drawn instead.
-    bool seen_from(double u, double near_by) const {
+    bool seen_from(double u, Look look) const {
+        const double near_by = distance(look);
         gp_Pnt point;
         gp_Vec tangent;
         curve_.D1(u, point, tangent);
@@ -301,7 +311,7 @@ private:
             if (side.inside) {
                 const gp_Pnt out = point.Translated((side.reversed ? -normal : normal) *
                                                      (near_by * side.clear));
-                seen = seen || !hides(out, side, near_by);
+                seen = seen || !hides(out, side, look);
                 continue;
             }
             // Into the face, which lies left of its edges.
@@ -337,13 +347,13 @@ private:
             if (middle.Magnitude() > 1e-3)
                 seen = !hides(point.Translated(middle.Normalized() *
                                                (near_by * side.clear / std::max(half, 0.1))),
-                              side, near_by);
+                              side, look);
         }
         for (const Beside& at : besides) {
             const double facing = at.normal.Dot(toward);
             if (at.side->solid ? facing < 1e-6 : std::abs(facing) < 1e-6) continue;
             seen = seen || !hides(at.point.Translated(at.normal * (near_by * at.side->clear)),
-                                  *at.side, near_by);
+                                  *at.side, look);
         }
         return seen;
     }
@@ -389,6 +399,18 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
             status.Hide(start, first_tolerance, end, last_tolerance, Standard_False, Standard_False);
         start = end;
     };
+    // The facets put a crossing within a few hundredths of a millimetre; the exact faces put it
+    // where it is. `crossing` is where a stretch that is `seen` ends.
+    const double reach = 3.0 * occluders.coarsest() / std::max(length, 1e-9) * (last - first);
+    const auto exactly = [&](double crossing) {
+        double same = std::max(crossing - reach, first), other = std::min(crossing + reach, last);
+        if (sight.visible_exactly(same) != seen || sight.visible_exactly(other) == seen) return crossing;
+        for (int halving = 0; halving < 24 && other - same > 1e-9 * (last - first); ++halving) {
+            const double middle = 0.5 * (same + other);
+            (sight.visible_exactly(middle) == seen ? same : other) = middle;
+        }
+        return 0.5 * (same + other);
+    };
     for (int i = 1; i < samples; ++i) {
         const double next = first + (i + 0.5) * step;
         if (sight.visible(next) != seen) {
@@ -397,7 +419,7 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
                 const double middle = 0.5 * (same + other);
                 (sight.visible(middle) == seen ? same : other) = middle;
             }
-            finish(0.5 * (same + other));
+            finish(exactly(0.5 * (same + other)));
             seen = !seen;
         }
         at = next;
