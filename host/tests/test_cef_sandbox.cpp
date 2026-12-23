@@ -263,7 +263,7 @@ int run(bool blocked) {
         check(false, "the sandbox is on");
         code = 1;
 #else
-        std::puts("skipped: this system does not let Chromium start its sandbox");
+        std::puts("skipped: this system does not let Chromium start its sandbox (a container, or running as root)");
         code = 77;
 #endif
     }
@@ -282,6 +282,16 @@ int chudwareMain(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
+    const bool blocked = argc > 1 && std::string(argv[1]) == "--blocked";
+#ifndef _WIN32
+    // The app's browser needs a display, unlike the daemon's, which the other test starts.
+    const char* display = std::getenv("DISPLAY");
+    if (blocked && !(display && *display)) {
+        ::execlp("xvfb-run", "xvfb-run", "-a", argv[0], argv[1], static_cast<char*>(nullptr));
+        std::puts("skipped: no display, and xvfb-run is not installed");
+        return 77;
+    }
+#endif
     ui::cef::stash_args(argc, argv);
-    return run(argc > 1 && std::string(argv[1]) == "--blocked");
+    return run(blocked);
 }
