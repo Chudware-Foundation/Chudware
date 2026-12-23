@@ -163,7 +163,7 @@ constexpr std::size_t kMaxSewnMeshTriangles = 50000;
 // FILE_DESCRIPTION, so importing that file later can tell that the source has since changed
 // and the export is stale (a re-export from the STEP would ship old geometry).
 struct ExportProvenance {
-    std::string source;    // absolute path of the saved .step+
+    std::string source;    // absolute path of the saved .step+ (the file stores it relative to itself)
     std::string doc_hash;  // stepplus_doc_hash of the exported document revision
 };
 // Optional STEP occurrence labels align with input bodies, before splitting disjoint solids.

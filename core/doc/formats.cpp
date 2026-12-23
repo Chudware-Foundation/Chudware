@@ -4023,6 +4023,24 @@ std::string provenance_decode(const std::string& s) {
     return out;
 }
 
+// The source path a STEP file carries: relative to the folder of the STEP file, because the
+// file is sent to other people and an absolute path shows the user's account name and folders.
+// When even the relative path would name the home folder, or there is none (another drive),
+// only the file name is kept.
+std::string provenance_path(const std::string& source, const std::string& step_path) {
+    const auto from = std::filesystem::u8path(source);
+    const auto relative = from.lexically_relative(std::filesystem::u8path(step_path).parent_path());
+#ifdef _WIN32
+    const wchar_t* home = _wgetenv(L"USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    const auto account = home ? std::filesystem::path(home).filename() : std::filesystem::path();
+    const bool names_home = !account.empty() &&
+                            std::find(relative.begin(), relative.end(), account) != relative.end();
+    return (relative.empty() || names_home ? from.filename() : relative).generic_u8string();
+}
+
 // Edges shorter than this are boolean residue (a 3e-6 mm edge in a real cover part), far
 // below any mesh deflection. BRepMesh triangulates the two faces beside such an edge with
 // different boundary nodes, so the mesh is not closed even though the B-rep is.
@@ -4085,7 +4103,11 @@ std::optional<ExportProvenance> read_step_provenance(const std::string& path) {
     const std::size_t hash = header.find(kProvenanceHash, begin);
     if (end == std::string::npos || hash == std::string::npos || hash > end) return std::nullopt;
     ExportProvenance p;
-    p.source = provenance_decode(header.substr(begin, hash - begin));
+    // Files from earlier versions carry an absolute path, which the join leaves as it is.
+    const auto source = std::filesystem::u8path(provenance_decode(header.substr(begin, hash - begin)));
+    if (!source.empty())
+        p.source = native_policy::path_utf8(
+            (std::filesystem::u8path(abs_path(path)).parent_path() / source).lexically_normal());
     p.doc_hash = header.substr(hash + std::strlen(kProvenanceHash),
                                end - hash - std::strlen(kProvenanceHash));
     if (p.source.empty() || p.doc_hash.empty()) return std::nullopt;
@@ -4376,7 +4398,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                 description->SetValue(1, new TCollection_HAsciiString("Open CASCADE Model"));
                 description->SetValue(
                     2, new TCollection_HAsciiString(
-                           (kProvenanceSource + provenance_encode(provenance.source) +
+                           (kProvenanceSource + provenance_encode(provenance_path(provenance.source, out)) +
                             kProvenanceHash + provenance.doc_hash).c_str()));
                 header.SetDescription(description);
             }
