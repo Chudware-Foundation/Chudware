@@ -2,12 +2,18 @@
 // the app does, runs a page with script in it, and asks the operating system what the child
 // processes may do. CEF's own settings are not evidence: a child can start without its
 // sandbox while the setting says it is on.
+//
+// With --blocked it plays security software that ends those processes right after their start:
+// this process, which in the app holds the user's documents, must live on.
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -16,6 +22,7 @@
 #include <tlhelp32.h>
 #include <winternl.h>
 #else
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -36,6 +43,7 @@ struct Child {
     std::string command_line;
     std::string facts;         // for the log
     bool sandboxed = false;
+    int pid = 0;
 };
 
 std::string process_type(const std::string& command_line) {
@@ -74,6 +82,7 @@ std::vector<Child> children() {
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
         if (!process) continue;
         Child child;
+        child.pid = static_cast<int>(entry.th32ProcessID);
         child.command_line = command_line_of(process);
         child.type = process_type(child.command_line);
         HANDLE token = nullptr;
@@ -135,6 +144,7 @@ std::vector<Child> children() {
             ancestor = all[ancestor].parent;
         if (ancestor != ::getpid()) continue;
         Child child;
+        child.pid = pid;
         child.command_line = read_all("/proc/" + std::to_string(pid) + "/cmdline");
         for (char& c : child.command_line)
             if (c == '\0') c = ' ';
@@ -152,10 +162,64 @@ std::vector<Child> children() {
 
 #endif
 
-int run() {
+void end_process(int pid) {
+#ifdef _WIN32
+    if (HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
+        TerminateProcess(process, 1);
+        CloseHandle(process);
+    }
+#else
+    ::kill(pid, SIGKILL);
+#endif
+}
+
+void run_blocked() {
+    std::atomic<bool> done{false};
+    std::atomic<int> graphics{0}, pages{0};
+    std::thread blocker([&] {
+        using Clock = std::chrono::steady_clock;
+        std::map<int, Clock::time_point> seen;
+        while (!done) {
+            for (const Child& child : children()) {
+                if (child.type != "renderer" && child.type != "gpu-process") continue;
+                // CEF's sandbox ends this process too when a child disappears while it is
+                // still being set up, so give it a moment.
+                const auto first = seen.emplace(child.pid, Clock::now()).first->second;
+                if (Clock::now() - first < std::chrono::milliseconds(50)) continue;
+                end_process(child.pid);
+                seen.erase(child.pid);
+                ++(child.type == "renderer" ? pages : graphics);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const bool started = ui::cef::initialize();   // as the app does, not as the daemon
+    check(started, "the browser starts");
+    if (started) {
+        // Chromium gives up, and by default ends the whole program, after nine failures.
+        const auto page = ui::cef::headless_fetch_start("data:text/html,<body>hello", 300, "");
+        for (int i = 0; page && i < 600 && graphics < 12; ++i) ui::cef::headless_pump(50);
+        if (page) ui::cef::headless_fetch_take(page);
+        check(ui::cef::children_blocked(), "the browser knows that its processes are blocked");
+        ui::cef::headless_close_all();   // what the app does then
+        ui::cef::shutdown_when_closed();
+        check(!ui::cef::initialized(), "the browser stops");
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const int before = graphics;
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        check(graphics == before, "nothing is started any more");
+    }
+    done = true;
+    blocker.join();
+    std::printf("ended %d graphics and %d page processes\n", graphics.load(), pages.load());
+    check(graphics >= 12 && pages > 0, "the processes were blocked");
+    check(true, "this process lives on");
+}
+
+int run(bool blocked) {
     const auto cache = std::filesystem::temp_directory_path() /
 #ifdef _WIN32
-        "chudware_cef_sandbox_test";
+        (blocked ? "chudware_cef_blocked_test" : "chudware_cef_sandbox_test");
     // This process keeps its log open there until it ends, so the next run clears the folder.
     std::error_code stale;
     std::filesystem::remove_all(cache, stale);
@@ -165,6 +229,16 @@ int run() {
     ::setenv("CHUDWARE_CEF_CACHE_ROOT", cache.c_str(), 1);
 #endif
     std::filesystem::create_directories(cache);
+
+    if (blocked) {
+        run_blocked();
+        ui::cef::headless_close_all();
+        ui::cef::shutdown();
+        std::error_code ec;
+        std::filesystem::remove_all(cache, ec);
+        std::fflush(nullptr);
+        return g_failures ? 1 : 0;
+    }
 
     check(ui::cef::initialize(true), "the browser starts");
     if (g_failures) return 1;
@@ -189,7 +263,7 @@ int run() {
         check(false, "the sandbox is on");
         code = 1;
 #else
-        std::puts("skipped: this system does not let Chromium start its sandbox");
+        std::puts("skipped: this system does not let Chromium start its sandbox (a container, or running as root)");
         code = 77;
 #endif
     }
@@ -208,6 +282,16 @@ int chudwareMain(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
+    const bool blocked = argc > 1 && std::string(argv[1]) == "--blocked";
+#ifndef _WIN32
+    // The app's browser needs a display, unlike the daemon's, which the other test starts.
+    const char* display = std::getenv("DISPLAY");
+    if (blocked && !(display && *display)) {
+        ::execlp("xvfb-run", "xvfb-run", "-a", argv[0], argv[1], static_cast<char*>(nullptr));
+        std::puts("skipped: no display, and xvfb-run is not installed");
+        return 77;
+    }
+#endif
     ui::cef::stash_args(argc, argv);
-    return run();
+    return run(blocked);
 }

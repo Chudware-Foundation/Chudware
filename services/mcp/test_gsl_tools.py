@@ -449,6 +449,42 @@ def test_describe_results_static_study_exact_slots():
             "never recomputed)") in text, text
 
 
+def test_describe_results_states_the_saved_warnings(monkeypatch):
+    """A stored number is never narrated without the solver's warning about it, wherever the
+    tool that solved it kept that warning. The app's own records carry a headline instead of
+    `results` and the material as a key."""
+    from services.mcp import gsl_tools
+    said = "mesh_shape: the mesh misses the part by 0.5 mm"
+    records = [
+        {"type": "fea_static", "name": "a", "material": {"name": "steel"}, "warnings": [said],
+         "results": {"min_fos": 2.1}},
+        {"type": "fea_buckling", "name": "b", "results": {"load_factor": 3.0, "warnings": [said]}},
+        {"type": "cfd_flow", "name": "c", "results": {"cd": 0.4, "reynolds_note": said}},
+        {"type": "cfd_flow", "name": "e", "results": {"cd": 0.4, "warning": said}},
+        {"type": "cfd_openfoam", "name": "f", "results": {"cd": 0.4, "notes": [said]}},
+        {"type": "flow", "name": "g", "result_summary": "Drag 0.3 N", "solver_notes": [said]},
+        {"type": "static", "name": "d", "material": "steel_1018", "warnings": [said],
+         "result_summary": "Max von Mises 12 MPa"},
+    ]
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": records})
+    for record in records:
+        text = json.loads(gsl_tools._describe_results_text("doc", record["name"]))["text"]
+        assert f"  - {said}" in text, text
+    assert "Last run in the app: Max von Mises 12 MPa" in text, text
+    assert "Material: steel_1018" in text, text
+
+
+def test_describe_results_states_a_failed_joint(monkeypatch):
+    """The parts' safety factor does not cover the bolts, so a failed joint is said beside it."""
+    from services.mcp import gsl_tools
+    slips, why = "The bolted joint does not hold: the parts slip.", "Little clamp is left."
+    record = {"type": "fea_contact", "name": "a", "results": {"min_fos": 3.0}, "joint_results": {
+        "bolts": {"verdict": "fail", "headline": slips, "warnings": [why]}}}
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [record]})
+    text = json.loads(gsl_tools._describe_results_text("doc", "a"))["text"]
+    assert f"Joint verdict, fail: {slips}" in text and f"  - {why}" in text, text
+
+
 def test_describe_results_modal_study_and_named_lookup():
     """Modal studies narrate one 0.1 Hz line per mode; study_name selects a specific
     study when several are attached (default is the latest)."""

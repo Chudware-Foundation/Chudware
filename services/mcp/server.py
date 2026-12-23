@@ -1023,7 +1023,7 @@ mcp = FastMCP(
         "set_view x/y are a view's geometry centre for base, section and detail views alike; "
         "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
-        "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
+        "annotations whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "
         "review again. Audit all sheets and inspect "
         "model-derived missing dimensions, hole callouts, and mismatched text overrides. "
@@ -2018,6 +2018,8 @@ async def _default_project_dir_from_roots(server) -> None:
     for root in roots:
         uri = urlparse(str(root.uri))
         path = unquote(uri.path) if uri.scheme == "file" else ""
+        if os.name == "nt":  # file:///C:/x has the path /C:/x, file://server/share its host apart
+            path = f"//{uri.netloc}{path}" if uri.netloc not in ("", "localhost") else path.lstrip("/")
         if path and _project_candidate(path):
             _adopt_project_dir(os.path.normpath(path))
             return

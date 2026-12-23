@@ -1139,10 +1139,26 @@ def worker_activity() -> dict:
 
 # ---------------------------------------------------------------- read
 
+# Windows refuses to open a file while it is being replaced or another program holds it, and to
+# replace one that is open. Both end within milliseconds, so retry briefly: a refused read of
+# result.json would mark a solved study as failed for good.
+SHARING_RETRY_S = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
+
+
+def _read_text(p: Path) -> str:
+    if sys.platform == "win32":
+        for delay in SHARING_RETRY_S:
+            try:
+                return p.read_text(encoding="utf-8")
+            except PermissionError:
+                time.sleep(delay)
+    return p.read_text(encoding="utf-8")
+
+
 def _read_json(p: Path) -> Optional[dict]:
     try:
         value = json.loads(
-            p.read_text(encoding="utf-8"),
+            _read_text(p),
             parse_constant=lambda token: (_ for _ in ()).throw(
                 ValueError(f"non-finite JSON constant {token}")))
     except (OSError, ValueError):

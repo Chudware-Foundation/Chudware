@@ -378,7 +378,7 @@ void useUnits(form::FormOptions &options, const SimManager::UnitSys &u) {
 std::vector<std::string> SimManager::studyCovered(const Study &s) {
   std::vector<std::string> out = {
       "/id",           "/type",       "/name",      "/results", "/result",
-      "/runs",         "/last_job",   "/last_run",  "/summary", "/result_summary",
+      "/runs",         "/last_job",   "/last_run",  "/summary", "/result_summary", "/warnings",
       "/provenance",   "/advisor",    "/reactions", "/n_dof",   "/mesh_quality",
       "/n_nodes",      "/n_elems",    "/freqs_hz",  "/material", "/fixtures",
       "/loads/*/faces", "/loads/*/face"};

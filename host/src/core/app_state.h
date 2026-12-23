@@ -1558,6 +1558,10 @@ struct AppState {
     // includes both deferred launch and an in-flight boot; completion is applied
     // by pollWorkerStartup() on the GUI thread.
     bool workerBootPending = false;
+    // The hostd this launch started has been checking its program files for a while (app.cpp).
+    bool checkingFiles = false;
+    static constexpr const char* kCheckingFiles =
+        "Checking Chudware's files. On a hard disk, the first start can take over a minute.";
 #ifndef __EMSCRIPTEN__
     struct WorkerBootResult {
         bool started = false, daemonBackend = false, coreLoaded = false;

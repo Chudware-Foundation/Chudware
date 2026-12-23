@@ -76,11 +76,18 @@ static void manifestLayouts(const fs::path& root){
         if(got.reason!=c.reason)std::cerr<<c.from<<" -> "<<c.to<<": "<<integrityReasonName(got.reason)<<'\n';
         require(got.reason==c.reason,"edited manifest verdict");}
 }
+// The first and last byte of a file, its middle, and both sides of each boundary between the pieces it is read in.
+static std::vector<std::size_t> changedPlaces(std::size_t size){
+    std::vector<std::size_t> places={0,size/2,size-1};
+    for(std::size_t edge=kPayloadPieceBytes;edge<size&&edge<=2*kPayloadPieceBytes;edge+=kPayloadPieceBytes){places.push_back(edge-1);places.push_back(edge);}
+    return places;
+}
 // Files of every awkward length at once, so CPUs that hash several files side by side refill,
 // pad and finish lanes in all combinations. The expected digests come from the portable hasher.
 static void manyFiles(const fs::path& root){
     std::vector<std::array<std::string,3>> rows;std::uint32_t x=0x2545F491u;
-    const std::size_t sizes[]={0,1,55,56,63,64,65,119,120,127,128,4096,65471,65472,65535,65536,65537,65599,65600,131072,200001,1048583};
+    const std::size_t sizes[]={0,1,55,56,63,64,65,119,120,127,128,4096,65471,65472,65535,65536,65537,65599,65600,131072,200001,1048583,
+        kPayloadPieceBytes-65,kPayloadPieceBytes-1,kPayloadPieceBytes,kPayloadPieceBytes+1,2*kPayloadPieceBytes+7};
     for(int copy=0;copy<3;++copy)for(const std::size_t size:sizes){
         std::string bytes(size,'\0');for(auto& c:bytes){x^=x<<13;x^=x>>17;x^=x<<5;c=static_cast<char>(x);}
         char name[32];std::snprintf(name,sizeof name,"many/f%03zu.bin",rows.size());rows.push_back({name,"library",bytes});}
@@ -92,8 +99,10 @@ static void manyFiles(const fs::path& root){
     for(std::size_t i=0;i<rows.size();++i)require(got.files[i].path==rows[i][0],"verdicts stay in manifest order");
     // One flipped bit in any one file, at its start, middle or end, is reported for that file.
     for(std::size_t i=1;i<rows.size();i+=5){const std::string& good=rows[i][2];if(good.empty())continue;
-        for(const std::size_t at:{std::size_t{0},good.size()/2,good.size()-1}){std::string bad=good;bad[at]=static_cast<char>(bad[at]^1);put(root/rows[i][0],bad);
+        for(const std::size_t at:changedPlaces(good.size())){std::string bad=good;bad[at]=static_cast<char>(bad[at]^1);put(root/rows[i][0],bad);
             got=check();require(!got.ok&&got.reason==IntegrityReason::HashMismatch&&got.files.back().path==rows[i][0],"changed file found among many");}
+        put(root/rows[i][0],good.substr(0,good.size()-1));got=check();
+        require(!got.ok&&got.reason==IntegrityReason::SizeMismatch&&got.files.back().path==rows[i][0],"shortened file found among many");
         put(root/rows[i][0],good);}
     put(root/rows[40][0],rows[40][2]+"x");fs::remove(root/rows[50][0]);got=check();
     require(got.reason==IntegrityReason::SizeMismatch&&got.files.back().path==rows[40][0],"the first failure in manifest order is reported");
@@ -177,6 +186,17 @@ static void pinnedPayload(const fs::path& root){
         return std::pair<bool,int>(ok,calls);};
     require(longFile("engine.dll",big)==std::pair<bool,int>(true,1),"an intact long root library passes");
     require(longFile("engine2.dll",bigTampered)==std::pair<bool,int>(false,0),"no callback after a tampered long root library");
+    // The same for files of a few pieces and for one longer than the hash lanes take: whichever
+    // byte changed, and whatever part of the end is missing, hostd's startup check fails.
+    int number=0;
+    const auto refused=[&](const std::string& good,const std::string& onDisk){
+        const std::string name="part"+std::to_string(++number)+".dll";const fs::path dir=root/"places",lm=dir/"payload-manifest.v1.json",ls=dir/"payload-manifest.v1.sig";
+        put(dir/"chudware-hostd.exe","HOSTD");put(dir/name,onDisk);signedManifest(lm,ls,{{"chudware-hostd.exe","executable","HOSTD"},{name,"library",good}});
+        int calls=0;return !verifyPayloadManifestPinned(dir,lm,ls,dir/"chudware-hostd.exe",[&]{++calls;}).ok&&calls==0;};
+    for(const std::string& good:{std::string(2*kPayloadPieceBytes+9,'P'),big}){
+        for(const std::size_t at:changedPlaces(good.size())){std::string bad=good;bad[at]='X';require(refused(good,bad),"a changed byte stops the start wherever it is");}
+        for(const std::size_t kept:{good.size()-1,2*kPayloadPieceBytes,kPayloadPieceBytes,std::size_t{0}})require(refused(good,good.substr(0,kept)),"a shortened file stops the start");
+    }
     require(longFile("libcef.dll",bigTampered)==std::pair<bool,int>(false,1),"libcef is checked after the callback and still fails the payload");
 }
 #endif

@@ -438,12 +438,12 @@ FileVerdict verifyEntry(const fs::path& root, std::string_view rel, std::uintmax
     EntryFile file;
     if (!file.open(root, rel, expectedHash, expectedMode, pin != nullptr)) return file.verdict;
     FileSha256 sha;
-    unsigned char buffer[65536];
+    std::vector<unsigned char> buffer(kPayloadPieceBytes);
     for (;;) {
-        const auto n = file.read(buffer, sizeof buffer);
+        const auto n = file.read(buffer.data(), buffer.size());
         if (n < 0) return file.verdict;
         if (n == 0) break;
-        sha.add(buffer, static_cast<std::size_t>(n));
+        sha.add(buffer.data(), static_cast<std::size_t>(n));
     }
     std::array<unsigned char, 32> digest{};
     file.conclude(sha.finish(digest) ? hex(digest) : std::string(), expectedSize, expectedHash, pin);
@@ -666,11 +666,10 @@ public:
     }
 
 private:
-    static constexpr std::size_t kBuffer = 65536;
     struct Lane {
         std::size_t row = SIZE_MAX;  // SIZE_MAX: idle
         EntryFile file;
-        std::vector<unsigned char> buffer = std::vector<unsigned char>(kBuffer + 128);
+        std::vector<unsigned char> buffer = std::vector<unsigned char>(kPayloadPieceBytes + 128);
         std::size_t begin = 0, end = 0;
         std::uint64_t total = 0;
         bool padded = false;
@@ -717,8 +716,8 @@ private:
         std::memmove(lane.buffer.data(), lane.buffer.data() + lane.begin, lane.end - lane.begin);
         lane.end -= lane.begin;
         lane.begin = 0;
-        while (lane.end < kBuffer) {
-            const auto n = lane.file.read(lane.buffer.data() + lane.end, kBuffer - lane.end);
+        while (lane.end < kPayloadPieceBytes) {
+            const auto n = lane.file.read(lane.buffer.data() + lane.end, kPayloadPieceBytes - lane.end);
             if (n < 0) return false;
             if (n == 0) {
                 const std::uint64_t bits = lane.total * 8;

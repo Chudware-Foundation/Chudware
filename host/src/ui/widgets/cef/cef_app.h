@@ -41,6 +41,18 @@ bool initialized();
 // fall back to desktop/native login instead of crashing on re-init.
 bool init_failed();
 
+// After initialize(): false when this system does not let Chromium start its sandbox (some
+// Linux systems, see cef_platform_linux.cpp) and pages run without it.
+bool sandboxed();
+
+// True once Chromium's graphics process has ended several times in a row right after its
+// start, usually because security software does not let it run. Chromium would go on starting
+// it without end, and a protected process that ends while it is still being set up can end
+// this one too. So the caller closes its pages and then calls shutdown_when_closed() each
+// frame, which stops the browser until Chudware starts again.
+bool children_blocked();
+void shutdown_when_closed();
+
 // Call once per GLFW frame. Pumps only when CEF's deadline has arrived, except
 // while CreateBrowser is in flight (continuous pumping avoids stuck "Loading")
 // and while a page is on screen (at least every ~33 ms; see note_view_drawn).
