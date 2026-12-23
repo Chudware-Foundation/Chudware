@@ -12,6 +12,7 @@
 
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
+#include "sim_manager.h"
 #include "ui_audit.h"
 
 namespace scenario_detail {

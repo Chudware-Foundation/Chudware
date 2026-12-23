@@ -472,6 +472,8 @@ TEST_CASE("the bolt that belongs in a hole") {
     // Over a tapped hole, the thread decides: 6.8 is the M8 drill.
     CHECK(bolt_for_hole(9.0, 6.8) == "M8");
     CHECK(bolt_for_hole(9.0, 5.0) == "M6");
+    CHECK(bolt_for_hole(5.5, 5.0) == "M5");
+    CHECK(bolt_for_hole(10.0, 10.0) == "M10");
     CHECK(bolt_for_hole(2.0, 0.0).empty());
     CHECK(bolt_for_hole(90.0, 0.0).empty());
 }
