@@ -7,6 +7,7 @@
 #include "manufacturing/gateway/transport_tcp.h"
 #include "manufacturing/gateway/transport_ws.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -410,27 +411,31 @@ TEST_CASE("Grbl service consumes TCP and WebSocket identity and status within a 
 TEST_CASE("TCP flood is capped per poll, carries no raw copy, and honors an expired deadline") {
     FakeServer server([](Socket peer) {
         std::array<std::byte, 16 * 1024> chunk{};
-        std::size_t sent = 0;
-        while (sent < 2 * 1024 * 1024) {
+        for (;;) {  // until the transport closes
             const auto count = test_net::sendSocket(peer, chunk.data(), chunk.size());
             if (count < 0 && test_net::socketInterrupted(test_net::lastSocketError())) continue;
             if (count <= 0) break;
-            sent += static_cast<std::size_t>(count);
         }
     });
     CommissionedEndpoint commissioned(TransportKind::Tcp, server.port());
     TcpTransport transport(commissioned.allowlist, MachineClass::OpenFrameMill, 1s);
     REQUIRE(transport.open(tcp_endpoint(server.port())).ok);
-    std::this_thread::sleep_for(20ms);
 
-    const auto first = transport.poll(std::chrono::steady_clock::now() + 1s);
-    std::size_t first_bytes = 0;
-    for (const auto& event : first.events) {
-        if (event.kind != TransportEvent::Kind::Data) continue;
-        first_bytes += event.data.size();
-        CHECK(event.raw.empty());
+    // A poll also ends when it has read faster than a busy machine sends, so not every one
+    // reaches the cap.
+    std::size_t most = 0;
+    const auto give_up = std::chrono::steady_clock::now() + 10s;
+    while (most < TcpTransport::kMaxPollBytes && std::chrono::steady_clock::now() < give_up) {
+        std::this_thread::sleep_for(20ms);
+        std::size_t polled = 0;
+        for (const auto& event : transport.poll(std::chrono::steady_clock::now() + 1s).events) {
+            if (event.kind != TransportEvent::Kind::Data) continue;
+            polled += event.data.size();
+            CHECK(event.raw.empty());
+        }
+        most = std::max(most, polled);
     }
-    CHECK(first_bytes == TcpTransport::kMaxPollBytes);
+    CHECK(most == TcpTransport::kMaxPollBytes);
 
     const auto started = std::chrono::steady_clock::now();
     const auto expired = transport.poll(started);
