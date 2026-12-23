@@ -81,7 +81,7 @@ has not been built yet.
 
 | Program | Build time | Worth knowing |
 |---|---|---|
-| LibreDWG 0.14 | 4 min | Only `dwg2dxf` is packed, the one program Chudware starts |
+| LibreDWG 0.15 | 4 min (0.14) | Only `dwg2dxf` is packed, the one program Chudware starts |
 | ngspice 47 | 4 min | The starter script tells it where its code models are |
 | OpenOCD 0.12.0 | 1.5 min | Not tried with a real probe |
 | Git 2.56.1 | 2.5 min | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
@@ -105,7 +105,7 @@ program built by us also has to hand out its exact source and the scripts that b
 - Put the tag on a commit of its own that holds the build scripts and is **not in `master`'s
   history**. The build takes Chudware's version from `git describe --tags`, which uses the nearest
   tag in the history whatever its name is.
-- Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-2`.
+- Never replace a published file: the app pins its SHA-256. New versions go to a new `linux-tools-<n>` release.
   Never delete one of these releases while a version of the app still downloads from it.
 - The release text says that these are unofficial builds made for Chudware, and links each
   original project.

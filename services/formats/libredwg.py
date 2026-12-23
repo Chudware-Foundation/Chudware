@@ -12,14 +12,14 @@ import os
 import shutil
 from pathlib import Path
 
-LIBREDWG_VERSION = "0.14"
+LIBREDWG_VERSION = "0.15"
 LIBREDWG_REPOSITORY = "https://github.com/LibreDWG/libredwg"
 LIBREDWG_SOURCE_URL = (
-    "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz")
-LIBREDWG_SOURCE_SHA256 = "62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275"
+    "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15.tar.xz")
+LIBREDWG_SOURCE_SHA256 = "fa24ad4798fcb68ac3432bc6658f037a58d094bde764fa2ca32d86a25266b48d"
 LIBREDWG_WIN64_URL = (
-    "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14-win64.zip")
-LIBREDWG_WIN64_SHA256 = "1ad7e15344d20b3426c3435b078d82fb84b35062815946b2cca9c5fc9810fea8"
+    "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15-win64.zip")
+LIBREDWG_WIN64_SHA256 = "d1470a554df855d6adc6423e6e6dc564ff1ac64506d552c34816ce6b454e23da"
 
 
 def install_dir() -> Path:

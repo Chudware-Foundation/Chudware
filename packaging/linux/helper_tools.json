@@ -2,9 +2,9 @@
   "glibc": "2.43",
   "sources": {
     "libredwg": {
-      "version": "0.14",
-      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz",
-      "sha256": "62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275",
+      "version": "0.15",
+      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15.tar.xz",
+      "sha256": "fa24ad4798fcb68ac3432bc6658f037a58d094bde764fa2ca32d86a25266b48d",
       "license": "GPL-3.0-or-later",
       "license_files": [
         "COPYING"
