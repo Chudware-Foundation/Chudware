@@ -22,6 +22,8 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Inflated bytes one document may expand to.
+_MAX_INFLATED = 512 * 1024 * 1024
 _SIG = b"\x14\x00\x06\x00\x08\x00"
 
 
@@ -34,10 +36,21 @@ def is_ole2(data: bytes) -> bool:
     return data[:4] == b"\xD0\xCF\x11\xE0"
 
 
+def _inflate(raw: bytes, wbits: int, limit: int) -> bytes | None:
+    """``raw`` inflated, or None when it is damaged or longer than ``limit``."""
+    decoder = zlib.decompressobj(wbits)
+    try:
+        body = decoder.decompress(raw, limit + 1)
+    except zlib.error:
+        return None
+    return body if decoder.eof and len(body) <= limit else None
+
+
 def read_modern(data: bytes) -> dict[str, bytes]:
     """Every named stream of a SolidWorks 2015+ document: {name: inflated bytes}."""
     key = data[7] if len(data) > 7 else 0
     out: dict[str, bytes] = {}
+    total = 0
     pos = data.find(_SIG)
     while pos >= 0:
         h = pos - 4
@@ -51,16 +64,14 @@ def read_modern(data: bytes) -> dict[str, bytes]:
                     name = bytes(_rol(b, key) for b in data[ns:ds]).decode("latin-1")
                     if name and name not in out and re.fullmatch(r"[\x20-\x7e]+", name):
                         raw = data[ds:de]
-                        body = None
-                        for wbits in (-15, 15):
-                            try:
-                                body = zlib.decompress(raw, wbits)
-                                break
-                            except zlib.error:
-                                continue
+                        limit = min(usize, _MAX_INFLATED - total)
+                        body = _inflate(raw, -15, limit)
+                        if body is None:
+                            body = _inflate(raw, 15, limit)
                         crc = struct.unpack_from("<I", data, h + 14)[0]
                         if body is not None and len(body) == usize and zlib.crc32(body) == crc:
                             out[name] = body
+                            total += usize
         pos = data.find(_SIG, pos + 1)
     return out
 
@@ -76,13 +87,17 @@ def read_ole2(data: bytes) -> dict[str, bytes]:
     sector = lambda i: data[(i + 1) * ssz:(i + 2) * ssz]  # noqa: E731
     difat = list(struct.unpack_from("<109I", data, 76))
     nxt = difat_start
+    seen_difat: set[int] = set()
     for _ in range(n_difat):
+        if nxt in seen_difat:
+            raise ValueError("the OLE2 sector table loops")
+        seen_difat.add(nxt)
         s = sector(nxt)
         vals = struct.unpack_from(f"<{ssz // 4}I", s)
         difat.extend(vals[:-1])
         nxt = vals[-1]
     fat: list[int] = []
-    for i in difat[:n_fat]:
+    for i in dict.fromkeys(difat[:n_fat]):  # a sector lists once in a sound file
         if i < 0xFFFFFFFA:
             fat.extend(struct.unpack_from(f"<{ssz // 4}I", sector(i)))
 
@@ -114,10 +129,14 @@ def read_ole2(data: bytes) -> dict[str, bytes]:
     root = entries[0] if entries else None
     mini_stream = read_chain(root["start"]) if root else b""
     out: dict[str, bytes] = {}
+    total = 0
+    walked: set[int] = set()
 
     def walk(idx: int, prefix: str) -> None:
-        if idx < 0 or idx >= len(entries):
+        nonlocal total
+        if idx < 0 or idx >= len(entries) or idx in walked:
             return
+        walked.add(idx)
         e = entries[idx]
         walk(e["left"], prefix)
         walk(e["right"], prefix)
@@ -129,6 +148,9 @@ def read_ole2(data: bytes) -> dict[str, bytes]:
             else:
                 body = read_chain(e["start"])
             out[path] = body[:e["size"]]
+            total += len(out[path])
+            if total > _MAX_INFLATED:
+                raise ValueError("the OLE2 streams exceed the size limit")
         elif e["type"] == 1:
             walk(e["child"], path + "/")
 

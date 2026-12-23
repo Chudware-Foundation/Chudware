@@ -331,7 +331,7 @@ static void drawOptionsView(AppState& st, bool busy) {
     ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuSectionGap()));
 
     // Shared with Settings -> AI -> Behavior and Agents: the exact same widgets/fields, one
-    // source of truth. Covers plan/subagent/advisor preference, proactive advisor, vision,
+    // source of truth. Covers task-list/advisor preference, proactive advisor, vision,
     // offline mode, show-thoughts, redaction, chat display and, in Advanced mode, the subagent
     // tool-call budget and max nesting.
     sectionHeader("Workflow");

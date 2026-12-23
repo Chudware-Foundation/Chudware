@@ -853,6 +853,8 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"eval_check",        "Check geometry for errors and bad faces."},
         {"eval_geometry",     "Find small faces, short edges, slivers, gaps and tangency breaks."},
         {"eval_interference", "Detect interference between bodies."},
+        {"eval_calculators",  "Pick bolts and their torque, and size welds, shafts, keys, bearings, gears, "
+                              "springs and beams, with every equation shown."},
         // --- Simulate: Study group (New Study launcher + every study type in its flyout) ---
         {"sim_new_picker",    "Create a study: choose its type from the grouped list (structural, "
                               "thermal, fluids, motion, electromagnetics, optimization). The arrow "

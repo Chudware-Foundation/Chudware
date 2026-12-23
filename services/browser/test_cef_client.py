@@ -125,3 +125,14 @@ def test_socket_path_none_without_binary(monkeypatch):
 
 def test_client_singleton():
     assert cef_client.client() is cef_client.client()
+
+
+def test_offline_mode_does_not_use_a_helper_that_is_already_running(monkeypatch, tmp_path):
+    """The helper outlives the app that started it, and its local socket is not a
+    network address the lock refuses."""
+    asked = []
+    monkeypatch.setattr(cef_client.egress, "locked", lambda: True)
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: asked.append("helper"))
+    with pytest.raises(cef_client.CefDaemonError) as caught:
+        cef_client.CefDaemon().fetch("https://example.test/")
+    assert caught.value.reason == "offline" and not asked

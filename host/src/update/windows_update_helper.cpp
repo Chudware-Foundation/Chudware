@@ -1,4 +1,5 @@
 #include "windows_update_helper.h"
+#include "windows_update_window.h"
 #include "security/integrity.h"
 
 #if defined(_WIN32)
@@ -29,6 +30,7 @@ constexpr wchar_t kManifest[] = L"payload-manifest.v1.json";
 constexpr wchar_t kSignature[] = L"payload-manifest.v1.sig";
 constexpr wchar_t kHeldManifest[] = L"installed-manifest.v1.json";
 constexpr wchar_t kHeldSignature[] = L"installed-manifest.v1.sig";
+constexpr wchar_t kLock[] = L"lock";
 
 struct HandleCloser {
     void operator()(void* value) const noexcept {
@@ -256,10 +258,13 @@ json existenceRows(const std::vector<fs::path>& owned, const json& snapshotRows)
             throw std::runtime_error("pending recovery row is malformed");
         rows.push_back({{"path", owned[i].generic_u8string()},
                         {"existed", snapshotRows.at(i).at("existed").get<bool>()}});
+        if (snapshotRows.at(i).contains("saved")) rows.back()["saved"] = std::to_string(i);
     }
     return rows;
 }
 
+// Saves each file as rollback\<its row number>. Its own path under the session directory can
+// pass MAX_PATH: a payload path of 151 characters does for a 13-character user name.
 bool snapshot(const fs::path& install, const fs::path& rollback,
               const std::vector<fs::path>& owned, json& files, std::string* error) {
     if (!fs::create_directories(rollback) && !realDirectory(rollback)) { if (error) *error = "could not create rollback directory"; return false; }
@@ -268,10 +273,14 @@ bool snapshot(const fs::path& install, const fs::path& rollback,
         if (!checkedParent(install, relative, false, source)) { if (error) *error = "reparse point in installed payload path"; return false; }
         if (!fs::exists(source)) { files.push_back({{"path", relative.generic_u8string()}, {"existed", false}}); continue; }
         if (!realFile(source)) { if (error) *error = "manifest-owned path is not a regular file"; return false; }
-        fs::path destination;
-        if (!checkedParent(rollback, relative, true, destination)) { if (error) *error = "unsafe rollback path"; return false; }
-        if (!CopyFileW(source.c_str(), destination.c_str(), TRUE)) { if (error) *error = "could not snapshot installed payload"; return false; }
-        files.push_back({{"path", relative.generic_u8string()}, {"existed", true}});
+        const std::string saved = std::to_string(files.size());
+        const fs::path destination = rollback / saved;
+        // A hard link is instant and takes no space, where a copy of the payload is ~2 GB. Setup
+        // writes each file under a temporary name and renames it into place, so the linked
+        // old file keeps its bytes. Another volume or file system gets a real copy.
+        if (!CreateHardLinkW(destination.c_str(), source.c_str(), nullptr) &&
+            !CopyFileW(source.c_str(), destination.c_str(), TRUE)) { if (error) *error = "could not snapshot installed payload"; return false; }
+        files.push_back({{"path", relative.generic_u8string()}, {"existed", true}, {"saved", saved}});
     }
     return true;
 }
@@ -303,11 +312,19 @@ bool restore(const fs::path& install, const fs::path& rollback, const json& file
                 }
             }
         } else {
-            fs::path source;
-            if (!checkedParent(rollback, relative, false, source)) { if (error) *error = "rollback snapshot is incomplete"; return false; }
+            // 0.3.9 and earlier saved files under their own paths, without "saved".
+            fs::path saved = relative, source;
+            if ((row.contains("saved") && !safeRelative(row.at("saved").get<std::string>(), saved)) ||
+                !checkedParent(rollback, saved, false, source)) { if (error) *error = "rollback snapshot is incomplete"; return false; }
             auto sourceHandle = openPlain(source, GENERIC_READ, FILE_SHARE_READ, false);
             auto rollbackCheck = openPlain(rollback, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, true);
             if (!sourceHandle || !rollbackCheck || !sameIdentity(rollbackHandle.get(), rollbackCheck.get())) { if (error) *error = "rollback source identity changed"; return false; }
+            {
+                // Setup never reached this file: it still is the linked snapshot.
+                auto current = openPlain(target, FILE_READ_ATTRIBUTES,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, false);
+                if (current && sameIdentity(sourceHandle.get(), current.get())) continue;
+            }
             auto targetHandle = openPlain(target, GENERIC_WRITE | FILE_READ_ATTRIBUTES,
                                           FILE_SHARE_READ, false, OPEN_ALWAYS);
             if (!targetHandle) { if (error) *error = "restore target is unsafe"; return false; }
@@ -331,7 +348,7 @@ bool restore(const fs::path& install, const fs::path& rollback, const json& file
 
 DWORD run(const fs::path& program, const std::wstring& args, bool elevate, std::string* error) {
     SHELLEXECUTEINFOW info{}; info.cbSize = sizeof(info); info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    info.lpVerb = elevate ? L"runas" : L"open"; info.lpFile = program.c_str(); info.lpParameters = args.c_str(); info.nShow = SW_SHOWNORMAL;
+    info.lpVerb = elevate ? L"runas" : L"open"; info.lpFile = program.c_str(); info.lpParameters = args.c_str(); info.nShow = SW_HIDE;
     if (!ShellExecuteExW(&info) || !info.hProcess) { if (error) *error = "could not launch update process"; return UINT32_MAX; }
     WaitForSingleObject(info.hProcess, INFINITE); DWORD code = UINT32_MAX; GetExitCodeProcess(info.hProcess, &code); CloseHandle(info.hProcess); return code;
 }
@@ -399,14 +416,11 @@ bool recoverPendingWindowsUpdate(const fs::path& executable, std::string* error)
     return true;
 }
 
-int runWindowsUpdateHelper(int argc, wchar_t** argv) {
-    if (argc != 5) return 2;
-    const fs::path installer = argv[1], executable = argv[2], claimedRoot = argv[3];
-    const std::wstring sessionId = argv[4];
-    if (sessionId.empty() || sessionId.find_first_not_of(L"0123456789abcdefABCDEF-") != std::wstring::npos || !realFile(installer)) return 2;
-    fs::path install; if (!canonicalRoot(executable, claimedRoot, install)) return 2;
-    const fs::path session = updatesRoot() / L"sessions" / sessionId;
-    if (fs::exists(session) || !fs::create_directories(session / L"rollback") || !realDirectory(session)) return 3;
+namespace {
+// Installs into `install` and verifies the result. Anything short of that puts the old
+// version back.
+int installUpdate(const fs::path& installer, const fs::path& executable, const fs::path& install,
+                  const std::wstring& sessionId, const fs::path& session) {
     std::string manifestBytes, signatureBytes;
     std::vector<fs::path> owned; std::string error;
     if (!loadInstalledTrust(install, manifestBytes, signatureBytes, owned, &error)) return 4;
@@ -419,14 +433,86 @@ int runWindowsUpdateHelper(int argc, wchar_t** argv) {
     const std::string key = pendingMacKey(manifestBytes, signatureBytes);
     if (key.empty() || !hmacSha256(key, state.dump(), mac) ||
         !writeJsonAtomic(session / L"pending.json", {{"state", state}, {"mac", mac}})) return 6;
-    const DWORD installCode = run(installer, L"/SILENT /NORESTART /DIR=" + quote(install),
+    // A failed restore leaves pending.json for recoverPendingWindowsUpdate().
+    const auto rollBack = [&](int code) {
+        if (restore(install, session / L"rollback", files, &error)) {
+            std::error_code ec;
+            fs::remove(session / L"pending.json", ec);
+        }
+        return code;
+    };
+    // /VERYSILENT: /SILENT still shows Setup's own progress window.
+    const DWORD installCode = run(installer, L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=" + quote(install),
                                   !writableDirectory(install), &error);
-    const DWORD verifyCode = installCode == 0 ? run(executable, L"--verify-payload-manifest " + quote(install / kManifest) + L" " + quote(install / kSignature), false, &error) : installCode;
-    if (installCode != 0 || verifyCode != 0) { restore(install, session / L"rollback", files, &error); return 7; }
-    if (!writeJsonAtomic(session / L"committed.json", {{"session_id", std::string(sessionId.begin(), sessionId.end())}})) { restore(install, session / L"rollback", files, &error); return 8; }
-    fs::remove(session / L"pending.json");
-    ShellExecuteW(nullptr, L"open", executable.c_str(), nullptr, install.c_str(), SW_SHOWNORMAL);
+    if (installCode != 0) return rollBack(7);
+    if (run(executable, L"--verify-payload-manifest " + quote(install / kManifest) + L" " + quote(install / kSignature), false, &error) != 0)
+        return rollBack(7);
+    if (!writeJsonAtomic(session / L"committed.json", {{"session_id", std::string(sessionId.begin(), sessionId.end())}}))
+        return rollBack(8);
+    std::error_code ec;
+    fs::remove(session / L"pending.json", ec);
     return 0;
+}
+}  // namespace
+
+bool windowsUpdateInProgress() {
+    std::error_code ec;
+    for (fs::directory_iterator it(updatesRoot() / L"sessions", ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path lock = it->path() / kLock;
+        const HANDLE handle = CreateFileW(lock.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        else if (GetLastError() == ERROR_SHARING_VIOLATION) return true;
+    }
+    return false;
+}
+
+void removeFinishedWindowsUpdates() {
+    if (windowsUpdateInProgress()) return;
+    std::error_code ec;
+    std::vector<fs::path> finished;
+    for (fs::directory_iterator it(updatesRoot() / L"sessions", ec), end; !ec && it != end; it.increment(ec))
+        if (realDirectory(it->path()) &&
+            (fs::exists(it->path() / L"committed.json") || !fs::exists(it->path() / L"pending.json")))
+            finished.push_back(it->path());
+    for (fs::directory_iterator it(fs::temp_directory_path(ec), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().wstring().rfind(L"chudware-update-", 0) == 0 && realDirectory(it->path()) &&
+            fs::exists(it->path() / L"chudware-update-helper.exe"))
+            finished.push_back(it->path());
+    for (const fs::path& path : finished) fs::remove_all(path, ec);
+}
+
+// installer, executable, install root, session id, version, pid of the closing app, [document]
+int runWindowsUpdateHelper(int argc, wchar_t** argv) {
+    if (argc != 7 && argc != 8) return 2;
+    const fs::path installer = argv[1], executable = argv[2], claimedRoot = argv[3];
+    const std::wstring sessionId = argv[4];
+    if (sessionId.empty() || sessionId.find_first_not_of(L"0123456789abcdefABCDEF-") != std::wstring::npos || !realFile(installer)) return 2;
+    fs::path install; if (!canonicalRoot(executable, claimedRoot, install)) return 2;
+    int result = 3;
+    {
+        const UpdateWindow window(argv[5]);
+        const fs::path session = updatesRoot() / L"sessions" / sessionId;
+        std::error_code ec;
+        // Held until the app may start again; see windowsUpdateInProgress().
+        UniqueHandle lock;
+        if (!fs::exists(session, ec) && fs::create_directories(session / L"rollback", ec) && realDirectory(session))
+            lock.reset(CreateFileW((session / kLock).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (lock && lock.get() != INVALID_HANDLE_VALUE) {
+            if (UniqueHandle app{OpenProcess(SYNCHRONIZE, FALSE, wcstoul(argv[6], nullptr, 10))})
+                WaitForSingleObject(app.get(), 60 * 1000);
+            try {
+                result = installUpdate(installer, executable, install, sessionId, session);
+            } catch (const std::exception&) {
+                result = 9;  // pending.json, if it was written, restores the old version at launch
+            }
+        }
+    }
+    // Always bring the app back: the new version, or the old one, which reports the failure.
+    const std::wstring document = argc == 8 ? quote(argv[7]) : std::wstring();
+    ShellExecuteW(nullptr, L"open", executable.c_str(), document.empty() ? nullptr : document.c_str(),
+                  install.c_str(), SW_SHOWNORMAL);
+    return result;
 }
 
 namespace testing {

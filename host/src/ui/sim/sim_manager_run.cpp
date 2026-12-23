@@ -1226,6 +1226,7 @@ void SimManager::tick(AppState &st) {
   syncStudies(st); // material keys + setup normalisation, kept off the draw path
   if (sel_ >= 0 && sel_ < (int)studies_.size() && isFlowFamily(studies_[sel_].type))
     syncFlowStudy(st, studies_[sel_]);
+  syncPickIdentities(st);
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
   tickMotion(st);     // advance motion playback frame if playing
@@ -1523,6 +1524,11 @@ void SimManager::drainSimClientJob(AppState &st) {
       for (const auto &n : res["solver_notes"])
         if (n.is_string())
           s.solverNotes.push_back(n.get<std::string>());
+    s.warnings.clear();
+    if (res.contains("warnings") && res["warnings"].is_array())
+      for (const auto &w : res["warnings"])
+        if (w.is_string())
+          s.warnings.push_back(w.get<std::string>());
     // Optional shared core-advisor envelope. Absent for every solver route that
     // does not carry one, which leaves s.advisor default-constructed and the
     // whole advisor UI silent — the pre-advisor behaviour, unchanged.

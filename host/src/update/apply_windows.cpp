@@ -7,7 +7,7 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
-
+#include <shellapi.h>
 
 #include <filesystem>
 #include <algorithm>
@@ -21,11 +21,22 @@ std::string windowsError(const char* prefix, DWORD code) {
     return std::string(prefix) + " (Windows error " + std::to_string(code) + ")";
 }
 
+std::wstring quote(const std::filesystem::path& path) { return L"\"" + path.wstring() + L"\""; }
+
 }  // namespace
+
+void relaunchApp(const std::filesystem::path& executablePath,
+                 const std::filesystem::path& document) {
+    const std::wstring arguments = document.empty() ? std::wstring() : quote(document);
+    ShellExecuteW(nullptr, L"open", executablePath.c_str(),
+                  arguments.empty() ? nullptr : arguments.c_str(),
+                  executablePath.parent_path().c_str(), SW_SHOWNORMAL);
+}
 
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string&,
+                                  const std::string& version,
+                                  const std::filesystem::path& document,
                                   std::string* error) {
     const std::filesystem::path installRoot = executablePath.parent_path();
     const std::filesystem::path sourceHelper = installRoot / L"chudware-update-helper.exe";
@@ -67,9 +78,10 @@ ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
         std::filesystem::remove_all(helperDir, ec);
         return ApplyResult::Failed;
     }
-    auto quote = [](const std::filesystem::path& p) { return L"\"" + p.wstring() + L"\""; };
     std::wstring command = quote(helper) + L" " + quote(verifiedArtifact) + L" " +
-        quote(executablePath) + L" " + quote(installRoot) + L" " + session;
+        quote(executablePath) + L" " + quote(installRoot) + L" " + session + L" " +
+        std::wstring(version.begin(), version.end()) + L" " + std::to_wstring(GetCurrentProcessId());
+    if (!document.empty()) command += L" " + quote(document);
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);

@@ -1224,7 +1224,10 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         fs::u8path(s.job.part["path"].get<std::string>()).is_absolute())
         part = s.job.part["path"].get<std::string>();
     json job = s.job.to_json();
-    if (!part.empty()) {
+    if (part_file.empty() && chudware::util::networkRefRefused(
+                                 part, fs::absolute(fs::u8path(path)).parent_path())) {
+        job["part"].erase("found");  // the reference stays as it was stored
+    } else if (!part.empty()) {
         const auto file = chudware::platform::onDiskSpelling(fs::absolute(fs::u8path(part)).lexically_normal());
         const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
         if (!job["part"].is_object()) job["part"] = json::object();

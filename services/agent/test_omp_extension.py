@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -215,16 +216,13 @@ export default function (pi) {
           preserved: JSON.stringify({ ...output, tools: [input.tools[0], output.tools[1]] }) === before,
           description: output.tools[0].description });
       }
-      // OMP's own clear_thinking edit gains the server-side tool-result clearing.
       const contextHook = [];
       for (const edits of [[{ type: "clear_thinking_20251015", keep: "all" }],
-                           [{ type: "clear_thinking_20251015", keep: "all" }, { type: "compact_20260112" }],
-                           [{ type: "compact_20260112" }]]) {
+                           [{ type: "clear_thinking_20251015", keep: "all" }, { type: "compact_20260112" }]]) {
         const input = { system: ["system"], messages: [], context_management: { edits } };
         const before = JSON.stringify(input);
         const output = await root.extensionRunner.emitBeforeProviderRequest(input, prefixModel);
-        contextHook.push({ originalUnchanged: JSON.stringify(input) === before,
-          edits: output?.context_management?.edits ?? null });
+        contextHook.push({ untouched: JSON.stringify(output ?? input) === before });
       }
       const delta = (before, after) => {
         const oldLines = JSON.parse(before.prompt).flatMap(block => block.split("\n"));
@@ -318,10 +316,11 @@ export default function (pi) {
         const refused = await observed(session, "bash", "lazy-refused", { command: "omp_dormant_probe --help" });
         const unknown = await observed(session, "bash", "lazy-unknown", { command: "omp_inactive_prob --help" });
         const shell = await observed(session, "bash", "lazy-shell", { command: "definitely_not_a_command_xyz" });
+        const direct = await observed(session, "bash", "lazy-direct", { command: "enable_tools --help" });
         const unawaited = textOf(await session.extensionRunner.emitToolResult({ type: "tool_result",
           toolCallId: "lazy-unawaited", toolName: "eval", input: {}, isError: true, details: undefined,
           content: [{ type: "text", text: "TypeError: argument of type 'coroutine' is not iterable" }] }) ?? {});
-        lazyDevices.push({ refused, unknown, shell, unawaited });
+        lazyDevices.push({ refused, unknown, shell, direct, unawaited });
       }
       const concurrentEnable = [];
       for (const session of [root, child]) {
@@ -345,6 +344,26 @@ export default function (pi) {
           heredocBlocked: !!heredocOnly?.block, unrelatedBlocked: !!unrelated?.block,
           docsVisible: docs.includes("--doc-id"), docs: docs.slice(0, 2000),
           executable: await dispatchDevice(session, "omp_inactive_probe") });
+      }
+      const guard = [];
+      for (const session of [root, child]) {
+        await enable(session);
+        const blocked = async (toolName, input) => !!(await session.extensionRunner.emitToolCall({
+          type: "tool_call", toolCallId: crypto.randomUUID(), toolName, input }))?.block;
+        const probe = async () => ({
+          shell: await blocked("bash", { command: "echo hi" }),
+          smuggled: await blocked("bash", { command: "omp_inactive_probe --help; echo hi" }),
+          environment: await blocked("bash", { command: "omp_inactive_probe --help", env: { A: "1" } }),
+          edit: await blocked("edit", { path: "a.txt" }), write: await blocked("write", { path: "a.txt" }),
+          eval: await blocked("eval", { code: "1" }), future: await blocked("a_later_builtin", {}),
+          cad: await blocked("bash", { command: "omp_inactive_probe --help" }),
+          read: await blocked("read", { path: "a.txt" }), search: await blocked("web_search", { query: "a" }),
+        });
+        const free = await probe();
+        await invoke(session, { operation: "read_only", enabled: true });
+        const readOnly = await probe();
+        await invoke(session, { operation: "read_only", enabled: false });
+        guard.push({ free, readOnly });
       }
       for (const session of [root, child]) {
         // Start the same transition sequence even when the other factory's
@@ -555,7 +574,7 @@ export default function (pi) {
       const historyUnchanged = [root, child].every(session =>
         histories.get(session).includes("opaque-fixture-signature") &&
         history(session) === histories.get(session));
-      await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
+      await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, guard, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
         authorization, directDisable, deadlines, deadlineSchemaStable, cancelled, historyUnchanged, providerHook, contextHook, lostMounts,
         replacementState, pinnedState, childCacheCreated, childCacheInitialized, childCacheBaseline }));
     } catch (error) {
@@ -633,6 +652,8 @@ def dispatch(name, args, ctx):
         elif operation == "restore":
             if not any(definition["name"] == "omp_revoke_probe" for definition in definitions):
                 definitions.append(revocable)
+        elif operation == "read_only":
+            bridge.set_read_only(args["enabled"])
         elif operation != "noop":
             raise ValueError("unknown probe operation")
         bridge.publish_tools(definitions)
@@ -758,6 +779,49 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
     return json.loads(completed.stdout)
 
 
+def _assert_restricted_turn_runs_only_cad_tools(output):
+    guard = output["report"]["guard"]
+    assert len(guard) == 2  # the conversation and its sub-agent
+    for item in guard:
+        assert not any(item["free"].values()), item
+        assert {name for name, blocked in item["readOnly"].items() if blocked} == {
+            "shell", "smuggled", "environment", "edit", "write", "eval", "future"}, item
+
+
+_CAD_COMMANDS = {
+    True: ["measure", "measure --help", "measure --id 'a b;c' ",
+           "measure x && add_features --json '{\"a\":1}'",
+           "add_features <<'EOF'\n{\"ops\":[\"$(x)\"]}\nEOF", "add_features <<'EOF'\n{}\nEOF\nmeasure a",
+           "add_features <<'EOF'\r\n{}\r\nEOF\r\n", 'measure "a \\"q\\" b"\nmeasure b\n'],
+    False: ["", "curl x", "measure; curl x", "measure | sh", "measure > f", "measure & curl x",
+            "measure || curl x", "measure $(curl x)", "measure `curl x`", 'measure "$(id)"', 'measure "`id`"',
+            "A=1 measure", "measure <(id)", "measure\ncurl x", "measure \\\ncurl", "measure 'a", "./measure",
+            "measure x && (curl x)", "{ curl x; }", "measure ${IFS}", "measure $'a'", 'measure "a\\',
+            "add_features <<EOF\n$(id)\nEOF", "add_features <<'EOF'\n{}", "add_features <<'EOF' | sh\nx\nEOF",
+            "add_features <<'EOF'\n{}\nEOF\ncurl x", "add_features <<'EOF'\n{}\nEOF ; curl x",
+            "add_features <<'EOF' && curl x\n{}\nEOF", "add_features <<'EOF'; curl x\n{}\nEOF"],
+}
+
+
+def test_only_plain_cad_commands_pass_the_restricted_shell(tmp_path):
+    binary = os.environ.get("CHUDWARE_OMP_BIN") or shutil.which("bun")
+    if not binary:
+        pytest.skip("needs the runtime (CHUDWARE_OMP_BIN) or bun to run the extension's code")
+    source = Path(__file__).with_name("omp_extension.ts").read_text(encoding="utf-8")
+    start = source.index("export function onlyCadCommands")
+    script = tmp_path / "check.ts"
+    script.write_text(source[start:source.index("export default async function", start)] +
+                      f"const cases = {json.dumps([_CAD_COMMANDS[True], _CAD_COMMANDS[False]])};\n"
+                      "const mounted = new Set(['measure', 'add_features']);\n"
+                      "console.log(JSON.stringify(cases.map(list => list.map(item => onlyCadCommands(item, mounted)))));\n",
+                      encoding="utf-8")
+    done = subprocess.run([binary, "run", str(script)], cwd=tmp_path, env={**os.environ, "BUN_BE_BUN": "1"},
+                          capture_output=True, encoding="utf-8", timeout=60, check=True)
+    accepted, refused = json.loads(done.stdout)
+    assert [c for c, ok in zip(_CAD_COMMANDS[True], accepted) if not ok] == []
+    assert [c for c, ok in zip(_CAD_COMMANDS[False], refused) if ok] == []
+
+
 def _assert_activation_preserves_prefix(output):
     activation = output["report"]["activation"]
     lazy = output["report"]["lazyDevices"]
@@ -772,24 +836,16 @@ def _assert_activation_preserves_prefix(output):
         assert "list_tool_categories" in lazy[offset + 2]["unknown"]
         assert "Closest: omp_inactive_probe" in lazy[offset + 2]["unknown"]
         assert "[Chudware]" not in lazy[offset + 2]["shell"]
+        assert "`enable_tools` is on, but it is not a shell command" in lazy[offset + 2]["direct"]
         assert "r = await tool.<name>" in lazy[offset + 2]["unawaited"]
     assert len(output["report"]["concurrentEnable"]) == 2
     for item in output["report"]["concurrentEnable"]:
         assert item["docsVisible"] and item["executable"], json.dumps(item)
         assert item["runBlocked"] and not item["heredocBlocked"] and not item["unrelatedBlocked"]
         assert "enabling omp_inactive_probe in this same turn" in item["runReason"]
-    clearing = {"type": "clear_tool_uses_20250919",
-                "trigger": {"type": "input_tokens", "value": 100000},
-                "keep": {"type": "tool_uses", "value": 12},
-                "clear_at_least": {"type": "input_tokens", "value": 25000},
-                "exclude_tools": ["cad_guide", "cad_skill", "todo"]}
-    thinking = {"type": "clear_thinking_20251015", "keep": {"type": "thinking_turns", "value": 1}}
-    context_hook = output["report"]["contextHook"]
-    assert all(item["originalUnchanged"] for item in context_hook)
-    assert context_hook[0]["edits"] == [thinking, clearing]
-    assert context_hook[1]["edits"] == [thinking, clearing, {"type": "compact_20260112"}]
-    # Without OMP's clear_thinking edit (and so its beta header) the request is left alone.
-    assert context_hook[2]["edits"] == [{"type": "compact_20260112"}]
+    # Clearing earlier results or thinking makes the provider write the whole chat to its
+    # cache again, so OMP's context_management must go out as OMP built it.
+    assert all(item["untouched"] for item in output["report"]["contextHook"])
     assert [item["name"] for item in output["report"]["providerHook"]] == ["eval", "_eval"]
     for item in output["report"]["providerHook"]:
         assert item["originalUnchanged"] and item["preserved"]
@@ -916,6 +972,7 @@ def test_installed_omp_enable_tools_preserves_provider_prefix(tmp_path, docs_mod
     binary = Path(configured).expanduser().resolve(strict=True)
     output = _run_extension_fixture(tmp_path, binary, docs_mode)
     _assert_activation_preserves_prefix(output)
+    _assert_restricted_turn_runs_only_cad_tools(output)
 
 
 @pytest.mark.parametrize("docs_mode", ["catalog", "inline"])

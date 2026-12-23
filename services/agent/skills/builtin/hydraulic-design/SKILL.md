@@ -31,8 +31,10 @@ Missing inputs go to the user in **one** ask_user call with defaults. Do not inv
 
 1. Cylinders: choose a bore from F = π/4·d²·p (working pressure, not relief), round up to
    a standard bore, then `hydraulic_size_cylinder(bore_mm, pressure_bar, stroke_mm,
-   rod_mm, velocity_mm_s, component_id=..., doc_id=...)`. Check retract force on the
-   annulus and rod buckling for long strokes (hydraulic_fea_handoff for the mounts).
+   rod_mm, velocity_mm_s, buckling_length_mm=<extended pin to pin>, component_id=...,
+   doc_id=...)`. Check retract force on the annulus, `buckling.safety_factor` (3.5 or more)
+   and `cap_return_flow_lpm` for the return line (mount loads: `hydraulic_fea_handoff(component_id=...)` after
+   the simulation, so they use the peak pressure of each side).
 2. Motors: `hydraulic_size_motor(torque_nm, speed_rpm, pressure_bar=<differential>,
    type=...)`. Use `standard_displacement_cc_rev`; recompute speed with the catalog
    displacement.
@@ -98,7 +100,9 @@ Missing inputs go to the user in **one** ask_user call with defaults. Do not inv
 3. Check `peak_pressure_bar` against the relief setting plus its override, and check
    `ratings.exceeded`. Any exceeded rating is a failed design. Fix it with a lower relief,
    a deceleration/flow control valve, an accumulator, or higher-rated parts. Then
-   simulate again.
+   simulate again. `exceeded_with_surge` lists parts that hold only if water hammer stays
+   small: slow the valve or raise the rating. Give relief valves `response_ms` from the
+   catalogue; without it the run cannot show their overshoot.
 4. If `relief_open_time_s` > 0 during a move, flow is being dumped over relief and turned
    into heat (`heat_kj`). Resize the pump, or use a pressure-compensated pump
    (`compensator_bar`), and say so.

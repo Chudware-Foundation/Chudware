@@ -71,3 +71,19 @@ Acceptance rules:
 The ML-DSA-65 public keys are stored as the canonical base64 of their 1952-byte FIPS 204
 encoding. The updater verifies with the first-party, verify-only implementation in
 `core/security/mldsa65.{h,cpp}`; the signer is pyca/cryptography.
+
+## 3. Signed checksum list (append-only amendment)
+
+Releases after 0.3.10 publish `SHA256SUMS.sig` beside
+`SHA256SUMS`. It is the raw 64-byte Ed25519 signature, by an Ed25519 release key, over the
+exact bytes of `SHA256SUMS`, with no domain prefix, so that `openssl pkeyutl -verify -rawin`
+checks it without a helper. It cannot be confused with the requests above: they all begin with
+`chudware-`, and `SHA256SUMS` begins with a hex digest.
+
+- `SHA256SUMS` lists every other file of the release as `<64 lowercase hex digits>  <name>`,
+  one line per name. The signer refuses anything else.
+- Package names carry no version. A consumer that needs to know which release the list belongs
+  to requires the line of `Chudware-<version>-linux-<arch>.AppImage`.
+- `packaging/linux/install.sh` installs a `.deb` or `.rpm` only when the signature verifies
+  under a key pinned in the script and the list agrees with the update manifest about the
+  AppImage. The AppImage and the in-app updater keep using section 1 and 2.

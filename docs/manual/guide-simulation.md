@@ -41,6 +41,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  A mesh_shape warning means the mesh cuts off or fills a corner, edge or face of the part;
+  it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
+  deflection and stress there belong to a different shape: re-solve finer and compare, and
+  say so when you quote the result.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -49,6 +53,38 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+CHECK THE SETUP: call render_study_setup with the same fixtures and loads before the solve.
+  It draws what is held and pushed, and lists each selection's faces and area, the resultant
+  and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
+  in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.
+  - Pass a face as its sid ("F58db6d") or a query. {"centroid": [x,y,z]} from a record
+    also names one face. {"area_or_len": ...} alone is refused: it would match every face.
+  - +pressure on a bore pushes outward into the wall all round, so its net force is about 0.
+  - "peak_note" means the reported peak sits in about one element. Do not quote it or its
+    factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
+  - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.
+    "faces":[a, b] applies the full force to EACH face.
+
+WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
+  welded or cast into something stiff: fix the joined face. The stress right at the fixed edge
+    is singular and grows with refinement; read it a plate thickness away.
+  bolted plate: fix the hole walls (or the washer area), not the whole back face. Holding the
+    whole face makes the part too stiff and hides prying. Fixed holes are still stiffer than
+    bolts, and the stress in them is not the bolt or bearing stress: use fastener_check.
+  resting on a surface: {"face": q, "dofs": [normal axis]} plus what stops it sliding. It also
+    holds the part DOWN. If the load can lift it, use run_fea_contact.
+  pin, shaft or bearing force in a hole: a force on the whole hole wall gives right reactions
+    and far-field stress, but it pulls on the unloaded half. The warning states the real
+    one-sided peak. For stress at the hole load the touching half or model the pin with
+    run_fea_contact.
+  press fit: there is no interference load. Get the contact pressure from the Lame equations
+    (fit_calc for the interference) and apply it as pressure to the bore.
+  symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
+  own weight: there is no gravity load. If weight (volume x density x 9.81) is not small
+    against the applied load, add it as a force on the faces that carry it, and say so.
+  pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
+    the end caps too, or add that force when the model is an open tube.
 
 sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
   series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
@@ -65,9 +101,17 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  An assembly or mixed part: omit material and each body uses the one applied to it (name one
+  body in per_body, without a default, to change only that body), or pass
+  material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
+  ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
+  or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+
+  fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
+  elastic_freqs_hz holds the first n_modes real vibrations.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -125,8 +169,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
-  No friction, no large sliding, no preload (apply the clamp force as a face load). A load
-  that pulls the parts apart is refused as a mechanism. In-house engine, no ccx. Bonded
+  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
+  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
@@ -135,6 +182,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
   natural frequencies". Builds on run_fea_modal's modes via modal superposition:
     Harmonic: SDOF-per-mode transmissibility sweep → response acceleration (g) vs frequency
               (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
+              sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
+              "band_warning" means modes above the last solved one are missing: raise n_modes.
     Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
@@ -176,7 +225,7 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
+  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
@@ -518,8 +567,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
   exact numeric fields and an expandable native-parameter editor. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
-      thermal FEA: drag a model face into a boundary well, or drag a compatible
-      fixture/load/thermal tool onto a face. Boundary chips identify targets;
+      thermal FEA: click a setup tool, then each model face it applies to (click a
+      face again to remove it, Esc to finish), or drag the tool onto a face or a
+      face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; the complete native definition stays editable.

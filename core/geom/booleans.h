@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Face.hxx>
 
@@ -82,23 +83,30 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box);
 // The faces of `shape` that may reach into `box`, as a compound; null when none can.
 TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box);
 
-// BRepGProp::VolumeProperties(shape).Mass() to the last bit, with the faces of a large shape
-// integrated on the shared pool.
-double exact_volume(const TopoDS_Shape& shape);
-
 // Merge co-planar/co-cylindrical adjacent faces sharing a domain into single faces
 // (ShapeUpgrade_UnifySameDomain). build123d runs this in its `.clean()` after every
 // boolean, so a combine/mirror that welds two flush blocks reports ONE merged face
 // instead of two with a seam edge. Returns `s` unchanged on failure (best-effort).
 TopoDS_Shape unify_same_domain(const TopoDS_Shape& s);
 
+// The same for `s` = a boolean's result on `target`. `valid` holds bodies already known to pass
+// BRepCheck: with it only the faces a step made or may have touched are checked, not the whole
+// body before and after every feature. A merged result that passes is added to it.
+TopoDS_Shape unify_same_domain(const TopoDS_Shape& s, const TopoDS_Shape& target,
+                               TopTools_MapOfShape& valid);
+
 // True when UnifySameDomain certainly has nothing to merge in `s`; false means it may.
 bool nothing_to_unify(const TopoDS_Shape& s);
+
+// What BRepCheck_Analyzer(s).IsValid() says, but quick for flat faces with very many holes.
+bool brep_valid(const TopoDS_Shape& s);
 
 // BRepCheck for a boolean's result, skipping the faces it shares with its target: true when
 // the solids, the shells and every face not in `target` pass. A face is checked on its own
 // boundary only, so if this is true and `target` is valid, `result` is valid. False when a
-// check fails or the shape is not made of plain solids; run the full check then.
+// check fails or the shape is not made of plain solids; run the full check then. A
+// cavity whose faces are all in `target` is not checked for its place either, unless another
+// solid of the result reaches it.
 bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& target);
 
 // Every UnifySameDomain call must pass its input through keep_unsafe_merges before
@@ -126,8 +134,9 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // `outward`: both operands are single solids known to have a positive volume, so the kernel
 // need not classify them against infinity (a large share of a small cut's time).
 using BooleanAccept = std::function<bool(const TopoDS_Shape&, bool warned)>;
+// `valid`: see unify_same_domain.
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
-                       bool outward = false);
+                       bool outward = false, TopTools_MapOfShape* valid = nullptr);
 
 // Fuse solids that only touch, sharing a face but no volume (a sweep started from another
 // body's end cap). There the exact fuse can misclassify a coincident boundary on curved faces
@@ -140,7 +149,7 @@ TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
 // fuse_unify, so a flush cut leaves no coplanar seam faces. Empty on kernel failure.
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
-                      bool outward = false);
+                      bool outward = false, TopTools_MapOfShape* valid = nullptr);
 
 // Linux: let OCCT turn a hardware fault inside its own algorithms into a Standard_Failure.
 // OCCT 7.9.3 reads through a null approximation in ProjLib_ComputeApprox on some near-

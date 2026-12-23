@@ -131,6 +131,21 @@ TEST_CASE("arc_slot-only sketch yields a face with the swept-band area") {
     CHECK(g.Mass() == doctest::Approx(band + kPi * 4.0).epsilon(1e-4));
 }
 
+TEST_CASE("an arc_slot angle far outside one turn is reduced, not counted down") {
+    json ents;  // 1e17 is a whole number of degrees; its last bit is worth 16 of them
+    ents["a1"] = {{"type", "arc_slot"}, {"center", json::array({0.0, 0.0})},
+                  {"radius", 10.0}, {"a0", 1e17}, {"a1", 90.0}, {"width", 4.0}};
+    CHECK_NOTHROW((void)faces_from_solved_sketch(ents, xy()));
+    ents["a1"]["a0"] = 1e300;
+    CHECK_NOTHROW((void)faces_from_solved_sketch(ents, xy()));
+    ents["a1"]["a0"] = 3600.0;  // ten turns: the quarter slot of the case above
+    const auto faces = faces_from_solved_sketch(ents, xy());
+    REQUIRE(faces.size() == 1);
+    GProp_GProps g;
+    BRepGProp::SurfaceProperties(faces[0], g);
+    CHECK(g.Mass() == doctest::Approx(0.25 * kPi * (12.0 * 12.0 - 8.0 * 8.0) + kPi * 4.0).epsilon(1e-4));
+}
+
 TEST_CASE("wrapped elliptical arcs join in the sketch plane, with either major axis") {
     for (double rx : {3.0, 8.0}) {
         const double ry = 11.0 - rx;

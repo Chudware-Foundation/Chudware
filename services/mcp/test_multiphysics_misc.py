@@ -150,8 +150,9 @@ def test_hydraulic_pump_power_and_torque_hand_calc():
     # T = P / omega, omega = 2*pi*n/60
     t_nm = (p_hyd_kw / eta) * 1000.0 / (2.0 * math.pi * rpm / 60.0)
     assert math.isclose(r["torque_nm"], t_nm, rel_tol=1e-4), r
-    # volumetric: displacement = Q*1000/n (cc/rev); result rounded to 4 dp
-    assert math.isclose(r["displacement_cc_rev"], q_lpm * 1000.0 / rpm, rel_tol=1e-4), r
+    # The pump must displace the delivered flow plus its slip: 30 L/min at 1800 rpm is
+    # 16.667 cc/rev delivered, 17.544 cc/rev at the default 95 % volumetric efficiency.
+    assert math.isclose(r["displacement_cc_rev"], 17.5439, rel_tol=1e-4), r
 
 
 def test_hydraulic_size_tools_mcp_payload_shape():
@@ -333,15 +334,62 @@ def test_struct_analyze_cantilever_udl_euler_bernoulli(tmp_path):
 
 
 @_STRUCT_ENGINE
-def test_struct_check_payload_shape_and_disclaimer(tmp_path):
+def test_struct_check_beam_is_not_checked_not_passed(tmp_path):
+    """Nothing checks lateral buckling, so a lightly loaded beam is no pass and says why."""
     tools = _structural_tools()
-    r = json.loads(tools["struct_check"](_cantilever_doc(tmp_path, 2000.0, 10.0),
+    r = json.loads(tools["struct_check"](_cantilever_doc(tmp_path, 2000.0, 0.1),
                                          load_combo="DEAD_ONLY"))
-    assert r["ok"], r
+    assert r["ok"] is False and r["complete"] is False and r["passed"] is False, r
+    assert "lateral-torsional" in r["reason"], r
     assert "licensed structural engineer" in r["disclaimer"]
     row = r["results"][0]
-    assert set(row) >= {"element_id", "dc_ratio", "passed", "governing_limit"}, row
-    assert row["dc_ratio"] is not None and row["dc_ratio"] > 0, row
+    assert row["status"] == "not_checked" and row["passed"] is False, row
+    assert row["dc_ratio"] is None and row["partial_dc_ratio"] > 0, row
+
+
+@_STRUCT_ENGINE
+def test_struct_check_result_blocks_design_review_and_verify(tmp_path):
+    """The two callers that turn struct_check into a verdict do not report a pass."""
+    from services.dag import verify
+    from services.mcp import design_review_tools as review
+
+    result = json.loads(_structural_tools()["struct_check"](
+        _cantilever_doc(tmp_path, 2000.0, 0.1), load_combo="DEAD_ONLY"))
+    assert verify._check_dc_ratio_default(result) is False
+    outcome = review._invoke_tool("dc_ratio", lambda: result, {}, verify._check_dc_ratio_default)
+    assert outcome["passed"] is False
+    assert "lateral-torsional" in outcome["reason"], outcome
+
+
+@_STRUCT_ENGINE
+def test_code_check_needs_a_live_load_and_every_load(tmp_path, monkeypatch):
+    from services.mcp import code_compliance_tools as cc
+    m = _StubMCP()
+    cc.register_code_compliance_tools(m)
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    path = _cantilever_doc(tmp_path, 2000.0, 0.1)
+    r = json.loads(m.tools["code_check"](doc_path=path))
+    assert r["ok"] is False and r["rules_passed"] is False, r
+    assert "no live load" in r["reason"], r
+    doc = json.loads(Path(path).read_text())
+    doc["load_cases"].append({"kind": "live", "distributed": {"w_n_per_mm": 0.1}})
+    Path(path).write_text(json.dumps(doc))
+    assert json.loads(m.tools["code_check"](doc_path=path))["rules_passed"] is True
+    doc["load_cases"].append({"kind": "snow", "distributed": {"w_n_per_mm": 50.0}})
+    Path(path).write_text(json.dumps(doc))
+    r = json.loads(m.tools["code_check"](doc_path=path))
+    assert r["rules_passed"] is False and "snow" in r["reason"], r
+
+
+def test_code_check_post_and_fastener_never_pass():
+    from services.mcp import code_compliance_tools as cc
+    m = _StubMCP()
+    cc.register_code_compliance_tools(m)
+    r = json.loads(m.tools["code_check"](post_size="4x4", post_load_kn=20.0,
+                                         connection_type="post_base"))
+    assert r["ok"] is False and r["complete"] is False and r["rules_passed"] is False, r
+    assert [row["status"] for row in r["rule_results"]] == ["not_checked"] * 2, r
+    assert "buckling" in r["reason"], r
 
 
 def test_struct_check_incomplete_payload_is_not_success(monkeypatch):

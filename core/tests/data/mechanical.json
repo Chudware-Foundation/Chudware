@@ -138,7 +138,10 @@
       "bearing_designation": "",
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
-      "p_exponent": 3.0
+      "p_exponent": 3.0,
+      "X": 1.0,
+      "Y": 0.0,
+      "load_basis": "radial load only"
     }
   },
   {
@@ -155,13 +158,16 @@
       "n_rpm": 900
     },
     "result": {
-      "L10_million_rev": 499.9128951485247,
-      "L10h_hours": 9257.646206454161,
-      "P_equiv_N": 7750.0,
+      "L10_million_rev": 213.7469933345872,
+      "L10h_hours": 3958.2776543442073,
+      "P_equiv_N": 10000.0,
       "bearing_designation": "NU205",
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
-      "p_exponent": 3.3333333333333335
+      "p_exponent": 3.3333333333333335,
+      "X": 0.4,
+      "Y": 1.5,
+      "load_basis": "X and Y as given; X*Fr + Y*Fa = 7750 N is less than Fr, so P = Fr"
     }
   },
   {
@@ -179,7 +185,10 @@
       "bearing_designation": "",
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
-      "p_exponent": 3.0
+      "p_exponent": 3.0,
+      "X": 1.0,
+      "Y": 0.0,
+      "load_basis": "radial load only"
     }
   },
   {

@@ -568,14 +568,22 @@ def register_piping_tools(mcp) -> None:
         ``fluid`` selects the working fluid: ``null`` (water @20 °C), an explicit
         ``{"rho":kg/m³,"mu":Pa·s}`` override, or a **sourced lookup**
         ``{"name":"water"|"air"|"methane"|"natural_gas"|"nitrogen"|"carbon_dioxide","T":K,"P":Pa}``
-        (properties come from the core's cited built-in models — IAPWS/NIST water +
-        ideal-gas/Sutherland gases; see ``piping_fluid``). ``pumps`` is a list of
-        ``{"run":"r1","curve":<CSV text/path>,"speed_ratio":1.0,"direction":"a_to_b"}``.
+        (see ``piping_fluid``). ``pumps`` is a list of
+        ``{"run":"r1","curve":<CSV text/path>,"speed_ratio":1.0,"direction":"a_to_b",
+        "bep"?}``: one pump per run, so pumps in series sit on consecutive runs and pumps in
+        parallel on parallel runs. ``bep`` as in ``piping_operating_point`` (viscous liquids).
 
         ``network_type`` = ``"liquid"`` (incompressible, default) or ``"gas"``
         (isothermal-compressible mass-balance solve; needs a named gas ``fluid``, boundary
         pressures are kPa gauge, demands are ``mass_demand`` kg/h or ``std_demand`` Nm³/h, and
-        links report ``mass_flow_kgh`` / ``std_flow_nm3h`` / ``dp_kpa``).
+        links report ``mass_flow_kgh`` / ``std_flow_nm3h`` / ``dp_kpa`` / ``outlet_mach`` and
+        ``choked``; a demand above the choked flow is refused).
+
+        A run may set ``roughness_mm`` (default: clean pipe of its material; steel 0.046) and
+        ``bore_mm``. A check valve needs ``params.flow_direction`` = ``"a_to_b"``|``"b_to_a"``
+        along its run, or it cannot stop reverse flow. Tee losses follow the solved flow split
+        (Crane TP-410). Read ``warnings`` (boiling, pump runout or reverse flow, transition) and
+        ``assumptions``; surge is not computed and pipe ends lose nothing unless a fitting says so.
 
         EXTERNALLY-SUPPLIED NETWORKS: ``source_handoff`` accepts an
         ``aicad.simhandoff/1`` handoff envelope (or a producer result carrying one
@@ -705,7 +713,8 @@ def register_piping_tools(mcp) -> None:
                                suction: Union[str, dict, None] = None,
                                npshr_curve: Union[str, None] = None,
                                q_ref_m3h: Union[float, None] = None,
-                               speed_ratio: float = 1.0) -> str:
+                               speed_ratio: float = 1.0,
+                               bep: Union[str, dict, None] = None) -> str:
         """Pump duty (operating) point + NPSH margin: intersect the pump curve with the system curve.
 
         ``pump_curve`` — a pump-curve CSV (``flow`` m³/h, ``head`` m) as text or a file path.
@@ -714,8 +723,14 @@ def register_piping_tools(mcp) -> None:
         pressure/head node + one demand node whose value is the operating flow, or pass
         ``q_ref_m3h``). ``fluid`` as in ``piping_solve`` (used for density + vapour pressure).
         ``suction`` — NPSHa inputs ``{"pressure_kpa":gauge,"elevation_m":z,"friction_m":loss,
-        "atm_kpa":101.325,"pvap_kpa":<override>}``. ``npshr_curve`` — a ``flow,npshr`` (m) CSV;
+        "atm_kpa":101.325,"pvap_kpa":<override>}`` (``atm_kpa`` defaults to sea level: pass the
+        site's, about 84.6 at 1500 m, or NPSHa reads high). ``npshr_curve`` — a ``flow,npshr`` (m) CSV;
         NPSHr is interpolated at the duty flow to give the NPSH margin (NPSHa − NPSHr).
+
+        Liquids above about 10 cSt lower a pump's flow, head and efficiency. Pass ``bep`` =
+        ``{"flow_m3h","head_m","speed_rpm","stages":1}``, the water best-efficiency point at the
+        curve's own speed, and the curve is derated by ANSI/HI 9.6.7 (``pump.
+        viscosity_correction``; refused past the standard's B = 40). NPSHr is not derated.
 
         Returns ``{"duty_point":{flow_m3h,head_m}, "npsh":{npsha_m,npshr_m,margin_m}, ...}`` or a
         contract-shaped failure (e.g. system head exceeds pump shutoff head → no operating point).
@@ -726,13 +741,14 @@ def register_piping_tools(mcp) -> None:
             bc = _as_obj(boundary)
             fl = _as_obj(fluid)
             suc = _as_obj(suction)
+            best = _as_obj(bep)
         except (ValueError, TypeError, OSError) as exc:
             return _dumps(_err(f"could not parse inputs: {exc}"))
         try:
             op = cb.call("piping_operating_point", {
                 "pump_curve": pump_curve, "system": sysd, "doc": d, "boundary": bc,
                 "fluid": fl, "suction": suc, "npshr_curve": npshr_curve,
-                "q_ref_m3h": q_ref_m3h, "speed_ratio": speed_ratio})
+                "q_ref_m3h": q_ref_m3h, "speed_ratio": speed_ratio, "bep": best})
         except Exception as exc:  # noqa: BLE001
             return _dumps(_err(f"core engine unavailable: {exc}"))
         return _dumps(op)
@@ -742,8 +758,9 @@ def register_piping_tools(mcp) -> None:
         """Sourced thermophysical properties for a named fluid at ``T`` (K), ``P`` (Pa absolute).
 
         Supported: ``water, air, methane, natural_gas, nitrogen, carbon_dioxide``. Returns density
-        (kg/m³), dynamic viscosity (Pa·s), saturation/vapour pressure (Pa; liquids), the backend
-        used (the core's cited built-in models) and a ``source`` citation — the same values the
+        (kg/m³), dynamic viscosity (Pa·s), saturation/vapour pressure (Pa; liquids) or ``Z``
+        (gases) and a ``source`` citation. Water: IAPWS-IF97, 0–350 °C, liquid only (pass ``P``
+        above 100 °C). Gases: Lee-Kesler, 200–1000 K, to 10 times the critical pressure — the same values the
         solver pulls for ``fluid={"name":...}``. Never fabricates: an unknown fluid or
         out-of-range condition returns ``{"ok": false, "reason", "hint"}``.
         """
@@ -1051,7 +1068,7 @@ def register_piping_tools(mcp) -> None:
                     tol_mm: Optional[float] = None) -> str:
         """Draw and edit a 3-D pipe network atomically, including connected branches and inline fittings.
 
-        ops is a list of native edits: add_run(path=[[x,y,z],...], nps, schedule),
+        ops is a list of native edits: add_run(path=[[x,y,z],...], nps, schedule, roughness_mm?),
         split_run(run_id, point), move_vertex(run_id, index, point), set_run(id,...),
         add_fitting(type, at, run_id?, params?, nps2?), update_fitting(id, params),
         remove_run(id), or remove_fitting(id). Positions/tol_mm are mm. Elbows and tees
@@ -1107,6 +1124,8 @@ def register_piping_tools(mcp) -> None:
         tees always return paths.run/paths.branch {K, method}.
         Returns K, method, inner_dia_mm, fT, reynolds and a 24-point curve; report
         method with K. nps/schedule resolve the bore; fluid is a name or rho/mu.
+        A tee's real loss depends on how the flow splits: by_flow_split lists it, and
+        piping_solve uses that, not the single K.
         """
         try:
             ft = _as_obj(fitting)
@@ -1280,7 +1299,7 @@ def register_piping_tools(mcp) -> None:
                           design_temp_c: float = 40.0,
                           corrosion_allowance_mm: float = 1.5,
                           mill_tolerance_frac: float = 0.125,
-                          joint_factor: float = 1.0,
+                          joint_factor: Optional[float] = None,
                           fluid_density_kgm3: float = 1000.0,
                           insulation_kgm: float = 0.0,
                           doc_id: Optional[str] = None,
@@ -1295,6 +1314,9 @@ def register_piping_tools(mcp) -> None:
         interpolated at ``design_temp_c``, MAWP and utilization; per flange the B16.5 class
         P-T rating; per run the max support span (2.5 mm sag and bending-stress limits with
         pipe + ``fluid_density_kgm3`` contents + ``insulation_kgm``). Pressures kPa gauge.
+        ``joint_factor`` left out takes the welded value for grades sold welded (A53 and A333
+        0.85, A312 0.80); pass 1 only for seamless pipe. ``not_checked`` lists what this does
+        not cover (stub-in branches, threads, valves, flexibility, wind, surge): say so.
         With ``doc_id`` the check is saved into the network's ``piping_network`` study.
         """
         target, refusal = _target_doc(doc_id)
@@ -1413,9 +1435,9 @@ def register_piping_tools(mcp) -> None:
                           speed_rpm: Optional[float] = None,
                           standard: str = "IEC",
                           service_factor: float = 1.15,
-                          voltage_v: float = 400.0,
+                          voltage_v: Optional[float] = None,
                           phases: int = 3,
-                          frequency_hz: float = 50.0,
+                          frequency_hz: Optional[float] = None,
                           efficiency_class: str = "IE3",
                           flow_m3h: Optional[float] = None,
                           head_m: Optional[float] = None,
@@ -1427,7 +1449,7 @@ def register_piping_tools(mcp) -> None:
         run's ``flow_m3h`` and ``pump_head_m``, fluid density from the solve) and calls
         ``pump_drive_size(kind="centrifugal")``: hydraulic power ρ·g·Q·H, shaft power /
         ``pump_efficiency`` (default 0.7), × ``service_factor`` up the ``standard`` ladder
-        (IEC kW / NEMA hp), poles from ``speed_rpm`` (default 1500) at ``frequency_hz``,
+        (IEC kW / NEMA hp), poles from ``speed_rpm`` at ``frequency_hz`` (IEC 50 Hz / 400 V, NEMA 60 Hz / 460 V),
         ``efficiency_class`` motor efficiency, input power and full-load current at
         ``voltage_v`` / ``phases``. ``run_id`` picks the pump run when the network has
         several. ``flow_m3h`` + ``head_m`` override the solved point (e.g. a
@@ -1555,6 +1577,7 @@ def register_piping_tools(mcp) -> None:
         Give ``inner_diameter_mm`` and either ``tan_tan_length_mm`` or a required
         ``volume_m3`` (the length is then solved). Shell UG-27(c)(1) t = PR/(SE−0.6P); heads
         UG-32 for ``head_type`` = ``ellipsoidal_2_1`` | ``hemispherical`` | ``torispherical``;
+        head t/L is kept at 0.002 or more, clear of the Appendix 1-4(f) thin-head rule;
         nominal thicknesses round up to standard plate after ``corrosion_allowance_mm``.
         ``material``: SA-516-70, SA-285-C, SA-240-304, SA-240-316 (allowable stress at
         ``design_temp_c``); ``joint_efficiency`` E. Hydrotest per UG-99(b). Masses: empty,
@@ -1576,7 +1599,8 @@ def register_piping_tools(mcp) -> None:
         pad_outside_diameter_mm?, pad_thickness_mm?, nozzle_weld_leg_mm?, pad_weld_leg_mm?,
         mill_undertolerance=0 (0.125 for pipe), material?, name?}]`` runs UG-37 area
         replacement and the UG-45 neck check per nozzle (nozzles[].ok, suggested_pad
-        when a bare nozzle falls short).
+        when a bare nozzle falls short). With external pressure the UG-37(d)(1) half-area
+        check runs too (nozzles[].external).
         """
         target, refusal = _target_doc(doc_id)
         if refusal:
@@ -1622,6 +1646,8 @@ def register_piping_tools(mcp) -> None:
                   max_velocity_ms: float = 10.0,
                   air_temp_c: float = 20.0,
                   roughness_mm: float = 0.09,
+                  altitude_m: Optional[float] = None,
+                  pressure_kpa: Optional[float] = None,
                   doc_id: Optional[str] = None,
                   name: Optional[str] = None) -> str:
         """Size an HVAC/process duct tree (equal friction): diameters, velocities, pressure drops, fan static.
@@ -1632,7 +1658,9 @@ def register_piping_tools(mcp) -> None:
         (or rect W×H at ``aspect_ratio``, Huebscher equivalent diameter) meeting
         ``friction_pa_per_m`` and ``max_velocity_ms``; Colebrook friction with
         ``roughness_mm`` and air at ``air_temp_c``. Path losses sum through the tree; the
-        worst is the ``critical_path`` and sets ``fan_static_pa``. ``length_m`` and
+        worst is the ``critical_path`` and sets ``fan_static_pa`` (its total-pressure loss).
+        Air is at sea-level pressure unless ``altitude_m`` (standard atmosphere) or
+        ``pressure_kpa`` (absolute) is given. ``length_m`` and
         ``k_fittings`` are the real developed length and fitting losses; when the user gave
         none, assume a representative layout and state it — 1 m stubs with no fittings make
         ``fan_static_pa`` meaningless (a warning says so). With ``doc_id`` the design is
@@ -1648,6 +1676,7 @@ def register_piping_tools(mcp) -> None:
         params = {"segments": segs, "method": method, "friction_pa_per_m": friction_pa_per_m,
                   "max_velocity_ms": max_velocity_ms, "air_temp_c": air_temp_c,
                   "roughness_mm": roughness_mm}
+        params.update(_drop_none({"altitude_m": altitude_m, "pressure_kpa": pressure_kpa}))
         res = _rpc("duct_size", params)
         if res.get("ok") and isinstance(segs, list) and segs and all(
                 isinstance(s, dict) and float(s.get("length_m") or 0) <= 1.0

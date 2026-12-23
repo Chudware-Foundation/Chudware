@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -14,7 +17,18 @@
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_Context.hxx>
+#include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
+#include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
+#include <BRepMesh_DelabellaMeshAlgoFactory.hxx>
+#include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
+#include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
+#include <BRepMesh_ExtrusionRangeSplitter.hxx>
+#include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepMesh_MeshAlgoFactory.hxx>
+#include <BRepMesh_NURBSRangeSplitter.hxx>
+#include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -58,6 +72,7 @@
 #include <gp_Trsf.hxx>
 
 #include "../../extern/mapbox/earcut.hpp"
+#include "geom/sweep_triangulate.h"
 #include "util/thread_pool.h"
 
 namespace geom {
@@ -395,7 +410,49 @@ bool gather_planar_face(const TopoDS_Face& face,
     return !out.loops.empty();
 }
 
-// Ear-clip the gathered boundary. False (no triangulation) when the result does not
+// Give the face these triangles (numbers into ring_node). False when they do not cover the
+// area `expected`, out of an outline of area `scale`, exactly.
+bool fill_planar_face(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
+                      const std::vector<int>& ring_node, const std::vector<uint32_t>& corners,
+                      double expected, double scale, const IMeshTools_Parameters& params) {
+    const std::size_t n = uv.size(), n_tris = corners.size() / 3;
+    Handle(Poly_Triangulation) tri =
+        new Poly_Triangulation(static_cast<int>(n), static_cast<int>(n_tris), Standard_True);
+    double covered = 0.0;
+    for (std::size_t t = 0; t < n_tris; ++t) {
+        const int a = ring_node[corners[3 * t]];
+        int b = ring_node[corners[3 * t + 1]], c = ring_node[corners[3 * t + 2]];
+        const gp_Pnt2d& pa = uv[static_cast<std::size_t>(a)];
+        const gp_Pnt2d& pb = uv[static_cast<std::size_t>(b)];
+        const gp_Pnt2d& pc = uv[static_cast<std::size_t>(c)];
+        const double area2 = (pb.X() - pa.X()) * (pc.Y() - pa.Y()) -
+                             (pc.X() - pa.X()) * (pb.Y() - pa.Y());
+        if (area2 < 0.0) std::swap(b, c);  // counter-clockwise in the surface's (u, v)
+        covered += 0.5 * std::abs(area2);
+        tri->SetTriangle(static_cast<int>(t) + 1, Poly_Triangle(a + 1, b + 1, c + 1));
+    }
+    if (std::abs(covered - expected) > 1.0e-9 * scale) return false;
+
+    // Nodes and normals in the TShape's frame; the normal is the surface's own
+    // (u x v), which extraction flips for a reversed face.
+    const gp_Dir normal = pf.plane.Position().XDirection()
+                              .Crossed(pf.plane.Position().YDirection())
+                              .Transformed(pf.to_local);
+    tri->AddNormals();
+    for (std::size_t i = 0; i < n; ++i) {
+        const int at = static_cast<int>(i) + 1;
+        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
+        tri->SetUVNode(at, uv[i]);
+        tri->SetNormal(at, normal);
+    }
+    tri->Deflection(params.Deflection);
+    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
+                                                     params.MinSize));
+    pf.tri = tri;
+    return true;
+}
+
+// Triangulate the gathered boundary. False (no triangulation) when the result does not
 // cover the face exactly with every node used: BRepMesh then meshes the face.
 bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params) {
     const std::size_t n = pf.nodes.size();
@@ -441,45 +498,19 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
     add_ring(pf.loops[outer]);
     for (std::size_t k = 0; k < pf.loops.size(); ++k)
         if (k != outer) add_ring(pf.loops[k]);
-    const std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
-    const std::size_t n_tris = ears.size() / 3;
     // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n nodes.
-    if (n_tris != n - 2 + 2 * (pf.loops.size() - 1)) return false;
-
-    Handle(Poly_Triangulation) tri =
-        new Poly_Triangulation(static_cast<int>(n), static_cast<int>(n_tris), Standard_True);
-    double covered = 0.0;
-    for (std::size_t t = 0; t < n_tris; ++t) {
-        const int a = ring_node[ears[3 * t]];
-        int b = ring_node[ears[3 * t + 1]], c = ring_node[ears[3 * t + 2]];
-        const gp_Pnt2d& pa = uv[static_cast<std::size_t>(a)];
-        const gp_Pnt2d& pb = uv[static_cast<std::size_t>(b)];
-        const gp_Pnt2d& pc = uv[static_cast<std::size_t>(c)];
-        const double area2 = (pb.X() - pa.X()) * (pc.Y() - pa.Y()) -
-                             (pc.X() - pa.X()) * (pb.Y() - pa.Y());
-        if (area2 < 0.0) std::swap(b, c);  // counter-clockwise in the surface's (u, v)
-        covered += 0.5 * std::abs(area2);
-        tri->SetTriangle(static_cast<int>(t) + 1, Poly_Triangle(a + 1, b + 1, c + 1));
+    const std::size_t n_tris = n - 2 + 2 * (pf.loops.size() - 1);
+    // Ear clipping took seconds on a circuit board's thousand drill holes.
+    constexpr std::size_t kManyLoops = 65;
+    if (pf.loops.size() >= kManyLoops) {
+        const std::vector<uint32_t> swept = sweep_triangulate(rings);
+        if (swept.size() == 3 * n_tris &&
+            fill_planar_face(pf, uv, ring_node, swept, expected, areas[outer], params))
+            return true;
     }
-    if (std::abs(covered - expected) > 1.0e-9 * areas[outer]) return false;
-
-    // Nodes and normals in the TShape's frame; the normal is the surface's own
-    // (u x v), which extraction flips for a reversed face.
-    const gp_Dir normal = pf.plane.Position().XDirection()
-                              .Crossed(pf.plane.Position().YDirection())
-                              .Transformed(pf.to_local);
-    tri->AddNormals();
-    for (std::size_t i = 0; i < n; ++i) {
-        const int at = static_cast<int>(i) + 1;
-        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
-        tri->SetUVNode(at, uv[i]);
-        tri->SetNormal(at, normal);
-    }
-    tri->Deflection(params.Deflection);
-    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
-                                                     params.MinSize));
-    pf.tri = tri;
-    return true;
+    const std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
+    return ears.size() == 3 * n_tris &&
+           fill_planar_face(pf, uv, ring_node, ears, expected, areas[outer], params);
 }
 
 // Replace the face's triangulation and give its edges their polygons on it.
@@ -503,6 +534,198 @@ void attach_planar_face(const PlanarFace& pf, double lin) {
         poly->Deflection(lin);
         builder.UpdateEdge(le.edge, poly, pf.tri, pf.face.Location());
     }
+}
+
+// BRepMesh triangulates a face in its (u, v) plane, scaled so that a unit is a unit of length
+// both ways, and splits a triangle while its normals differ too much. On a wing skin that is
+// tightly curved around the nose and straight along the span this never pays off: a triangle
+// short enough around the nose is also short along the span, and two skins took 390,000
+// triangles where 5,000 are closer to the surface. So measure how long a step each direction
+// allows and shrink the direction that allows the longer one.
+
+// How the surface bends along its u (or v) lines: on kLines of them, the length of each short
+// piece and how much the normal turns per unit of length there. Sampling fails where one scale
+// per direction cannot describe the surface: its lines meet at a flat angle or run together, as
+// on a fillet's corner patch.
+constexpr int kLines = 9;
+struct Bends {
+    struct Piece {
+        double length, rate;
+    };
+    std::vector<Piece> lines[kLines];
+    double longest = 0.0;
+};
+bool measure_bends(const BRepAdaptor_Surface& surface, bool along_u, const double (&along)[2],
+                   const double (&across)[2], Bends& bends) {
+    constexpr double kMinSine = 0.5, kMinSpacing = 0.2;
+    const int spans = along_u ? surface.NbUIntervals(GeomAbs_CN) : surface.NbVIntervals(GeomAbs_CN);
+    // A multiple of kLines, so that each part of a line faces one line of the other direction.
+    const int samples = kLines * std::clamp((4 * spans + kLines - 1) / kLines, 2, 24);
+    for (int line = 0; line < kLines; ++line) {
+        const double fixed = across[0] + (across[1] - across[0]) * (line + 0.5) / kLines;
+        double narrowest = Precision::Infinite(), widest = 0.0, length = 0.0;
+        gp_Pnt last_point;
+        gp_Vec last_normal;
+        for (int i = 0; i <= samples; ++i) {
+            const double t = along[0] + (along[1] - along[0]) * i / samples;
+            gp_Pnt point;
+            gp_Vec du, dv;
+            surface.D1(along_u ? t : fixed, along_u ? fixed : t, point, du, dv);
+            gp_Vec normal = du ^ dv;
+            if (normal.Magnitude() <= kMinSine * du.Magnitude() * dv.Magnitude()) return false;
+            normal.Normalize();
+            const double spacing = (along_u ? dv : du).Magnitude();
+            narrowest = std::min(narrowest, spacing);
+            widest = std::max(widest, spacing);
+            if (i) {
+                const double moved = point.Distance(last_point);
+                length += moved;
+                bends.lines[line].push_back(
+                    {moved, moved > 1.0e-6 ? normal.Angle(last_normal) / moved : 0.0});
+            }
+            last_point = point;
+            last_normal = normal;
+        }
+        if (narrowest < kMinSpacing * widest) return false;
+        bends.longest = std::max(bends.longest, length);
+    }
+    return true;
+}
+
+// What to multiply the length of a (u, v) unit by, each way; {1, 1} leaves the face alone.
+// Of all fixed proportions, take the one that needs the fewest triangles over the whole face.
+// The tightest bend alone does not tell: one kink along a swept tube says nothing about the
+// rest of it, and stretching the way around the tube for it multiplied the triangles without end.
+std::pair<double, double> stretch(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& params) {
+    // Stay as near to square as this many times the fewest triangles allows: it keeps them well
+    // shaped and leaves mildly uneven surfaces as they were.
+    constexpr double kMargin = 1.5;
+    constexpr int kSteps = 15;  // proportions sqrt(2)^k, up to 181 either way
+    double u[2], v[2];
+    BRepTools::UVBounds(face->GetFace(), u[0], u[1], v[0], v[1]);
+    Bends bends_u, bends_v;
+    const BRepAdaptor_Surface& surface = *face->GetSurface();
+    if (!measure_bends(surface, true, u, v, bends_u) || !measure_bends(surface, false, v, u, bends_v))
+        return {1.0, 1.0};
+    // The longest step that keeps both the angular and the chord tolerance.
+    const auto step = [&](double rate, double longest) {
+        if (rate < 1.0e-12) return longest;
+        return std::max(params.MinSize,
+                        std::min({longest, 2.0 * params.Angle / rate,
+                                  std::sqrt(8.0 * params.Deflection / rate)}));
+    };
+    double count[2 * kSteps + 1] = {}, ratios[2 * kSteps + 1];
+    for (int k = -kSteps; k <= kSteps; ++k) ratios[k + kSteps] = std::pow(2.0, 0.5 * k);
+    const std::size_t part_u = bends_u.lines[0].size() / kLines;
+    const std::size_t part_v = bends_v.lines[0].size() / kLines;
+    for (int i = 0; i < kLines; ++i)
+        for (int j = 0; j < kLines; ++j)
+            for (std::size_t a = i * part_u; a < (i + 1) * part_u; ++a)
+                for (std::size_t b = j * part_v; b < (j + 1) * part_v; ++b) {
+                    const Bends::Piece& pu = bends_u.lines[j][a];
+                    const Bends::Piece& pv = bends_v.lines[i][b];
+                    const double area = pu.length * pv.length;
+                    const double step_u = step(pu.rate, bends_u.longest);
+                    const double step_v = step(pv.rate, bends_v.longest);
+                    for (std::size_t k = 0; k < std::size(count); ++k) {
+                        // Here a triangle is ratios[k] times as long along v as along u.
+                        const double along_u = std::min(step_u, step_v / ratios[k]);
+                        count[k] += area / (ratios[k] * along_u * along_u);
+                    }
+                }
+    const double fewest = *std::min_element(std::begin(count), std::end(count));
+    if (!(fewest > 0.0) || !std::isfinite(fewest)) return {1.0, 1.0};
+    for (int k = 0; k <= kSteps; ++k) {
+        const double by = ratios[kSteps + k];
+        const double along_v = count[kSteps + k], along_u = count[kSteps - k];
+        if (std::min(along_u, along_v) > kMargin * fewest) continue;
+        return along_v <= along_u ? std::pair{1.0, by} : std::pair{by, 1.0};
+    }
+    return {1.0, 1.0};
+}
+
+template <class Base>
+class StretchedSplitter : public Base {
+public:
+    // Set by the owning algorithm, which only sees its splitter as const.
+    mutable std::pair<double, double> by{1.0, 1.0};
+
+protected:
+    void computeDelta(const Standard_Real length_u, const Standard_Real length_v) override {
+        Base::computeDelta(length_u, length_v);
+        this->myDelta.first *= by.first;
+        this->myDelta.second *= by.second;
+    }
+};
+
+template <class Splitter, class Mesher>
+class DirectionalMeshAlgo
+    : public BRepMesh_DelaunayDeflectionControlMeshAlgo<StretchedSplitter<Splitter>, Mesher> {
+    using Base = BRepMesh_DelaunayDeflectionControlMeshAlgo<StretchedSplitter<Splitter>, Mesher>;
+
+public:
+    void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& params,
+                 const Message_ProgressRange& range) override {
+        IMeshTools_Parameters own = params;
+        const auto by = stretch(face, params);
+        this->getRangeSplitter().by = by;
+        // OCCT lets the inside of a face turn twice as far per triangle as its edges. The excess
+        // triangles used to hide that; without them a swept tube would be measurably thinner
+        // than a cylinder, so follow the edges. The count grows with the square of the angle, so
+        // tighten it no further than the triangles saved: a coil spring saves only a few.
+        own.AngleInterior = std::max(params.Angle,
+                                     params.AngleInterior / std::sqrt(by.first * by.second));
+        Base::Perform(face, own, range);
+    }
+};
+
+// OCCT's own factory, `Factory`, for every surface but splines and their extrusions.
+template <class Factory, class Mesher>
+class DisplayMeshFactory : public Factory {
+public:
+    Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type,
+                                        const IMeshTools_Parameters& params) const override {
+        switch (type) {
+            case GeomAbs_BSplineSurface:
+            case GeomAbs_BezierSurface:
+                return algo<BRepMesh_NURBSRangeSplitter>();
+            // OCCT 7.9.3's Delabella factory hands these the splitter above. It asks for the
+            // surface's own bounds, which are infinite along the extrusion, finds no nodes and
+            // leaves the face without a triangle: a hole in the picture.
+            case GeomAbs_SurfaceOfExtrusion:
+                return algo<BRepMesh_ExtrusionRangeSplitter>();
+            default:
+                return Factory::GetAlgo(type, params);
+        }
+    }
+
+private:
+    template <class Splitter>
+    static Handle(IMeshTools_MeshAlgo) algo() {
+        auto* made = new DirectionalMeshAlgo<Splitter, Mesher>;
+        if constexpr (std::is_same_v<Factory, BRepMesh_DelabellaMeshAlgoFactory>)
+            made->SetPreProcessSurfaceNodes(Standard_True);
+        return made;
+    }
+};
+
+void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
+    Handle(IMeshTools_MeshAlgoFactory) factory;
+    // Delabella is chosen only where long double is wider (see below). Elsewhere it must not
+    // even be compiled: its template calls BRepMesh_Delaun members OCCT's DLL does not export.
+#if LDBL_MANT_DIG > DBL_MANT_DIG
+    if (params.MeshAlgo == IMeshTools_MeshAlgoType_Delabella)
+        factory = new DisplayMeshFactory<BRepMesh_DelabellaMeshAlgoFactory,
+                                         BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>;
+    else
+#endif
+        factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo>;
+    Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
+    context->SetFaceDiscret(new BRepMesh_FaceDiscret(factory));
+    BRepMesh_IncrementalMesh mesher;
+    mesher.SetShape(shape);
+    mesher.ChangeParameters() = params;
+    mesher.Perform(context);
 }
 
 // Mesh `shape` for display, doing work only for the faces that need it. BRepMesh keeps
@@ -536,7 +759,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
         if (params.InParallel && all_planar && rest.size() <= 6 &&
             chudware::pool::shared().in_worker())
             params.InParallel = Standard_False;
-        BRepMesh_IncrementalMesh mesher(shape, params);
+        run_mesher(shape, params);
         return;
     }
 
@@ -566,7 +789,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
             builder.Add(part, ex.Current());
             any = true;
         }
-        if (any) BRepMesh_IncrementalMesh mesher(part, params);
+        if (any) run_mesher(part, params);
     };
     // The other faces first: they fix the nodes of the edges the planar faces share.
     brepmesh(rest, true);
@@ -729,7 +952,7 @@ int remesh_unwritten_nodes(const TopoDS_Shape& shape, IMeshTools_Parameters para
         builder.Add(part, face);
     }
     params.MeshAlgo = IMeshTools_MeshAlgoType_Watson;
-    BRepMesh_IncrementalMesh mesher(part, params);
+    run_mesher(part, params);
     return static_cast<int>(bad.size());
 }
 }  // namespace

@@ -5,6 +5,7 @@
     "ngspice",
     "kicad-cli",
     "openscad",
+    "prusa-slicer",
     "prusa-slicer-console",
     "esptool",
     "probe-rs",
@@ -43,12 +44,51 @@
     "patchright": "Looked up to find a driver the user already has; the app's own browser is used otherwise.",
     "playwright": "Looked up to find a driver the user already has; the app's own browser is used otherwise.",
     "libreoffice": "Linux name of soffice, which setup installs.",
-    "mpiexec": "Comes with the OpenFOAM that setup installs.",
-    "java": "Runs a Freerouting jar a developer names with CHUDWARE_FREEROUTING_JAR; releases use the freerouting-cli that setup installs, which needs no Java."
+    "mpiexec": {
+      "windows-x86_64": "Comes with the OpenFOAM that setup installs.",
+      "linux-x86_64": "Looked up by the Windows runner only."
+    },
+    "java": "Runs a Freerouting jar a developer names with CHUDWARE_FREEROUTING_JAR; releases use the freerouting-cli that setup installs, which needs no Java.",
+    "ngspice_con": {
+      "linux-x86_64": "The console program of the Windows build; elsewhere ngspice itself is one."
+    },
+    "prusa-slicer-console": {
+      "linux-x86_64": "The console program of the Windows build; elsewhere prusa-slicer itself is one."
+    },
+    "prusa-slicer": {
+      "windows-x86_64": "Linux name of prusa-slicer-console, which setup installs."
+    }
   },
   "gaps": {
     "idf.py": "ESP32 firmware builds. ESP-IDF has no portable archive: its own installer downloads several GB. Needs a setup step that drives it.",
-    "simavr": "AVR emulation and debugging. Upstream publishes no Windows build; needs one of our own.",
-    "avr-gdb": "AVR debugging; useful only once simavr is installed."
+    "simavr": "AVR emulation and debugging. Upstream publishes no Windows or Linux build; needs one of our own.",
+    "avr-gdb": "AVR debugging; useful only once simavr is installed.",
+    "openEMS": {
+      "linux-x86_64": "Simulation of antennas and of metal in waveguides. Upstream publishes no Linux build, only source. Needs a build of our own."
+    },
+    "ccx": {
+      "linux-x86_64": "CalculiX contact and thermal checks. Upstream's Linux program needs libgfortran.so.4 of GCC 7, which current distributions no longer have. Needs a build of our own."
+    },
+    "ngspice": {
+      "linux-x86_64": "Circuit simulation with manufacturers' models. Upstream publishes no Linux build, only source; the built-in solver runs everything else. Needs a build of our own."
+    },
+    "simpleFoam": {
+      "linux-x86_64": "Accurate CFD. OpenFOAM's Linux builds are distribution packages that need root and the distribution's MPI and maths libraries; needs a self-contained build."
+    },
+    "prusa-slicer": {
+      "linux-x86_64": "3D print slicing. Upstream publishes its Linux build on Flathub only, which needs Flatpak and its runtime. Needs a self-contained build."
+    },
+    "dwg2dxf": {
+      "linux-x86_64": "2D contents of DWG files. LibreDWG publishes no Linux build, only source. Needs a build of our own."
+    },
+    "qemu-system-arm": {
+      "linux-x86_64": "Second choice for firmware emulation after Renode, which setup installs. QEMU publishes no Linux build, only source."
+    },
+    "openocd": {
+      "linux-x86_64": "Debugging through a probe with gdb. OpenOCD publishes no Linux build, only source."
+    },
+    "git": {
+      "linux-x86_64": "Project history and sharing. Git publishes no Linux build of its own; most distributions already have it. Needs a self-contained build."
+    }
   }
 }

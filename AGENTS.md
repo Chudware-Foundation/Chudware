@@ -45,6 +45,31 @@ Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
 `services/worker/`, and `services/installer/`; the deeper, more specific file wins.
 
+## Build cache and the merge train
+
+Compute on the build machines is the bottleneck. These rules come before the rest of this file.
+
+1. **Preserving the build cache is the first priority.** Don't delete or reconfigure a build tree,
+   clear ccache, run `build.sh clean`, or change compiler flags, launchers or build paths unless
+   there is no other way, and say so before you do. Build incrementally in an existing tree, and
+   keep runner caches and their paths intact.
+2. **No full or long builds for a single change.** Run `scripts/check.py`, build the smallest
+   target that covers the change and run its targeted tests. A change that would need a full,
+   gate, LTO or release build to check goes to the merge train as it is, with that stated in the
+   PR. Run one build per build folder, at `-j3` or less on a shared machine, and start no long job
+   on a machine that is running a release.
+3. **Hand off and move on.** Push the branch, open the PR, then message the merge-train session
+   with its number, head commit, test results and risks. Don't wait for a full build or merge it
+   yourself. Coordinate by session message, not on GitHub: no queue labels, coordination comments
+   or status notes there.
+4. **One session merges and one session builds.** The merge-train session reviews the open PRs,
+   including any from people who can't message it, and lands them on `master` as a batch. The
+   build session then builds and tests the combined `master` once, with both gates, traces what
+   broke to its PR and has it fixed or reverted. Only the build session runs gates, batch builds
+   and releases, and it decides when each machine is used.
+5. **Use the machines between builds.** The build session installs batch builds on the test
+   machines, so they can be evaluated by hand while nothing is compiling.
+
 ## Build and test
 
 Start with the [fast rebuild guide](.github/CONTRIBUTING.md#fast-rebuilds).
@@ -88,7 +113,9 @@ scripts/testbox.py --gate                                        # full Linux ga
   ([docs/design/webview2.md](docs/design/webview2.md)).
 - GUI verification: the headless screenshot harness, `CHUDWARE_SHOT=<scenario>` under
   `xvfb-run` (set `CHUDWARE_SHOT_HEADED=1` to see a real window).
-- `requirements.txt` pins the Python runtime.
+- `requirements.txt` pins the Python runtime. After changing it or a `packaging/requirements-*.txt`,
+  run `python packaging/python_lock.py update` (needs `uv`): releases install only files whose
+  hashes are in `packaging/requirements-*.lock`.
 
 ## Releases: one-click install, everything included
 
@@ -109,6 +136,8 @@ does not know what a dependency is.
   setup by itself at the first launch, in the background and with no clicks: the copilot
   runtime and every helper program, about 3 GB to download and 11.4 GB on disk. The status bar
   shows it and can pause it (checked by `packaging/windows/check_store_package.ps1`).
+- The Linux packages do the same at the first launch, without root: about 1.4 GB to download and
+  8 GB on disk.
 - A change that makes the app use a new outside program adds it to the lock file in the same
   change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
   Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent
@@ -155,8 +184,9 @@ does not know what a dependency is.
 
 ## Submitting changes
 
-Every agent change lands through a pull request that Hunter reviews. Never commit or push to
-`master`, and never merge or enable auto-merge on your own PR unless he asks for it.
+Every agent change lands through a pull request. Never commit or push to `master`, and never
+merge or enable auto-merge on your own PR: the [merge train](#build-cache-and-the-merge-train)
+lands it, and Hunter reviews what he wants to.
 
 1. **Branch.** Start one scoped branch per change from the current `origin/master`, named
    `feat/…`, `fix/…`, `docs/…` or `chore/…`. The main checkout is shared and often holds someone
@@ -184,7 +214,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
 5. **Write the release note.** The template's "Release note" is one plain line for someone
    installing the app ("Big assemblies open in half the time"), or "None" for CI, tests,
    refactors and anything else internal. Release pages list these as their highlights.
-6. **After the merge,** remove the worktree and delete the branch.
+6. **After the merge train lands it,** remove the worktree and delete the branch.
 
 ## Commits and attribution
 

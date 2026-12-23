@@ -32,6 +32,7 @@ from typing import Any
 
 from services.ecad import metadata as eng_metadata
 from services.ecad.schema import pad_local_half, pad_world
+from services.portable_ref import network_share
 
 # build123d / OCP are imported lazily inside functions so importing this module stays cheap and
 # OCP-free for callers that only want ``board_to_part_doc`` (no geometry kernel needed).
@@ -546,6 +547,9 @@ def _load_model(model_ref: str, summary: _Summary):
     ext = os.path.splitext(model_ref)[1].lower()
     if ext in (".wrl", ".vrml"):
         summary.warnings.append(f"model_3d {model_ref!r} is WRL (mesh) — using box proxy instead.")
+        return None
+    if network_share(model_ref):  # the board file chose it: never sign in to that server
+        summary.warnings.append(f"model_3d {model_ref!r} is a network path — using box proxy.")
         return None
     if not os.path.isfile(model_ref):
         summary.warnings.append(f"model_3d {model_ref!r} not found — using box proxy.")

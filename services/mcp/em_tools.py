@@ -391,7 +391,7 @@ def register_em_tools(mcp) -> None:
                         ],
                         "hint": (openems_info or {}).get("install")
                                 or (openems_info or {}).get("install_hint")
-                                or "See docs/reference/EM_SIMULATION.md for openEMS install recipes.",
+                                or "em_status() says how openEMS is set up.",
                         "next_actions": [
                             "em_driven(standard='WR-90', length_mm=50, solver='analytic-uniform')",
                             "em_status()  # inspect installed solvers",
@@ -474,7 +474,7 @@ def register_em_tools(mcp) -> None:
                         ],
                         "hint": (openems_info or {}).get("install")
                                 or (openems_info or {}).get("install_hint")
-                                or "See docs/reference/EM_SIMULATION.md.",
+                                or "em_status() says how openEMS is set up.",
                         "next_actions": [
                             "em_timedomain(standard='WR-90', solver='analytic-uniform')",
                             "em_status()",

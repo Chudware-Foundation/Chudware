@@ -45,9 +45,10 @@ std::pair<ojson, ojson> verify_piping_envelope(const ojson& handoff,
                                                double tolerance_pct);
 
 // Cylinder mount reaction magnitudes (N) at max pressure:
-// {"extend_n", "retract_n"}.
+// {"extend_n", "retract_n"}. rod_pressure_bar (0 = max_pressure_bar) acts on the annulus: a
+// throttled or stopped rod side can stand far above the supply.
 ojson cylinder_mount_forces(double bore_mm, double rod_mm, double max_pressure_bar,
-                            double efficiency = 1.0);
+                            double efficiency = 1.0, double rod_pressure_bar = 0.0);
 
 // Unit 3-vector (throws std::runtime_error like the oracle's ValueError).
 std::vector<double> unit3(const ojson& axis);
@@ -57,7 +58,8 @@ ojson fea_handoff_envelope(double bore_mm, double rod_mm, double max_pressure_ba
                            const std::vector<double>& axis, double efficiency,
                            const std::string& load_face, const std::string& fixture_face,
                            const ojson& doc_id = nullptr,
-                           const ojson& target_doc_id = nullptr);
+                           const ojson& target_doc_id = nullptr,
+                           double rod_pressure_bar = 0.0);
 
 // Verify envelope for hydraulic→FEA (independent A×P recompute).
 ojson verify_fea_envelope(const ojson& handoff, double tolerance_pct,

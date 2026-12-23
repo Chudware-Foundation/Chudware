@@ -125,9 +125,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "bearing_life": {
         "prompt_note": (
-            "Standalone hand-calc — no document needed. Set X/Y when Fa "
-            "matters (defaults zero the axial term); C must come from a "
-            "datasheet."
+            "Standalone hand-calc — no document needed. With an axial load Fa "
+            "give X and Y, or C0 of a deep-groove ball bearing; otherwise no "
+            "life is returned. C must come from a datasheet."
         ),
     },
     "run_fea_composite": {
@@ -141,6 +141,19 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads "
             "per unit width. Verify the exact material system before relying on strengths."
+        ),
+    },
+    "bolt_select": {
+        "prompt_note": (
+            "Use this instead of recalling a bolt size or torque from memory. Loads are for "
+            "the whole joint. Give the user the headline, the shopping list, the torque and "
+            "the assumptions."
+        ),
+    },
+    "machine_calc": {
+        "prompt_note": (
+            "Call with only the calculator name to see its inputs, then run it. Use it "
+            "instead of doing machine-design arithmetic by hand; steps holds the equations."
         ),
     },
     "gear_check": {
@@ -529,8 +542,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "just above the measured clearance. Read contact.active_pairs (0 = nothing "
             "touched), contact.converged, contact.pairs[].contact_force_n / "
             "max_contact_pressure_mpa, and reactions.equilibrium_error_pct. No friction, no "
-            "large sliding, no preload — apply a clamp load as a face load instead. A load "
-            "that pulls the parts apart is refused as a mechanism. Model press fits as "
+            "large sliding. For bolted joints pass bolts=[{head, nut, size, grade}] with "
+            "points on the bolt axis; the preload is applied first and bolts.verdict says "
+            "whether the joint holds. Without bolts, a load that pulls the parts apart is "
+            "refused as a mechanism. Model press fits as "
             "bonded and running clearances as contact in the same study with "
             'interfaces={"bonded":[[1,2]],"contact":[[2,3]],"default":"free"} '
             "(one-based STEP solid ordinals or body names; explicit pairs override the "
@@ -581,7 +596,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as "
             "mounted. Compare the first elastic mode to a justified beam/order anchor and across "
             "mesh_fineness presets. Without material= the solve uses the part's set_material "
-            "material (interpreted names it); pass material= only to compare another."
+            "material (interpreted names it); pass material= only to compare another. "
+            'A whole mixed-material head solves in one study: material={"per_body":{"1":"petg",'
+            '"2":"6061-T6"},"default":"steel"} by one-based STEP solid ordinal, bodies that '
+            "touch are bonded, and masses= adds what it carries. Check interfaces.bonded."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },
@@ -641,16 +659,17 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "struct_analyze": {
         "prompt_note": (
-            "struct_check already runs this same analysis plus D/C ratios "
+            "struct_check already runs this same analysis plus the member screen "
             "— use struct_analyze only when you want raw member forces, "
             "no pass/fail."
         ),
     },
     "struct_check": {
         "prompt_note": (
-            "The go/no-go member check (AISC LRFD steel / NDS ASD wood); "
-            "dc_ratio<=1 passes. Input is an aicad.structure/1 JSON file "
-            "on disk."
+            "A screen that can fail a member, not a go/no-go check. Report a pass "
+            "only when passed is true; status not_checked is not a pass, and "
+            "missing_checks says why (every beam in bending and every wood member). "
+            "Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
         ),
     },
     "struct_estimate": {
@@ -677,7 +696,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "length_m, k_fittings); returns standard round or rect sizes, velocity, "
             "pressure drops, the critical path and fan_static_pa. A velocity warning "
             "means lower friction_pa_per_m (bigger duct) or split the branch, not "
-            "ignore it."
+            "ignore it. Above about 300 m pass altitude_m."
         ),
     },
 }

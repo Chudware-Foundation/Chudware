@@ -41,9 +41,15 @@ bool runDitto(const std::filesystem::path& archive,
 
 }  // namespace
 
+void relaunchApp(const std::filesystem::path& executablePath, const std::filesystem::path&) {
+    const std::filesystem::path bundle = executablePath.parent_path().parent_path().parent_path();
+    ::execl("/usr/bin/open", "open", "-n", bundle.c_str(), static_cast<char*>(nullptr));
+}
+
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
                                   const std::string&,
+                                  const std::filesystem::path&,
                                   std::string* error) {
     const std::filesystem::path bundle = executablePath.parent_path().parent_path().parent_path();
     if (bundle.extension() != ".app" || ::access(bundle.c_str(), W_OK) != 0 ||

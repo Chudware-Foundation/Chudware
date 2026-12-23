@@ -97,6 +97,17 @@ TEST_CASE("vessel: UG-27 shell + UG-32 2:1 head hand calc (ID 1500, 1000 kPa, SA
     CHECK(r["next_actions"].is_array());
 }
 
+TEST_CASE("vessel: shell thickness of the Hexagon CodeCalc help example") {
+    // SA-516 70 at S = 20 ksi, E 0.85, 46 in. ID, 0.125 in. corrosion allowance, 275 psi: 0.3777 in.
+    ojson p = base_vessel();
+    p["inner_diameter_mm"] = 46 * 25.4;
+    p["design_pressure_kpa"] = 275 * 6.894757;
+    p["corrosion_allowance_mm"] = 0.125 * 25.4;
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["shell"]["t_pressure_mm"].get<double>() / 25.4 == doctest::Approx(0.3777).epsilon(0.0005).scale(0));
+}
+
 TEST_CASE("vessel: volume_m3 solves the tan-tan length") {
     ojson p = base_vessel();
     p.erase("tan_tan_length_mm");
@@ -165,6 +176,20 @@ TEST_CASE("vessel: stainless interpolation, hydrotest stress ratio, head types")
     CHECK(t["heads"]["t_pressure_mm"].get<double>() ==
           doctest::Approx(0.885 * 1.0 * 1506.0 / (se - 0.1)).epsilon(1e-3));
     CHECK(t["heads"]["depth_mm"].get<double>() == doctest::Approx(0.16934 * 1500.0).epsilon(1e-3));
+}
+
+TEST_CASE("vessel: a wide low-pressure head stays out of the thin-head buckling range") {
+    // 3 m across at 200 kPa: UG-32 alone asks for 2.18 mm, t/L = 0.0008. Appendix 1-4(f) governs
+    // below 0.002, so the corroded head must be 0.002 * 0.9 * 3006 = 5.41 mm for a 2:1 head.
+    ojson p = base_vessel();
+    p["inner_diameter_mm"] = 3000.0;
+    p["tan_tan_length_mm"] = 6000.0;
+    p["design_pressure_kpa"] = 200.0;
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK((r["heads"]["t_nominal_mm"].get<double>() - 3.0) / (0.9 * 3006.0) >= 0.002);
+    p["head_type"] = "torispherical";
+    CHECK((vessel_size(p)["heads"]["t_nominal_mm"].get<double>() - 3.0) / 3006.0 >= 0.002);
 }
 
 TEST_CASE("vessel: refusals name the problem") {
@@ -347,7 +372,7 @@ TEST_CASE("vessel: 8 in. Sch 40 nozzle in the 10 mm shell fails UG-37 and gets a
     CHECK(n["area_available_mm2"]["A2_neck"].get<double>() == doctest::Approx(a2).epsilon(1e-3));
     CHECK(n["area_available_mm2"]["A41_nozzle_weld"].get<double>() == doctest::Approx(36.0));
     CHECK(n["reinforcement_ok"] == false);  // 466.8 < 1144.8 mm²
-    // UG-45(b)(1): tr + CA = 8.48 mm > 8.18 mm Sch 40 wall.
+    // UG-45: tb = min(Table UG-45, tr) = min(0.875·8.18 = 7.16, 5.48) + CA = 8.48 mm > 8.18 mm wall.
     CHECK(n["neck"]["t_required_ug45_mm"].get<double>() == doctest::Approx(tr + 3.0).epsilon(1e-4));
     CHECK(n["neck"]["ok"] == false);
     CHECK(n["ok"] == false);
@@ -375,9 +400,10 @@ TEST_CASE("vessel: a padded Sch 80 nozzle passes; small openings are UG-36(c)(3)
     CHECK(n["neck"]["ok"] == true);
     const ojson& drain = r["nozzles"][1];
     CHECK(drain["ug36_c3_exempt"] == true);  // d = 44.16 mm ≤ 89 mm in a 10 mm head
-    // UG-45 on the head: tr(K1 = 0.9 sphere) + CA = 0.9·1506/(2S − 0.2) + 3 ≤ 11.07 (2 in. XXS).
+    // UG-45 on the head: tr (K1 = 0.9 sphere) is 4.92 mm, so Table UG-45 governs for 2 in. pipe:
+    // 0.875 of the 3.91 mm standard wall, plus CA.
     CHECK(drain["neck"]["t_required_ug45_mm"].get<double>() ==
-          doctest::Approx(0.9 * 1506.0 / (2.0 * 20.0 * kKsi - 0.2) + 3.0).epsilon(1e-4));
+          doctest::Approx(0.875 * 3.91 + 3.0).epsilon(1e-4));
     CHECK(drain["location"] == "head");
     CHECK(r["nozzles_ok"] == true);
 
@@ -506,4 +532,88 @@ TEST_CASE("duct: refusals for bad trees") {
 
     r = duct_size(ojson{{"method", "static_regain"}, {"segments", ojson::array({one("a", nullptr)})}});
     CHECK(r["reason"] == "unsupported_method");
+}
+
+TEST_CASE("vessel: UG-28 worked examples") {
+    // Slides of an API-510 course: Do 40 in, t 1.25 in, L 70 in, B read as 13 000 psi: Pa 541.66 psi,
+    // A about 0.0045; Do 54, t 1.123, L 98, B 15 000: 416.66 psi, A about 0.0022. The corrosion
+    // allowance brings a standard plate to the wall of the example.
+    struct Ex { double od, t, l, plate, pe, a, b, pa; };
+    for (const Ex& x : {Ex{40, 1.25, 70, 32, 3700, 0.0045, 13000, 541.66},
+                        Ex{54, 1.123, 98, 30, 2850, 0.0022, 15000, 416.66}}) {
+        ojson p = {{"inner_diameter_mm", x.od * 25.4 - 2 * x.plate}, {"tan_tan_length_mm", 2000.0},
+                   {"stiffener_spacing_mm", x.l * 25.4}, {"design_pressure_kpa", 0.0},
+                   {"external_pressure_kpa", x.pe}, {"corrosion_allowance_mm", x.plate - x.t * 25.4},
+                   {"material", "SA-516-70"}, {"design_temp_c", 38.0}, {"yield_mpa", 206.8},
+                   {"elastic_modulus_mpa", 193000.0}, {"head_type", "hemispherical"},
+                   {"factor_b_chart", {{x.a * 0.2, x.b * 0.999 * 0.006894757}, {x.a * 5, x.b * 0.006894757}}}};
+        const ojson r = vessel_size(p);
+        REQUIRE(r["ok"] == true);
+        const ojson& s = r["external"]["shell"];
+        REQUIRE(s["t_nominal_mm"].get<double>() == x.plate);
+        CHECK(s["factor_a"].get<double>() == doctest::Approx(x.a).epsilon(0.05));
+        CHECK(s["allowable_kpa"].get<double>() / 6.894757 == doctest::Approx(x.pa).epsilon(0.004));
+    }
+}
+
+TEST_CASE("vessel: UG-45 neck wall of a vacuum-only vessel") {
+    // tb2 = 0.1013 MPa * 4000 mm / (138 - 0.6 * 0.1013) = 2.94 mm, above the UG-16 minimum of 1.5 mm
+    // and below Table UG-45 (0.875 * 3.38 = 2.96 mm for DN 25). It does not depend on internal pressure.
+    for (const double p_kpa : {0.0, 10.0}) {
+        const ojson r = vessel_size({{"inner_diameter_mm", 8000}, {"tan_tan_length_mm", 8000},
+                                     {"design_pressure_kpa", p_kpa}, {"external_pressure_kpa", 101.3},
+                                     {"corrosion_allowance_mm", 0}, {"joint_efficiency", 1},
+                                     {"fluid_density_kgm3", 0},
+                                     {"nozzles", {{{"outside_diameter_mm", 33.4}, {"wall_mm", 2.2},
+                                                   {"location", "shell"}}}}});
+        REQUIRE(r["ok"] == true);
+        const ojson n = r["nozzles"][0];
+        CHECK(n["neck"]["t_required_ug45_mm"].get<double>() == doctest::Approx(2.938).epsilon(0.002));
+        CHECK(n["neck"]["ok"] == false);
+        CHECK(n["ok"] == false);
+    }
+}
+
+TEST_CASE("vessel: published nozzle examples, UG-45 table wall and vacuum reinforcement") {
+    // High-pressure suction scrubber report (umeshg789.github.io), nozzle N1: tr 36.43, trn 5.92 mm,
+    // A 8620.1 mm2, UG-45 neck 0.875·9.27 + 3.2 = 11.31 mm.
+    ojson p = {{"inner_diameter_mm", 1450.0}, {"design_pressure_kpa", 8500.0 * 20.0 * kKsi / 175.0},
+               {"tan_tan_length_mm", 4000.0}, {"material", "SA-516-70"}, {"corrosion_allowance_mm", 3.2},
+               {"joint_efficiency", 1.0}, {"fluid_density_kgm3", 1e-6},
+               {"nozzles", {{{"outside_diameter_mm", 273.1}, {"wall_mm", 21.44}}}}};
+    ojson n = vessel_size(p)["nozzles"][0];
+    CHECK(n["tr_mm"].get<double>() == doctest::Approx(36.43).epsilon(5e-4));
+    CHECK(n["trn_mm"].get<double>() == doctest::Approx(5.92).epsilon(5e-4));
+    CHECK(n["area_required_mm2"].get<double>() == doctest::Approx(8620.1).epsilon(5e-4));
+    CHECK(n["neck"]["t_required_ug45_mm"].get<double>() == doctest::Approx(11.31).epsilon(5e-4));
+    CHECK(n["neck"]["ok"] == true);
+
+    // A vacuum-only vessel: internal pressure asks for almost nothing, but UG-37(d)(1) wants half of
+    // d times the wall that buckling needs, 0.5·d·tr.
+    p = {{"inner_diameter_mm", 1500.0}, {"design_pressure_kpa", 0.0}, {"external_pressure_kpa", 101.3},
+         {"tan_tan_length_mm", 3000.0}, {"material", "SA-516-70"}, {"corrosion_allowance_mm", 1.0},
+         {"nozzles", {{{"outside_diameter_mm", 219.1}, {"wall_mm", 8.18}}}}};
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    n = r["nozzles"][0];
+    // tr from Pa = 2AE/(3 Do/t) with A = 1.30 (t/Do)^1.5 / (L/Do - 0.45 (t/Do)^0.5).
+    const double t = n["external"]["tr_mm"], od = 1500.0 + 2 * (t + 1.0), l = 3000.0 + 2.0 * 375.0 / 3.0;
+    const double a = 1.30 * std::pow(t / od, 1.5) / (l / od - 0.45 * std::sqrt(t / od));
+    CHECK(2 * a * 29.2e3 * kKsi / (3 * od / t) * 1000 == doctest::Approx(101.3).epsilon(2e-3));
+    CHECK(n["external"]["area_required_mm2"].get<double>() ==
+          doctest::Approx(0.5 * n["opening_diameter_mm"].get<double>() * t).epsilon(1e-3));
+    CHECK(n["reinforcement_ok"] == false);
+    CHECK(r["nozzles_ok"] == false);
+}
+
+TEST_CASE("duct: thinner air at altitude") {
+    ojson p = {{"altitude_m", 1500.0}, {"segments", {{{"id", "a"}, {"airflow_m3s", 1.0}, {"length_m", 10.0}}}}};
+    ojson r = duct_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["air"]["pressure_kpa"].get<double>() == doctest::Approx(84.556).epsilon(1e-4));  // ISO 2533
+    CHECK(r["air"]["density_kgm3"].get<double>() == doctest::Approx(84556 * 0.0289647 / (8.314463 * 293.15)).epsilon(1e-3));
+    p["pressure_kpa"] = 90.0;
+    CHECK(duct_size(p)["ok"] == false);
+    p.erase("altitude_m");
+    CHECK(duct_size(p)["air"]["pressure_kpa"].get<double>() == doctest::Approx(90.0));
 }

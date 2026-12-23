@@ -184,6 +184,10 @@ json fea_run_adaptive(const json& study) {
                 if (mesh.thin_wall_ratio > 0.0)
                     quality["thin_wall_ratio"] = mesh.thin_wall_ratio;
                 quality["char_len_mm"] = mesh.char_len_mm;
+                if (mesh.departure.measured)
+                    quality["shape"] = cad_departure_json(mesh.departure);
+                if (mesh.departure.reportable())
+                    result["warnings"].push_back(cad_departure_warning(mesh.departure));
                 quality["size_band"] = {{"applied_floor_mm", mesh.size_band_applied_floor_mm},
                                          {"reason", mesh.size_band_reason}};
                 quality["edge_mm"] = {{"min", mesh.edge_min_mm},
@@ -219,6 +223,7 @@ json fea_run_adaptive(const json& study) {
             const std::vector<double> vm = result.value("von_mises", std::vector<double>());
             if (!vm.empty() && vm.size() == mesh.points.size() / 3) {
                 const json summary = result.value("summary", json::object());
+                std::string why;
                 const std::string overlay = static_overlay(
                     step_path, mesh.points, mesh.tets, mesh.nodes_per_elem, vm,
                     result.value("disp_magnitude", std::vector<double>()),
@@ -226,8 +231,10 @@ json fea_run_adaptive(const json& study) {
                     result.value("principal1", std::vector<double>()),
                     result.value("principal3", std::vector<double>()),
                     result.value("max_shear", std::vector<double>()),
-                    study.value("material", json::object()).value("yield_mpa", 250.0), summary);
+                    study.value("material", json::object()).value("yield_mpa", 250.0), summary,
+                    why);
                 if (!overlay.empty()) result["overlay_aicm"] = overlay;
+                else notes.push_back(overlay_note(why));
             }
         }
         return result;

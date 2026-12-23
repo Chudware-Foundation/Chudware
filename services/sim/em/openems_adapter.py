@@ -98,8 +98,8 @@ class OpenEmsAdapter(EmAdapter):
     license = "GPL-3.0-or-later (separate program; never linked or imported)"
     linkage = "external-process"
     capabilities = ("driven", "timedomain")
-    install_hint = ("Chudware sets openEMS up by itself on Windows. On Linux run "
-                    "`python -m tools.provision_em --install` (docs/reference/EM_SIMULATION.md).")
+    install_hint = ("Chudware sets openEMS up on Windows. There is no ready-made Linux build yet; name a copy you have in "
+                    "CHUDWARE_OPENEMS.")
 
     # ------------------------------------------------------------ availability
     def available(self) -> Dict:

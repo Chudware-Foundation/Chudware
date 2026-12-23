@@ -115,6 +115,22 @@ def test_harmonic_response_spectrum(freq_tool):
     assert out["saved_to_study"] is True
 
 
+def test_modal_mesh_warning_reaches_the_response(freq_tool, monkeypatch):
+    """The response is built on a modal solve; a mesh that left the part must still be named."""
+    said = "mesh_shape: the mesh does not follow the CAD part everywhere."
+
+    def call(method, params=None):
+        out = _fake_cb_call(method, params)
+        if method == "sim_run_modal":
+            out |= {"warnings": [said], "mesh_quality": {"shape": {"matches_cad": False}}}
+        return out
+
+    monkeypatch.setattr(cad_tools.cb, "call", call)
+    out = json.loads(freq_tool(fixtures=["bottom"], sweep_hz=[50.0, 100.0]))
+    assert out["warnings"] == [said]
+    assert out["mesh_quality"]["shape"]["matches_cad"] is False
+
+
 def test_default_sweep_includes_log_grid_and_exact_modal_frequencies(freq_tool):
     out = json.loads(freq_tool(fixtures=["bottom"]))
     assert out["ok"] is True

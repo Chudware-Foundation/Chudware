@@ -1,0 +1,92 @@
+# Machine-design calculators v1
+
+`design_calc` and `design_calc_list` are read-only, document-independent native RPCs. The
+Design Calculators window, the `bolt_select` and `machine_calc` MCP tools and preloaded
+bolts in the contact solver all use the same code (`core/mechanical/`), so a person, the
+copilot and the FEA cannot be told different things about one bolt.
+
+Units are mm, N, MPa, N·m, °C and rpm. A number may also be text with a unit (`"1/2 in"`,
+`"30 ft-lb"`, `"2 kN"`); it is converted on input and the reply is always in the units above.
+
+## `design_calc_list`
+
+Request `{"group"?, "calc"?}`. Reply `chudware.design_calc_list/1`:
+
+```json
+{"ok": true, "schema": "chudware.design_calc_list/1",
+ "calcs": [{"id": "bolt_torque", "title": "...", "group": "Bolts", "summary": "...",
+            "use_when": "...",
+            "fields": [{"key": "size", "label": "...", "kind": "text", "quantity": "", "unit": "",
+                        "default": "M8", "help": "...", "required": false, "advanced": false,
+                        "choices": [{"value": "...", "label": "..."}]}]}]}
+```
+
+`kind` is `number`, `integer`, `bool`, `choice`, `material` or `text`. Forms and tool help are
+generated from this list; no client keeps its own copy of the fields.
+
+## `design_calc`
+
+Request `{"calc": id, "inputs": {key: value}}`. An unknown calculator or field, a missing
+required field, or a value outside its physical range is an error that names the field.
+A material is a registry name or `{"yield_mpa", "ultimate_mpa"?, "E_mpa"?, "nu"?, "name"?}`.
+
+Reply `chudware.design_calc/1`:
+
+| Key | Meaning |
+|-----|---------|
+| `verdict` | `pass`, `marginal`, `fail`, or `info` when nothing was judged |
+| `headline` | the answer in one sentence |
+| `inputs` | every value used, defaults included |
+| `results[]` | `key, label, value, unit, quantity, note` |
+| `checks[]` | `key, name, demand, capacity, unit, safety_factor, required, status, meaning, fix, advisory` |
+| `governing_check` | key of the check with the least margin |
+| `steps[]` | `title, equation, numbers, value, unit, source`: each equation as used |
+| `assumptions`, `warnings`, `advice` | sentences to pass on to the user |
+| `data` | calculator-specific, below |
+
+Bolt calculators put in `data`: `options` (ranked alternatives), `shopping_list`, `drawing`
+(dimensions for the section view) and `fea_bolt`, one entry of `study.bolts` complete but for the
+two seat points `head` and `nut`.
+
+Calculators: `bolt_select`, `bolted_joint`, `bolt_torque`, `tapped_hole`, `pin_joint`,
+`fillet_weld`, `press_fit`, `beam`, `column`, `shaft`, `shaft_key`, `bearing_select`,
+`gear_pair`, `power_screw`, `compression_spring`, `fatigue`, `combined_stress`,
+`safety_factor`. Results are preliminary estimates, not certified analysis.
+
+## Preloaded bolts in contact FEA: `study.bolts`
+
+`sim_run_static` with `contact` enabled accepts 1 to 200 bolts:
+
+```json
+{"bolts": [{"head": [0,0,40], "nut": [0,0,0], "size": "M10", "grade": "8.8", "preload_n": 20000}],
+ "bolt_friction": 0.15}
+```
+
+- `head` and `nut` are points in mm on the bolt axis, on the faces under the head and the nut.
+  With `"tapped": true`, `nut` is where the thread starts and `engagement_mm` (default 1.5 d)
+  its depth. The parts carry the holes; the bolt itself is not modelled.
+- `preload_n`, or `torque_nm` with `nut_factor` (default 0.20). Neither means 75 % of proof load.
+- `grade` defaults to 8.8 (SAE5 for inch sizes), `washers` to true.
+
+The study is solved twice: tightened with no other load, then with the working loads while each
+bolt is a spring of its own stiffness (Shigley Eq. 8-17). `loads` may be empty, which reports
+the tightened joint. Bolts cannot be combined with `material.plasticity`. Contact between the
+clamped parts resists sliding in this study; the friction that takes is reported against
+`bolt_friction` times the clamp, and a joint that needs more than it has fails.
+
+The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`,
+`bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
+proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
+`clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
+friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
+
+## Amendment 2026-12-22
+
+- Text inputs: `µ` and `μ` mean micro, `²`, `°`, `·` and inch marks are understood, and any other
+  sign that is not part of a known unit is an error. Such signs used to be passed over.
+- `bearing_select` adds the result `static_load_n` (never less than the radial load) and the
+  check `static` against C0.
+- `compression_spring` takes the strength of `stainless_302` wire from ASTM A313/A313M-03 Table 5
+  by diameter instead of one `A / d^m` for every size.
+- `bearing_select` limits the load along the shaft to C0/4 in the 60 series and in bores up to 12 mm,
+  C0/2 otherwise.

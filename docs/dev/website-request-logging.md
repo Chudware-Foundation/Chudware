@@ -52,7 +52,7 @@ length to fit the 16 KB per-row limit.
 | `blob13` | TLS version |
 | `blob14` | Accept |
 | `blob15` | Accept-Language |
-| `blob16` | all request headers as JSON |
+| `blob16` | all request headers as JSON, with sign-in values replaced by `<not logged>` |
 | `blob17` | body excerpt (non-GET) |
 | `blob18` | `request.cf` as JSON |
 | `blob19` | response Content-Type |

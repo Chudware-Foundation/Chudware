@@ -452,10 +452,13 @@ about whether the mesh is fine enough.
    counting support reactions as loads: loads + reactions = 0 **on every mesh**, coarse or fine. ∎
 
 So a tiny `equilibrium_error_pct` shows that the equations were solved and no load was lost. It
-is **not** evidence of an accurate stress. Only refinement is (P18).
+is **not** evidence of an accurate stress. Only refinement is (P18). The percentage is measured
+against the sum of all the load, not the net force, so it still means something when the loads
+cancel, as in a pressurised bore.
 
 **Checked by.** [C++] `elasticity: distorted patches reproduce every constant strain exactly`
 (agreement to 10 digits bounds the rounding error directly)
+[C++] `elasticity: the equilibrium error stays small when the loads cancel`
 
 ### P18. How to put an error bar on your own result
 
@@ -669,11 +672,147 @@ percent of their error may be the simulation's. Nothing here has been measured o
 | Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
 | Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
 
+### Hydraulic circuits and sizing
+
+**What the simulator assumes**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| H1 | Pressure is the same everywhere in a hose at one instant | A valve shuts faster than a pressure wave can run to the end of the line and back. The result gives a separate water-hammer bound and warns |
+| H2 | Hoses cause no friction loss in the simulated pressures | Long or narrow lines. The loss is reported per hose, and the piping handoff computes it properly |
+| H3 | Pump and motor efficiencies are constants | Far from the rated point, and at standstill: a held motor does not creep |
+| H4 | Accumulator gas exchanges no heat after charging | Dwells of minutes |
+| H5 | Oil below about 0 bar absolute forms a cavity | Pressures after the cavity closes are indicative only |
+
+**How it steps through time.** A fourth-order implicit Runge–Kutta scheme (ESDIRK4(3), Kennedy and
+Carpenter 2003) that does not damp real oscillations away. Its coefficients satisfy all eight order
+conditions to rounding. Peaks are taken between the saved samples as well as at them.
+
+"Radau" is a different integrator (scipy) on separately written equations of the same circuit: it checks
+the solution in time, not the component laws.
+
+| Quantity | Reference | Before | Now | Reference value |
+|---|---|---|---|---|
+| Load on trapped oil, 1000 kg: frequency | Closed form | 19.82 Hz | 20.91 Hz | 20.91 Hz |
+| The same: swing left after 20 cycles | Closed form (no damping) | none | 99.9 % | 100 % |
+| Sudden load on an 80/45 mm cylinder: peak | Closed form, worked separately by the reviewer | not run | 191.7 bar | 191.8 bar |
+| Spike, valve shut in 1 ms, 3 t, 2 % air | Radau | **19.5 bar** | 144.9 bar | 145.2 bar |
+| Spike, 10 ms, 1 t, 0.2 % air | Radau | 58.3 bar | 28.9 bar | 27.9 bar |
+| Pump into a closed line, 2 % air | Radau | 130.2 bar | 109.8 bar | 109.9 bar |
+| Relief valve at 4 times its rated flow | Fixed orifice | **280 bar** | 3520 bar | 3520 bar |
+| Relief valve opening in 25 ms: peak | Radau | not modelled | 232.1 bar | 232.1 bar |
+| Water-hammer bound, 24 lines | Method of characteristics | no warning | never exceeded | |
+| Accumulator, 5 L between 150 and 250 bar | NIST nitrogen data | **18.75 L** | 39.7 L | 39.8 L |
+| Rod buckling, 63/36 mm, 800 mm stroke | Euler | not checked | 0.84 | 0.84 |
+| Culvert outlet speed, pipe and box | MSMA chapter 27 examples | 2.89 m/s; refused | 3.74; 4.25 m/s | 3.6; 4.5 m/s |
+| Runoff: travel time, depth, peak flow | TR-55 and NEH 630 examples | the same | 1.530 h, 2.805 in, 2349 ft³/s | 1.53, 2.81, 2356 |
+
+Across 85 random circuits the peak at default settings was within 0.21 % of a run with a much finer step.
+
+Found and fixed. The first four made a system look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Pressure spikes | The old scheme erased them, or invented them. Peaks were up to 88 % too low |
+| Relief valves | Passed unlimited flow with almost no pressure rise |
+| Accumulator size | Half of what is needed: ideal gas, constant temperature |
+| Motors and pumps | NEMA motors on 50 Hz were not derated, pump size ignored leakage (5 % small), motor current was up to 11 % low |
+| Load passed to FEA | Any pressure could be typed in, unchecked. It is now the simulated peak of each side |
+| Misspelled settings | Silently ignored. Now refused by name |
+| Parts placed from the library | Their sizes were stored where the simulator did not read them |
+| Energy balance | Compared a number with itself, so it always read 0 % |
+
+**Not checked:** measurements from a real hydraulic circuit (none were used), NEMA frames below 1 hp, and
+culvert headwater against anything better than chart readings (8 % low for a pipe, 5 % high for a box).
+
+### Pipe networks, ducts, pressure vessels and pipe strength
+
+This covers the network calculation (`piping_solve`) and the sizing tools, which use published
+correlations for friction and fittings. The 3-D flow inside a single fitting is a different solver.
+
+**What it assumes**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| N1 | The flow is steady | Valves shut quickly or pumps trip. No water hammer is calculated here |
+| N2 | A pipe's friction depends on its bore, wall roughness and speed only, by Colebrook's formula | The wall roughness is not known. Real new steel pipe and the formula differ, see below |
+| N3 | Each fitting causes a loss of its own, as if long straight pipes sat on both sides | Fittings follow each other closely |
+| N4 | Gas stays at one temperature along the pipe | Insulated, fast gas flow. Its largest possible flow is then up to 7 % higher |
+| N5 | One fluid, one phase | Liquid boils or gas condenses. Refused when the inlet state is already on the wrong side |
+
+**Is the network solved correctly?** The reference is a separate program that balances loops, where
+Chudware balances the junctions.
+
+| Quantity | Reference | Error |
+|---|---|---|
+| 200 random networks with loops and pumps, laminar to rough | Separate loop solver | 0.0001 % of the largest flow |
+| Three-reservoir problem | Larock, Jeppson and Watters, example 2.7 | up to 0.13 % |
+| Friction factor, Re 4000 to 10⁸ | Colebrook, iterated fully | 0.05 % |
+| Pumps: duty point, speed, two in series, two and three in parallel | Worked separately | below 0.001 % |
+| Gas pressure drop, up to Mach 0.78 and 1500 m of rise | The flow equation integrated along the pipe | 0.03 % |
+| Choked gas flow | Closed form | 0.02 % |
+| Published gas examples | Giles, Evett and Liu; Menon | up to 1.5 % |
+| Water properties, 275 to 615 K | NIST | 0.02 % |
+| Methane and nitrogen, to 10 and 20 MPa | NIST | density 0.3 %, viscosity 2.1 % |
+| Carbon dioxide | NIST | density 1.3 %, viscosity 5.7 % near its condensing pressure |
+| Pump suction head | Purdue and two other worked examples | 0.1 % |
+| Site water networks (Hazen–Williams), 100 random | Balance of every junction and loop | below 0.0001 % |
+
+**How far the correlations are from measurements.** This is the real uncertainty of a design, and no
+solver removes it.
+
+| Quantity | Measurement or other source | Chudware against it |
+|---|---|---|
+| Smooth pipe, Re 3×10⁴ to 3.5×10⁷ | Princeton superpipe | 0 to 5 % low |
+| New steel pipe, 150 to 350 mm, default roughness | US Bureau of Reclamation | 1 % low to 20 % high, 8 % high on average |
+| Sand-roughened pipe, between smooth and fully rough | Nikuradse | up to 19 % high |
+| Orifice plates | ISO 5167-2 | 1 to 4 % low |
+| 90° bends | Four other published formulas | From 61 % below to 4 times ours |
+| Reducers | Six other published formulas | **At the low end:** others are up to 9 times ours |
+| Tees | Crane's examples; Gardel; Ito and Imai | Crane 0.3 %; others differ by up to 0.4 velocity heads |
+
+So the sum of many fittings can be wrong by tens of percent. For a loss that decides the design, enter
+the maker's own K value.
+
+**Strength checks.**
+
+| Quantity | Reference | Error |
+|---|---|---|
+| Pipe wall, ASME B31.3 | Published example | 0.03 % |
+| Vessel shell and head, ASME VIII-1 | CodeCalc; Farr and Jawad | 0.03 % |
+| Nozzle reinforcement and neck wall | Published scrubber example | 0.02 % |
+| Collapse under vacuum, allowable pressure | Five published examples | 0.2 % |
+| Air pressure at altitude, for ducts | ISO 2533 | below 0.001 % |
+
+Found and fixed. The first six could make a system look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Nozzles on a vessel under vacuum | Not checked for reinforcement under outside pressure, and the neck of a vacuum-only vessel was checked against the minimum plate thickness alone |
+| Pipe wall | Welded pipe was treated as seamless, which overstates A312 by 25 % and A53 by 18 % |
+| Pipe wall, very thick or very cold | Could still be reported as passed when the code asks for special design or impact testing |
+| Checking a pipe against 3-D flow | Accepted the drag of a wind-tunnel run as the pressure loss inside the pipe |
+| Site water networks | No warning when pressure fell below atmospheric |
+| Pumps with thick liquids | The water curve was used unchanged. It is now corrected by ANSI/HI 9.6.7, or a warning asks for the best-efficiency point |
+| Networks with tees | Some never settled. None of 24 000 random ones is refused now |
+| Ducts | Sized with sea-level air at any altitude |
+
+**Not checked:** measurements from a complete real pipe network. B31.3 flexibility, wind, earthquake and
+branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), are **not calculated**;
+the results list them. Some allowable stresses in the material tables could not be compared with a
+published copy, so check them against your own edition of the code.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
   those code paths unlikely. It does not exclude one. The tests call the solver kernels directly;
   meshing, face selection and unit conversion are covered by other tests, not by these proofs.
+- **The shape of the mesh. Known fault, being fixed.** The proofs hold for the mesh the solver is given,
+  and that mesh can differ from the part: sharp inward corners are partly filled and straight edges can be
+  stepped. On a 30 × 25 × 2 mm plate with a slot and a notch the third natural frequency read 3 % high at
+  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. Stress at such
+  a corner has not been measured and must not be relied on. Look at the mesh before you use a result, and
+  repeat the study with a smaller element size.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
@@ -705,7 +844,12 @@ How far each solver can be relied on today:
 | Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A first prototype, never a final design. Leave copper to trim and room for a matching network, and measure |
 | Antenna arrays | Definition of the array factor | Beam direction. Coupling between elements is ignored |
 | openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
-| Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
+| Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
+| Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
+| Culverts and runoff | Published worked examples | Design work where it does not refuse; allow 10 % on headwater |
+| Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
+| Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
+| Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
 | Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
 | 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
@@ -763,6 +907,8 @@ python -m pytest services/sim/test_independent_references.py   # the CalculiX pa
 python -m tools.foam_validation                                # needs OpenFOAM
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
+python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
+python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 ```

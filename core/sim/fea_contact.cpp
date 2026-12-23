@@ -2,6 +2,7 @@
 
 #include "sim/fea_contact.h"
 
+#include <Eigen/Dense>
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
@@ -86,7 +87,127 @@ void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area,
     dirs.push_back(fresh);
 }
 
+// Mesher mid-edge order (see kTetFaceMids): the corners of local nodes 4..9.
+constexpr int kTetEdges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+// The three corners joined to each hex corner by an edge.
+constexpr int kHexNeighbours[8][3] = {{1, 3, 4}, {0, 2, 5}, {1, 3, 6}, {2, 0, 7},
+                                      {5, 7, 0}, {4, 6, 1}, {5, 7, 2}, {6, 4, 3}};
+// Further outside its element than this, a point gets weights that are too large.
+constexpr double kMaxBondExtrapolation = 1.0;
+
 }  // namespace
+
+BondTies::BondTies(const std::vector<double>& points, const std::vector<int>& elements,
+                   int nodes_per_elem)
+    : points_(points), elements_(elements), stride_(nodes_per_elem),
+      first_(points.size() / 3 + 1, 0), incident_(elements.size()) {
+    for (int n : elements_) ++first_[static_cast<std::size_t>(n) + 1];
+    for (std::size_t n = 1; n < first_.size(); ++n) first_[n] += first_[n - 1];
+    std::vector<int> next(first_.begin(), first_.end() - 1);
+    for (std::size_t i = 0; i < elements_.size(); ++i)
+        incident_[static_cast<std::size_t>(next[static_cast<std::size_t>(elements_[i])]++)] =
+            static_cast<int>(i / static_cast<std::size_t>(stride_));
+}
+
+std::vector<std::pair<int, double>> BondTies::weights(int node, int partner) const {
+    const auto at = [&](int n) {
+        const double* p = &points_[static_cast<std::size_t>(n) * 3];
+        return Eigen::Vector3d(p[0], p[1], p[2]);
+    };
+    const Eigen::Vector3d target = at(node);
+    // The partner's element that holds the point best: largest smallest coordinate.
+    double best = -kMaxBondExtrapolation;
+    const int* best_element = nullptr;
+    std::array<int, 4> best_corners{};
+    Eigen::Vector4d best_l;
+    Eigen::Matrix3d best_inverse;
+    for (int i = first_[static_cast<std::size_t>(partner)];
+         i < first_[static_cast<std::size_t>(partner) + 1]; ++i) {
+        const int* el = &elements_[static_cast<std::size_t>(incident_[static_cast<std::size_t>(i)]) *
+                                   static_cast<std::size_t>(stride_)];
+        std::array<int, 4> corners{el[0], el[1], el[2], el[3]};
+        if (stride_ == 8) {
+            const int local = static_cast<int>(std::find(el, el + 8, partner) - el);
+            corners = {partner, el[kHexNeighbours[local][0]], el[kHexNeighbours[local][1]],
+                       el[kHexNeighbours[local][2]]};
+        }
+        const Eigen::Vector3d origin = at(corners[0]);
+        Eigen::Matrix3d edges;
+        for (int c = 0; c < 3; ++c) edges.col(c) = at(corners[static_cast<std::size_t>(c) + 1]) - origin;
+        const double volume = edges.determinant();
+        const double size = edges.colwise().norm().maxCoeff();
+        if (!(std::abs(volume) > 1e-9 * size * size * size)) continue;
+        const Eigen::Matrix3d inverse = edges.inverse();
+        Eigen::Vector4d l;
+        l.tail<3>() = inverse * (target - origin);
+        l(0) = 1.0 - l.tail<3>().sum();
+        if (l.minCoeff() <= best) continue;
+        best = l.minCoeff();
+        best_element = el;
+        best_corners = corners;
+        best_l = l;
+        best_inverse = inverse;
+    }
+    std::vector<int> nodes(best_corners.begin(), best_corners.end());
+    std::vector<double> weight(4);
+    if (best_element == nullptr) {
+        // Only slivers hold the partner. Use the smallest weights over the corners around
+        // it that still reproduce any linear motion exactly.
+        std::set<int> around;
+        for (int i = first_[static_cast<std::size_t>(partner)];
+             i < first_[static_cast<std::size_t>(partner) + 1]; ++i) {
+            const int* el = &elements_[static_cast<std::size_t>(incident_[static_cast<std::size_t>(i)]) *
+                                       static_cast<std::size_t>(stride_)];
+            around.insert(el, el + (stride_ == 8 ? 8 : 4));
+        }
+        nodes.assign(around.begin(), around.end());
+        Eigen::Vector3d centre = Eigen::Vector3d::Zero();
+        for (int n : nodes) centre += at(n);
+        centre /= static_cast<double>(nodes.size());
+        Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
+        for (int n : nodes) spread += (at(n) - centre) * (at(n) - centre).transpose();
+        if (!(spread.determinant() > 1e-12 * std::pow(spread.trace(), 3))) {
+            return {{partner, 1.0}};
+        }
+        const Eigen::Vector3d slope = spread.inverse() * (target - centre);
+        weight.clear();
+        for (int n : nodes)
+            weight.push_back(1.0 / static_cast<double>(nodes.size()) + slope.dot(at(n) - centre));
+    } else {
+        for (std::size_t c = 0; c < 4; ++c) weight[c] = best_l(static_cast<int>(c));
+    }
+    if (best_element != nullptr && stride_ == 10) {
+        nodes.resize(10);
+        weight.resize(10);
+        for (std::size_t c = 0; c < 4; ++c) weight[c] *= 2.0 * weight[c] - 1.0;
+        Eigen::Vector3d reached = Eigen::Vector3d::Zero();
+        for (std::size_t m = 0; m < 6; ++m) {
+            nodes[4 + m] = best_element[4 + m];
+            weight[4 + m] = 4.0 * best_l(kTetEdges[m][0]) * best_l(kTetEdges[m][1]);
+        }
+        for (std::size_t n = 0; n < 10; ++n) reached += weight[n] * at(nodes[n]);
+        // A curved edge moves the interpolated point; put it back linearly.
+        const Eigen::Vector3d shift = best_inverse * (target - reached);
+        weight[0] -= shift.sum();
+        for (std::size_t c = 0; c < 3; ++c) weight[c + 1] += shift(static_cast<int>(c));
+    }
+    std::vector<std::pair<int, double>> out;
+    for (std::size_t n = 0; n < nodes.size(); ++n)
+        if (std::abs(weight[n]) >= 1e-9) out.emplace_back(nodes[n], weight[n]);
+    return out;
+}
+
+void BondTies::add(int node, int partner, double k, std::vector<BondSpring>& out) const {
+    // k*(u_node - sum w_n u_n)^2 written as springs between pairs of nodes, which it
+    // equals because the weights sum to one.
+    const auto point = weights(node, partner);
+    for (std::size_t a = 0; a < point.size(); ++a) {
+        out.push_back({node, point[a].first, k * point[a].second});
+        for (std::size_t b = a + 1; b < point.size(); ++b)
+            out.push_back({point[a].first, point[b].first,
+                           -k * point[a].second * point[b].second});
+    }
+}
 
 ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                                            const std::vector<int>& tets,
@@ -350,6 +471,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     // itself carries the gap the PHYSICS uses (analytic where the probe answered),
     // and the facet value is what the resolution block quotes beside it.
     std::vector<double> facet_gaps;
+    const BondTies ties(points, tets, nodes_per_elem);
     std::vector<bool> analytic_gaps;
     std::set<int> fallback_nodes;
     for (int i : surface) {
@@ -486,9 +608,14 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
             if (bonded) {
                 s.group = -1;
                 out.bonded.push_back(s);
+                ties.add(i, b.node, s.k, out.bond_springs);
                 continue;
             }
             s.group = git->second;
+            s.opening = ties.weights(i, b.node);
+            for (auto& [node, weight] : s.opening)
+                if (flip) weight = -weight;
+            s.opening.emplace_back(i, flip ? 1.0 : -1.0);
             out.springs.push_back(s);
             std::array<double, 3> support = s.normal;
             if (options.gap_probe != nullptr) {

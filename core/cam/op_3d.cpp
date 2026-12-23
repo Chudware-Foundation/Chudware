@@ -275,7 +275,7 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
         top = z;
         json regions = json::array();
         for (const Region& r : open)
-            if (!geo::pocket_offsets(r, ctx.tool.effective_radius(), op.stepover, op.stock_to_leave).empty())
+            if (!geo::machinable_region(r, ctx.tool.effective_radius(), op.stock_to_leave).empty())
                 regions.push_back(to_json(r));
         if (regions.empty()) continue;
         layer.geometry = json{{"regions", regions}};
@@ -390,7 +390,7 @@ GenResult gen_contour3d(const Operation& opIn, const OpContext& ctx) {
                 // Nested an even number of times: the loop goes around material.
                 int depth = 0;
                 for (size_t j = 0; j < loops.size(); ++j)
-                    if (j != i && geo::point_in_polygon(loops[i][0], loops[j])) ++depth;
+                    if (j != i && geo::loop_in_polygon(loops[i], loops[j])) ++depth;
                 bool material_inside = depth % 2 == 0;
                 Path2 oriented = geo::orient_for_cut(loops[i], material_inside, climb, op.spindle_dir);
                 pb.cut_loop(oriented, z, geo::fit_lead(op.lead_in, oriented, material_inside),

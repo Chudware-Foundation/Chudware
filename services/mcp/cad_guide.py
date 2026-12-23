@@ -93,6 +93,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  A mesh_shape warning means the mesh cuts off or fills a corner, edge or face of the part;
+  it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
+  deflection and stress there belong to a different shape: re-solve finer and compare, and
+  say so when you quote the result.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -101,6 +105,38 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+CHECK THE SETUP: call render_study_setup with the same fixtures and loads before the solve.
+  It draws what is held and pushed, and lists each selection's faces and area, the resultant
+  and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
+  in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.
+  - Pass a face as its sid ("F58db6d") or a query. {"centroid": [x,y,z]} from a record
+    also names one face. {"area_or_len": ...} alone is refused: it would match every face.
+  - +pressure on a bore pushes outward into the wall all round, so its net force is about 0.
+  - "peak_note" means the reported peak sits in about one element. Do not quote it or its
+    factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
+  - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.
+    "faces":[a, b] applies the full force to EACH face.
+
+WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
+  welded or cast into something stiff: fix the joined face. The stress right at the fixed edge
+    is singular and grows with refinement; read it a plate thickness away.
+  bolted plate: fix the hole walls (or the washer area), not the whole back face. Holding the
+    whole face makes the part too stiff and hides prying. Fixed holes are still stiffer than
+    bolts, and the stress in them is not the bolt or bearing stress: use fastener_check.
+  resting on a surface: {"face": q, "dofs": [normal axis]} plus what stops it sliding. It also
+    holds the part DOWN. If the load can lift it, use run_fea_contact.
+  pin, shaft or bearing force in a hole: a force on the whole hole wall gives right reactions
+    and far-field stress, but it pulls on the unloaded half. The warning states the real
+    one-sided peak. For stress at the hole load the touching half or model the pin with
+    run_fea_contact.
+  press fit: there is no interference load. Get the contact pressure from the Lame equations
+    (fit_calc for the interference) and apply it as pressure to the bore.
+  symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
+  own weight: there is no gravity load. If weight (volume x density x 9.81) is not small
+    against the applied load, add it as a force on the faces that carry it, and say so.
+  pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
+    the end caps too, or add that force when the model is an open tube.
 
 sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
   series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
@@ -117,9 +153,17 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  An assembly or mixed part: omit material and each body uses the one applied to it (name one
+  body in per_body, without a default, to change only that body), or pass
+  material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
+  ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
+  or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+
+  fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
+  elastic_freqs_hz holds the first n_modes real vibrations.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -177,8 +221,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
-  No friction, no large sliding, no preload (apply the clamp force as a face load). A load
-  that pulls the parts apart is refused as a mechanism. In-house engine, no ccx. Bonded
+  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
+  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
@@ -187,6 +234,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
   natural frequencies". Builds on run_fea_modal's modes via modal superposition:
     Harmonic: SDOF-per-mode transmissibility sweep → response acceleration (g) vs frequency
               (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
+              sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
+              "band_warning" means modes above the last solved one are missing: raise n_modes.
     Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
@@ -228,7 +277,7 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
+  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
@@ -570,8 +619,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
   exact numeric fields and an expandable native-parameter editor. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
-      thermal FEA: drag a model face into a boundary well, or drag a compatible
-      fixture/load/thermal tool onto a face. Boundary chips identify targets;
+      thermal FEA: click a setup tool, then each model face it applies to (click a
+      face again to remove it, Esc to finish), or drag the tool onto a face or a
+      face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; the complete native definition stays editable.
@@ -1194,7 +1244,9 @@ GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, as
     near           [x,y,z] (+ "count") — the face/edge nearest a point ON it (or at its
                    centroid), measured to the actual geometry: a point on a flange rim picks
                    the rim, not a bolt hole whose centre is closer. On a shared edge of two
-                   faces the face whose centroid is nearer wins.
+                   faces the face whose centroid is nearer wins. Coordinates take variables:
+                   near:["Width/2","Depth/2",0] still names that corner after Width changes;
+                   plain numbers do not move with it.
   Examples:
     {"of":"face","side":"top"}                                the top face
     {"of":"face","surf":"round","pick":"outer"}               the outer cylindrical wall
@@ -3540,15 +3592,23 @@ def cad_guide_text(topic: str = "") -> str:
             "     exist AFTER a solve (result.node_menu lists them). Address the first\n"
             "     boundary by {'run','end'}; a failed reference returns\n"
             "     addressable_endpoints. At least one node must fix pressure or head.\n"
+            "     Optional on a run: roughness_mm (aged pipe), bore_mm. A check valve needs\n"
+            "     params.flow_direction 'a_to_b'|'b_to_a' (along its run) to stop reverse\n"
+            "     flow. Tee losses follow the solved flow split. READ warnings: below vapour\n"
+            "     pressure (boiling), pump past its curve or run backwards, Re 2100-4000,\n"
+            "     gas treated as liquid, choked gas. Surge (water hammer) is not computed;\n"
+            "     add entrance K 0.5 / exit K 1 as fittings where they matter.\n"
             "  4. piping_report()                     Per-segment K-factor + dP table (no args\n"
             "                                         = report on the last solve).\n"
             "  5. piping_spec_check(design_pressure_kpa, piping=None, design_temp_c=40,\n"
             "                       corrosion_allowance_mm=1.5, mill_tolerance_frac=0.125,\n"
-            "                       joint_factor=1.0, fluid_density_kgm3=1000,\n"
+            "                       joint_factor=None, fluid_density_kgm3=1000,\n"
             "                       insulation_kgm=0, doc_id=None, network=None)\n"
             "     ASME B31.3 eq. 3a wall t = PD/(2(SEW+PY)), Y=0.4, allowable stress vs\n"
             "     temperature (A106-B, A53-B, A312-TP304/316), B16.5 flange P-T rating and\n"
             "     support span (2.5 mm sag / bending limit, pipe+fluid+insulation weight).\n"
+            "     joint_factor omitted = welded value for grades sold welded (A53/A333 0.85,\n"
+            "     A312 0.80); 1 only for seamless. Quote not_checked with the verdict.\n"
             "     Per run: t_required_mm vs t_nominal_mm, mawp_kpa, utilization,\n"
             "     support_span_m, pass. all_pass:false -> raise the schedule, change\n"
             "     material or flange class and re-check; never ship a failing line.\n"
@@ -3569,8 +3629,12 @@ def cad_guide_text(topic: str = "") -> str:
             "     unresolvable physical Re is stated, never hidden). doc_id+name persist a\n"
             "     pipe_flow study.\n"
             "  8. piping_operating_point(pump_curve=<CSV text/path>,\n"
-            "                           system={'static_head_m':h0,'k':k})\n"
+            "                           system={'static_head_m':h0,'k':k}, bep=None)\n"
             "                                        Pump duty point + NPSH margin.\n"
+            "     Above ~10 cSt pass bep={'flow_m3h','head_m','speed_rpm'} (water best point)\n"
+            "     to derate the curve by ANSI/HI 9.6.7; piping_solve pumps take bep too.\n"
+            "     suction.atm_kpa defaults to sea level. In piping_solve one run holds one\n"
+            "     pump: series = consecutive runs, parallel = parallel runs.\n"
             "  9. piping_pump_drive(network=<name>, run_id=None, speed_rpm=1500,\n"
             "                       standard='IEC'|'NEMA', doc_id=...)\n"
             "     Electric motor for the pump from the last solve's pump run (flow_m3h +\n"
@@ -3591,7 +3655,7 @@ def cad_guide_text(topic: str = "") -> str:
             "  params={'k_model_run':{'kind':'constant','K':kr},\n"
             "          'k_model_branch':{'kind':'constant','K':kb}}) -- straight-through K on\n"
             "  each run_ids leg carrying flow away, branch K on branch_run, each on that\n"
-            "  pipe's velocity. Never add a\n"
+            "  pipe's velocity; it replaces the flow-split loss. Never add a\n"
             "  custom fitting as a stand-in for a tee or bend loss: every fitting is a\n"
             "  piping_bom item. Unknown params keys refuse unknown_param and list the accepted\n"
             "  keys. piping_fitting_k previews K (tees return paths.run / paths.branch).\n\n"
@@ -3648,7 +3712,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  pad_outside_diameter_mm, pad_thickness_mm, nozzle_weld_leg_mm,\n"
             "  pad_weld_leg_mm, mill_undertolerance (0.125 for pipe), material, name}]\n"
             "  -> UG-37 area replacement (A vs A1+A2+A41+A42+A5) and the UG-45 neck check\n"
-            "  per nozzle; a bare nozzle that falls short gets suggested_pad. Large\n"
+            "  per nozzle, and with external pressure the UG-37(d)(1) half-area check\n"
+            "  (nozzles[].external); a bare nozzle that falls short gets suggested_pad. Large\n"
             "  openings (UG-36(b)(1)) are flagged for Appendix 1-7, not evaluated.\n"
             "  Then MODEL it: revolve the shell+head profile at the returned thicknesses\n"
             "  (cad_guide('overview')), add nozzles, and route piping to the nozzle faces\n"
@@ -3669,7 +3734,10 @@ def cad_guide_text(topic: str = "") -> str:
             "DUCTS — duct_size(segments=[{id, parent=None, airflow_m3s, length_m,\n"
             "  k_fittings=0, shape='round'|'rect', aspect_ratio=2}, ...],\n"
             "  method='equal_friction', friction_pa_per_m=1.0, max_velocity_ms=10,\n"
-            "  air_temp_c=20, roughness_mm=0.09, doc_id=None, name=None)\n"
+            "  air_temp_c=20, roughness_mm=0.09, altitude_m=None, pressure_kpa=None,\n"
+            "  doc_id=None, name=None)\n"
+            "  Sea-level air unless altitude_m or pressure_kpa (absolute) is given: ask for\n"
+            "  the site's altitude above about 300 m.\n"
             "  Segments form a tree through `parent` (the fan end has none). Standard round\n"
             "  sizes, Huebscher equivalent diameter for rectangular ducts, Colebrook/\n"
             "  Clamond friction. Returns per-segment size, velocity, Reynolds, friction and\n"
@@ -3678,8 +3746,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  geometry: sketch member centrelines, then add_features with a weld_member op\n"
             "  (real stock profile, miter/butt/cope; cad_skill('weldment-frame')).\n"
             "  analysis: build an aicad.structure/1 doc (part_place(domain='section') for\n"
-            "  AISC sections) carrying the pipe/vessel operating loads, then\n"
-            "  struct_check(doc_path) for AISC LRFD D/C ratios and struct_analyze for raw\n"
+            "  AISC sections) carrying the pipe/vessel operating loads and self weight, then\n"
+            "  struct_check(doc_path) to find members that fail (it cannot pass a beam: see\n"
+            "  cad_guide('structural')) and struct_analyze for raw\n"
             "  member forces; struct_estimate for a rate-table budget. Pipe support spacing\n"
             "  comes from piping_spec_check support_span_m — place supports at or inside it.\n\n"
             "PERSISTENCE: doc_id + name on vessel_size / duct_size persist a `vessel` /\n"
@@ -3715,7 +3784,8 @@ def cad_guide_text(topic: str = "") -> str:
             "         compensator_bar for a pressure-compensated pump, max_pressure_bar rating\n"
             "       cylinder_linear bore_mm, stroke_mm, rod_mm (0), actuator_type\n"
             "       motor_hydraulic displacement_cc_rev, vol/mech_efficiency (0.95/0.9)\n"
-            "       valve_relief set_pressure_bar (override_bar 10 % of set)\n"
+            "       valve_relief set_pressure_bar (override_bar 10 % of set), rated_flow_lpm,\n"
+            "         response_ms (0 = instant: the run then misses the relief's overshoot)\n"
             "       valve_directional center_condition closed|tandem|open|float, capacity\n"
             "         Kv | Cv | orifice_area_mm2 | rated_flow_lpm + rated_dp_bar\n"
             "       valve_flow_control set_flow_lpm | Kv | Cv; valve_check cracking_pressure_bar\n"
@@ -3730,18 +3800,21 @@ def cad_guide_text(topic: str = "") -> str:
             "  4. SIZE (no circuit needed; component_id + doc_id file the result under\n"
             "     results.sizing.<kind>.<component_id>):\n"
             "     hydraulic_size_cylinder(bore_mm, pressure_bar, stroke_mm, rod_mm=0,\n"
-            "                             velocity_mm_s=50, efficiency=0.95)\n"
+            "                             velocity_mm_s=50, efficiency=0.95, buckling_length_mm)\n"
             "       FORWARD sizing (bore -> force): extend/retract_force_kn, flow_extend_lpm,\n"
-            "       cycle_time_s. For a required force pick d from F = pi/4 d^2 P, confirm.\n"
+            "       cycle_time_s, cap_return_flow_lpm (return line on retract), rod buckling\n"
+            "       safety factor. For a required force pick d from F = pi/4 d^2 P, confirm.\n"
             "     hydraulic_size_motor(torque_nm, speed_rpm, pressure_bar, mech_efficiency=0.9,\n"
             "                          vol_efficiency=0.95, type=gear|vane|piston|orbital)\n"
             "       pressure_bar is the DIFFERENTIAL across the motor. Returns exact\n"
             "       displacement_cc_rev + standard_displacement_cc_rev (catalog step), flow_lpm.\n"
-            "     hydraulic_size_pump(flow_lpm, pressure_bar, efficiency=0.85, speed_rpm=1500)\n"
+            "     hydraulic_size_pump(flow_lpm, pressure_bar, efficiency=0.85, speed_rpm=1500,\n"
+            "                         vol_efficiency=0.95)\n"
             "       Sum the actuator flows that run together -> displacement, shaft kW, torque.\n"
             "  5. pump_drive_size(kind='hydraulic', flow_lpm, pressure_bar, speed_rpm=1500,\n"
-            "                     standard='IEC'|'NEMA', service_factor=1.15, voltage_v=400,\n"
-            "                     phases=3, frequency_hz=50, efficiency_class='IE3')\n"
+            "                     standard='IEC'|'NEMA', service_factor=1.15, phases=3,\n"
+            "                     voltage_v, frequency_hz (IEC 400/50, NEMA 460/60),\n"
+            "                     efficiency_class='IE3')\n"
             "     The electric motor: required_motor_kw, motor_rating_kw (IEC) or\n"
             "     motor_rating_hp (NEMA), poles, sync_speed_rpm, frame, full_load_current_a.\n"
             "     kind='centrifugal' takes flow_m3h + head_m; for a SOLVED piping network use\n"
@@ -3750,28 +3823,35 @@ def cad_guide_text(topic: str = "") -> str:
             "                        fluid={density_kgm3, bulk_modulus_bar, viscosity_cst},\n"
             "                        initial={...}, output_dt_s=0.01, doc_id=None)\n"
             "     Lumped-parameter transient: hose nets are capacitive nodes, orifice valve\n"
-            "     flow, relief override, cylinder/motor dynamics with end stops, polytropic\n"
+            "     flow, relief override, cylinder/motor dynamics with end stops, real-nitrogen\n"
             "     accumulators, energy bookkeeping.\n"
             "       valve_schedule [{'t_s':0.1,'component_id':'c3','position':'a'}]\n"
             "         (a | b | center | 0..1 proportional)\n"
             "       loads {'c4':{'force_n':10000,'mass_kg':200}} / {'c6':{'torque_nm':80}}\n"
             "     Read summary: peak_pressure_bar, relief_open_time_s, cylinders.<id>\n"
             "     stroke_time_s / max_velocity_mms / end_reached, motors.<id> steady_speed_rpm,\n"
-            "     pumps.<id> mean_power_kw, efficiency, heat_kj. Series are cut to <=400 points;\n"
+            "     pumps.<id> mean_power_kw, efficiency, heat_kj. lines.<hose> peak_velocity_m_s,\n"
+            "     friction_loss_bar and surge_bound_bar: water hammer is outside the model, so\n"
+            "     peak_with_surge_bar adds its upper bound. Read the warnings. Series are cut to <=400 points;\n"
             "     series_path is the full-resolution JSON. Refusals name the fix:\n"
             "     unconnected_port, unknown_port, missing_params (missing:['c4.bore_mm']),\n"
-            "     unknown_component, invalid_schedule, no_pressure_source.\n"
+            "     unknown_component, invalid_schedule, no_pressure_source, unknown_param (a\n"
+            "     misspelled key, with the nearest accepted one). Other unread params only warn;\n"
+            "     notes, mpn, manufacturer and the like are free.\n"
             "  7. CHECK: peak_pressure_bar vs the relief set pressure (+ override) and every\n"
             "     rating — `ratings.exceeded` lists components/hoses whose peak node pressure\n"
-            "     passes their max_pressure_bar. Stroke time vs requirement; relief open\n"
+            "     passes their max_pressure_bar, exceeded_with_surge those that pass only\n"
+            "     without water hammer. Stroke time vs requirement; relief open\n"
             "     during a move = wasted power (heat_kj). Fix the circuit, re-simulate.\n"
             "  8. hydraulic_piping_handoff(supply_pressure_bar, flow_lpm, load_pressure_bar)\n"
             "     Rigid tube / hose runs -> the piping 1-D solver for REAL per-line pressure\n"
             "     drops (each hose keeps its bore); losses feed the pump margin\n"
-            "     (margin.pump_margin_solved_bar). Verify: hydraulic_verify_piping(). The\n"
+            "     (margin.per_line.<run>.pump_margin_solved_bar; lines are never summed). Verify: hydraulic_verify_piping(). The\n"
             "     generated network re-solves with piping_solve(source_handoff=...).\n"
             "  9. hydraulic_bom(doc=None, doc_id=None)   BOM lines + missing_mpn summary.\n\n"
-            "MOUNT LOADS: hydraulic_fea_handoff(bore_mm, max_pressure_bar, rod_mm=0, axis=...)\n"
+            "MOUNT LOADS: after hydraulic_simulate, hydraulic_fea_handoff(component_id='c4', axis=...)\n"
+            "  takes the PEAK pressure of each cylinder side; or give bore_mm, rod_mm,\n"
+            "  max_pressure_bar (cap side) and rod_pressure_bar yourself.\n"
             "  -> run_fea_static-ready fea_args per case (extend/retract at max pressure;\n"
             "  axis takes [x,y,z] or 'z'/'-x'/'up'), then hydraulic_verify_fea(handoff,\n"
             "  fea_result) — cad_guide('simulation') CROSS-SIM HANDOFF.\n\n"
@@ -3895,17 +3975,28 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("structural", "structure", "struct", "struct_analyze", "struct_check",
                  "struct_estimate", "beam", "frame", "truss", "steel_design"):
         return (
-            "STRUCTURAL — member forces & deflections for aicad.structure/1 docs (PyNite)\n\n"
+            "STRUCTURAL — member forces, deflections and a failure screen for aicad.structure/1 docs\n\n"
             "Tools: struct_analyze / struct_check / struct_estimate\n\n"
             "WORKFLOW:\n"
             "  Build structure doc via part_place(domain='section') for beams/columns.\n"
-            "  struct_analyze(doc_path, load_combo)  Member forces, deflections, reactions.\n"
-            "                                        load_combo: 'DEAD_LIVE' (default),\n"
-            "                                        'DEAD_LIVE_WIND', 'DEAD_LIVE_SEISMIC'.\n"
-            "  struct_check(doc_path, load_combo)    Code check (AISC 360 / NDS) — PASS/FAIL\n"
-            "                                        per member with UC ratios.\n"
-            "  struct_estimate(doc_path)             Quick material + fabrication cost estimate.\n\n"
-            "BIAS: struct_check after struct_analyze — the check references the analysis results.\n"
+            "  struct_analyze(doc_path, load_combo)  Member forces, deflections, reactions\n"
+            "                                        (first-order elastic).\n"
+            "                                        load_combo: 'DEAD_LIVE' (default, 1.2D+1.6L),\n"
+            "                                        'DEAD_ONLY' (1.4D), 'DEAD_LIVE_WIND' (+0.5W).\n"
+            "  struct_check(doc_path, load_combo)    Finds members that fail. It runs the\n"
+            "                                        analysis itself.\n"
+            "  struct_estimate(doc_path)             Quick material + installation cost estimate.\n\n"
+            "WHAT struct_check CHECKS: steel (AISC 360-16 LRFD) yield, column buckling with pinned\n"
+            "  ends (K=1), web shear of rolled W/S shapes; wood reference stresses and the Euler\n"
+            "  load; total-load deflection L/240.\n"
+            "NOT CHECKED: lateral-torsional and local buckling, sidesway and second-order effects,\n"
+            "  torsion, wood stability/shear/grade values, connections, foundations, snow,\n"
+            "  seismic, and combinations in which wind governs. Self weight is not added: put it\n"
+            "  in a dead load case.\n"
+            "READING IT: status 'not_checked' is NOT a pass. Tell the user what missing_checks\n"
+            "  names. Only passed=true with complete=true is a pass, and today only braced steel\n"
+            "  columns and tension members can reach it. loads_not_included names loads that no\n"
+            "  combination used.\n"
             "  Use part_search('W8x31') + part_place for AISC sections; standard-before-custom."
         )
     if topic in ("regen", "regen_diagnose", "rebuild", "repair", "fix_ops"):
@@ -3926,17 +4017,17 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("code_compliance", "code_check", "building_code", "compliance",
                  "ibc", "asce", "nfpa"):
         return (
-            "CODE COMPLIANCE — deterministic rule engine + agentic RAG for building-code checks\n\n"
-            "Tool: code_check(doc_path, codes?, jurisdiction?)\n\n"
-            "  code_check(doc_path)                  Run compliance checks against applicable\n"
-            "                                        building codes (IBC, ASCE 7, NFPA, etc.).\n"
-            "                                        Returns PASS/WARN/FAIL per clause with\n"
-            "                                        code citation and remediation hint.\n"
-            "  code_check(doc_path, codes=['IBC2021'], jurisdiction='CA')\n"
-            "                                        Scope to specific code edition + jurisdiction.\n\n"
-            "BIAS: run code_check after struct_check for anything that will be permitted.\n"
-            "  RAG citations are sourced from the research tools (research_fetch_page) —\n"
-            "  the model never recalls code text from training."
+            "CODE COMPLIANCE — a few deterministic code rules + citations from the user's PDFs\n\n"
+            "Tool: code_check(doc_path?, jurisdiction?, load_combo?, rag_query?, post_size?,\n"
+            "                 post_load_kn?, connection_type?)\n\n"
+            "  Rules: member deflection L/360 (needs a document with a live load), crushing of a\n"
+            "  lumber post, and a typical fastener by connection name. The post and fastener rules\n"
+            "  can fail or return status 'not_checked'; they never pass, because buckling, grade\n"
+            "  and the real fasteners are not known. 'not_checked' is NOT a pass.\n"
+            "  It does not show that a design complies with a building code. Strength of members\n"
+            "  is in struct_check (cad_guide('structural')).\n\n"
+            "  rag_query returns citations from the user's own licensed PDFs only; never state a\n"
+            "  clause from memory."
         )
     if topic in ("tolerance_stackup", "stackup", "stackup_analyze", "tolerance_stack"):
         return (
@@ -3950,7 +4041,10 @@ def cad_guide_text(topic: str = "") -> str:
             "  dims format (list of dicts):\n"
             "    { name, nominal, tol, direction (+1/-1), ref?, assumed? }\n"
             "    tol = half-tolerance (± value, >= 0).\n"
-            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts).\n"
+            "    direction = sign in the 1D chain (+1 adds to gap, -1 subtracts); its size\n"
+            "    is the sensitivity (0.5 for a diameter that acts as a radius).\n"
+            "    Unequal limits: enter the middle size as nominal and half the band as tol.\n"
+            "    rss assumes independent, centred parts with tol at 3 sigma: see notes[].\n"
             "    assumed = true if tol was defaulted (honest-degrade: reported separately).\n\n"
             "  mode: 'worst_case' | 'rss' | 'both' (default).\n\n"
             "HONEST DEGRADE: if the CAD doc lacks tolerance data on a dimension, pass\n"
@@ -4081,11 +4175,36 @@ def cad_guide_text(topic: str = "") -> str:
             "project History checkpoints.\n\n"
             "See also: cad_guide('doc_diff') for semantic feature diffs."
         )
-    if topic in ("mechanical", "gear_check", "bearing_life", "bearing",
-                 "agma", "iso281", "transmission", "power_transmission"):
+    if topic in ("mechanical", "gear_check", "bearing_life", "bearing", "bolt", "bolts",
+                 "bolt_select", "torque", "preload", "machine_calc", "machine_design", "weld",
+                 "shaft", "spring", "agma", "iso281", "transmission", "power_transmission"):
         return (
-            "MECHANICAL CHECKS — AGMA gear tooth stress + ISO 281 bearing L10 life\n\n"
-            "Tools: gear_check / bearing_life. To model the teeth: cad_guide('spur_gear').\n\n"
+            "MACHINE DESIGN — bolts, welds, shafts, keys, gears, bearings, springs, fatigue\n\n"
+            "Tools: bolt_select / machine_calc / gear_check / bearing_life.\n"
+            "Never quote a bolt size, torque or safety factor from memory: run the calculator.\n\n"
+            "  bolt_select(top_thickness_mm, bottom_thickness_mm, tension_n, shear_n, ...)\n"
+            "    Which bolts, how many, how long, the torque and a shopping list. Loads are for\n"
+            "    the whole joint. more={...} takes the rest: tilt_nm, twist_nm, pattern,\n"
+            "    load_type 'repeated', service 'permanent', lubrication, series 'inch', count.\n\n"
+            "  machine_calc()                 lists the 18 calculators\n"
+            "  machine_calc('shaft')          lists its inputs, units, choices and defaults\n"
+            "  machine_calc('shaft', {...})   runs it\n"
+            "    bolted_joint checks a joint that exists: yield, separation, slip, bolt shear,\n"
+            "    bearing, tear-out, crushing, fatigue, thread stripping, tightening scatter.\n"
+            "    bolt_torque turns torque into preload and back.\n\n"
+            "HOW TO WORK\n"
+            "  1. Get the load. If the user cannot say, estimate it from weights, pressure or\n"
+            "     motor torque and say so. safety_factor tells which margin to ask for.\n"
+            "  2. Run the calculator. Read verdict, headline, then the lowest safety factor.\n"
+            "  3. On fail or marginal, apply the check's own fix text and run again.\n"
+            "  4. Give the user the answer, the torque, the assumptions and the warnings.\n"
+            "     steps holds every equation with its numbers and textbook source.\n"
+            "  5. For real part shapes, confirm a bolted joint with run_fea_contact(bolts=...).\n"
+            "     The calculator assumes the pull acts in line with the bolt, so in the FEA a bolt\n"
+            "     usually gains no more than that, and much less when the pull is spread over a wide\n"
+            "     part. If it gains clearly more, the parts are prying: trust the FEA.\n\n"
+            "GEAR TEETH AND BEARINGS WITH YOUR OWN FACTORS (to model the teeth:\n"
+            "cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need fewer.\n\n"
             "  gear_check(Wt, module, face_width, pitch_diameter, J, I, ...)\n"
             "    AGMA 2001 bending + contact (pitting) stress for spur gears.\n"
             "    Returns sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact.\n"
@@ -4097,11 +4216,14 @@ def cad_guide_text(topic: str = "") -> str:
             "  bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)\n"
             "    ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.\n"
             "    C = dynamic load rating (N) — supply from manufacturer datasheet.\n"
+            "    With an axial load Fa give X and Y from the datasheet, or C0 (static rating, N) of a\n"
+            "    deep-groove ball bearing to have them computed. Without either no life is returned.\n"
+            "    load_basis in the answer says how Fa was counted.\n"
             "    The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.\n"
             "    Never fabricate C; if unknown, ask the user or mark the field TBD.\n"
             "    bearing_type: 'ball' (p=3) or 'roller' (p=10/3).\n\n"
-            "Both tools return a disclaimer — preliminary estimates, not certified analysis.\n"
-            "Reference: Shigley's MED 10th ed., Ch. 11 (bearing) + Ch. 14 (gear)."
+            "All of these are preliminary estimates, not certified analysis.\n"
+            "Reference: Shigley's Mechanical Engineering Design, 10th ed."
         )
     if topic in ("sketch3d", "3d_sketch", "3dsketch", "sketch_3d",
                  "sketch3d_tools", "sketch_preview", "guide_curve", "sweep_guide"):

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "ecad/schema.h"
+#include "util/portable_ref.h"
 
 namespace chudware::ecad::kicad {
 
@@ -1569,6 +1570,12 @@ void import_sheet(SchImport& st, const json& tree, const std::string& sheet_id,
         if (st.texts && st.texts->count(key)) {
             text = st.texts->at(key);
         } else if (!st.root_dir.empty()) {
+            // Outside Windows, normalizing `key` turns a leading "//server" into "/server".
+            if (util::networkRefRefused(sheet.file, st.root_dir) ||
+                util::networkRefRefused(key, st.root_dir)) {
+                unread("kicad_network_sheet_refused");
+                continue;
+            }
             const std::filesystem::path path = st.root_dir / relative;
             std::error_code ec;
             if (!std::filesystem::is_regular_file(path, ec)) {

@@ -445,3 +445,90 @@ an explicit `hydraulic_simulate` setup. They are not nested under `params.simula
 Refusals retain the native `reason` and `hint`, leave the previous session circuit intact
 and do not create or change a study.
 
+
+## 10. Amendment 2026-12-22: solver accuracy, peaks, surge and sizing (append-only)
+
+Where this section differs from §8, this section holds.
+
+### 10.1 Integrator
+
+ESDIRK4(3)6L[2]SA (Kennedy & Carpenter 2003), 4th order, L-stable, relative tolerance 1e-5,
+steps ending on every schedule and valve-ramp breakpoint. The former backward Euler scheme
+damped real oscillations and lost or invented valve-closure spikes. A step across an opening or
+closing vapour cavity is also held to the node's volume balance. `max_step_s` stays optional
+and is no longer needed for accuracy. `energy_balance_error_pct` compares pump energy with work,
+heat and energy computed from the states, so it is an independent check; above 1 % it warns.
+
+### 10.2 Component laws
+
+- `valve_relief`: linear override from `set_pressure_bar` to `rated_flow_lpm`, then a fixed fully
+  open orifice. Optional `response_ms` (time to 95 % of a step; also `compensator_response_ms` on a
+  compensated pump): first-order opening lag. Default 0, instantaneous, which is warned about.
+- Motors and rotary actuators driven by their load: `Q = D n eta_v`, `T = D dp / eta_m`.
+- `accumulator` without `polytropic_n`: real nitrogen that has settled at 20 C under its starting
+  pressure, then changes volume without heat exchange. An explicit `polytropic_n` keeps the ideal
+  `p V^n` law from the pre-charge state; with 1.4 it delivers up to 1.8 times too much oil from a
+  slowly charged accumulator at 150-250 bar.
+- Oil below about 0.01 bar absolute forms a cavity; it never carries tension. At least 1e-6 of
+  entrained air is assumed.
+
+### 10.3 Added results
+
+- `nodes.<id>`: `peak_pressure_bar`, `peak_at_s`, `min_pressure_bar` (tracked at every internal
+  step, so independent of `output_dt_s`), `peak_with_surge_bar`.
+- `summary.peak_with_surge_bar`.
+- `lines.<hose id>`: `peak_flow_lpm`, `peak_velocity_m_s`, `friction_loss_bar`,
+  `surge_bound_bar`, `wave_round_trip_ms`, `flow_is_upper_bound`.
+- Cylinders: `end_impact_velocity_mms` (rotary `end_impact_speed_rpm`), `end_impact_energy_j`.
+
+`surge_bound_bar` is the Joukowsky pressure `rho a dV` of the fastest flow change within one wave
+round trip, for rigid pipe. Line friction and wave travel are not part of the pressures solved.
+
+### 10.4 Sizing
+
+- `hydraulic_size_pump`: optional `vol_efficiency` (default 0.95, or `efficiency` when that is
+  higher). `displacement_cc_rev = Q / (n vol_efficiency)`; formerly the leakage was ignored.
+- `hydraulic_size_accumulator`: `total_volume_l` is now the volume for a slow charge and a fast,
+  adiabatic discharge of real nitrogen. The former ideal isothermal value was less than half of
+  it at 100/150/250 bar. `isothermal_volume_l` is the slow-discharge volume. Optional `min_temp_c`,
+  `max_temp_c` (default 20), pre-charge set at 20 C.
+- `hydraulic_size_cylinder`: optional `buckling_length_mm` (default twice the stroke); adds
+  `cap_return_flow_lpm`, `buckling` and `warnings` (safety factor below 3.5).
+
+### 10.5 Limits
+
+Pump and motor efficiencies are constants; there is no leakage at standstill, so a hydraulically
+held motor does not creep. Pumps start at full speed. The bulk modulus rises with pressure only
+through entrained air. Accumulators exchange no heat during
+a run, so a dwell of minutes recovers less pressure than a real one.
+
+### 10.6 Keys that are not read
+
+`hydraulic_simulate` no longer drops a key it does not know.
+
+- Settings, `fluid`, `loads.<id>`, `initial.<id>` and `valve_schedule[]` entries: any unknown key is
+  refused (`invalid_settings`, `invalid_load`, `invalid_initial`, `invalid_schedule`). The study
+  fields `circuit`, `layout3d`, `piping_handoff` and `doc_id` may ride along.
+- Component `params` and hoses: a key that looks like an accepted one (a few letters off, words in
+  another order, the same quantity in another unit) is refused as `unknown_param` unless the
+  accepted key is also present. A parameter beside `params` instead of inside it is refused too.
+  Any other unread key gives a warning. Both name the key, its owner and the nearest accepted key;
+  refusals list them in `unknown: [{owner, key, nearest}]`.
+- Descriptive keys pass silently: `name`, `label`, `notes`, `description`, `sourcing`, `mpn`,
+  `manufacturer`, `model`, `material`, `weight_kg`, `od_mm`, `min_pressure_bar` and similar, the §3.2
+  keys no calculation uses (`pump_type`, `actuator`, `style`, ...), keys that start with `_`, and
+  keys whose value is null.
+- `actuator_type` must be `double_acting` or `single_acting`; ratings must be numbers.
+- `hydraulic_add_component` warns about the same keys when the part is added.
+
+### 10.7 Ratings and handoffs
+
+- Result `ratings`: `checked`, `exceeded`, `exceeded_with_surge`, rows `{item, rating_bar, peak_bar,
+  peak_with_surge_bar, utilization, pass}`, now computed by the engine for every caller. A rating is
+  the first of `max_pressure_bar`, `pressure_rating_bar`, `working_pressure_bar`,
+  `rated_pressure_bar`, `rating_bar` on a component's params (or the component) or a hose.
+- `hydraulic_fea_handoff`: optional `rod_pressure_bar` for the annulus (default `max_pressure_bar`).
+  The MCP tool also takes `component_id` and fills bore, rod and the peak pressure of each side from
+  the last run. `hydraulic_verify_fea` compares the force component in the expected direction, so
+  a reversed load fails.
+- `hydraulic_piping_handoff`: an unknown hose id or key in `lines` is refused.

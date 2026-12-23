@@ -83,9 +83,9 @@ def _check_firmware_default(r: dict) -> bool:
     return bool(r.get("passed", False))
 
 def _check_dc_ratio_default(r: dict) -> bool:
-    """Pass when every member's dc_ratio ≤ 1.0 (passed=True in each result row)."""
+    """Pass when every member is fully checked and passed=True in each result row."""
     results = r.get("results", [])
-    if not results:
+    if not results or not r.get("complete", True):
         return False
     return all(bool(row.get("passed", False)) for row in results)
 

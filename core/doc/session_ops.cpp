@@ -754,7 +754,7 @@ static std::string assembly_op_id(const json& op, std::size_t idx, const char* k
 static void op_asm_insert_component(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_map) {
     const json& source = op.contains("source") ? op["source"] : json(nullptr);
     if (!valid_component_source(source))
-        throw OpError("invalid_op", "asm_insert_component requires source.{path|embedded}",
+        throw OpError("invalid_op", "asm_insert_component needs source, for example \"source\":{\"path\":\"part.step+\"}",
                       {{"index", idx}});
     const std::string kid = gen.next("k");
     if (!doc.contains("components") || !doc["components"].is_array()) doc["components"] = json::array();
@@ -796,7 +796,7 @@ static void op_asm_insert_component(json& doc, const json& op, std::size_t idx, 
 static void op_asm_edit_component(json& doc, const json& op, std::size_t idx) {
     const std::string kid = assembly_op_id(op, idx, "component");
     if (op.contains("source") && !valid_component_source(op["source"]))
-        throw OpError("invalid_op", "asm_edit_component requires source.{path|embedded}",
+        throw OpError("invalid_op", "asm_edit_component: source must be {\"path\":\"part.step+\"}",
                       {{"index", idx}});
     if (doc.contains("components") && doc["components"].is_array())
         for (json& c : doc["components"])
