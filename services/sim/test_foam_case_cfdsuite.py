@@ -161,10 +161,10 @@ def test_drag_error_includes_the_lift_that_still_moves():
     assert exact > 0.003
 
 
-def _info(size, frontal, ref=None):
+def _info(size, frontal, ref=None, re=6e6, preset="coarse"):
     from types import SimpleNamespace
 
-    return SimpleNamespace(reynolds=1e7, mesh=SimpleNamespace(capped=False), size_mm=size,
+    return SimpleNamespace(reynolds=re, preset=preset, thermal=False, mesh=SimpleNamespace(capped=False), size_mm=size,
                            frontal_area_mm2=frontal, ref_area_mm2=ref or frontal)
 
 
@@ -174,9 +174,9 @@ def test_a_lifting_result_says_that_its_drag_reads_high():
     run = {"cd": 0.021, "cl": 0.29, "layer_coverage": 95.0}
     unknown = {"cd": -1.0, "cl": -1.0}
     wing = accuracy_notes(_info((100, 600, 19), 11000, 60000), run, None, unknown,
-                          "streamlined and lifting", 0.007)
+                          "streamlined and lifting", 0.40)
     brick = accuracy_notes(_info((100, 100, 100), 10000), dict(run, cd=1.05), None, unknown,
-                           "blunt", 0.21)
+                           "blunt", 0.20)
     assert any("lifting body reads high" in note for note in wing)
     assert not any("lifting body reads high" in note for note in brick)
 
@@ -191,6 +191,33 @@ def test_the_kind_of_shape_decides_the_model_error():
     # Coefficients on the planform, as wings are quoted.
     assert shape_class(_info((100, 600, 19), 11000, 60000), 0.021, 0.29) == \
         "streamlined and lifting"
+
+
+def test_an_error_is_stated_only_for_what_was_compared_and_covers_it():
+    """Finished runs on the shipping settings: drag and mesh error, against the reference."""
+    from services.sim.foam_post import accuracy_notes, model_error
+
+    for kind, re, preset, cd, mesh, references in (
+            ("blunt", 1.0e4, "coarse", 0.4315, 0.0, (0.417,)),              # sphere
+            ("blunt", 1.0e4, "coarse", 1.0329, 0.041, (1.05,)),             # cube
+            ("blunt", 4.176e6, "coarse", 0.3406, 0.0688, (0.285, 0.299)),   # Ahmed, 25 degrees
+            ("blunt", 4.176e6, "medium", 0.3247, 0.0337, (0.285, 0.299)),
+            ("streamlined and lifting", 6.0e6, "coarse", 0.02126, 0.0, (0.0138,))):
+        share = model_error(_info((1, 1, 1), 1.0, re=re, preset=preset), kind)
+        assert all(abs(cd - known) <= mesh + share * cd for known in references)
+
+    def unchecked(kind, re, preset, thermal=False):
+        info = _info((1, 1, 1), 1.0, re=re, preset=preset)
+        info.thermal = thermal
+        return model_error(info, kind) is None
+
+    assert unchecked("long and blunt", 4e5, "coarse") and unchecked("streamlined", 6e6, "coarse")
+    assert unchecked("blunt", 4e5, "coarse") and unchecked("blunt", 1e4, "fine")
+    assert unchecked("blunt", 1e4, "coarse", thermal=True)
+    run = {"cd": 1.4, "cl": 0.0, "layer_coverage": 95.0}
+    notes = accuracy_notes(_info((4, 300, 60), 18000, re=4e5), run, None,
+                           {"cd": -1.0, "cl": -1.0}, "long and blunt", None)
+    assert any(n.startswith("Unchecked") for n in notes) and not any("+/-" in n for n in notes)
 
 
 def test_a_plate_across_the_flow_is_not_settled():
@@ -209,6 +236,15 @@ def test_a_plate_across_the_flow_is_not_settled():
     # Either sign is enough.
     assert not settled(dict(quiet, residual=0.047))
     assert not settled(dict(quiet, cl_swing=0.3))
+
+
+def test_a_tiny_swing_is_not_called_unsteady_flow():
+    from services.sim.foam_post import forces_note
+
+    sphere = {"cd": 0.4315, "cl": 0.074, "cd_swing": 0.00053, "cl_swing": 0.0047, "window": 216,
+              "steady": False, "residual": 1.1e-4}
+    assert "0.1 %" in forces_note(sphere) and "unsteady" not in forces_note(sphere)
+    assert "unsteady" in forces_note(dict(sphere, cl_swing=0.03))
 
 
 def test_a_repeating_swing_ends_the_run_but_stays_unsteady():
