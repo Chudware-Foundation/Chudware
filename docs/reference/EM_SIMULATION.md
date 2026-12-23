@@ -151,13 +151,17 @@ unexplained. No monopole, inverted F, gain or efficiency has been compared with 
 | Patch, laminate up to 0.02 wavelengths thick | 6 | −1.4 to +0.8 % | −9 to −32 dB |
 | Patch, 0.025 to 0.045 wavelengths | 4 | +1.0 to +8.4 % | −14 to −2 dB; the tool warns |
 | Monopole, ground a quarter to a third of a wavelength, not used to set the rule | 3 | −8.8 to +11.6 % | −12 to −17 dB |
+| Monopole on εr 2.2, ground a third of a wavelength, the worst case known | 1 | +16.8 % | −9 dB |
 | Inverted F, 0 to 3 folds, ground a fifth to a half | 13 | −0.2 to +8.4 % | −9 to −24 dB |
 
 One inverted F was repeated on a 1.5 times finer mesh and moved 0.2 %; the others were run on one mesh. The
 second solver, `antennas.py`, puts monopoles up to 19 % and inverted Fs up to 10 % lower; its monopole moves towards openEMS as its own
 grid is refined.
 
-**Not checked:** arrays (coupling, active S11, beam), bandwidth against measurement, the `retune` advice carried through
+Two patches half a wavelength apart, both driven, gave 8.64 dBi against 8.70 from one patch times the ideal array
+factor, and each reflected −27.5 dB against −32.4 alone.
+
+**Not checked:** larger, steered or monopole arrays, and any array against a measurement; bandwidth against measurement, the `retune` advice carried through
 to a second design, sloped or curved metal in a guide, and the Windows build of openEMS.
 ## Install recipes
 

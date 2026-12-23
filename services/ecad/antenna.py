@@ -388,7 +388,7 @@ _MONOPOLE_BAND = 0.10
 _IFA_BAND = 0.09
 _IFA_FOLDS = (1.0, 1.21, 1.36, 1.47)  # by meander turns; more were not simulated
 # How far those simulations resonated from the target, worst case.
-RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 12.0, "ifa": 9.0, "pifa": 9.0}
+RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 17.0, "ifa": 9.0, "pifa": 9.0}
 # Past this thickness in free-space wavelengths the feed no longer matches a patch at its target.
 PATCH_THICKNESS_LIMIT = 0.02
 
@@ -399,8 +399,8 @@ def _loading(f: float, er: float, h_mm: float) -> float:
 
 
 def _monopole_factor(f: float, er: float, h_mm: float) -> float:
-    """Half way between boards a third of a wavelength on a side, where it resonates about 7 % high,
-    and boards of a fifth or a half, where it resonates about 7 % low."""
+    """A compromise between boards a third of a wavelength on a side, where it resonates high (17 % at worst,
+    on permittivity 2.2), and boards of a quarter, where it resonated 9 % low."""
     return 0.83 - 2.4 * min(_loading(f, er, h_mm), 0.1)
 
 

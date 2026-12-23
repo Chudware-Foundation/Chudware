@@ -219,7 +219,8 @@ def register_antenna_tools(mcp) -> None:
         ``velocity_factor``: monopole or ifa path over a free-space quarter wave, for a patch over a half
         wave (0 = the design rule's value).
         After measuring, retune by multiplying it by measured / wanted frequency; for an ifa or
-        pifa by the square root of that, because they shift about twice as fast as they lengthen.
+        pifa by the square root of that, because they shift about twice as fast as they lengthen. A monopole on
+        a small board can shift only half as fast, so repeat the step.
         ``inset_frac``: patch feed depth over its length (omit to match ``feed_z0``).
         ``verify=True``: simulate the copper with openEMS and return match, band, gain and efficiency as
         ``fullwave``, like ecad_antenna_analyze. Give the board's real ground as ``ground_w_mm`` across
