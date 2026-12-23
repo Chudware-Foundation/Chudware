@@ -5390,7 +5390,9 @@ static void drawMemorySection(AppState& st, float sc) {
     helpMarker("Chudware's project memory. It sets OMP's memory.backend (with "
                "mnemopi.scoping per-project) when a chat's agent next starts. Off = none, "
                "Decisions = sharpshooter, Full recall = mnemopi, Local = local, "
-               "Hindsight = hindsight.");
+               "Hindsight = hindsight. Mission notes and Auto-Learn are saved only with "
+               "Full recall or Local; Decisions and Hindsight choose themselves what to "
+               "remember from the chat.");
     const char* memoryPreview = backend >= 0 ? backendLabels[backend] : st.settings.memoryBackend.c_str();
     if (settingsBeginPopupRowCombo("##memory_backend", memoryPreview, 220.0f * sc,
                                    ImGuiComboFlags_HeightLarge)) {

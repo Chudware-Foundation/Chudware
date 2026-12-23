@@ -92,8 +92,9 @@ class TestMaybeCapture(unittest.TestCase):
                 },
             }
             host = mock.Mock()
-            host.memory_call.return_value = {"ok": True, "ids": ["mem-1"]}
-            with mock.patch.object(pm, "_default_host", return_value=host):
+            host.memory_calls.return_value = [{"stored": 1}]
+            with mock.patch.object(pm, "_default_host", return_value=host), \
+                    mock.patch("services.agent.config.memory_backend", return_value="mnemopi"):
                 out = maybe_capture_after_turn(
                     request="make a flange",
                     result=_R(),
@@ -101,8 +102,10 @@ class TestMaybeCapture(unittest.TestCase):
                     project_root=str(root),
                     cfg=cfg,
                 )
+                if (saver := pm._saver) is not None:
+                    saver.join(10)
             self.assertTrue(out.get("ok"), out)
-            command, saved = host.memory_call.call_args.args
+            command, (saved,) = host.memory_calls.call_args.args
             self.assertEqual((command, saved["source"]), ("memory_save", "autolearn"))
             self.assertIn("[auto-learn]", saved["content"])
             self.assertIn("built a flange", saved["content"])

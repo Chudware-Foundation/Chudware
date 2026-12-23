@@ -6,7 +6,7 @@ or memory backend:
 
 * Standing guidance points at ``ledger_note`` plus project memory when enabled.
 * Post-turn capture writes one compact lesson through ``project_memory.remember``.
-* A disabled or unavailable memory backend degrades to a no-op.
+* With a disabled memory, or one that takes no notes, it saves nothing and says why.
 """
 
 from __future__ import annotations
@@ -108,9 +108,9 @@ def maybe_capture_after_turn(
             f"{_CAPTURE_SUMMARY_PREFIX} After {tool_calls} tool call(s) "
             f"(stop={stop or 'n/a'}): {summary or req_snip or 'turn completed'}."
         )
-        mid = _pm.remember(root, body, source="autolearn", importance=0.4)
-        out = {"ok": True, "skipped": False, "memory_id": mid, "tool_calls": tool_calls}
-        return out
+        said = _pm.remember(root, body, source="autolearn", importance=0.4)
+        saving = said.startswith("saving")
+        return {"ok": saving, "skipped": not saving, "reason": said, "tool_calls": tool_calls}
     except Exception as exc:  # noqa: BLE001 — never break the turn
         log.debug("autolearn capture failed: %s", exc)
         return {"ok": False, "skipped": True, "reason": f"{type(exc).__name__}: {exc}"}

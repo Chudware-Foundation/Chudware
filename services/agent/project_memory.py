@@ -2,16 +2,25 @@
 
 OMP chooses its own backend storage under the selected project scope. Search
 results retain native IDs; local recall enforces the requested token budget.
-Unsupported kind filters fail explicitly.
+Unsupported kind filters fail explicitly. OMP stores no kind, so ``remember`` writes it
+into the text. Only the Local and Full recall backends take notes from Chudware.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
+from contextvars import Context, copy_context
 from pathlib import Path
 from typing import Any, Mapping
 
+log = logging.getLogger("chudware.project_memory")
+
 _WS_RE = re.compile(r"\s+")
+
+#: Backend -> its name in Settings. These choose for themselves what to remember.
+_OWN_CHOICE_BACKENDS = {"sharpshooter": "Decisions", "hindsight": "Hindsight"}
 
 
 def estimate_tokens(text: str) -> int:
@@ -43,6 +52,10 @@ def _memory_call(command: str, params: dict[str, Any]) -> dict[str, Any]:
         raise ProjectMemoryUnavailable(
             f"Agent project memory unavailable: {exc}"
         ) from exc
+    return _checked(command, result)
+
+
+def _checked(command: str, result: Any) -> dict[str, Any]:
     if not isinstance(result, Mapping):
         raise ProjectMemoryUnavailable(
             f"Agent project memory returned a non-object for {command}"
@@ -51,6 +64,8 @@ def _memory_call(command: str, params: dict[str, Any]) -> dict[str, Any]:
     if out.get("ok") is False:
         reason = str(out.get("reason") or out.get("error") or "request failed")
         raise ProjectMemoryUnavailable(f"Agent project memory unavailable: {reason}")
+    if command == "memory_save" and out.get("stored") == 0:
+        raise ProjectMemoryUnavailable(str(out.get("message") or "the note was not stored"))
     return out
 
 
@@ -58,26 +73,27 @@ def _project_root(project_root: str | Path) -> str:
     return str(Path(project_root).expanduser().resolve())
 
 
-def _host_remember(
-    project_root: str | Path,
-    text: str,
-    kind: str,
-    source: str,
-    importance: float,
-) -> str | None:
+def _note(project_root: str | Path, content: str, kind: str, source: str,
+          importance: float) -> dict[str, Any] | None:
+    """The ``memory_save`` parameters for one note, or None when it is empty."""
+    text = _normalize_content(content)
+    if not text:
+        return None
+    kind = (kind or "note").strip()[:64] or "note"
     if kind != "note":
-        raise ProjectMemoryUnavailable("OMP memory save does not support a kind")
-    result = _memory_call(
-        "memory_save",
-        {
-            "root": _project_root(project_root),
-            "content": text,
-            "source": source,
-            "importance": importance,
-        },
-    )
-    ids = result.get("ids")
-    return ids[0] if isinstance(ids, list) and ids and isinstance(ids[0], str) else None
+        text = f"[{kind}] {text}"
+    if len(text) > 4000:
+        text = text[:3999].rstrip() + "…"
+    try:
+        imp = float(importance)
+    except (TypeError, ValueError):
+        imp = 0.5
+    return {
+        "root": _project_root(project_root),
+        "content": text,
+        "source": (source or "").strip()[:256],
+        "importance": max(0.0, min(1.0, imp)),
+    }
 
 
 def _apply_token_budget(
@@ -143,6 +159,13 @@ def _host_recall(
     return _apply_token_budget(out, limit, token_budget)
 
 
+#: Who asked, the request's context, and the note. Notes of different askers never mix.
+_queue: list[tuple[Any, Context, dict[str, Any]]] = []
+_queue_lock = threading.Lock()
+_saver: threading.Thread | None = None
+_failures: dict[Any, str] = {}
+
+
 def remember(
     project_root: str | Path,
     content: str,
@@ -150,25 +173,58 @@ def remember(
     kind: str = "note",
     source: str = "",
     importance: float = 0.5,
-) -> str | None:
-    """Insert a project memory, returning its backend ID (or None if empty).
+) -> str:
+    """Save a note in the background; return where it stands, for the caller to report:
+    "saving" with any earlier failure, or "not copied" with the reason.
 
-    The one authority is the process-global Omp service.
+    A save starts an Omp process, so notes that arrive while one is being saved share the
+    next process. A failed save is logged and reported by the next call.
     """
-    text = _normalize_content(content)
-    if not text:
-        return None
-    if len(text) > 4000:
-        text = text[:3999].rstrip() + "…"
-    kind = (kind or "note").strip()[:64] or "note"
-    source = (source or "").strip()[:256]
-    try:
-        imp = float(importance)
-    except (TypeError, ValueError):
-        imp = 0.5
-    imp = max(0.0, min(1.0, imp))
+    global _saver
+    from services.agent import request_context  # noqa: PLC0415
+    from services.agent.config import memory_backend  # noqa: PLC0415
 
-    return _host_remember(project_root, text, kind, source, imp)
+    backend = memory_backend()
+    if backend in _OWN_CHOICE_BACKENDS:
+        return (f"not copied: with Project memory set to {_OWN_CHOICE_BACKENDS[backend]}, "
+                "the Copilot chooses what to remember")
+    note = _note(project_root, content, kind, source, importance)
+    if note is None:
+        return "not copied: no text"
+    asker = (request_context.owner_key(), "control_delegate" in request_context.current_context())
+    with _queue_lock:
+        _queue.append((asker, copy_context(), note))
+        failure = _failures.pop(asker, "")
+        if _saver is None:
+            _saver = threading.Thread(target=_save_queued, name="project-memory", daemon=True)
+            _saver.start()
+    return f"saving; an earlier note was not saved: {failure}" if failure else "saving"
+
+
+def _save_queued() -> None:
+    global _saver
+    while True:
+        with _queue_lock:
+            if not _queue:
+                _saver = None
+                return
+            asker, context, first = _queue[0]
+            batch = [note for who, _, note in _queue if (who, note["root"]) == (asker, first["root"])]
+            _queue[:] = [entry for entry in _queue
+                         if (entry[0], entry[2]["root"]) != (asker, first["root"])]
+        reason = ""
+        try:
+            for result in context.run(_default_host().memory_calls, "memory_save", batch):
+                try:
+                    _checked("memory_save", result)
+                except ProjectMemoryUnavailable as exc:
+                    reason = str(exc)
+        except Exception as exc:  # noqa: BLE001 - host/process boundary
+            reason = str(exc) or type(exc).__name__
+        if reason:
+            log.warning("Notes were not saved to project memory: %s", reason)
+            with _queue_lock:
+                _failures[asker] = reason
 
 
 def recall(

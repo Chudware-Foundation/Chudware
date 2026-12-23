@@ -39,25 +39,6 @@ class TestProjectMemory(unittest.TestCase):
         self._host.stop()
         self._tmp.cleanup()
 
-    def test_remember_uses_process_global_host_and_preserves_fields(
-        self,
-    ) -> None:
-        mid = pm.remember(
-            self.root,
-            "  Anodize   after tapping  ",
-            source="reviewer",
-            importance=2.0,
-        )
-        self.assertEqual(mid, "mem-17")
-        self.assertEqual(len(self.host.calls), 1)
-        command, payload = self.host.calls[0]
-        self.assertEqual(command, "memory_save")
-        self.assertEqual(payload["root"], str(self.root.resolve()))
-        self.assertEqual(payload["content"], "Anodize after tapping")
-        self.assertEqual(payload["source"], "reviewer")
-        self.assertEqual(payload["importance"], 1.0)
-        self.assertEqual(list(self.root.iterdir()), [])
-
     def test_recall_forwards_scope_and_reapplies_bounds(self) -> None:
         self.host.responses["memory_search"] = {
             "ok": True,
@@ -102,14 +83,12 @@ class TestProjectMemory(unittest.TestCase):
     def test_kind_filter_is_explicitly_unsupported(self) -> None:
         with self.assertRaisesRegex(pm.ProjectMemoryUnavailable, "kind filter"):
             pm.recall(self.root, "anything", kind="decision")
-        with self.assertRaisesRegex(pm.ProjectMemoryUnavailable, "kind"):
-            pm.remember(self.root, "anything", kind="decision")
         self.assertEqual(self.host.calls, [])
 
     def test_unavailable_is_honest_and_never_falls_back(self) -> None:
         self.host.error = RuntimeError("worker stopped")
         with self.assertRaisesRegex(pm.ProjectMemoryUnavailable, "worker stopped"):
-            pm.remember(self.root, "Never silently redirect this memory")
+            pm.recall(self.root, "Never silently redirect this memory")
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_failure_result_is_honest(self) -> None:
