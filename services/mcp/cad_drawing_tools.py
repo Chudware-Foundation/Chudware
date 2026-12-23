@@ -2330,7 +2330,7 @@ def _audit_standards_sheet(full: dict, rows: list[dict]) -> dict:
             fail("annotation_anchor", "stale_dimension",
                  f"dimension {annotation.get('id')} cannot be re-measured: "
                  f"{annotation.get('stale_reason') or 'model anchor unresolved'}",
-                 "Reattach or replace the dimension against the current model.",
+                 "Delete the dimension and place it again on the current model.",
                  view_id=annotation.get("view_id"), annotation_id=annotation.get("id"))
         if _canon_word(annotation.get("kind")) == "hole_callout":
             view = _find_view(full, annotation.get("view_id")) or {}

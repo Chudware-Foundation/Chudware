@@ -25,8 +25,11 @@
 #include <nlohmann/json.hpp>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <Bnd_Box.hxx>
+#include <TopoDS_Shape.hxx>
 
 #include "doc/annot_draw.h"
 #include "doc/drawing.h"
@@ -669,6 +672,74 @@ TEST_CASE("only views that show the overall size are given one") {
             CHECK(doc::lost_annotation_reference(ann) == (v.at("view_id") != top));
     CHECK(doc::drawing_close(old));
     CHECK(doc::doc_close(part));
+}
+
+TEST_CASE("a round outline is measured to where it really ends") {
+    const auto feature = [](const char* type, json params) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type}, {"params", params}}}};
+    };
+    const auto disc = [&](json axis) {
+        return feature("cylinder", {{"radius", dimv(30)}, {"height", dimv(10)},
+                                    {"at", {0, 0, 0}}, {"axis", std::move(axis)}});
+    };
+    const auto block = [&](double x, double y, double z, double width, double height, const char* mode) {
+        return feature("box", {{"length", dimv(30)}, {"width", dimv(width)}, {"height", dimv(height)},
+                               {"at", {x, y, z}}, {"mode", mode}});
+    };
+    const json sketch{{"type", "sketch"}, {"id", "f1"}, {"refs", {{"plane", "plane.front"}}}, {"params",
+        {{"constraints", json::array()}, {"entities", json::array({
+            json{{"id", "sp"}, {"type", "spline"}, {"points", {{0, 0}, {41, 13}, {27, 38}, {-9, 31}}}},
+            json{{"id", "l"}, {"type", "line"}, {"p1", {-9, 31}}, {"p2", {0, 0}}}})}}}};
+    const json extrude{{"type", "extrude"}, {"refs", {{"profile", "f1"}}},
+                       {"params", {{"depth", dimv(10)}, {"mode", "new"}}}};
+    const std::vector<std::pair<const char*, json>> parts = {
+        {"cut", json::array({disc({0, 1, 0}), block(27, 0, 24, 40, 9.3, "cut")})},
+        {"covered", json::array({disc({0, 1, 0}), block(35, -30, 0, 10, 30, "new"),
+                                 block(7, -30, 27, 10, 6, "new")})},
+        {"tilted", json::array({disc({0.3, 0.5, 0.8})})},
+        {"spline", json::array({json{{"op", "add_feature"}, {"feature", sketch}},
+                                json{{"op", "add_feature"}, {"feature", extrude}}})}};
+    for (const auto& [name, ops] : parts) {
+        CAPTURE(name);
+        const std::string part = doc::doc_new("part", name).at("doc_id");
+        doc::doc_apply_ops(part, -1, ops, false);
+        std::vector<TopoDS_Shape> shapes;
+        json owners;
+        const long revision = doc::doc_tree(part).at("revision");
+        REQUIRE(doc::doc_live_part_shapes(part, revision, shapes, owners));
+        REQUIRE_FALSE(shapes.empty());
+        Bnd_Box box;
+        for (const TopoDS_Shape& shape : shapes) BRepBndLib::AddOptimal(shape, box, false, false);
+        std::array<double, 6> b{};
+        box.Get(b[0], b[1], b[2], b[3], b[4], b[5]);
+        const std::string did = doc::drawing_new(json::object(), json::object(), "", part).at("doc_id");
+        for (const double scale : {1.0, 0.2, 0.1})
+            for (const bool hidden : {true, false}) {
+                CAPTURE(scale);
+                CAPTURE(hidden);
+                const std::string vid = doc::drawing_add_view(did, "base", "front", "s1", scale,
+                    json::array({150.0, 150.0}), hidden).at("view_id");
+                doc::drawing_model_items(did, vid);
+                const json full = doc::drawing_get(did);
+                const json& view = *find_view(full, vid);
+                double across = 0.0, up = 0.0;
+                for (const json& ann : view.at("annotations"))
+                    if (ann.at("type") == "linear_dim")
+                        (ann.at("a")[0] == ann.at("b")[0] ? up : across) = ann.at("value");
+                CHECK(std::fabs(across - (b[3] - b[0])) < 1e-3);
+                CHECK(std::fabs(up - (b[5] - b[2])) < 1e-3);
+                // A dimension placed by hand starts and ends on the points of the drawn lines.
+                double left = 1e9, right = -1e9;
+                for (const json& line : view.at("visible"))
+                    for (const json& at : line) {
+                        left = std::min(left, at[0].get<double>());
+                        right = std::max(right, at[0].get<double>());
+                    }
+                CHECK(std::fabs((right - left) / scale - (b[3] - b[0])) < 1e-3);
+            }
+        CHECK(doc::drawing_close(did));
+        CHECK(doc::doc_close(part));
+    }
 }
 
 TEST_CASE("a hole callout keeps its count when something covers a hole") {

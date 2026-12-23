@@ -20,8 +20,6 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
-#include <BndLib_Add3dCurve.hxx>
-#include <Bnd_Box.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -132,8 +130,9 @@ gp_Ax2 hlr_frame(const Vec3& view_dir, const Vec3& screen_x) {
                   gp_Dir(screen_x[0], screen_x[1], screen_x[2]));
 }
 
-// Discretize one projected (2D, z~0) edge into a list of [x,y] sheet points.
-// Mirrors _edge_to_polyline: lines stay 2-point, curves use GCPnts_TangentialDeflection.
+// Discretize one projected (2D, z~0) edge into a list of [x,y] sheet points: lines stay 2-point,
+// curves use GCPnts_TangentialDeflection plus the points where they reach farthest in x or y,
+// which is where the size of a round outline is measured.
 std::vector<std::array<double, 2>> edge_to_polyline(const TopoDS_Edge& edge,
                                                     double lin_defl, double ang_defl) {
     std::vector<std::array<double, 2>> pts;
@@ -146,8 +145,37 @@ std::vector<std::array<double, 2>> edge_to_polyline(const TopoDS_Edge& edge,
     } else {
         try {
             GCPnts_TangentialDeflection disc(ad, lin_defl, ang_defl);
+            // The direction of travel at `u`, as signs; 0 where the point itself is an extreme.
+            const auto heading = [&](double u) {
+                gp_Pnt p;
+                gp_Vec v;
+                ad.D1(u, p, v);
+                const double still = 1e-9 * v.Magnitude();
+                const auto sign = [&](double d) { return d > still ? 1 : d < -still ? -1 : 0; };
+                return std::array<int, 2>{sign(v.X()), sign(v.Y())};
+            };
+            std::array<int, 2> from = heading(disc.Parameter(1));
             for (int i = 1; i <= disc.NbPoints(); ++i) {
                 gp_Pnt p = disc.Value(i);
+                if (i > 1) {
+                    const std::array<int, 2> to = heading(disc.Parameter(i));
+                    std::vector<double> turns;
+                    for (std::size_t axis = 0; axis < 2; ++axis) {
+                        if (from[axis] * to[axis] >= 0) continue;
+                        double lo = disc.Parameter(i - 1), hi = disc.Parameter(i);
+                        for (int k = 0; k < 40; ++k) {
+                            const double mid = 0.5 * (lo + hi);
+                            (heading(mid)[axis] == from[axis] ? lo : hi) = mid;
+                        }
+                        turns.push_back(0.5 * (lo + hi));
+                    }
+                    if (turns.size() == 2 && turns[0] > turns[1]) std::swap(turns[0], turns[1]);
+                    for (const double u : turns) {
+                        const gp_Pnt q = ad.Value(u);
+                        pts.push_back({q.X(), q.Y()});
+                    }
+                    from = to;
+                }
                 pts.push_back({p.X(), p.Y()});
             }
         } catch (...) {
@@ -400,8 +428,6 @@ struct HlrLayers {
     json visible_src = json::array();
     json hidden_src = json::array();
     json arcs = json::array();
-    // The curved lines drawn, and the box {x0, y0, x1, y1} of the chords they were drawn with.
-    std::vector<std::pair<TopoDS_Edge, std::array<double, 4>>> curved;
 };
 
 // The exact HLR of `shapes` seen along `ax`, ready for Hide(). Call it on one thread at a time:
@@ -488,13 +514,6 @@ void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> posi
                 pl.reserve(raw.size());
                 for (const auto& q : raw)
                     pl.push_back({q[0] * scale + position[0], q[1] * scale + position[1]});
-                if (pl.size() > 2) {
-                    std::array<double, 4> box{pl[0][0], pl[0][1], pl[0][0], pl[0][1]};
-                    for (const auto& q : pl)
-                        box = {std::min(box[0], q[0]), std::min(box[1], q[1]),
-                               std::max(box[2], q[0]), std::max(box[3], q[1])};
-                    out.curved.emplace_back(p.edge, box);
-                }
                 pls.push_back(std::move(pl));
                 srcs.push_back(src);
             }
@@ -559,8 +578,8 @@ void expand_bbox_with_arcs(json& bbox, const json& arcs) {
         minx = std::min(minx, x); miny = std::min(miny, y);
         maxx = std::max(maxx, x); maxy = std::max(maxy, y);
     };
-    // Only CLOSED circles: a full circle reaches cx±r and cy±r on all four sides. How far a
-    // partial arc reaches is for expand_bbox_with_curves.
+    // Only CLOSED circles: a full circle reaches cx±r and cy±r on all four sides. A partial
+    // arc is drawn through the points where it reaches farthest (edge_to_polyline).
     for (const auto& arc : arcs) {
         if (!arc.is_object() || !arc.contains("center")) continue;
         if (!arc.value("closed", false)) continue;
@@ -574,32 +593,6 @@ void expand_bbox_with_arcs(json& bbox, const json& arcs) {
         hit(cx, cy - r);
     }
     if (any) bbox = json::array({minx, miny, maxx, maxy});
-}
-
-// `bbox` reaches out to the curves themselves where their chords, up to `off` inside them, set
-// it: the overall size of a part with a round outline is read from it.
-void expand_bbox_with_curves(json& bbox, const HlrLayers& layers, double scale,
-                             std::array<double, 2> position, double off) {
-    if (!bbox.is_array() || bbox.size() != 4) return;
-    std::array<double, 4> all = bbox.get<std::array<double, 4>>();
-    const std::array<double, 4> chords = all;
-    for (const auto& [edge, box] : layers.curved) {
-        if (box[0] > chords[0] + 2.0 * off && box[1] > chords[1] + 2.0 * off &&
-            box[2] < chords[2] - 2.0 * off && box[3] < chords[3] - 2.0 * off) continue;
-        try {
-            Bnd_Box exact;
-            BndLib_Add3dCurve::AddOptimal(BRepAdaptor_Curve(edge), 0.0, exact);
-            if (exact.IsVoid() || exact.IsOpen()) continue;
-            exact.SetGap(0.0);
-            double x0, y0, z0, x1, y1, z1;
-            exact.Get(x0, y0, z0, x1, y1, z1);
-            all = {std::min(all[0], x0 * scale + position[0]), std::min(all[1], y0 * scale + position[1]),
-                   std::max(all[2], x1 * scale + position[0]), std::max(all[3], y1 * scale + position[1])};
-        } catch (const Standard_Failure&) {
-            // It keeps the box of its chords.
-        }
-    }
-    bbox = all;
 }
 
 json polylines_to_json(const std::vector<std::vector<std::array<double, 2>>>& pls) {
@@ -762,7 +755,6 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         // Use the exact arc extents (not the tessellated polyline points) so round-face
         // dimensions come out clean — e.g. a cylinder height reads 80, not 79.90 (D6).
         expand_bbox_with_arcs(bbox, arcs);
-        expand_bbox_with_curves(bbox, layers, scale, position, lin_defl);
         base["bbox"] = bbox;
     } catch (const std::exception& exc) {
         base["error"] = std::string("exception: ") + exc.what();
@@ -1135,7 +1127,6 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         all.insert(all.end(), section_faces.begin(), section_faces.end());
         json bbox = bbox_of(all, {});
         expand_bbox_with_arcs(bbox, layers.arcs);
-        expand_bbox_with_curves(bbox, layers, scale, position, lin_defl);
         if (mode == "half" && have_half && bbox.is_array() && bbox.size() == 4) {
             // Projected division point + half_axis direction in sheet (scaled) coordinates.
             double bdx = dot(half_axis, sx), bdy = dot(half_axis, sy);
