@@ -4473,3 +4473,11 @@ starting with `contact_coarse:` that names an `interface_size_mm`.
 more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
 `summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
 the peak outside a tenth of the square root of the candidate contact area from those edges.
+
+## A project's own instructions (additive)
+
+`agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
+rules and skills the Copilot leaves out. It is never read from the project. A run whose runtime
+cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
+finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
+files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.

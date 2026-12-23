@@ -1065,6 +1065,16 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
             phase != "done" && phase != "error" && phase != "failed" && phase != "cancelled") {
             m.liveStatus = statusText;
         }
+        // A notice the user must be able to read afterwards keeps a row of its own.
+        if (phase == "notice" && jbool(data, "lasting") && !statusText.empty()) {
+            finalizeLiveStreamBoxes(m);
+            ActivityItem ni;
+            ni.rowKind = 1;
+            ni.stage   = "notice:" + std::to_string(m.activity.size());
+            ni.title   = statusText;
+            ni.status  = "done";
+            m.activity.push_back(std::move(ni));
+        }
         // An Eval owns the CAD calls it bridges, but its own agent.tool_call row lands only when
         // it finishes, after all of them. Give it its row at start (upserted in place by that
         // final row) so a long Eval's calls nest under it while it runs instead of flooding the

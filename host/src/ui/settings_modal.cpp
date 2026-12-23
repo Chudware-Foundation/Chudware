@@ -37,6 +37,7 @@
 #include "../bootstrap.h"  // exeDir/appDir/runtimePython for the MCP server path
 #endif
 #include "file_dialog.h"
+#include "file_explorer.h"  // ui::ensureWorkspaceDir
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
@@ -5370,6 +5371,56 @@ static void drawCompactionSection(AppState& st, float sc) {
         settingsAuditedDimText("Current session compaction and retry state unavailable.");
 }
 
+// Whether the Copilot follows the instructions in the open project. The folders where it does not
+// are agent.project_notes_off in config.json (services/agent/config.py project_notes_on), never a
+// file in the project.
+static void drawProjectNotesOption(AppState& st) {
+    ui::ensureWorkspaceDir(st);
+    const std::string& project = st.workspaceDir;
+    if (project.empty()) return;
+    const auto isProject = [&](const nlohmann::json& folder) {
+        if (!folder.is_string()) return false;
+        const std::string other = folder.get<std::string>();
+        std::error_code ec;
+        return other == project ||
+               (std::filesystem::equivalent(std::filesystem::u8path(other),
+                                            std::filesystem::u8path(project), ec) && !ec);
+    };
+    static std::string shownFor;
+    static unsigned readAt = 0;
+    static bool on = true;
+    if (shownFor != project || readAt != configWriteGeneration()) {
+        shownFor = project;
+        readAt = configWriteGeneration();
+        const nlohmann::json config = readConfigJson();
+        const auto agent = config.is_object() ? config.value("agent", nlohmann::json::object())
+                                              : nlohmann::json::object();
+        const auto off = agent.is_object() ? agent.value("project_notes_off", nlohmann::json())
+                                           : nlohmann::json();
+        on = !off.is_array() || std::none_of(off.begin(), off.end(), isProject);
+    }
+    settingsSectionHeader("Instructions in this project");
+    if (ui::kit::checkbox("mem_project_notes", "Follow the instructions that come with this project", &on)) {
+        updateConfigJson([&](nlohmann::json& j) {
+            if (!j.contains("agent") || !j["agent"].is_object()) j["agent"] = nlohmann::json::object();
+            nlohmann::json off = nlohmann::json::array();
+            const auto old = j["agent"].find("project_notes_off");
+            if (old != j["agent"].end() && old->is_array())
+                for (const auto& folder : *old)
+                    if (!isProject(folder)) off.push_back(folder);
+            if (!on) off.push_back(project);
+            j["agent"]["project_notes_off"] = off;
+        });
+    }
+    helpMarker("Counts for the open project folder only, from your next message on. The choice is "
+               "kept in your own settings, so a project cannot turn itself on.");
+    dimText(on ? "The Copilot follows AGENTS.md, CLAUDE.md, rules and skills it finds in this project. "
+                 "Turn this off for a project from someone you do not trust."
+               : "This project's own instructions, rules, skills and helper agents are off. Your own "
+                 "runtime rules, plugins and advisor are off in this project too.");
+    dimText(("Project: " + project).c_str());
+}
+
 // Settings → AI → Memory: the project memory backend and learning. Backend and learning knobs
 // persist to config.json agent.* via the recipe above; visibility knobs persist via ui/ai/ai_prefs.
 static void drawMemorySection(AppState& st, float sc) {
@@ -5417,6 +5468,7 @@ static void drawMemorySection(AppState& st, float sc) {
     }
     if (backend >= 0) dimText(backendKeeps[backend]);
     dimText("Memory stays within the project.");
+    drawProjectNotesOption(st);
     if (!st.settings.showAdvanced) return;
     aiAnchor("autolearn");
 
@@ -7120,6 +7172,8 @@ const SettingsEntry kSettingsEntries[] = {
     // AI > Memory
     { "Memory",                   "AI \xc2\xb7 Memory", SettingsAiMemory },
     { "Project memory",           "AI \xc2\xb7 Memory", SettingsAiMemory },
+    { "Project instructions",     "AI \xc2\xb7 Memory", SettingsAiMemory },
+    { "AGENTS.md",                "AI \xc2\xb7 Memory", SettingsAiMemory },
     { "Auto-Learn",               "AI \xc2\xb7 Memory", SettingsAiAutoLearn },
     // AI > Tools
     { "Tools",                    "AI \xc2\xb7 Tools", SettingsAiTools },
@@ -9467,7 +9521,7 @@ static const AiTab kAiTabs[] = {
      "How a long conversation is compacted, and the rules that inject guidance.",
      true,  drawAiContextTab,   drawAiContextEditors, true},
     {"memory",    "Memory",
-     "What the agent remembers about your project between chats.",
+     "What the agent remembers about your project between chats, and which of its files it follows.",
      true,  drawAiMemoryTab,    nullptr,              true},
     {"tools",     "Tools",
      "Which tools the agent may call, with their limits and defaults.",

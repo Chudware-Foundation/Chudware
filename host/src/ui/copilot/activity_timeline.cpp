@@ -887,6 +887,21 @@ void drawActionCard(ActivityItem& a, const ui::Fonts& fonts, bool liveFrontier) 
 // Same shell (and so the same vertical pitch) as a tool row, without fill or hover: it is a note.
 static void drawContextChip(const ActivityItem& a, const ui::Fonts& fonts) {
     const ui::AdaptiveSurface& surf = chatSurf();
+    if (a.stage.rfind("notice:", 0) == 0) {   // a lasting notice: the whole text, wrapped
+        RowShell shell = beginRowShell("##notice", ui::kit::Tone::Neutral, 0.0f, 0.0f);
+        rowIcon("paperclip", surf.textTertiary);
+        ImGui::SameLine(0, ui::metrics::U(1.5f));
+        ImGui::PushFont(fonts.body);
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
+        ImGui::PushTextWrapPos(rowLanes(true).metaRight);
+        ImGui::TextUnformatted(a.title.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        const ImRect rect = endRowShell(shell);
+        chatCopyContext(rect, "##notice_copy", [&] { return a.title; });
+        return;
+    }
     RowShell sh = beginRowShell("##ctxchip", ui::kit::Tone::Neutral, 0.0f, 0.0f);
     rowIcon("paperclip", surf.textTertiary);
     ImGui::SameLine(0, ui::metrics::U(1.5f));

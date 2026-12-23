@@ -7,7 +7,7 @@ import pytest
 
 from services.agent.test_redaction_local_only import _run_official
 
-_RUNNER = r'''
+MODEL = r'''
 import http.server, json, os, re, threading
 from pathlib import Path
 
@@ -67,6 +67,9 @@ agent.mkdir(parents=True)
 (agent / "config.yml").write_text(json.dumps({
     "modelRoles": {role: "ollama/local-model" for role in ("default", "smol", "tiny", "slow", "task")}}))
 
+'''
+
+_RUNNER = MODEL + r'''
 from services.agent import omp_settings
 from services.agent.omp_host import get_default_omp_host
 

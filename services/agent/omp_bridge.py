@@ -34,7 +34,7 @@ _MAX_POLL_WAITERS = _MAX_CONNECTIONS // 2
 # The extension gives a poll 60 s of silence. A tool that pins the GIL stalls the waiting
 # handler as well, which must still answer when the tool lets go instead of being timed out.
 _HANDLER_TIMEOUT_SECONDS = _POLL_WAIT_SECONDS + 60.0
-_OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs"})
+_OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs", "project_notes"})
 _ACTIONS = frozenset({"bootstrap", "tool_ack", "poll", "is_pending", "model_policy", "builtin_policy", "result", "tool_start", "tool_poll", "tool_cancel"})
 
 
