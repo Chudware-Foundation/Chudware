@@ -6,12 +6,15 @@ usable read on geometry EVEN WITHOUT VISION (no image, just text).
 
 On a complex/imported part, do NOT page through query_geometry's whole face list. Instead:
   describe_part()        a compact NAMED outline: bbox, the feature groups WITH a placement
-                         narrative (which face each feature sits on / touches), any detected
-                         symmetry/instanced PATTERN (e.g. "6-fold rotational about +Z" with the
-                         6 blade faces collapsed to one line), the bores/holes and flat faces by
-                         side, and a revision-scoped `sid` for every addressable face/edge.
-                         Token cost scales with DISTINCT roles, not the raw face count.
-                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         narrative (which face each feature sits on / touches), repeated
+                         face groups, bores/holes and flat faces by side, and revision-scoped
+                         face/edge handles. Feature offsets locate the mean face centroid.
+                         Use measure_between for a fit. A multibody import lists kept refs and
+                         their combined face count. Match refs to list_world_bodies for the
+                         individual placements. A pattern such as "6x rotational about +Z" describes
+                         the angular spacing of one group's face centroids. The digest gives
+                         counts and bbox. Its symmetry field stays null because whole-part
+                         symmetry is untested. detail=True adds the
                          structured lists (feature_groups, instances with every sid, bores,
                          planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
@@ -116,7 +119,18 @@ boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
 check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
 overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
-(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+(info_findings). complete describes the analysis. shown_findings and findings_truncated
+describe the reply. check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
+add_features(..., redundant="keep") (or "redundant":"keep" on one primitive) keeps a boss that
+lies inside existing material as a warning, so a CSG-style recipe's overlapping segments do
+not fail the batch or detach the rest of a chain. A cut that removes nothing but overlaps
+another body names that body: give the cut body:"<id>".
+inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
+(recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
+from an older recipe without opening them. In an external MCP session, if workspace_status
+shows the wrong project_dir, set_project(path="/abs/folder") sets this session's project
+folder. It survives reload_server and leaves other sessions unchanged. The app uses its
+workspace folder.
 ```
 

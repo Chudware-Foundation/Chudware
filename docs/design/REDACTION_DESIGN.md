@@ -25,7 +25,7 @@ redaction pipeline in `services/agent/redaction.py`.
 | Part / drawing / project identifiers | PN / PROJ scrub |
 | Screenshots of controlled geometry | **Block all outbound images** in `redact` mode |
 | Residual free-text secrets after deterministic pass | Optional **loopback-only** local LLM flagger; failure → deterministic-only |
-| Operator disables redaction but wants no cloud at all | `local_only` (and legacy `offline_mode`) refuse non-loopback providers |
+| Operator disables redaction but wants no cloud at all | `redact` and `local_only` both refuse non-loopback providers |
 | Redaction model itself exfiltrates | Redaction role **hard-refuses** non-loopback providers |
 | Model echoes placeholders into tool calls | Inbound **rehydrate** before display / tool-dispatch |
 
@@ -37,12 +37,11 @@ cryptographic attestation of the redaction path.
 
 | Mode | Behavior |
 |---|---|
-| `off` (default) | No wrap. Existing `offline_mode` still enforced if set. |
+| `off` (default) | No wrap. |
 | `redact` | AI requests go only to a model on this computer; a cloud provider is refused. A local provider is still wrapped in `RedactingProvider`. Other network features are unaffected. |
-| `local_only` | Refuse every non-loopback provider (reuses offline-mode assert path). No cloud. |
+| `local_only` | The same refusal, without the wrap. Set in `config.json` only. |
 
-Legacy `offline_mode: true` remains the hard local-only switch and composes with
-the above (`local_only_enabled` is true if either is set).
+`local_only_enabled` is true in `redact` and `local_only`.
 
 ## Placeholder scheme
 

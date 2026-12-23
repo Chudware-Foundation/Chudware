@@ -38,7 +38,8 @@ short structural summary drawn from that public spec.
   two parts. 3D: Chudware's own reader (`core/doc/dwg_native.cpp`, from the public spec)
   opens the R2004-family container of AC1027/AC1032 (2013–2018+) files, decompresses the
   `AcDb:AcDsPrototype_1b` data storage and returns each ACIS entity's SAB by handle with its
-  type, owner block record and layer (LibreDWG drops this data and the SURFACE classes);
+  type, owner block record and layer (LibreDWG drops this data, and drops some SURFACE
+  classes or writes them as proxies);
   older versions keep SAT inline. 2D: LibreDWG run as a subprocess (GPL-3.0: never linked,
   bundled or redistributed; `contracts/licenses.md`), found on `PATH`, else in the per-user
   managed install that `python3 scripts/provision_libredwg.py` builds from the SHA-pinned

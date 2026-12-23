@@ -577,7 +577,9 @@ TEST_CASE("steady thermal rescales a film to the CAD area of the loaded face") {
   CHECK(short_mesh.at("temperature_min_c").get<double>() ==
         doctest::Approx(cold_face_temp(1.1 * h)).epsilon(1e-6));
   REQUIRE(short_mesh.contains("warnings"));
-  CHECK(short_mesh.at("warnings").at(0).get<std::string>().find("90.9%") != std::string::npos);
+  CHECK(short_mesh.at("warnings").at(0).get<std::string>() ==
+        "Load 0: the mesh covers 90.9 % of the CAD face, so the heat transfer coefficient was "
+        "scaled by 1.100 to keep the total. A smaller element size follows the face more closely.");
   // The summary keeps the requested h and names the scale.
   CHECK(short_mesh.at("flux_summary").at(0).at("h_w_m2k").get<double>() ==
         doctest::Approx(h).epsilon(1e-12));

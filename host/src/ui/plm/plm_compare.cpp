@@ -40,6 +40,7 @@
 #include "core/app_state.h"
 #include "core/async_rpc.h"
 #include "ui_theme.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -61,7 +62,7 @@ std::string getStr(const nlohmann::json& j, const char* k) {
     auto it = j.find(k);
     if (it == j.end() || it->is_null()) return "";
     if (it->is_string()) return it->get<std::string>();
-    return it->dump();
+    return ui::form::inlineText(*it);
 }
 
 // author may arrive as a string or as an actor object — same rule plm_state uses.
@@ -787,9 +788,9 @@ void drawIdList(const nlohmann::json& diff, const char* key, const float col[3],
         else if (v.is_object()) {
             label = getStr(v, "summary");
             if (label.empty()) label = getStr(v, "id");
-            if (label.empty()) label = v.dump();
+            if (label.empty()) label = ui::form::inlineText(v);
         } else {
-            label = v.dump();
+            label = ui::form::inlineText(v);
         }
         changeRow(col, sign, label);
         ++rows;
@@ -804,7 +805,7 @@ std::string numText(const nlohmann::json& v) {
     }
     if (v.is_string()) return v.get<std::string>();
     if (v.is_null()) return "none";
-    return v.dump();
+    return ui::form::inlineText(v);
 }
 
 void drawChangesView() {

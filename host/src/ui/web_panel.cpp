@@ -11,7 +11,6 @@
 
 #include "imgui.h"
 
-#include "agent/egress.h"
 #include "core/app_state.h"
 #include "ui_theme.h"
 #include "ui/layout.h"                 // ui::overlayBand
@@ -79,9 +78,7 @@ void drawWebBrowserPanel(AppState& st) {
     // black rectangle. Web (WASM) build: the gap table owns the "desktop only" copy.
     // SDK-less desktop CI build → NullWebView: keep the build-flavor message.
     if (!w.web->available()) {
-        if (chudware::agent::network_locked()) {
-            ImGui::TextWrapped("Offline mode is on, so the in-app browser is off.");
-        } else if (const std::string missing = w.web->unavailableReason(); !missing.empty()) {
+        if (const std::string missing = w.web->unavailableReason(); !missing.empty()) {
             ImGui::TextWrapped("%s", missing.c_str());
             if (ImGui::Button("Open in your browser")) ui::openExternalHttpUrl(homeUrl());
             ImGui::SameLine();

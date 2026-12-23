@@ -699,6 +699,8 @@ add_library(chudware_structural STATIC
   structural/solver.cpp
   structural/sections.cpp
   structural/checks.cpp
+  structural/steel.cpp
+  structural/wood.cpp
   structural/estimate.cpp
   structural/structural_rpc.cpp)
 target_include_directories(chudware_structural PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -976,7 +978,6 @@ target_include_directories(chudware_aicm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # CRT to match chudware_miniz / the DLL heap.
 add_library(chudware_agent STATIC
   agent/http.cpp
-  agent/egress.cpp
   agent/auth.cpp
   agent/providers.cpp
   agent/paths.cpp
@@ -1024,15 +1025,6 @@ target_link_libraries(test_agent_http PRIVATE chudware_agent)
 set_target_properties(test_agent_http PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_http COMMAND test_agent_http)
-
-# Network lockdown (agent/egress.cpp) and the requests it refuses: no outside network.
-add_executable(test_agent_egress
-  tests/test_agent_egress.cpp)
-target_include_directories(test_agent_egress PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_agent_egress PRIVATE chudware_agent)
-set_target_properties(test_agent_egress PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME agent_egress COMMAND test_agent_egress)
 
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths
@@ -1909,6 +1901,9 @@ if(CHUDWARE_WITH_OCCT)
   # --- Portable file references: projects open across machines and OSes ---
   chudware_doc_test(portable_refs)
   set_tests_properties(portable_refs PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+  # --- Geometry from other computers is read by the shape worker ---
+  chudware_doc_test(foreign_shapes)
+  set_tests_properties(foreign_shapes PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- simulate_motion: assembly kinematic sweep smoke test -------------------
   # Exercises doc_simulate_motion end-to-end: assembly + angle mate + sweep 0->90 deg.
@@ -1944,6 +1939,7 @@ if(CHUDWARE_WITH_OCCT)
     doc/validate.cpp
     doc/op_registry.cpp
     doc/formats.cpp
+    doc/foreign_shapes.cpp
     doc/solidworks_tessellation.cpp
     doc/sldprt_native.cpp
     doc/dxf.cpp
@@ -2448,6 +2444,17 @@ if(CHUDWARE_WITH_OCCT)
   if(CHUDWARE_WITH_POLYMESH)
     target_link_libraries(chudware PRIVATE chudware_mesh)
     target_compile_definitions(chudware PRIVATE CHUDWARE_WITH_POLYMESH)
+    if(CHUDWARE_WITH_OCCT)
+      add_executable(test_mesh_cancel tests/test_mesh_cancel.cpp)
+      target_include_directories(test_mesh_cancel PRIVATE
+        ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+      target_link_libraries(test_mesh_cancel PRIVATE chudware chudware_geom_occt)
+      set_target_properties(test_mesh_cancel PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+      add_test(NAME mesh_cancel COMMAND test_mesh_cancel)
+      set_tests_properties(mesh_cancel PROPERTIES
+        PROCESSORS 2 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    endif()
   endif()
   # Ship a usable PDB next to libchudware.dll WITHOUT dropping optimization, so the sampling
   # profiler resolves OUR frames to real names (OCCT stays module-level — no OCCT PDBs).
@@ -2524,8 +2531,6 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
-    agent/egress.cpp                  # network lockdown for the programs hostd starts
-    agent/paths.cpp
     hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)
@@ -2800,12 +2805,15 @@ if(TARGET test_nsolve)
   endif()
 
   # A production build runs fillets only in a shape-build worker verified against the signed
-  # install manifest, which a build tree does not have. These fillet-building tests run in
-  # developer builds (the gates); a release build reports them as disabled, and the release
-  # rounds an edge with each finished package instead (packaging/smoke_sidecars.py and
+  # install manifest, which a build tree does not have, and reads imported STEP, IGES and BREP
+  # files only there too. These fillet-building and importing tests run in developer builds (the
+  # gates); a release build reports them as disabled, and the release rounds an edge and imports
+  # a file with each finished package instead (packaging/smoke_sidecars.py and
   # packaging/linux/smoke_cold_start.py).
   if(NOT CHUDWARE_DEVELOPER_BUILD)
-    foreach(_needs_worker ops document appearance picks platform_parity)
+    foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
+            import_roundtrip export_assembly insert_component interference mesh_reference
+            simulate_motion cam_extract)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()

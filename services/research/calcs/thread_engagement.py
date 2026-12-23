@@ -31,7 +31,7 @@ import math
 from typing import Optional
 
 from .registry import calc_envelope, calc_fail, register
-from .bolted_joint import tensile_stress_area, _COARSE_PITCH, _PROOF_STRENGTH
+from .bolted_joint import proof_strength, tensile_stress_area, _COARSE_PITCH, _PROOF_STRENGTH
 
 # ---------------------------------------------------------------------------
 # Materials loader (mirrors machining.py pattern)
@@ -60,6 +60,9 @@ def _yield_mpa(material_id: str) -> float:
         raise ValueError(
             f"material_id {material_id!r} not found; known: {known}."
         )
+    if "yield_mpa" not in entry:
+        raise ValueError(f"material_id {material_id!r} has no single stiffness or strength; "
+                         "pick an isotropic material.")
     return float(entry["yield_mpa"])
 
 
@@ -120,7 +123,7 @@ def thread_engagement(
     except ValueError as exc:
         return calc_fail("bad_query", str(exc))
 
-    S_p_bolt = _PROOF_STRENGTH[grade]
+    S_p_bolt = proof_strength(grade, d_mm)
     A_t = tensile_stress_area(d_mm, pitch_mm)
 
     # Shear yield by von Mises criterion: τ_y = 0.577 · S_y
@@ -133,13 +136,14 @@ def thread_engagement(
         return calc_fail("bad_value", "thread_engagement: zero denominator.")
     L_e = (A_t * S_p_bolt) / denom
 
-    # Recommended: add 10% margin (common practice)
-    L_e_rec = L_e * 1.1
+    # Recommended: add 10% margin, and never under one diameter. In hard material the formula goes
+    # below that, where the bolt's own thread, the chamfered ends and hole tolerance decide.
+    L_e_rec = max(d_mm, L_e * 1.1)
 
     notes = [
         f"τ_y_internal = 0.577 × {S_y_int} MPa = {tau_y_int:.1f} MPa "
         f"(von Mises, Shigley §6-6).",
-        f"Minimum (exact) {L_e:.2f} mm; recommended (+10% margin) {L_e_rec:.2f} mm.",
+        f"Minimum (exact) {L_e:.2f} mm; recommended (+10% margin, at least 1 d) {L_e_rec:.2f} mm.",
     ]
 
     return calc_envelope(

@@ -10,6 +10,7 @@
 
 #include "../../core/sim_client.h"
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -317,15 +318,14 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
-      return "Solver check failed; restart the worker.";
+      return "Chudware could not check its simulation parts. It tries again by itself.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
-    const std::string fallback = s.type == StudyType::Contact
-                                     ? "CalculiX is unavailable."
-                                     : "Vibration post-processing is unavailable.";
     const auto it = caps_.find(leg);
     if (it == caps_.end() || !it->is_object() || !it->value(flag, false))
-      return it != caps_.end() && it->is_object() ? it->value("hint", fallback) : fallback;
+      return s.type == StudyType::Contact
+                 ? chudware::platform::toolNotReady("CalculiX", "CalculiX was not found, and a contact study needs it.")
+                 : chudware::platform::builtInNotLoaded("The frequency response solver");
   }
   // Solver availability last: setup problems are the user's to fix first.
   if (running_ || advRunning_ || prepInFlight_ || motionRun_)
@@ -365,8 +365,8 @@ SimRunUi SimManager::runUi() const {
       r.stage = topoPrep ? "Preparing design domain" : kSimPreparingStage;
       r.cancellable = topoPrep;
       if (!topoPrep)
-        r.cancelBlocker = "Model export and face resolution cannot be interrupted; Cancel "
-                          "becomes available once the solver starts.";
+        r.cancelBlocker = "the model is still being prepared. Cancel works once the solver "
+                          "starts.";
       return r;
     }
     const bool jobRunning = sim && sim->job().running.load();
@@ -1043,11 +1043,7 @@ void SimManager::finishStaticModalPrep(
       study["transient"] = prep->thermalTransient;
   }
   if (!isFlowFamily(prep->type))
-    addMeshParams(study, prep->meshOptions,
-                  (prep->type == StudyType::Static ||
-                   prep->type == StudyType::Buckling ||
-                   prep->type == StudyType::Fatigue)
-                      ? prep->meshOptions.meshOrder : 1,
+    addMeshParams(study, prep->meshOptions, prep->meshOptions.meshOrder,
                   prep->type == StudyType::ThermalFea ||
                       supportsLearnedAdvisor(prep->type));
   if (!isFlowFamily(prep->type)) {
@@ -1272,6 +1268,8 @@ void SimManager::tick(AppState &st) {
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
   }
+  if (capsStatus_ < 0 && ImGui::GetTime() >= capsRetryT_)
+    capsStatus_ = 0;
   if (capsStatus_ == 0 && !capsInflight_ &&
       st.activeWorkspace == AppState::Workspace::Simulate)
     probeCaps(st);
@@ -1340,6 +1338,26 @@ void SimManager::tick(AppState &st) {
     }
   }
   syncPaneContext(st); // ribbon study context + study-scoped status line
+}
+
+// Show the plot a structural or thermal solver returned, starting with `field`. The numbers stay
+// useful without one; the panel then says that there is no plot.
+void SimManager::showSolvedField(AppState &st, Study &s, const nlohmann::json &res,
+                                 const char *field, bool uiActive) {
+  s.overlayPath = res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
+                      ? res["overlay_aicm"].get<std::string>()
+                      : std::string();
+  resultShown_ = false;
+  shownStudyId_.clear();
+  if (s.overlayPath.empty()) {
+    s.solverNotes.push_back("This solver route returned validated numeric results but no "
+                            "viewport field overlay.");
+  } else if (uiActive) {
+    st.activeScalarField = field;
+    applyResultField(st, s);
+    resultShown_ = true;
+    shownStudyId_ = s.id;
+  }
 }
 
 void SimManager::drainSimClientJob(AppState &st) {
@@ -1651,10 +1669,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                   kit::fmtQuantityScaled(critical, "N", 4);
       s.hasResult = true;
       st.addLog("[sim] buckling done: " + s.summary);
+      showSolvedField(st, s, res, "buckling_mode", uiActive);
     } else if (s.type == StudyType::ThermalFea) {
-      // Conduction solve (steady or transient): numeric summary only —
-      // the core returns the nodal temperature field but packages no display
-      // overlay (honest gap; the summary + flux audit are shown in Results).
+      // Conduction solve (steady or transient): summary, flux audit and temperature plot.
       s.nNodes = res.value("n_nodes", 0);
       s.nElems = res.value("n_elems", 0);
       s.nDof = res.value("n_dof", 0);
@@ -1712,6 +1729,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(minTemp, degC, 4);
       s.hasResult = true;
       st.addLog("[sim] thermal FEA done: " + s.summary);
+      showSolvedField(st, s, res, "temperature", uiActive);
     } else if (s.type == StudyType::FreqResponse) {
       // Stage 1 (modal eigen solve) landed — hand the mode shapes to the
       // worker's vibration post-processor (modal superposition; async, panel
@@ -1761,10 +1779,6 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult = nlohmann::json::object();
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm"});
-      s.overlayPath =
-          res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
-              ? res["overlay_aicm"].get<std::string>()
-              : std::string();
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -1819,27 +1833,6 @@ void SimManager::drainSimClientJob(AppState &st) {
           return;
         }
       }
-      // Numeric result cards are useful even when the routed C++ solver does
-      // not package an AICM field overlay. Apply an overlay only when one was
-      // actually returned; otherwise disclose the capability gap.
-      if (s.overlayPath.empty()) {
-        s.solverNotes.push_back(
-            "This solver route returned validated numeric results but no "
-            "viewport field overlay.");
-        resultShown_ = false;
-        shownStudyId_.clear();
-      } else if (uiActive) {
-        st.activeScalarField =
-            (s.type == StudyType::Modal)     ? "mode_amplitude"
-            : (s.type == StudyType::Fatigue) ? "fatigue_fos"
-                                             : "von_mises";
-        applyResultField(st, s);
-        resultShown_ = true;
-        shownStudyId_ = s.id;
-      } else {
-        resultShown_ = false;
-        shownStudyId_.clear();
-      }
       s.freqs.clear();
       if (s.type == StudyType::Modal && res.contains("freqs_hz") &&
           res["freqs_hz"].is_array()) {
@@ -1868,7 +1861,7 @@ void SimManager::drainSimClientJob(AppState &st) {
         const double fos = (saeq > 1e-9) ? SeD / saeq : 15.0;
         const double life = sn_life(saeq, SeD, Sut);
         s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 FoS " +
-                    (fos >= 15.0 - 1e-6 ? std::string("15+") : kit::fmtValue(fos, 3)) +
+                    (saeq > 1e-9 ? kit::fmtValue(fos, 3) : std::string("15 or more")) +
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
@@ -1880,11 +1873,16 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
                     " \xc2\xb7 min FoS " +
                     (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
-                         ? std::string("15+")
+                         ? std::string("15 or more")
                          : kit::fmtValue(sm.value("min_fos", 0.0), 3));
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
+      showSolvedField(st, s, res,
+                      s.type == StudyType::Modal     ? "mode_amplitude"
+                      : s.type == StudyType::Fatigue ? "fatigue_fos"
+                                                     : "von_mises",
+                      uiActive);
     }
     if (uiActive) {
       // An adaptive static run only "completed" if the error target it was given was actually
@@ -2150,7 +2148,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   s.summary = "Post-processing (modal superposition)\xe2\x80\xa6";
   const std::string sid = s.id;
   nlohmann::json modalEvidence = nlohmann::json::object();
-  copyNativeKeys(modalEvidence, modalRes, {"provenance", "mesh_quality", "input_hash"});
+  copyNativeKeys(modalEvidence, modalRes, {"provenance", "mesh_quality", "input_hash", "warnings"});
   st.rpc.call(
       "sim_freq_response", params,
       [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence)](const core::RpcResult &r) {

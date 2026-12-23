@@ -45,7 +45,6 @@ from typing import Any, Callable
 from contextvars import copy_context
 from urllib.parse import urlparse
 
-from services.net import egress
 from services.research.common import fail
 
 from . import challenge, profiles, stealth
@@ -458,9 +457,6 @@ class EmbedManager:
               quality: int = DEFAULT_QUALITY, headless: bool = True) -> dict:
         """Open a new embedded session. Returns ``{ok, id, w, h, url, login_state}``
         or the §6 failure shape (``profile_busy``, ``playwright_not_installed``, …)."""
-        if egress.locked():
-            self.stop_all()
-            return fail("offline", egress.BROWSER_OFF)
         try:
             self._import_async_playwright()
         except RuntimeError as exc:
@@ -628,9 +624,6 @@ class EmbedManager:
     def input(self, session_id: str, events: list[dict]) -> dict:
         """Forward a batch of input events via page.mouse/page.keyboard (robust
         path — full key normalisation, no raw-CDP modifier bookkeeping)."""
-        if egress.locked():
-            self.stop(session_id)
-            return fail("offline", egress.BROWSER_OFF)
         s = self._get(session_id)
         if s is None:
             return fail("no_such_session", f"no embed session '{session_id}'")
@@ -672,9 +665,6 @@ class EmbedManager:
                 continue
 
     def navigate(self, session_id: str, url: str) -> dict:
-        if egress.locked():
-            self.stop(session_id)
-            return fail("offline", egress.BROWSER_OFF)
         s = self._get(session_id)
         if s is None:
             return fail("no_such_session", f"no embed session '{session_id}'")
@@ -736,14 +726,12 @@ class EmbedManager:
     # --------------------------------------------------------------- reaper
 
     def _reap_idle(self) -> list[str]:
-        """Close sessions not polled for idle_timeout, and all of them in Offline mode.
-        Split out (pure clock arithmetic + stop calls) so tests can drive it with an
-        injected clock."""
+        """Close sessions not polled for idle_timeout. Split out (pure clock
+        arithmetic + stop calls) so tests can drive it with an injected clock."""
         now = self._clock()
-        offline = egress.locked()
         with self._sessions_lock:
             stale = [sid for sid, s in self._sessions.items()
-                     if offline or now - s.last_touch > self._idle_timeout]
+                     if now - s.last_touch > self._idle_timeout]
         for sid in stale:
             self.stop(sid)
         return stale

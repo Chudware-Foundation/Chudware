@@ -30,6 +30,7 @@
 #    include <cstdio>
 #    include <cstring>
 #    include <fstream>
+#    include <sys/stat.h>
 #  endif
 #endif
 
@@ -155,6 +156,27 @@ std::filesystem::path developerSourceRoot() {
         }
     }
     return {};
+#endif
+}
+
+void usePrivateTempFolder() {
+#if defined(__linux__)
+    // The rule ipc_discovery.cpp applies: a real folder, the user's own, closed to others.
+    const auto isPrivate = [](const std::string& path) {
+        struct stat st{};
+        return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+               st.st_uid == ::getuid() && (st.st_mode & 077) == 0;
+    };
+    const char* current = std::getenv("TMPDIR");
+    const std::string base = current && *current ? current : "/tmp";
+    if (isPrivate(base)) return;
+    std::string folder = base + "/chudware-" + std::to_string(::getuid());
+    ::mkdir(folder.c_str(), 0700);
+    if (!isPrivate(folder)) {  // someone else made it first
+        folder = base + "/chudware-XXXXXX";
+        if (!::mkdtemp(folder.data())) return;
+    }
+    ::setenv("TMPDIR", folder.c_str(), 1);
 #endif
 }
 

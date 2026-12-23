@@ -250,14 +250,16 @@ std::string compile_cache_encode(const CompileCache& cache, const nlohmann::json
 // nothing is usable; `report` receives {restored, checkpoints, matched_features, features,
 // full_result, full_result_reason?, reason?}; reason/full_result_reason name the miss:
 // engine_key, decode_error, chain_mismatch, not_saved, display_quality, appearance_changed,
-// mesh_mismatch. Never throws.
+// mesh_mismatch; a decode_error can carry `detail`. Never throws. `verified` says that this
+// computer signed the blob; the shapes of any other are read by the isolated worker.
 std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob,
                                                    const nlohmann::json& doc,
                                                    const nlohmann::json& env,
                                                    ::geom::DisplayQuality quality,
                                                    const std::string& engine_key,
                                                    const std::string* aicm,
-                                                   nlohmann::json& report);
+                                                   nlohmann::json& report,
+                                                   bool verified = false);
 // The identical-inputs result held by `cache` (nullptr when none).
 std::shared_ptr<const CompileResult> compile_cache_full_result(const CompileCache& cache);
 // A process-unique stamp that changes whenever the cache's contents change (commit or

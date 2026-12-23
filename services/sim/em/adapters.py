@@ -5,10 +5,8 @@ uniform-guide model, and the scaffolded Gmsh+GetDP / Meep / Elmer adapters)
 implements :class:`EmAdapter`.  The registry resolves "which solver runs this
 analysis" with an explicit ``solver=`` override or capability-ranked auto pick.
 
-License containment (contracts/license_debt.md): GPL solvers (openEMS GPLv3,
-Meep GPLv2, GetDP GPLv2) are reached ONLY as external processes or as Python
-modules imported lazily inside their adapter's methods — never linked into the
-C++ core, never imported at package import time.
+License containment (contracts/license_debt.md): GPL solvers (openEMS, Meep, GetDP) run ONLY as
+separate programs, never linked or imported.
 """
 
 from __future__ import annotations
@@ -305,7 +303,7 @@ class AnalyticAdapter(EmAdapter):
         if not math.isfinite(f0_hz) or not math.isfinite(bw_hz):
             raise EmSolverError("pulse frequencies are outside the supported numeric range")
         res = analytic.timedomain_response(
-            md["fc_hz"], length_m, f0_hz, bw_hz)
+            md["fc_hz"], length_m, f0_hz, bw_hz, eps_r=cs["eps_r"])
         t_ns = res["t_s"] * 1e9
         t_max_ns = _finite_float(spec.get("t_max_ns", t_ns[-1]), "t_max_ns", positive=True)
         keep = int(np.searchsorted(t_ns, t_max_ns, side="right"))
@@ -435,10 +433,17 @@ def registry() -> List[EmAdapter]:
     return _REGISTRY
 
 
-def select_adapter(analysis: str, solver: Optional[str] = None) -> EmAdapter:
-    """Pick the adapter for an analysis: explicit ``solver=`` name, else the first
-    installed adapter (registry order = preference order) that has the capability."""
+def preferred(geometry: bool) -> List[EmAdapter]:
+    """The registry in the order to try. A straight guide has an exact answer, which beats simulating
+    it; one with metal inside needs the full-wave solver."""
     adapters = registry()
+    return adapters if geometry else sorted(adapters, key=lambda ad: ad.name == "openems")
+
+
+def select_adapter(analysis: str, solver: Optional[str] = None, geometry: bool = False) -> EmAdapter:
+    """Pick the adapter for an analysis: explicit ``solver=`` name, else the first
+    installed one in :func:`preferred` order that has the capability."""
+    adapters = preferred(geometry)
     if solver and solver not in ("auto", ""):
         for ad in adapters:
             if ad.name == solver:

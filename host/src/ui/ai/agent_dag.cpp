@@ -17,6 +17,7 @@
 #include "ui/copilot/copilot.h"
 #include "ui/copilot/copilot_internal.h"
 #include "ui/copilot/agent_text.h"
+#include "../settings_model.h"
 namespace ui {
 namespace {
 // Execution trace = one agent tree per conversation. Agent "main" is always index 0; every
@@ -544,11 +545,11 @@ void feedAgentDagEvent(const std::string& convId, const std::string& kind,
         s->title = foldToAtlasGlyphs(jstr(data, "tool_name"));
         if (s->title.empty()) s->title = "tool";
         s->target = foldToAtlasGlyphs(jstr(data, "target"));
-        s->detail = jstr(data, "args_preview");
+        s->detail = ui::form::readableJson(jstr(data, "args_preview"));
         if (s->detail.empty() && data.contains("args")) {
             const auto& args = data["args"];
             if (args.is_string()) s->detail = args.get<std::string>();
-            else if (args.is_object() || args.is_array()) s->detail = capText(args.dump(2), kPersistText);
+            else if (args.is_object() || args.is_array()) s->detail = capText(ui::form::readableText(args), kPersistText);
         }
         const std::string intent = jstr(data, "intent");
         if (!intent.empty()) s->detail = intent + (s->detail.empty() ? "" : "\n\n") + s->detail;
@@ -865,6 +866,7 @@ void agentDagFromJson(const std::string& convId, const nlohmann::json& j) {
             }
             s.target = x.value("g", std::string());
             s.detail = x.value("d", std::string());
+            if (s.kind == StepKind::Tool) s.detail = ui::form::readableJson(s.detail);
             s.error = x.value("e", std::string());
             s.status = x.value("s", std::string());
             s.durationMs = x.value("ms", -1);
@@ -1010,7 +1012,7 @@ static void buildFallback(const std::vector<ChatMsg>& msgs, TraceStore& t) {
                 Step& s = pushStep(t, 0, StepKind::Tool, d.ts > 0.0 ? d.ts : m.ts);
                 s.title = a.title.empty() ? std::string("tool") : a.title;
                 s.target = a.reason;
-                s.detail = d.args;
+                s.detail = ui::form::readableJson(d.args);
                 s.error = d.err;
                 s.status = rowStatus(a);
                 if (s.status == "running" && !m.running) s.status = "stopped";

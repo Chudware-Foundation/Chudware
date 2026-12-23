@@ -27,8 +27,6 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from services.net import egress
-
 if sys.platform != "win32":  # POSIX-only client (see module docstring)
     import fcntl
 
@@ -224,9 +222,6 @@ class CefDaemon:
         self._next_id = 1
 
     def _connect(self, spawn: bool = True, budget_s: float = SPAWN_BUDGET_S) -> socket.socket:
-        # A helper from before Offline mode was turned on still answers on its local socket.
-        if egress.locked():
-            raise CefDaemonError(f"offline: {egress.BROWSER_OFF}", "offline")
         cef_bin = resolve_cef_bin()
         if sys.platform == "win32" and cef_bin:  # POSIX-only for now (see module docstring)
             raise CefDaemonError("CEF daemon client is POSIX-only pending named-pipe parity")

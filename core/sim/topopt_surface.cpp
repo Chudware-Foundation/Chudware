@@ -3,6 +3,7 @@
 
 #include "geom/aicm.h"
 #include "sim/overlay.h" // kMaxOverlayTris (constant only, no link dependency)
+#include "sim/result_surface.h"
 #include "util/resource_governor.h"
 #include "util/sha256.h"
 
@@ -2240,6 +2241,12 @@ ArtifactFile write_surface_aicm(const std::string &path, const SurfaceMesh &s,
     return Eigen::Vector3d(pos[i], pos[i + 1], pos[i + 2]);
   };
   std::vector<std::vector<std::uint8_t>> chunks;
+  struct Drawn {
+    std::string name;
+    std::vector<float> values;
+    float min, max;
+  };
+  std::vector<Drawn> drawn;
   nlohmann::json arrays = nlohmann::json::array();
   for (std::size_t i = 0; i < scalars.size(); ++i) {
     const SurfaceScalar &sc = scalars[i];
@@ -2277,7 +2284,7 @@ ArtifactFile write_surface_aicm(const std::string &path, const SurfaceMesh &s,
       vmin = 0;
       vmax = 1;
     }
-    chunks.push_back(aicm::scalar_chunk(1, sc.name, f32, vmin, vmax));
+    drawn.push_back({sc.name, std::move(f32), vmin, vmax});
     arrays.push_back({{"name", sc.name},
                       {"location", "vertex"},
                       {"unit", sc.unit},
@@ -2288,42 +2295,24 @@ ArtifactFile write_surface_aicm(const std::string &path, const SurfaceMesh &s,
   body.body_id = 1;
   body.name = body_name;
   body.pos.insert_end(pos.begin(), pos.end());
-  std::vector<double> accum(3 * static_cast<std::size_t>(V), 0.0);
-  std::vector<double> best_area(static_cast<std::size_t>(V), 0.0);
-  std::vector<Eigen::Vector3d> best_normal(static_cast<std::size_t>(V),
-                                           Eigen::Vector3d::Zero());
   body.idx.reserve(3 * static_cast<std::size_t>(T));
-  for (int t = 0; t < T; ++t) {
-    const Eigen::Vector3d a = corner(s.triangles(0, t));
-    const Eigen::Vector3d n =
-        (corner(s.triangles(1, t)) - a).cross(corner(s.triangles(2, t)) - a);
-    const double area2 = n.norm();
-    for (int k = 0; k < 3; ++k) {
-      const int v = s.triangles(k, t);
-      body.idx.push_back(static_cast<std::uint32_t>(v));
-      for (int c = 0; c < 3; ++c)
-        accum[3 * static_cast<std::size_t>(v) + c] += n[c];
-      if (area2 > best_area[v]) {
-        best_area[v] = area2;
-        best_normal[v] = n / area2;
-      }
-    }
+  for (int t = 0; t < T; ++t)
+    for (int k = 0; k < 3; ++k)
+      body.idx.push_back(static_cast<std::uint32_t>(s.triangles(k, t)));
+  // Vertices split along sharp edges, so faces shade flat up to them; every copy
+  // keeps the value of its vertex.
+  std::vector<std::uint32_t> self(static_cast<std::size_t>(V));
+  std::iota(self.begin(), self.end(), 0u);
+  const ResultEdges edges = finish_result_surface(body, self);
+  if (edges.source.empty())
+    fail("invalid_input", "the result surface has no drawable triangle");
+  for (Drawn &d : drawn) {
+    std::vector<float> values(edges.source.size());
+    for (std::size_t v = 0; v < values.size(); ++v)
+      values[v] = d.values[edges.source[v]];
+    chunks.push_back(aicm::scalar_chunk(1, d.name, values, d.min, d.max));
   }
-  body.nrm.resize(3 * static_cast<std::size_t>(V));
-  for (int v = 0; v < V; ++v) {
-    Eigen::Vector3d n(accum[3 * v], accum[3 * v + 1], accum[3 * v + 2]);
-    const double len = n.norm();
-    if (std::isfinite(len) && len > 0) {
-      n /= len;
-    } else if (best_area[v] > 0) {
-      n = best_normal[v]; // opposing fan cancels: largest incident face
-    } else {
-      fail("invalid_input", "surface vertex " + std::to_string(v) +
-                                " has no non-degenerate incident triangle");
-    }
-    for (int c = 0; c < 3; ++c)
-      body.nrm[3 * static_cast<std::size_t>(v) + c] = static_cast<float>(n[c]);
-  }
+  chunks.push_back(aicm::segments_chunk(1, "outline", edges.outline));
   aicm::FaceRec face;
   face.face_id = 1;
   face.first_tri = 0;

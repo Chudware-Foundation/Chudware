@@ -600,6 +600,31 @@ def test_suite_builds_honor_parallelism_setting(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures('linux_layout')
+def test_suite_run_continues_after_failed_tests_but_not_after_a_failed_build(tmp_path, monkeypatch, capsys):
+    suite_root(tmp_path, ('core/build-linux',))
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    monkeypatch.setattr(lite, 'running_runtime_users', lambda *args: [])
+    calls = []
+
+    def failing(kind):
+        def run(command, *args):
+            calls.append(command)
+            return ('FAIL (1)' if kind in command else 'PASS'), 0.1, ''
+        return run
+
+    monkeypatch.setattr(lite, 'run_command', failing('pytest'))
+    assert lite.main(['--suite', 'sketch,infra']) == 1
+    assert sum('pytest' in command for command in calls) == 3
+    assert 'SKIPPED' not in capsys.readouterr().out
+
+    calls.clear()
+    monkeypatch.setattr(lite, 'run_command', failing('ninja'))
+    assert lite.main(['--suite', 'sketch,infra']) == 1
+    assert len(calls) == 1
+    assert 'earlier failure' in capsys.readouterr().out
+    assert not (tmp_path / lite.STAMP).exists()
+
+
 def test_suite_keeps_runtime_guard_for_each_core_tree(tmp_path, monkeypatch, capsys):
     suite_root(tmp_path, ('core/build-linux', 'host/build-linux'))
     monkeypatch.setattr(lite, 'ROOT', tmp_path)

@@ -27,14 +27,21 @@
 #include "../metrics.h"
 #include "../sim_manager.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
+#include "materials/isotropic_refusal.h"
 
 namespace ui {
 
 namespace simmgr {}
+
+// Fields for a heat source that switches on and off or changes in steps; `path` is where the
+// schedule is stored and `schedule` what is stored there (null: constant).
+void addHeatSchedule(const std::string &path, const nlohmann::json &schedule,
+                     const std::string &group, std::vector<form::Setting> &out);
 using namespace simmgr;
 
 namespace simmgr {
 
+constexpr double kLbIn3PerGcm3 = 0.0361273;
 
 // ---- liquid-glass v2: shared FeatureManager-column surface (host contract
 // §H4) ---------------- The Simulation tree body is drawn EMBEDDED inside
@@ -491,19 +498,38 @@ inline float flowRoughnessUm(const ui::Study &s) {
   return (ri == kNRoughness - 1) ? s.flowRoughnessUm : kRoughness[ri].ks_um;
 }
 
+// Mode shapes: mode 1 is the chunk "mode_amplitude" (buckling: "buckling_mode"), mode k the same
+// name with "_k" (contracts/mesh_format.md section 7). 0 = not a mode shape.
+inline std::string shapeChunk(StudyType type, int mode) {
+  const std::string base = type == StudyType::Buckling ? "buckling_mode" : "mode_amplitude";
+  return mode <= 1 ? base : base + "_" + std::to_string(mode);
+}
+inline int shapeModeOf(const std::string &chunk) {
+  for (const std::string base : {"mode_amplitude", "buckling_mode"}) {
+    if (chunk == base) return 1;
+    if (chunk.rfind(base + "_", 0) == 0) return std::atoi(chunk.c_str() + base.size() + 1);
+  }
+  return 0;
+}
+
+// Factor of safety and fatigue life: low is the dangerous end, so it takes the hot colour.
+inline bool lowIsBad(const std::string &chunk) {
+  return chunk == "life_log10" || chunk == "fatigue_fos" || chunk.rfind("fos", 0) == 0;
+}
+
 // Display label + unit string + SI->display factor for a named field, honoring
 // the active unit system.
 inline void fieldMeta(const AppState &st, const std::string &chunk, std::string &label,
                std::string &unit, double &fromSI) {
   SimManager::UnitSys u = SimManager::unitSys(st);
-  if (chunk == "mode_amplitude") {
-    label = "Mode amplitude";
+  if (const int mode = shapeModeOf(chunk)) {
+    label = (chunk.rfind("buckling", 0) == 0 ? "Buckling mode " : "Mode ") + std::to_string(mode);
     unit = "";
     fromSI = 1.0;
     return;
   }
-  if (chunk == "temperature") {
-    label = "Temperature";
+  if (chunk == "temperature" || chunk == "temperature_peak") {
+    label = chunk == "temperature" ? "Temperature" : "Highest temperature";
     unit = "\xc2\xb0" "C";
     fromSI = 1.0;
     return;
@@ -1297,9 +1323,11 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
     }
     return true;
   }
+  bool oldCarbon = false;
   auto elastic = [&](const nlohmann::json &leaf) {
     const double e = number(leaf, "E_mpa", 0.0);
     const double nu = number(leaf, "nu", 1.0);
+    oldCarbon |= !chudware::materials::isotropic_refusal(leaf).empty();
     return std::isfinite(e) && e > 0.0 && std::isfinite(nu) && nu > -1.0 && nu < 0.5;
   };
   bool valid = elastic(material) ||
@@ -1313,8 +1341,14 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
     if (material.contains("default"))
       valid = elastic(material["default"]) && valid;
   }
+  if (oldCarbon) {
+    blocker = "Old carbon fiber values, true only along fibers. Pick another material.";
+    return false;
+  }
   if (!valid) {
-    blocker = "Define positive modulus and Poisson ratio between -1 and 0.5.";
+    blocker = library && !(library->E_mpa > 0.0) && material.empty()
+                  ? "This material's strength depends on its layup. Pick another or ask Chat for a layup check."
+                  : "Define positive modulus and Poisson ratio between -1 and 0.5.";
     return false;
   }
   if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {
@@ -1574,6 +1608,9 @@ inline bool studyReady(const Study &s, std::string &blocker) {
   }
   return true;
 }
+// The engine's own warnings, one line each, right under a result's headline.
+void drawEngineWarnings(const nlohmann::json &warnings);
+
 } // namespace simmgr
 
 } // namespace ui

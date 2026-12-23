@@ -57,7 +57,7 @@ def test_cylinder_cad_skin_and_volume(tmp_path):
         common = dict(doc_id=doc, reference=[0, 0, 1], constraints=[
             {"box_mm": [[-12, -12, -10.01], [12, 12, -9.99]], "displacement_mm": [0, 0, 0]}],
             loads=[{"box_mm": [[-12, -12, 9.99], [12, 12, 10.01]], "force_n": [0, 0, 100]}])
-        skin = dict(skin_faces=[faces[0]["sid"]], plies=[
+        skin = dict(skin_faces=[faces[0]["sid"]], refinements=2, plies=[
             dict(material="ud_carbon_epoxy_55", angle_deg=0, thickness_mm=.5),
             dict(material="ud_eglass_epoxy_55", angle_deg=90, thickness_mm=.5)],
             interfaces=[dict(plies=[1, 2], source="synthetic test", K_n_mm3=10000, normal_mpa=20,
@@ -71,11 +71,11 @@ def test_cylinder_cad_skin_and_volume(tmp_path):
         grid = pv.read(path)
         tets = grid.cell_data["ply"] != 0
         assert tets.sum() == r["mesh_quality"]["tet4"]
-        assert (~tets).sum() == 3 * r["mesh_quality"]["interface_triangles"]
+        assert (~tets).sum() == 6 * r["mesh_quality"]["interface_triangles"]
         assert np.isfinite(grid.cell_data["stress_mpa"][tets]).all()
         assert np.isfinite(grid.cell_data["interface_damage"][~tets]).all()
         assert np.isfinite(grid.point_data["displacement_mm"]).all()
-        solid = invoke(**common, mesh_size_mm=4., plies=[
+        solid = invoke(**common, mesh_size_mm=3., plies=[
             dict(material="ud_carbon_epoxy_55", angle_deg=0, normal=[1, 0, 0])])
         assert solid["ok"], solid
         assert solid["mesh_quality"]["interface_triangles"] == 0

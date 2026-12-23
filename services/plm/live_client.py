@@ -16,6 +16,8 @@ import os
 import tempfile
 import threading
 import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from collections import OrderedDict, deque
 from pathlib import Path
@@ -654,6 +656,98 @@ class LiveClient:
         self._pending.clear()
 
 
+def _same_design(local: Any, shared: dict[str, Any]) -> bool:
+    """Compare two documents without ``id``, which the engine reissues at every open."""
+    if not isinstance(local, dict):
+        return False
+    return (_canonical_bytes({k: v for k, v in local.items() if k != "id"})
+            == _canonical_bytes({k: v for k, v in shared.items() if k != "id"}))
+
+
+class _EngineLane:
+    """One thread, and so one engine connection, for every call of a live session.
+
+    The engine counts a document as in use per connection. On the shared thread pool each
+    call could attach through another connection, and none could be released again.
+    """
+
+    def __init__(self, call: Callable[[str, dict[str, Any]], dict[str, Any]]) -> None:
+        self._call = call
+        self._context = copy_context()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="plm-live-engine")
+
+    async def __call__(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        reply = await asyncio.get_running_loop().run_in_executor(
+            self._pool, self._context.run, self._call, method, params)
+        if not isinstance(reply, dict) or reply.get("_is_error"):
+            raise LiveClientError("engine_refused", f"The document engine refused {method}.")
+        return reply
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=False)
+
+
+async def _document_row(engine: _EngineLane, doc_id: str) -> dict[str, Any]:
+    rows = (await engine("doc_list", {}))["docs"]
+    return next(row for row in rows if row["doc_id"] == doc_id)
+
+
+def _file_state(path: str, stamp: Any) -> str:
+    """Whether another document may take over ``path`` without losing what is in it."""
+    if not isinstance(stamp, dict):
+        return "unknown"
+    try:
+        info = os.stat(path)
+        if (info.st_size, info.st_mtime_ns) != (stamp["size"], stamp["mtime_ns"]):
+            return "file_changed"
+        with zipfile.ZipFile(path) as container:
+            names = container.namelist()
+    except FileNotFoundError:
+        return "file_changed"
+    from services.plm import snapshot
+
+    rebuilt = {"document.json", "meta.json", "thumbnail.png"}
+    # A live session carries document.json only. Drawings, studies and reference meshes
+    # are further entries of the file, and saving the shared design there would drop them.
+    if any(name not in rebuilt and not snapshot.is_derived_entry(name) for name in names):
+        return "extra_content"
+    return "clean"
+
+
+async def _own_copy_state(engine: _EngineLane, doc_id: str, synced: Any = None) -> dict[str, Any]:
+    """What closing ``doc_id`` would lose: ``state`` is ``clean`` (nothing), ``unsaved``,
+    ``extra_content``, ``file_changed``, or ``unknown`` when the engine cannot tell. The
+    revisions it was judged at let the app notice a later change.
+
+    ``synced`` is the (revision, metadata revision) up to which every change in the
+    document came from the live session itself.
+    """
+    try:
+        row = await _document_row(engine, doc_id)
+        drawings = [d for d in (await engine("drawing_list", {}))["drawings"]
+                    if d["source_doc_id"] == doc_id]
+        version = (row["revision"], row["metadata_revision"])
+        shared_only = synced == version and not row.get("human_dirty")
+        if row.get("busy"):
+            state = "unknown"
+        elif (row["dirty"] or row.get("human_dirty")) and not shared_only:
+            state = "unsaved"
+        elif any(d["dirty"] for d in drawings):
+            state = "unsaved"
+        elif drawings:
+            state = "extra_content"
+        elif row["path"]:
+            state = await asyncio.to_thread(_file_state, row["path"], row["file_stamp"])
+        elif shared_only or (version == (0, 0) and row.get("empty") is True):
+            state = "clean"
+        else:
+            state = "unsaved"
+        return {"doc_id": doc_id, "state": state,
+                "revision": version[0], "metadata_revision": version[1]}
+    except Exception:  # noqa: BLE001 - an unanswered question never permits a close
+        return {"doc_id": doc_id, "state": "unknown"}
+
+
 class LiveClientManager:
     """Process singleton owning the asyncio loop used by synchronous worker RPCs."""
 
@@ -671,6 +765,8 @@ class LiveClientManager:
         self._lock = threading.Lock()
         self._clients: dict[tuple[str, str, str], LiveClient] = {}
         self._local_docs: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # Lanes of ended sessions that alone keep their document open.
+        self._held_lanes: list[_EngineLane] = []
         self._submissions = 0
         self._stopping = False
 
@@ -795,28 +891,43 @@ class LiveClientManager:
 
     async def _materialize_snapshot(
         self,
+        engine: _EngineLane,
         document: dict[str, Any],
         suffix: str,
+        item_dir: Path,
     ) -> tuple[str, dict[str, Any]]:
         from services.plm import snapshot
 
-        payload = snapshot.reassemble_container(
-            snapshot.ExplodedItem(document_json=_canonical_bytes(document))
-        )
-        fd, temp_path = tempfile.mkstemp(prefix="chudware-live-", suffix=suffix)
+        item = snapshot.ExplodedItem(document_json=_canonical_bytes(document))
+        item.extras["meta.json"] = _canonical_bytes({"container": f"aicad.{suffix[1:]}/1"})
+        payload = snapshot.reassemble_container(item)
+        # The engine resolves an assembly's relative part paths from the folder of the file.
+        assembly = document.get("schema") == "aicad.asm/1"
+        fd, temp_path = tempfile.mkstemp(prefix=".chudware-live-", suffix=suffix,
+                                         dir=item_dir if assembly else None)
         os.close(fd)
         try:
             Path(temp_path).write_bytes(payload)
-            opened = await asyncio.to_thread(self._core_call, "doc_open", {"path": temp_path})
+            # Detached: the new document must not claim the temporary file as its own.
+            opened = await engine("doc_open", {"path": temp_path, "detach_path": True})
         finally:
             try:
                 Path(temp_path).unlink()
             except OSError:
                 pass
-        doc_id = opened.get("doc_id") if isinstance(opened, dict) else None
+        doc_id = opened.get("doc_id")
         if not isinstance(doc_id, str) or not doc_id:
             raise LiveClientError("snapshot_install_failed",
                                   "The authoritative live snapshot could not be opened.")
+        # Detaching renames a design whose name is already open ("Part1" -> "Part2").
+        name = document.get("name")
+        if isinstance(name, str) and name and opened.get("name") != name:
+            renamed = await engine("doc_set_name",
+                                   {"doc_id": doc_id, "name": name, "origin": "system"})
+            opened["name"] = name
+            opened["metadata_revision"] = renamed["metadata_revision"]
+            if isinstance(opened.get("tree"), dict):
+                opened["tree"]["name"] = name
         return doc_id, opened
 
     async def _join_async(
@@ -840,7 +951,10 @@ class LiveClientManager:
                 "ok": True,
                 "session_id": existing.session_id,
                 "last_seq": existing.last_seq,
-                "local_doc_id": self._local_docs[key].get("doc_id"),
+                "local_doc_id": self._local_docs[key]["doc_id"],
+                # For an app that gave up waiting for the first reply and asks again.
+                "open_response": self._local_docs[key]["open_response"],
+                "replaced": self._local_docs[key]["replaced"],
                 "reused": True,
             }
         identity = self._identity(profile, participant)
@@ -849,61 +963,58 @@ class LiveClientManager:
         suffix = Path(str(item.get("path") or "")).suffix.lower()
         if suffix not in (".step+", ".ecad+"):
             suffix = ".step+"
+        item_dir = (Path(path).expanduser().resolve() / str(item.get("path") or "")).parent
+        engine = _EngineLane(self._core_call)
         local: dict[str, Any] = {
             "doc_id": str(local_doc_id).strip() if local_doc_id else None,
-            "state_hash": None,
+            "engine": engine,
+            "synced": None,
             "open_response": None,
+            "replaced": None,
         }
         if local["doc_id"]:
-            attached = await asyncio.to_thread(
-                self._core_call,
-                "attach_doc",
-                {"doc_id": local["doc_id"], "mode": "rw"},
-            )
-            if isinstance(attached, dict) and attached.get("_is_error"):
+            try:
+                await engine("attach_doc", {"doc_id": local["doc_id"], "mode": "rw"})
+            except Exception as exc:
+                engine.close()
                 raise LiveClientError(
                     "attach_failed",
                     "The local document could not join the live editing session.",
-                )
+                ) from exc
 
-        async def install(document: dict[str, Any], fingerprint: str) -> dict[str, Any]:
-            current = local.get("doc_id")
-            matches = False
+        async def install(document: dict[str, Any], _fingerprint: str) -> dict[str, Any]:
+            current = local["doc_id"]
             if current:
-                snap = await asyncio.to_thread(
-                    self._core_call, "doc_snapshot", {"doc_id": current}
-                )
-                if isinstance(snap, dict):
-                    candidate = snap.get("state_hash")
-                    if isinstance(candidate, str):
-                        matches = candidate == fingerprint
-                    else:
-                        candidate_doc = (
-                            snap.get("document")
-                            or snap.get("canonical_document")
-                            or snap.get("tree")
-                        )
-                        if isinstance(candidate_doc, dict):
-                            matches = state_hash(candidate_doc) == fingerprint
-            if not matches:
-                current, opened = await self._materialize_snapshot(document, suffix)
-                local["open_response"] = opened
-            local["doc_id"] = current
-            local["state_hash"] = fingerprint
-            return {"local_doc_id": current, "open_response": local.get("open_response")}
+                tree = (await engine("doc_tree", {"doc_id": current})).get("tree")
+                if _same_design(tree, document):
+                    return {"local_doc_id": current, "open_response": None, "replaced": None}
+            opened_id, opened = await self._materialize_snapshot(
+                engine, document, suffix, item_dir)
+            # The shared design now has a document of its own. The old one stays open; the
+            # app closes it only when this verdict says that nothing would be lost.
+            local["replaced"] = (await self._replaced(engine, current, local["synced"])
+                                 if current else None)
+            local["doc_id"] = opened_id
+            local["open_response"] = opened
+            local["synced"] = (opened.get("revision"), opened.get("metadata_revision"))
+            return {"local_doc_id": opened_id, "open_response": opened,
+                    "replaced": local["replaced"]}
 
         async def apply(ops: list[dict[str, Any]]) -> dict[str, Any]:
-            doc_id = local.get("doc_id")
+            doc_id = local["doc_id"]
             if not doc_id:
                 raise LiveClientError("not_joined", "The live item has no local document.")
-            response = await asyncio.to_thread(
-                self._core_call, "doc_apply_ops", {"doc_id": doc_id, "ops": ops}
-            )
-            if not isinstance(response, dict) or response.get("_is_error"):
+            try:
+                response = await engine("doc_apply_ops", {"doc_id": doc_id, "ops": ops})
+            except Exception as exc:
                 raise LiveClientError(
                     "engine_apply_failed",
                     "A committed live edit could not be applied to the local document.",
-                )
+                ) from exc
+            # A gap means that somebody else changed this document in between.
+            synced, revision = local["synced"], response.get("revision")
+            local["synced"] = ((revision, synced[1])
+                               if synced and revision == synced[0] + 1 else None)
             return response
 
         client = self._client_factory(
@@ -922,15 +1033,47 @@ class LiveClientManager:
         except Exception:
             self._clients.pop(key, None)
             self._local_docs.pop(key, None)
+            engine.close()
             raise
         return {
             **joined,
             "remote_id": remote_id,
             "item_id": item_id,
             "participant": identity,
-            "local_doc_id": local.get("doc_id"),
-            "open_response": local.get("open_response"),
+            "local_doc_id": local["doc_id"],
+            "open_response": local["open_response"],
+            "replaced": local["replaced"],
         }
+
+    @staticmethod
+    async def _release(engine: _EngineLane, doc_id: str) -> bool:
+        """Drop this session's attachment if another editor has ``doc_id`` open. The
+        engine would later close a document that nobody holds, so the last one stays."""
+        try:
+            if not (await _document_row(engine, doc_id)).get("other_writer"):
+                return False
+            await engine("detach_doc", {"doc_id": doc_id})
+            return True
+        except Exception:  # noqa: BLE001 - keeping the document open is the safe outcome
+            return False
+
+    async def _replaced(self, engine: _EngineLane, doc_id: str, synced: Any) -> dict[str, Any]:
+        """Judge the document that a shared copy replaced, and let go of it."""
+        verdict = await _own_copy_state(engine, doc_id, synced)
+        if not await self._release(engine, doc_id):
+            verdict["state"] = "unknown"
+        return verdict
+
+    async def _end(self, client: LiveClient, local: dict[str, Any] | None) -> dict[str, Any]:
+        try:
+            return await client.leave()
+        finally:
+            if local is not None:
+                engine, doc_id = local["engine"], local["doc_id"]
+                if doc_id and not await self._release(engine, doc_id):
+                    self._held_lanes.append(engine)
+                else:
+                    engine.close()
 
     def join(
         self,
@@ -1000,7 +1143,7 @@ class LiveClientManager:
         if participant and _participant(participant)["id"] != client.participant["id"]:
             raise LiveClientError("wrong_participant", "This live session belongs to another participant.")
         try:
-            return self._submit(client.leave())
+            return self._submit(self._end(client, self._local_docs.get(key)))
         finally:
             self._clients.pop(key, None)
             self._local_docs.pop(key, None)
@@ -1017,6 +1160,7 @@ class LiveClientManager:
         thread = self._thread
         if loop is None or thread is None:
             return
+        lanes = [local["engine"] for local in self._local_docs.values()] + self._held_lanes
         with self._lock:
             self._stopping = True
         if thread.is_alive():
@@ -1029,6 +1173,9 @@ class LiveClientManager:
             thread.join(timeout=10)
         if thread.is_alive():
             return  # Keep ownership while cancelled writers still actually live.
+        for lane in lanes:
+            lane.close()
+        self._held_lanes = []
         self._loop = None
         self._thread = None
         self._started.clear()

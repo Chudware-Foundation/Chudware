@@ -691,7 +691,9 @@ def register_plm_tools(mcp: FastMCP) -> None:
         this connection only and is never saved in the project profile. An
         optional ``local_doc_id`` attaches the already-open editor document.
         Returns the session id, authoritative sequence, and attached/replacement
-        local document id.
+        local document id. ``replaced`` names the document you passed when the shared
+        design got its own: it stays open, and only state "clean" means that closing it
+        loses nothing.
         """
         return _live_worker("plm_live_join", {
             "path": path,

@@ -139,9 +139,13 @@ def register_mission_tools(mcp) -> None:
         surface mission control + the GUI display.
         """
         try:
-            from services.agent.ledger import Ledger, ledger_render
+            from services.agent.ledger import Ledger, ledger_render, run_ledger_exists
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"ledger unavailable: {exc}"}
+        if not run_ledger_exists(run_id):
+            return {"ok": False, "reason": f"nothing is noted under run {run_id!r}",
+                    "hint": "ledger_note returns the run_id it wrote to; dag_status shows "
+                            "the graph of a mission that has no notes yet."}
         try:
             led = Ledger.load(run_id)
         except Exception as exc:  # noqa: BLE001

@@ -206,9 +206,8 @@ def _gstatic_favicon_url(url: str) -> str:
 
 def _network_allowed() -> bool:
     try:
-        from services.agent.config import local_only_enabled
         from services.mcp.tool_registry import RISK_EXTERNAL, is_risk_denied
-        return not local_only_enabled() and not is_risk_denied(RISK_EXTERNAL)
+        return not is_risk_denied(RISK_EXTERNAL)
     except Exception:  # noqa: BLE001 — inability to establish policy must not enable egress
         return False
 

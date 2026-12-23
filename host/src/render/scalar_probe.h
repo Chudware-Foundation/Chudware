@@ -2,6 +2,7 @@
 // CPU hit test for scalar overlays. The CAD picking buffer has no B-rep faces on a result mesh.
 #include "../vec_math.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -54,6 +55,19 @@ void probeTriangles(const std::vector<float>& xyz, const std::vector<uint32_t>& 
         hit.displacement = disp.empty() ? Vec3{} : interpolate(disp);
         hit.value = w * values[a] + u * values[b] + v * values[c];
     }
+}
+
+// Vertex with the highest (or lowest) value; missing values never win. false when none beats `best`.
+inline bool extremeVertex(const std::vector<float>& values, bool lowest, float& best, size_t& at) {
+    bool found = false;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (!std::isfinite(values[i])) continue;
+        if (std::isfinite(best) && !(lowest ? values[i] < best : values[i] > best)) continue;
+        best = values[i];
+        at = i;
+        found = true;
+    }
+    return found;
 }
 
 }  // namespace render

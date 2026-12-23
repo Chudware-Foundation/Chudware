@@ -14,9 +14,11 @@
 // The assertions ARE the product — they are NOT weakened to pass.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <set>
 #include <string>
@@ -273,6 +275,158 @@ TEST_CASE("fillet by edge selector: 4 vertical picks -> rounded corners survive"
     CHECK((hi[0] - lo[0]) == doctest::Approx(W).epsilon(1e-4));
     CHECK((hi[1] - lo[1]) == doctest::Approx(H).epsilon(1e-4));
     CHECK((hi[2] - lo[2]) == doctest::Approx(D).epsilon(1e-4));
+}
+
+namespace {
+
+// A 100x40x20 box with a notch through its front top edge, which leaves two edges on one line:
+// 55 mm long around x=27.5 and 35 mm long around x=82.5.
+json notched_box() {
+    return json::array({
+        corner_box("b1", 100, 40, 20),
+        json{{"id", "n1"}, {"type", "box"}, {"length", 10}, {"width", 10}, {"height", 60},
+             {"at", {60, 0, 0}}, {"mode", "cut"}},
+    });
+}
+
+// Selectors of the edges of the last body with this curve type that `keep` accepts, by x.
+std::vector<json> edge_selectors(const json& features, const char* surf,
+                                 const std::function<bool(const chudware::doc::TopoInfo&)>& keep) {
+    const CompileResult r = compile_document(json{{"features", features}}, json::object());
+    REQUIRE(r.ok);
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(r.shapes.back(), TopAbs_EDGE, edges);
+    std::vector<chudware::doc::TopoInfo> found;
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        auto info = chudware::doc::edge_info(TopoDS::Edge(edges(i)), i - 1);
+        if (info.surf == std::string(surf) && keep(info)) found.push_back(std::move(info));
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+        return a.centroid.x() < b.centroid.x();
+    });
+    std::vector<json> out;
+    for (const auto& info : found) out.push_back(chudware::doc::make_selector(info));
+    return out;
+}
+
+bool front_top(const chudware::doc::TopoInfo& e) {
+    return std::abs(e.centroid.y()) < 1e-6 && std::abs(e.centroid.z() - 20) < 1e-6;
+}
+
+// Where the one rounded face of a fillet of `edge` lies along x.
+double rounded_at(json features, const json& edge, std::string* warning = nullptr) {
+    features.push_back(json{{"id", "r1"}, {"type", "fillet"}, {"radius", 2},
+                            {"edges", json::array({edge})}});
+    const CompileResult r = compile_document(json{{"features", features}}, json::object());
+    REQUIRE(r.ok);
+    if (warning) *warning = r.statuses.back().warning;
+    std::vector<double> at;
+    for (const auto& f : chudware::doc::describe_faces(r.shapes.back()))
+        if (f.surf == std::string("cylinder")) at.push_back(f.centroid.x());
+    REQUIRE(at.size() == 1);
+    return at.front();
+}
+
+}  // namespace
+
+TEST_CASE("of two edges on one line, a fillet takes the recorded one whatever its number") {
+    const std::vector<json> halves = edge_selectors(notched_box(), "line", front_top);
+    REQUIRE(halves.size() == 2);
+    for (int k : {0, 1}) {
+        const double x = halves[k].at("centroid").at(0).get<double>();
+        CAPTURE(x);
+        for (json hint : {halves[k]["hint_index"], halves[1 - k]["hint_index"], json(0), json()}) {
+            CAPTURE(hint);
+            json edge = halves[k];
+            edge["hint_index"] = hint;
+            std::string warning;
+            CHECK(rounded_at(notched_box(), edge, &warning) == doctest::Approx(x).epsilon(1e-3));
+            // Before 0.4.0 the number decided, or else the first edge: the feature says so where
+            // that was another edge.
+            const bool other = hint == halves[1 - k]["hint_index"] ||
+                               (k == 1 && hint != halves[1]["hint_index"]);
+            CHECK((warning.find("before 0.4.0") != std::string::npos) == other);
+        }
+    }
+}
+
+TEST_CASE("an earlier edit that renumbers the edges leaves a fillet on its edge") {
+    const std::vector<json> halves = edge_selectors(notched_box(), "line", front_top);
+    REQUIRE(halves.size() == 2);
+    int renumbered = 0;
+    // Cutting a step into the end or a notch into the back gives the front edges other numbers.
+    for (const json& cut : {json{{"id", "h1"}, {"type", "box"}, {"length", 20}, {"width", 100},
+                                 {"height", 10}, {"at", {0, 0, 0}}, {"mode", "cut"}},
+                            json{{"id", "h1"}, {"type", "box"}, {"length", 10}, {"width", 10},
+                                 {"height", 60}, {"at", {30, 40, 0}}, {"mode", "cut"}}}) {
+        for (std::size_t at : {std::size_t(1), std::size_t(2)}) {
+            json features = notched_box();
+            features.insert(features.begin() + static_cast<std::ptrdiff_t>(at), cut);
+            const std::vector<json> now = edge_selectors(features, "line", front_top);
+            REQUIRE(now.size() == 2);
+            for (int k : {0, 1}) {
+                renumbered += now[k]["hint_index"] != halves[k]["hint_index"];
+                CHECK(rounded_at(features, halves[k]) ==
+                      doctest::Approx(halves[k]["centroid"][0].get<double>()).epsilon(1e-3));
+            }
+        }
+    }
+    CHECK(renumbered > 0);
+}
+
+TEST_CASE("an edge that a later notch splits keeps its fillet on the closer piece and says so") {
+    const std::vector<json> whole =
+        edge_selectors(json::array({corner_box("b1", 100, 40, 20)}), "line", front_top);
+    REQUIRE(whole.size() == 1);
+    const std::vector<json> halves = edge_selectors(notched_box(), "line", front_top);
+    for (const json& half : halves) {
+        json edge = whole[0];
+        edge["hint_index"] = half["hint_index"];
+        std::string warning;
+        CHECK(rounded_at(notched_box(), edge, &warning) == doctest::Approx(27.5).epsilon(1e-3));
+        CHECK(warning.find("re-bound") != std::string::npos);
+    }
+}
+
+TEST_CASE("of two arcs of one circle, the recorded one is found whatever its number") {
+    // A slot across a disk leaves two arcs of the same circle on its top.
+    const json disk = json::array({
+        json{{"id", "d1"}, {"type", "cylinder"}, {"radius", 20}, {"height", 10}, {"at", {0, 0, 0}}},
+        json{{"id", "n1"}, {"type", "box"}, {"length", 6}, {"width", 100}, {"height", 60},
+             {"at", {0, 0, 0}}, {"mode", "cut"}},
+    });
+    const std::vector<json> arcs =
+        edge_selectors(disk, "circle", [](const auto& e) { return e.centroid.z() > 1; });
+    REQUIRE(arcs.size() == 2);
+    const TopoDS_Shape body =
+        compile_document(json{{"features", disk}}, json::object()).shapes.back();
+    for (int k : {0, 1}) {
+        json edge = arcs[k];
+        edge["hint_index"] = arcs[1 - k]["hint_index"];
+        const auto picks = chudware::doc::resolve_edge_picks(body, edge);
+        REQUIRE(picks.edges.size() == 1);
+        CHECK(chudware::doc::edge_info(picks.edges[0], 0).centroid.x() ==
+              doctest::Approx(arcs[k]["centroid"][0].get<double>()).epsilon(1e-3));
+    }
+}
+
+TEST_CASE("a single reference finds its edge among edges on one line") {
+    const std::vector<json> halves = edge_selectors(notched_box(), "line", front_top);
+    REQUIRE(halves.size() == 2);
+    const TopoDS_Shape body =
+        compile_document(json{{"features", notched_box()}}, json::object()).shapes.back();
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(body, TopAbs_EDGE, edges);
+    std::vector<chudware::doc::TopoInfo> infos;
+    for (int i = 1; i <= edges.Extent(); ++i)
+        infos.push_back(chudware::doc::edge_info(TopoDS::Edge(edges(i)), i - 1));
+    for (int k : {0, 1}) {
+        json edge = halves[k];
+        edge["hint_index"] = halves[1 - k]["hint_index"];
+        const auto found = chudware::doc::resolve(edge, infos, chudware::doc::bbox_diag(body));
+        REQUIRE(found.index);
+        CHECK(*found.index == halves[k]["hint_index"].get<int>());
+    }
 }
 
 TEST_CASE("fillet unions overlapping queries and selectors without duplicate edges") {

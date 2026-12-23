@@ -4,9 +4,8 @@ runtime-fetch-with-citation fallback. Contract ``contracts/research_tools.md`` Â
 The answer comes from the **unified first-party registry** (native ``material_get``
 RPC, bundle-safe handbook nominal values) whenever possible â€”
 ``confidence:"bundled"``, ``source_url:null`` (the citation rides in ``provenance``).
-On a miss, offline mode refuses network access. Online calls first try the
-disabled-by-default ``material_web_lookup`` accepted-risk path
-(``CHUDWARE_ENABLE_MATERIAL_WEB``; ``contracts/license_debt.md``), then return cited
+On a miss it first tries the disabled-by-default ``material_web_lookup`` accepted-risk path
+(``CHUDWARE_ENABLE_MATERIAL_WEB``; ``contracts/license_debt.md``), then returns cited
 ``web_search`` candidates for ``fetch_page``. Values are never fabricated and
 CAPTCHAs/bot-walls are never bypassed.
 """
@@ -14,7 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .common import BUNDLED, envelope, fail, is_offline
+from .common import BUNDLED, envelope, fail
 
 # property key -> (SI unit label, human phrase)
 _PROP_UNITS = {
@@ -109,10 +108,6 @@ def material_lookup(material: str, property: Optional[str] = None) -> dict:
         )
 
     # --- miss: bundled data does not have it -----------------------------------------
-    if is_offline():
-        return fail("offline",
-                    f"{material!r} is not in the bundled registry and offline mode blocks a live "
-                    "lookup. Add it to engine/materials/registry.json or disable offline_mode.")
     # Opt-in structured web lookup (OFF by default). When enabled via
     # CHUDWARE_ENABLE_MATERIAL_WEB it returns parsed, cited property values for the
     # named alloy from a reachable materials-info site (MakeItFrom); disabled it

@@ -10,8 +10,7 @@ state. config.json shape:
       "api_key": "sk-ant-...",          // optional; else read from env
       "openai": {"base_url": "http://localhost:1234/v1"},
       "llamacpp": {"model_path": "%APPDATA%/Chudware/models/model.gguf"},
-      "compliance_mode": "off",         // "off" | "redact" | "local_only" (WS3)
-      "offline_mode": false             // legacy hard local-only (still honored)
+      "compliance_mode": "off"          // "off" | "redact" | "local_only" (WS3)
     }
 """
 
@@ -42,13 +41,14 @@ _LOG = logging.getLogger("chudware.config")
 # call load_config() with cfg=None at least twice per tool call), so re-reading and
 # re-parsing the file on every call is wasted work. Cache keyed on the resolved path
 # (str(paths.CONFIG) — tests monkeypatch this to a tmp_path fixture)
-# plus its mtime_ns; either changing invalidates and reparses. Mirrors
+# plus its modification time, size and file id; any of them changing invalidates and
+# reparses. The time alone misses a second save in the same clock tick. Mirrors
 # advisor/triggers.py's _ensure_cache_fresh pattern. load_config() returns a deep copy
 # so callers (notably save_config below, which mutates its result in place) can never
 # corrupt the cached dict.
 _cfg_cache: dict | None = None
 _cfg_cache_path: str | None = None
-_cfg_cache_mtime_ns: int | None = None
+_cfg_cache_stamp: tuple[int, int, int] | None = None
 _cfg_cache_lock = threading.RLock()
 
 
@@ -68,28 +68,29 @@ def load_config_readonly() -> dict:
 
 
 def _load_config_locked() -> dict:
-    global _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns
+    global _cfg_cache, _cfg_cache_path, _cfg_cache_stamp
     path = paths.CONFIG
     path_key = str(path)
     try:
-        mtime_ns = path.stat().st_mtime_ns
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except OSError:
-        mtime_ns = None
+        stamp = None
     if (
         _cfg_cache is not None
         and _cfg_cache_path == path_key
-        and _cfg_cache_mtime_ns == mtime_ns
+        and _cfg_cache_stamp == stamp
     ):
         return _cfg_cache
     cfg: dict = {}
-    if mtime_ns is not None:
+    if stamp is not None:
         try:
             cfg = config_secrets.loads(file_lock.read_text(path))
         except OSError:
             return {}  # unreadable right now: caching this would look signed out until the next save
         except Exception:  # noqa: BLE001
             cfg = {}
-    _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns = cfg, path_key, mtime_ns
+    _cfg_cache, _cfg_cache_path, _cfg_cache_stamp = cfg, path_key, stamp
     return cfg
 
 
@@ -145,8 +146,8 @@ def config_lock():
 def read_config_uncached() -> dict:
     """Parse config.json from disk, bypassing the mtime cache.
 
-    save_config MUST NOT merge onto a cached snapshot: the cache is keyed on mtime_ns, and
-    another process can land a write whose mtime we already recorded. Inside the lock the
+    save_config MUST NOT merge onto a cached snapshot: the cache is keyed on the file stamp, and
+    another process can land a write right after we recorded it. Inside the lock the
     file is quiescent, so one honest read is both correct and cheap.
     """
     try:
@@ -1355,22 +1356,7 @@ DEFAULT_LOCAL_MODEL = "gemma-4-e4b"
 DEFAULT_LOCAL_BASE_URL = "http://localhost:1234/v1"
 
 
-# --------------------------------------------------------------------------- offline mode (C35)
-# LOCAL-ONLY / OFFLINE MODE — the ITAR-compliance feature. When config.json "offline_mode" is
-# true NO technical data may leave the machine: only providers whose endpoint is a loopback host
-# (localhost / 127.0.0.1 / ::1) are allowed; cloud providers (Anthropic, OpenAI) are refused
-# outright. Enforced here at provider resolution AND re-asserted in the agent loop before every
-# run (defense in depth). The error always names the setting so the user knows what to change.
-
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"}
-OFFLINE_SETTING = "offline_mode"
-
-
-def offline_enabled(cfg: dict | None = None) -> bool:
-    cfg = cfg if cfg is not None else load_config()
-    from services.net import egress
-
-    return bool(cfg.get(OFFLINE_SETTING, False)) or egress.machine_locked()
 
 
 # --------------------------------------------------------------------------- compliance mode (WS3)
@@ -1378,9 +1364,8 @@ def offline_enabled(cfg: dict | None = None) -> bool:
 #   "off"        — no wrapping (default)
 #   "redact"     — AI requests go only to a model on this computer; the rest of the app
 #                  keeps its network access
-#   "local_only" — refuse ALL non-loopback providers (same enforcement as offline_mode)
-# offline_mode remains the legacy hard switch and still forces local-only refusal;
-# compliance_mode=local_only is the named equivalent. See docs/design/REDACTION_DESIGN.md.
+#   "local_only" — the same without the scrub
+# See docs/design/REDACTION_DESIGN.md.
 
 COMPLIANCE_SETTING = "compliance_mode"
 _VALID_COMPLIANCE_MODES = {"off", "redact", "local_only"}
@@ -1397,11 +1382,13 @@ def compliance_mode(cfg: dict | None = None) -> str:
 
 
 def local_only_enabled(cfg: dict | None = None) -> bool:
-    """True when non-loopback providers must be refused (offline_mode OR local_only)."""
+    """Whether only an AI model on this computer may be used ("Sensitive data: local AI model
+    only")."""
     cfg = cfg if cfg is not None else load_config()
-    if offline_enabled(cfg):
+    if compliance_mode(cfg) != "off":
         return True
-    return compliance_mode(cfg) == "local_only"
+    copilot = cfg.get("copilot")
+    return isinstance(copilot, dict) and copilot.get("location") == "this_computer_only"
 
 
 _VALID_CONSENT_TIERS = {"off", "meta", "full"}
@@ -1414,7 +1401,7 @@ def consent_tier(cfg: dict) -> str:
     - "meta" — metadata only (timings, model name, hashes; no geometry)
     - "full" — full telemetry including geometry references
 
-    Offline mode hard-overrides to "off" regardless of any configured value.
+    Local-model-only settings hard-override to "off" regardless of any configured value.
     Unknown values default to "off" (external-default, safe).
     """
     if local_only_enabled(cfg):
@@ -1431,8 +1418,8 @@ def _host_is_loopback(base_url: str | None) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
-class OfflineModeError(RuntimeError):
-    """Raised when offline mode would be violated by the resolved provider/endpoint."""
+class LocalModelOnlyError(RuntimeError):
+    """Raised when only a local AI model may be used and the resolved one is not local."""
 
 
 def provider_offline_safe(provider: Provider) -> bool:
@@ -1557,21 +1544,11 @@ def _attach_catalog_meta(provider: Provider, caps: dict) -> Provider:
 
 
 def assert_offline_safe(provider: Provider, cfg: dict | None = None) -> None:
-    """Defense-in-depth guard the agent loop calls before every run when offline mode is set.
+    """Raise :class:`LocalModelOnlyError` when only a local model may be used and *provider* is not one."""
+    if local_only_enabled(cfg) and not provider_offline_safe(provider):
+        from .role_models import local_only_message
 
-    No-op when offline mode is off. When on, raises :class:`OfflineModeError` (naming the setting)
-    if *provider* is not offline-safe.
-    """
-    if not offline_enabled(cfg):
-        return
-    if not provider_offline_safe(provider):
-        name = getattr(provider, "name", "?")
-        base = getattr(provider, "base_url", None) or "(cloud endpoint)"
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the resolved provider "
-            f"{name!r} -> {base} is NOT local-only, so the run is refused. Switch to a local "
-            f"(loopback) model server or disable offline mode in Settings."
-        )
+        raise LocalModelOnlyError(local_only_message())
 
 
 def get_provider(
@@ -1579,7 +1556,7 @@ def get_provider(
     cfg: dict | None = None,
     role: str | None = None,
 ) -> Provider:
-    """Resolve the configured provider, enforcing offline/local-only at two points: cloud
+    """Resolve the configured provider, enforcing local-model-only at two points: cloud
     providers are refused by name BEFORE construction, and the resolved provider is re-checked
     against ``provider_offline_safe`` AFTER (catches the empty-name local default + edge cases).
 
@@ -1588,9 +1565,8 @@ def get_provider(
     routing.yaml's role->source assignment (contract §14) is consulted BEFORE falling back to
     config.json's flat ``provider`` field, so configured routing.yaml sources take effect.
 
-    When ``compliance_mode == "redact"``, a cloud provider is refused, and a local one is
-    wrapped in :class:`services.agent.redaction.RedactingProvider`. ``local_only`` (and legacy
-    ``offline_mode``) refuse every non-loopback provider before the wrap.
+    When ``compliance_mode == "redact"``, a local provider is also wrapped in
+    :class:`services.agent.redaction.RedactingProvider`.
     """
     if in_cell():
         # Cells have no provider credential route; a vendor SDK here would read the
@@ -1598,23 +1574,10 @@ def get_provider(
         raise ValueError("credential_isolation_unsupported")
     cfg = cfg if cfg is not None else load_config()
     provider = _resolve_provider(name, cfg, role=role)
-    # For local_only without offline_mode, temporarily treat as offline for the assert.
-    if local_only_enabled(cfg):
-        # Reuse offline assert machinery; synthesize a cfg that trips offline_enabled.
-        if offline_enabled(cfg):
-            assert_offline_safe(provider, cfg)
-        else:
-            assert_offline_safe(provider, {**cfg, OFFLINE_SETTING: True})
-    else:
-        assert_offline_safe(provider, cfg)
-
     # The scrub misses names, unitless numbers and coordinates, so in redact mode it does not
     # make a cloud model acceptable: only a local one is, and it is wrapped as well.
+    assert_offline_safe(provider, cfg)
     if compliance_mode(cfg) == "redact":
-        if not provider_offline_safe(provider):
-            from .role_models import local_only_message
-
-            raise OfflineModeError(local_only_message(cfg))
         from .redaction import wrap_provider
 
         provider = wrap_provider(provider, cfg=cfg)
@@ -1702,77 +1665,27 @@ def _resolve_provider(name: str | None, cfg: dict, role: str | None = None) -> P
     name = (
         name or os.environ.get("CHUDWARE_PROVIDER") or cfg.get("provider") or ""
     ).lower()
-    offline = offline_enabled(cfg) or compliance_mode(cfg) == "local_only"
 
-    # Offline mode: refuse cloud providers OUTRIGHT before constructing them (no client, no key
-    # lookup). A local OpenAI-compatible endpoint is checked against its base_url below.
-    if offline and name == "gemini":
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the Google Gemini "
-            f"cloud provider is refused. Use a local (loopback) model server instead."
-        )
-    if offline and name == "openrouter":
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the OpenRouter "
-            f"cloud provider is refused. Use a local (loopback) model server instead."
-        )
-    if offline and name == "xai":
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the xAI "
-            f"cloud provider is refused. Use a local (loopback) model server instead."
-        )
-    if offline and name == "moonshot":
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the Moonshot (Kimi) "
-            f"cloud provider is refused. Use a local (loopback) model server instead."
-        )
-    if offline and name in ("anthropic", "openai") and name != "":
-        if name == "anthropic":
-            raise OfflineModeError(
-                f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the Anthropic "
-                f"cloud provider is refused. Use a local (loopback) model server instead."
-            )
-        # openai: only allowed if a loopback base_url is configured.
-        if not _host_is_loopback((cfg.get("openai", {}) or {}).get("base_url")):
-            raise OfflineModeError(
-                f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the OpenAI cloud "
-                f"provider is refused. Configure a local (loopback) base_url, or disable offline "
-                f"mode in Settings."
-            )
-    if offline and name in ("llamacpp", "llama.cpp", "llama-cpp"):
-        lcfg = dict(cfg.get("llamacpp", {}) or {})
-        host = str(lcfg.get("host") or "127.0.0.1")
-        port = int(lcfg.get("port") or 1234)
-        base_url = lcfg.get("base_url") or f"http://{host}:{port}/v1"
-        if not _host_is_loopback(base_url):
-            raise OfflineModeError(
-                f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the managed "
-                f"llama.cpp endpoint {base_url!r} is not loopback, so it is refused before "
-                f"probing the server."
-            )
-    if offline and name == "vllm":
-        vc = dict(cfg.get("vllm", {}) or {})
-        base_url = vc.get("base_url") or "http://localhost:8000/v1"
-        if not _host_is_loopback(base_url):
-            raise OfflineModeError(
-                f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the vLLM serving "
-                f"endpoint {base_url!r} is not loopback, so it is refused before construction."
-            )
-    if offline and name in (
-        "anthropic-sub",
-        "codex-sub",
-        "cursor-sub",
-        "xai-sub",
-        "claude-cli",
-        "codex-cli",
-    ):
-        # Subscription-auth providers (§4.4) and CLI-subscription drivers always talk to
-        # a vendor cloud endpoint (the CLI is just a local front-end).
-        raise OfflineModeError(
-            f"offline mode is enabled (config '{OFFLINE_SETTING}': true): the subscription "
-            f"provider {name!r} uses a vendor cloud endpoint and is refused. Use a local "
-            f"(loopback) model server instead."
-        )
+    # Refuse cloud providers OUTRIGHT before constructing them (no client, no key lookup, no probe).
+    # A provider that can be local is judged by its endpoint.
+    if local_only_enabled(cfg):
+        endpoint = None
+        if name == "openai":
+            endpoint = (cfg.get("openai", {}) or {}).get("base_url")
+        elif name in ("llamacpp", "llama.cpp", "llama-cpp"):
+            lcfg = dict(cfg.get("llamacpp", {}) or {})
+            endpoint = lcfg.get("base_url") or (
+                f"http://{lcfg.get('host') or '127.0.0.1'}:{int(lcfg.get('port') or 1234)}/v1")
+        elif name == "vllm":
+            endpoint = (cfg.get("vllm", {}) or {}).get("base_url") or "http://localhost:8000/v1"
+        # Subscription (§4.4) and CLI drivers always talk to a vendor's cloud.
+        if name in ("anthropic", "gemini", "openrouter", "xai", "moonshot", "anthropic-sub",
+                    "codex-sub", "cursor-sub", "xai-sub", "claude-cli", "codex-cli") or (
+                name in ("openai", "llamacpp", "llama.cpp", "llama-cpp", "vllm")
+                and not _host_is_loopback(endpoint)):
+            from .role_models import local_only_message
+
+            raise LocalModelOnlyError(local_only_message())
 
     if not name:
         # Nothing configured: default to a local LM Studio (OpenAI-compatible) endpoint

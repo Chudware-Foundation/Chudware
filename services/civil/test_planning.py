@@ -344,3 +344,16 @@ def test_structure_groups_and_ambiguous_four_d_refusal():
     with pytest.raises(CivilError) as exc:
         link_4d(schedule_cpm([{"id": "t", "duration_d": 1, "element_ids": ["p"]}]), ambiguous)
     assert exc.value.reason == "ambiguous_element_id"
+
+
+def test_one_price_cannot_buy_the_same_pipe_twice():
+    model = {"water_networks": [{"id": "w", "junctions": [{"id": "a", "x": 0, "y": 0, "elevation": 0},
+                                                          {"id": "b", "x": 100, "y": 0, "elevation": 1}],
+                                 "pipes": [{"id": "p", "from": "a", "to": "b", "length": 100, "diameter": .2, "material": "PVC"}]}]}
+    qto = quantity_takeoff(model)
+    price = {"unit": "m", "unit_price": 10, "currency": "USD", "source": "quote", "date": "2026-01-01"}
+    with pytest.raises(CivilError) as error:  # it used to total 2000 for 100 m
+        cost_estimate(qto, {"pvc": {**price, "match": {"material": "PVC"}}})
+    assert error.value.reason == "double_counted_length"
+    result = cost_estimate(qto, {"pvc": {**price, "match": {"material": "PVC", "item": "pipe_length_plan"}}})
+    assert result["totals_by_currency"]["USD"]["total"] == pytest.approx(1000)

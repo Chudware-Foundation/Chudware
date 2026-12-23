@@ -21,7 +21,16 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 47.5,
-      "sigma_contact_MPa": 482.9137033257734
+      "sigma_contact_MPa": 482.9137033257734,
+      "notes": [
+        "Not given and taken as 1, the best case: KB. Speed (Kv) and alignment (Km) alone often raise the load by a third or more.",
+        "Contact ratio, tooth interference and undercut are not checked. Give mate_teeth to check them for standard 20 degree full-depth teeth.",
+        "Not checked: scuffing, and the lubricant film. For helical teeth J, I and the transverse module must be helical values.",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": null,
+      "contact_ratio": null,
+      "min_pinion_teeth": null
     }
   },
   {
@@ -50,7 +59,16 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 234.609375,
-      "sigma_contact_MPa": 955.4773806846503
+      "sigma_contact_MPa": 955.4773806846503,
+      "notes": [
+        "The allowable stresses must already carry the life, reliability and temperature factors (Shigley Eq. 14-41, 14-42).",
+        "Contact ratio, tooth interference and undercut are not checked. Give mate_teeth to check them for standard 20 degree full-depth teeth.",
+        "Not checked: scuffing, and the lubricant film. For helical teeth J, I and the transverse module must be helical values.",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": 1.577326760298718,
+      "contact_ratio": null,
+      "min_pinion_teeth": null
     }
   },
   {
@@ -70,7 +88,16 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 20.0,
-      "sigma_contact_MPa": 318.33333333333337
+      "sigma_contact_MPa": 318.33333333333337,
+      "notes": [
+        "Not given and taken as 1, the best case: Ko, Kv, Ks, Km, KB, Cf. Speed (Kv) and alignment (Km) alone often raise the load by a third or more.",
+        "Contact ratio, tooth interference and undercut are not checked. Give mate_teeth to check them for standard 20 degree full-depth teeth.",
+        "Not checked: scuffing, and the lubricant film. For helical teeth J, I and the transverse module must be helical values.",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": null,
+      "contact_ratio": null,
+      "min_pinion_teeth": null
     }
   },
   {
@@ -141,7 +168,12 @@
       "p_exponent": 3.0,
       "X": 1.0,
       "Y": 0.0,
-      "load_basis": "radial load only"
+      "load_basis": "radial load only",
+      "notes": [
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {
@@ -167,7 +199,12 @@
       "p_exponent": 3.3333333333333335,
       "X": 0.4,
       "Y": 1.5,
-      "load_basis": "X and Y as given; X*Fr + Y*Fa = 7750 N is less than Fr, so P = Fr"
+      "load_basis": "X and Y as given; X*Fr + Y*Fa = 7750 N is less than Fr, so P = Fr",
+      "notes": [
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {
@@ -188,7 +225,13 @@
       "p_exponent": 3.0,
       "X": 1.0,
       "Y": 0.0,
-      "load_basis": "radial load only"
+      "load_basis": "radial load only",
+      "notes": [
+        "Speed was not given, so the hours are for 1000 rpm.",
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {

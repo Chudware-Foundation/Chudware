@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "sim/mesher.h"
 #include "sim/overlay.h"
@@ -38,6 +39,7 @@ constexpr double kDefaultEtaTarget = 0.05;
 
 json fea_run_adaptive(const json& study) {
     try {
+        SimJobScope job(study);
         const std::string step_path = study.value("step_path", std::string());
         if (step_path.empty())
             return json{{"ok", false},
@@ -90,7 +92,9 @@ json fea_run_adaptive(const json& study) {
         int prev_elems = 0;
         for (int pass = 0; pass < max_passes; ++pass) {
             if (!mesher->mesh(mesh, error))
-                return json{{"ok", false},
+                return job.cancelled()
+                           ? json{{"ok", false}, {"error", "fea_adaptive: cancelled"}}
+                           : json{{"ok", false},
                             {"error", "fea_adaptive: mesh pass " + std::to_string(pass + 1) +
                                           " failed: " + error}};
             // A refinement request that the mesher cannot honor (seed balls smaller than
@@ -108,7 +112,7 @@ json fea_run_adaptive(const json& study) {
             pass_study["tets"] = mesh.tets;
             pass_study["nodes_per_elem"] = mesh.nodes_per_elem;
 
-            result = fea_run_static(pass_study);
+            result = detail::fea_run_static_with_cancel_token(pass_study, job.token());
             if (!result.value("ok", false)) {
                 result["adapt"] = json{{"passes", passes},
                                        {"failed_pass", pass + 1},
@@ -231,8 +235,9 @@ json fea_run_adaptive(const json& study) {
                     result.value("principal1", std::vector<double>()),
                     result.value("principal3", std::vector<double>()),
                     result.value("max_shear", std::vector<double>()),
-                    study.value("material", json::object()).value("yield_mpa", 250.0), summary,
-                    why);
+                    node_yield_mpa(result, mesh.tets, mesh.nodes_per_elem, mesh.points.size() / 3,
+                                   study.value("material", json::object()).value("yield_mpa", 250.0)),
+                    summary, why);
                 if (!overlay.empty()) result["overlay_aicm"] = overlay;
                 else notes.push_back(overlay_note(why));
             }

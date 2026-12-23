@@ -72,13 +72,13 @@ def _hermetic_config():
         override.setitem(paths.__dict__, "CONFIG", tmp / "config.json")
         agent_config._cfg_cache = None
         agent_config._cfg_cache_path = None
-        agent_config._cfg_cache_mtime_ns = None
+        agent_config._cfg_cache_stamp = None
         try:
             yield paths.CONFIG
         finally:
             agent_config._cfg_cache = None
             agent_config._cfg_cache_path = None
-            agent_config._cfg_cache_mtime_ns = None
+            agent_config._cfg_cache_stamp = None
             shutil.rmtree(tmp, ignore_errors=True)
 
 

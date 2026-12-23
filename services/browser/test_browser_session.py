@@ -790,38 +790,3 @@ def test_failed_download_keeps_existing_artifact(browser_mods, tmp_path):
                                       dest, _cef=Backend(), min_interval=0)
     assert result["reason"] == "not_found"
     assert dest.read_bytes() == b"old model"
-
-
-def test_offline_mode_closes_an_open_sign_in_window(browser_mods, monkeypatch):
-    """The window was opened before the setting was turned on; nobody closes it by hand."""
-    from types import SimpleNamespace
-
-    from services.browser import driver
-
-    _profiles, _ratelimit, session = browser_mods
-    polls, closed = [], []
-
-    def wait_for_event(*_args, **_kwargs):
-        polls.append(1)
-        raise TimeoutError
-
-    page = SimpleNamespace(url="https://example.test/login", content=lambda: "<html></html>",
-                           goto=lambda *a, **k: None, evaluate=lambda *a: None,
-                           wait_for_event=wait_for_event, add_init_script=lambda *a, **k: None)
-    context = SimpleNamespace(pages=[page], cookies=lambda: [], close=lambda: closed.append(1),
-                              add_init_script=lambda *a, **k: None, on=lambda *a, **k: None)
-
-    class Playwright:
-        chromium = SimpleNamespace(launch_persistent_context=lambda **_k: context)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            return False
-
-    monkeypatch.setattr(driver, "system_channel", lambda: "msedge")
-    monkeypatch.setattr(session, "_apply_staged_cookies", lambda *a: None)
-    monkeypatch.setattr(session.egress, "locked", lambda: len(polls) >= 2)
-    session._browser_login_locked("grabcad", timeout=20.0, sync_playwright=Playwright)
-    assert len(polls) == 2 and closed == [1]

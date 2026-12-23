@@ -229,6 +229,15 @@ Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*.log.1', '*c
   ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $Out -Force }
 Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
+
+# Start the copilot again and again, with a chat every time. Windows does not let a program
+# outside the package start one inside it, so this runs a copy of the packaged files.
+$copy = Join-Path $env:TEMP 'chudware-store-copy'
+Copy-Item -LiteralPath (Join-Path $root 'Chudware') -Destination $copy -Recurse
+& (Get-Command python).Source (Join-Path $PSScriptRoot '..\smoke_copilot.py') --payload $copy 2>&1 |
+  Tee-Object (Join-Path $Out 'smoke_copilot.txt') | Out-Host
+if ($LASTEXITCODE -ne 0) { $failures += 'The packaged copilot did not finish a chat at every start' }
+Remove-Item -LiteralPath $copy -Recurse -Force -ErrorAction SilentlyContinue
 Remove-AppxPackage $installed.PackageFullName
 if (Get-AppxPackage $identity.Name) { $failures += 'The package did not uninstall' }
 

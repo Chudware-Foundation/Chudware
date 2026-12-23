@@ -325,7 +325,7 @@ def _try_llm_advice(
         "settings": settings,
         "allowed_tools": [],
     }
-    if source_options.get("offline") is True or agent_config.offline_enabled(cfg):
+    if source_options.get("offline") is True:
         role_options["offline"] = True
         if source_options.get("offline_provider") is not None:
             role_options["offline_provider"] = source_options["offline_provider"]

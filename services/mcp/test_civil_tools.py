@@ -199,10 +199,12 @@ def test_plane_volume_persistence_load_and_edit_invalidation(tools, store):
     built = _plane(tools, a=0.1, b=0.2, c=1, doc_id="doc")
     assert built["point_count"] == 4 and built["triangle_count"] == 2
     result = _call(tools, "civil_surface_analyze", kind="volume_to_elevation", surface_id="eg", elevation=0, doc_id="doc")
-    # Integral over [0,10]^2: 100*(1+.1*5+.2*5)=250 m³ above datum.
-    assert result["fill_m3"] == pytest.approx(250) and result["cut_m3"] == pytest.approx(0)
+    # Integral over [0,10]^2: 100*(1+.1*5+.2*5)=250 m³ of ground above the elevation, to be cut.
+    assert result["cut_m3"] == pytest.approx(250) and result["fill_m3"] == pytest.approx(0)
     expected = copy.deepcopy(store.study())
-    assert expected["results"]["earthwork"]["volume_to_elevation:eg"]["fill_m3"] == pytest.approx(250)
+    assert expected["results"]["earthwork"]["volume_to_elevation:eg"]["cut_m3"] == pytest.approx(250)
+    items = {r["item"]: r["quantity"] for r in _call(tools, "civil_quantities")["items"]}
+    assert items["earthwork_cut"] == pytest.approx(250) and not items.get("earthwork_fill")
     cc.SITES.clear()
     cc.ACTIVE.update(name=None)
     loaded = _call(tools, "civil_load", doc_id="doc", detail=True)
@@ -234,7 +236,7 @@ def test_surface_volume_runs_coexist_and_stage_storage_matches_constant_plane(to
     second = _call(tools, "civil_surface_analyze", kind="stage_storage", surface_id="eg",
                    polygon=[[0, 0], [10, 0], [10, 10], [0, 10]], stages=[0, 1, 2, 3], doc_id="doc")
     assert [row[1] for row in second["stage_storage"]] == pytest.approx([0, 0, 100, 200])
-    assert set(store.study()["results"]["earthwork"]) == {"volume:eg:bottom", "stage_storage:eg"}
+    assert set(store.study()["results"]["earthwork"]) == {"volume:eg:bottom", "stage_storage:eg", "result_revision"}
     qto = _call(tools, "civil_quantities")
     assert [r["quantity"] for r in qto["items"] if r["item"] == "earthwork_fill"] == pytest.approx([100])
 
@@ -484,3 +486,14 @@ def test_gis_merge_rejects_incompatible_crs_without_changing_target(tools, tmp_p
     assert refusal["reason"] == "crs_mismatch"
     summary = _call(tools, "civil_site_summary")
     assert summary["crs"]["horizontal"] == "EPSG:26916" and summary["counts"]["gravity_networks"] == 0
+
+
+def test_quantities_refuse_an_elevation_volume_saved_with_the_old_signs(tools, store):
+    _new(tools, doc_id="doc")
+    _plane(tools, c=1, doc_id="doc")
+    _call(tools, "civil_surface_analyze", kind="volume_to_elevation", surface_id="eg", elevation=0, doc_id="doc")
+    del cc.resolve_site(None)["results"]["earthwork"]["volume_to_elevation:eg"]["result_revision"]
+    assert json.loads(tools["civil_quantities"]())["reason"] == "stale_civil_result"
+    # Revision 3 predates the 6-minute storm tables.
+    cc.resolve_site(None)["results"]["earthwork"]["volume_to_elevation:eg"]["result_revision"] = 3
+    assert json.loads(tools["civil_quantities"]())["reason"] == "stale_civil_result"

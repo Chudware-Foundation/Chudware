@@ -120,7 +120,6 @@ struct Settings {
     char reasoningEffort[16] = "";  // Empty uses the runtime default.
     char baseUrl[256] = "http://localhost:1234/v1";
     bool vision = true;
-    bool offlineMode = false;    // C35: local-only mode — refuse any non-loopback provider (ITAR)
     // PreferenceMode 0=Off 1=Option 2=Encourage 3=Require. Serialized as
     // task_list_preference / advisor_preference strings.
     // Gates whether the agent publishes the live task list rendered by the copilot Task list panel.
@@ -194,8 +193,8 @@ struct Settings {
     // Serialized as "disabled_providers".
     std::set<std::string> disabledProviders;
 
-    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". "redact" sends AI
-    // requests only to a model on this computer; "local_only" is the same as offlineMode.
+    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". Both of the
+    // others send AI requests only to a model on this computer; the app writes "redact".
     char complianceMode[16] = "off";
 
     // ---- Experimental AI features (Settings → Experimental) -> config.json "experimental" ----
@@ -1014,6 +1013,9 @@ struct AppState {
         // doc from a DELIBERATE mid-session New Part/Assembly is NOT a starter, so it always survives.
         bool        isStarter = false;
         std::string path;           // last saved file path ("" = never saved)
+        // Set while this document has not yet been saved over `path`, a file another document
+        // wrote: that file's ui::fileStampText, so a save refuses if the file changed since.
+        std::string takenOverStamp;
         // Project folder that was active (convProjectDir) when this tab was first opened. Scopes
         // never-saved agent docs in the AI workspace; a saved doc is scoped by `path` instead.
         std::string projectDir;
@@ -1263,7 +1265,8 @@ struct AppState {
     // discarding the doc, so an un-adopted AI doc the agent abandoned survives to the daemon's
     // GC/retire tier (recoverable) rather than being purged. A manual X-click leaves
     // detachOnly=false (explicit user intent to discard the mirror).
-    void closeDocTab(int idx, bool detachOnly);
+    // engineClosed: the engine already closed the document, so only the tab goes.
+    void closeDocTab(int idx, bool detachOnly, bool engineClosed = false);
     void closeDocTab(int idx) { closeDocTab(idx, false); }
     // Discard any disposable blank "starter" tab(s) — the launch example doc the user never touched
     // (isStarter && !dirty && no saved path) — EXCEPT the tab at keepIdx. Called when a real file is
@@ -1845,8 +1848,12 @@ struct AppState {
     ui::SimManager*  fallbackSimManager = nullptr;  // owned by run_gui; used when no CAD doc is active
     bool colormapOn = false;           // result colormap toggle (mirrors renderer state)
     bool docMeshHasScalar = false;     // the loaded overlay carries a per-vertex scalar
+    std::vector<std::string> docMeshFields;  // names of the loaded overlay's scalar fields
     bool docMeshHasDisp = false;       // the loaded overlay carries a displacement field
     float dispScaleHint = 1.0f;        // suggested deform multiplier from the last overlay
+    std::string legendNote;            // extra legend lines for the active scalar ("" = none)
+    std::string legendLineNote;        // what the colours of the flow lines mean, set every frame
+    bool legendMaxOpen = false;        // the top value means "or more" (a capped safety factor)
     std::string legendTitle, legendUnits;  // legend widget labels for the active scalar
     bool legendOn = false;             // draw the viewport legend overlay
     float legendMin = 0.0f, legendMax = 1.0f;

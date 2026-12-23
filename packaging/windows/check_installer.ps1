@@ -265,12 +265,16 @@ Get-Installed | Stop-Process -Force
 Start-Sleep -Seconds 5
 
 # Build a part, run a flow solver and more through the installed programs, as the same person.
-$smoke = Join-Path $stage 'smoke_sidecars.py'
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\smoke_sidecars.py') -Destination $smoke
-$smokeLog = Join-Path $stage 'smoke.txt'
-$code = Wait-Command "`"$((Get-Command python).Source)`" `"$smoke`" --payload `"$appDir`" > `"$smokeLog`" 2>&1" 30
-Get-Content -LiteralPath $smokeLog | Out-Host
-if ($code -ne 0) { $failures.Add("The installed programs failed their checks (code $code)") }
+# Then start the copilot again and again, with a chat every time.
+$smokeLogs = foreach ($name in 'smoke_sidecars', 'smoke_copilot') {
+  $smoke = Join-Path $stage "$name.py"
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\$name.py") -Destination $smoke
+  $smokeLog = Join-Path $stage "$name.txt"
+  $code = Wait-Command "`"$((Get-Command python).Source)`" `"$smoke`" --payload `"$appDir`" > `"$smokeLog`" 2>&1" 30
+  Get-Content -LiteralPath $smokeLog | Out-Host
+  if ($code -ne 0) { $failures.Add("The installed programs failed $name.py (code $code)") }
+  $smokeLog
+}
 
 Get-Installed | Stop-Process -Force
 if ($isMsi) { $code = Wait-Command "msiexec /x `"$package`" /qn /norestart" 15 }
@@ -279,7 +283,7 @@ if ($code -notin 0, 3010) { $failures.Add("Uninstalling stopped with code $code"
 for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath $app); $i++) { Start-Sleep -Seconds 2 }
 if (Test-Path -LiteralPath $app) { $failures.Add('Uninstalling left the app behind') }
 
-foreach ($file in $log, $smokeLog, $environmentFile, $engineLog) {
+foreach ($file in @($log, $environmentFile, $engineLog) + $smokeLogs) {
   if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $Out -Force }
 }
 if ($failures.Count) { throw ($failures -join "`n") }

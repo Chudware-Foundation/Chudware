@@ -12,6 +12,7 @@
 #define _CRT_RAND_S
 #endif
 #include "doc/stepplus.h"
+#include "doc/foreign_shapes.h"
 #include "util/portable_ref.h"
 #include "doc/formats.h"
 
@@ -259,6 +260,8 @@ std::string provenance_mac(const json& manifest) {
     return oh.finish_hex();
 }
 
+}  // namespace
+
 // On Windows the system provider can accelerate the large geometry payloads
 // even on CPUs without SHA instructions. Open it only for a substantial member,
 // and use the portable implementation on any provider failure.
@@ -290,9 +293,46 @@ std::string cache_member_sha256(const std::string& bytes) {
     return util::sha256_hex(bytes);
 }
 
+namespace {
+
 json cache_manifest(const std::string& doc_hash) {
     return {{"engine", stepplus_cache_engine_key()}, {"doc_hash", doc_hash},
             {"members", json::object()}};
+}
+
+// The signature covers the whole document, including geometry that arrived in somebody else's
+// file and was saved here again. List the embedded blobs this computer did write, so that a
+// later read knows which ones those are.
+void list_local_geometry(json& manifest, const json& doc) {
+    const auto blobs = embedded_geometry(doc);
+    if (blobs.empty()) return;
+    json local = json::array();
+    for (const std::string* blob : blobs) {
+        std::string digest = cache_member_sha256(*blob);
+        if (embedded_geometry_trusted(digest)) local.push_back(std::move(digest));
+    }
+    manifest["local_geometry"] = std::move(local);
+}
+
+// `manifest` is signed here and is for `doc`.
+void trust_listed_geometry(const json& manifest, const json& doc) {
+    const auto listed = manifest.find("local_geometry");
+    if (listed != manifest.end()) {
+        for (const json& digest : *listed) trust_embedded_geometry(digest.get<std::string>());
+        return;
+    }
+    // Saved here before the list existed.
+    for (const std::string* blob : embedded_geometry(doc))
+        trust_embedded_geometry(cache_member_sha256(*blob));
+}
+
+bool signed_here(const json& envelope) {
+    const std::string actual = envelope.at("mac").get<std::string>();
+    const std::string expected = provenance_mac(envelope.at("manifest"));
+    if (actual.size() != expected.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < actual.size(); ++i) diff |= actual[i] ^ expected[i];
+    return diff == 0;
 }
 
 std::string sign_manifest(const json& manifest) {
@@ -306,7 +346,9 @@ std::string sign_manifest(const json& manifest) {
 // written into the shared file: opening never rewrites a file another key signed, so it
 // stays byte-identical in the repository, and later reads of it use this machine's own
 // signed members. The directory is named by the MAC, under the local key, of the file's
-// signed manifest, so a changed file (another build, another document) maps elsewhere.
+// signed manifest, so a changed file (another build, another document) maps elsewhere. The 2
+// leaves behind builds from before the manifest listed its local geometry: they would vouch for
+// the other computer's.
 constexpr const char* kLocalBuildMembers[] = {"cache.json", "cache.aicm", "cache.brep",
                                               "cache.ckpt", "cache.provenance"};
 constexpr std::size_t kLocalBuildLimit = 64;
@@ -314,7 +356,7 @@ constexpr std::uintmax_t kLocalBuildBytes = 2ull * 1024ull * 1024ull * 1024ull;
 
 std::filesystem::path local_build_dir(const json& foreign_manifest) {
     return provenance_state_dir() / "cache-local" /
-           provenance_mac(json{{"local_for", foreign_manifest}});
+           provenance_mac(json{{"local_build_2_for", foreign_manifest}});
 }
 
 // The manifest of a well-formed provenance envelope that another key signed, else null.
@@ -743,9 +785,12 @@ bool stepplus_cache_verified(const json& doc,
         if (envelope.value("schema", std::string()) != "chudware-cache-provenance/1") return false;
         const json expected_identity = cache_manifest(util::sha256_hex(editable_document_json(doc)));
         const auto& manifest = envelope.at("manifest");
+        if (manifest.at("doc_hash") != expected_identity["doc_hash"] || !signed_here(envelope))
+            return false;
+        // The document's own geometry stays ours when another engine version built the caches.
+        trust_listed_geometry(manifest, doc);
         if (!manifest.at("engine").is_string() ||
             !stepplus_cache_engine_matches(manifest.at("engine").get<std::string>()) ||
-            manifest.at("doc_hash") != expected_identity["doc_hash"] ||
             !manifest.at("members").is_object()) return false;
         // Bounded readers can omit unrelated members. Authenticate the complete signed
         // manifest, then check each admitted/consumed payload independently.
@@ -756,14 +801,8 @@ bool stepplus_cache_verified(const json& doc,
             if (manifest.at("members").at(name) != cache_member_sha256(bytes)) return false;
             ++checked;
         }
-        if (checked == 0 || (component_only &&
-            (!entries.count("cache.json") || !entries.count("cache.brep")))) return false;
-        const std::string actual = envelope.at("mac").get<std::string>();
-        const std::string expected = provenance_mac(manifest);
-        if (actual.size() != expected.size()) return false;
-        unsigned char diff = 0;
-        for (size_t i = 0; i < actual.size(); ++i) diff |= actual[i] ^ expected[i];
-        return diff == 0;
+        return checked != 0 && (!component_only ||
+                                (entries.count("cache.json") && entries.count("cache.brep")));
     } catch (...) { return false; }
 }
 
@@ -932,6 +971,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     // compatible; the cache is display-only + hash-gated, so the skipped zip CRC is fine.
     // cache.ckpt (CBOR + BinTools build checkpoints) follows the same rule.
     json manifest = cache_manifest(util::sha256_hex(document));
+    if (owns_geometry_step) list_local_geometry(manifest, doc);
     for (const auto& [name, data] : extra) {
         if (owns_geometry_step && name == "cache.provenance") continue;
         if (is_known_entry(name, owns_geometry_step)) continue;
@@ -2253,6 +2293,7 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
             const json authored = json::parse(doc_bytes);
             if (stepplus_doc_hash(authored) != doc_hash) return refuse("document_changed");
             manifest["doc_hash"] = util::sha256_hex(editable_document_json(authored));
+            list_local_geometry(manifest, authored);
         } catch (const std::exception&) {
             return refuse("not_a_container");
         }

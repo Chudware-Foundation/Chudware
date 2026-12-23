@@ -20,20 +20,25 @@ _SQRT3 = math.sqrt(3.0)
 
 # ISO 261 coarse-pitch series (mm) — bundled first-party so a bare "M8" resolves.
 _METRIC_COARSE = {
-    1.6: 0.35, 2.0: 0.40, 2.5: 0.45, 3.0: 0.50, 4.0: 0.70, 5.0: 0.80, 6.0: 1.00,
-    8.0: 1.25, 10.0: 1.50, 12.0: 1.75, 14.0: 2.00, 16.0: 2.00, 20.0: 2.50, 24.0: 3.00,
-    30.0: 3.50, 36.0: 4.00,
+    1.0: 0.25, 1.2: 0.25, 1.4: 0.30, 1.6: 0.35, 1.8: 0.35, 2.0: 0.40, 2.2: 0.45,
+    2.5: 0.45, 3.0: 0.50, 3.5: 0.60, 4.0: 0.70, 4.5: 0.75, 5.0: 0.80, 6.0: 1.00, 7.0: 1.00,
+    8.0: 1.25, 9.0: 1.25, 10.0: 1.50, 11.0: 1.50, 12.0: 1.75, 14.0: 2.00, 16.0: 2.00,
+    18.0: 2.50, 20.0: 2.50, 22.0: 2.50, 24.0: 3.00, 27.0: 3.00, 30.0: 3.50, 33.0: 3.50,
+    36.0: 4.00, 39.0: 4.00, 42.0: 4.50, 45.0: 4.50, 48.0: 5.00, 52.0: 5.00, 56.0: 5.50,
+    60.0: 5.50, 64.0: 6.00,
 }
 # Unified coarse (UNC) TPI by nominal major diameter (in). #n sizes -> 0.060 + n*0.013.
 _UNC_TPI = {
     0.0730: 64, 0.0860: 56, 0.0990: 48, 0.1120: 40, 0.1250: 40, 0.1380: 32,
     0.1640: 32, 0.1900: 24, 0.2160: 24, 0.2500: 20, 0.3125: 18, 0.3750: 16, 0.4375: 14,
-    0.5000: 13, 0.6250: 11, 0.7500: 10, 0.8750: 9, 1.0000: 8,
+    0.5000: 13, 0.5625: 12, 0.6250: 11, 0.7500: 10, 0.8750: 9, 1.0000: 8, 1.1250: 7,
+    1.2500: 7, 1.3750: 6, 1.5000: 6, 1.7500: 5, 2.0000: 4.5,
 }
 _UNF_TPI = {
-    0.0600: 80, 0.0730: 72, 0.0860: 64, 0.0990: 56, 0.1120: 48,
-    0.1250: 44, 0.1380: 40, 0.1640: 36, 0.1900: 32, 0.2160: 28, 0.2500: 28, 0.3125: 24,
-    0.3750: 24, 0.4375: 20, 0.5000: 20, 0.6250: 18, 0.7500: 16, 1.0000: 12,
+    0.0600: 80, 0.0730: 72, 0.0860: 64, 0.0990: 56, 0.1120: 48, 0.1250: 44, 0.1380: 40,
+    0.1640: 36, 0.1900: 32, 0.2160: 28, 0.2500: 28, 0.3125: 24, 0.3750: 24, 0.4375: 20,
+    0.5000: 20, 0.5625: 18, 0.6250: 18, 0.7500: 16, 0.8750: 14, 1.0000: 12, 1.1250: 12,
+    1.2500: 12, 1.3750: 12, 1.5000: 12,
 }
 # Numbered machine-screw sizes -> major diameter (in): D = 0.060 + 0.013*number.
 _NUM_SIZE_IN = {n: round(0.060 + 0.013 * n, 4) for n in range(0, 13)}
@@ -67,9 +72,12 @@ def _inch_spec(major_in: float, tpi: float) -> dict:
             "thread_angle_deg": 60}
 
 
-_METRIC_RE = re.compile(r"^m\s*([0-9]+(?:\.[0-9]+)?)\s*(?:[x×]\s*([0-9]+(?:\.[0-9]+)?))?$")
-_INCH_RE = re.compile(r"^(#?\d+(?:\.\d+)?|\d+/\d+)\s*-\s*(\d+)\s*(unc|unf|un)?$")
-_INCH_BARE_RE = re.compile(r"^(#\d+|\d+/\d+)\s*(unc|unf)?$")
+_METRIC_RE = re.compile(r"^m([0-9]+(?:\.[0-9]+)?)(?:[x×-]([0-9]*\.?[0-9]+))?$")
+_SIZE = r"(#\d+|\d+-\d+/\d+|\d+/\d+|\d*\.?\d+)"
+_INCH_RE = re.compile(rf"^{_SIZE}-(\d+(?:\.\d+)?)(unc|unf|unef|un)?$")
+_INCH_BARE_RE = re.compile(rf"^{_SIZE}-?(unc|unf)?$")
+# A trailing tolerance class (6H, 6g, 5g6g, 2A, 3B) does not change the basic size.
+_CLASS_RE = re.compile(r"-?(?:[3-9][egh](?:[3-9][egh])?|(?<=[cnf-])[123][ab])$")
 
 
 def _parse_inch_size(tok: str) -> Optional[float]:
@@ -80,9 +88,10 @@ def _parse_inch_size(tok: str) -> Optional[float]:
         except ValueError:
             return None
     if "/" in tok:
-        a, b = tok.split("/")
+        whole, _, frac = tok.rpartition("-")
+        a, b = frac.split("/")
         try:
-            return float(a) / float(b)
+            return float(whole or 0) + float(a) / float(b)
         except (ValueError, ZeroDivisionError):
             return None
     try:
@@ -105,7 +114,9 @@ def thread_spec(designation: str) -> dict:
     if not designation or not str(designation).strip():
         return fail("bad_query", "Provide a thread designation, e.g. 'M8x1.25' or '1/4-20 UNC'.")
     raw = str(designation).strip()
-    s = raw.lower().replace(" ", "")
+    s = raw.lower().replace('"', "").replace("\u201d", "").replace("no.", "#")
+    s = re.sub(r"(?<=\d)\s+(?=\d+/\d)", "-", s).replace(" ", "").replace("##", "#")
+    s = _CLASS_RE.sub("", s)
 
     m = _METRIC_RE.match(s)
     if m:
@@ -114,6 +125,12 @@ def thread_spec(designation: str) -> dict:
         if pitch is None:
             return fail("not_found",
                         f"No coarse pitch bundled for M{major:g}; give an explicit pitch, e.g. M{major:g}x1.5.")
+        coarse = _nearest(_METRIC_COARSE, major)
+        if major <= 0 or not 0 < pitch <= (1.25 * coarse if coarse else 0.2 * major):
+            return fail("bad_query",
+                        f"{raw!r}: {pitch:g} mm is not a pitch for M{major:g}"
+                        + (f", whose coarse pitch is {coarse:g} mm" if coarse else "")
+                        + ". Give the pitch after the x, not the screw length.")
         spec = _metric_spec(major, pitch)
         ans = (f"{raw}: pitch dia {spec['pitch_diameter_mm']} mm, minor dia "
                f"{spec['minor_diameter_mm']} mm, tensile stress area "
@@ -144,7 +161,9 @@ def thread_spec(designation: str) -> dict:
             table = _UNF_TPI if mb.group(2) == "unf" else _UNC_TPI
             if major_in is not None:
                 tpi = _nearest(table, major_in, tol=0.0015)
-    if major_in is not None and tpi:
+    if major_in and tpi:
+        if 1.0 / tpi > 0.25 * major_in:
+            return fail("bad_query", f"{raw!r}: {tpi:g} threads per inch is too coarse for a {major_in:g} in screw.")
         spec = _inch_spec(major_in, tpi)
         ans = (f"{raw}: pitch dia {spec['pitch_diameter_in']} in, minor dia "
                f"{spec['minor_diameter_in']} in, tensile stress area "

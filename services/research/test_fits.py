@@ -374,6 +374,102 @@ class TestFitCalc:
         assert result["source"]["kind"] == "table"
 
 
+# ──────────────────────────────────── every size and letter against the standard ─────
+
+# Read by eye from the scanned pages of ISO 286-1:1988 (Tables 1, 2 and 3), published as IS 919-1:1993 at
+# https://law.resource.org/pub/in/bis/S01/is.919.1.1993.pdf . Not copied from fits.py. In micrometres.
+_STD_GRADES = """
+3 3 4 6 10 14 25 40 60 100 | 6 4 5 8 12 18 30 48 75 120 | 10 4 6 9 15 22 36 58 90 150
+18 5 8 11 18 27 43 70 110 180 | 30 6 9 13 21 33 52 84 130 210 | 50 7 11 16 25 39 62 100 160 250
+80 8 13 19 30 46 74 120 190 300 | 120 10 15 22 35 54 87 140 220 350 | 180 12 18 25 40 63 100 160 250 400
+250 14 20 29 46 72 115 185 290 460 | 315 16 23 32 52 81 130 210 320 520 | 400 18 25 36 57 89 140 230 360 570
+500 20 27 40 63 97 155 250 400 630"""
+# Upper size limit, then upper deviation of shafts d e f g and lower deviation of j5/j6, j7, k4-k7, m, n, p.
+_STD_MAIN = """
+3 20 14 6 2 -2 -4 0 2 4 6 | 6 30 20 10 4 -2 -4 1 4 8 12 | 10 40 25 13 5 -2 -5 1 6 10 15
+18 50 32 16 6 -3 -6 1 7 12 18 | 30 65 40 20 7 -4 -8 2 8 15 22 | 50 80 50 25 9 -5 -10 2 9 17 26
+80 100 60 30 10 -7 -12 2 11 20 32 | 120 120 72 36 12 -9 -15 3 13 23 37 | 180 145 85 43 14 -11 -18 3 15 27 43
+250 170 100 50 15 -13 -21 4 17 31 50 | 315 190 110 56 17 -16 -26 4 20 34 56
+400 210 125 62 18 -18 -28 4 21 37 62 | 500 230 135 68 20 -20 -32 5 23 40 68"""
+# Upper size limit, then a b c (upper) and r s t u v x y z za zb zc (lower) of shafts; "." is an empty cell.
+_STD_FINE = """
+3 270 140 60 10 14 . 18 . 20 . 26 32 40 60 | 6 270 140 70 15 19 . 23 . 28 . 35 42 50 80
+10 280 150 80 19 23 . 28 . 34 . 42 52 67 97 | 14 290 150 95 23 28 . 33 . 40 . 50 64 90 130
+18 290 150 95 23 28 . 33 39 45 . 60 77 108 150 | 24 300 160 110 28 35 . 41 47 54 63 73 98 136 188
+30 300 160 110 28 35 41 48 55 64 75 88 118 160 218 | 40 310 170 120 34 43 48 60 68 80 94 112 148 200 274
+50 320 180 130 34 43 54 70 81 97 114 136 180 242 325 | 65 340 190 140 41 53 66 87 102 122 144 172 226 300 405
+80 360 200 150 43 59 75 102 120 146 174 210 274 360 480 | 100 380 220 170 51 71 91 124 146 178 214 258 335 445 585
+120 410 240 180 54 79 104 144 172 210 254 310 400 525 690 | 140 460 260 200 63 92 122 170 202 248 300 365 470 620 800
+160 520 280 210 65 100 134 190 228 280 340 415 535 700 900 | 180 580 310 230 68 108 146 210 252 310 380 465 600 780 1000
+200 660 340 240 77 122 166 236 284 350 425 520 670 880 1150 | 225 740 380 260 80 130 180 258 310 385 470 575 740 960 1250
+250 820 420 280 84 140 196 284 340 425 520 640 820 1050 1350 | 280 920 480 300 94 158 218 315 385 475 580 710 920 1200 1550
+315 1050 540 330 98 170 240 350 425 525 650 790 1000 1300 1700 | 355 1200 600 360 108 190 268 390 475 590 730 900 1150 1500 1900
+400 1350 680 400 114 208 294 435 530 660 820 1000 1300 1650 2100
+450 1500 760 440 126 232 330 490 595 740 920 1100 1450 1850 2400
+500 1650 840 480 132 252 360 540 660 820 1000 1250 1600 2100 2600"""
+# Upper size limit, J6 J7 J8 (upper deviation), then the correction for grades 5 to 8 (IT5 up to IT8).
+_STD_HOLES = """
+3 2 4 6 0 0 0 0 | 6 5 6 10 1 3 4 6 | 10 5 8 12 2 3 6 7 | 18 6 10 15 3 3 7 9 | 30 8 12 20 3 4 8 12
+50 10 14 24 4 5 9 14 | 80 13 18 28 5 6 11 16 | 120 16 22 34 5 7 13 19 | 180 18 26 41 6 7 15 23
+250 22 30 47 6 9 17 26 | 315 25 36 55 7 9 20 29 | 400 29 39 60 7 11 21 32 | 500 33 43 66 7 13 23 34"""
+
+
+def _std(text):
+    rows = [r.split() for line in text.strip().splitlines() for r in line.split("|")]
+    return {int(r[0]): [None if v == "." else int(v) for v in r[1:]] for r in rows}
+
+
+class TestAgainstTheStandard:
+    """Both limits of every letter and grade 5 to 12, at the top and just above the bottom of each size step."""
+
+    def _check(self, size, grade, letter, lower, upper):
+        got = tolerance_band(size, str(grade), letter, "hole" if letter[0].isupper() else "shaft")
+        assert got["ok"], (size, letter, grade, got)
+        assert [got["answer"]["lower_mm"], got["answer"]["upper_mm"]] == pytest.approx(
+            [lower / 1000, upper / 1000], abs=1e-9), (size, letter, grade)
+
+    def test_shafts_and_holes(self):
+        grades, main, fine, holes = map(_std, (_STD_GRADES, _STD_MAIN, _STD_FINE, _STD_HOLES))
+        previous = 1.0
+        for top, steps in fine.items():
+            wide = next(t for t in grades if top <= t)
+            for size in (previous + 0.01, float(top)):
+                for grade in range(5, 13):
+                    it = grades[wide][grade - 4]
+                    fixed = dict(zip("defg", main[wide][:4])) | dict(zip("abc", steps[:3])) | {"h": 0}
+                    for letter, gap in fixed.items():
+                        self._check(size, grade, letter, -gap - it, -gap)
+                        self._check(size, grade, letter.upper(), gap, gap + it)
+                    k, m, n, p = main[wide][6:]
+                    tight = {"m": m, "n": n, "p": p} | dict(zip(
+                        ("r", "s", "t", "u", "v", "x", "y", "z", "za", "zb", "zc"), steps[3:]))
+                    tight["k"] = k if grade <= 7 else 0
+                    for letter, low in tight.items():
+                        if low is None:
+                            continue
+                        self._check(size, grade, letter, low, low + it)
+                        # Table 3: K, M, N up to grade 8 and P to ZC up to grade 7 get the correction;
+                        # above that K is 0 and N is 0 except in the smallest step.
+                        if letter in ("k", "m", "n"):
+                            top_dev = -(k if letter == "k" else low)
+                            if grade <= 8:
+                                top_dev += holes[wide][3 + grade - 5]
+                            elif letter == "k" or (letter == "n" and top > 3):
+                                top_dev = 0
+                        else:
+                            top_dev = -low + (holes[wide][3 + grade - 5] if grade <= 7 else 0)
+                        if letter == "m" and grade == 6 and wide == 315:
+                            top_dev = -9  # footnote 4
+                        self._check(size, grade, letter.upper(), top_dev - it, top_dev)
+                    if grade in (5, 6, 7):
+                        low = main[wide][5 if grade == 7 else 4]
+                        self._check(size, grade, "j", low, low + it)
+                    if grade in (6, 7, 8):
+                        up = holes[wide][grade - 6]
+                        self._check(size, grade, "J", up - it, up)
+            previous = top
+
+
 class TestAgentSheets:
     """The fit tables the copilot reads must be the ones fit_calc gives."""
 
@@ -394,6 +490,15 @@ class TestAgentSheets:
                     assert fit_calc(size, fit[1])["answer"]["clearance"] == pytest.approx(want, abs=1e-9), (name, line)
                     seen += 1
         assert seen == 36
+
+    def test_clearance_holes(self):
+        import re
+        from pathlib import Path
+        text = (Path(__file__).parents[1] / "agent/advisor/context_packs/fastener_pattern.md").read_text(encoding="utf-8")
+        rows = re.findall(r"- M(\d+): +clearance ([\d.]+) mm", text)
+        assert len(rows) == 7
+        for size, hole in rows:
+            assert iso273_clearance_hole(int(size))["diameter_mm"] == float(hole)
 
 
 # ──────────────────────────────────────────────────── recommend_fit tests ─────
@@ -416,6 +521,16 @@ class TestRecommendFit:
         # any bearing recommendation should include clearance or transition
         characters = [r["character"] for r in result["answer"]]
         assert any(c in ("clearance", "transition_to_press") for c in characters)
+
+    def test_bearing_seats_name_one_part_only(self):
+        # A bearing ring is not an H7 hole or an h6 shaft, so a pair would give the wrong fit.
+        for text in ("bearing inner ring", "bearing outer ring"):
+            classes = recommend_fit(text)["answer"][0]["recommended_classes"]
+            assert not any("/" in c for c in classes)
+        assert recommend_fit("bearing outer ring")["answer"][0]["recommended_classes"][0] == "H7"
+
+    def test_quoted_clearance_is_fit_calc_at_a_named_size(self):
+        assert recommend_fit("sliding")["answer"][0]["clearance_mm_at_25_mm"] == {"H7/g6": [0.007, 0.041]}
 
     def test_unknown_keyword_degrades(self):
         result = recommend_fit("xyzzy_nonexistent")

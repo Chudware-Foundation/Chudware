@@ -556,6 +556,16 @@ def _resolve_study_material(
                 used.add("cp_j_kgk")
         if assumptions is not None:
             assumptions.extend(item for item in inferred if item["property"] in used)
+        laminate = "laminate" in str(mat.get("constitutive_model", ""))
+        if laminate and assumptions is not None and mat.get("conductivity_w_mk") is not None:
+            assumptions.append({"property": "conductivity_w_mk", "value": mat["conductivity_w_mk"],
+                                "source": "caller",
+                                "note": "used as the same in every direction; a laminate's is not"})
+        if mat.get("conductivity_w_mk") is None:
+            raise ValueError(
+                f"Material {mat.get('name') or raw!r} has no recorded thermal conductivity. Pass conductivity_w_mk"
+                + (": a laminate conducts far better along its fibers than through its thickness, so use the "
+                   "supplier's value for the direction the heat flows." if laminate else "."))
     else:
         mat = _resolve_material(raw)
 
@@ -1965,7 +1975,7 @@ def _build_contact_study(
     interfaces: Optional[dict] = None,
     penalty_scale: float = 1.0,
     bond_gap_mm: Optional[float] = None,
-    closed_fit: bool = True,
+    closed_fit: bool = False,
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
@@ -1990,6 +2000,8 @@ def _build_contact_study(
         closed_fit_gap_mm = _finite_float(closed_fit_gap_mm, "closed_fit_gap_mm")
         if closed_fit_gap_mm < 0:
             raise ValueError("closed_fit_gap_mm must be non-negative")
+        if not closed_fit:
+            raise ValueError("closed_fit_gap_mm only applies with closed_fit=True")
     penalty_scale = _finite_float(penalty_scale, "penalty_scale")
     if penalty_scale <= 0.0:
         raise ValueError("penalty_scale must be finite and > 0")
@@ -2485,8 +2497,8 @@ def _collect_static(
     # is read as a computed margin.
     if values["min_fos"] >= _FOS_CAP:
         out["fos_note"] = (
-            f"min_fos is reported at the solver's saturation cap ({_FOS_CAP}); "
-            "the true margin is at least that, not exactly that."
+            f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
+            '"15 or more", never as exactly 15.'
         )
     if not sid:
         # _persist_study is best-effort and swallows its own errors; reporting a flat True
@@ -4578,7 +4590,7 @@ def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
 
 
 def _save_composite_vtu(result: dict, path: str) -> None:
-    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    """Keep discontinuous ply fields on tetrahedra and cohesive samples on vertex cells."""
     import tempfile
     from pathlib import Path
 
@@ -4588,9 +4600,9 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     nodes, solids = result["nodes"], result["elements"]
     samples = result.get("interface_points", [])
     n, m = len(solids), len(samples)
-    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    cells = np.vstack([[len(e["nodes"]), *e["nodes"]] for e in solids]).ravel()
     vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
-    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    types = np.repeat([pv.CellType.QUADRATIC_TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
     points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
     grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
     grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
@@ -4661,6 +4673,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[list[dict]] = None,
         load_factors: Optional[list[float]] = None,
         delta_t_c: float = 0.0,
+        stress_free_c: Optional[float] = None,
+        service_c: Optional[float] = None,
         custom_cards: Optional[dict] = None,
         doc_id: Optional[str] = None,
         skin_faces: Optional[list[str]] = None,
@@ -4682,6 +4696,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        For a cured laminate give stress_free_c (near the cure temperature) and service_c: the cure
+        stress stays fixed while the loads grow. delta_t_c instead scales with load_factors.
+        ok=false with code mesh_not_converged names in raise what to increase. Report failure.safety_factor with
+        mesh_error_pct and not_checked: below_checked_limits is not a pass.
         The solve runs in its own process. A run longer than the reply budget returns a
         job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """
@@ -4711,7 +4729,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 source = {"kind": "inline"}
             study = {"mesh": mesh, "plies": plies, "reference": reference, "constraints": constraints,
                      "loads": loads, "interfaces": interfaces, "load_factors": load_factors,
-                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
+                     "delta_t_c": delta_t_c or None, "stress_free_c": stress_free_c, "service_c": service_c,
+                     "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
             payload = {"method": "sim_run_composite",
                        "params": {"study": {k: v for k, v in study.items() if v is not None}}}
             meta = {"analysis": _COMPOSITE_KIND, "geometry": source, "vtu_path": vtu_path,
@@ -6119,8 +6138,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
         not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        requires OpenFOAM — installed by Chudware's setup, or on Linux the user's own (sourced env /
+        system install / user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)
@@ -7051,7 +7070,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         penalty_scale: float = 1.0,
         bond_gap_mm: Optional[float] = None,
-        closed_fit: bool = True,
+        closed_fit: bool = False,
         closed_fit_gap_mm: Optional[float] = None,
         bolts: Optional[list] = None,
         bolt_friction: Optional[float] = None,
@@ -7131,12 +7150,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    interfaces on a contact run and limits only bonded pairs (zero means
                    touching); when omitted, use the measured pair gap within max_gap_mm.
                    It does not widen the clearance-contact search.
-        closed_fit : default True: CAD-measured gaps below closed_fit_gap_mm
-                   (default one quarter of the measured interface element size) are
-                   initially closed, still compression-only and free tangentially.
-                   This does NOT resolve the clearance: resolution.mode="closed_fit"
-                   discloses the conformal-fit upper-bound pressure distribution.
-                   False preserves the clearance-resolved model and its refusals.
+        closed_fit : default False: the clearance measured on the CAD faces stays open,
+                   so a loose pin moves and tilts in it as the real one does. True starts
+                   gaps below closed_fit_gap_mm (default one quarter of the measured
+                   interface element size) closed, still compression-only and free
+                   tangentially. That leaves out the clearance and the tilt within it:
+                   movement and peak stress can both be far too low, even for a tight
+                   fit. resolution.mode="closed_fit" says it was used.
         closed_fit_gap_mm : optional non-negative closure threshold in mm. Gaps
                    without an analytic CAD measurement are never idealized.
         mesh_size_mm : explicit BACKGROUND element size in mm; omitted uses the medium
@@ -7271,6 +7291,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
+        contact.edge_force_fraction is the share of the contact force on sharp edges. Above
+        0.75 (a loose pin tilting in its hole) a contact_edge_peak warning says the peak
+        stress and min_fos are not converged figures; quote
+        summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
         unmatched declared pairs; inspect these to verify the intended mixed load path.
         contact_area_mm2 is the summed TRIBUTARY area of the pairs that carried load
