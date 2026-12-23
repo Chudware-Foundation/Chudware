@@ -359,3 +359,13 @@ Optional fields below are additive; absent means the stated default.
   accuracy is unknown.
 - **Cost:** a price entry that would price both `pipe_length_plan` and `pipe_length_3d` of one pipe is
   refused with `double_counted_length`.
+
+## Amendment 2026-12-22: 6-minute SCS storm tables (append-only)
+
+- **SCS storms** use the USDA 6-minute tables for Types I, IA, II and III. This replaces the 30-minute
+  tables and the "up to 47 %" warning of the amendment above.
+- `runoff_hydrograph` states the measured band of the peak against the TR-55 graphical method, or that the
+  case has no check (Tc outside 0.1 to 10 h, initial loss over half the rain, peak rate factor not 484).
+- With an SCS `kind`, a rainfall step over both 360 s and Tc/4 is refused with `storm_step_too_coarse`
+  (`max_dt_s`), and depths that do not follow the table with `storm_table_mismatch`.
+- `result_revision` is 4. Results stored before are refused with `stale_civil_result`.
