@@ -733,11 +733,13 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     double start = first;  // of the stretch being followed
     double at = looks.front().at;
     bool seen = look(looks.front()), sure = true;  // whether `start` is exact
-    // A line that shows for less than a sample between ends that are not exact is the meshes
-    // disagreeing.
+    struct Stretch {
+        double from, to;
+        bool seen, exact;  // whether both ends are
+    };
+    std::vector<Stretch> stretches;
     const auto finish = [&](double end, bool exact) {
-        if (!seen || (end - start < step && !(sure && exact)))
-            status.Hide(start, first_tolerance, end, last_tolerance, Standard_False, Standard_False);
+        stretches.push_back({start, end, seen, sure && exact});
         start = end;
         sure = exact;
     };
@@ -802,6 +804,14 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
         at = next;
     }
     finish(last, true);
+    for (Stretch& stretch : stretches) {
+        // Beside an outline that it does not cross, a line can lie too near for the facets to tell.
+        stretch.seen = sight.visible_exactly(0.5 * (stretch.from + stretch.to), nullptr, nullptr);
+        // One that shows for less than a sample between ends that are not exact is the meshes
+        // disagreeing.
+        if (!stretch.seen || (stretch.to - stretch.from < step && !stretch.exact))
+            status.Hide(stretch.from, first_tolerance, stretch.to, last_tolerance, Standard_False, Standard_False);
+    }
 }
 
 // How many triangle sides of a face's mesh border on nothing: neither on another triangle
