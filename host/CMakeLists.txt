@@ -1354,7 +1354,9 @@ if(CHUDWARE_ENABLE_CEF)
   add_dependencies(test_cef_sandbox chudware_cef_helper)
   add_test(NAME test_cef_sandbox COMMAND "${CMAKE_BINARY_DIR}/bin/cef_sandbox_test${CMAKE_EXECUTABLE_SUFFIX}"
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
-  set_tests_properties(test_cef_sandbox PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+  add_test(NAME test_cef_blocked COMMAND "${CMAKE_BINARY_DIR}/bin/cef_sandbox_test${CMAKE_EXECUTABLE_SUFFIX}" --blocked
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+  set_tests_properties(test_cef_sandbox test_cef_blocked PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
 # --- end browser sandbox ---
 

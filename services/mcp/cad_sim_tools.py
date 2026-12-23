@@ -7358,7 +7358,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
            resolution:{...}, held_by_contact_only:[component ids held ONLY by contact],
-           contact_carries_load, load_path:{applied_n, carried_n, fraction, note},
+           contact_carries_load, load_path:{applied_n, carried_n, fraction,
+           unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
@@ -7389,7 +7390,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         selection rule above). If a body IS held only by contact and the interface
         still takes less than half of what is applied to it, the study is REFUSED:
         a converged solve that routes the load elsewhere answers a different
-        question. load_path.note carries the diagnosis in both cases and is empty
+        question. It is REFUSED too when the body is free to slide: contact here is frictionless
+        and pushes along its normals only, and what those pushes leave unbalanced has
+        nothing holding it. unsupported_fraction is that share of the load (refused above
+        0.10, warned above 0.05) and unsupported_along_load the part along the load itself
+        (0.01 and 0.005). The warning starts with contact_unheld and sets
+        plausibility.flag "suspect". Press the body onto the faces it rests on, raise
+        max_gap_mm to reach the face it moves toward, or model what really holds it:
+        bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
         exactly when the interface is the load path.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart

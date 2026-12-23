@@ -42,6 +42,7 @@ public:
     bool active() const override;
     bool starting() const override;
     const std::string& lastError() const override;
+    bool sandboxed() const override;
     // CEF renders in-process — it has no worker-side embed to attach to, so the
     // panel opens the current wizard site's URL via open() instead of attach().
     bool usesWorkerEmbed() const override;

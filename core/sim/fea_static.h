@@ -386,7 +386,10 @@ struct FeaContactReport {
 
 struct FeaContactOptions {
     int max_iterations = 25;
-    double tangential_stabilization = 1e-4;
+    // At 1e-4 it held up to 0.8 % of the load of a sound pin on a coarse mesh, close to the
+    // 2.4 % left over on a plate pushed off its pin. The first falls with this value, the
+    // second does not, so a small value is what tells a held part from a loose one.
+    double tangential_stabilization = 1e-5;
     // Where the active set STARTS: the widest initial gap (mm) a candidate may have
     // and still begin the loop ACTIVE. Negative (the default) means the loop has no
     // seat rule of its own and every candidate starts active.
