@@ -77,10 +77,24 @@ truncation is by whole entries, never mid-entry.
 MCP: `ledger_get(run_id, section?, budget_tokens?)`, `ledger_note(run_id, kind, payload)`.
 
 In the app's chat the ledger belongs to the chat (`chat_ledger_id`), not to one message's
-`run_id`: later messages, helpers and mission steps share it, whatever `run_id` the call names.
-Naming another chat's ledger of the same project reads it; nothing writes to it. The first
-message of a new chat carries the project's latest notes unless project memory is off, and the
-notes of deleted chats are left out.
+`run_id`: later messages, helpers and mission steps share it. Naming another chat's ledger of the
+same project reads it; nothing writes to it. Any other `run_id` is ignored, and the result says so
+(`run_id_ignored`).
+
+The first message of a new chat carries up to 2,000 characters of the project's notes, newest
+first and marked as data that can be out of date, unless project memory is off. The notes of
+deleted chats are left out.
+
+Notes stay with the project folder they were written in, whatever its path:
+
+- A renamed or moved folder keeps them. A copy starts without notes, and so does a new folder
+  where an old one was, or one moved to another drive.
+- A chat that goes on in another project starts a new ledger there. The first one stays with the
+  first project. The same holds for a chat that began without a project.
+- Where the file system gives a folder no lasting identity, a chat keeps its own notes and new
+  chats are not told about them.
+
+Several processes may write to one ledger: `ledger.lock` next to it lets one in at a time.
 
 ## §3 Advisory block (`aicad.advisory/1`)
 
