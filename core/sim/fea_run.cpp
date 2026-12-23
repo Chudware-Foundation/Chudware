@@ -66,6 +66,7 @@
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Vec.hxx>
 
 #include "sim/engine_build_id.h"
 #include "sim/fea_bolts.h"
@@ -3255,7 +3256,9 @@ json cad_contact_preflight(const json& study) {
         std::vector<std::vector<CadPreflightFace>> bodies;
         std::vector<Bnd_Box> body_bounds;
         std::vector<double> samples;
-        std::vector<int> sample_body;
+        std::vector<int> sample_body, sample_face;
+        std::vector<gp_Vec> sample_normal;
+        int face_index = 0;
         for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
             const int body = static_cast<int>(bodies.size());
             bodies.emplace_back();
@@ -3278,12 +3281,17 @@ json cad_contact_preflight(const json& study) {
                         const double v = v0 + (v1 - v0) * j / 8.0;
                         BRepClass_FaceClassifier classifier(face.face, gp_Pnt2d(u, v), 1e-7);
                         if (classifier.State() != TopAbs_IN && classifier.State() != TopAbs_ON) continue;
-                        const auto p = surface.Value(u, v);
+                        gp_Pnt p;
+                        gp_Vec du, dv;
+                        surface.D1(u, v, p, du, dv);
                         samples.insert(samples.end(), {p.X(), p.Y(), p.Z()});
                         sample_body.push_back(body);
+                        sample_face.push_back(face_index);
+                        sample_normal.push_back(du.Crossed(dv));
                     }
                 }
                 bodies.back().push_back(std::move(face));
+                ++face_index;
             }
         }
         const int count = static_cast<int>(bodies.size());
@@ -3364,10 +3372,49 @@ json cad_contact_preflight(const json& study) {
             }
         }
         report_progress("contact.selector_preflight", 0);
-        auto selected_bodies = [&](const json& selector) {
+        // A face that only shares an edge with the selected one lies within its tolerance
+        // there. It is selected when it faces the same way and more than a line of it matches.
+        auto selected_bodies = [&](auto&& self, const json& selector) -> std::set<int> {
             std::set<int> selected;
-            for (int node : faceset_membership(selector, samples))
-                selected.insert(sample_body[node]);
+            if (selector.contains("facesets")) {
+                for (const auto& child : selector["facesets"]) {
+                    const auto child_bodies = self(self, child);
+                    selected.insert(child_bodies.begin(), child_bodies.end());
+                }
+                return selected;
+            }
+            FacesetSurface curved;
+            FacesetPlane plane;
+            const bool has_surface = faceset_surface(selector, curved);
+            const bool has_plane = !has_surface && faceset_plane(selector, plane);
+            std::map<int, std::vector<int>> by_face;
+            for (int node : faceset_membership(selector, samples)) {
+                const double* p = &samples[static_cast<std::size_t>(node) * 3];
+                double want[3] = {plane.normal[0], plane.normal[1], plane.normal[2]};
+                if (has_surface && !faceset_surface_normal(curved, p, want)) continue;
+                const gp_Vec& n = sample_normal[node];
+                if ((has_surface || has_plane) &&
+                    std::abs(n.X() * want[0] + n.Y() * want[1] + n.Z() * want[2]) <
+                        0.5 * n.Magnitude()) continue;
+                by_face[sample_face[node]].push_back(node);
+            }
+            const auto point = [&](int node) {
+                const double* p = &samples[static_cast<std::size_t>(node) * 3];
+                return gp_Pnt(p[0], p[1], p[2]);
+            };
+            for (const auto& [face, nodes] : by_face) {
+                gp_Vec line;
+                double width = 0.0;
+                for (int node : nodes) {
+                    const gp_Vec to(point(nodes.front()), point(node));
+                    if (to.Magnitude() > line.Magnitude()) line = to;
+                }
+                for (int node : nodes)
+                    width = std::max(width, line.Crossed(gp_Vec(point(nodes.front()), point(node)))
+                                                .Magnitude());
+                if (width > 1e-6 * line.SquareMagnitude() && width > 1e-9)
+                    selected.insert(sample_body[nodes.front()]);
+            }
             return selected;
         };
         // The samples above can PROVE a selector spans two bodies, but cannot
@@ -3425,7 +3472,7 @@ json cad_contact_preflight(const json& study) {
         };
         if (study.contains("fixtures")) for (std::size_t i = 0; i < study["fixtures"].size(); ++i) {
             const auto& fixture = study["fixtures"][i];
-            const auto selected = selected_bodies(fixture);
+            const auto selected = selected_bodies(selected_bodies, fixture);
             if (selected.empty()) return nullptr;
             if (auto out = span(selected, selector_label(fixture, "fixtures", i), "fixture"); !out.is_null())
                 return out;
@@ -3436,7 +3483,7 @@ json cad_contact_preflight(const json& study) {
             const auto& load = study["loads"][i];
             const auto& faces = load.value("faces", json::object());
             const auto selected = possible_bodies(possible_bodies, faces);
-            if (auto out = span(selected_bodies(faces), selector_label(faces, "loads", i), "load"); !out.is_null())
+            if (auto out = span(selected_bodies(selected_bodies, faces), selector_label(faces, "loads", i), "load"); !out.is_null())
                 return out;
             if (selected.size() != 1 || load.value("type", "force") != "force" || remote_force(load) ||
                 !load.contains("vector") || !load["vector"].is_array() || load["vector"].size() != 3) {
