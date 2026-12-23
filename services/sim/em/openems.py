@@ -273,16 +273,20 @@ class Case:
                          "--exact-endcriteria"], cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                         stderr=subprocess.STDOUT, env=_environment(),
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    atexit.register(solver.kill)  # a run handed to a background job must not outlive us
+                    def stop():
+                        solver.kill()
+                        solver.wait()
+
+                    atexit.register(stop)  # a run handed to a background job must not outlive us
+                    out.close()  # Windows cannot delete the folder while the log is open here
                     progress = getattr(_caller, "progress", {})
                     progress["solver_pid"] = solver.pid
                     try:
                         code = solver.wait(timeout_s)
                     finally:
                         progress.pop("solver_pid", None)
-                        solver.kill()
-                        solver.wait()
-                        atexit.unregister(solver.kill)
+                        stop()
+                        atexit.unregister(stop)
                 except subprocess.TimeoutExpired:
                     raise OpenEmsError(f"openEMS did not finish {self.cells / 1e6:.1f} million cells "
                                        f"in {timeout_s:.0f} s") from None

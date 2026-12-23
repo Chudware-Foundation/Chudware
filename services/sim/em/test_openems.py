@@ -261,7 +261,8 @@ while not (progress and pid.exists() and pid.read_text().strip()):
     time.sleep(0.02)
 """
     subprocess.run([sys.executable, "-c", code, str(solver)], check=True, timeout=30,
-                   cwd=Path(__file__).resolve().parents[3])
+                   cwd=Path(__file__).resolve().parents[3], env={**os.environ, "TMPDIR": str(tmp_path)})
+    assert not list(tmp_path.glob("chudware_em_*"))
     pid = int((tmp_path / "pid").read_text())
     with pytest.raises(ProcessLookupError):
         for _ in range(100):  # the system needs a moment to clear a killed process away

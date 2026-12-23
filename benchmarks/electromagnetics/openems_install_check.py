@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -59,7 +60,6 @@ def iris(path: Path, opening: float = 12.0, thick: float = 2.0, z: float = 20.0)
 
 def alive(pid: int) -> bool:
     if os.name == "nt":
-        import subprocess
         listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
         return str(pid) in listed
     try:
@@ -99,41 +99,45 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--use-installed", action="store_true")
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--profile", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="chudware_openems_", ignore_cleanup_errors=True) as folder:
-        if not args.use_installed:
-            os.environ["APPDATA"] = folder
-            os.environ.pop("CHUDWARE_OPENEMS", None)
-            from services.installer import tool_setup
-            pinned = [tool for tool in tool_setup.catalogue() if tool["name"] == "openems"]
-            if not pinned:
-                print("Chudware's setup has no openEMS for this system; try --use-installed")
-                return 2
-            print("installed into", tool_setup.install(pinned[0]))
-            tool_setup.expose()
-        from services.mcp import cad_common
-        from services.sim.em import openems
+    if not args.profile:  # Windows keeps files in use until the process that used them has ended
+        with tempfile.TemporaryDirectory(prefix="chudware_openems_", ignore_cleanup_errors=True) as folder:
+            return subprocess.call([sys.executable, __file__, *sys.argv[1:], "--profile", folder])
+    folder = args.profile
+    if not args.use_installed:
+        os.environ["APPDATA"] = folder
+        os.environ.pop("CHUDWARE_OPENEMS", None)
+        from services.installer import tool_setup
+        pinned = [tool for tool in tool_setup.catalogue() if tool["name"] == "openems"]
+        if not pinned:
+            print("Chudware's setup has no openEMS for this system; try --use-installed")
+            return 2
+        print("installed into", tool_setup.install(pinned[0]))
+        tool_setup.expose()
+    from services.mcp import cad_common
+    from services.sim.em import openems
 
-        print("program", openems.find(), openems.status()["version"])
-        cad_common._SYNC_SOLVE_BUDGET_S = 1800.0
-        found, seen = tools(), {}
-        for kind in ("patch", "monopole"):
-            begun = time.monotonic()
-            seen[kind] = json.loads(found["ecad_antenna_analyze"](kind=kind))["fullwave"]
-            print(f"{kind}: {time.monotonic() - begun:.0f} s")
-        reply = json.loads(found["em_driven"](
-            standard="WR-90", length_mm=42.0, f_start_ghz=8.0, f_stop_ghz=12.0, n_freq=41, detail=True,
-            geometry=json.dumps({"stl_path": iris(Path(folder) / "iris.stl")})))
-        seen["iris"] = {"s21": abs(complex(*reply["s21"][20]))} if reply.get("s21") else reply
-        good = True
-        for case, wanted in LINUX.items():
-            for key, (linux, allowed) in wanted.items():
-                value = seen[case].get(key)
-                fits = value is not None and abs(value - linux) <= allowed
-                good &= fits
-                print(f"{case:9}{key:18}here {value}  expected {linux} +/- {allowed}  "
-                      f"{'recorded' if args.record else 'ok' if fits else 'DIFFERENT: ' + str(seen[case])[:300]}")
-        return 0 if (cancelled(found) and good) or args.record else 1
+    print("program", openems.find(), openems.status()["version"])
+    cad_common._SYNC_SOLVE_BUDGET_S = 1800.0
+    found, seen = tools(), {}
+    for kind in ("patch", "monopole"):
+        begun = time.monotonic()
+        seen[kind] = json.loads(found["ecad_antenna_analyze"](kind=kind))["fullwave"]
+        print(f"{kind}: {time.monotonic() - begun:.0f} s")
+    reply = json.loads(found["em_driven"](
+        standard="WR-90", length_mm=42.0, f_start_ghz=8.0, f_stop_ghz=12.0, n_freq=41, detail=True,
+        geometry=json.dumps({"stl_path": iris(Path(folder) / "iris.stl")})))
+    seen["iris"] = {"s21": abs(complex(*reply["s21"][20]))} if reply.get("s21") else reply
+    good = True
+    for case, wanted in LINUX.items():
+        for key, (linux, allowed) in wanted.items():
+            value = seen[case].get(key)
+            fits = value is not None and abs(value - linux) <= allowed
+            good &= fits
+            print(f"{case:9}{key:18}here {value}  expected {linux} +/- {allowed}  "
+                  f"{'recorded' if args.record else 'ok' if fits else 'DIFFERENT: ' + str(seen[case])[:300]}")
+    return 0 if (cancelled(found) and good) or args.record else 1
 
 
 if __name__ == "__main__":
