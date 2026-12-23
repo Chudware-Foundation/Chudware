@@ -76,6 +76,52 @@ def test_deadline_refuses_and_preserves_warning_context(tmp_path):
     assert time.monotonic()-start<3
 
 
+END = '; prusaslicer_config = end'
+
+
+@pytest.mark.parametrize('code,said,ending,kept', [
+    (0xC0000409, 'Slicing result exported to x', END, True),    # Windows, closing down
+    (-6, 'Slicing result exported to x', END, True),            # the same on Linux
+    (0xC0000409, '90 => Exporting G-code to x', END, False),    # not reported as finished
+    (0xC0000409, 'Slicing result exported to x', 'G1 X1', False),  # cut short
+    (1, 'Slicing result exported to x', END, False),            # an error, not a crash
+    (-1, '', END, False),                                       # stopped by us
+])
+def test_only_a_provably_finished_file_survives_a_crash(tmp_path, monkeypatch, code, said, ending, kept):
+    def crashing(install, args, **_):
+        Path(args[args.index('--output')+1]).write_text(f'G28\n{ending}\n')
+        return prusaslicer.CliOutcome(False, code, said, '', [], [])
+    monkeypatch.setattr(prusaslicer, 'run_cli', crashing)
+    monkeypatch.setattr(prusaslicer, '_option_keys', lambda install: frozenset({'layer_height'}))
+    (tmp_path/'a.stl').write_text('solid')
+    result = slice_mesh(SlicerInstall('binary',('x',),'2.9.6',None,'env','crash'),
+                        mesh_paths=[tmp_path/'a.stl'],config={'layer_height':'0.2'},
+                        output_gcode=tmp_path/'a.gcode',work_dir=tmp_path/'work',center_xy=(0,0))
+    assert result.ok is kept, result.refusal
+    assert (tmp_path/'a.gcode').exists() is kept
+    assert kept or result.refusal.code == 'slicing_failed'
+
+
+def test_a_slice_over_the_limit_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(prusaslicer, 'run_cli', lambda *a, **k: prusaslicer.CliOutcome(
+        False, -1, '', 'slicer_timeout', [], []))
+    monkeypatch.setattr(prusaslicer, '_option_keys', lambda install: frozenset({'layer_height'}))
+    (tmp_path/'a.stl').write_text('solid')
+    result = slice_mesh(SlicerInstall('binary',('x',),'2.9.6',None,'env','slow'),
+                        mesh_paths=[tmp_path/'a.stl'],config={'layer_height':'0.2'},
+                        output_gcode=tmp_path/'a.gcode',work_dir=tmp_path/'work',center_xy=(0,0))
+    assert result.refusal.code == 'slicer_timeout'
+    assert 'longer than the limit of 600 seconds' in result.refusal.message
+
+
+def test_a_failed_options_query_is_asked_again(monkeypatch):
+    install = SlicerInstall('binary',('x',),'2.9.6',None,'env','options')
+    monkeypatch.setattr(prusaslicer, '_probe', lambda *a: (-1, ''))
+    assert prusaslicer._option_keys(install) == frozenset()
+    monkeypatch.setattr(prusaslicer, '_probe', lambda *a: (0, '--layer-height N'))
+    assert prusaslicer._option_keys(install) == {'layer_height'}
+
+
 @pytest.fixture
 def real_slicer():
     install = discover()
@@ -200,7 +246,7 @@ def test_real_vendor_slice_copies_and_review_project(real_slicer,tmp_path):
     work = directory_alias / 'work'
     work.mkdir()
     result = slice_mesh(real_slicer,mesh_paths=[mesh],config=config,output_gcode=directory_alias/'cube.gcode',work_dir=work,center_xy=profile.bed_center(),copies=2,export_3mf=directory_alias/'cube.3mf',timeout_s=30)
-    assert result.ok, result.stderr_tail
+    assert result.ok, result.refusal
     assert result.project_3mf.is_file()
     checked = verify_gcode(result.gcode_path,bed_polygon=profile.bed_polygon(),max_height_mm=profile.max_height(),material='PLA',nozzle_mm=.4,expect_nozzle_c=220,expect_bed_c=60)
     rows = {r['check']:r for r in checked['checks']}
@@ -230,7 +276,7 @@ def test_real_t_shape_support_warning(real_slicer,tmp_path):
     mesh = tmp_path/'unsupported_t.stl'
     trimesh.util.concatenate([stem,top]).export(mesh)
     result = slice_mesh(real_slicer,mesh_paths=[mesh],config={**profile.config,'support_material':'0'},output_gcode=tmp_path/'t.gcode',work_dir=tmp_path/'work',center_xy=profile.bed_center(),timeout_s=30)
-    assert result.ok,result.stderr_tail
+    assert result.ok,result.refusal
     assert any('supports' in warning.lower() for warning in result.warnings),result.stdout_tail
     checked = verify_gcode(result.gcode_path,material='PLA',nozzle_mm=.4)
     row = next(r for r in checked['checks'] if r['check']=='floating_extrusion')
