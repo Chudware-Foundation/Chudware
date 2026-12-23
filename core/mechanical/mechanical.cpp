@@ -63,6 +63,20 @@ DeepGrooveLoad deep_groove_load(double Fr, double Fa, double C0) {
     return {std::max(Fr, 0.56 * Fr + YY * Fa), 0.56, YY, ee};
 }
 
+SpurMesh spur_mesh(int pinion_teeth, int gear_teeth) {
+    // Lengths in modules, along the line of action. Contact past the point where that line touches a
+    // base circle is not involute any more: that is interference, and it carries no load properly.
+    const double phi = 20 * std::acos(-1.0) / 180, s = std::sin(phi), c = std::cos(phi);
+    const double line = (pinion_teeth + gear_teeth) / 2.0 * s;
+    const auto reach = [&](int z) {
+        const double tip = z / 2.0 + 1, base = z / 2.0 * c;
+        return std::min(std::sqrt(tip * tip - base * base), line);
+    };
+    const double m = static_cast<double>(gear_teeth) / pinion_teeth;
+    return {(reach(pinion_teeth) + reach(gear_teeth) - line) / (std::acos(-1.0) * c),
+            2 / ((1 + 2 * m) * s * s) * (m + std::sqrt(m * m + (1 + 2 * m) * s * s))};
+}
+
 json gear_check(const json& params) {
     const double Wt = req_num(params, "Wt");
     const double module = req_num(params, "module");
@@ -115,6 +129,31 @@ json gear_check(const json& params) {
     if (!sf_b_j.is_null() || !sf_c_j.is_null())
         notes.push_back("The allowable stresses must already carry the life, reliability and temperature factors "
                         "(Shigley Eq. 14-41, 14-42).");
+    double mate = 0;
+    json ratio, fewest;
+    if (opt_none_num(params, "mate_teeth", mate)) {
+        const double teeth = pitch_diameter / module;
+        const long z = std::lround(teeth);
+        if (mate != std::floor(mate) || mate < 1 || mate > 100000) throw MechError("mate_teeth must be a whole number of teeth.");
+        if (z < 1 || std::fabs(teeth - z) > 0.02 * teeth)
+            throw MechError("pitch_diameter / module is not a whole number of teeth, so the mesh cannot be checked.");
+        if (mate < z)
+            throw MechError("mate_teeth is less than the teeth of this gear. pitch_diameter must be that of the "
+                            "smaller gear, the pinion.");
+        const SpurMesh mesh = spur_mesh(static_cast<int>(z), static_cast<int>(mate));
+        ratio = mesh.contact_ratio;
+        fewest = mesh.min_pinion_teeth;
+        if (z < mesh.min_pinion_teeth)
+            notes.insert(notes.begin(), "Interference: standard 20 degree full-depth teeth dig into each other here. The pinion has " +
+                         std::to_string(z) + " teeth and needs " + std::to_string(static_cast<long>(std::ceil(mesh.min_pinion_teeth))) +
+                         " at this ratio, or profile-shifted teeth. The stresses below do not hold for this pair.");
+        else if (z < 17)
+            notes.push_back("Under 17 teeth a standard pinion cut with a rack or hob is undercut and weaker; J must allow for it.");
+    } else {
+        notes.push_back("Contact ratio, tooth interference and undercut are not checked. Give mate_teeth to check them "
+                        "for standard 20 degree full-depth teeth.");
+    }
+    notes.push_back("Not checked: scuffing, and the lubricant film. For helical teeth J, I and the transverse module must be helical values.");
     notes.push_back("This is one member of the pair. Run it again for the other gear with its own J and allowable stresses.");
 
     return {
@@ -124,6 +163,8 @@ json gear_check(const json& params) {
         {"SF_contact", sf_c_j},
         // Contact stress grows with the square root of the load: this one compares with SF_bending.
         {"SF_contact_load", sf_c_j.is_null() ? json() : json(std::pow(sf_c / sigma_c, 2))},
+        {"contact_ratio", ratio},
+        {"min_pinion_teeth", fewest},
         {"notes", notes},
         {"disclaimer", kDisclaimer},
     };

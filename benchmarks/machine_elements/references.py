@@ -58,6 +58,10 @@ def cases():
     r = calc("gear_pair", {"module_mm": IN / 8, "pinion_teeth": 16, "gear_teeth": 48, "face_width_mm": 1.5 * IN,
                            "speed_rpm": 1200, "torque_nm": "365 lbf-in"})
     yield "gear_pair", "tooth bending stress, MPa", "Shigley Ex. 14-1", 10 * KSI, step(r, "Tooth bending, pinion"), 1
+    soft = {"yield_mpa": 206, "ultimate_mpa": 379}
+    r = calc("gear_pair", {"module_mm": 4, "pinion_teeth": 16, "gear_teeth": 48, "face_width_mm": 44, "speed_rpm": 1500,
+                           "torque_nm": 40, "pinion_material": soft, "gear_material": soft})
+    yield "gear_pair", "tooth endurance strength / Kf, MPa", "Shigley 10th SI, Ex. 14-2", 273.3 / 1.42, step(r, "Endurance strength, pinion"), 2
     # Bearings
     r = cb.call("bearing_life", dict(C=50900, C0=24000, Fr=3500, Fa=1000, n_rpm=800))
     yield "bearing_life", "6308 equivalent load, N", "JTEKT examples 1-3", 3780, r["P_equiv_N"], 1.5

@@ -95,3 +95,7 @@ friction_needed_n, friction_available_n, slip_safety_factor`; null where not app
 - `fatigue` takes `loading` (`bending`, the default, or `axial`). `bearing_select` limits the axial load
   to C0/4 in the 60 series and in bores up to 12 mm, C0/2 otherwise.
 - `gear_pair` adds the check `wear` for steel gears; other materials say that wear is not checked.
+- `gear_pair` adds the checks `pinion_fatigue` and `gear_fatigue` for each steel gear (endurance strength of the
+  tooth, Shigley Ex. 14-2) beside `pinion_bending` and `gear_bending`, which compare with yield strength; the
+  results `contact_ratio` and `fewest_pinion_teeth`; and the failing check `interference` when standard 20 degree
+  teeth dig into each other. `gear_check` takes `mate_teeth` and returns `contact_ratio` and `min_pinion_teeth`.

@@ -139,6 +139,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         Cp: float = 191.0,
         allowable_bending_stress: Optional[float] = None,
         allowable_contact_stress: Optional[float] = None,
+        mate_teeth: Optional[int] = None,
     ) -> str:
         """AGMA spur-gear tooth bending and contact (pitting) stress check.
 
@@ -163,9 +164,13 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
             Cp: Elastic coefficient, MPa^0.5 (default 191.0 = steel/steel, Shigley's Table 14-8).
             allowable_bending_stress: S_t (MPa) -- optional. Required for SF_bending.
             allowable_contact_stress: S_c (MPa) -- optional. Required for SF_contact.
+            mate_teeth: Teeth of the larger gear -- optional. Adds contact_ratio and
+                min_pinion_teeth (fewer and the teeth interfere) for standard 20 degree
+                full-depth teeth; without it notes say the mesh is not checked.
 
         Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact,
-        SF_contact_load, notes, disclaimer}. SF values are null when allowable stresses are not
+        SF_contact_load, contact_ratio, min_pinion_teeth, notes, disclaimer}. Read notes: they
+        name interference and what is not checked (scuffing, lubricant film). SF values are null when allowable stresses are not
         supplied. SF_contact compares stresses; SF_contact_load, its square, is the margin on load
         and is the one to compare with SF_bending.
 
@@ -184,6 +189,7 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                 "Ko": Ko, "Kv": Kv, "Ks": Ks, "Km": Km, "KB": KB, "Cf": Cf, "Cp": Cp,
                 "allowable_bending_stress": allowable_bending_stress,
                 "allowable_contact_stress": allowable_contact_stress,
+                "mate_teeth": mate_teeth,
             }))
         except Exception as e:
             return _err(e)

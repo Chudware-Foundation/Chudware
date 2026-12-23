@@ -377,6 +377,23 @@ double lewis(int n) {  // form factor Y, 20° full depth (Shigley Table 14-2)
     return .480;
 }
 
+// Bending strength of a steel tooth loaded once per turn, for endless turns, already divided by the
+// notch effect of its root so it compares with the Lewis stress (Shigley Ex. 14-2).
+double tooth_endurance(const CalcMaterial& steel, int teeth, double module, double width, CalcReport& r, const char* title) {
+    const double Y = lewis(teeth), l = 2.25 * module, t = std::sqrt(4 * l * 1.5 * Y * module);
+    double ka = 1, kb = 1;
+    const double Se = endurance(steel.ultimate, 0.808 * std::sqrt(width * t), "machined", "50", &ka, &kb, nullptr);
+    // A tooth bends one way only: with the Gerber line that allows 1.66 times the reversed stress.
+    const double base = std::min(700.0, 0.5 * steel.ultimate), q = base / steel.ultimate;
+    const double kf = (std::sqrt(1 + 4 * q * q) - 1) / (q * q);
+    // Notch factor of a 20° tooth (Shigley Eq. 14-9), root radius from a 0.3 module cutter tip as in AGMA 908.
+    const double tip = 0.3 * module, deep = 1.25 * module - tip, root = tip + deep * deep / (teeth * module / 2 + deep);
+    const double Kf = 0.18 + std::pow(t / root, 0.156) * std::pow(t / l, 0.45);
+    r.step(title, "S = ka kb kf (0.5 Sut) / Kf", fmt(ka) + " x " + fmt(kb) + " x " + fmt(kf) + " x " + fmt(base) + " / " + fmt(Kf),
+           Se * kf / Kf, "MPa", "Shigley Ex. 14-2, Eq. 14-9");
+    return Se * kf / Kf;
+}
+
 json run_gears(const CalcInputs& in) {
     const double m = positive(in, "module_mm"), b = positive(in, "face_width_mm"), rpm = positive(in, "speed_rpm"), sf = in.num("safety_factor");
     const int z1 = in.integer("pinion_teeth"), z2 = in.integer("gear_teeth");
@@ -395,6 +412,9 @@ json run_gears(const CalcInputs& in) {
     // as in Shigley Fig. 14-5), with HB = Sut / 3.4. Good for 10 million turns at 99 % reliability.
     const bool steel = a.E > 150000 && g.E > 150000;
     const double pitting = 2.22 * std::min(a.ultimate, g.ultimate) / 3.4 + 200;
+    const SpurMesh mesh = spur_mesh(z1, z2);
+    const bool clash = z1 < mesh.min_pinion_teeth;
+    const std::string fewest = fmt(std::ceil(mesh.min_pinion_teeth));
     CalcReport r;
     r.result("ratio", "Speed ratio", ratio, ": 1", "");
     r.result("centre_distance_mm", "Centre distance", (d1 + d2) / 2, "mm", "length");
@@ -405,26 +425,39 @@ json run_gears(const CalcInputs& in) {
     r.result("tooth_force_n", "Force along the tooth path", Wt, "N", "force");
     r.result("separating_force_n", "Force pushing the shafts apart", Wt * std::tan(phi), "N", "force");
     r.result("contact_stress_mpa", "Tooth surface pressure", contact, "MPa", "stress");
+    r.result("contact_ratio", "Contact ratio", mesh.contact_ratio, "", "", "Tooth pairs touching at once, on average. 1.2 or more is wanted");
+    r.result("fewest_pinion_teeth", "Fewest small gear teeth", std::ceil(mesh.min_pinion_teeth), "", "", "Fewer at this ratio and the teeth dig into each other");
     r.step("Tooth force", "Wt = 2 T / d", "2 x " + fmt(T) + " / " + fmt(d1), Wt, "N", "Shigley Eq. 13-35");
     r.step("Speed effect", "Kv = (6.1 + V) / 6.1", "V = " + fmt(v) + " m/s", Kv, "", "Shigley Eq. 14-6b");
     r.step("Tooth bending, pinion", "σ = Kv Wt / (b m Y)", "Y = " + fmt(lewis(z1)), s1, "MPa", "Shigley Eq. 14-8");
     r.step("Tooth bending, gear", "σ = Kv Wt / (b m Y)", "Y = " + fmt(lewis(z2)), s2, "MPa", "Shigley Eq. 14-8");
     r.step("Surface pressure", "σc = Cp √(Kv Wt / (d b I))", "Cp = " + fmt(Cp) + ", I = " + fmt(I), contact, "MPa", "Shigley Eq. 14-16");
-    r.check("pinion_bending", "Pinion tooth breaking", s1, a.yield, "MPa", sf, "A tooth snapping off at its root.", "Use a larger module, a wider gear or a stronger material.");
-    r.check("gear_bending", "Gear tooth breaking", s2, g.yield, "MPa", sf, "A tooth snapping off at its root.", "Use a larger module, a wider gear or a stronger material.");
+    r.step("Contact ratio", "mp = (√(ra1² - rb1²) + √(ra2² - rb2²) - C sin φ) / (π m cos φ)", std::to_string(z1) + " and " + std::to_string(z2) + " teeth, 20°", mesh.contact_ratio, "", "Shigley 13-6");
+    r.step("Fewest pinion teeth", "z = 2 (R + √(R² + (1 + 2R) sin² φ)) / ((1 + 2R) sin² φ)", "R = " + fmt(ratio), mesh.min_pinion_teeth, "", "Shigley Eq. 13-11");
+    // Only when it fails: in a sound pair this count is no strength margin and must not read as the tightest one.
+    if (clash) r.check("interference", "Teeth digging into each other", mesh.min_pinion_teeth, z1, "teeth", 1.0, "Below this count the tips of the large gear cut into the roots of the small one.", "Use at least " + fewest + " teeth on the small gear at this ratio, or profile-shifted teeth.");
+    if (a.E > 150000) r.check("pinion_fatigue", "Pinion tooth breaking after many turns", s1, tooth_endurance(a, z1, m, b, r, "Endurance strength, pinion"), "MPa", sf, "Each turn bends the tooth once, until a crack at its root breaks it off.", "Use a larger module, a wider gear or a stronger steel.");
+    if (g.E > 150000) r.check("gear_fatigue", "Gear tooth breaking after many turns", s2, tooth_endurance(g, z2, m, b, r, "Endurance strength, gear"), "MPa", sf, "Each turn bends the tooth once, until a crack at its root breaks it off.", "Use a larger module, a wider gear or a stronger steel.");
+    r.check("pinion_bending", "Pinion tooth bent by one load", s1, a.yield, "MPa", sf, "The load itself bends the tooth for good. This compares with yield strength, not with fatigue.", "Use a larger module, a wider gear or a stronger material.");
+    r.check("gear_bending", "Gear tooth bent by one load", s2, g.yield, "MPa", sf, "The load itself bends the tooth for good. This compares with yield strength, not with fatigue.", "Use a larger module, a wider gear or a stronger material.");
     if (steel)
         r.check("wear", "Tooth surfaces pitting", contact, pitting, "MPa", 1.0, "Small craters that spread over the teeth after many turns.", "Harden the teeth, or use a larger module, a wider gear or a harder steel.", true);
     else
-        r.warn("Surface wear is not checked for this material, and it often decides the life of a gear pair. Compare the surface pressure with the maker's limit.");
-    if (z1 < 17) r.warn("Under 17 teeth, standard 20° teeth are undercut and weaker. Use 17 or more, or profile-shifted teeth.");
+        r.warn("Surface wear is checked only when both gears are steel, and tooth fatigue only for a steel gear. They often decide the life of a gear pair. Compare the surface pressure and the tooth bending with the maker's limits.");
+    if (z1 < 17 && !clash) r.warn("Under 17 teeth, standard 20° teeth cut with a hob or rack are undercut and weaker than shown. Use 17 or more, or profile-shifted teeth.");
     if (b < 8 * m || b > 16 * m) r.warn("The face width is usually 8 to 16 modules (" + fmt(8 * m) + " to " + fmt(16 * m) + " mm here).");
     if (v > 10) r.warn("At " + fmt(v, 3) + " m/s these need precision-ground or helical gears.");
     if (z1 > 1 && z2 % z1 == 0) r.advise("The same teeth always meet. One tooth more or less on the gear spreads the wear.");
     r.assume("First-pass Lewis check with 20° full-depth teeth cut to ordinary accuracy, one tooth pair carrying the load.");
     if (steel) r.assume("Pitting is judged for unhardened teeth, with hardness estimated from the steel's tensile strength. Case-hardened teeth carry about twice the surface pressure.");
+    if (a.E > 150000 || g.E > 150000) r.assume("Tooth fatigue is for machined steel teeth at average strength (half would survive exactly this limit), bent one way only. Teeth of an idler gear, or of a drive that reverses, stand about 1.7 times less.");
+    r.assume("Not checked: scuffing (surfaces welding and tearing at high speed or load) and the oil film. Helical gears are not covered.");
     r.assume("Uneven contact along the tooth, overload and tooth size effects are not included; they often raise the load by a third or more. Follow up with gear_check (AGMA).");
+    if (clash)
+        return r.finish("gear_pair", in, "These standard teeth dig into each other: the small gear needs at least " + fewest +
+                                             " teeth at this ratio, or profile-shifted teeth. Fix that first; the strength figures do not hold for this pair.");
     return r.finish("gear_pair", in, outcome(r, "Centre distance " + fmt((d1 + d2) / 2) + " mm, output " + fmt(rpm / ratio, 3) + " rpm at " + fmt(T * ratio / 1000, 3) + " N·m." +
-                                                (steel ? "" : " Surface wear is not checked.")));
+                                                (steel ? "" : " Surface wear is not checked, nor tooth fatigue of a gear that is not steel.")));
 }
 
 // ---- spring -------------------------------------------------------------------------------------

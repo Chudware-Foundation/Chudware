@@ -29,8 +29,8 @@ def test_factors_left_out_are_not_sent_as_numbers(monkeypatch):
 
 def test_gear_factors_left_out_are_not_sent_as_numbers(monkeypatch):
     gear_check, sent = _tool(monkeypatch, 'gear_check')
-    gear_check(Wt=500, module=2.5, face_width=25, pitch_diameter=60, J=.4, I=.12, Kv=1.3)
-    assert sent['Kv'] == 1.3
+    gear_check(Wt=500, module=2.5, face_width=25, pitch_diameter=60, J=.4, I=.12, Kv=1.3, mate_teeth=60)
+    assert sent['Kv'] == 1.3 and sent['mate_teeth'] == 60
     assert all(sent[k] is None for k in ('Ko', 'Ks', 'Km', 'KB', 'Cf'))
 
 

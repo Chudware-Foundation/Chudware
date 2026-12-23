@@ -160,7 +160,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "SF fields stay null until you pass the allowable stresses — "
             "supply S_t/S_c for a pass/fail read; take J/I from AGMA 908 "
-            "charts."
+            "charts. Give mate_teeth to check contact ratio and interference."
         ),
     },
     "hydraulic_add_component": {

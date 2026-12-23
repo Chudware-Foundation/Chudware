@@ -28,8 +28,17 @@ extern const char* const kDisclaimer;
 // allowable_bending_stress / allowable_contact_stress (null/absent -> SF null).
 // Returns {"sigma_bending_MPa","sigma_contact_MPa","SF_bending","SF_contact",
 // "SF_contact_load" (its square, the margin on load),"notes","disclaimer"} — raw doubles, unrounded.
+// With mate_teeth (teeth of the larger gear) it adds contact_ratio and min_pinion_teeth for standard
+// 20 degree full-depth teeth; the pinion's own count is pitch_diameter / module. Otherwise both are null.
 // Throws MechError on non-positive geometry/factors/load.
 json gear_check(const json& params);
+
+// Two standard 20 degree full-depth spur gears (addendum 1 module) in mesh, pinion_teeth <= gear_teeth.
+struct SpurMesh {
+    double contact_ratio;     // tooth pairs sharing the load on average, without the part lost to interference
+    double min_pinion_teeth;  // fewer at this ratio and the gear tips dig into the pinion (Shigley Eq. 13-11)
+};
+SpurMesh spur_mesh(int pinion_teeth, int gear_teeth);
 
 // bearing_life: ISO 281 L10 = (C/P)^p million revs; L10h = 1e6/(60*n)*L10.
 // Required: C, Fr. Optional: Fa (0), n_rpm (1000), bearing_type ("ball"|"roller"),

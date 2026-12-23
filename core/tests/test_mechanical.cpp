@@ -62,6 +62,48 @@ TEST_CASE("gear_check: Shigley Ex. 14-4 in SI") {
     CHECK_THROWS_WITH_AS(gear_check(in), doctest::Contains("reciprocal"), MechError);
 }
 
+TEST_CASE("spur_mesh: contact ratio and interference from the tooth geometry") {
+    const double phi = std::acos(-1.0) / 9;
+    for (const auto& [z1, z2] : {std::pair{20, 60}, {17, 52}, {18, 36}, {16, 101}, {30, 30}, {12, 60}, {12, 12}}) {
+        // Walk along the line of action and count what lies inside both tip circles and between the
+        // two points where it touches the base circles.
+        const double r1 = z1 / 2.0, r2 = z2 / 2.0, length = (r1 + r2) * std::sin(phi), step = 1e-5;
+        double used = 0;
+        for (double s = step / 2; s < length; s += step)
+            if (std::hypot(r1 * std::cos(phi), s) <= r1 + 1 && std::hypot(r2 * std::cos(phi), length - s) <= r2 + 1) used += step;
+        const SpurMesh mesh = spur_mesh(z1, z2);
+        CHECK(mesh.contact_ratio == doctest::Approx(used / (std::acos(-1.0) * std::cos(phi))).epsilon(1e-4));
+        // Interference: the gear's tip circle passes the point where the line touches the pinion's base circle.
+        CHECK((z1 < mesh.min_pinion_teeth) == (std::hypot(r2 * std::cos(phi), length) < r2 + 1));
+    }
+    // Largest gear for each pinion, the table in Shigley 13-7.
+    for (const auto& [pinion, gear] : {std::pair{13, 16}, {14, 26}, {15, 45}, {16, 101}, {17, 1309}}) {
+        CHECK(pinion >= spur_mesh(pinion, gear).min_pinion_teeth);
+        CHECK(pinion < spur_mesh(pinion, gear + 1).min_pinion_teeth);
+    }
+}
+
+TEST_CASE("gear_check: mate_teeth") {
+    json in = {{"Wt", 1000}, {"module", 3}, {"face_width", 30}, {"pitch_diameter", 42}, {"J", 0.3}, {"I", 0.1}};
+    const auto said = [](const json& r) { return r["notes"].dump(); };
+    json r = gear_check(in);
+    CHECK(r["contact_ratio"].is_null());
+    CHECK(said(r).find("interference and undercut are not checked") != std::string::npos);
+    CHECK(said(r).find("scuffing") != std::string::npos);
+    in["mate_teeth"] = 26;
+    r = gear_check(in);
+    CHECK(r["contact_ratio"].get<double>() > 1.4);
+    CHECK(said(r).find("Interference") == std::string::npos);
+    CHECK(said(r).find("undercut and weaker") != std::string::npos);
+    in["mate_teeth"] = 60;
+    CHECK(gear_check(in)["notes"][0].get<std::string>().find("needs 16 at this ratio") != std::string::npos);
+    in["mate_teeth"] = 10;
+    CHECK_THROWS_WITH_AS(gear_check(in), doctest::Contains("smaller gear"), MechError);
+    in["mate_teeth"] = 60;
+    in["pitch_diameter"] = 43.5;
+    CHECK_THROWS_WITH_AS(gear_check(in), doctest::Contains("whole number"), MechError);
+}
+
 TEST_CASE("gear_check: safety factors + validation") {
     const json r = gear_check(json::parse(R"({
         "Wt": 1000, "module": 4, "face_width": 50, "pitch_diameter": 100,

@@ -280,6 +280,32 @@ TEST_CASE("gears: Shigley Ex. 14-1") {
     CHECK(result(r, "output_speed_rpm") == 400);
 }
 
+TEST_CASE("gears: tooth fatigue and tooth shape") {
+    // Shigley 10th SI Ex. 14-2: module 4, 16 teeth, 44 mm face, Sut 379 MPa. Se = 273.3 MPa and
+    // Kf = 1.42 read from charts; the closed form for Kf gives 1.40.
+    const json soft = {{"yield_mpa", 206}, {"ultimate_mpa", 379}};
+    json in = {{"module_mm", 4}, {"pinion_teeth", 16}, {"gear_teeth", 48}, {"face_width_mm", 44}, {"speed_rpm", 1500},
+               {"torque_nm", 40}, {"pinion_material", soft}, {"gear_material", soft}};
+    json r = run("gear_pair", in);
+    CHECK(step(r, "Endurance strength, pinion") == Approx(273.3 / 1.42).epsilon(0.02));
+    CHECK(capacity(r, "pinion_fatigue") == Approx(step(r, "Endurance strength, pinion")));
+    CHECK(result(r, "fewest_pinion_teeth") == 15);
+    // Between the two limits: one turn does not bend the tooth, but many turns break it.
+    in["torque_nm"] = 40 * factor(r, "pinion_fatigue") * 1.02;
+    r = run("gear_pair", in);
+    CHECK(factor(r, "pinion_bending") > 1);
+    CHECK(factor(r, "pinion_fatigue") < 1);
+    CHECK(r["verdict"] == "fail");
+    // Too few teeth: said first, and never safe, however light the load.
+    in["torque_nm"] = 1;
+    in["pinion_teeth"] = 13;
+    r = run("gear_pair", in);
+    CHECK(r["verdict"] == "fail");
+    CHECK(r["headline"].get<std::string>().find("dig into each other: the small gear needs at least 16 teeth") != std::string::npos);
+    in["gear_teeth"] = 16;
+    CHECK(run("gear_pair", in)["verdict"] != "fail");
+}
+
 TEST_CASE("beam and column: closed forms") {
     const json steel = {{"yield_mpa", 250}, {"E_mpa", 200000}};
     const json beam = run("beam", {{"support", "cantilever_end"}, {"force_n", 1000}, {"length_mm", 500},

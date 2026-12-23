@@ -42,6 +42,8 @@ cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need f
     Supply allowable_bending_stress (S_t) and allowable_contact_stress (S_c)
     to get safety factors; omit for stress-only output. Read notes: factors left out count
     as 1, the best case. Compare SF_contact_load, not SF_contact, with SF_bending.
+    Give mate_teeth (the larger gear) for the contact ratio and a tooth interference check of
+    standard 20 degree teeth. Scuffing and the lubricant film are never checked.
 
   bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)
     ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.
