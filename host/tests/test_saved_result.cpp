@@ -2,13 +2,47 @@
 #include "ui/sim/saved_result.h"
 
 #include <cstdio>
+#include <fstream>
 
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "Failed: %s\n", #test); return 1; } } while (0)
 
 using nlohmann::json;
 namespace sr = ui::savedresult;
 
+// A study saved by 0.3.11 has a headline and no version; solving it again makes it current, and it
+// stays so when the document is saved and opened again.
+static int oldResults() {
+    json study = {{"type", "contact"}, {"result_summary", "Max von Mises 12 MPa"}, {"loads", json::array()}};
+    CHECK(sr::old(sr::version(study)));
+    CHECK(sr::old(sr::version({{"results", {{"dp_pa", 5.0}}}})));
+    CHECK(sr::old(sr::version({{"result_version", "1"}})));
+    CHECK(sr::old(sr::version(json())));
+    // Saving it unsolved keeps it old.
+    sr::setVersion(study, "Max von Mises 12 MPa", sr::version(study));
+    CHECK(sr::old(sr::version(json::parse(study.dump()))));
+    sr::setVersion(study, "Max von Mises 40 MPa", sr::kResultVersion);
+    CHECK(!sr::old(sr::version(json::parse(study.dump()))));
+    CHECK(!sr::old(sr::version({{"results", {{"result_version", sr::kResultVersion}}}})));
+    // What the released 0.3.11 app saved after solving a contact and an airflow study.
+    const json saved = json::parse(std::ifstream(CHUDWARE_OLD_STUDIES), nullptr, false);
+    CHECK(saved.is_array() && saved.size() == 2);
+    for (json one : saved) {
+        const std::string headline = one.value("result_summary", "");
+        CHECK(!headline.empty() && !sr::noResult(headline) && sr::old(sr::version(one)));
+        sr::erase(one);  // solved again, saved, opened again
+        one["result_summary"] = "Max von Mises 60 MPa";
+        sr::setVersion(one, "Max von Mises 60 MPa", sr::kResultVersion);
+        CHECK(!sr::old(sr::version(json::parse(one.dump()))));
+    }
+    // It is part of the result, not of the setup, and a failed run has none.
+    CHECK(sr::setup(study) == json({{"type", "contact"}, {"loads", json::array()}}));
+    sr::setVersion(study, "Run failed: no mesh", sr::kResultVersion);
+    CHECK(!study.contains("result_version"));
+    return 0;
+}
+
 int main() {
+    if (oldResults()) return 1;
     const std::vector<std::string> said{"mesh_shape: the mesh misses the part", "Load 0: scaled"};
     // Solve, save, reopen: the text comes back unchanged.
     json record{{"name", "Static 1"}, {"result_summary", "min FoS 2.1"}, {"loads", json::array()}};
@@ -57,9 +91,10 @@ int main() {
     after["speed_mps"] = 6.0;
     CHECK(sr::setup(after) != sr::setup(before));
     // A study solved elsewhere while it is open here brings its own headline and warnings.
-    CHECK(!sr::keepsOwn(false, ""));
-    CHECK(sr::keepsOwn(true, "Drag 0.3 N"));
-    CHECK(sr::keepsOwn(false, "Run failed: no answer"));
+    CHECK(!sr::keepsOwn(false, "", ""));
+    CHECK(!sr::keepsOwn(false, "Drag 0.3 N", "Drag 0.3 N"));
+    CHECK(sr::keepsOwn(true, "Drag 0.3 N", "Drag 0.3 N"));
+    CHECK(sr::keepsOwn(false, "Run failed: no answer", "Drag 0.3 N"));
     sr::setWarnings(flow, "Run failed: no answer", coarse, notes);
     CHECK(flow == json({{"type", "flow"}}));
     // Only a result that says it is a guide is marked as one: a stated error and neutral notes

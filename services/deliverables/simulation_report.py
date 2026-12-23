@@ -60,7 +60,8 @@ _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "
 _SKIP = {"driver_samples", "reduction_masked_keys", "reduction_unmasked_keys",
          "max_von_mises_reduction", "reynolds_note", "overlay_aicm", "lines_aicm", "ok", "result_summary", "artifacts", "runs", "last_job", "overlay", "fields",
          "frames", "trajectory", "passes", "modes", "freqs_hz", "drag_trace", "sweep_hz",
-         "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner"}
+         "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner",
+         "result_version"}
 
 
 def _label(key):

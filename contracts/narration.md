@@ -391,3 +391,16 @@ how far the drag can be trusted. `run_fea_fatigue` now returns and stores `warni
 (state them with any number below):", and a flow study's notes under "Solver notes (state any
 limit on accuracy with the numbers):". For a record the app saved without `results` it prints
 `result_summary` as "Last run in the app: ...".
+
+## Results of earlier solvers (2026-12-23)
+
+Every saved simulation result carries `result_version`, an integer that is raised when a solver
+change makes older numbers unsafe to rely on (`RESULT_VERSION` in `services/sim/result_version.py`,
+`kResultVersion` in `core/sim/result_version.h`). It stands beside `result_summary` or
+`results`, in each `runs` entry of a topology study, and inside `results` for an internal pipe
+flow saved by the app. A missing or lower number means that an earlier solver made the result;
+0.3.11 and older saved none. The app then shows "Solved with an earlier version of Chudware. Run it
+again before you rely on it." next to the number, `describe_results` prints it before the numbers,
+and `sim_report`, `sim_probe`, `fea_probe` and `fea_linearize` put it first in `warnings` when they
+read a saved study. Pipe networks, vessels, ducts, hydraulic circuits and site models hold formula
+results and are not versioned.
