@@ -551,8 +551,9 @@ def read_station(case_dir: str, name: str) -> np.ndarray:
 #: Measured error of the reported loss (benchmarks/pipe_flow/verify_pipe_flow.py openfoam), in % of it.
 STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
 ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
-# 90 degree bends: 26 % under Coffield on 14 cells; 12 % over Ito on 20, 13 % on 28 and 15 % when
-# extrapolated to a zero cell size.
+# 90 degree bends: 26 % under Coffield on 14 cells; 12 % over Ito on 20 and 13 % on 28, where the
+# run did not settle and its average was taken.  The rest is margin for the mesh: K changes from
+# mesh to mesh faster than second order explains, so no extrapolated value is claimed.
 BEND_ERROR_PCT = (-27.0, 16.0)
 AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
 #: Inlet Re compared with measurements, per shape (see checked_shape).
@@ -849,7 +850,8 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     tested = (0.99 * low_re <= reynolds <= 1.1 * high_re
               and roughness_mm / d_mm <= (0.0011 if straight else 0.0))
     band = BEND_ERROR_PCT if same_size(ends) else AREA_ERROR_PCT
-    model_pct = (max(map(abs, band)) if not straight else
+    # The band is relative to the reference; the error figure is relative to the reported loss.
+    model_pct = (max(100.0 * abs(1.0 / (1.0 + e / 100.0) - 1.0) for e in band) if not straight else
                  ROUGH_ERROR_PCT if roughness_mm > 0.0 else STRAIGHT_ERROR_PCT)
     if not tested:
         warnings.append("outside_checked_range")
@@ -865,7 +867,10 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             f"It was found between {-band[0]:.0f} % low and {band[1]:.0f} % "
             "high against published values. " +
             ("The two bend measurements themselves disagree: for a radius of 1.5 diameters "
-             "Coffield (1995) reads 42 % above Ito (1960) at Re 1e5 and 20 % at 1e6. "
+             "Coffield (1995) reads 42 % above Ito (1960, as printed in Crawford et al. 2007) at "
+             "Re 1e5. The finest mesh tried, 28 cells across, did not settle; its value in this "
+             "range is an average. A finer mesh does not test the wall functions; friction in the "
+             "straight pipe before the bend does, and reads 2.5 % under Colebrook. "
              if shape.startswith("bend") else "") + "Size a pump from the high end of the range.")
     if not converged:
         warnings.append("not_converged")
@@ -900,7 +905,7 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             "mesh_difference_pct": round(mesh_pct, 1),
             **({} if straight or not tested else {"fitting_loss_error_pct": list(band)}),
             "basis": ("straight-pipe friction against Colebrook" if straight else
-                      "bends against Ito (1960) and Coffield (1995); area changes against "
+                      "bends against Ito (1960, as printed in Crawford et al.) and Coffield (1995); area changes against "
                       "Borda-Carnot and Idelchik")},
         "warnings": warnings, "caveats": caveats,
         "provenance": {

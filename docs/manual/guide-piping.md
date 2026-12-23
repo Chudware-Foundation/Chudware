@@ -121,9 +121,14 @@ WORKFLOW:
   Why bends stay 'approximate': the two measurements they are checked against do
   not agree. K of a smooth 90 degree bend of radius 1.5 D, bend friction included:
     Re 1e5: Ito 0.227, Coffield 0.323 (42% higher); Re 1e6: Coffield 20% higher.
-    Ito (1960): water, polished brass bends of radius 1.0 to 7.3 D in copper pipe.
+    Ito (1960, as printed in Crawford et al. 2007): water, polished brass bends of
+    radius 1.0 to 7.3 D in copper pipe.
     Coffield et al. (1995, OSTI 78568): acrylic elbows of radius 1.2 and 1.5 D in
     3 inch copper pipe, Re 1e5 to 2.5e6; bend friction, left out of their K, is added.
+  Mesh: K 0.240, 0.254 and 0.258 on 14, 20 and 28 cells across (the app runs 14 and
+  20). The finest run did not settle: 0.258 is an average. The first cell keeps the
+  same y+ (60) on all three, so finer meshes do not test the wall functions; friction
+  in the straight pipe before the bend does: 2.5% below Colebrook.
   accuracy.fitting_loss_error_pct covers both. 'unchecked' (warning
   outside_checked_range) = no measurement at that shape or Re, so no error figure:
   do not size from it; use piping_fitting_k.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import threading
 
 import pytest
@@ -118,6 +119,49 @@ def test_the_k_range_follows_the_measured_bias():
     # The bend's own friction, left out of K, was part of the loss the error was measured on.
     assert fc.k_range(raw, 0.2, 1000.0, 0.05) == pytest.approx([0.25 / 1.03 - 0.05,
                                                                0.25 / 0.85 - 0.05])
+
+
+BAND = [-27.0, 16.0]                    # what the solver is measured to be off by, in %
+
+
+@pytest.mark.parametrize("error_pct", BAND)
+@pytest.mark.parametrize("bore", ["elbow", "given"])
+def test_k_and_its_range_share_one_definition(monkeypatch, tmp_path, bore, error_pct):
+    """A solve off by exactly the measured band still gives a range that holds the true K.
+
+    The band was measured on the loss with the bend's own friction in it; K leaves that out.
+    """
+    rho, mu, whole, f = 1000.0, 1e-3, 0.25, 0.018
+    monkeypatch.setattr(fc.cfd_handoff, "internal_volume", lambda *a, **k: {"ok": True})
+    sent = []
+    monkeypatch.setattr(fc.jobs, "start", lambda kind, stage, p: sent.append(p) or {"job_id": "1"})
+    monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": "done"})
+    monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
+    fitting = {"type": "elbow", "nps": 2}
+    _, inlet, _, diameter = fc.elbow_test_section(fitting, "40")
+    corner = -inlet["point"][0] / diameter                    # inlet to the corner, in diameters
+    centreline = 2.0 * corner if bore == "elbow" else 2.0 + 0.75 * math.pi
+    solved = whole * (1.0 + error_pct / 100.0)
+
+    def raw(job):
+        q = 0.5 * rho * sent[-1]["params"]["mean_velocity_ms"] ** 2
+        return {"ok": True, "converged": True, "total_loss_pa": (solved + 2.0 * f) * q, "dp_pa": 1.0,
+                "darcy_estimate_pa": f * centreline * q,
+                "one_d_breakdown": {"friction_pa": f * centreline * q, "dynamic_pressure_pa": q},
+                "accuracy": {"rating": "approximate", "dp_error_pct": 37.0,
+                             "fitting_loss_error_pct": BAND, "mesh_difference_pct": 0.0}}
+    monkeypatch.setattr(fc.jobs, "raw_result", raw)
+    stl = tmp_path / "bore.stl"
+    stl.write_text("solid b\nendsolid b\n")
+    geometry = None if bore == "elbow" else {
+        "stl_path": str(stl), "inner_dia_mm": diameter, "inlet": inlet, "outlet": inlet}
+    out = fc.compute(fitting, geometry=geometry, fluid={"rho": rho, "mu": mu},
+                     rpc=lambda *a: {"ok": True, "K": 0.2, "method": "test"})
+    assert out["ok"], out
+    point = out["points"][0]
+    true_k = whole + 2.0 * f - f * centreline
+    assert point["K"] == pytest.approx(solved + 2.0 * f - f * centreline)
+    assert point["K_range"][0] <= true_k + 1e-9 and point["K_range"][1] >= true_k - 1e-9
 
 
 def test_worker_status_cancel_never_wait_for_solver(monkeypatch):
