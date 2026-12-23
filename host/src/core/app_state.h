@@ -1013,6 +1013,9 @@ struct AppState {
         // doc from a DELIBERATE mid-session New Part/Assembly is NOT a starter, so it always survives.
         bool        isStarter = false;
         std::string path;           // last saved file path ("" = never saved)
+        // Set while this document has not yet been saved over `path`, a file another document
+        // wrote: that file's ui::fileStampText, so a save refuses if the file changed since.
+        std::string takenOverStamp;
         // Project folder that was active (convProjectDir) when this tab was first opened. Scopes
         // never-saved agent docs in the AI workspace; a saved doc is scoped by `path` instead.
         std::string projectDir;
@@ -1262,7 +1265,8 @@ struct AppState {
     // discarding the doc, so an un-adopted AI doc the agent abandoned survives to the daemon's
     // GC/retire tier (recoverable) rather than being purged. A manual X-click leaves
     // detachOnly=false (explicit user intent to discard the mirror).
-    void closeDocTab(int idx, bool detachOnly);
+    // engineClosed: the engine already closed the document, so only the tab goes.
+    void closeDocTab(int idx, bool detachOnly, bool engineClosed = false);
     void closeDocTab(int idx) { closeDocTab(idx, false); }
     // Discard any disposable blank "starter" tab(s) — the launch example doc the user never touched
     // (isStarter && !dirty && no saved path) — EXCEPT the tab at keepIdx. Called when a real file is

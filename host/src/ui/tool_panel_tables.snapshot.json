@@ -2710,7 +2710,7 @@
    "prompt_note": "Links a repo by reference only — nothing is copied in; the version pin lands at release. Use plm_item_add when the sources should be versioned in the vault."
   },
   "plm_live_join": {
-   "prompt_note": "Only for a plm-server remote registered with live_coedit — folder/ssh/https remotes use plm_lock instead. Pass item_id plus local_doc_id so the open document joins the session; the reply may return a REPLACEMENT local_doc_id when the server's authoritative snapshot supersedes local state. The bearer token comes from CHUDWARE_PLM_LIVE_TOKEN; never write it into a project file."
+   "prompt_note": "Only for a plm-server remote registered with live_coedit — folder/ssh/https remotes use plm_lock instead. Pass item_id plus local_doc_id so the open document joins the session; the reply may return a REPLACEMENT local_doc_id when the server's authoritative snapshot supersedes local state. The document you passed then stays open: replaced.state says whether it holds work that the session does not (anything but clean), so never close or discard it unasked. The bearer token comes from CHUDWARE_PLM_LIVE_TOKEN; never write it into a project file."
   },
   "plm_live_leave": {
    "prompt_note": "Idempotent — leaving when not joined is a successful no-op. When the LAST participant leaves, the server writes one vault checkpoint attributed to everyone who committed, so leave deliberately rather than abandoning the session."

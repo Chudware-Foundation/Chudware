@@ -1080,7 +1080,7 @@ void AppState::activateTabDocAsync(const std::string& docId, int tabIdx, uint64_
              }, 120000);
 }
 
-void AppState::closeDocTab(int idx, bool detachOnly) {
+void AppState::closeDocTab(int idx, bool detachOnly, bool engineClosed) {
     if (idx < 0 || idx >= (int)docTabs.size()) return;
     const auto& closingTab = docTabs[idx];
     const std::string pendingId = closingTab.kind == DocTab::TabKind::Drawing
@@ -1130,7 +1130,9 @@ void AppState::closeDocTab(int idx, bool detachOnly) {
     // Tell the worker to drop the document from its registry. (Best-effort: a failure still removes
     // the host tab so the UI never wedges on a doc the user asked to close.) A Drawing tab lives in
     // the separate drawing registry, so it closes via drawing_close {doc_id: <drawing id>}.
-    if (closing.kind == DocTab::TabKind::Drawing) {
+    if (engineClosed) {
+        // Nothing left to tell the worker.
+    } else if (closing.kind == DocTab::TabKind::Drawing) {
         if (!closing.drawingDocId.empty()) {
             const std::string id = closing.drawingDocId;
             rpc.call("drawing_close", {{"doc_id", id}}, [this, id](const core::RpcResult& r) {

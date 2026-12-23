@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -3944,7 +3945,8 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
         }
         // A real file is now open — discard the blank launch "starter" example if it's still
         // pristine (the user opened instead of modeling in it). Keeps the just-opened tab.
-        st.dropBlankStarterTabs(st.activeTab);
+        // A shared design (no path) replaces nothing by itself.
+        if (!path.empty()) st.dropBlankStarterTabs(st.activeTab);
     }
     // W2-ref: one-shot Zoom-to-Fit after the next mesh commit for a real file open.
     // Skipped for AI handoff quiet reopens (watching the AI build must not re-frame every step).
@@ -3967,7 +3969,7 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
                          "Restored " + std::to_string(drws.size()) + " drawing(s)");
         }
     }
-    const std::string base = pathBaseName(path);
+    const std::string base = path.empty() ? jfld(st.docMirror.tree(), "name") : pathBaseName(path);
     const std::string cacheNote = openCacheNote(st.docMirror);
     const bool quiet = st.handoffQuietOpen;
 #ifdef __EMSCRIPTEN__
@@ -4088,6 +4090,138 @@ static const std::string& handoffTabId(const AppState::DocTab& tab) {
     if (tab.kind == Kind::Schematic || tab.kind == Kind::PCB) return tab.ecadDocId;
     return tab.docId;
 }
+// Put a finished open in its tab: in front, or (foreground=false) behind whatever the user has
+// turned to since. False with `err` when the response holds no document.
+static bool presentOpened(AppState& st, const nlohmann::json& opened, const std::string& path,
+                          bool foreground, uint64_t ticket, std::string& err) {
+    const std::string id = opened.value("doc_id", std::string());
+    const bool humanDirty = opened.value("human_dirty", false);
+    for (int i = 0; i < (int)st.docTabs.size(); ++i) {
+        if (id.empty() || st.docTabs[i].docId != id) continue;
+        st.docTabs[i].path = path;
+        if (engine::daemonMode()) st.docTabs[i].aiHandoff = false;
+        if (opened.contains("human_dirty") && (humanDirty || !st.docTabs[i].dirty))
+            st.applyHumanDirty(id, humanDirty);
+        if (foreground) st.switchToTab(i);
+        endOpenProgress(ticket);
+        return true;
+    }
+    if (!foreground) {
+        std::string ext = std::filesystem::u8path(path).extension().string();
+        for (char& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+        core::DocMirror mirror;
+        if (!mirror.adoptOpenResponse(opened, err)) return false;
+        AppState::DocTab tab;
+        tab.docId = mirror.docId();
+        tab.isAssembly = jfld(mirror.tree(), "schema") == "aicad.asm/1";
+        tab.kind = tab.isAssembly ? AppState::DocTab::TabKind::Assembly
+                                  : AppState::DocTab::TabKind::Part;
+        tab.title = jfld(mirror.tree(), "name");
+        tab.path = ext == ".scad" ? std::string() : path;
+        if (!mirror.lastOpenedDisplayQuality().empty())
+            tab.displayQualityApplied = mirror.lastOpenedDisplayQuality();
+        st.docTabs.push_back(std::move(tab));
+        auto& added = st.docTabs.back();
+        st.ensureTabSession(added);
+        added.session->cachedMirror = mirror.snapshot();
+        added.session->cachedRevision = mirror.revision();
+        added.session->cachedAicmPath = mirror.lastOpenedAicm();
+        st.applyHumanDirty(mirror.docId(), humanDirty);
+        if (ext == ".scad") st.markHumanEdit(mirror.docId(), mirror.revision());
+        if (!added.session->cachedAicmPath.empty())
+            st.cacheBackgroundDocMeshAsync(mirror.docId(), mirror.revision(),
+                                           added.session->cachedAicmPath);
+        else if (!mirror.lastOpenedMeshUsable()) {
+            added.meshCacheInvalidated = true;
+            core::requireDocMesh(mirror.docId(), mirror.revision());
+        }
+        endOpenProgress(ticket);
+        return true;
+    }
+    if (!st.docMirror.adoptOpenResponse(opened, err)) return false;
+    applyOpenedDoc(st, path, ticket, humanDirty);
+    const auto warnings = opened.find("warnings");
+    if (warnings != opened.end() && warnings->is_array())
+        for (const auto& w : *warnings) {
+            const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
+            st.toast(ui::ToastLevel::Warn, pathBaseName(path) + ": " + text);
+            st.addLog("[warn] [open] " + pathBaseName(path) + ": " + text);
+        }
+    return true;
+}
+
+// Attach this window for editing to a document that is already open in the daemon, then hand
+// `complete` the open response, refreshed if the document moved on in between.
+static void attachOpened(AppState& st, const core::RpcResult& opened,
+                         std::function<void(const core::RpcResult&)> complete) {
+    const std::string id = opened.result.value("doc_id", std::string());
+    core::beginUserDocOpen(st, id);
+    st.rpc.callPrimary("attach_doc", {{"doc_id", id}, {"mode", "rw"}},
+        [&st, id, opened, complete](const core::RpcResult& attached) {
+            if (!attached.ok || !attached.result.is_object() ||
+                attached.result.value("mode", std::string()) != "rw") {
+                core::RpcResult failed;
+                failed.err = attached.err.empty()
+                    ? "Couldn't attach the live document for editing" : attached.err;
+                complete(failed);
+            } else {
+                const bool advanced =
+                    attached.result.value("revision", -1L) >
+                        opened.result.value("revision", -1L) ||
+                    attached.result.value("metadata_revision", -1L) >
+                        opened.result.value("metadata_revision", -1L);
+                if (advanced) {
+                    st.rpc.callPrimary("doc_activate",
+                        {{"doc_id", id}, {"origin", "system"}},
+                        [&st, id, attached, complete](const core::RpcResult& fresh) {
+                            core::RpcResult result = fresh;
+                            if (result.ok && result.result.is_object()) {
+                                result.result["doc_id"] = id;
+                                if (attached.result.contains("human_dirty"))
+                                    result.result["human_dirty"] = attached.result["human_dirty"];
+                            }
+                            complete(result);
+                            core::endUserDocOpen(st, id);
+                        }, core::kLongEngineCallTimeoutMs);
+                    return;
+                }
+                core::RpcResult result = opened;
+                if (attached.result.contains("human_dirty"))
+                    result.result["human_dirty"] = attached.result["human_dirty"];
+                complete(result);
+            }
+            core::endUserDocOpen(st, id);
+        }, 10000);
+}
+
+void featureTreeAdoptOpened(AppState& st, const nlohmann::json& opened,
+                            const std::string& fromDocId,
+                            std::function<void(const std::string& err)> done) {
+    auto complete = [&st, fromDocId, done = std::move(done)](const core::RpcResult& r) {
+        std::string err;
+        if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
+            err = r.err.empty() ? "The engine could not open it" : r.err;
+        } else {
+            const bool editing = (st.sketchMode && st.sketchMode->active()) ||
+                (st.sketch3dMode && st.sketch3dMode->active()) ||
+                (st.propertyManager && st.propertyManager->active()) ||
+                st.hasPendingHumanMutations(fromDocId);
+            const bool foreground = st.docTabs.empty() ||
+                (st.isActiveMirrorDoc() && st.docMirror.docId() == fromDocId && !editing);
+            if (!presentOpened(st, r.result, {}, foreground, 0, err) && err.empty())
+                err = "The engine returned no document";
+        }
+        done(err);
+    };
+    core::RpcResult response;
+    response.ok = true;
+    response.result = opened;
+    if (engine::daemonMode() && !opened.value("doc_id", std::string()).empty())
+        attachOpened(st, response, std::move(complete));
+    else
+        complete(response);
+}
+
 // User-facing open: doc_open on AsyncRpc so the GL thread stays live, with the long-tier deadline
 // (a cache-miss rebuild may take minutes — failure is reported only when the engine says so) and
 // an elapsed-time readout in the tree + status line until the mesh is on screen. Non-modal: tabs
@@ -4111,7 +4245,7 @@ static void startAsyncOpen(AppState& st, const std::string& path, bool asSolid) 
     const uint64_t requestedGeneration = st.docMirror.mutationGen();
     const uint64_t ticket = beginOpenProgress(st, path);
     ++st.rebuildsInFlight;
-    auto complete = [&st, path, ext, ticket, requestedFrom, requestedFromId, requestedKind,
+    auto complete = [&st, path, ticket, requestedFrom, requestedFromId, requestedKind,
                      requestedGeneration](const core::RpcResult& r) {
         --st.rebuildsInFlight;
         if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
@@ -4121,119 +4255,23 @@ static void startAsyncOpen(AppState& st, const std::string& path, bool asSolid) 
             reportOpenFailed(st, path, msg, ticket);
             return;
         }
-        const std::string id = r.result.value("doc_id", std::string());
-        const bool humanDirty = r.result.value("human_dirty", false);
         const bool sameSelection = st.docMirror.mutationGen() == requestedGeneration &&
             st.activeTab == requestedFrom &&
             (requestedFrom < 0 || (requestedFrom < (int)st.docTabs.size() &&
                 st.docTabs[requestedFrom].kind == requestedKind &&
                 handoffTabId(st.docTabs[requestedFrom]) == requestedFromId));
-        for (int i = 0; i < (int)st.docTabs.size(); ++i) {
-            if (id.empty() || st.docTabs[i].docId != id) continue;
-            st.docTabs[i].path = path;
-            if (engine::daemonMode()) st.docTabs[i].aiHandoff = false;
-            if (r.result.contains("human_dirty") && (humanDirty || !st.docTabs[i].dirty))
-                st.applyHumanDirty(id, humanDirty);
-            if (sameSelection) st.switchToTab(i);
-            endOpenProgress(ticket);
-            return;
-        }
         std::string err;
-        if (!sameSelection) {
-            core::DocMirror mirror;
-            if (!mirror.adoptOpenResponse(r.result, err)) {
-                reportOpenFailed(st, path, err, ticket);
-                return;
-            }
-            AppState::DocTab tab;
-            tab.docId = mirror.docId();
-            tab.isAssembly = jfld(mirror.tree(), "schema") == "aicad.asm/1";
-            tab.kind = tab.isAssembly ? AppState::DocTab::TabKind::Assembly
-                                      : AppState::DocTab::TabKind::Part;
-            tab.title = jfld(mirror.tree(), "name");
-            tab.path = ext == ".scad" ? std::string() : path;
-            if (!mirror.lastOpenedDisplayQuality().empty())
-                tab.displayQualityApplied = mirror.lastOpenedDisplayQuality();
-            st.docTabs.push_back(std::move(tab));
-            auto& added = st.docTabs.back();
-            st.ensureTabSession(added);
-            added.session->cachedMirror = mirror.snapshot();
-            added.session->cachedRevision = mirror.revision();
-            added.session->cachedAicmPath = mirror.lastOpenedAicm();
-            st.applyHumanDirty(mirror.docId(), humanDirty);
-            if (ext == ".scad") st.markHumanEdit(mirror.docId(), mirror.revision());
-            if (!added.session->cachedAicmPath.empty())
-                st.cacheBackgroundDocMeshAsync(mirror.docId(), mirror.revision(),
-                                               added.session->cachedAicmPath);
-            else if (!mirror.lastOpenedMeshUsable()) {
-                added.meshCacheInvalidated = true;
-                core::requireDocMesh(mirror.docId(), mirror.revision());
-            }
-            endOpenProgress(ticket);
-            return;
-        }
-        if (!st.docMirror.adoptOpenResponse(r.result, err)) {
+        if (!presentOpened(st, r.result, path, sameSelection, ticket, err))
             reportOpenFailed(st, path, err, ticket);
-            return;
-        }
-        applyOpenedDoc(st, path, ticket, humanDirty);
-        const auto warnings = r.result.find("warnings");
-        if (warnings != r.result.end() && warnings->is_array())
-            for (const auto& w : *warnings) {
-                const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
-                st.toast(ui::ToastLevel::Warn, pathBaseName(path) + ": " + text);
-                st.addLog("[warn] [open] " + pathBaseName(path) + ": " + text);
-            }
     };
     if (engine::daemonMode() && reuse) {
         st.rpc.callPrimary("doc_open", std::move(params),
-            [&st, path, ticket, complete](const core::RpcResult& opened) {
-                if (!opened.ok || !opened.result.is_object() || opened.result.contains("code")) {
+            [&st, complete](const core::RpcResult& opened) {
+                if (!opened.ok || !opened.result.is_object() || opened.result.contains("code") ||
+                    opened.result.value("doc_id", std::string()).empty())
                     complete(opened);
-                    return;
-                }
-                const std::string id = opened.result.value("doc_id", std::string());
-                if (id.empty()) {
-                    complete(opened);
-                    return;
-                }
-                core::beginUserDocOpen(st, id);
-                st.rpc.callPrimary("attach_doc", {{"doc_id", id}, {"mode", "rw"}},
-                    [&st, id, opened, complete](const core::RpcResult& attached) {
-                        if (!attached.ok || !attached.result.is_object() ||
-                            attached.result.value("mode", std::string()) != "rw") {
-                            core::RpcResult failed;
-                            failed.err = attached.err.empty()
-                                ? "Couldn't attach the live document for editing" : attached.err;
-                            complete(failed);
-                        } else {
-                            const bool advanced =
-                                attached.result.value("revision", -1L) >
-                                    opened.result.value("revision", -1L) ||
-                                attached.result.value("metadata_revision", -1L) >
-                                    opened.result.value("metadata_revision", -1L);
-                            if (advanced) {
-                                st.rpc.callPrimary("doc_activate",
-                                    {{"doc_id", id}, {"origin", "system"}},
-                                    [&st, id, attached, complete](const core::RpcResult& fresh) {
-                                        core::RpcResult result = fresh;
-                                        if (result.ok && result.result.is_object()) {
-                                            result.result["doc_id"] = id;
-                                            if (attached.result.contains("human_dirty"))
-                                                result.result["human_dirty"] = attached.result["human_dirty"];
-                                        }
-                                        complete(result);
-                                        core::endUserDocOpen(st, id);
-                                    }, core::kLongEngineCallTimeoutMs);
-                                return;
-                            }
-                            core::RpcResult result = opened;
-                            if (attached.result.contains("human_dirty"))
-                                result.result["human_dirty"] = attached.result["human_dirty"];
-                            complete(result);
-                        }
-                        core::endUserDocOpen(st, id);
-                    }, 10000);
+                else
+                    attachOpened(st, opened, complete);
             }, core::kLongEngineCallTimeoutMs);
     } else {
         st.rpc.call("doc_open", std::move(params), std::move(complete),

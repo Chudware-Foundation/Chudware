@@ -17,6 +17,12 @@
 
 #include "core/app_state.h"
 #include "core/async_rpc.h"
+#include "ui/doc_tabs.h"
+#include "ui/feature_tree.h"
+#include "ui/property_manager.h"
+#include "ui/sim_manager.h"
+#include "ui/sketch3d_mode.h"
+#include "ui/sketch_mode.h"
 
 namespace ui {
 namespace {
@@ -853,49 +859,122 @@ void liveFoldPeer(const nlohmann::json& row) {
     L.peers.push_back({id, display.empty() ? id : display});
 }
 
-// Atomically adopt a live-materialized doc_open response into the ACTIVE
-// mirror/tab: DocMirror::adoptOpenResponse re-points the mirror (tree + feature
-// status + owner map + datums + tess in ONE adoption — never a partial
-// snapshot), the active Part/Assembly tab keeps its identity but tracks the
-// replacement worker doc, and a mirror tab the daemon's doc.opened event may
-// have auto-revealed for the same doc is detached (view-only close; the live
-// manager holds its own attach, so the doc survives). On failure the old doc
-// stays on screen untouched and the caller reports the error honestly.
-bool liveAdoptOpenResponse(AppState& st, const nlohmann::json& res,
-                           const std::string& newDocId) {
-    const std::string oldDocId = st.docMirror.docId();
-    std::string err;
-    if (!st.docMirror.adoptOpenResponse(res, err)) {
-        st.addLog("[live] adopt of the authoritative snapshot failed: " + err);
+int liveTabOf(const AppState& st, const std::string& docId) {
+    for (int i = 0; i < (int)st.docTabs.size(); ++i)
+        if (!docId.empty() && st.docTabs[i].docId == docId) return i;
+    return -1;
+}
+
+// Nothing in this window would be lost with the tab. `sharedCopy`: the document is an
+// earlier copy of the session's own design, whose edits all went through the server.
+bool liveTabUntouched(AppState& st, const std::string& docId, bool sharedCopy) {
+    const int i = liveTabOf(st, docId);
+    if (i < 0) return false;
+    const auto& t = st.docTabs[i];
+    if ((t.dirty && !sharedCopy) || t.diskConflict || st.hasPendingHumanMutations(docId) ||
+        (st.sketch3dMode && st.sketch3dMode->active()) ||
+        (t.session && ((t.session->sketch && t.session->sketch->active()) ||
+                       (t.session->pm && t.session->pm->active()))))
         return false;
-    }
-    if (st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size()) {
-        auto& t = st.docTabs[st.activeTab];
-        if ((t.kind == AppState::DocTab::TabKind::Part ||
-             t.kind == AppState::DocTab::TabKind::Assembly) &&
-            (t.docId == oldDocId || t.docId.empty()))
-            t.docId = newDocId;
-    }
-    for (int i = (int)st.docTabs.size() - 1; i >= 0; --i) {
-        if (i == st.activeTab) continue;
-        if (st.docTabs[i].aiHandoff && st.docTabs[i].docId == newDocId)
-            st.closeDocTab(i, /*detachOnly=*/true);
-    }
-    // The open response carries its own tess block — load it directly (the same
-    // fast path applyOpenedDoc takes) so the viewport shows the authoritative
-    // state the moment the adoption lands. Later commits refresh via doc.changed.
-    if (!st.docMirror.lastOpenedAicm().empty())
-        st.loadDocMeshAsync(st.docMirror.lastOpenedAicm());
-    st.addLog("[live] adopted authoritative doc " + newDocId +
-              (oldDocId.empty() ? std::string() : " (was " + oldDocId + ")"));
+    for (const auto& d : st.docTabs)
+        if (d.kind == AppState::DocTab::TabKind::Drawing && d.sourceDocId == docId) return false;
     return true;
+}
+
+void liveKeptOwnCopy(AppState& st, const std::string& why, bool sharedCopy) {
+    std::string text;
+    if (sharedCopy)
+        text = "The shared design was reloaded. The copy you had open may hold changes of its "
+               "own, so it is still open in its own tab.";
+    else if (why == "unsaved")
+        text = "Your own copy has unsaved changes that are not part of the shared session. "
+               "It is still open in its own tab.";
+    else if (why == "extra_content")
+        text = "Your own copy has drawings, studies or other content that is not part of the "
+               "shared session. It is still open in its own tab.";
+    else if (why == "file_changed")
+        text = "Your file changed on disk after you opened it. Your own copy is still open in "
+               "its own tab.";
+    else if (why == "in_use")
+        text = "Your own copy is also in use elsewhere, for example by the copilot. It is still "
+               "open in its own tab.";
+    else
+        text = "Your own copy could not be checked for unsaved changes. It is still open in "
+               "its own tab.";
+    st.addLog("[live] own copy kept (" + why + ")");
+    st.toast(ui::ToastLevel::Warn, text);
+}
+
+// The shared design has its own tab now. Close the document it replaced, but only when the
+// engine and this window both say that nothing would be lost. Every other answer, and none
+// at all, leaves that document and its tab as they are.
+void liveSettleReplaced(AppState& st, const nlohmann::json& replaced,
+                        const std::string& sharedId, bool sharedCopy) {
+    if (!replaced.is_object()) return;
+    const std::string ownId = getStr(replaced, "doc_id");
+    if (liveTabOf(st, ownId) < 0) return;
+    const std::string state = getStr(replaced, "state");
+    if (state != "clean") { liveKeptOwnCopy(st, state, sharedCopy); return; }
+    const auto session = st.docTabs[liveTabOf(st, ownId)].session;
+    if ((session && session->sim && !session->sim->flushPendingEdits(st, ownId)) ||
+        !liveTabUntouched(st, ownId, sharedCopy)) {
+        liveKeptOwnCopy(st, "unsaved", sharedCopy);
+        return;
+    }
+    const long long revision = replaced.value("revision", -1LL);
+    const long long metadata = replaced.value("metadata_revision", -1LL);
+    st.rpc.callPrimary("doc_list", nlohmann::json::object(),
+                       [&st, ownId, sharedId, sharedCopy, revision, metadata](const core::RpcResult& r) {
+        if (liveTabOf(st, ownId) < 0) return;   // the user closed it meanwhile
+        const nlohmann::json* row = nullptr;
+        if (r.ok && r.result.is_object() && r.result.contains("docs") && r.result["docs"].is_array())
+            for (const auto& d : r.result["docs"])
+                if (d.is_object() && getStr(d, "doc_id") == ownId) row = &d;
+        if (!row || row->value("busy", false)) { liveKeptOwnCopy(st, "unknown", sharedCopy); return; }
+        if (row->value("revision", -2LL) != revision || row->value("human_dirty", true) ||
+            row->value("metadata_revision", -2LL) != metadata ||
+            !liveTabUntouched(st, ownId, sharedCopy)) {
+            liveKeptOwnCopy(st, "unsaved", sharedCopy);
+            return;
+        }
+        st.rpc.callPrimary("doc_close", {{"doc_id", ownId}},
+                           [&st, ownId, sharedId, sharedCopy](const core::RpcResult& closed) {
+            const bool answered = closed.ok && closed.result.is_object() &&
+                                  closed.result.contains("detached") &&
+                                  closed.result["detached"].is_boolean();
+            const int own = liveTabOf(st, ownId);
+            if (own < 0) return;
+            if (!answered || closed.result["detached"].get<bool>()) {
+                // The document is still open for somebody else, and the refused close let go
+                // of this window's hold on it.
+                st.rpc.callPrimary("attach_doc", {{"doc_id", ownId}, {"mode", "rw"}},
+                                   [&st, ownId](const core::RpcResult& a) {
+                    if (!a.ok) st.addLog("[live] reattach failed for " + ownId + ": " + a.err);
+                }, 10000);
+                liveKeptOwnCopy(st, answered ? "in_use" : "unknown", sharedCopy);
+                return;
+            }
+            const std::string path = st.docTabs[own].path;
+            const std::string takenOver = st.docTabs[own].takenOverStamp;
+            st.closeDocTab(own, /*detachOnly=*/false, /*engineClosed=*/true);
+            const int shared = liveTabOf(st, sharedId);
+            if (shared < 0 || path.empty() || !st.docTabs[shared].path.empty()) return;
+            st.docTabs[shared].path = path;
+            st.docTabs[shared].takenOverStamp = takenOver.empty() ? fileStampText(path) : takenOver;
+            featureTreeSetSavedPath(st, sharedId, path);
+            if (!sharedCopy)
+                st.toast(ui::ToastLevel::Info,
+                         "This tab now shows the shared design. Your file keeps your earlier "
+                         "version until you save.");
+        });
+    }, 30000);
 }
 
 }  // namespace
 
-bool plmLiveJoinedItem(const std::string& itemId) {
+bool plmLiveActive(AppState& st) {
     const auto& L = g_plmHub.live;
-    return L.joined && !itemId.empty() && L.itemId == itemId;
+    return L.joined && st.isActiveMirrorDoc() && st.docMirror.docId() == L.docId;
 }
 
 void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId) {
@@ -903,8 +982,9 @@ void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId
     if (L.joining || L.leaving || L.joined) return;   // one session at a time
     const std::string proj = st.plmProjectPath();
     if (proj.empty() || itemId.empty()) return;
-    const std::string sentDocId =
-        st.docMirror.hasDoc() ? st.docMirror.docId() : std::string();
+    // The document on screen now. The reply may take a minute, and the user may be on
+    // another tab by then, so everything below refers to this id and never to "the active".
+    const std::string sentDocId = st.isActiveMirrorDoc() ? st.docMirror.docId() : std::string();
     L = PlmLiveState{};
     L.joining     = true;
     L.projectDir  = proj;
@@ -917,9 +997,9 @@ void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId
     if (!sentDocId.empty()) p["local_doc_id"] = sentDocId;
     st.rpc.call("plm_live_join", p, [&st, sentDocId](const core::RpcResult& r) {
         auto& L = g_plmHub.live;
-        L.joining = false;
         std::string hint;
         if (!plmOk(r, hint)) {
+            L.joining = false;
             L.err    = plmTeamFriendlyError(plmReason(r), hint);
             L.joined = false;
             st.toast(ui::ToastLevel::Error, "Couldn't join live editing: " + L.err);
@@ -932,15 +1012,38 @@ void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId
             L.selfDisplay = getStr(*me, "display");
         }
         const std::string newDocId = getStr(r.result, "local_doc_id");
-        // Replacement local doc: adopt its open response into the active
-        // mirror/tab BEFORE presenting joined state (never a torn view).
-        if (!newDocId.empty() && newDocId != sentDocId) {
-            auto o = r.result.find("open_response");
-            if (o == r.result.end() || !o->is_object() ||
-                !liveAdoptOpenResponse(st, *o, newDocId)) {
-                // Honest failure: the server-side session exists but the local
-                // view could not bind — leave it quietly rather than present a
-                // torn state (the "Left live editing" toast would only confuse).
+        auto joined = [&st, sentDocId, newDocId, result = r.result]() {
+            auto& L = g_plmHub.live;
+            L.joining   = false;
+            L.docId     = newDocId.empty() ? sentDocId : newDocId;
+            L.sessionId = getStr(result, "session_id");
+            if (auto s = result.find("head_seq"); s != result.end() && s->is_number())
+                L.lastSeq = s->get<long long>();
+            else if (auto ls = result.find("last_seq"); ls != result.end() && ls->is_number())
+                L.lastSeq = ls->get<long long>();
+            L.peers.clear();
+            if (auto ps = result.find("participants"); ps != result.end() && ps->is_array())
+                for (const auto& row : *ps) liveFoldPeer(row);
+            L.err.clear();
+            L.joined    = true;
+            L.connected = true;
+            st.toast(ui::ToastLevel::Success,
+                     L.peers.empty()
+                         ? std::string("Live editing on — teammates joining this "
+                                       "design will appear here")
+                         : "Live editing on — everyone sees one design");
+        };
+        if (newDocId.empty() || newDocId == sentDocId) { joined(); return; }
+        // The server's design differs from this copy, so it arrived as a document of its own.
+        // It gets its tab BEFORE joined state shows, and before anything happens to this copy.
+        auto o = r.result.find("open_response");
+        featureTreeAdoptOpened(st, o != r.result.end() ? *o : nlohmann::json::object(), sentDocId,
+                               [&st, newDocId, joined, result = r.result](const std::string& err) {
+            auto& L = g_plmHub.live;
+            if (!err.empty()) {
+                // The server-side session exists but this window cannot show it: leave it
+                // quietly. The user's own document was not touched.
+                st.addLog("[live] the shared design could not be shown: " + err);
                 st.rpc.call("plm_live_leave", liveParams(L),
                             [](const core::RpcResult&) {}, 30000);
                 L = PlmLiveState{};
@@ -948,24 +1051,10 @@ void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId
                 st.toast(ui::ToastLevel::Error, "Couldn't join live editing: " + L.err);
                 return;
             }
-        }
-        L.docId     = newDocId.empty() ? sentDocId : newDocId;
-        L.sessionId = getStr(r.result, "session_id");
-        if (auto s = r.result.find("head_seq"); s != r.result.end() && s->is_number())
-            L.lastSeq = s->get<long long>();
-        else if (auto ls = r.result.find("last_seq"); ls != r.result.end() && ls->is_number())
-            L.lastSeq = ls->get<long long>();
-        L.peers.clear();
-        if (auto ps = r.result.find("participants"); ps != r.result.end() && ps->is_array())
-            for (const auto& row : *ps) liveFoldPeer(row);
-        L.err.clear();
-        L.joined    = true;
-        L.connected = true;
-        st.toast(ui::ToastLevel::Success,
-                 L.peers.empty()
-                     ? std::string("Live editing on — teammates joining this "
-                                   "design will appear here")
-                     : "Live editing on — everyone sees one design");
+            joined();
+            if (auto old = result.find("replaced"); old != result.end())
+                liveSettleReplaced(st, *old, newDocId, /*sharedCopy=*/false);
+        });
     }, 60000);
 }
 
@@ -1028,19 +1117,39 @@ void plmLiveTick(AppState& st) {
             L.connected = r.result.value("connected", false);
             if (auto s = r.result.find("last_seq"); s != r.result.end() && s->is_number())
                 L.lastSeq = s->get<long long>();
+            // A mid-session authoritative snapshot may have materialized REPLACEMENT local
+            // docs. Show the newest one, and settle every document replaced on the way.
+            std::string newest;
+            nlohmann::json response;
+            std::vector<nlohmann::json> replaced;
             if (auto ev = r.result.find("events"); ev != r.result.end() && ev->is_array())
                 for (const auto& e : *ev) {
-                    if (!e.is_object()) continue;
-                    // A mid-session authoritative snapshot may have materialized
-                    // a REPLACEMENT local doc — adopt it exactly like join did.
-                    if (getStr(e, "type") != "snapshot") continue;
+                    if (!e.is_object() || getStr(e, "type") != "snapshot") continue;
                     const std::string nd = getStr(e, "local_doc_id");
-                    if (nd.empty() || nd == L.docId) continue;
-                    auto o = e.find("open_response");
-                    if (o != e.end() && o->is_object() &&
-                        liveAdoptOpenResponse(st, *o, nd))
-                        L.docId = nd;
+                    const auto o = e.find("open_response");
+                    if (nd.empty() || nd == L.docId || o == e.end() || !o->is_object()) continue;
+                    newest = nd;
+                    response = *o;
+                    if (const auto old = e.find("replaced"); old != e.end()) replaced.push_back(*old);
                 }
+            if (newest.empty()) return;
+            L.pollInFlight = true;   // the next poll waits until this one is on screen
+            featureTreeAdoptOpened(st, response, L.docId,
+                                   [&st, newest, replaced, session = L.sessionId](const std::string& err) {
+                auto& L = g_plmHub.live;
+                if (!L.joined || L.sessionId != session) return;
+                L.pollInFlight = false;
+                if (!err.empty()) {
+                    st.addLog("[live] the reloaded design could not be shown: " + err);
+                    st.toast(ui::ToastLevel::Error,
+                             "The shared design was reloaded but could not be shown. Leave live "
+                             "editing and join again.");
+                    return;
+                }
+                L.docId = newest;
+                for (const auto& old : replaced)
+                    liveSettleReplaced(st, old, newest, /*sharedCopy=*/true);
+            });
         }, 30000);
     }
 
