@@ -188,7 +188,7 @@ Other checks:
   parity check (needs emsdk; the container build pins it).
 - **Container or gateway:** use a disposable Compose project and volumes, never a live
   workspace. `.venv-mcp/bin/python web/deploy/smoke.py http://127.0.0.1:8300` checks
-  browser assets and security, native geometry with save, reopen and mesh, and a Python
+  browser assets and security, native geometry with save, reopen, mesh and STEP/IGES/BREP import, and a Python
   worker. For persistence, run it with `--keep --receipt <new path>`, recreate the
   deployment while keeping the volumes, then run it with `--resume <path>`. Never point it
   at an authenticated public proxy. For proxy changes, also check HTTP and WebSocket
