@@ -109,7 +109,7 @@ struct ShapeDecodeRequest {
     ShapeDecodeFormat format = ShapeDecodeFormat::brep;
     bool allow_partial = false;  // report untranslated STEP/IGES roots instead of refusing
     std::istream* input = nullptr;
-    std::string path;  // UTF-8; iges only
+    std::string path;  // UTF-8; iges only. Empty on Windows: read standard input
 };
 // `failure` none: `shapes` and the reader's `notes`. construction: the reader refused the data
 // and `notes` says why (empty when it could not). unavailable: no helper ran; `notes` says so when
