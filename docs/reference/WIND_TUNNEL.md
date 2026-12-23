@@ -6,7 +6,8 @@ lattice-Boltzmann method. This page says what it was checked against and where i
 **Use it for Reynolds numbers from 0.5 to 1000 on the part's width.** In air that is 0.3 m/s on
 50 mm or 15 m/s on 1 mm; in water 15 times slower. Above that it refuses with
 `outside_proven_range` and reports no force. Use OpenFOAM (`run_cfd_accurate`) there. Flow inside
-pipes and ducts has its own solver, `run_pipe_flow`.
+pipes and ducts has its own solver, `run_pipe_flow`. In the app, a flow study that is too fast for
+the Fast (LBM) engine offers **Run with OpenFOAM** instead of a number.
 
 The width is the smaller of the root of the frontal area and the frontal area divided by the
 longest span across the stream: the diameter of a cylinder across the wind, the thickness of a
@@ -38,11 +39,103 @@ These run in `core/tests/test_wind_tunnel.cpp`.
 | Flow between walls placed between cells | decay rate within 0.6% at 12 cells, 2.1% at 6 |
 | Force on a body against the momentum lost by the fluid | within 0.1% |
 
-## Drag and lift against published values
+## Drag against published values
 
-`core/build-occt-linux/bin/tunnel_study` prints the comparison with published drag of spheres, cubes
-and cylinders; `tunnel_study holdout` does the same for shapes that were not used to set the solver
-up. The tables are added when the runs on the final grid are complete.
+`core/build-occt-linux/bin/tunnel_study` prints this table (CPU or GPU).
+
+| Shape | Re | Drag error (cells over the width) | Grid |
+|---|---|---|---|
+| sphere | 1 | +1.1% (10) / +1.2% (15) / +1.9% (20) | earlier |
+| sphere | 5 | +2.3% (10) / +2.6% (15) / +3.1% (20) | earlier |
+| cube | 5 | +1.3% (10) / +2.9% (15) / +1.7% (20) | earlier |
+| sphere | 20 | +7.3% (10) / +5.2% (15) / +5.1% (20) | earlier |
+| cube | 20 | +3.0% (10) / +3.3% (15) / +0.7% (20) | earlier |
+| sphere | 50 | +8.2% (10) / +4.4% (15) / +4.0% (20) | earlier |
+| cube | 50 | +3.3% (10) / +3.9% (15) / +0.4% (20) | earlier |
+| sphere | 100 | +9.0% (10) / +2.7% (15) / +1.8% (20) | final |
+| cube | 100 | +3.8% (10) / +5.1% (15) / +0.7% (20) | final |
+| sphere | 200 | +1.0% (15) / -1.8% (22) / -2.8% (29) | earlier |
+| cube | 200 | +9.4% (15) / +3.0% (22) / +1.6% (29) | earlier |
+| sphere | 300 | +3.4% (18) / +0.6% (26) / -0.2% (35) | earlier |
+| sphere | 500 | +1.5% (23) / -0.3% (34) / -0.3% (45) | earlier |
+| sphere | 1000 | -3.9% (32) / -2.6% (48) / -2.8% (64) | earlier |
+| round cylinder, 2-D | 100 | +2.6% (16) / +1.3% (24) | final |
+
+Rows marked *earlier* were measured before the last change to how the refined region is laid out around
+the part and have not been repeated on the final one. The sphere, the cube and the 2-D cylinders at Re 100 moved by at most 0.3% between the two.
+Vortex shedding on 16 and 24 cells: Strouhal number 0.164 and 0.165 against 0.166 for the round
+cylinder, 0.143 and 0.144 against 0.146 for the square one (final grid).
+
+References: sphere up to Re 200, Schiller and Naumann, Cd = 24/Re (1 + 0.15 Re^0.687); sphere above
+that, the standard curve of Clift, Grace and Weber, log Cd = 1.6435 - 1.1242 w + 0.1558 w^2 with
+w = log Re, as quoted in arXiv:2008.03074; cube, Saha, Phys. Fluids 16 (2004) 1630, Cd = 24/Re (1 + 0.232 Re^0.628) on the sphere of
+equal volume, as quoted in arXiv:2308.05272; round cylinder, Cd 1.339 and Strouhal number 0.166;
+square cylinder, Strouhal number 0.146 (Sohankar and others, 1998).
+
+`drag_error_pct` is 15%, or the grid change or sampling uncertainty when those are larger. Nothing
+in the solver was fitted to these cases, but the number of cells it insists on was chosen from them.
+
+## Shapes it was not set up with
+
+The grid rule, the limits and an error label of 10% were frozen first. `tunnel_study holdout` then ran shapes that
+had no part in choosing them, through the same code as the tool and on the coarsest grid it accepts.
+References: Sanjeevi, Kuipers and Padding, Int. J. Multiphase Flow 106 (2018) 325, equations 24 to 26
+and tables 2 and 4, themselves fits to lattice-Boltzmann simulations (mean deviation 1.5 to 2.2% in
+drag, 3.5 to 3.7% in lift). Reynolds number and coefficients are on the sphere of equal volume. That
+is another program but the same family of method, so a weakness common to lattice-Boltzmann solvers
+would not show here. The prolate spheroid is therefore also compared, up to Re 300, with the
+correlation of Zastawny and others (2012) as printed in arXiv:2408.13884, tables 4 and 6. The authors
+of that paper solve the same spheroid with a finite-volume method on body-fitted meshes and report
+that their results match it "very well", without a percentage. Its drag formula is not used as a
+check below Re 100: at Re 0.1 it gives a drag 12 to 18% under the exact creeping-flow answer, and
+Sanjeevi and others report the same weakness. For the other two shapes, lift has
+only been compared with the other lattice-Boltzmann code.
+
+| Shape | Re | Drag error at 0 / 30 / 45 / 60 / 90 degrees | Lift error at 30 / 45 / 60 degrees |
+|---|---|---|---|
+| prolate spheroid 5:2 | 10 | +3.5% / +2.9% / +2.6% / +2.8% / +2.9% | +1.1% / +1.2% / +1.8% |
+| prolate spheroid 5:2 | 100 | +1.2% / +0.5% / +0.5% / +1.1% / +0.4% | -5.7% / +1.6% / +6.6% |
+| prolate spheroid 5:2 | 300 | +0.5% / +0.1% / +2.2% / +2.8% / +0.6% | -1.4% / +6.4% / +8.2% |
+| prolate spheroid 5:2 | 1000 | -2.2% / -4.5% / -1.1% / -0.3% / +1.3% | -2.0% / -3.2% / -9.0% |
+| oblate spheroid 5:2 | 10 | +2.1% / +1.4% / +1.3% / +1.7% / +0.6% | -3.2% / -3.6% / -1.9% |
+| oblate spheroid 5:2 | 100 | +1.5% / +3.0% / +5.8% / +8.1% / +6.9% | +9.9% / +10.4% / +12.2% |
+| oblate spheroid 5:2 | 300 | +0.6% / -0.4% / +5.1% / +4.9% / +2.7% | +0.4% / -1.6% / -8.9% |
+| oblate spheroid 5:2 | 1000 | refused / -4.8% / -5.1% / -5.8% / refused | -12.8% / -14.3% / -8.9% |
+| round-ended rod 4:1 | 10 | +4.1% / +1.9% / +1.6% / +1.5% / +1.5% | -1.2% / -2.4% / -2.5% |
+| round-ended rod 4:1 | 100 | +1.3% / +3.8% / +3.9% / +3.1% / +0.9% | -3.3% / +1.9% / +4.1% |
+| round-ended rod 4:1 | 300 | +0.5% / +7.9% / +11.8% / +9.8% / +3.9% | +1.3% / +11.1% / +12.7% |
+| round-ended rod 4:1 | 1000 | -1.8% / refused / refused / refused / refused | - / - / - |
+
+*Refused* means the grid it needs is too large for the computer it ran on (12 GB graphics card), or the
+Reynolds number on the part's width is over 1000 in that position. The tool then gives no force.
+
+Against Zastawny and others the prolate spheroid's drag is much further off, always too high:
+
+| Re | Drag difference at 0 / 30 / 45 / 60 / 90 degrees | Lift difference at 30 / 45 / 60 degrees |
+|---|---|---|
+| 10 | +26.4% / +23.0% / +20.6% / +19.2% / +17.8% | +1.0% / +0.7% / +2.8% |
+| 100 | +20.6% / +14.5% / +11.3% / +9.7% / +7.3% | -7.6% / -2.5% / +3.2% |
+| 300 | +17.6% / +8.7% / +6.4% / +4.4% / +0.3% | -6.5% / -5.2% / -4.7% |
+
+The two published formulas disagree with each other by up to about 20% in drag, most of all end on. That
+position was therefore solved a third way: OpenFOAM `simpleFoam`, laminar, second order, on a body-fitted
+axisymmetric mesh of 120 by 160 cells reaching 40 diameters out.
+
+| Prolate spheroid end on | OpenFOAM | This tunnel | Sanjeevi | Zastawny |
+|---|---|---|---|---|
+| Re 10 | 3.846 | 3.883 (+0.9%) | 3.751 | 3.07 |
+| Re 100 | 0.807 | 0.823 (+2.0%) | 0.813 | 0.68 |
+| Re 300 | 0.423 | 0.434 (+2.6%) | 0.432 | 0.37 |
+
+A coarser mesh at Re 100 and a finer one at Re 300 changed the OpenFOAM values by less than 0.1%, and the
+same setup gives a sphere at Re 100 a drag of 1.088 against 1.092. So Zastawny's drag formula is the one
+that is off end on. Tilted positions were not solved this way. The lift of the two formulas agrees.
+
+Against Sanjeevi's formula the worst drag error is 11.8%, on the round-ended rod at Re 300, so the label
+was raised from 10% to 15%. The rod therefore set the present label and is no test of it. These drag
+errors do not grow with the Reynolds number up to 1000, but the rod is the most slender part tried
+apart from the 2-D cylinders. The worst lift error is 14.3%, on the flat spheroid at Re 1000. Lift
+carries no label of its own.
 
 ## Fast flow, which it refuses
 
@@ -72,6 +165,6 @@ affordable grid makes it dependable. Two other attempts also failed:
 
 ## Not checked
 
-- Lift, side force and moments: signs, axes and symmetry only, no measured values.
+- Lift on anything but the three shapes above. Side force and moments: signs, axes and symmetry only.
 - Cones, wings, long or thin parts and assemblies inside the accepted range.
 - Surface roughness, ground, rotation, heat and compressibility are not modelled.
