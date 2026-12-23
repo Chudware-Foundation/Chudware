@@ -1672,6 +1672,7 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "linux-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later AND Zlib AND CECILL-C AND BSD-3-Clause",

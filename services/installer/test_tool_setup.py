@@ -150,6 +150,49 @@ def test_the_users_own_copy_is_used_instead(world, tmp_path, monkeypatch):
     assert tool_setup.run()["installed"] == 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the Linux build and its layout")
+def test_our_openfoam_replaces_a_copy_that_computes_wrongly(world, tmp_path, monkeypatch):
+    """The user's own simpleFoam must not keep setup from installing the copy the app falls back to."""
+    from services.sim import foam_check, foam_runner
+
+    def install(root: Path) -> Path:
+        program = root / "bin/simpleFoam"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        (root / "etc").mkdir()
+        (root / "etc/bashrc").write_text(f'export PATH="{program.parent}:$PATH" WM_PROJECT_VERSION=v2412\n')
+        return root
+
+    theirs = install(tmp_path / "theirs")
+    monkeypatch.setenv("PATH", f"{theirs / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(theirs))
+    lock = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))
+    entry, = (tool for tool in lock["tools"]
+              if tool["name"] == "openfoam" and tool["platform"] == "linux-x86_64")
+    bin_dir, = entry["bin"]
+    tool = world.add("openfoam", member=f"top/{bin_dir}/tool.py")
+    tool.update({key: entry[key] for key in ("title", "bin", "commands", "always")},
+                check=[f"{bin_dir}/tool.py"])
+    assert tool_setup.run() == {"state": "ready", "installed": 1, "failed": {}}
+
+    ours = tool_setup.tools_root() / "openfoam" / Path(bin_dir).parent
+    (ours / "etc/tool.py").unlink()
+    (ours / "etc").rmdir()
+    install(ours)
+    checked = []
+
+    def check_build(run):
+        checked.append(run.__self__._bashrc)
+        if checked[-1] != str(ours / "etc/bashrc"):
+            raise foam_runner.FoamError("simpleFoam", -1, "channel flow is wrong")
+
+    monkeypatch.setattr(foam_check, "check_build", check_build)
+    runner = foam_runner.LinuxRunner()
+    runner.require_sound()
+    assert checked == [str(theirs / "etc/bashrc"), str(ours / "etc/bashrc")]
+
+
 def test_pausing_stops_and_a_time_limit_leaves_the_rest_for_the_app(world):
     world.add("alpha")
     (tool_setup.tools_root()).mkdir(parents=True)
