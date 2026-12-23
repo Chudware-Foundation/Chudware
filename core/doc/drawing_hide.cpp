@@ -371,29 +371,67 @@ public:
         return lines.empty();
     }
 
-    // Where, within `reach` of `u`, `curve` crosses the outlines of `faces` in the view, nearest
-    // to `u` first.
-    std::vector<double> crossings(const BRepAdaptor_Curve& curve, const TopoDS_Edge& edge, double u,
-                                  double reach, const std::vector<int>& faces) const {
-        const gp_XY here = view_.in_view(curve.Value(u).XYZ());
-        const double close = 4.0 * view_.coarsest();
+    // Sort the outlines by where they are in the view. Call once, after tracing them all.
+    void arrange() {
+        gp_XY high(-1e300, -1e300);
+        low_ = -high;
+        for (const std::vector<Outline>& lines : of_face_)
+            for (const Outline& line : lines)
+                for (const auto& [u, p] : line.points)
+                    for (int a = 1; a <= 2; ++a) {
+                        low_.SetCoord(a, std::min(low_.Coord(a), p.Coord(a)));
+                        high.SetCoord(a, std::max(high.Coord(a), p.Coord(a)));
+                    }
+        std::size_t count = 0;
+        for (const std::vector<Outline>& lines : of_face_)
+            for (const Outline& line : lines) count += line.points.size();
+        cells_ = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(count))), 1, 1024);
+        size_ = std::max({high.X() - low_.X(), high.Y() - low_.Y(), 1e-9});
+        grid_.resize(static_cast<std::size_t>(cells_) * static_cast<std::size_t>(cells_));
+        for (const std::vector<Outline>& lines : of_face_)
+            for (const Outline& line : lines)
+                for (std::size_t i = 1; i < line.points.size(); ++i)
+                    each_cell(line.points[i - 1].second, line.points[i].second, 0.0,
+                              [&](std::size_t cell) { grid_[cell].push_back({&line, i}); });
+    }
+
+    // Where `curve` crosses, in the view, the outlines that lie nearer to the viewer, in order.
+    std::vector<double> crossings(const BRepAdaptor_Curve& curve, const TopoDS_Edge& edge, double first,
+                                  double last) const {
+        const double close = view_.coarsest();
         std::vector<double> all;
-        for (const int face : faces)
-            for (const Outline& line : of_face_[static_cast<std::size_t>(face)]) {
-                if (line.edge.IsSame(edge)) continue;
-                for (std::size_t i = 1; i < line.points.size(); ++i) {
-                    const auto& [from, a] = line.points[i - 1];
-                    const auto& [to, b] = line.points[i];
-                    const auto [distance, t] = off(here, a, b);
-                    if (distance > close) continue;
-                    const std::optional<double> at =
-                        meet(curve, BRepAdaptor_Curve(line.edge), u, from + t * (to - from));
-                    if (at && std::abs(*at - u) <= reach) all.push_back(*at);
-                }
+        GCPnts_TangentialDeflection points(curve, first, last, 0.35, 0.5 * close);
+        std::vector<std::pair<const Outline*, std::size_t>> nearby;
+        for (int n = 1; n < points.NbPoints(); ++n) {
+            const double from = points.Parameter(n), to = points.Parameter(n + 1);
+            const gp_XY a = view_.in_view(points.Value(n).XYZ()), b = view_.in_view(points.Value(n + 1).XYZ());
+            nearby.clear();
+            each_cell(a, b, close, [&](std::size_t cell) {
+                nearby.insert(nearby.end(), grid_[cell].begin(), grid_[cell].end());
+            });
+            std::sort(nearby.begin(), nearby.end());
+            nearby.erase(std::unique(nearby.begin(), nearby.end()), nearby.end());
+            for (const auto& [line, i] : nearby) {
+                if (line->edge.IsSame(edge)) continue;
+                const auto& [other_from, c] = line->points[i - 1];
+                const auto& [other_to, d] = line->points[i];
+                const gp_XY along = b - a, across = d - c;
+                const double det = along.Crossed(across);
+                if (std::abs(det) < 1e-9 * along.Modulus() * across.Modulus() || det == 0.0) continue;
+                // The traces stand off the curves by up to `close`, which moves a shallow crossing far.
+                const double s = (c - a).Crossed(across) / det, t = (c - a).Crossed(along) / det;
+                const double slack = close * along.Modulus() * across.Modulus() / std::abs(det);
+                if (s < -slack / along.Modulus() || s > 1.0 + slack / along.Modulus() ||
+                    t < -slack / across.Modulus() || t > 1.0 + slack / across.Modulus()) continue;
+                const BRepAdaptor_Curve other(line->edge);
+                const auto at = meet(curve, other, from + std::clamp(s, 0.0, 1.0) * (to - from),
+                                     other_from + std::clamp(t, 0.0, 1.0) * (other_to - other_from));
+                if (!at || !(at->first > first && at->first < last)) continue;
+                const gp_Vec up(curve.Value(at->first), other.Value(at->second));
+                if (up.Dot(gp_Vec(view_.toward_viewer())) > 1e-6) all.push_back(at->first);
             }
-        std::sort(all.begin(), all.end(), [&](double a, double b) { return std::abs(a - u) < std::abs(b - u); });
-        all.erase(std::unique(all.begin(), all.end(),
-                              [&](double a, double b) { return std::abs(a - b) < 1e-6 * reach; }), all.end());
+        }
+        std::sort(all.begin(), all.end());
         return all;
     }
 
@@ -410,8 +448,20 @@ private:
         return {(from - along * t).Modulus(), t};
     }
 
-    // Newton's method on the two curves as the view shows them, from the parameters `u` and `v`.
-    std::optional<double> meet(const BRepAdaptor_Curve& one, const BRepAdaptor_Curve& other, double u,
+    // Calls `use` with the cells that the box around `a` and `b` touches.
+    template <class Use>
+    void each_cell(const gp_XY& a, const gp_XY& b, double margin, Use use) const {
+        const auto cell = [&](double value, int axis) {
+            return std::clamp(static_cast<int>((value - low_.Coord(axis)) / size_ * cells_), 0, cells_ - 1);
+        };
+        for (int y = cell(std::min(a.Y(), b.Y()) - margin, 2); y <= cell(std::max(a.Y(), b.Y()) + margin, 2); ++y)
+            for (int x = cell(std::min(a.X(), b.X()) - margin, 1); x <= cell(std::max(a.X(), b.X()) + margin, 1); ++x)
+                use(static_cast<std::size_t>(y) * static_cast<std::size_t>(cells_) + static_cast<std::size_t>(x));
+    }
+
+    // Newton's method on the two curves as the view shows them, from the parameters `u` and `v`;
+    // gives those where they meet.
+    std::optional<std::pair<double, double>> meet(const BRepAdaptor_Curve& one, const BRepAdaptor_Curve& other, double u,
                                double v) const {
         for (int turn = 0; turn < 12; ++turn) {
             gp_Pnt p, q;
@@ -425,7 +475,7 @@ private:
             if (gap.Modulus() < 1e-7) {
                 const double slack = 1e-6 / b.Modulus();
                 if (v < other.FirstParameter() - slack || v > other.LastParameter() + slack) return std::nullopt;
-                return u;
+                return std::make_pair(u, v);
             }
             u += b.Crossed(gap) / det;
             v += a.Crossed(gap) / det;
@@ -435,6 +485,10 @@ private:
 
     const Occluders& view_;
     std::vector<std::vector<Outline>> of_face_;
+    std::vector<std::vector<std::pair<const Outline*, std::size_t>>> grid_;  // a trace and one of its steps
+    gp_XY low_;
+    double size_ = 1.0;
+    int cells_ = 1;
 };
 
 // Tells whether points of one line can be seen.
@@ -467,13 +521,6 @@ public:
         const Side& side = sides_.front();
         return occluders_.opens_beside(curve_.Value(u), side.piece, 1.5 * side.clear) &&
                seen_from(u, Look::ExactNearby);
-    }
-
-    // The faces whose facets hide the line at `u`.
-    std::vector<int> covering(double u) const {
-        std::vector<int> found;
-        seen_from(u, Look::Facets, nullptr, &found);
-        return found;
     }
 
     // Whether it is visible by the exact faces alone, which is slow: by all of them, or from `only`
@@ -630,64 +677,91 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     const int samples =
         std::clamp(static_cast<int>(length / occluders.size() * kSamplesAcross), 5, 2 * kSamplesAcross);
     const double step = (last - first) / samples;
+    const double per_mm = (last - first) / std::max(length, 1e-9);
+    // What hides a line changes only where the line passes an outline in front of it or runs into
+    // a face. So it is looked at between every two crossings, however short, and at even steps.
+    std::vector<double> cuts = outlines.crossings(sight.curve(), edge, first, last);
+    constexpr double kApart = 0.002;  // mm; crossings nearer than this are one
+    cuts.erase(std::unique(cuts.begin(), cuts.end(),
+                           [&](double a, double b) { return b - a < kApart * per_mm; }), cuts.end());
+    struct Look {
+        double at;
+        bool exactly;  // too close to outlines for the facets to tell
+    };
+    std::vector<Look> looks;
+    for (int i = 0; i < samples; ++i) looks.push_back({first + (i + 0.5) * step, false});
+    for (std::size_t i = 0; i <= cuts.size() && !cuts.empty(); ++i) {
+        const double from = i ? cuts[i - 1] : first, to = i < cuts.size() ? cuts[i] : last;
+        if (to - from > kApart * per_mm) looks.push_back({0.5 * (from + to), to - from < 2.0 * step});
+    }
+    std::sort(looks.begin(), looks.end(), [](const Look& a, const Look& b) { return a.at < b.at; });
+    const auto look = [&](const Look& at) {
+        return at.exactly ? sight.visible_exactly(at.at, nullptr, nullptr) : sight.visible(at.at);
+    };
     double start = first;  // of the stretch being followed
-    double at = first + 0.5 * step;
-    bool seen = sight.visible(at);
-    // A line that shows for less than a sample is the meshes disagreeing at its end.
-    const auto finish = [&](double end) {
-        if (!seen || end - start < step)
+    double at = looks.front().at;
+    bool seen = look(looks.front()), sure = true;  // whether `start` is exact
+    // A line that shows for less than a sample between ends that are not exact is the meshes
+    // disagreeing.
+    const auto finish = [&](double end, bool exact) {
+        if (!seen || (end - start < step && !(sure && exact)))
             status.Hide(start, first_tolerance, end, last_tolerance, Standard_False, Standard_False);
         start = end;
+        sure = exact;
     };
-    // The facets put a crossing within a few hundredths of a millimetre. It is where the line
-    // passes an outline of the face that hides it or, when it runs into that face instead,
-    // where the exact faces say. `crossing` is where a stretch that is `seen` ends.
-    const double per_mm = (last - first) / std::max(length, 1e-9);
+    // Where the line runs into a face there is no outline: the exact faces say where, once two
+    // points are found, one on each side, that they tell apart.
     const double reach = 3.0 * occluders.coarsest() * per_mm, nearest = 1e-5 * per_mm;
-    const auto exactly = [&](double crossing) {
-        double shown = seen ? crossing - reach : crossing + reach, hidden = 2.0 * crossing - shown;
-        shown = std::clamp(shown, first, last);
-        hidden = std::clamp(hidden, first, last);
-        // The faces that hide the line at its hidden end say where it comes out from under them.
-        // There, others may hide it still: then those say.
-        for (int turn = 0; turn < 4; ++turn) {
-            std::vector<int> over;
-            if (sight.visible_exactly(hidden, nullptr, &over)) return turn == 0 ? crossing : hidden;
-            if (!sight.visible_exactly(shown, &over, nullptr)) return crossing;
-            double clear = shown;
-            while (std::abs(hidden - clear) > nearest) {
-                const double middle = 0.5 * (clear + hidden);
-                (sight.visible_exactly(middle, &over, nullptr) ? clear : hidden) = middle;
+    const auto narrowed = [&](double crossing) -> std::optional<double> {
+        const auto beyond = [&](bool visible) -> std::optional<double> {
+            const double way = visible == seen ? -1.0 : 1.0;
+            for (double far_off = reach;; far_off *= 2.0) {
+                const double u = std::clamp(crossing + way * far_off, start, last);
+                if (sight.visible_exactly(u, nullptr, nullptr) == visible) return u;
+                if (u == start || u == last || far_off > 4.0 * step + reach) return std::nullopt;
             }
-            hidden = clear;
+        };
+        std::optional<double> clear = beyond(true), hidden = beyond(false);
+        if (!clear || !hidden) return std::nullopt;
+        while (std::abs(*hidden - *clear) > nearest) {
+            const double middle = 0.5 * (*clear + *hidden);
+            (sight.visible_exactly(middle, nullptr, nullptr) ? clear : hidden) = middle;
         }
-        return crossing;
+        return clear;
     };
-    for (int i = 1; i < samples; ++i) {
-        const double next = first + (i + 0.5) * step;
-        if (sight.visible(next) != seen) {
-            double same = at, other = next;
-            for (int halving = 0; halving < 10; ++halving) {
-                const double middle = 0.5 * (same + other);
-                (sight.visible(middle) == seen ? same : other) = middle;
-            }
-            const double facets = 0.5 * (same + other);
-            const std::vector<int> over = sight.covering(seen ? other : same);
-            std::optional<double> passed;
-            for (const double u : outlines.crossings(sight.curve(), edge, facets, reach, over)) {
-                const double beside = (seen ? 0.004 : -0.004) * per_mm;
-                if (u - beside < first || u - beside > last || u + beside < first || u + beside > last ||
-                    sight.visible_exactly(u + beside, &over, nullptr) ||
+    for (std::size_t i = 1; i < looks.size(); ++i) {
+        const double next = looks[i].at;
+        if (look(looks[i]) != seen) {
+            // The crossing it changes at has it seen on one side and hidden on the other.
+            std::optional<double> end;
+            for (const double u : cuts) {
+                if (u <= start || u < at - reach || u > next + reach) continue;
+                const double beside = (seen ? 0.5 : -0.5) * kApart * per_mm;
+                if (u - std::abs(beside) < first || u + std::abs(beside) > last ||
+                    sight.visible_exactly(u + beside, nullptr, nullptr) ||
                     !sight.visible_exactly(u - beside, nullptr, nullptr)) continue;
-                passed = u;
-                break;
+                if (!end || std::abs(u - 0.5 * (at + next)) < std::abs(*end - 0.5 * (at + next))) end = u;
             }
-            finish(passed ? *passed : exactly(facets));
+            if (!end) {
+                double same = at, other = next;
+                for (int halving = 0; halving < 10; ++halving) {
+                    const double middle = 0.5 * (same + other);
+                    (sight.visible(middle) == seen ? same : other) = middle;
+                }
+                end = narrowed(0.5 * (same + other));
+                if (!end) {
+                    finish(0.5 * (same + other), false);
+                    seen = !seen;
+                    at = next;
+                    continue;
+                }
+            }
+            finish(*end, true);
             seen = !seen;
         }
         at = next;
     }
-    finish(last);
+    finish(last, true);
 }
 
 // How many triangle sides of a face's mesh border on nothing: neither on another triangle
@@ -882,6 +956,7 @@ void hide_by_mesh(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, cons
             // The exact faces place the crossings that its outlines would have.
         }
     });
+    outlines.arrange();
     chudware::pool::shared().parallel_for(static_cast<int>(lines.size()), [&](int n) {
         const Line& line = lines[static_cast<std::size_t>(n)];
         HLRBRep_EdgeData& edge = data->EDataArray().ChangeValue(line.index);

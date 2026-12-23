@@ -35,6 +35,16 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <Bnd_Box.hxx>
 #include <TopoDS_Shape.hxx>
+#include <BRep_Builder.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp.hxx>
+#include <gp_Lin.hxx>
+#include <gp_XY.hxx>
 
 #include "doc/annot_draw.h"
 #include "doc/drawing.h"
@@ -896,6 +906,104 @@ TEST_CASE("a covered line ends exactly where the part above it begins") {
     }
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(part));
+}
+
+// Compares, along every edge of `bodies`, what the top view draws with what rays from the viewer
+// reach. Returns the places where they disagree.
+std::vector<std::string> wrongly_drawn(const std::vector<TopoDS_Shape>& bodies) {
+    std::vector<std::string> wrong;
+    BRep_Builder builder;
+    TopoDS_Compound all;
+    builder.MakeCompound(all);
+    for (const TopoDS_Shape& body : bodies) builder.Add(all, body);
+    IntCurvesFace_ShapeIntersector rays;
+    rays.Load(all, 1e-7);
+    // An edge touches its own faces, so the rays start on a tiny ring around it.
+    const auto reached = [&](const gp_Pnt& p, double off) {
+        for (int i = 0; i < 12; ++i) {
+            const double turn = 0.13 + i * M_PI / 6.0;
+            const gp_Pnt from(p.X() + off * std::cos(turn), p.Y() + off * std::sin(turn), p.Z() + 0.5 * off);
+            rays.Perform(gp_Lin(from, gp::DZ()), 0.0, 1e5);
+            if (rays.NbPnt() == 0) return true;
+        }
+        return false;
+    };
+    const json view = doc::project_view(bodies, "top", 1.0, {0.0, 0.0}, true, "v1");
+    REQUIRE(view.value("error", json()).is_null());
+    for (std::size_t b = 0; b < bodies.size(); ++b) {
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(bodies[b], TopAbs_EDGE, edges);
+        for (int e = 1; e <= edges.Extent(); ++e) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
+            const double first = curve.FirstParameter(), last = curve.LastParameter();
+            if (curve.Value(first).XYZ().Subtracted(curve.Value(last).XYZ()).Modulus() < 1e-9) continue;
+            // How far `p` is from what is drawn of this edge, and from the ends of that.
+            const auto drawn = [&](const gp_Pnt& p) {
+                double off = 1e9, end = 1e9;
+                for (std::size_t i = 0; i < view["visible"].size(); ++i) {
+                    const json& src = view["visible_src"][i];
+                    if (!src.is_object() || src.value("kind", "") != "edge" ||
+                        src.value("body", 0) != static_cast<int>(b) + 1 || src.value("edge_id", 0) != e) continue;
+                    const json& line = view["visible"][i];
+                    const auto at = [&](std::size_t k) {
+                        return gp_XY(line[k][0].get<double>(), line[k][1].get<double>());
+                    };
+                    const gp_XY here(p.X(), p.Y());
+                    for (std::size_t k = 1; k < line.size(); ++k) {
+                        const gp_XY along = at(k) - at(k - 1);
+                        const double t = std::clamp((here - at(k - 1)).Dot(along) /
+                                                    std::max(along.SquareModulus(), 1e-24), 0.0, 1.0);
+                        off = std::min(off, (here - at(k - 1) - along * t).Modulus());
+                    }
+                    end = std::min({end, (here - at(0)).Modulus(), (here - at(line.size() - 1)).Modulus()});
+                }
+                return std::make_pair(off, end);
+            };
+            for (int i = 1; i < 4000; ++i) {
+                const gp_Pnt p = curve.Value(first + (last - first) * i / 4000);
+                const auto [off, end] = drawn(p);
+                const bool seen = reached(p, 1e-3);
+                if ((off < 1e-3) == seen || end < 5e-3 || seen != reached(p, 2e-4)) continue;
+                wrong.push_back("body " + std::to_string(b + 1) + " edge " + std::to_string(e) + " at " +
+                                std::to_string(p.X()) + " " + std::to_string(p.Y()) +
+                                (seen ? " is hidden" : " is shown"));
+            }
+        }
+    }
+    return wrong;
+}
+
+TEST_CASE("every stretch of a line is drawn exactly where rays from the viewer reach it") {
+    const auto box = [](gp_Pnt from, gp_Pnt to) { return TopoDS_Shape(BRepPrimAPI_MakeBox(from, to).Shape()); };
+    const auto rod = [](gp_Pnt from, gp_Dir along, double radius, double length) {
+        return TopoDS_Shape(BRepPrimAPI_MakeCylinder(gp_Ax2(from, along), radius, length).Shape());
+    };
+    const auto check = [](const std::vector<TopoDS_Shape>& bodies) {
+        const std::vector<std::string> wrong = wrongly_drawn(bodies);
+        CHECK(wrong.size() == 0);
+        if (!wrong.empty()) MESSAGE(wrong.front() << " ... " << wrong.back());
+    };
+    const TopoDS_Shape plate = box({0, 0, 0}, {200, 80, 10});
+    SUBCASE("a rod's side crosses it at a shallow angle") {
+        const double lean = 0.02;
+        check({plate, rod({-20, -6.0, 40}, gp_Dir(std::cos(lean), std::sin(lean), 0), 5.0, 240)});
+    }
+    SUBCASE("only the last bit of an arc seen edge-on is covered") {
+        check({plate, rod({100, 20, 20}, gp_Dir(0, 1, 0), 6.0, 30), box({105.93, 10, 40}, {120, 60, 45})});
+    }
+    SUBCASE("something narrower than a sample covers it") {
+        check({plate, box({50.01, -5, 30}, {50.05, 90, 31})});
+    }
+    SUBCASE("it shows for less than a sample between two others") {
+        check({plate, box({20, -5, 30}, {60, 90, 31}), box({60.05, -5, 30}, {90, 90, 31})});
+    }
+    SUBCASE("it runs into a round part") {
+        check({plate, rod({70, -20, 6}, gp_Dir(0, 1, 0), 13.0, 130)});
+    }
+    SUBCASE("a ball and an upright rod stand over its ends") {
+        check({plate, TopoDS_Shape(BRepPrimAPI_MakeSphere(gp_Pnt(3, 1, 40), 7.0).Shape()),
+               rod({199, 79, 40}, gp_Dir(0, 0, 1), 3.0, 5)});
+    }
 }
 
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
