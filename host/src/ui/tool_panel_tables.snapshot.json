@@ -1646,7 +1646,7 @@
    "prompt_note": "Supply the real available_diameters (m) and run apply=False first; apply=True writes the sizes and clears results, so rerun civil_gravity_analyze. Larger pipes never fix an adverse slope."
   },
   "civil_hydrology": {
-   "prompt_note": "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come from the user — never invent it; rational gives a peak, not a volume. Rainfall steps longer than Tc/4 understate the peak; SCS storm peaks come out up to 47 % too low for short Tc."
+   "prompt_note": "kind=rational|scs_runoff|tc|unit_hydrograph|design_storm|runoff_hydrograph|idf; area m², time s, rainfall mm and mm/h, catchment_id fills omitted area/C/CN/Tc. IDF data must come from the user — never invent it; rational gives a peak, not a volume. Rainfall steps longer than Tc/4 understate the peak. SCS storms need dt_s of 360 or less; report the peak band each result states."
   },
   "civil_import": {
    "prompt_note": "format=landxml|geojson|geopackage|epanet|swmm|dem_ascii|dem_xyz; converts foreign units to SI and merges into the active site (merge=False replaces; id collisions need options.replace=True). Review dropped fields/provenance — an imported network is not a solved design."
@@ -2328,7 +2328,7 @@
    "prompt_note": "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when a targeted close-up is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows."
   },
   "inspect_model_integrity": {
-   "prompt_note": "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; a positive gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path."
+   "prompt_note": "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; touching means a gap of at most 1e-7 mm (kernel tolerance), and any larger gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path."
   },
   "inspect_native_files": {
    "prompt_note": "Inventory .step+ metadata without import/open/compile/solve. Pass absolute project-root paths and a NEW .json output_path for large inventories; full results live there, not in the bounded chat summary. document_hash is native canonical FNV, not SHA256. Unsupported dependencies and failures are evidence, not permission to unzip or hand-edit CAD containers."
@@ -2355,10 +2355,10 @@
    "prompt_note": "Raw event stream for the GUI transparency feed — agents almost always want ledger_get instead."
   },
   "ledger_get": {
-   "prompt_note": "Section names are fuzzy-matched — pass one bare name (decisions, dimensions, …) or omit for the full render; raise budget_tokens for large ledgers."
+   "prompt_note": "Section names are fuzzy-matched — pass one bare name (decisions, dimensions, …) or omit for the full render; raise budget_tokens for large ledgers. In the app any run_id gives this chat's notes, except the run_id of another chat in the project, which reads that chat's."
   },
   "ledger_note": {
-   "prompt_note": "The run's append-only memory: record every decision/dimension with provenance so later turns never re-derive a number."
+   "prompt_note": "The chat's append-only memory, shared by its later messages, helpers and mission steps, and shown to new chats in the project: record every decision/dimension with provenance so nobody re-derives a number."
   },
   "list_artifacts": {
    "prompt_note": "Newest-first artifact registry (reports/decks/workbooks); filter by run_id — an unknown run_id is count:0, not an error."

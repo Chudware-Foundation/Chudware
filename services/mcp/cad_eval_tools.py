@@ -2488,8 +2488,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         THIS model revision only, not persistent references across edits.
 
         proximity_mm (finite 0..1000 mm) is a geometric search radius, NOT an acceptable
-        clearance. Pairs are overlap, touching, or proximity: a positive gap is NEVER
-        contact. include_nearest also finds the exact nearest solid for each isolated
+        clearance. Pairs are overlap, touching, or proximity: touching means a gap of at
+        most 1e-7 mm (the kernel tolerance, reported as 0); any larger gap is proximity,
+        NEVER contact. include_nearest also finds the exact nearest solid for each isolated
         solid, even outside the radius. nearest[].status is exact, unknown, or
         no_other_solids; unknown distances stay null, and candidate_best_* is only partial
         evidence, not a proven minimum. pair_budget_s is a finite per-pair budget (0,60].
@@ -2536,7 +2537,8 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                 f"{len(res.get('pair_failures', []))} pair failures, "
                 f"{len(res.get('islands', []))} geometric islands, "
                 f"{len(res.get('isolated_solids', []))} isolated solids. "
-                "Positive gaps are proximity, not contact. Geometric islands do not prove "
+                "Touching means a gap of at most 1e-7 mm, the kernel tolerance; larger gaps "
+                "are proximity, not contact. Geometric islands do not prove "
                 "physical attachment or load paths; assess retention and running clearances "
                 "separately. No engineering criteria or placement verification performed."
             )

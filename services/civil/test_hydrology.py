@@ -157,7 +157,7 @@ def test_unit_hydrograph_has_published_484_shape_not_a_triangle():
     refused("unsupported_peak_rate_factor", h.nrcs_unit_hydrograph, 10000, 3600, 60, 700)
 
 
-@pytest.mark.parametrize("kind,half_fraction", [("scs_type_i", 0.682), ("scs_type_ia", 0.664),
+@pytest.mark.parametrize("kind,half_fraction", [("scs_type_i", 0.684), ("scs_type_ia", 0.664),
                                                    ("scs_type_ii", 0.663), ("scs_type_iii", 0.5)])
 def test_design_storm_published_midpoint_and_total(kind, half_fraction):
     # SCS table transcriptions with provenance in hydrology_nrcs_tables.json.
@@ -167,6 +167,46 @@ def test_design_storm_published_midpoint_and_total(kind, half_fraction):
     assert min(storm["depth_mm"]) >= 0
     assert storm["t_s"][-1] == 86400
     refused("unsupported_scs_duration", h.design_storm, kind, 125, 43200, 1800)
+
+
+@pytest.mark.parametrize("kind,printed", [
+    # WSDOT Highway Runoff Manual (2014), Appendix 4C, Tables 4C-3 and 4C-4, read in the document.
+    ("scs_type_ia", {7.5: .310, 7.6: .331, 7.8: .379, 8.0: .425, 12.0: .664, 12.7: .690, 18.0: .860, 20.5: .925}),
+    ("scs_type_ii", {6.0: .08, 10.0: .181, 11.0: .235, 11.5: .283, 11.7: .354, 11.8: .431, 11.9: .568, 12.0: .663, 12.1: .682, 12.5: .735, 18.0: .921}),
+    # City of Victoria, Texas, Drainage Criteria Manual (2007), Table 4-2, read in the document.
+    ("scs_type_iii", {4.0: .043, 8.0: .114, 10.5: .217, 11.5: .298, 11.7: .339, 11.9: .416, 12.0: .5, 12.1: .584, 12.5: .702, 17.5: .919})])
+def test_six_minute_tables_match_printed_government_tables(kind, printed):
+    storm = h.design_storm(kind, 1, 86400, 360)
+    for hour, value in printed.items():
+        assert storm["cumulative_mm"][round(10 * hour)] == pytest.approx(value, abs=0.00051), hour
+
+
+def test_storm_tables_rise_from_zero_to_one_and_name_their_source():
+    data = h._tables()
+    for kind in ("scs_type_i", "scs_type_ia", "scs_type_ii", "scs_type_iii"):
+        table = data["storms"][kind]
+        assert len(table) == 241 and table[0] == 0 and table[-1] == 1 and min(np.diff(table)) > 0
+    assert [f["file"] for f in data["provenance"]["storms_files"]] == ["WinTR-20.exe", "WinTR55.exe"]
+    assert "WinTR-20 1.11.11" in h.design_storm("scs_type_i", 100)["method"]["reference"]
+
+
+def test_scs_storm_with_a_step_that_hides_the_burst_is_refused():
+    catchment = {"area_m2": 1e5, "cn": 80, "tc_s": 900}
+    storm = {step: h.design_storm("scs_type_iii", 100, 86400, step) for step in (360, 600, 1800)}
+    assert storm[360]["warnings"] == [] and "too low" in storm[600]["warnings"][0]
+    refused("storm_step_too_coarse", h.runoff_hydrograph, catchment, storm[600], 600)
+    # Up to a quarter of Tc a longer step is allowed, with the wider band.
+    result = h.runoff_hydrograph({**catchment, "tc_s": 7200}, storm[1800], 1800)
+    assert any("14 % below" in w for w in result["warnings"])
+
+
+def test_rainfall_that_is_not_the_storm_it_names_is_refused():
+    # A hyetograph made with the old half-hour tables would otherwise get the new, narrower band.
+    storm = h.design_storm("scs_type_ii", 100, 86400, 300)
+    edited = {**storm, "depth_mm": np.repeat(np.reshape(storm["depth_mm"], (-1, 6)).mean(axis=1), 6).tolist()}
+    catchment = {"area_m2": 1e5, "cn": 80, "tc_s": 1800}
+    refused("storm_table_mismatch", h.runoff_hydrograph, catchment, edited, 300)
+    assert h.runoff_hydrograph(catchment, {k: edited[k] for k in ("t_s", "depth_mm")}, 300)["ok"]
 
 
 def test_alternating_blocks_preserve_idf_incremental_depths():
@@ -315,22 +355,26 @@ _CFS = 0.028316846592
 _ACRE = 4046.8564224
 
 
-@pytest.mark.parametrize("kind", sorted(_TR55_PEAK))
-@pytest.mark.parametrize("tc_h", [0.1, 0.2, 0.3, 0.49, 0.5, 0.75, 0.99, 1.0, 1.5, 2.0, 3.0, 5.0])
-def test_scs_peaks_are_no_lower_than_the_warning_says(kind, tc_h):
+def _peak_over_tr55(kind, ratio, tc_h, dt=300):
     # A separate route to the same peak: log qu = C0 + C1 log Tc + C2 (log Tc)^2, peak = qu*Am*Q.
-    # CN is chosen so that Ia/P is exactly 0.10. The half-hour storm table is what makes short-Tc peaks low.
-    depth, area = 6 * 25.4, 250 * _ACRE
-    cn = 25400 / (0.1 * depth / 0.2 + 254)
-    result = h.runoff_hydrograph({"area_m2": area, "cn": cn, "tc_s": tc_h * 3600},
-                                 h.design_storm(kind, depth, 86400, 300), 300)
-    c0, c1, c2 = _TR55_PEAK[kind]
+    # CN is chosen so that the initial loss is exactly ``ratio`` of the rain.
+    result = h.runoff_hydrograph({"area_m2": 250 * _ACRE, "cn": 25400 / (ratio * 152.4 / 0.2 + 254), "tc_s": tc_h * 3600},
+                                 h.design_storm(kind, 152.4, 86400, dt), dt)
+    c0, c1, c2 = _TR55_PEAK[kind] if ratio <= 0.1 else _TR55_PEAK_DRY[kind, ratio]
     log_tc = math.log10(tc_h)
     published = 10 ** (c0 + c1 * log_tc + c2 * log_tc ** 2) * (250 / 640) * result["runoff_depth_mm"] / 25.4
-    stated, = [int(re.search(r"by up to (\d+) %", w)[1]) for w in result["warnings"] if "TOO LOW" in w]
-    assert stated == (47 if tc_h < 0.5 else 22 if tc_h < 1 else 12)
-    assert 1 - stated / 100 <= result["peak_m3s"] / _CFS / published <= 1.03
-    assert result["volume_conservation_pass"]
+    (low, high), = [map(int, re.search(r"(\d+) % below to (\d+) % above", w).groups()) for w in result["warnings"] if "% below" in w]
+    assert abs(result["mass_balance_error_pct"]) < 0.6  # a step as long as Tc samples the returned ordinates thinly
+    return result["peak_m3s"] / _CFS / published, 1 - low / 100, 1 + high / 100
+
+
+@pytest.mark.parametrize("kind", sorted(_TR55_PEAK))
+@pytest.mark.parametrize("tc_h", [0.1, 0.15, 0.2, 0.3, 0.5, 0.75, 0.99, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0])
+def test_scs_peaks_agree_with_the_tr55_graphical_method(kind, tc_h):
+    for dt in (60, 300, 360):
+        ratio, low, high = _peak_over_tr55(kind, 0.1, tc_h, dt)
+        assert low <= ratio <= high, dt
+        assert 0.92 <= ratio <= 1.11, dt
 
 
 def test_tr55_example_4_1_peak():
@@ -338,7 +382,7 @@ def test_tr55_example_4_1_peak():
     result = h.runoff_hydrograph({"area_m2": 250 * _ACRE, "cn": 75, "tc_s": 1.53 * 3600},
                                  h.design_storm("scs_type_ii", 152.4, 86400, 300), 300)
     assert result["runoff_depth_mm"] / 25.4 == pytest.approx(3.28, abs=0.005)
-    assert 0.90 <= result["peak_m3s"] / _CFS / 345 <= 1.0
+    assert result["peak_m3s"] / _CFS == pytest.approx(345, rel=0.05)
 
 
 def test_coarse_rainfall_for_a_short_tc_is_called_out():
@@ -350,7 +394,6 @@ def test_coarse_rainfall_for_a_short_tc_is_called_out():
     # The same rain gives the same peak at any reporting step: the convolution step follows Tc.
     peaks = [h.runoff_hydrograph(catchment, s, dt)["peak_m3s"] for s, dt in ((coarse, 1800), (fine, 225))]
     assert peaks[0] == pytest.approx(peaks[1], rel=0.01)
-    assert any("too low" in w for w in h.design_storm("scs_type_ii", 100, 86400, 300)["warnings"])
 
 
 # TR-55 (1986) Table F-1 at Ia/P = 0.30 and 0.50, read in the document.
@@ -362,17 +405,26 @@ _TR55_PEAK_DRY = {
 
 
 @pytest.mark.parametrize("kind,ratio", sorted(_TR55_PEAK_DRY))
-def test_stated_peak_shortfall_also_holds_for_drier_catchments(kind, ratio):
-    c0, c1, c2 = _TR55_PEAK_DRY[kind, ratio]
-    storm = h.design_storm(kind, 152.4, 86400, 300)
-    for tc_h in (0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0):
-        result = h.runoff_hydrograph({"area_m2": 250 * _ACRE, "cn": 25400 / (ratio * 152.4 / 0.2 + 254), "tc_s": tc_h * 3600}, storm, 300)
-        log_tc = math.log10(tc_h)
-        published = 10 ** (c0 + c1 * log_tc + c2 * log_tc ** 2) * (250 / 640) * result["runoff_depth_mm"] / 25.4
-        stated, = [int(re.search(r"by up to (\d+) %", w)[1]) for w in result["warnings"] if "TOO LOW" in w]
-        # Drier than Ia/P 0.3 the computed peak can be up to 40 % ABOVE the graphical method (Types III and IA).
-        assert 1 - stated / 100 <= result["peak_m3s"] / _CFS / published <= (1.05 if ratio == 0.3 else 1.40), tc_h
-        assert any("up to 40 % above" in a for a in result["assumptions"]) is (ratio == 0.5)
+def test_stated_peak_band_also_holds_for_drier_catchments(kind, ratio):
+    for tc_h in (0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0):
+        found, low, high = _peak_over_tr55(kind, ratio, tc_h)
+        assert low <= found <= high, tc_h
+
+
+@pytest.mark.parametrize("ratio", [0.001, 0.03])
+def test_stated_peak_band_also_holds_for_nearly_paved_ground(ratio):
+    # TR-55 (1986) chapter 4: below the tabulated Ia/P the limiting value, 0.1, applies.
+    for kind in _TR55_PEAK:
+        for tc_h in (0.1, 0.2, 0.5, 0.99, 2.0, 5.0):
+            found, low, high = _peak_over_tr55(kind, ratio, tc_h, 360)
+            assert low <= found <= high, (kind, tc_h)
+
+
+def test_scs_peaks_outside_the_tr55_method_say_they_are_unchecked():
+    storm = h.design_storm("scs_type_ii", 100, 86400, 300)
+    for change in ({"tc_s": 300}, {"tc_s": 40000}, {"cn": 40}, {"peak_rate_factor": 300}):
+        result = h.runoff_hydrograph({"area_m2": 1e5, "cn": 80, "tc_s": 3600, **change}, storm, 300)
+        assert any("no check behind it" in w for w in result["warnings"]), change
 
 
 def test_curve_number_limits_of_tr55_are_called_out():

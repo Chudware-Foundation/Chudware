@@ -718,3 +718,22 @@ and saved that mesh. The geometry in those files is right, so the engine key sta
 - Otherwise the open reports `cache_miss_reason: "mesh_incomplete"`, checked after
   `display_quality`. A part re-meshes its saved `cache.brep` bodies without running a
   feature; an assembly rebuilds its display. The write-back of §17 then replaces the mesh.
+
+## 47. Geometry from other computers is read by the shape worker (2026-12-22, additive)
+
+§19 decides whether saved geometry is trusted. This section says who reads it.
+
+- `cache.brep` and `cache.ckpt` that are not `verified` are decoded by the
+  [shape worker](shape_build_worker.md) (v7), with reduced rights. The engine takes only what the
+  worker wrote back. If the worker refuses the data, crashes or runs out of time, the cache is a
+  miss with reason `decode_error` and the part is rebuilt from its features.
+- The signed manifest carries `local_geometry`: the SHA-256 digests (lowercase hexadecimal, of
+  the base64 text) of the `embedded_brep` geometry in the document that this computer wrote. It
+  is present whenever the document embeds geometry, and empty when all of it came from elsewhere.
+  Saving a received document signs the document, not the origin of its geometry.
+- `embedded_brep` is read in the engine when this process encoded it or a manifest signed here,
+  for this document, lists it. A manifest signed here without the list predates it and covers all
+  the geometry in its document. All other embedded geometry is read by the worker; when it
+  cannot be and the source file is not there either, the import feature fails with the reason.
+- The ids of `cache-local/` (§45) changed, so builds kept from before the list are not used. Each
+  affected file is verified once more in the background.

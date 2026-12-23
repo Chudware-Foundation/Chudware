@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     const std::string aicm = chudware::sim::static_overlay(
         /*step_path=*/"", m.points, m.tets, /*nodes_per_elem=*/4,
         res.von_mises, res.disp_magnitude, res.displacement,
-        res.principal1, res.principal3, res.max_shear, 250.0, summary, why);
+        res.principal1, res.principal3, res.max_shear, {250.0}, summary, why);
     if (aicm.empty()) { std::printf("static_overlay: %s\n", why.c_str()); return 2; }
 
     std::FILE* in = std::fopen(aicm.c_str(), "rb");

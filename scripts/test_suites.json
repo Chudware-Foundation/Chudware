@@ -156,6 +156,7 @@
       "dwg_write",
       "dxf_r2000",
       "export_assembly",
+      "foreign_shapes",
       "formats_registry",
       "import_roundtrip",
       "nx_import",
@@ -528,6 +529,7 @@
       "services/mcp/test_recon_nx.py",
       "services/mcp/test_sw_feature_import.py",
       "services/sim/test_aicm.py",
+      "services/sim/test_mesh_wire_edges.py",
       "services/sw_export",
       "services/nx_export",
       "services/sw_import"

@@ -502,19 +502,38 @@ inline float flowRoughnessUm(const ui::Study &s) {
   return (ri == kNRoughness - 1) ? s.flowRoughnessUm : kRoughness[ri].ks_um;
 }
 
+// Mode shapes: mode 1 is the chunk "mode_amplitude" (buckling: "buckling_mode"), mode k the same
+// name with "_k" (contracts/mesh_format.md section 7). 0 = not a mode shape.
+inline std::string shapeChunk(StudyType type, int mode) {
+  const std::string base = type == StudyType::Buckling ? "buckling_mode" : "mode_amplitude";
+  return mode <= 1 ? base : base + "_" + std::to_string(mode);
+}
+inline int shapeModeOf(const std::string &chunk) {
+  for (const std::string base : {"mode_amplitude", "buckling_mode"}) {
+    if (chunk == base) return 1;
+    if (chunk.rfind(base + "_", 0) == 0) return std::atoi(chunk.c_str() + base.size() + 1);
+  }
+  return 0;
+}
+
+// Factor of safety and fatigue life: low is the dangerous end, so it takes the hot colour.
+inline bool lowIsBad(const std::string &chunk) {
+  return chunk == "life_log10" || chunk == "fatigue_fos" || chunk.rfind("fos", 0) == 0;
+}
+
 // Display label + unit string + SI->display factor for a named field, honoring
 // the active unit system.
 inline void fieldMeta(const AppState &st, const std::string &chunk, std::string &label,
                std::string &unit, double &fromSI) {
   SimManager::UnitSys u = SimManager::unitSys(st);
-  if (chunk == "mode_amplitude") {
-    label = "Mode amplitude";
+  if (const int mode = shapeModeOf(chunk)) {
+    label = (chunk.rfind("buckling", 0) == 0 ? "Buckling mode " : "Mode ") + std::to_string(mode);
     unit = "";
     fromSI = 1.0;
     return;
   }
-  if (chunk == "temperature") {
-    label = "Temperature";
+  if (chunk == "temperature" || chunk == "temperature_peak") {
+    label = chunk == "temperature" ? "Temperature" : "Highest temperature";
     unit = "\xc2\xb0" "C";
     fromSI = 1.0;
     return;
@@ -1584,6 +1603,9 @@ inline bool studyReady(const Study &s, std::string &blocker) {
   }
   return true;
 }
+// The engine's own warnings, one line each, right under a result's headline.
+void drawEngineWarnings(const nlohmann::json &warnings);
+
 } // namespace simmgr
 
 } // namespace ui

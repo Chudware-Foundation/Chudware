@@ -493,7 +493,7 @@ void SimManager::drawStudyMaterial(AppState &st, Study &s) {
     settings.push_back(other);
   if (drawStudySettings(st, s, "material_values", settings))
     return;
-  if (s.type != StudyType::Static && s.type != StudyType::Fatigue)
+  if (!isStaticFamily(s.type) && s.type != StudyType::Fatigue)
     return;
   const json bodies = form::valueAt(record, "/material/per_body");
   std::string error;

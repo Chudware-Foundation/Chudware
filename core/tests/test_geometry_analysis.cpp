@@ -42,7 +42,8 @@
 using nlohmann::json;
 
 static json analyze(const TopoDS_Shape& shape, json options = json::object()) {
-    return chudware::geom::geometry_analysis({shape}, {1}, options)["bodies"][0];
+    return chudware::geom::geometry_analysis(
+        {shape}, {1}, {::geom::optimal_box(shape, false)}, options)["bodies"][0];
 }
 
 static bool has(const json& body, const char* kind) {

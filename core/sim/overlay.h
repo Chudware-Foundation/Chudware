@@ -48,6 +48,8 @@ inline std::string publish_overlay_aicm(
 struct FeaSurface {
     aicm::AicmBody body;
     std::vector<int> surf_to_vol;  // compacted surf vertex idx -> global vol node id
+    std::vector<uint32_t> outline;   // vertex pairs: sharp and open edges of the part
+    std::vector<uint32_t> elements;  // vertex pairs: element edges (tet10: through the mid-side node)
 };
 
 // Build the FEA boundary-surface AICM body from a volume tet mesh. `vol_points` is
@@ -56,9 +58,9 @@ struct FeaSurface {
 // corner-id key occurs in exactly one tet. Boundary triangles are emitted with
 // OUTWARD winding. nodes_per_elem 4 -> one triangle per boundary face; 10 -> the face
 // is subdivided into 4 sub-triangles using the quadratic mid-edge nodes (smoother
-// surface that carries the curve). Per-vertex normals are area-weighted geometric. A node
-// where two facing sheets touch has no such normal: each triangle there gets its own vertex,
-// so surf_to_vol can name a volume node more than once.
+// surface that carries the curve). A node on a sharp edge gets one vertex per side of the edge
+// (sim/result_surface.h), so normals are never averaged across it and surf_to_vol can name a
+// volume node more than once.
 FeaSurface fea_surface_body(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem);
 
@@ -87,6 +89,11 @@ inline std::string overlay_note(const std::string& why) {
     return "No result plot: " + why + ". The numeric results are not affected.";
 }
 
+// Yield strength at each node for static_overlay, from the result's `material_id` and
+// `material_yield_mpa`: the weakest of the elements around it. `fallback` is the study's value.
+std::vector<double> node_yield_mpa(const nlohmann::json& result, const std::vector<int>& tets,
+                                   int nodes_per_elem, std::size_t nodes, double fallback);
+
 // Build the static-result overlay AICM and write it to a temp .aicm; returns the
 // absolute path (empty string on any failure — best-effort, never throws).
 // Input stress fields/yield are MPa and displacement fields/coordinates are mm;
@@ -97,6 +104,7 @@ inline std::string overlay_note(const std::string& why) {
 // Optional principal1/principal3/max_shear VOLUME-node arrays (each exactly n or
 // empty) are emitted only when supplied. Derived principal criteria require both
 // principal fields; missing data is never represented as a fabricated zero field.
+// yield_mpa holds one value, or one per volume node.
 // Per-component displacement chunks remain available as disp_x/y/z.
 std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& vol_points,
@@ -107,7 +115,8 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& principal1,
                            const std::vector<double>& principal3,
                            const std::vector<double>& max_shear,
-                           double yield_mpa, const nlohmann::json& summary, std::string& why);
+                           const std::vector<double>& yield_mpa, const nlohmann::json& summary,
+                           std::string& why);
 
 // Build the fatigue-result overlay AICM (best-effort, never throws; "" on failure).
 // Carries "fatigue_fos", "life_log10" (dimensionless log10 cycles), and
@@ -120,12 +129,21 @@ std::string fatigue_overlay(const std::string& step_path,
                             const std::vector<double>& life_log10,
                             const std::vector<double>& von_mises_peak, std::string& why);
 
-// Build a single-mode modal overlay: dimensionless normalized eigenvector
-// amplitude plus DISP(scale_hint). mode_shape is exactly n*3 finite values.
+// Build the overlay of one or more mode shapes: for each mode, the dimensionless normalized
+// eigenvector amplitude plus its own DISP(scale_hint). mode_shapes is modes*n*3 finite values.
+// Mode 1 is the chunk `field`, mode k the chunk "<field>_<k>". When a success leaves text in
+// `why`, it is a solver note: the file size limit left out the last modes.
 std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& vol_points,
                           const std::vector<int>& tets, int nodes_per_elem,
-                          const std::vector<double>& mode_shape, double freq_hz,
-                          std::string& why);
+                          const std::vector<double>& mode_shapes, double freq_hz,
+                          std::string& why, const std::string& field = "mode_amplitude");
+
+// Build the temperature overlay (degrees C): "temperature" is the steady or final field and
+// "temperature_peak" the highest temperature each node reached in a transient run (optional).
+std::string thermal_overlay(const std::vector<double>& vol_points,
+                            const std::vector<int>& tets, int nodes_per_elem,
+                            const std::vector<double>& temperature,
+                            const std::vector<double>& envelope_max, std::string& why);
 
 }  // namespace chudware::sim

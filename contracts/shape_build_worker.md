@@ -1,4 +1,4 @@
-# Shape-build worker contract (v6)
+# Shape-build worker contract (v7)
 
 This internal POSIX process boundary contains native fillet construction and its named
 validation policy. It is not an agent tool, public RPC endpoint, interchange format,
@@ -174,3 +174,60 @@ patch's parameters run. The check therefore races the body as built against a co
 run the other way where a timed trial of each pair says that helps, and takes the first answer;
 both are the same point set. The threads of the loser cannot be cancelled, so the worker ends
 without waiting for them. [`self_check.h`](../core/geom/self_check.h) owns the check.
+
+## Reading geometry from other computers (v7, append-only)
+
+Supersedes "security sandbox" in the list of what this boundary is not, for the command below
+only. A fillet or self-intersection job works on the engine's own geometry and keeps the rights
+described above.
+
+**What goes through it.** The kernel's readers are given to the worker, never run in the engine,
+for data this computer did not write:
+
+- `cache.brep` and `cache.ckpt` of a `.step+` file whose `cache.provenance` is not signed with
+  the local key ([.step+ §19](stepplus.md));
+- `embedded_brep` geometry in a document, unless this computer wrote it
+  ([.step+ §47](stepplus.md));
+- imported `.step`, `.iges` and `.brep` files.
+
+Files and geometry signed here are read in the engine as before and start no worker. So are the
+engine's own exports when it re-reads them to check them.
+[`foreign_shapes.h`](../core/doc/foreign_shapes.h) decides which is which.
+
+**Command.** `--decode-v1 <format> <partial> 0 <deadline> <parent pid>`. Formats: 1 a
+`cache.brep` blob, 2 a little-endian uint64 count and the shape table of a `cache.ckpt`, 3 BREP
+text, 4 STEP, 5 IGES. `partial` 1 reports untranslated STEP/IGES roots as warnings instead of
+refusing the file. The request is the data itself, or the imported file opened for reading.
+Unknown formats and flags fail unavailable.
+
+**Answer.** A uint64 length and UTF-8 JSON notes (`names`, `warnings`, or on refusal `message`
+and `details`), then with exit 0 a uint64 count and one `BinTools` table that the worker wrote
+from the shapes in its memory. Before writing it the worker checks every vertex, edge and face:
+mesh indices inside their mesh, finite positions, no missing curve or surface. The engine reads
+only this table. Sharing between shapes, orientations, meshes and normals are preserved.
+
+**Outcomes.** Exit 101 is a refusal with a reason. A crash, or an answer that cannot be read, means
+the data is damaged. The deadline is 60 s plus 3 s per
+MB, for STEP and IGES 120 s plus 30 s per MB. A
+missing or altered worker, or one that cannot start, is unavailable: the reason names the helper
+and says how to repair the installation, and a refused import has `details.helper`
+`missing_or_changed` when the worker is missing or altered. None of them falls back to reading in the engine: a
+cache becomes a miss (`decode_error`, with the reason in `detail`) and the part is rebuilt from
+its features, an import fails with `import_failed` and the reason in words.
+
+**Rights.** The worker drops rights before it reads the first byte:
+
+| | Windows | Linux |
+|---|---|---|
+| Identity | restricted token without privileges, low integrity, then untrusted | `no_new_privs` |
+| Files | cannot write any file of the user; can still open files the user can read | read only |
+| Programs | the job allows this one process | no `fork` or `exec` (seccomp) |
+| Network | not restricted | no sockets (seccomp) |
+| Memory | three quarters of the installed memory | the same |
+| Environment | only the variables a program needs to start | the same |
+
+macOS applies the memory limit only. The system-call filter covers x86-64 and arm64.
+
+**What remains trusted.** The engine still reads the worker's answer with the kernel's own
+reader. The check above and the limits narrow what a worker that was taken over could do; they do
+not make that answer harmless by proof.

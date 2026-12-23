@@ -1557,9 +1557,17 @@ const json& exact_geometry_stats(const CompileResult& r,
     int faces = 0, solids = 0;
     json invalid_bodies = json::array();
     // A body the incremental compile shares with an earlier checked result (same TShape and
-    // location) keeps that result's verdict; only new or changed bodies pay for BRepCheck.
-    struct Verdict { const TopoDS_Shape* shape; bool valid; };
-    std::unordered_map<const void*, std::vector<Verdict>> known;
+    // location) keeps that result's verdict and bounds; only new or changed bodies pay for
+    // BRepCheck and the search for their extents.
+    struct Checked { const TopoDS_Shape* shape; bool valid; const Bnd_Box* bounds; };
+    std::unordered_map<const void*, std::vector<Checked>> checked;
+    const auto find_checked = [&](const TopoDS_Shape& shape) -> const Checked* {
+        const auto hit = checked.find(shape.TShape().get());
+        if (hit != checked.end())
+            for (const Checked& c : hit->second)
+                if (c.shape->IsSame(shape)) return &c;
+        return nullptr;
+    };
     for (const CompileResult* previous : earlier) {
         if (!previous || previous->exact_stats.is_null()) continue;
         const auto bad = previous->exact_stats.find("invalid_bodies");
@@ -1567,10 +1575,18 @@ const json& exact_geometry_stats(const CompileResult& r,
         for (std::size_t j = 0; j < previous->shapes.size(); ++j) {
             if (previous->shapes[j].IsNull()) continue;
             const bool valid = std::find(bad->begin(), bad->end(), static_cast<int>(j)) == bad->end();
-            known[previous->shapes[j].TShape().get()].push_back({&previous->shapes[j], valid});
+            const Bnd_Box* bounds = j < previous->exact_body_bounds.size()
+                                        ? &previous->exact_body_bounds[j] : nullptr;
+            checked[previous->shapes[j].TShape().get()].push_back({&previous->shapes[j], valid, bounds});
         }
     }
     Bnd_Box box;
+    r.exact_body_bounds.resize(r.shapes.size());
+    for (std::size_t i = 0; i < r.shapes.size(); ++i) {
+        if (r.shapes[i].IsNull() || !r.exact_body_bounds[i].IsVoid()) continue;
+        const Checked* before = find_checked(r.shapes[i]);
+        if (before && before->bounds) r.exact_body_bounds[i] = *before->bounds;
+    }
     fill_exact_bounds(r.shapes, r.exact_body_bounds);
     const auto& shape_boxes = r.exact_body_bounds;
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
@@ -1580,12 +1596,10 @@ const json& exact_geometry_stats(const CompileResult& r,
         // is reported in its reply. Not BRepCheck's parallel mode: it keeps one curve adaptor
         // per edge, whose cache the threads checking the faces on either side overwrite for
         // each other. On a body of swept tubes that corrupted the heap within 1,500 checks.
-        bool valid = true, cached = false;
-        const auto hit = known.find(shape.TShape().get());
-        if (hit != known.end())
-            for (const Verdict& v : hit->second)
-                if (v.shape->IsSame(shape)) { valid = v.valid; cached = true; break; }
-        if (!cached) {
+        bool valid = true;
+        if (const Checked* before = find_checked(shape)) {
+            valid = before->valid;
+        } else {
             try {
                 valid = ::geom::brep_valid(shape);
             } catch (const Standard_Failure&) {

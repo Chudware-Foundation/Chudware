@@ -84,8 +84,8 @@ def _environment() -> dict:
 @functools.lru_cache(maxsize=4)
 def _version(program: str) -> Optional[str]:
     try:
-        run = subprocess.run([program, "--help"], capture_output=True, text=True, errors="replace",
-                             timeout=30, stdin=subprocess.DEVNULL, env=_environment())
+        run = subprocess.run([program, "--help"], capture_output=True, encoding="utf-8",
+                             errors="replace", timeout=30, stdin=subprocess.DEVNULL, env=_environment())
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.search(r"version\s+(v?[0-9][^\s]*)", run.stdout + run.stderr)

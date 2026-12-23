@@ -54,7 +54,7 @@ def test_static_report_records_scope_units_probes_and_setup():
     assert out["ok"]
     html = out["html"]
     for expected in ("Bench &lt;A&gt;", "Mesh &lt;warning&gt;", "Peak von Mises stress (MPa)",
-                     "two element rings", "71", "15+", "0.000428", "804", "7075", "Face4",
+                     "two element rings", "71", "15 or more", "0.000428", "804", "7075", "Face4",
                      "Pressure (MPa)", "F1", "Force [X, Y, Z] (N)", "0, 0, -850", "P-1", "20.5",
                      "Surface samples", "Nodal peaks", "<svg", "@media print"):
         assert expected in html

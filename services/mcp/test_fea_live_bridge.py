@@ -136,9 +136,12 @@ def _drive(so_path: str, out_path: str) -> None:
         data = read_aicm(read_handoff(result["overlay_aicm"]))
         vectors = data["displacements"][0]["vectors"]
         values = next(f["values"] for f in data["scalars"] if f["name"] == scalar_name)
+        length = np.linalg.norm(vectors, axis=1)
+        if scalar_name == "mode_amplitude":  # relative: 1 is the point that moves most
+            length = length / length.max()
         return bool(len(vectors) == len(values) == data["bodies"][0]["n_verts"]
                     and np.isfinite(vectors).all() and np.any(values > 0)
-                    and np.allclose(np.linalg.norm(vectors, axis=1), values, rtol=1e-5))
+                    and np.allclose(length, values, rtol=1e-5))
 
     # 3. Solve. Study shapes mirror cad_tools.run_fea_static / run_fea_modal.
     static_study = {

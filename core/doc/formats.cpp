@@ -64,6 +64,7 @@
 #endif
 
 #include "doc/formats.h"
+#include "doc/foreign_shapes.h"
 #include "doc/native_policy.h"
 #include "doc/acis_read.h"
 #include "doc/acis_write.h"
@@ -483,10 +484,38 @@ bool face_triangulation_covers_boundary(const TopoDS_Face& face) {
     return true;
 }
 
-bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
-        if (!face_triangulation_covers_boundary(TopoDS::Face(ex.Current()))) return false;
-    return true;
+// The faces of `shape` whose triangles do not cover them, with every face connected to one
+// through shared edges. Null when there are none.
+TopoDS_Shape faces_to_mesh_again(const TopoDS_Shape& shape) {
+    // Placed copies of a solid share its faces and their mesh, so identity is the TShape.
+    std::vector<TopoDS_Face> faces;
+    std::set<const TopoDS_TShape*> seen;
+    std::map<const TopoDS_TShape*, std::vector<std::size_t>> users;  // faces of each edge
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (!seen.insert(ex.Current().TShape().get()).second) continue;
+        for (TopExp_Explorer edge(ex.Current(), TopAbs_EDGE); edge.More(); edge.Next())
+            users[edge.Current().TShape().get()].push_back(faces.size());
+        faces.push_back(TopoDS::Face(ex.Current()));
+    }
+    std::vector<bool> taken(faces.size(), false);
+    std::vector<std::size_t> group;
+    const auto take = [&](std::size_t i) {
+        if (!taken[i]) group.push_back(i);
+        taken[i] = true;
+    };
+    for (std::size_t i = 0; i < faces.size(); ++i)
+        if (!face_triangulation_covers_boundary(faces[i])) take(i);
+    if (group.empty()) return {};
+    TopoDS_Compound again;
+    BRep_Builder builder;
+    builder.MakeCompound(again);
+    for (std::size_t next = 0; next < group.size(); ++next) {
+        const TopoDS_Face face = faces[group[next]];
+        builder.Add(again, face);
+        for (TopExp_Explorer edge(face, TopAbs_EDGE); edge.More(); edge.Next())
+            for (const std::size_t i : users[edge.Current().TShape().get()]) take(i);
+    }
+    return again;
 }
 
 // Tessellate a private copy of a shape at the requested quality so a mesh writer has a
@@ -501,24 +530,27 @@ bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
 // trig_clamp_R rev AC, a 0.2 mm wide planar strip, failed at 0.05 and 0.005 mm and
 // meshed at 0.003 mm). On such a sliver it can also report success with triangles over
 // only part of the face (a 0.01 mm lune between two offset circles of a palm part,
-// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way the
-// whole shape is re-meshed finer, never one face, so shared edges keep one polygon and
-// the mesh stays watertight. Three quarter-steps reach 1/64 of the request; a face still
+// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way
+// everything connected to the face is re-meshed finer, never one face, so shared edges keep
+// one polygon and the mesh stays watertight. Other solids keep the mesh they have. Three quarter-steps reach 1/64 of the request; a face still
 // empty after that reaches the writer's own diagnostic, a partial one its closedness check.
 TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = TessOptions{}) {
     const TopoDS_Shape shape =
         BRepBuilderAPI_Copy(source, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False).Shape();
     double deflection = tess.lin_deflection;
+    TopoDS_Shape target = shape;
     for (int attempt = 0;; ++attempt) {
-        if (attempt > 0) BRepTools::Clean(shape);
+        if (attempt > 0) BRepTools::Clean(target);
         BRepMesh_IncrementalMesh m;
-        m.SetShape(shape);
+        m.SetShape(target);
         m.ChangeParameters().Deflection = deflection;
         m.ChangeParameters().Relative = tess.relative;
         m.ChangeParameters().Angle = tess.ang_deflection;
         m.ChangeParameters().InParallel = Standard_True;
         m.Perform(new ExportMeshContext);
-        if (attempt == 3 || every_face_fully_triangulated(shape)) return shape;
+        if (attempt == 3) return shape;
+        target = faces_to_mesh_again(target);
+        if (target.IsNull()) return shape;
         deflection /= 4.0;
     }
 }
@@ -4396,7 +4428,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // guarantees we never report a false validated:true for an IGES file that comes
             // back as no body / an open shell of volume 0.
             try {
-                auto reread = import_bodies(out, "iges");
+                auto reread = read_kernel_bodies(out, "iges");
                 if (reread.empty())
                     throw OpError("export_failed",
                                   "IGES export wrote " + out + " but re-reading it recovered no "
@@ -4743,6 +4775,91 @@ std::vector<std::pair<std::string, TopoDS_Shape>> nx_assembly_bodies(const std::
 
 }  // namespace
 
+std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
+    const std::string& path, const std::string& fmt, std::vector<std::string>* warnings,
+    std::istream* stream) {
+    if (fmt == "step") {
+        chudware::init_exchange_translators();
+        STEPControl_Reader r;
+        if ((stream ? r.ReadStream("import", *stream) : r.ReadFile(path.c_str())) !=
+            IFSelect_RetDone)
+            throw OpError("import_failed", "STEP reader: ReadFile failed", {{"path", path}});
+        const int roots = r.NbRootsForTransfer();
+        const int transferred = r.TransferRoots();
+        if (transferred != roots) {
+            const std::string message = std::to_string(transferred) + " of " +
+                                        std::to_string(roots) + " STEP roots translated";
+            if (warnings && transferred > 0) warnings->push_back(message);
+            else throw OpError("import_failed", "STEP reader: " + message,
+                               {{"path", path}, {"transferred", transferred}, {"roots", roots}});
+        }
+        TopoDS_Shape shape = r.OneShape();
+        if (shape.IsNull())
+            throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
+        auto bodies = name_bodies(split_import_bodies(shape));
+        apply_step_product_names(r, bodies);
+        return bodies;
+    }
+    if (fmt == "iges") {
+        chudware::init_exchange_translators();
+        IGESControl_Reader r;
+        if (r.ReadFile(path.c_str()) != IFSelect_RetDone)
+            throw OpError("import_failed", "IGES reader: ReadFile failed", {{"path", path}});
+        const int roots = r.NbRootsForTransfer();
+        const int transferred = r.TransferRoots();
+        if (transferred != roots) {
+            const std::string message = std::to_string(transferred) + " of " +
+                                        std::to_string(roots) + " IGES roots translated";
+            if (warnings && transferred > 0) warnings->push_back(message);
+            else throw OpError("import_failed", "IGES reader: " + message,
+                               {{"path", path}, {"transferred", transferred}, {"roots", roots}});
+        }
+        TopoDS_Shape raw = r.OneShape();
+        if (raw.IsNull())
+            throw OpError("import_failed", "IGES reader: no shape transferred", {{"path", path}});
+        // IGES is a face soup: sew into shells + heal the topology (formats.py _import_iges).
+        BRepBuilderAPI_Sewing sew(0.01);
+        sew.Add(raw);
+        sew.Perform();
+        TopoDS_Shape sewn = sew.SewedShape();
+        ShapeFix_Shape fix(sewn);
+        fix.Perform();
+        TopoDS_Shape fixed = fix.Shape();
+        if (fixed.IsNull()) fixed = raw;
+        // Promote every valid closed free shell without discarding its siblings.
+        // Existing solids retain their order; newly recovered solids follow them.
+        BRepTools_ReShape remaining;
+        std::vector<TopoDS_Shape> promoted;
+        for (TopExp_Explorer ex(fixed, TopAbs_SHELL, TopAbs_SOLID);
+             ex.More(); ex.Next()) {
+            const TopoDS_Shell shell = TopoDS::Shell(ex.Current());
+            if (remaining.IsRecorded(shell) || !BRep_Tool::IsClosed(shell)) continue;
+            try {
+                ShapeFix_Solid sfix;
+                const TopoDS_Shape solid = sfix.SolidFromShell(shell);
+                if (!solid.IsNull() && solid.ShapeType() == TopAbs_SOLID &&
+                    BRepCheck_Analyzer(solid).IsValid()) {
+                    remaining.Remove(shell);
+                    promoted.push_back(solid);
+                }
+            } catch (const Standard_Failure&) {
+                // Preserve the original shell if promotion cannot recover a solid.
+            }
+        }
+        if (promoted.empty()) return name_bodies(split_import_bodies(fixed));
+        promoted.insert(promoted.begin(), remaining.Apply(fixed));
+        return name_bodies(split_import_bodies(as_compound(promoted)));
+    }
+    if (fmt == "brep") {
+        TopoDS_Shape shape;
+        BRep_Builder b;
+        if (!BRepTools::Read(shape, path.c_str(), b) || shape.IsNull())
+            throw OpError("import_failed", "BREP reader returned failure", {{"path", path}});
+        return name_bodies(split_import_bodies(shape));
+    }
+    throw OpError("import_failed", "not a STEP, IGES or BREP file", {{"path", path}, {"format", fmt}});
+}
+
 std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
     const std::string& path, const std::string& fmt, std::vector<std::string>* warnings,
     int* source_units) {
@@ -4750,84 +4867,8 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
     if (!std::filesystem::exists(std::filesystem::u8path(path)))
         throw OpError("import_failed", "import: file not found: " + path, {{"path", path}});
     try {
-        if (fmt == "step") {
-            chudware::init_exchange_translators();
-            STEPControl_Reader r;
-            if (r.ReadFile(path.c_str()) != IFSelect_RetDone)
-                throw OpError("import_failed", "STEP reader: ReadFile failed", {{"path", path}});
-            const int roots = r.NbRootsForTransfer();
-            const int transferred = r.TransferRoots();
-            if (transferred != roots) {
-                const std::string message = std::to_string(transferred) + " of " +
-                                            std::to_string(roots) + " STEP roots translated";
-                if (warnings && transferred > 0) warnings->push_back(message);
-                else throw OpError("import_failed", "STEP reader: " + message,
-                                   {{"path", path}, {"transferred", transferred}, {"roots", roots}});
-            }
-            TopoDS_Shape shape = r.OneShape();
-            if (shape.IsNull())
-                throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
-            auto bodies = name_bodies(split_import_bodies(shape));
-            apply_step_product_names(r, bodies);
-            return bodies;
-        }
-        if (fmt == "iges") {
-            chudware::init_exchange_translators();
-            IGESControl_Reader r;
-            if (r.ReadFile(path.c_str()) != IFSelect_RetDone)
-                throw OpError("import_failed", "IGES reader: ReadFile failed", {{"path", path}});
-            const int roots = r.NbRootsForTransfer();
-            const int transferred = r.TransferRoots();
-            if (transferred != roots) {
-                const std::string message = std::to_string(transferred) + " of " +
-                                            std::to_string(roots) + " IGES roots translated";
-                if (warnings && transferred > 0) warnings->push_back(message);
-                else throw OpError("import_failed", "IGES reader: " + message,
-                                   {{"path", path}, {"transferred", transferred}, {"roots", roots}});
-            }
-            TopoDS_Shape raw = r.OneShape();
-            if (raw.IsNull())
-                throw OpError("import_failed", "IGES reader: no shape transferred", {{"path", path}});
-            // IGES is a face soup: sew into shells + heal the topology (formats.py _import_iges).
-            BRepBuilderAPI_Sewing sew(0.01);
-            sew.Add(raw);
-            sew.Perform();
-            TopoDS_Shape sewn = sew.SewedShape();
-            ShapeFix_Shape fix(sewn);
-            fix.Perform();
-            TopoDS_Shape fixed = fix.Shape();
-            if (fixed.IsNull()) fixed = raw;
-            // Promote every valid closed free shell without discarding its siblings.
-            // Existing solids retain their order; newly recovered solids follow them.
-            BRepTools_ReShape remaining;
-            std::vector<TopoDS_Shape> promoted;
-            for (TopExp_Explorer ex(fixed, TopAbs_SHELL, TopAbs_SOLID);
-                 ex.More(); ex.Next()) {
-                const TopoDS_Shell shell = TopoDS::Shell(ex.Current());
-                if (remaining.IsRecorded(shell) || !BRep_Tool::IsClosed(shell)) continue;
-                try {
-                    ShapeFix_Solid sfix;
-                    const TopoDS_Shape solid = sfix.SolidFromShell(shell);
-                    if (!solid.IsNull() && solid.ShapeType() == TopAbs_SOLID &&
-                        BRepCheck_Analyzer(solid).IsValid()) {
-                        remaining.Remove(shell);
-                        promoted.push_back(solid);
-                    }
-                } catch (const Standard_Failure&) {
-                    // Preserve the original shell if promotion cannot recover a solid.
-                }
-            }
-            if (promoted.empty()) return name_bodies(split_import_bodies(fixed));
-            promoted.insert(promoted.begin(), remaining.Apply(fixed));
-            return name_bodies(split_import_bodies(as_compound(promoted)));
-        }
-        if (fmt == "brep") {
-            TopoDS_Shape shape;
-            BRep_Builder b;
-            if (!BRepTools::Read(shape, path.c_str(), b) || shape.IsNull())
-                throw OpError("import_failed", "BREP reader returned failure", {{"path", path}});
-            return name_bodies(split_import_bodies(shape));
-        }
+        if (fmt == "step" || fmt == "iges" || fmt == "brep")
+            return read_foreign_bodies(path, fmt, warnings);
         if (fmt == "nx") {
             const SolidWorksSource src = resolve_nx_source(path);
             return import_bodies(src.path, src.format, warnings, source_units);
@@ -5054,11 +5095,19 @@ std::string shape_to_brep_b64(const TopoDS_Shape& shape) {
     // the embedded blob is what document.cpp rebuilds the import feature from.
     BRepTools::Write(shape, oss, /*theWithTriangles=*/Standard_True,
                      /*theWithNormals=*/Standard_True, TopTools_FormatVersion_CURRENT);
-    return b64_encode(oss.str());
+    std::string blob = b64_encode(oss.str());
+    trust_embedded_geometry(cache_member_sha256(blob));
+    return blob;
 }
 
-TopoDS_Shape brep_b64_to_shape(const std::string& b64) {
+TopoDS_Shape brep_b64_to_shape(const std::string& b64, std::string* why) {
     if (b64.empty()) return TopoDS_Shape();
+    if (!embedded_geometry_trusted(cache_member_sha256(b64))) {
+        std::string reason;
+        TopoDS_Shape shape = read_foreign_brep(b64_decode(b64), reason);
+        if (why) *why = std::move(reason);
+        return shape;
+    }
     std::istringstream iss(b64_decode(b64));
     TopoDS_Shape shape;
     BRep_Builder builder;
