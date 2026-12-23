@@ -41,7 +41,8 @@ bool alive(pid_t pid) {
     if (::kill(pid, 0) != 0) return false;
 #ifdef __linux__
     std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
-    std::string text((std::istreambuf_iterator<char>(stat)), {});
+    std::string text;
+    std::getline(stat, text);  // empty, not a throw, when the process ends before this read
     const auto end = text.rfind(')');
     return end != std::string::npos && end + 2 < text.size() && text[end + 2] != 'Z';
 #else
