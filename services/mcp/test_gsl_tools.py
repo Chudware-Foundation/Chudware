@@ -412,7 +412,7 @@ def _seed_static_study(doc: str) -> None:
         "type": "fea_static", "name": "Static stress (steel)", "engine": "cpp",
         "material": {"name": "steel", "yield_mpa": 250.0, "E_mpa": 200000.0},
         "fixtures": ["bottom"], "loads": [{"face": "top", "force": [0, 0, -100]}],
-        "mesh_fineness": 0.3,
+        "mesh_fineness": 0.3, "mesh": "tet10",
         "results": {"max_von_mises_mpa": 12.34567, "max_disp_mm": 0.004321,
                     "min_fos": 15.0},
         "n_dof": 3456,
@@ -447,6 +447,20 @@ def test_describe_results_static_study_exact_slots():
     assert "Convergence not established" in text, text
     assert ("(Source: sim_study_list — numbers narrated from the stored study, "
             "never recomputed)") in text, text
+
+
+def test_describe_results_gives_a_draft_no_safety_factor(monkeypatch):
+    """Linear elements read stress too low: say so, and give no factor, margin or pass."""
+    from services.mcp import gsl_tools
+    study = {"type": "fea_static", "name": "a", "mesh": "tet4", "n_dof": 300,
+             "material": {"name": "steel", "yield_mpa": 250.0},
+             "results": {"max_von_mises_mpa": 12.0, "max_disp_mm": 0.1,
+                         "draft": "Draft: linear elements read too low."}}
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [study]})
+    text = json.loads(gsl_tools._describe_results_text("doc", "a"))["text"]
+    assert "Draft: linear elements read too low." in text and "tet4 elements" in text, text
+    assert "Min factor of safety: not available" in text, text
+    assert "above yield" not in text and "below the policy" not in text, text
 
 
 def test_describe_results_modal_study_and_named_lookup():

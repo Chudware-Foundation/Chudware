@@ -19,6 +19,7 @@
 
 #include "environment_test_support.h"
 #include "sim/fea_adaptive.h"
+#include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
 #include "sim/mesh_size_band.h"
 #include "sim/mesher.h"
@@ -168,7 +169,7 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
   REQUIRE_MESSAGE(result.value("ok", false), result.dump().substr(0, 900));
   const auto notes = result.at("solver_notes").dump();
   CHECK(notes.find("Linear tetrahedra (tet4)") != std::string::npos);
-  CHECK(notes.find("understate peaks") != std::string::npos);
+  CHECK(result.at("summary").contains("draft"));
   const json &passes = result.at("adapt").at("passes");
   REQUIRE(passes.is_array());
   REQUIRE(passes.size() >= 2);
@@ -186,6 +187,44 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
   CHECK(met.at("adapt").at("passes_run").get<int>() == 1);
   CHECK(met.at("solver_notes").dump().find("Local peak stress") != std::string::npos);
   CHECK(met.at("solver_notes").dump().find("Linear tetrahedra") != std::string::npos);
+}
+
+TEST_CASE("linear elements give a draft without a safety factor") {
+  const std::string step = write_beam_step();
+  json draft = beam_study(step, 0.4, 1, 100.0);
+  draft["include_arrays"] = true;
+  const json linear = fea_run_static(draft);
+  REQUIRE_MESSAGE(linear.value("ok", false), linear.dump().substr(0, 900));
+  CHECK(linear.at("mesh_type_used") == "tet4");
+  CHECK(linear.at("summary").at("draft").get<std::string>().rfind("Draft:", 0) == 0);
+  CHECK(linear.at("warnings").at(0) == linear.at("summary").at("draft"));
+  CHECK(linear.at("summary").at("max_von_mises_mpa").get<double>() > 0.0);
+  // No safety factor anywhere in the reply, under any name.
+  const std::string text = linear.dump();
+  CHECK(text.find("min_fos") == std::string::npos);
+  CHECK(text.find("factor_of_safety\"") == std::string::npos);
+  CHECK(text.find("low_fos_regions") == std::string::npos);
+}
+
+TEST_CASE("a study that names no element order is solved with quadratic elements") {
+  json study = beam_study(write_beam_step(), 0.4, 1, 100.0);
+  study.erase("mesh_order");
+  const json result = fea_run_static(study);
+  REQUIRE_MESSAGE(result.value("ok", false), result.dump().substr(0, 900));
+  CHECK(result.at("mesh_type_used") == "tet10");
+  CHECK_FALSE(result.at("summary").contains("draft"));
+  CHECK(result.at("summary").contains("min_fos"));
+}
+
+TEST_CASE("fatigue and buckling refuse linear elements") {
+  json study = beam_study(write_beam_step(), 0.4, 1, 100.0);
+  study["material"]["ultimate_mpa"] = 400.0;
+  for (const json &result : {chudware::sim::fea_run_fatigue(study),
+                             chudware::sim::fea_run_buckling(study, 1, 1e4)}) {
+    CHECK_FALSE(result.value("ok", true));
+    CHECK_MESSAGE(result.at("error").get<std::string>().find("quadratic elements") != std::string::npos,
+                  result.at("error"));
+  }
 }
 
 TEST_CASE("learned advice never changes the fixed-stride mesh contract") {

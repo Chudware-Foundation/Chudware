@@ -1160,6 +1160,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                      f'source: {mat_src} material record)')
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
+    if results.get("draft"):
+        lines.append(results["draft"])
 
     if stype == "fea_static":
         vm = results.get("max_von_mises_mpa")
@@ -1186,6 +1188,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             peak_fos = peak.get("factor_of_safety")
             if peak_fos == 15:
                 peak_fos = "15 or more"
+            elif peak_fos is None:
+                peak_fos = "not available"
             lines.append(f'  Unmasked peak node: {peak.get("location_mm")} mm, '
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
                          f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '
@@ -1212,7 +1216,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             lines.append('  Min factor of safety: not available')
 
         if n_dof is not None:
-            lines.append(f'  Mesh: {n_dof} DOF  (mesh_fineness {mesh_fine:.2f}, tet10 elements)')
+            element = f', {study["mesh"]} elements' if study.get("mesh") else ""
+            lines.append(f'  Mesh: {n_dof} DOF  (mesh_fineness {mesh_fine:.2f}{element})')
 
         convergence = study.get("convergence_evidence")
         if convergence:

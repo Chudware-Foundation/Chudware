@@ -1488,6 +1488,11 @@ def postcheck(
             )
             sev = "action"
             fix = _margin_fix(verdict, mat_class, sf)
+        elif results.get("draft"):
+            verdict = "WARN"
+            verdict_detail = f"No margin can be given. {results['draft']}"
+            sev = "action"
+            fix = None
         else:
             verdict = "PASS" if confidence_supported else "WARN"
             verdict_detail = (

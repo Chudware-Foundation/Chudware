@@ -165,6 +165,57 @@ TEST_CASE("study edits retain 100 undo steps and independent cancel checkpoints"
     doc_close(id);
 }
 
+TEST_CASE("saved studies solved with linear elements come back as drafts") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "SavedDrafts").at("doc_id");
+    const auto read = [&](json study) {
+        study["id"] = "one";
+        if (doc_sim_study_list(id).at("studies").empty()) doc_sim_study_add(id, study);
+        else doc_sim_study_edit(id, "one", study);
+        return doc_sim_study_list(id).at("studies").at(0);
+    };
+    const std::string dot = " \xc2\xb7 ";
+    const std::string stress = "Max von Mises 12.3 MPa" + dot + "max displacement 0.12 mm";
+
+    // Copilot study: the mesh type is stored beside the results.
+    json tool{{"type", "fea_contact"}, {"mesh", "tet4"},
+              {"results", {{"max_von_mises_mpa", 12.3}, {"min_fos", 20.3}, {"min_fos_raw", 9.0},
+                           {"hot_spots", {{{"node", 1}, {"factor_of_safety", 20.3}}}}}}};
+    json got = read(tool);
+    CHECK(got.at("results").contains("draft"));
+    CHECK(got.at("results").at("max_von_mises_mpa") == 12.3);
+    CHECK(got.dump().find("fos") == std::string::npos);
+    CHECK(got.dump().find("factor_of_safety") == std::string::npos);
+    tool["mesh"] = "tet10";
+    CHECK(read(tool).at("results") == tool.at("results"));
+
+    // App study: one line of text and the element order.
+    json app{{"type", "static"}, {"mesh_order", 1}, {"result_summary", stress + dot + "min FoS 2.1"}};
+    got = read(app);
+    CHECK(got.at("result_summary") == stress);
+    CHECK(got.at("results").at("draft").get<std::string>().rfind("Draft:", 0) == 0);
+    app["results"] = {{"draft", "Draft: written by the app"}};
+    CHECK(read(app).at("result_summary") == stress);
+    app.erase("results");
+    app["mesh_order"] = 2;
+    CHECK(read(app).at("result_summary") == app.at("result_summary"));
+    app["learned_advisor"] = true;
+    CHECK(read(app).at("results").at("draft").get<std::string>().rfind("Element type not", 0) == 0);
+    app["result_mesh_type"] = "tet10";
+    CHECK_FALSE(read(app).contains("results"));
+
+    // A life or a load factor from linear elements is not shown at all.
+    got = read({{"type", "fatigue"}, {"mesh_order", 1},
+                {"result_summary", "Goodman" + dot + "FoS 1.2" + dot + "life 2.3e+05 cycles"}});
+    CHECK(got.at("result_summary").get<std::string>().find("life") == std::string::npos);
+    // Not a result, and not a strength study: untouched.
+    for (const json& other : {json{{"type", "static"}, {"mesh_order", 1}, {"result_summary", "Run failed: x"}},
+                              json{{"type", "contact"}, {"mesh_order", 1}, {"result_summary", "Applied 5 N"}},
+                              json{{"type", "static"}, {"mesh_order", 1}}})
+        CHECK_FALSE(read(other).contains("results"));
+    doc_close(id);
+}
+
 TEST_CASE("doc_revert revision guard restores only the expected committed state") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "GuardedRevert").at("doc_id");

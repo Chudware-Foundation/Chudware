@@ -2368,7 +2368,8 @@ def _collect_static(
             "doc_id": d,
             "error": "static solver reported success without a result summary.",
         }
-    needed = ("max_von_mises_mpa", "max_disp_mm", "min_fos")
+    # Linear elements give a draft: summary.draft instead of a safety factor.
+    needed = ("max_von_mises_mpa", "max_disp_mm") + (() if summary.get("draft") else ("min_fos",))
     try:
         values = {k: _finite_float(summary.get(k), f"summary.{k}") for k in needed}
         counts = {
@@ -2495,7 +2496,7 @@ def _collect_static(
         out.update(advisor_record)
     # min_fos saturates at 15 (core/sim/fea_static.cpp clamp_fos) — say so, otherwise a cap
     # is read as a computed margin.
-    if values["min_fos"] >= _FOS_CAP:
+    if values.get("min_fos", 0.0) >= _FOS_CAP:
         out["fos_note"] = (
             f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
             '"15 or more", never as exactly 15.'
@@ -3982,6 +3983,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
     row["max_von_mises_mpa"] = summary.get("max_von_mises_mpa")
     row["max_disp_mm"] = summary.get("max_disp_mm")
     row["min_fos"] = summary.get("min_fos")
+    if summary.get("draft"):
+        row["draft"] = summary["draft"]
     if out.get("study_id"):
         row["study_id"] = out["study_id"]
     # The ladder row is what a released packet quotes, and max_von_mises_mpa is a
@@ -5322,6 +5325,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 )
             if isinstance(mesh_order, bool) or mesh_order not in (1, 2):
                 raise ValueError("mesh_order must be 1 (tet4) or 2 (tet10).")
+            if mesh_order == 1 and str(monitor).startswith("min_fos"):
+                raise ValueError("Linear elements (mesh_order 1) give no safety factor to "
+                                 "monitor. Use mesh_order 2.")
             key, ladder = _convergence_ladder(sizes_mm, fineness)
             # The floor is shared by the whole ladder, so it is checked against the
             # FINEST stated leg: a floor above any leg's own size would coarsen that leg.
@@ -7136,7 +7142,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interface_size_mm: Optional[float] = None,
         min_size_mm: Optional[float] = None,
         plasticity: Optional[dict] = None,
-        mesh_order: int = 1,
+        mesh_order: int = 2,
         doc_id: Optional[str] = None,
         vtu_path: Optional[str] = None,
         interfaces: Optional[dict] = None,
@@ -7279,7 +7285,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    peak plastic strain over 5 % raises a "warnings" entry: the mesh is
                    never updated, so past that the patch the solve spread the load over
                    is not the patch the part has.
-        mesh_order : 1 = tet4 (default, fastest), 2 = tet10.
+        mesh_order : 2 = quadratic elements (default). 1 = linear elements, a fast draft only:
+                   measured 34 to 75 % too low in stress, so the reply has summary.draft and
+                   no safety factor. Never judge a part on it.
         vtu_path : optional .vtu path for the solved fields, as for
                    run_fea_static (displacement, von_mises and the summary_node mask).
 

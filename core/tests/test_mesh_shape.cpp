@@ -204,11 +204,13 @@ TEST_CASE("shape check: every study type reports it, and warns when the mesh lea
     json thermal = study;
     thermal["loads"] = json::array({{{"faces", study["loads"][0]["faces"]},
                                      {"type", "flux"}, {"magnitude", 1000.0}}});
+    json quadratic = study;  // these two refuse linear elements
+    quadratic["mesh_order"] = 2;
     json adaptive = study;
     adaptive["adapt"] = {{"max_passes", 1}};
     const std::pair<const char*, json> results[] = {
         {"static", fea_run_static(study)},     {"modal", fea_run_modal(study, 3)},
-        {"buckling", fea_run_buckling(study, 1)}, {"fatigue", fea_run_fatigue(study)},
+        {"buckling", fea_run_buckling(quadratic, 1)}, {"fatigue", fea_run_fatigue(quadratic)},
         {"thermal", fea_run_thermal(thermal)}, {"adaptive", fea_run_adaptive(adaptive)}};
     for (const auto& [name, result] : results) {
         INFO(name << ": " << result.value("error", std::string()));

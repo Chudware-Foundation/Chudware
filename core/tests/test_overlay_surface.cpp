@@ -362,14 +362,29 @@ TEST_CASE("safety factor plot uses the yield strength of each body") {
           std::vector<double>{250});
     HandoffCleanup cleanup;
     std::string why;
+    BoxMesh linear;
+    linear.points = points;
+    linear.tets = tets;
+    const BoxMesh m = promote_to_tet10(linear);
+    const size_t n = m.points.size() / 3;
     const std::string uri = chudware::sim::static_overlay(
-        "", points, tets, 4, std::vector<double>(8, 100.0), std::vector<double>(8, 0.0),
-        std::vector<double>(24, 0.0), {}, {}, {}, yield, nlohmann::json::object(), why);
+        "", m.points, m.tets, 10, std::vector<double>(n, 100.0), std::vector<double>(n, 0.0),
+        std::vector<double>(3 * n, 0.0), {}, {}, {},
+        chudware::sim::node_yield_mpa(result, m.tets, 10, static_cast<int>(n), 250.0),
+        nlohmann::json::object(), why);
     ScalarWire fos;
     REQUIRE(read_scalar_wire(uri, "fos", fos));
-    const FeaSurface fs = fea_surface_body(points, tets, 4);
+    const FeaSurface fs = fea_surface_body(m.points, m.tets, 10);
     for (size_t v = 0; v < fos.values.size(); ++v)
-        CHECK(fos.values[v] == doctest::Approx(fs.surf_to_vol[v] < 4 ? 4.0 : 2.0));
+        CHECK(fos.values[v] ==
+              doctest::Approx(m.points[3 * static_cast<size_t>(fs.surf_to_vol[v])] < 3.0 ? 4.0 : 2.0));
+    // Linear elements read stress too low, so their plot has no safety factor.
+    const std::string draft = chudware::sim::static_overlay(
+        "", points, tets, 4, std::vector<double>(8, 100.0), std::vector<double>(8, 0.0),
+        std::vector<double>(24, 0.0), {}, {}, {}, yield, nlohmann::json::object(), why);
+    ScalarWire none;
+    CHECK(read_scalar_wire(draft, "von_mises", none));
+    CHECK_FALSE(read_scalar_wire(draft, "fos", none));
 }
 
 TEST_CASE("a weak body bonded to a strong one does not lower its safety factor") {

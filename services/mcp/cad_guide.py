@@ -222,6 +222,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
+  mesh_order defaults to 2 (quadratic elements). 1 (linear) is a draft that reads stress 34 to
+  75 % too low: summary.draft, no safety factor. Fatigue and buckling refuse it.
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
@@ -470,7 +472,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
   Units (converted once to SI inside the solver): geometry mm; force N; pressure and stress
     MPa; temperature C; heat W, W/m2, W/(m*K), W/(m2*K); flow m/s, Pa, Pa*s, kg/m3; material
     density g/cm3, alpha 1/K, cp J/(kg*K). Mesh is tet4 only (mesh_order 1; other orders are
-    refused, never silently changed). Material keys required: structural/buckling E_mpa, nu;
+    refused, never silently changed), which reads stress too low: check the final part with
+    run_fea_static. Material keys required: structural/buckling E_mpa, nu;
     modal + density_g_cm3; thermal/cht k_w_mk; thermomechanical E_mpa, nu, k_w_mk,
     alpha_per_k; flow none (fluid properties live in flow{}).
 

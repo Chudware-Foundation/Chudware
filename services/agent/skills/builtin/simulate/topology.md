@@ -13,7 +13,8 @@ writes to the document, so Ask/Plan cannot run it.
    thermal_compliance, no limits, no mass objective. `ok:false`
    `capabilities_unavailable` means no solver; never guess the matrix.
 2. **Set up.** Units are mm, N, MPa, C, W, W/m2, W/(m*K), W/(m2*K), m/s, Pa, Pa*s, kg/m3,
-   g/cm3, and the mesh is tet4 only (`mesh_order:1`). Use `boundaries` and
+   g/cm3, and the mesh is tet4 only (`mesh_order:1`), which reads stress too low, so check the
+   final part with `run_fea_static`. Use `boundaries` and
    `material_required` from the reply. `volume_fraction` budgets FLUID for flow/cht and
    SOLID otherwise (rho=1 is always solid). Structural fixtures take optional `dofs`;
    loads are a force `vec` in N or an inward `pressure` magnitude in MPa. `load_cases`

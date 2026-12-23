@@ -2215,7 +2215,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 "' was removed with the Polyhedral-FEA cutover",
                             out_json);
       auto options = chudware::sim::mesh_options_from_study(params);
-      options.order = params.value("order", params.value("mesh_order", 1));
+      options.order = params.value("order", params.value("mesh_order", 2));
       chudware::sim::SimJobScope job(params);
       chudware::sim::report_progress("mesh.begin", 0);
       const auto mesh = chudware::sim::mesh_step_cached(step_path, options);

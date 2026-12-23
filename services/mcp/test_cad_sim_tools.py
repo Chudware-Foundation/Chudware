@@ -2591,3 +2591,13 @@ def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monke
         sim_tools._build_modal_study(
             ["a"], {"per_body": {"1": {"E_mpa": 2100, "nu": 0.37}, "2": light}},
             sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
+
+
+def test_a_draft_solve_scores_zero_in_a_mission():
+    """Without a safety factor the scorer fell through to the stress and gave full marks."""
+    from services.verify.battery import _extract_score
+    solved = {"ok": True, "summary": {"max_von_mises_mpa": 12.0, "max_disp_mm": 0.1}}
+    assert _extract_score("run_fea_static", "scalar", json.dumps(solved))[0] == 1.0
+    solved["summary"]["draft"] = "Draft: linear elements read too low."
+    score, findings = _extract_score("run_fea_static", "scalar", json.dumps(solved))
+    assert score == 0.0 and findings[0]["detail"].startswith("Draft:")

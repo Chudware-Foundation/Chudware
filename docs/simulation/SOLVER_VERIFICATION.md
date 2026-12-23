@@ -555,6 +555,21 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 At a single hot spot two programs can differ much more than the rms figure: on one bracket the peak
 was 35.0 MPa here and 29.3 in CalculiX. Refining the mesh gave 32 to 35.
 
+**Linear against quadratic elements on the default mesh.** A bar 90 mm long, held at one end, bent
+or twisted at the other, against beam and torsion theory in its free middle part. Bending is the
+average error over the outer faces, twist the error of the peak:
+
+| Case | tet4 | tet4 through a contact | tet10 | tet10 through a contact |
+|---|---|---|---|---|
+| 10 x 10 mm bar, bent | −34 % | −34 % | 0.0 % | 0.0 % |
+| 10 x 10 mm bar, twisted | −43 % | −43 % | −0.5 % | −0.5 % |
+| 20 x 2 mm strip, bent | −71 % | −71 % | −0.1 % | −0.1 % |
+| 20 x 2 mm strip, twisted | −72 % | −73 % | +0.6 % | +1.1 % |
+
+The largest single error with tet4 was −75 %, and movement was 22 to 73 % smaller than with tet10.
+So a tet4 result is marked as a draft and has no safety factor. Rerun with
+`pytest services/mcp/test_element_order_live.py`.
+
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
 | Poisson ratio | 0.30 | 0.45 | 0.49 | 0.499 |
@@ -1026,7 +1041,7 @@ How far each solver can be relied on today:
 | Solver | Evidence | Use |
 |---|---|---|
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
-| Static, tet4 | Same proofs; converges slowly | Quick looks. Do not size a part in bending with it |
+| Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | A draft: no safety factor is given. Fatigue and buckling refuse it |
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
@@ -1063,8 +1078,8 @@ How far each solver can be relied on today:
 
 ## 6. Using the solvers for real work
 
-1. Use **tet10** (`mesh_order=2`, the default for static studies). Contact studies default to tet4:
-   ask for tet10. For `ν ≥ 0.45`, tet10 is required.
+1. Use **tet10** (`mesh_order=2`), the default of every strength study. Up to 0.3.11 contact
+   studies started by the Copilot used tet4 unless told otherwise: run those again.
 2. Run `run_fea_convergence` with three sizes, each at least 1.3 times finer, monitoring a point
    that is **not** a sharp corner. Quote the result with its `gci_pct`.
 3. Compare with a hand calculation. If they differ by more than you can explain, neither is right yet.

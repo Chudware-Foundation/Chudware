@@ -99,7 +99,7 @@ ResolvedMesh resolve_mesh_for_overlay(const json &study) {
   if (has_step) {
     MeshOptions options;
     options.fineness = study.value("fineness", 0.5);
-    options.order = study.value("mesh_order", study.value("order", 1));
+    options.order = mesh_order_of(study);
     options.target_size_mm = study.value("target_size_mm", 0.0);
     options.min_size_mm = study.value("min_size_mm", 0.0);
     options.max_size_mm = study.value("max_size_mm", 0.0);
@@ -235,6 +235,13 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                                           "load_ratio < 1"}};
             }
         }
+        const bool from_step = study.contains("step_path") && study["step_path"].is_string() &&
+                               !study["step_path"].get<std::string>().empty();
+        if (from_step ? mesh_order_of(study) == 1 : study.value("nodes_per_elem", 4) == 4)
+            return json{{"ok", false},
+                        {"error", "fatigue: linear elements read stress far too low, so a life from "
+                                  "them would be far too long. Solve with quadratic elements "
+                                  "(mesh_order 2)."}};
         // ── 1. Static stress field (reuse the existing parity-proven path) ────
         json st;
         try {
@@ -245,6 +252,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         {"error", std::string("fatigue: static threw: ") + e.what()}};
         }
         if (!st.value("ok", false)) return st;  // propagate {ok:false,error}
+        if (st["summary"].contains("draft"))  // the mesh advisor chose linear elements
+            return json{{"ok", false}, {"error", "fatigue: " + st["summary"]["draft"].get<std::string>()}};
         if (post_job.cancelled())
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};
 

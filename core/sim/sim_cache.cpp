@@ -67,7 +67,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /12: remesh rectangular plates with several mounting holes.
 // /13: thin orthogonal walls now keep their loaded and cooled face areas.
 // /14: contact passes on moments, and a clearance stays open unless closed_fit is asked for.
-constexpr const char* kCacheSchema = "chudware-simcache/14";
+// /15: no mesh_order now means quadratic elements, and linear ones carry no safety factor.
+constexpr const char* kCacheSchema = "chudware-simcache/15";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

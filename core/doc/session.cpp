@@ -1950,11 +1950,74 @@ json doc_mesh_ref_mesh(const std::string& doc_id, const json& args) {
 // assigned — and NEVER rebuilds geometry, so these RPCs are cheap and work for both
 // part and assembly docs. The host fills/interprets every other field.
 
+// Linear elements read far too low, so a new result from them is a draft without a safety factor
+// (core/sim/fea_run.cpp). Studies saved by earlier versions come back in the same form. A Copilot
+// study stores "mesh" beside "results"; the app stores one line of text and the element order.
+static json study_as_draft(json study) {
+    if (!study.is_object()) return study;
+    const auto text = [&](const char* key) {
+        return study.contains(key) && study[key].is_string() ? study[key].get<std::string>()
+                                                             : std::string();
+    };
+    const std::string type = text("type");
+    const bool stress = type == "static" || type == "fea_static" || type == "fea_adaptive" ||
+                        type == "fea_contact";
+    const bool life = type == "fatigue" || type == "buckling" || type == "fea_fatigue" ||
+                      type == "fea_buckling";
+    if (!stress && !life) return study;
+
+    std::string line = text("result_summary");
+    if (line.rfind("Run ", 0) == 0) line.clear();  // "Run failed: ...", "Run cancelled"
+    // The app writes "results" only to hold the draft text itself.
+    const bool from_tool = study.contains("results") && study["results"].is_object() &&
+                           study["results"].size() > study["results"].count("draft");
+    std::string note;
+    if (from_tool && !text("mesh").empty()) {
+        if (text("mesh") == "tet4") note = "linear";
+    } else if (!line.empty() && !from_tool) {
+        const std::string solved = text("result_mesh_type");
+        const json order = study.contains("mesh_order") ? study["mesh_order"]
+                           : study.contains("order")    ? study["order"] : json();
+        if (!solved.empty()) note = solved == "tet4" ? "linear" : "";
+        else if (order == 1) note = "linear";
+        else if (order != 2 || study.value("learned_advisor", json(false)) == true)
+            note = "unknown";  // the mesh advisor may have chosen linear elements
+    }
+    if (note.empty()) return study;
+
+    json& results = study["results"];
+    if (!results.is_object()) results = json::object();
+    if (life) results = json::object();
+    for (const char* key : {"min_fos", "min_fos_raw", "min_fos_tresca", "min_fos_rankine",
+                            "low_fos_regions", "low_fos_note"})
+        results.erase(key);
+    if (results.contains("hot_spots") && results["hot_spots"].is_array())
+        for (auto& spot : results["hot_spots"])
+            if (spot.is_object()) spot.erase("factor_of_safety");
+    results["draft"] = note == "linear"
+        ? "Draft: linear elements read too low. In our tests stress was 34 to 75 % too low and "
+          "movement 22 to 73 % too small. Solve with quadratic elements before using these numbers."
+        : "Element type not recorded, so these numbers may be far too low. Solve again with "
+          "quadratic elements before using them.";
+    if (!line.empty()) {
+        for (const char* cut : {" \xc2\xb7 min FoS", " | min FoS"})
+            line = line.substr(0, line.find(cut));
+        study["result_summary"] = life ? "Solve again with quadratic elements." : line;
+    }
+    return study;
+}
+
+static json readable_studies(const Session& s) {
+    json out = json::array();
+    for (const json& study : s.doc.value("studies", json::array())) out.push_back(study_as_draft(study));
+    return out;
+}
+
 json doc_sim_study_list(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     json resp;
-    resp["studies"] = s.doc.value("studies", json::array());
+    resp["studies"] = readable_studies(s);
     resp["revision"] = s.revision;
     return resp;  // read-only: no revision bump
 }
@@ -1976,7 +2039,7 @@ json doc_sim_study_add(const std::string& doc_id, const json& study) {
     s.study_revisions += 1;
     s.dirty = true;
     json resp;
-    resp["studies"] = s.doc["studies"];
+    resp["studies"] = readable_studies(s);
     resp["revision"] = s.revision;
     resp["study_id"] = id;
     return resp;
@@ -2023,7 +2086,7 @@ json doc_sim_study_edit(const std::string& doc_id, const std::string& study_id,
     s.study_revisions += 1;
     s.dirty = true;
     json resp;
-    resp["studies"] = s.doc["studies"];
+    resp["studies"] = readable_studies(s);
     resp["revision"] = s.revision;
     resp["study_id"] = id;
     return resp;
@@ -2054,7 +2117,7 @@ json doc_sim_study_delete(const std::string& doc_id, const std::string& study_id
     s.study_revisions += 1;
     s.dirty = true;
     json resp;
-    resp["studies"] = s.doc["studies"];
+    resp["studies"] = readable_studies(s);
     resp["revision"] = s.revision;
     return resp;
 }

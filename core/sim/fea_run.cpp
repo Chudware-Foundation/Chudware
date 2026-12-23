@@ -1797,10 +1797,14 @@ void add_midside_face_nodes(const std::vector<int>& tets, int nodes_per_elem,
 
 }  // namespace
 
+int mesh_order_of(const json& study) {
+    return study.value("mesh_order", study.value("order", 2));
+}
+
 MeshOptions mesh_options_from_study(const json& study) {
     MeshOptions options;
     options.fineness = study.value("fineness", 0.5);
-    options.order = study.value("mesh_order", study.value("order", 1));
+    options.order = mesh_order_of(study);
     options.target_size_mm = study.value("target_size_mm", 0.0);
     options.min_size_mm = study.value("min_size_mm", 0.0);
     options.max_size_mm = study.value("max_size_mm", 0.0);
@@ -3227,7 +3231,7 @@ json cad_contact_preflight(const json& study) {
         packet["n_elems"] = 0;
         packet["n_nodes"] = 0;
         packet["mesh_quality"] = detail::mesh_quality_json({}, 0, 0,
-            study.value("mesh_order", study.value("order", 1)) == 2 ? 10 : 4);
+            mesh_order_of(study) == 2 ? 10 : 4);
         packet["provenance"] = detail::provenance_json("chudware/fea_contact_preflight");
         packet["provenance"]["governor"] = {
             {"mode", "not_started"}, {"estimated_elems", 0}, {"estimate_gb", 0},
@@ -3659,6 +3663,38 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
 }
 
 }  // namespace
+
+// Linear tetrahedra read far too low, so their result is a draft: it says so beside the
+// numbers and carries no safety factor. docs/simulation/SOLVER_VERIFICATION.md has the cases.
+constexpr const char* kLinearDraft =
+    "Draft: linear elements read too low. In our tests stress was 34 to 75 % too low and "
+    "movement 22 to 73 % too small. Solve with quadratic elements before using these numbers.";
+
+static void mark_linear_draft(json& out) {
+    json& summary = out["summary"];
+    summary["draft"] = kLinearDraft;
+    static constexpr const char* kFactors[] = {"min_fos", "min_fos_raw", "min_fos_tresca",
+                                               "min_fos_rankine"};
+    for (const char* key : kFactors) summary.erase(key);
+    for (const char* list : {"reduction_masked_keys", "reduction_unmasked_keys"}) {
+        json kept = json::array();
+        for (const auto& key : summary[list])
+            if (key.get<std::string>().rfind("min_fos", 0) != 0) kept.push_back(key);
+        summary[list] = std::move(kept);
+    }
+    for (const char* key : {"factor_of_safety", "element_factor_of_safety", "low_fos_regions"})
+        out.erase(key);
+    if (out.contains("hot_spots"))
+        for (auto& spot : out["hot_spots"]) spot.erase("factor_of_safety");
+    if (out.contains("material") && out["material"].contains("body_summary"))
+        for (auto& body : out["material"]["body_summary"]) body.erase("min_fos");
+    if (out.contains("bolts") && out["bolts"].is_object()) {
+        out["bolts"]["verdict"] = "draft";
+        out["bolts"]["headline"] = kLinearDraft;
+    }
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    out["warnings"].insert(out["warnings"].begin(), kLinearDraft);
+}
 
 static nlohmann::json fea_run_static_impl(
     const nlohmann::json& study, const SimCancelToken& inherited_token) {
@@ -5434,10 +5470,8 @@ static nlohmann::json fea_run_static_impl(
     if (nodes_per_elem == 10) notes.push_back("second-order (tet10) elements");
     if (nodes_per_elem == 4)
         notes.push_back(
-            "Linear tetrahedra (tet4) have constant element stress. Nodal averaging "
-            "can understate peaks at holes, fillets and notches even when displacement "
-            "has converged. Check local stress across mesh refinements and compare "
-            "with quadratic elements (tet10) before using the peak or safety factor.");
+            "Linear tetrahedra (tet4) have constant element stress and bend too stiffly. "
+            "Refining helps slowly; solve with quadratic elements (tet10) instead.");
     if (nodes_per_elem == 4 && nu >= 0.45)
         notes.push_back(
             "Linear tetrahedra lock in nearly incompressible material (Poisson ratio 0.45 "
@@ -5947,6 +5981,7 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(plastic_report.plastic_fraction) +
             ") says how much of the part is involved.");
     }
+    if (nodes_per_elem == 4) mark_linear_draft(out);
     {
         std::string vtu_path, vtu_error;
         if (!detail::write_result_vtu(study, points, tets, nodes_per_elem, out,
@@ -6439,8 +6474,10 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                               mesh_type_used, mesh_note, mesh_advisor, mesh_quality, error))
                 return fail(job.cancelled() ? "fea_buckling: cancelled" : error);
         }
-        if (nodes_per_elem != 4 && nodes_per_elem != 10)
-            return fail("fea_buckling: only tet4 and tet10 meshes are supported");
+        if (nodes_per_elem != 10)
+            return fail("fea_buckling: linear elements read far too stiff, so a buckling load "
+                        "from them is not safe to use. Solve with quadratic elements "
+                        "(mesh_order 2).");
         if (points.size() % 3 != 0 ||
             points.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             tets.size() % static_cast<std::size_t>(nodes_per_elem) != 0 ||

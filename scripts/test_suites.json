@@ -245,6 +245,9 @@
     ]
   },
   "host": {
+    "mesh_fea": [
+      "test_draft_note"
+    ],
     "sketch": [
       "test_sketch_badge_layout",
       "test_sketch_consumers",
@@ -422,6 +425,7 @@
       "services/mcp/test_fea_advanced.py",
       "services/mcp/test_fea_composite.py",
       "services/mcp/test_fea_ccx_advanced.py",
+      "services/mcp/test_element_order_live.py",
       "services/mcp/test_fea_contact_live.py",
       "services/mcp/test_fea_hot_spots.py",
       "services/mcp/test_fea_live_bridge.py",

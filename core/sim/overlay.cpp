@@ -542,6 +542,7 @@ std::string static_overlay(const std::string& step_path,
             return yield_mpa.size() == 1 ? yield_mpa[0]
                                          : yield_mpa[static_cast<size_t>(fs.surf_to_vol[i])];
         };
+        const bool draft = nodes_per_elem == 4;  // linear elements get no safety factor
         std::vector<double> fos_s(vm_s.size());
         for (size_t i = 0; i < vm_s.size(); ++i)
             fos_s[i] = yield_at(i) / std::max(vm_s[i], 1e-9);  // the true value; the legend caps the colours
@@ -554,7 +555,7 @@ std::string static_overlay(const std::string& step_path,
         std::vector<std::vector<uint8_t>> chunks;
         if (!append_scalar(chunks, "von_mises", vm_s, true) ||
             !append_scalar(chunks, "displacement_mag", dm_s, true) ||
-            !append_scalar(chunks, "fos", fos_s, true) ||
+            (!draft && !append_scalar(chunks, "fos", fos_s, true)) ||
             !append_displacement(chunks, scale_hint, dvec_s))
             return {};
 
@@ -603,8 +604,8 @@ std::string static_overlay(const std::string& step_path,
             }
             if (!append_scalar(chunks, "tresca", tr_s, true) ||
                 !append_scalar(chunks, "abs_principal", ap_s, true) ||
-                !append_scalar(chunks, "fos_tresca", fos_tr, true) ||
-                !append_scalar(chunks, "fos_rankine", fos_rk, true))
+                (!draft && (!append_scalar(chunks, "fos_tresca", fos_tr, true) ||
+                            !append_scalar(chunks, "fos_rankine", fos_rk, true))))
                 return {};
         }
         why = "the plot could not be stored";

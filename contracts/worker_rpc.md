@@ -4515,3 +4515,16 @@ rules and skills the Copilot leaves out. It is never read from the project. A ru
 cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
 finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
 files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.
+
+## Linear elements give a draft (2026-12-23)
+
+A study that names neither `mesh_order` nor `order` is meshed with quadratic elements (2); it was
+1 in `sim_run_static`, `sim_run_fatigue` and `sim_mesh`. Topology optimisation keeps 1. Inline
+meshes still default to `nodes_per_elem` 4.
+
+A static, contact or adaptive result from linear elements has `summary.draft`, a text to show
+beside its stress and movement, also as the first entry of `warnings`. It has no `min_fos*`,
+`factor_of_safety`, `element_factor_of_safety` or `low_fos_regions`, its overlay has no `fos*`
+fields, and `bolts.verdict` is `draft`. `sim_run_fatigue` and `sim_run_buckling` refuse linear
+elements. `sim_study_list` returns studies saved by earlier versions in the same form; the saved
+document itself is not changed.

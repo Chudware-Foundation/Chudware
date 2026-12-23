@@ -138,7 +138,10 @@ std::vector<Study> studies(const TempDir& dir) {
     std::vector<Study> all{{"mesh only", "sim_mesh", {{"step_path", part}, {"fineness", 0.0}}},
             {"static", "sim_run_static", with(json::object())},
             {"contact", "sim_run_static",
-             with({{"step_path", pair}, {"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}}})},
+             // The coarsest mesh of these turned blocks has dents at the joint, and contact
+             // refuses it.
+             with({{"step_path", pair}, {"fineness", 0.2},
+                   {"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}}})},
             {"adaptive", "sim_run_adaptive", with({{"adapt", {{"max_passes", 1}}}})},
             {"modal", "sim_run_modal", with(json::object())},
             {"buckling", "sim_run_buckling", with(json::object())},
