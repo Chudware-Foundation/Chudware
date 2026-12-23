@@ -44,8 +44,13 @@ OUTLET_LEG = 60.0
 OUTLET_MESHED = 6.0            # of them meshed with the fitting; the rest is extruded
 LEG_GROWTH = 1.025
 #: Friction in the extruded outlet leg over that in the inlet leg, solved in a straight pipe at
-#: Re 1e5: 0.997 on 14 cells across, 0.995 on 20.  Over 60 diameters 0.1 % of it is 0.001 in K.
+#: Re 1e5: 0.996 on 14 cells across, 0.995 on 20 (rough, ks/D 0.001, on 14: 0.995).
 OUTLET_FRICTION = 0.996
+#: Least relative error of the leg friction taken off a fitting's loss.  60 diameters of it are
+#: about four times the loss of a bend, so 0.5 % is 2 % of that loss.
+LEG_FRICTION_ERROR = 0.005
+#: A fitting whose own loss is less than ten times that error gets no error figure.
+MAX_LEG_SHARE = 0.1
 MAX_CELLS = 3_000_000
 
 
@@ -571,15 +576,15 @@ def read_station(case_dir: str, name: str) -> np.ndarray:
 
 
 #: Measured error of the reported loss (benchmarks/pipe_flow/verify_pipe_flow.py openfoam), in % of it.
-STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
-ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
-# 90 degree bends: 26 % under Coffield on 14 cells; 12 % over Ito on 20 and 13 % on 28, where the
+STRAIGHT_ERROR_PCT = 5.0       # smooth pipe, 2.4 % under Colebrook at Re 1e5
+ROUGH_ERROR_PCT = 8.0          # ks/D 0.001, 6.5 % under it
+# 90 degree bends: 26 % under Coffield on 14 cells; 11 % over Ito on 20 and 13 % on 28, where the
 # run did not settle and its average was taken.  The rest is margin for the mesh: K changes from
 # mesh to mesh faster than second order explains, so no extrapolated value is claimed.
 BEND_ERROR_PCT = (-27.0, 16.0)
 AREA_ERROR_PCT = (0.0, 12.5)     # 1:2 expansion over Borda-Carnot, 2:1 contraction over Idelchik
 #: Inlet Re compared with measurements, per shape (see checked_shape).
-CHECKED_RE = {"bend 1.5": (1e5, 1e5), "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
+CHECKED_RE = {"straight": (1e5, 1e5), "bend 1.5": (1e5, 1e5), "expansion": (1e5, 1e5), "contraction": (1e5, 1e5)}
 SETTLED = 0.005                # the mean loss may move this much over a round of iterations
 MAX_SWING = 0.02               # and wobble this much, peak to peak, about its mean
 ITERATIONS = 600
@@ -606,15 +611,19 @@ def loss_from_stations(info: PipeCase, value: Callable[[str], float]) -> dict:
         # Same pipe on both sides: the leg's developed gradient follows from the inlet leg's.
         developed = -g_in * OUTLET_FRICTION
         left = abs(g_out - developed) * 10.0          # the wake decays over about 10 diameters
+        # The leg never quite returns to the straight pipe's gradient; which one is right is unknown.
+        unsure = max(LEG_FRICTION_ERROR, abs(g_out / developed - 1.0))
     else:
         # The outlet pipe's own recovered gradient; its change along the leg bounds what is left.
         developed = g_out
         left = 0.4 * abs(g_before - g_out) * out_leg
+        unsure = LEG_FRICTION_ERROR
     dp = (p_in + g_in * in_leg) - (p_out + developed * out_leg)
     if info.straight:                      # its loss is its friction; no leg to take off
-        dp = -g_in * info.straight
+        dp, unsure = -g_in * info.straight, 0.0
     return {"dp": dp,
-            "inlet_gradient": -g_in, "outlet_gradient": g_out, "outlet_recovery_left": left}
+            "inlet_gradient": -g_in, "outlet_gradient": g_out, "outlet_recovery_left": left,
+            "leg_friction_error": unsure * abs(developed) * out_leg}
 
 
 def read_y_plus(case_dir: str) -> np.ndarray:
@@ -875,6 +884,12 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     tested = (0.99 * low_re <= reynolds <= 1.1 * high_re
               and roughness_mm / d_mm <= (0.0011 if straight else 0.0))
     band = BEND_ERROR_PCT if same_size(ends) else AREA_ERROR_PCT
+    # What the added outlet leg's friction leaves uncertain, against the fitting's own loss.
+    leg_pa = best["leg_friction_error"] * scale
+    own = total - (best["inlet_gradient"] * scale * float(mesh.volume) / (ends[0].area * d_mm)
+                   if same_size(ends) else 0.0)
+    drowned = not straight and leg_pa > MAX_LEG_SHARE * max(own, 0.0)
+    leg_pct = 100.0 * leg_pa / max(abs(total), 1e-12)
     # The band is relative to the reference; the error figure is relative to the reported loss.
     model_pct = (max(100.0 * abs(1.0 / (1.0 + e / 100.0) - 1.0) for e in band) if not straight else
                  ROUGH_ERROR_PCT if roughness_mm > 0.0 else STRAIGHT_ERROR_PCT)
@@ -884,6 +899,16 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
             "No error figure: the solver was compared with references at Re 100000 in smooth round "
             "bores only, on 90 degree bends of radius 1.5 diameters, sudden 1:2 expansions and "
             "2:1 contractions. This case is outside that.")
+    elif drowned:
+        warnings.append("loss_too_small_to_resolve")
+        caveats.append(
+            f"No error figure: friction in the {OUTLET_LEG:.0f} diameters of pipe added after the "
+            f"fitting is uncertain by {leg_pa:.3g} Pa, too much against the fitting's own loss of "
+            f"{own:.3g} Pa.")
+    elif straight and roughness_mm > 0.0:
+        caveats.append(
+            "Friction of a rough wall reads low here: 6.5 % under Colebrook at a sand grain of "
+            "0.001 diameters. For a long rough pipe use the friction of piping_solve.")
     elif not straight:
         warnings.append("fitting_loss_approximate")
         caveats.append(
@@ -895,8 +920,12 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
              "Coffield (1995) reads 42 % above Ito (1960, as printed in Crawford et al. 2007) at "
              "Re 1e5. The finest mesh tried, 28 cells across, did not settle; its value in this "
              "range is an average. A finer mesh does not test the wall functions; friction in the "
-             "straight pipe before the bend does, and reads 2.5 % under Colebrook. "
-             if shape.startswith("bend") else "") + "Size a pump from the high end of the range.")
+             "straight pipe before the bend does, and reads 2.4 % under Colebrook. "
+             if shape.startswith("bend") else "") +
+            f"Friction in the {OUTLET_LEG:.0f} diameters of pipe added after the fitting is taken "
+            f"off; that adds {leg_pct:.1f} % to the error. The correction was measured only in a "
+            "smooth straight pipe at Re 100000. Size a pump from the high end of the range.")
+    tested = tested and not drowned
     if not converged:
         warnings.append("not_converged")
         caveats.append(
@@ -926,9 +955,10 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
         "accuracy": {
             "rating": ("not_converged" if not converged else
                        "unchecked" if not tested else "verified" if straight else "approximate"),
-            "dp_error_pct": round(math.hypot(model_pct, mesh_pct), 1) if tested else None,
+            "dp_error_pct": round(math.hypot(model_pct, mesh_pct) + leg_pct, 1) if tested else None,
             "mesh_difference_pct": round(mesh_pct, 1),
-            **({} if straight or not tested else {"fitting_loss_error_pct": list(band)}),
+            **({} if straight or not tested else {
+                "fitting_loss_error_pct": list(band), "leg_friction_error_pct": round(leg_pct, 2)}),
             "basis": ("straight-pipe friction against Colebrook" if straight else
                       "bends against Ito (1960, as printed in Crawford et al.) and Coffield (1995); area changes against "
                       "Borda-Carnot and Idelchik")},

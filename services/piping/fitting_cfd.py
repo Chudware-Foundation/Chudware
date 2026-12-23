@@ -117,7 +117,11 @@ def k_range(raw: dict, k: float, dynamic: float, own_friction: float) -> list[fl
     # K = true K x (1 + error), with the errors found between band[0] and band[1].
     low, high = (float(band[0]) - mesh) / 100, (float(band[1]) + mesh) / 100
     whole = k + own_friction
-    return [max(0.0, whole / (1 + high) - own_friction), whole / (1 + low) - own_friction]
+    # Friction of the pipe the solver added after the fitting, in % of the solved loss.
+    leg = float(accuracy.get("leg_friction_error_pct") or 0.0) / 100 * abs(
+        float(raw["total_loss_pa"])) / dynamic
+    return [max(0.0, whole / (1 + high) - own_friction - leg),
+            whole / (1 + low) - own_friction + leg]
 
 
 def make_k_model(points: list[dict], inner_dia_mm: float, provenance: dict) -> dict:

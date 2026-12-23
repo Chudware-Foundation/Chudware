@@ -125,11 +125,19 @@ WORKFLOW:
     radius 1.0 to 7.3 D in copper pipe.
     Coffield et al. (1995, OSTI 78568): acrylic elbows of radius 1.2 and 1.5 D in
     3 inch copper pipe, Re 1e5 to 2.5e6; bend friction, left out of their K, is added.
-  Mesh: K 0.240, 0.254 and 0.258 on 14, 20 and 28 cells across (the app runs 14 and
-  20). The finest run did not settle: 0.258 is an average. The first cell keeps the
+  Mesh: K 0.240, 0.253 and 0.256 on 14, 20 and 28 cells across (the app runs 14 and
+  20). The finest run did not settle: 0.256 is an average. The first cell keeps the
   same y+ (60) on all three, so finer meshes do not test the wall functions; friction
-  in the straight pipe before the bend does: 2.5% below Colebrook.
-  accuracy.fitting_loss_error_pct covers both. 'unchecked' (warning
+  in the straight pipe before the bend does: 2.4% below Colebrook.
+  accuracy.fitting_loss_error_pct covers both. leg_friction_error_pct is the doubt
+  about the friction of the 60 D of pipe added after the fitting and taken off again
+  (measured in a smooth straight pipe at Re 1e5 only); a fitting whose own loss is
+  under ten times that doubt is 'unchecked' (loss_too_small_to_resolve).
+  Rough straight pipe, OpenFOAM, Re 1e5, sand grain 0.001 D: friction 6.5% below
+  Colebrook on 14 and on 20 cells across. The missing pressure drop grows with length,
+  so for a long rough run take the friction of piping_solve, not the 3-D solve. The
+  built-in solver reads 14% low at a sand grain of 0.01 D.
+  'unchecked' (warning
   outside_checked_range) = no measurement at that shape or Re, so no error figure:
   do not size from it; use piping_fitting_k.
 

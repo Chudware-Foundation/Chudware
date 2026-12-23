@@ -214,13 +214,13 @@ def test_a_straight_bore_loses_its_friction_whatever_the_outlet_leg_does():
 
 
 def test_rounds_are_read_in_the_order_they_were_solved(tmp_path):
-    for start in (0, 600, 1200, 1800):
+    for start in (0, 600, 1200, 1800, 2400):
         folder = tmp_path / "postProcessing" / "in1" / str(start)
         folder.mkdir(parents=True)
         (folder / "surfaceFieldValue.dat").write_text(
             "# Time p\n" + "".join(f"{start + i} {i}\n" for i in (10, 600)))
     rows = fp.read_station(str(tmp_path), "in1")
-    assert list(rows[:, 0]) == [10, 600, 610, 1200, 1210, 1800, 1810, 2400]
+    assert list(rows[:, 0]) == [10, 600, 610, 1200, 1210, 1800, 1810, 2400, 2410, 3000]
 
 
 def test_stations_sit_at_the_centres_of_the_long_outlet_cells(tmp_path):
@@ -324,6 +324,16 @@ def test_meshed_bend_keeps_every_boundary_and_its_wall_layers(tmp_path):
     assert fp.recycle_inlet(case) > short > 5000
     boundary = (tmp_path / "case" / "constant" / "polyMesh" / "boundary").read_text()
     assert set(re.findall(r"^\s{4}(\w+)\s*$", boundary, re.M)) == {"inlet", "outlet", "wall"}
+    # Each outlet station sits in the middle of a layer of the mesh itself.
+    text = (tmp_path / "case" / "constant" / "polyMesh" / "points").read_text()
+    points = np.array(re.findall(r"\((\S+) (\S+) (\S+)\)", text), float)
+    along = fp._frame(_ends(mesh, BEND_OUT)) @ _ends(mesh, BEND_OUT)[1].outward
+    depth = np.round((points @ along).max() - points @ along, 5)
+    edges, count = np.unique(depth, return_counts=True)
+    edges = edges[(count > 50) & (edges < 57.9)]
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    for i in range(1, 9):
+        assert np.abs(centres - info.stations[f"out{i}"]).min() < 1e-3
     # The swept leg keeps the pipe's section to its end.
     runner.run(case, "checkMesh", on_line=log.append)
     volume = next(float(m.group(1)) for m in (re.search(r"Total volume = ([\d.eE+-]+)\.", ln)
@@ -364,21 +374,23 @@ def test_a_steady_wobble_is_settled_and_a_slow_trend_is_not():
     assert fp.settling(0.145 * (1.0 + 0.03 * np.sin(step)), 15)[1] > fp.MAX_SWING
 
 
+class _Sound:
+    def require_sound(self):
+        pass
+
+    def version(self):
+        return "test"
+
+
 @pytest.mark.parametrize("kind,off_pct", [("bend", 2.0), ("expansion", 2.0), ("straight", 2.0),
                                           ("straight", 40.0), ("tight bend", 2.0)])
 def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind,
                                                                  off_pct):
-    class Runner:
-        def require_sound(self):
-            pass
-
-        def version(self):
-            return "test"
-
-    monkeypatch.setattr("services.sim.openfoam._require_runner", Runner)
+    monkeypatch.setattr("services.sim.openfoam._require_runner", _Sound)
     monkeypatch.setattr(fp, "solve_case", lambda *a: {
         "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "swing": 0.0, "developed_friction_ratio": 1.0,
-        "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": off_pct,
+        "outlet_recovery_left": 0.0, "inlet_gradient": 0.009, "leg_friction_error": 0.0027,
+        "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": off_pct,
         "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 15.0), 1.0, 1.0)})
     path = (_bend(tmp_path / "b.stl", 15.0 if kind == "bend" else 10.0) if "bend" in kind else
             _straight(tmp_path / "s.stl", r2=10.0 if kind == "expansion" else 5.0))
@@ -399,8 +411,12 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
     assert ("fitting_loss_approximate" in out["warnings"]) == (kind != "straight")
     if kind == "straight":
         assert "fitting_loss_error_pct" not in out["accuracy"]
-        assert out["accuracy"]["rating"] == "unchecked"     # no reference run on these meshes yet
+        assert out["accuracy"]["rating"] == "verified"
         return
+    # Friction of the added outlet leg: 0.0027 of a loss of 0.1 (expansion: 0.1 + 0.46875).
+    assert out["accuracy"]["leg_friction_error_pct"] == pytest.approx(
+        2.7 if kind == "bend" else 0.47, abs=0.01)
+    assert any("measured only in a smooth straight pipe" in c for c in out["caveats"])
     low, high = out["accuracy"]["fitting_loss_error_pct"]
     assert out["accuracy"]["rating"] == "approximate" and low <= 0.0 < high
     assert f"{-low:.0f} % low and {high:.0f} % high" in out["caveats"][0]
@@ -409,3 +425,36 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
         true = out["total_loss_pa"] / (1.0 + error / 100.0)
         off_pct = 100.0 * abs(true / out["total_loss_pa"] - 1.0)
         assert off_pct <= out["accuracy"]["dp_error_pct"] + 0.05
+
+
+@pytest.mark.parametrize("unsure, rating", [(0.0027, "approximate"), (0.01, "unchecked")])
+def test_a_loss_smaller_than_the_doubt_about_leg_friction_gets_no_figure(monkeypatch, tmp_path,
+                                                                        unsure, rating):
+    # The bend's own loss is 0.1 less 4.4 diameters of friction at 0.009: 0.06.
+    monkeypatch.setattr("services.sim.openfoam._require_runner", _Sound)
+    monkeypatch.setattr(fp, "solve_case", lambda *a: {
+        "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "swing": 0.0,
+        "developed_friction_ratio": 1.0, "outlet_recovery_left": 0.0, "inlet_gradient": 0.009,
+        "leg_friction_error": unsure, "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": 0.0,
+        "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 60.0), 1.0, 1.0)})
+    out = fp.run_openfoam_pipe(_bend(tmp_path / "b.stl"), IN, BEND_OUT, 1000.0, 1e-3, 10.0)
+    assert out["accuracy"]["rating"] == rating
+    assert (out["accuracy"]["dp_error_pct"] is None) == (rating == "unchecked")
+    assert ("loss_too_small_to_resolve" in out["warnings"]) == (rating == "unchecked")
+
+
+def test_the_doubt_about_leg_friction_is_the_larger_of_the_measured_and_the_seen_one():
+    names = {**{f"in{i}": float(i) for i in range(1, 6)},
+             **{f"out{i}": 60.0 * s for i, s in enumerate(fp.OUT_STATIONS, 1)}}
+    g = fp.colebrook(1e5) / 2
+    developed = fp.OUTLET_FRICTION * g
+
+    def unsure(slope, straight=0.0):
+        info = fp.PipeCase(1e5, 10.0, 20, 43.0, (6.0, 60.0), 1.0, 1.0, names, straight)
+        p = {n: (slope * 60 + 0.1 + g * (6 - s)) if n.startswith("in") else slope * s
+             for n, s in names.items()}
+        return fp.loss_from_stations(info, p.__getitem__)["leg_friction_error"]
+
+    assert unsure(developed) == pytest.approx(0.005 * developed * 60)
+    assert unsure(0.98 * developed) == pytest.approx(0.02 * developed * 60)
+    assert unsure(developed, straight=2.0) == 0.0          # no leg is taken off a straight pipe

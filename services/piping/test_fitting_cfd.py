@@ -119,6 +119,10 @@ def test_the_k_range_follows_the_measured_bias():
     # The bend's own friction, left out of K, was part of the loss the error was measured on.
     assert fc.k_range(raw, 0.2, 1000.0, 0.05) == pytest.approx([0.25 / 1.03 - 0.05,
                                                                0.25 / 0.85 - 0.05])
+    # Doubt about the added pipe's friction: 2 % of the 999 Pa solved, on either side.
+    raw["accuracy"]["leg_friction_error_pct"] = 2.0
+    assert fc.k_range(raw, 0.2, 1000.0, 0.0) == pytest.approx([0.2 / 1.03 - 0.01998,
+                                                               0.2 / 0.85 + 0.01998])
 
 
 BAND = [-27.0, 16.0]                    # what the solver is measured to be off by, in %

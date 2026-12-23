@@ -552,6 +552,8 @@ Turbulent flow through anything but a straight constant duct is refused by the b
 
 `verified` is given only to a case with a reference check, and `dp_error_pct` covers the worst
 result found in its range. OpenFOAM results add `accuracy.fitting_loss_error_pct [low, high]`, the
-error found for the fitting's own loss. `piping_fitting_k_cfd` accepts `verified` and `approximate`
+error found for the fitting's own loss, and `leg_friction_error_pct`, the doubt about the friction
+of the pipe added after the fitting, in % of `total_loss_pa` (included in `dp_error_pct` and in
+`K_range`). A loss too small against that doubt is `unchecked` with `loss_too_small_to_resolve`. `piping_fitting_k_cfd` accepts `verified` and `approximate`
 solves; each point carries `rating` and `K_range [low, high]`, and the result and
 `k_model.provenance` carry `accuracy {rating, K_range [{re, low, high}]}`.
