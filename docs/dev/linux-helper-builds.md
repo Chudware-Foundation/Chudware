@@ -98,14 +98,14 @@ Most of these programs are under the GPL, and PrusaSlicer is under the AGPL. Who
 program built by us also has to hand out its exact source and the scripts that built it.
 
 - They get GitHub releases of their own, marked as **pre-releases**: `linux-tools-1` has the first
-  six and `linux-tools-2` has OpenFOAM and PrusaSlicer.
+  six, `linux-tools-2` has OpenFOAM and PrusaSlicer, and `linux-tools-3` has LibreDWG 0.15.
   The updater, `install.sh` and the website read the latest full release, and `release.yml` the
   newest one that is not a pre-release, so none of them can pick it up. A tag without `v` in front
   starts no release build.
 - Put the tag on a commit of its own that holds the build scripts and is **not in `master`'s
   history**. The build takes Chudware's version from `git describe --tags`, which uses the nearest
   tag in the history whatever its name is.
-- Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-3`.
+- Never replace a published file: the app pins its SHA-256. New versions go to a new `linux-tools-<n>` release.
   Never delete one of these releases while a version of the app still downloads from it.
 - The release text says that these are unofficial builds made for Chudware, and links each
   original project.
