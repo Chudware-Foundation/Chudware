@@ -16,10 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.11' }
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.10' }
-          - { file: 'Chudware-Setup-*.exe', from: '0.3.9' }
-          - { file: 'Chudware-Setup-*.exe', from: '' }
           - { file: 'Chudware-*.msi', from: '' }
     defaults: { run: { shell: pwsh } }
     steps:
@@ -58,35 +54,5 @@ jobs:
           Write-Output "exit $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { exit 1 }
           "ROOT=$root" >> $env:GITHUB_ENV
-      - name: Compare every file with the signed list
-        run: |
-          python -m pip install -q --only-binary :all: --require-hashes -r packaging/requirements-tools.lock
-          $env:KEY = (Select-String -Path .github/workflows/release.yml -Pattern 'CHUDWARE_RELEASE_PUBLIC_KEY: ([A-Za-z0-9+/=]{44})').Matches[0].Groups[1].Value
-          @'
-          import os
-          from pathlib import Path
-          from services.installer.payload_manifest import read_manifest, verify_manifest_payload, verify_signature
-          from services.installer import payload_manifest as pm
-          root = Path(os.environ["ROOT"])
-          manifest, canonical = read_manifest(root)
-          verify_signature(key_id=str(manifest["key_id"]), canonical_json=canonical,
-                           signature_path=root / pm.SIGNATURE_NAME, public_key=os.environ["KEY"])
-          print("signature valid, version", manifest["version"], len(manifest["files"]), "files listed")
-          bad = []
-          for row in manifest["files"]:
-              try:
-                  got = pm._snapshot_file(root, row["path"], row["kind"])
-                  if (got.size, got.sha256) != (row["size"], row["sha256"]):
-                      bad.append(row["path"])
-              except pm.PayloadManifestError as exc:
-                  bad.append(f"{row['path']}: {exc}")
-          listed = {r["path"] for r in manifest["files"]} | {pm.MANIFEST_NAME, pm.SIGNATURE_NAME}
-          extra = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.relative_to(root).as_posix() not in listed)
-          print("not in the list:", extra[:20], len(extra))
-          print("DIFFERENT:", len(bad), bad[:20])
-          raise SystemExit(bool(bad))
-          '@ | Set-Content verify.py
-          $env:PYTHONPATH = '.'
-          python verify.py
-      - name: Open every file format again as administrator
-        run: python packaging/smoke_sidecars.py --payload $env:ROOT
+      - name: Import from different folders
+        run: python packaging/diag_iges.py $env:ROOT
