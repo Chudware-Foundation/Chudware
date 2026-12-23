@@ -908,10 +908,11 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // <stem>_<field>.png. A first field "saved" is the Results page as the document was opened;
 // "refused" is the page after a run that gave no result. A field may end in @<scale>, the drawn
 // deformation. CHUDWARE_SHOT_REOPEN=1 then solves again, saves the document beside the original,
-// opens that file, captures the study's Results page as <stem>_reopened.png and solves once more; a lost warning or a changed
-// number on the way is a failure. CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run
-// instead: its result must be discarded. Fails by name, exiting non-zero, when the document never
-// loads or a hidden component does not exist.
+// opens that file, captures the study's Results page as <stem>_reopened.png and solves once
+// more; a lost warning or a changed number on the way is a failure.
+// CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run instead: its result must be
+// discarded. Fails by name, exiting non-zero, when the document never loads or a hidden
+// component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
     int step = 0, settle = 0;
