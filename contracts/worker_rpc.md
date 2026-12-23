@@ -4436,6 +4436,8 @@ returns `{ok:false, code:"outside_proven_range", error}` and no force.
   `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
 - `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
 - A positive `aoa` in the document form pitches the nose up (it used to pitch it down).
+- `cp_min`, `cp_max` and the plot's `pressure_cp` field hold the real pressure coefficients on the
+  surface. They used to be cut off at -3 and 1.5.
 
 ## Airflow on OpenFOAM from the Simulate panel (append-only, 2026-12-22)
 

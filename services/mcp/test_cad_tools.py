@@ -1677,7 +1677,7 @@ def test_cfd_matches_measured_sphere_drag_and_refuses_fast_flow():
         assert r["ok"] and r["converged"], r
         assert r["reynolds"] == pytest.approx(re, rel=0.01)
         assert r["cd"] == pytest.approx(24.0 / re * (1.0 + 0.15 * re ** 0.687), rel=0.08), r
-        assert r["drag_error_pct"] >= 10.0
+        assert r["drag_error_pct"] >= 15.0
     fast = _solve("run_cfd_flow", {"doc_id": doc, "velocity": 20.0})
     assert fast["ok"] is False and fast["code"] == "outside_proven_range", fast
     assert "drag_n" not in fast and fast["next_actions"], fast

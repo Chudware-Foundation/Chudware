@@ -10,10 +10,14 @@
 #include "sim/lbm_rows.h"
 #include "sim/tunnel_grid.h"
 #include "sim/tunnel_run.h"
+#include "util/aicm_handoff.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -285,6 +289,35 @@ TEST_CASE("wind tunnel: outlines are measured on the real surface") {
     CHECK(silhouette_mm2(soup(turned), 0) == doctest::Approx(40.0 * 20.0 * std::sqrt(2.0)).epsilon(0.002));
 }
 
+TEST_CASE("wind tunnel: an edge on a line of cells does not fill the space behind it") {
+    // Two square posts, corners to the front and sides, standing one behind the other on a plate.
+    // The side edge of the first lies exactly on a line of cell centres that runs on through the
+    // second. No centre lies on a face, so the solid cells add up to the exact volume.
+    std::vector<double> tri;
+    auto add = [&](const Body& b) {
+        for (uint32_t i : b.second) for (int k = 0; k < 3; ++k) tri.push_back(b.first[3 * i + k]);
+    };
+    add(box(-12, -6, -8, 12, -2, 8));
+    for (const auto& [x, r] : {std::pair<double, double>{-6, 4}, {6, 6}}) {
+        Body post = box(-1, -4, -1, 1, 6, 1);
+        for (size_t i = 0; i < post.first.size(); i += 3) {
+            const float u = post.first[i], w = post.first[i + 2];
+            post.first[i] = float(x + 0.5 * r * (u + w));
+            post.first[i + 2] = float(0.5 + 0.5 * r * (w - u));
+        }
+        add(post);
+    }
+    TunnelSpec spec;
+    spec.voxel_mm = 1.0;
+    spec.size_mm = 16.0;
+    TunnelGrid g;
+    std::string error;
+    REQUIRE_MESSAGE(tunnel_grid(tri, spec, g, error), error);
+    size_t solid = 0;
+    for (uint8_t cell : g.grid.solid) solid += cell;
+    CHECK(solid == 24 * 16 * 4 + 8 * 2 * (4 * 4 + 6 * 6));
+}
+
 TEST_CASE("wind tunnel: sphere drag at low Reynolds number matches experiment") {
     // Schiller and Naumann's fit to the measurements, Cd = 24/Re (1 + 0.15 Re^0.687).
     const double re = 100.0;
@@ -305,7 +338,7 @@ TEST_CASE("wind tunnel: cube drag at Re 50 matches a published solution, and mom
     REQUIRE_MESSAGE(r.ok, r.error);
     const double d = std::cbrt(6.0 / kPi), re = 50.0 * d;
     CHECK(r.cd == doctest::Approx(24.0 / re * (1.0 + 0.232 * std::pow(re, 0.628)) * kPi / 4 * d * d).epsilon(0.08));
-    CHECK(r.drag_error_pct >= 10.0);
+    CHECK(r.drag_error_pct >= 15.0);
     CHECK(r.frontal_area_mm2 == doctest::Approx(400.0).epsilon(1e-3));
     CHECK(r.drag_n == doctest::Approx(0.5 * 1.225 * 100.0 * 400e-6 * r.cd).epsilon(1e-3));
     CHECK(r.reynolds_width == doctest::Approx(50.0).epsilon(1e-3));
@@ -362,6 +395,101 @@ TEST_CASE("wind tunnel: a spheroid with its nose up has the published drag and l
     const double q = 0.5 * 1.225 * 100.0 * kPi / 4 * d * d * 1e-6;
     CHECK(r.drag_n / q == doctest::Approx(drag).epsilon(0.10));
     CHECK(r.lift_n / q == doctest::Approx(lift).epsilon(0.15));
+}
+
+TEST_CASE("wind tunnel: the result plot has the real pressures everywhere and smooth curved faces") {
+    // The bodies are written the way the app does it: as separate triangles.
+    struct Plot { std::vector<float> pos, nrm, cp; float legend[2] = {0, 0}; };
+    auto plot = [](const Body& b, double reynolds) {
+        const std::string path = (std::filesystem::temp_directory_path() / "chudware_test_flow_plot.stl").string();
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            const char header[80] = {};
+            const uint32_t count = uint32_t(b.second.size() / 3);
+            f.write(header, sizeof header);
+            f.write(reinterpret_cast<const char*>(&count), 4);
+            for (uint32_t t = 0; t < count; ++t) {
+                float rec[12] = {};
+                for (int k = 0; k < 9; ++k) rec[3 + k] = b.first[3 * b.second[3 * t + k / 3] + k % 3];
+                const uint16_t attribute = 0;
+                f.write(reinterpret_cast<const char*>(rec), sizeof rec);
+                f.write(reinterpret_cast<const char*>(&attribute), 2);
+            }
+        }
+        const nlohmann::json r = run_flow_stl({{"stl_path", path}, {"speed_mps", 0.1}, {"cells", 50},
+            {"fluid", {{"density_kgm3", 1.225}, {"kinematic_visc_m2s", 1.6e-3 / reynolds}}}});  // on 16 mm
+        std::filesystem::remove(path);
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        chudware::aicm_handoff::Mapping map;
+        std::string error;
+        REQUIRE(chudware::aicm_handoff::map(r["overlay_aicm"].get<std::string>(), map, error));
+        Plot out;
+        auto read = [&](size_t at, std::vector<float>& to, size_t n) {
+            to.resize(n);
+            std::memcpy(to.data(), map.data + at, n * 4);
+        };
+        for (size_t at = 12; at + 12 <= map.size;) {
+            uint64_t bytes = 0;
+            uint16_t name = 0;
+            uint32_t count = 0;
+            std::memcpy(&bytes, map.data + at + 4, 8);
+            const size_t body = at + 12;
+            const std::string tag(reinterpret_cast<const char*>(map.data + at), 4);
+            std::memcpy(&name, map.data + body + 4, 2);
+            const size_t after = body + 6 + name;
+            if (tag == "BODY") {
+                std::memcpy(&count, map.data + after + 12, 4);
+                read(after + 20, out.pos, 3 * size_t(count));
+                read(after + 20 + 12 * size_t(count), out.nrm, 3 * size_t(count));
+            } else if (tag == "SCLR" && std::string(reinterpret_cast<const char*>(map.data + body + 6), name) == "pressure_cp") {
+                std::memcpy(out.legend, map.data + after, 8);
+                std::memcpy(&count, map.data + after + 8, 4);
+                read(after + 12, out.cp, count);
+            }
+            at = body + size_t(bytes);
+        }
+        chudware::aicm_handoff::unmap(map);
+        REQUIRE(out.cp.size() > 0);
+        REQUIRE(out.pos.size() == 3 * out.cp.size());
+        // Legend, reported range and the stored values are the same numbers.
+        CHECK(out.legend[0] == *std::min_element(out.cp.begin(), out.cp.end()));
+        CHECK(out.legend[1] == *std::max_element(out.cp.begin(), out.cp.end()));
+        CHECK(r["cp_min"].get<float>() == out.legend[0]);
+        CHECK(r["cp_max"].get<float>() == out.legend[1]);
+        return out;
+    };
+
+    // A flat block facing the stream: the stagnation point is one hot spot in the middle of a
+    // face, and the drawing itself has corners only.
+    const Plot block = plot(box(-2, -8, -8, 2, 8, 8), 50.0);
+    double hot = 0.0, corner = 1e9;
+    size_t at = 0;
+    for (size_t v = 0; v < block.cp.size(); ++v) {
+        if (block.cp[v] > block.cp[at]) at = v;
+        const float* p = &block.pos[3 * v];
+        if (p[0] != -2.0f) continue;
+        if (std::hypot(p[1], p[2]) < 1.0) hot = std::max(hot, double(block.cp[v]));
+        if (std::abs(p[1]) == 8.0f && std::abs(p[2]) == 8.0f) corner = std::min(corner, double(block.cp[v]));
+    }
+    CHECK(block.pos[3 * at] == -2.0f);
+    CHECK(std::hypot(block.pos[3 * at + 1], block.pos[3 * at + 2]) < 3.0);
+    CHECK(hot == doctest::Approx(block.legend[1]).epsilon(0.02));
+    CHECK(hot > 1.0);  // Bernoulli's 1 plus the viscous part at this Reynolds number
+    CHECK(corner < 0.7 * hot);
+
+    // A blunt round bar at Reynolds number 1: viscosity lifts the pressure far above 1.5, where
+    // the plot used to be cut. Side corners point along the radius and end corners along the axis.
+    const Plot bar = plot(revolve({{-10, 0}, {-10, 8}, {10, 8}, {10, 0}}, 64), 1.0);
+    CHECK(bar.legend[1] > 1.5f);
+    int sides = 0, ends = 0, wrong = 0;
+    for (size_t i = 0; i < bar.pos.size(); i += 3) {
+        const float *p = &bar.pos[i], *n = &bar.nrm[i];
+        if (std::abs(n[0]) > 0.5) { ++ends; wrong += std::abs(n[0]) < 0.9999; }
+        else { ++sides; wrong += (p[1] * n[1] + p[2] * n[2]) / std::hypot(p[1], p[2]) < 0.9995; }
+    }
+    CHECK(sides > 1000);
+    CHECK(ends > 1000);
+    CHECK(wrong == 0);
 }
 
 TEST_CASE("wind tunnel: flows outside the proven range give no force") {

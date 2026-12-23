@@ -28,6 +28,7 @@
 #include <map>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -570,55 +571,171 @@ struct FieldReader {
     }
 };
 
+// Shading normals of a triangle soup: each corner averages the triangles that meet at its point and
+// face within 40 degrees of its own, so curved faces look smooth and real edges stay sharp.
+void smooth_soup_normals(const std::vector<float>& pos, aicm::CowVec<float>& nrm) {
+    const std::vector<float> own(nrm.begin(), nrm.end());  // area-weighted, one triangle per corner
+    std::vector<uint32_t> order(pos.size() / 3);
+    std::iota(order.begin(), order.end(), 0u);
+    auto less = [&](uint32_t a, uint32_t b) {
+        return std::lexicographical_compare(&pos[a * size_t(3)], &pos[a * size_t(3)] + 3,
+                                            &pos[b * size_t(3)], &pos[b * size_t(3)] + 3);
+    };
+    std::sort(order.begin(), order.end(), less);
+    auto normal = [&](uint32_t v) {
+        return Vec3{own[v * size_t(3)], own[v * size_t(3) + 1], own[v * size_t(3) + 2]};
+    };
+    const double fold = std::cos(40.0 * 3.14159265358979323846 / 180.0);
+    for (size_t i = 0, j; i < order.size(); i = j) {
+        for (j = i + 1; j < order.size() && !less(order[i], order[j]);) ++j;
+        for (size_t a = i; a < j; ++a) {
+            const Vec3 n = normal(order[a]);
+            Vec3 sum = n;
+            for (size_t b = i; b < j; ++b) {
+                const Vec3 m = normal(order[b]);
+                const double dot = n.x * m.x + n.y * m.y + n.z * m.z;
+                if (b == a || dot < fold * vnorm(n) * vnorm(m)) continue;
+                sum = {sum.x + m.x, sum.y + m.y, sum.z + m.z};
+            }
+            const double length = vnorm(sum);
+            const float unit[3] = {(float)sum.x, (float)sum.y, (float)sum.z};
+            if (length > 0.0)
+                for (int k = 0; k < 3; ++k) nrm[order[a] * size_t(3) + k] = (float)(unit[k] / length);
+        }
+    }
+}
+
+// The surface of the result plot. A drawing's triangles are too coarse to carry the pressure (a
+// block has corners only), so their edges are halved until none is longer than a solver cell. Two
+// triangles that share an edge split it alike, so no cracks open.
+struct PlotSurface {
+    std::vector<float> model, tunnel, normal;  // three corners per triangle
+};
+PlotSurface refine_surface(const std::vector<float>& model, const std::vector<float>& tunnel,
+                           const aicm::CowVec<float>& normal, double cell_mm) {
+    using Corner = std::array<float, 9>;  // model, tunnel and normal vectors
+    using Triangle = std::array<Corner, 3>;
+    auto middle = [](const Corner& a, const Corner& b) {
+        Corner m;
+        for (size_t k = 0; k < m.size(); ++k) m[k] = 0.5f * (a[k] + b[k]);
+        return m;
+    };
+    const size_t corners = model.size() / 3;
+    const size_t most = std::max<size_t>(400000, 2 * corners / 3);  // triangles; else larger pieces
+    PlotSurface out;
+    for (double longest = cell_mm;; longest *= 1.5) {
+        out = {};
+        auto split = [&](const Corner& a, const Corner& b) {
+            const double x = double(a[0]) - b[0], y = double(a[1]) - b[1], z = double(a[2]) - b[2];
+            return x * x + y * y + z * z > longest * longest;
+        };
+        std::vector<Triangle> stack;
+        for (size_t v = 0; v + 2 < corners && out.model.size() <= 9 * most; v += 3) {
+            Triangle first;
+            for (size_t c = 0; c < 3; ++c)
+                for (size_t k = 0; k < 3; ++k) {
+                    first[c][k] = model[3 * (v + c) + k];
+                    first[c][3 + k] = tunnel[3 * (v + c) + k];
+                    first[c][6 + k] = normal[3 * (v + c) + k];
+                }
+            stack.push_back(first);
+            while (!stack.empty() && out.model.size() <= 9 * most) {
+                Triangle t = stack.back();
+                stack.pop_back();
+                int cuts = 0;
+                bool cut[3];
+                for (int e = 0; e < 3; ++e) cuts += cut[e] = split(t[e], t[(e + 1) % 3]);
+                if (!cuts) {
+                    for (const Corner& c : t) {
+                        out.model.insert(out.model.end(), c.begin(), c.begin() + 3);
+                        out.tunnel.insert(out.tunnel.end(), c.begin() + 3, c.begin() + 6);
+                        out.normal.insert(out.normal.end(), c.begin() + 6, c.end());
+                    }
+                    continue;
+                }
+                // Turn it so that a lone cut is edge 0 and a lone whole edge is edge 2.
+                int turn = 0;
+                while (cuts < 3 && (cuts == 1 ? !cut[turn] : cut[(turn + 2) % 3])) ++turn;
+                std::rotate(t.begin(), t.begin() + turn, t.end());
+                const Corner ab = middle(t[0], t[1]);
+                if (cuts == 1) {
+                    stack.push_back({t[0], ab, t[2]});
+                    stack.push_back({ab, t[1], t[2]});
+                    continue;
+                }
+                const Corner bc = middle(t[1], t[2]);
+                stack.push_back({ab, t[1], bc});
+                if (cuts == 2) {
+                    stack.push_back({t[0], ab, bc});
+                    stack.push_back({t[0], bc, t[2]});
+                    continue;
+                }
+                const Corner ca = middle(t[2], t[0]);
+                stack.push_back({t[0], ab, ca});
+                stack.push_back({ab, bc, ca});
+                stack.push_back({ca, bc, t[2]});
+            }
+        }
+        if (out.model.size() <= 9 * most) return out;
+    }
+}
+
 // Surface pressure and speed, streamlines and a mid-span slice of the time-averaged flow.
+// `cp_range` is the lowest and highest pressure coefficient on the surface.
 std::string flow_overlay(const std::vector<float>& model_pos,
-                         const std::vector<float>& rotated_pos,
-                         const std::vector<uint32_t>& idx, const LbmResult& R,
+                         const std::vector<float>& rotated_pos, const LbmResult& R,
                          const Vec3& drag, const Vec3& side, const Vec3& lift,
-                         double speed_ms) {
-    if (idx.size() / 3 > kMaxOverlayTris || R.field.empty()) return {};
+                         double speed_ms, float (&cp_range)[2]) {
+    if (model_pos.size() / 9 > kMaxOverlayTris || R.field.empty()) return {};
     const FieldReader field{R.field};
     auto world = [&](const Vec3& p) {
         return Vec3{drag.x * p.x + lift.x * p.y + side.x * p.z,
                     drag.y * p.x + lift.y * p.y + side.y * p.z,
                     drag.z * p.x + lift.z * p.y + side.z * p.z};
     };
-    aicm::AicmBody body;
-    body.body_id = 1;
-    body.name = "Flow surface";
-    body.pos.insert_end(model_pos.begin(), model_pos.end());
-    body.idx.insert_end(idx.begin(), idx.end());
-    body.nrm.assign(model_pos.size(), 0.0f);
-    body.faces.push_back({1, 0, (uint32_t)(idx.size() / 3), 6});
-    for (size_t t = 0; t + 2 < idx.size(); t += 3) {
-        const size_t a = (size_t)idx[t] * 3, b = (size_t)idx[t + 1] * 3,
-                     c = (size_t)idx[t + 2] * 3;
-        const Vec3 n = vcross({model_pos[b] - model_pos[a], model_pos[b+1] - model_pos[a+1],
-                              model_pos[b+2] - model_pos[a+2]},
-                             {model_pos[c] - model_pos[a], model_pos[c+1] - model_pos[a+1],
-                              model_pos[c+2] - model_pos[a+2]});
-        for (size_t v : {a, b, c}) {
-            body.nrm[v] += (float)n.x;
-            body.nrm[v + 1] += (float)n.y;
-            body.nrm[v + 2] += (float)n.z;
+    // Area-weighted normals, one triangle per corner, then smoothed over curved faces.
+    aicm::CowVec<float> normal;
+    normal.assign(model_pos.size(), 0.0f);
+    for (size_t t = 0; t + 8 < model_pos.size(); t += 9) {
+        const float* p = &model_pos[t];
+        const Vec3 n = vcross({p[3] - p[0], p[4] - p[1], p[5] - p[2]},
+                              {p[6] - p[0], p[7] - p[1], p[8] - p[2]});
+        for (size_t c = t; c < t + 9; c += 3) {
+            normal[c] = (float)n.x;
+            normal[c + 1] = (float)n.y;
+            normal[c + 2] = (float)n.z;
         }
     }
-    std::vector<float> cp(model_pos.size() / 3), speed(cp.size());
+    smooth_soup_normals(model_pos, normal);
+    PlotSurface surface = refine_surface(model_pos, rotated_pos, normal, field.level.back().pitch_mm);
+    const size_t corners = surface.model.size() / 3;
+    std::vector<uint32_t> order(corners);
+    std::iota(order.begin(), order.end(), 0u);
+    std::vector<float> cp(corners), speed(corners);
     Vec3 lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
     double speed_max = speed_ms;
-    for (size_t v = 0; v < cp.size(); ++v) {
+    for (size_t v = 0; v < corners; ++v) {
         const size_t k = v * 3;
         // The rotated soup is (downstream, side, lift); the tunnel is (downstream, lift, side).
-        const Vec3 p{rotated_pos[k], rotated_pos[k + 2], rotated_pos[k + 1]};
+        const Vec3 p{surface.tunnel[k], surface.tunnel[k + 2], surface.tunnel[k + 1]};
         lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
         hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
         if (!field.wall(p, cp[v], speed[v])) return {};  // no fabricated wall sample
-        cp[v] = std::clamp(cp[v], -3.0f, 1.5f);
         speed[v] *= (float)speed_ms;
         speed_max = std::max(speed_max, (double)speed[v]);
-        const double n = vnorm({body.nrm[k], body.nrm[k+1], body.nrm[k+2]});
-        if (n > 0.0) for (size_t a = 0; a < 3; ++a) body.nrm[k+a] /= (float)n;
+        const double n = vnorm({surface.normal[k], surface.normal[k + 1], surface.normal[k + 2]});
+        if (n > 0.0) for (size_t a = 0; a < 3; ++a) surface.normal[k + a] /= (float)n;
     }
+    const auto range = std::minmax_element(cp.begin(), cp.end());
+    cp_range[0] = *range.first;
+    cp_range[1] = *range.second;
+    aicm::AicmBody body;
+    body.body_id = 1;
+    body.name = "Flow surface";
+    body.pos = std::move(surface.model);
+    body.nrm = std::move(surface.normal);
+    body.idx = std::move(order);
+    body.faces.push_back({1, 0, (uint32_t)(corners / 3), 6});
     std::vector<std::vector<float>> streams, stream_speed, slices, slice_speed;
     streams.reserve(180); stream_speed.reserve(180);
     auto append = [&](std::vector<float>& line, std::vector<float>& values, const Vec3& p, double s) {
@@ -666,7 +783,7 @@ std::string flow_overlay(const std::vector<float>& model_pos,
         slices.push_back(std::move(line)); slice_speed.push_back(std::move(values));
     }
     std::vector<std::vector<uint8_t>> chunks;
-    chunks.push_back(aicm::scalar_chunk(1,"pressure_cp",cp,-3.0f,1.5f));
+    chunks.push_back(aicm::scalar_chunk(1,"pressure_cp",cp,cp_range[0],cp_range[1]));
     chunks.push_back(aicm::scalar_chunk(1,"velocity",speed,0.0f,(float)speed_max));
     chunks.push_back(aicm::lines_chunk("streamlines",streams,&stream_speed));
     chunks.push_back(aicm::lines_chunk("slices",slices,&slice_speed));
@@ -822,15 +939,18 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
                   R.averaged_widths, R.sampling_error_pct, R.grid_change_pct);
     notes.push_back(nbuf);
     std::snprintf(nbuf, sizeof nbuf,
-                  "Expected drag error about %.0f%%, from comparisons with experiment and published solutions.",
+                  "Expected drag error about %.0f%%, from comparisons with experiment and published solutions. "
+                  "Lift was only compared on two spheroids and a rod, and was up to 15%% off.",
                   R.drag_error_pct);
     notes.push_back(nbuf);
     if (roughness_um > 0.0)
         notes.push_back("Surface roughness is not modelled by this solver: the forces are for a smooth wall.");
     std::string overlay_path;
+    float cp_range[2] = {0.0f, 0.0f};
     if (want_overlay) {
         try {
-            overlay_path = flow_overlay(model_pos, pos, idx, R, drag_dir, side_dir, lift_dir, speed_mps);
+            overlay_path = flow_overlay(model_pos, pos, R, drag_dir, side_dir, lift_dir, speed_mps,
+                                        cp_range);
         } catch (const std::exception& e) {
             notes.push_back(std::string("Flow overlay could not be packaged: ") + e.what());
         }
@@ -859,8 +979,8 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
         {"diverged", R.diverged},
         // No drag history is kept; the panel's live view follows progress_path instead.
         {"trace", nlohmann::json::array()},
-        {"cp_min", -3.0},  // legend range
-        {"cp_max", 1.5},
+        {"cp_min", cp_range[0]},  // on the surface; 0 without an overlay
+        {"cp_max", cp_range[1]},
         {"vmax_mps", vmax_mps},
         {"solver_notes", notes},
         {"scalar_fields", overlay_path.empty() ? nlohmann::json::array()

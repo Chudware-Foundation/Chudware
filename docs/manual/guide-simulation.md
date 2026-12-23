@@ -210,7 +210,7 @@ run_cfd_flow(velocity, aoa, fluid) — built-in LBM tunnel for slow, small or vi
   the tool returns ok:false, code "outside_proven_range", no force, and next_actions with the
   run_cfd_accurate call (or that OpenFOAM is missing). Never report a guess in its place.
   CONVENTIONS (Z-up): freestream +X, lift +Z, side and span Y; +aoa pitches nose up.
-  `drag_error_pct` is the expected drag error (at least 10%), `grid_change_pct` the change from a
+  `drag_error_pct` is the expected drag error (at least 15%; lift is no better), `grid_change_pct` the change from a
   coarser grid. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
   background=True and poll get_job(job_id). Flow inside a pipe or duct: run_pipe_flow.
 

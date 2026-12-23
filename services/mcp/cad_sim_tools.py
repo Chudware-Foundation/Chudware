@@ -6081,10 +6081,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                      poll get_job(job_id) for live {pct, step} progress. The job survives an MCP
                      restart; sim_cancel(job_id) really kills the solver.
 
-        ACCURACY: `drag_error_pct` is the expected drag error (at least 10%, from spheres and
-        cubes against published values); `grid_change_pct` is how much the drag moved from a
+        ACCURACY: `drag_error_pct` is the expected drag error (at least 15%, from spheres,
+        cubes, cylinders, spheroids and rods against published values); `grid_change_pct` is how much the drag moved from a
         1.5 times coarser grid and `sampling_error_pct` the 95% uncertainty of the time average.
-        Lift and moments have only been checked for sign and symmetry, not against experiment.
+        Lift was compared on two spheroids and a rod only and was up to 15% off; moments have only
+        been checked for sign and symmetry.
         Surface roughness is not modelled.
         """
         try:

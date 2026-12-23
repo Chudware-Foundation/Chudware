@@ -16,8 +16,9 @@ constexpr double kSpeed = 0.1;           // lattice speed; 0.05 gave the same dr
 constexpr double kMaxNu = 0.17;          // lattice viscosity: slower stream instead at low Re
 constexpr double kMinReynolds = 0.5;     // on the width: below it the tunnel walls are felt
 constexpr double kMaxReynolds = 1000.0;  // on the width
-// Largest drag error against experiment and published solutions inside those limits, rounded up.
-constexpr double kModelError = 0.10;
+// Largest drag error against published values inside those limits, rounded up. It was 0.10 until
+// tunnel_study holdout found 11.8% on a round-ended rod (docs/reference/WIND_TUNNEL.md).
+constexpr double kModelError = 0.15;
 constexpr double kMaxUpdates = 2.5e10;   // cell updates of one run: minutes on a desktop CPU
 constexpr double kMinAcross = 4.0;
 constexpr double kCoarser = 1.5;

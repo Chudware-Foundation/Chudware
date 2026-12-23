@@ -50,25 +50,10 @@ class FlowResult:
     vmax_mps:           float = 0.0
     solver_notes:       List[str] = dataclasses.field(default_factory=list)
 
-    # ── In-process overlay-packaging carriers (NOT serialised) ──
-    # The forward transform maps world->domain:  p_domain = R @ p_world + offset  (mm).
-    transform_R:        Optional[np.ndarray] = None   # (3,3) float64
-    transform_offset:   Optional[np.ndarray] = None   # (3,)  float64 (mm)
-    voxel_mm:           float = 0.0
-    rho_grid:           Optional[np.ndarray] = None    # (Nx,Ny,Nz) float32 lattice density
-    vmag_grid_mps:      Optional[np.ndarray] = None    # (Nx,Ny,Nz) float32 speed (m/s)
-    solid_mask:         Optional[np.ndarray] = None    # (Nx,Ny,Nz) bool
-    u_lat:              float = 0.0                     # lattice inlet speed
-    # Slice geometry already converted to WORLD coords, as grid polylines.
-    slice_world_polys:  List[np.ndarray] = dataclasses.field(default_factory=list)  # (N,3) mm
-    slice_world_speeds: List[np.ndarray] = dataclasses.field(default_factory=list)  # (N,) m/s
-
-    # Optional pre-packaged overlay AICM path.  The LBM solver leaves this None and the worker
-    # packages an overlay from the lattice carriers above; the OpenFOAM bridge (which has no
-    # lattice) instead writes its own overlay and sets this so the worker uses it directly.
+    # The result plot (AICM file) the run wrote.
     overlay_path:       Optional[str] = None
     # Scalar fields available in `overlay_path` (e.g. ["pressure_cp","velocity"] for aero or
-    # ["temperature","velocity"] for thermal).  Empty -> the worker derives the LBM defaults.
+    # ["temperature","velocity"] for thermal).
     scalar_fields:      List[str] = dataclasses.field(default_factory=list)
     converged:           bool = False
     residual:            float = -1.0   # relative drift between half-window mean drag

@@ -231,7 +231,7 @@ def test_flow_doc_cube_end_to_end():
         d = (6.0 / math.pi) ** (1.0 / 3.0)
         cd = 24.0 / (50.0 * d) * (1.0 + 0.232 * (50.0 * d) ** 0.628) * math.pi / 4.0 * d * d
         assert res["cd"] == pytest.approx(cd, rel=0.08)
-        assert res["drag_error_pct"] >= 10.0
+        assert res["drag_error_pct"] >= 15.0
         assert abs(res["lift_n"]) < 0.01 * res["drag_n"]
         assert abs(res["side_n"]) < 0.01 * res["drag_n"]
         assert res["frontal_area_mm2"] == pytest.approx(1600.0, rel=1e-3)
