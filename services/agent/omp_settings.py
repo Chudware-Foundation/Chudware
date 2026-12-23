@@ -280,6 +280,7 @@ def project_helper_names(workspace: str | None) -> tuple[str, ...]:
 
 
 def _helper_names(path: Path) -> list[str]:
+    """Every name OMP could give the helper in *path*; a name too many does no harm."""
     import yaml
 
     try:
@@ -289,18 +290,47 @@ def _helper_names(path: Path) -> list[str]:
         if not text.startswith("---") or end < 0:
             return []  # not a helper to OMP either
         head = re.sub(r"<!--.*?-->", "", text[4:end], flags=re.S).replace("\t", "  ")
-        # The parsed keys, not a dict: that would hide a name given twice.
-        tree = yaml.compose(head, Loader=yaml.SafeLoader)
+        try:
+            # The parsed keys, not a dict: that would hide a name given twice.
+            tree = yaml.compose(head, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            return _names_in_broken_yaml(head)
         if not isinstance(tree, yaml.MappingNode):
             return []
-        if any(key.value == "<<" for key, _ in tree.value):
+        keys = [key.value for key, _ in tree.value]
+        if "<<" in keys:
             raise ValueError("merged keys")
+        if "description" not in keys:
+            return []  # OMP takes no helper without one
         return [value.value for key, value in tree.value
                 if key.value == "name" and isinstance(value, yaml.ScalarNode)]
-    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise RuntimeError(
-            f"This project has a helper agent file that Chudware cannot read: {path}. Chudware does not "
-            "use a project's own helper agents. Remove the file to use the Copilot here.") from exc
+            f"The Copilot cannot start in this project: Chudware cannot tell which helper agent the file "
+            f"{path} defines, and it does not use a project's own helper agents. Delete the file, or rename "
+            "it so that it no longer ends in .md, and send your message again.") from exc
+
+
+def _names_in_broken_yaml(head: str) -> list[str]:
+    """OMP repairs front matter such as ``description: Use when: asked``, or reads it by line."""
+    import yaml
+
+    # A key in a form that a line does not show.
+    if re.search(r'^\s*(?:[{?]|<<|"[^"\n]*\\[^"\n]*"\s*:)', head, re.M):
+        raise ValueError("unclear keys")
+    names: list[str] = []
+    for value in re.findall(r"""^\s*["']?name["']?\s*:(.*)$""", head, re.M):
+        value = value.strip()
+        if not value or value[0] in "|>*":
+            raise ValueError("unclear name")
+        names += [value, value.split(" #")[0].strip()]
+        try:
+            node = yaml.compose(value, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            continue
+        if isinstance(node, yaml.ScalarNode):
+            names.append(node.value)
+    return list(dict.fromkeys(names))
 
 
 # --------------------------------------------------------------------------- operations

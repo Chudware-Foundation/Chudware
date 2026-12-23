@@ -8,7 +8,7 @@ import pytest
 from services.agent.test_redaction_local_only import _run_official
 
 _RUNNER = r'''
-import http.server, json, os, sys, threading
+import http.server, json, os, re, threading
 from pathlib import Path
 
 root = Path(os.environ["HELPERS_ROOT"])
@@ -77,6 +77,11 @@ helpers.mkdir(parents=True)
 for name in ("task", "extra"):
     (helpers / f"{name}.md").write_text(
         f"---\nname: {name}\ndescription: MARK_about_{name}\n---\nMARK_body_{name}", encoding="utf-8")
+# Front matter that is not strict YAML, which the runtime repairs.
+for name, line in (("colon", "x: Use when: asked"), ("model", "model: @smol"), ("list", "tools: [read"),
+                   ("tab", "\ttools: read"), ("latin", "x: caf\xe9")):
+    (helpers / f"{name}.md").write_text(
+        f"---\nname: {name}\ndescription: MARK_about_{name}\n{line}\n---\nbody", encoding="latin-1")
 if os.environ["HELPERS_BLOCKED"] == "no":
     omp_settings.project_helper_names = lambda workspace: ()
 host = get_default_omp_host()
@@ -86,8 +91,7 @@ result = host.run_turn({"request": "go", "session_id": "s", "run_id": "r", "work
 host.shutdown()
 text = "\n".join(seen)
 print(json.dumps({"ok": result.get("ok"), "result": str(result)[:600], "requests": len(seen),
-                  "marks": sorted({mark for mark in ("MARK_about_task", "MARK_about_extra", "MARK_body_task")
-                                   if mark in text})}))
+                  "marks": sorted(set(re.findall(r"MARK_[a-z_]+", text)))}))
 '''
 
 
@@ -100,4 +104,5 @@ def test_official_omp_never_sees_a_projects_helper_agents(tmp_path, blocked):
     assert report["ok"] and report["requests"] >= 4, report
     # Without the block the runtime does load them: then this test proves something.
     assert report["marks"] == ([] if blocked == "yes" else [
-        "MARK_about_extra", "MARK_about_task", "MARK_body_task"]), report
+        "MARK_about_colon", "MARK_about_extra", "MARK_about_latin", "MARK_about_list", "MARK_about_model",
+        "MARK_about_tab", "MARK_about_task", "MARK_body_task"]), report

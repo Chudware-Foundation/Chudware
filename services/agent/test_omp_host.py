@@ -2355,6 +2355,13 @@ def _helper(folder, text, name="one.md"):
     ("---\nna<!-- c -->me: split\ndescription: d\n---\n", ("split",)),
     ("# Notes about our helpers\n\nname: none\n", ()),
     ("---\ndescription: nameless\n---\n", ()),
+    ("---\nname: undescribed\n---\n", ()),
+    ("", ()),
+    # Not strict YAML, but OMP repairs it.
+    ("---\nname: one\ndescription: Use when: asked\n---\n", ("one",)),
+    ("---\nname: one # c\ndescription: d\nmodel: @smol\n---\n", ("one", "one # c")),
+    ("---\nname: 'one'\ndescription: d\ntools: [read\n---\n", ("'one'", "one")),
+    ("---\nname: [\ndescription: d\n---\n", ("[",)),
 ])
 def test_the_names_of_a_projects_helper_agents(tmp_path, text, names):
     project = tmp_path / "project" / "deeper"
@@ -2365,10 +2372,12 @@ def test_the_names_of_a_projects_helper_agents(tmp_path, text, names):
 
 
 @pytest.mark.parametrize("text", [
-    "---\nname: [\n---\n", "---\nbase: &b {name: x}\n<<: *b\n---\n", "---\nname: a\n...\nname: b\n---\n"])
+    "---\nbase: &b {name: x}\n<<: *b\ndescription: d\n---\n",
+    '---\n"n\\u0061me": x\ndescription: d\ntools: [\n---\n',
+    "---\nname: >-\n  x\ndescription: d\ntools: [\n---\n"])
 def test_an_unclear_helper_file_keeps_the_copilot_closed(tmp_path, text):
     _helper(tmp_path, text)
-    with pytest.raises(RuntimeError, match="helper agent file that Chudware cannot read"):
+    with pytest.raises(RuntimeError, match="Delete the file, or rename"):
         omp_settings.project_helper_names(str(tmp_path))
 
 
@@ -2411,7 +2420,7 @@ def test_a_projects_helper_agents_are_blocked_by_name(monkeypatch, tmp_path):
         assert run(host, "a", "a3", **chat)[0]["ok"]
         assert factory.clients[0].stop_count == 1
         assert blocked(factory.clients[1])["disabledAgents"] == ["late", "task", "sonic"]
-        _helper(project, "---\nname: [\n---\n", "three.md")
+        _helper(project, "---\nname: |\n  x\ntools: [\n---\n", "three.md")
         result, _ = run(host, "a", "a4", **chat)
         assert not result["ok"] and "three.md" in json.dumps(result)
     finally:
