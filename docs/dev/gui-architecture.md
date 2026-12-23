@@ -361,7 +361,7 @@ unless something declares work; presented FPS therefore varies with activity by 
   spawn/hello and fallback core loading run asynchronously too. Bootstrap RPC completions
   remain on the GUI callback drain; initial connection and startup never block a frame.
   The installed-payload check (`core/payload_gate.h`) runs on its own thread after the
-  first frame, once the connection has settled or two seconds later; code that runs or
+  first frame, once the connection has settled; code that runs or
   loads a payload file without verifying that file itself calls
   `payload_gate::require()` first, and so does every exit path.
   When daemon mode wins, the GUI starts no managed worker and does not dlopen a redundant

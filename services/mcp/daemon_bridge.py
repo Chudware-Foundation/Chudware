@@ -780,7 +780,7 @@ class DaemonClient:
                             raise DaemonError(
                                 f"chudware-hostd is still starting after "
                                 f"{now - child_spawned_at:.0f}s ({e}). The first start after an "
-                                "install or update checks every program file and can take "
+                                "install or update checks its program files and can take "
                                 "minutes. Nothing is broken: wait a minute, then retry."
                             ) from e
                         if exited and now - child_gone_at > 2.0:
