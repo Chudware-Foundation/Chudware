@@ -1137,6 +1137,9 @@ void SimManager::drawTopologyResults(AppState &st, Study &s) {
                topoSetupKeyNow_)
     kit::inlineStatus("The setup was edited after the latest run; run again to see its effect.",
                       kit::Tone::Info);
+  if (const nlohmann::json *run = topoFindRun(runs, topoResultsView_.selectedRunId);
+      run && !topoResultsView_.compareMode)
+    drawEngineWarnings(sim::jarr(topoObj(*run, "result"), "warnings"));
   const topology::ResultsAction a =
       topology::drawTopologyResults(st, runs, topoCaps_, topoResultsView_, displayControls);
   if (a.kind != topology::ResultsAction::Kind::None)

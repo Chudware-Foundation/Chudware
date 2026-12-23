@@ -64,6 +64,44 @@ inline json resolve(const std::string& id, const json& custom) {
             {"url", prov.value("url", json())}};
 }
 
+// Temperature change from the stress-free state. Either delta_t_c, or the two temperatures of a
+// cured laminate: near its cure temperature it is free of stress, and cooling to service locks
+// stress in that no load can take out.
+struct Temperature {
+    double change = 0, free = 0, service = 0;
+    bool held = false;
+
+    explicit Temperature(const json& a) {
+        const bool cure = a.contains("stress_free_c") || a.contains("service_c");
+        if (!cure) {
+            if (a.contains("delta_t_c")) change = number(a, "delta_t_c");
+            return;
+        }
+        if (a.contains("delta_t_c"))
+            throw MechError("Give either delta_t_c, or stress_free_c with service_c");
+        held = true;
+        free = number(a, "stress_free_c");
+        service = number(a, "service_c");
+        for (double t : {free, service})
+            if (t < -273.15 || t > 1000) throw MechError("stress_free_c and service_c are temperatures in C");
+        change = service - free;
+    }
+
+    // load_index is the first-ply index from the temperature change alone.
+    void warn(json& warnings, double load_index) const {
+        if (held && change > 0)
+            warnings.push_back("service_c is above stress_free_c. A laminate is normally free of stress near "
+                               "its cure temperature and used below it. Check the two values.");
+        if (change == 0 || load_index < .5) return;
+        const std::string share = std::to_string(static_cast<int>(100 * load_index + .5));
+        warnings.push_back(load_index >= 1
+                               ? "The temperature change alone reaches the first-ply limit (" + share +
+                                     "%): expect matrix cracks before any load is applied."
+                               : "The temperature change alone uses " + share +
+                                     "% of the first-ply limit, which leaves less for the loads.");
+    }
+};
+
 // json::dump serializes non-finite values as null, which could hide a bad solve.
 inline void check_finite(const json& value) {
     if (value.is_number_float() && !std::isfinite(value.get<double>()))

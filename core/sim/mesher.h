@@ -87,7 +87,9 @@ struct CadDeparture {
 };
 nlohmann::json cad_departure_json(const CadDeparture &departure);
 // One plain sentence for the reader of a result; empty when the mesh fits.
-std::string cad_departure_warning(const CadDeparture &departure);
+// `belongs` names the results that are off there.
+std::string cad_departure_warning(const CadDeparture &departure,
+                                  const char *belongs = "stiffness, frequencies and stress there belong");
 
 struct MeshOut {
   std::vector<double> points; // n*3 flat, row-major, millimetres

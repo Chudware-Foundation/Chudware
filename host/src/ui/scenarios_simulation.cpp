@@ -1017,6 +1017,7 @@ static void saBuildSteps(SimAuditShot& A) {
             return SaEnter::Again;
         }
         if (st.rpc.busy() || st.activeTab != A.partTab || !st.simManager) return SaEnter::Again;
+        st.activeWorkspace = AppState::Workspace::Simulate;  // opening the board left it on Electronics
         st.simManager->handleCommand(st, "sim_board_thermal_setup");
         A.note = "Real outlined PCB; no powered-result palette or thermal solve fabricated.";
         return SaEnter::Done;

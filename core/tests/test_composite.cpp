@@ -217,7 +217,16 @@ TEST_CASE("The safety factor scales the loads and leaves cure stress in place") 
     CHECK(r["failure"]["criteria"]["max_stress"]["safety_factor"].get<double>() == Approx(.700).epsilon(.002));
     CHECK(r["failure"]["criteria"]["tsai_wu"]["safety_factor"].get<double>() == Approx(.617).epsilon(.002));
     CHECK(r["limit_reached"] == true);
+    // The same change as two temperatures, with the share that cooling alone uses.
+    input.erase("delta_t_c");
+    input["stress_free_c"] = 120;
+    input["service_c"] = 20;
+    const auto cured = run(input);
+    CHECK(cured["failure"] == r["failure"]);
+    CHECK(cured["cure"]["load_index"].get<double>() > .5);
+    CHECK(cured["warnings"][0].get<std::string>().find("temperature change alone") != std::string::npos);
     r = run({{"plies", q}});
+    CHECK(r["warnings"][0].get<std::string>().find("cooling this stack by 100 C") != std::string::npos);
     CHECK(r["verdict"] == "no_load");
     CHECK(r["failure"]["safety_factor"].is_null());
 }

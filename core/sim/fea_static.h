@@ -310,7 +310,8 @@ struct FeaBolt {
 // Where the two meshes do not match, a and b sit a lateral distance apart, and a normal
 // force on each is a couple that no support sees. `opening` then replaces u_b - u_a by
 // the sum of weight·u(node) over one node and the point of the other body it presses on
-// (see BondTies in fea_contact.h); the weights sum to zero.
+// (see BondTies in fea_contact.h); the weights sum to zero. That one node is the last entry:
+// the pair's force acts at its position (fea_bolts.cpp relies on this).
 //
 // While the pair is ACTIVE the penalty energy is 0.5·k·gap², whose stiffness is
 // k·(n nᵀ) on the (a,b) block and whose constant part k·gap0 enters the right-hand

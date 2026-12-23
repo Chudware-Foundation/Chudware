@@ -436,7 +436,7 @@ def test_describe_results_static_study_exact_slots():
     # 0.004321 -> 0.004 mm (3 dp), FoS 2 dp, margin = 250.0 - 12.34567 -> 237.7 (0.1 MPa).
     assert "Max von Mises stress: 12.3 MPa  (source: run_fea_static)" in text, text
     assert "Max displacement: 0.004 mm  (source: run_fea_static)" in text, text
-    assert "Min factor of safety: 15.00" in text and "solver cap" in text, text
+    assert "Min factor of safety: 15 or more" in text and "15.00" not in text, text
     assert "Margin: 237.7 MPa above yield" in text, text
     assert "Mesh: 3456 DOF  (mesh_fineness 0.30, tet10 elements)" in text, text
     # Sid join: the stored fixture/load queries resolve to live face sids (F...).

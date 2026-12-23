@@ -85,6 +85,8 @@ public:
         float scalarMin = 0.0f, scalarMax = 1.0f;
         std::vector<float> disp;         // 3*n_verts displacement vectors (mm); empty = none
         float dispScaleHint = 1.0f;      // suggested multiplier for unit-visible deformation
+        // Vertex pairs of a result surface: the part's sharp edges and the solver's element edges.
+        std::vector<uint32_t> outline, elements;
         // AICM uploads borrow the picking geometry for the synchronous set/cache call.
         // Other callers supply an owned mesh. Neither pointer nor view is retained.
         const render::BodyMesh* documentBody = nullptr;
@@ -408,12 +410,22 @@ public:
     // re-uploads the displaced positions on the CPU, so call sparingly (on slider change).
     void setDeformScale(float s);
     float deformScale() const { return deformScale_; }
+    // Draw the solver's element edges on result bodies that carry them.
+    void setMeshEdges(bool on) { updateContent(meshEdges_, on); }
+    bool meshEdges() const { return meshEdges_; }
+    bool hasMeshEdges() const {
+        for (const auto& s : subs_) if (s.elements.count) return true;
+        return false;
+    }
     // The legend range of the first scalar-bearing body (for the Legend widget). Returns false if
     // no body carries a scalar.
     bool scalarRange(float& vmin, float& vmax) const;
     // Query the visible, possibly deformed result mesh. The returned point is in model space.
     bool probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
                      Vec3& point, Vec3& displacement, float& value) const;
+    // Where the drawn field is highest (or lowest) on the visible bodies, in model space.
+    bool scalarExtreme(const std::string& field, bool lowest,
+                       Vec3& point, Vec3& displacement, float& value) const;
 
     // ---- Offscreen thumbnail for icon capture ----
     // Render the CURRENT meshes from a candidate orientation (zoom=1 fit, no pan) into a small
@@ -536,8 +548,17 @@ private:
         float metallic = 0.0f, roughness = 0.5f;
     };
 
+    // Index buffer over a body's own vertices, drawn as lines.
+    struct Lines {
+        unsigned int vao = 0, ebo = 0;
+        int count = 0;
+    };
+
     // GPU buffers for one body.
     struct Sub {
+        Lines outline, elements;      // follow the drawn (deformed) shape
+        Lines restOutline;            // the undeformed part's outline, on vboRest
+        unsigned int vboRest = 0;
         unsigned int vao = 0, vboPos = 0, vboNrm = 0, ebo = 0;
         unsigned int edgeVao = 0, vboEdge = 0;
         unsigned int vboScalar = 0;   // C19: per-vertex scalar attribute (location 2); 0 = none
@@ -589,6 +610,7 @@ private:
     void meshCacheTouch(const std::string& key);   // mark key MRU; insert if absent from order
     void meshCacheMakeRoom(uint64_t incomingBytes);
     void buildLut();              // C19: build the SW-style jet LUT texture (lazy)
+    void drawResultLines(int colorLoc);  // outlines, undeformed outline, element edges
     void uploadDeformed(Sub& s);  // C19: re-upload displaced positions for the current scale
     void resolveColorTexture() const;  // SS colorTex_ -> final-size resolvedTex_ by box filter
     void updateBackdropBlur() const;   // resolvedTex_ -> quarter-res Kawase blur chain
@@ -602,6 +624,7 @@ private:
     struct FaceUniforms {
         int mvp = -1, keyDir = -1, fillDir = -1, rimDir = -1, camPos = -1, color = -1;
         int useScalar = -1, scalarMin = -1, scalarMax = -1, scalarReversed = -1;
+        int failBelow = -1, failColor = -1, failRampTop = -1;
         int metallic = -1, roughness = -1;
         int lut = -1, clipCount = -1, clipN = -1, clipOff = -1, realView = -1;
         int zebra = -1, zebraFreq = -1, alpha = -1, offset = -1;
@@ -856,6 +879,7 @@ private:
     bool colormap_ = false;
     result_ramp::Display scalarDisplay_;
     float deformScale_ = 0.0f;
+    bool meshEdges_ = false;
     bool framingFrozen_ = false;   // when true, setMeshes() keeps center_/radius_ (no re-frame)
     bool datumAxisClip_ = false;   // setDatumAxisClip(): scissor the datum-axis pass
     float datumAxisClipUV_[4] = {0.0f, 0.0f, 1.0f, 1.0f};   // u0, v0, u1, v1 (v down)

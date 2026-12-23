@@ -8,10 +8,12 @@ forgot, or one it needs newer than the distribution's, fails here.
 """
 import json
 import math
+import os
 import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ERRORS = tempfile.TemporaryFile("w+")
@@ -53,6 +55,23 @@ def tool(number, name, arguments):
     return result
 
 
+READERS = {"step": "4", "iges": "5", "brep": "3"}  # contracts/shape_build_worker.md, v7
+SEEN = set()  # the formats that a geometry helper was started for
+
+
+def watch_helpers():
+    # A helper lives about 30 ms: look all the time.
+    while True:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as file:
+                    command = file.read().decode(errors="replace").split("\0")
+            except OSError:
+                continue
+            if command[0].endswith("/usr/lib/chudware-shape-build-worker") and "--decode-v1" in command:
+                SEEN.add(command[command.index("--decode-v1") + 1])
+
+
 call(1, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                        "clientInfo": {"name": "distro-smoke", "version": "1"}})
 send({"method": "notifications/initialized"})
@@ -69,14 +88,23 @@ tool(5, "add_features", {"doc_id": part, "ops": [{"op": "add_feature", "feature"
 volume = tool(6, "measure_part", {"doc_id": part})["volume_mm3"]
 if abs(volume - (48000 - (4 - math.pi) * 250)) > 0.01:
     fail(f"the plate with rounded corners has the wrong volume: {volume}")
-# It is also the only reader of files from other programs.
-step = f"{tempfile.mkdtemp()}/plate.step"
-tool(7, "export_part", {"path": step, "doc_id": part})
-opened = tool(8, "import_part", {"path": step})["doc_id"]
-reread = tool(9, "measure_part", {"doc_id": opened})["volume_mm3"]
-if abs(reread - volume) > 0.01:
-    fail(f"the plate read back from STEP has the wrong volume: {reread}")
+# It is also the only reader of STEP, IGES and BREP files.
+threading.Thread(target=watch_helpers, daemon=True).start()
+folder = tempfile.mkdtemp()
+for file_format, code in READERS.items():
+    path = f"{folder}/plate.{file_format}"
+    tool(7, "export_part", {"path": path, "doc_id": part})
+    for _ in range(10):  # a busy machine can hide a helper from the watch
+        opened = tool(8, "import_part", {"path": path})["doc_id"]
+        if code in SEEN:
+            break
+    else:
+        fail(f"{file_format} was imported, but no geometry helper was seen reading it")
+    reread = tool(9, "measure_part", {"doc_id": opened})["volume_mm3"]
+    if abs(reread - volume) > 0.01:
+        fail(f"the plate read back from {file_format} has the wrong volume: {reread}")
 # The bundled libraries look for certificates where the build machine keeps them.
 tool(10, "research_fetch_page", {"url": "https://chudware.com/"})
 SERVER.kill()
-print("cold start OK: engine loaded, part built, rounded, measured and read back from STEP, web page read over HTTPS")
+print("cold start OK: engine loaded, part built, rounded, measured and read back from STEP, IGES and BREP by the "
+      "geometry helper, web page read over HTTPS")

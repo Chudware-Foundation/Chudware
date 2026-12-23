@@ -234,6 +234,13 @@ TEST_CASE("a worker that stops or never ends becomes an error in words") {
         CHECK(read_saved_bodies(blob, /*verified=*/true).size() == 1);  // no worker involved
     }
     {
+        WorkerFault fault("unavailable");
+        const std::string error = error_of([&] { read_saved_bodies(blob, false); });
+        CHECK(error.find("geometry helper (chudware-shape-build-worker) could not start") !=
+              std::string::npos);
+        CHECK(error.find("reinstall Chudware") != std::string::npos);
+    }
+    {
         WorkerFault fault("hang");
         chudware::util::set_shape_decode_limit(std::chrono::milliseconds(3000));
         const auto start = std::chrono::steady_clock::now();

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -14,13 +15,17 @@
 
 #include "metrics.h"
 #include "viewport_panel.h"   // ui::viewportClearRect — the legend anchors in the un-occluded corner
-#include "widgets/kit.h"   // kit::fmtValue / kit::unitText / kit::elide / kit::tooltip
+#include "widgets/kit.h"   // kit::fmtValue / kit::unitText / kit::elide
 #include "../core/app_state.h"
 #include "../result_ramp.h"   // the renderer's LUT stops (single source)
 #include "../renderer.h"
 #include "../ui_theme.h"
 
 namespace ui {
+namespace kit::detail {
+// kit.cpp: word-wrap into at most maxLines lines of maxW px, the last one elided (*cut).
+std::vector<std::string> wrapLines(const char* text, float maxW, int maxLines, bool* cut);
+}  // namespace kit::detail
 
 namespace {
 
@@ -28,11 +33,13 @@ namespace {
 // was drawn on; legendReserveWidth() hands it to the viewport framing so the model is fitted
 // beside the legend rather than under it.
 float s_reserveW = 0.0f;
+bool s_textCut = false;
 int   s_reserveFrame = -1;
 
-ImU32 rampColor(float t, bool reversed) {
+// The colour at height t of the bar, 0 = bottom.
+ImU32 rampColor(float t, double min, double max, const result_ramp::Display& display) {
     float rgb[3];
-    result_ramp::sample(reversed ? 1.0f - t : t, rgb);
+    result_ramp::color(display, (float)(min + (max - min) * t), (float)min, (float)max, rgb);
     return ImGui::ColorConvertFloat4ToU32(ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
 }
 
@@ -212,48 +219,75 @@ struct LegendCache {
     double min = 0.0, max = 0.0;
     float height = -1.0f, gap = 0.0f, fontSize = 0.0f, labelW = 0.0f;
     ImFont* font = nullptr;
-    bool reversed = false;
+    result_ramp::Display display;
     std::vector<Tick> ticks;
     struct Segment { float y0, y1; ImU32 top, bottom; };
     std::array<Segment, 64> gradient;
 };
 
 const LegendCache& cachedLegend(int slot, double min, double max, float height, float gap,
-                                bool reversed) {
+                                const result_ramp::Display& display) {
     static std::array<LegendCache, 2> cache;
     auto& entry = cache[slot];
     if (entry.height != height || entry.min != min || entry.max != max || entry.gap != gap ||
-        entry.reversed != reversed || entry.font != ImGui::GetFont() ||
+        !(entry.display == display) || entry.font != ImGui::GetFont() ||
         entry.fontSize != ImGui::GetFontSize()) {
         entry.min = min;
         entry.max = max;
         entry.height = height;
         entry.gap = gap;
-        entry.reversed = reversed;
+        entry.display = display;
         entry.font = ImGui::GetFont();
         entry.fontSize = ImGui::GetFontSize();
         entry.ticks = buildTicks(min, max, height, gap);
+        // The failure limit is always labelled; an interior tick too close to it goes.
+        const float limit = display.failBelow > 0.0f && max > min
+            ? (float)((display.failBelow - min) / (max - min)) : 0.0f;
+        if (limit > 0.0f && limit < 1.0f) {
+            entry.ticks.erase(std::remove_if(entry.ticks.begin(), entry.ticks.end(), [&](const Tick& t) {
+                return t.frac > 0.0f && t.frac < 1.0f && std::fabs(t.frac - limit) * height < gap * 0.6f;
+            }), entry.ticks.end());
+            entry.ticks.push_back({limit, display.failBelow, tickText(display.failBelow, 2)});
+        }
         entry.labelW = 0.0f;
         for (const auto& tick : entry.ticks)
             entry.labelW = std::max(entry.labelW, ImGui::CalcTextSize(tick.text.c_str()).x);
-        for (size_t i = 0; i < entry.gradient.size(); ++i) {
-            const float a = (float)i / entry.gradient.size();
-            const float b = (float)(i + 1) / entry.gradient.size();
-            entry.gradient[i] = {height * a, height * b, rampColor(1.0f - a, reversed),
-                                rampColor(1.0f - b, reversed)};
+        // From the top down to the limit, then one flat piece below it: a hard edge.
+        const size_t ramp = entry.gradient.size() - 1;
+        for (size_t i = 0; i < ramp; ++i) {
+            const float a = 1.0f - (1.0f - limit) * i / ramp;
+            const float b = 1.0f - (1.0f - limit) * (i + 1) / ramp;
+            const float inside = limit > 0.0f ? 1e-4f : 0.0f;
+            entry.gradient[i] = {height * (1.0f - a), height * (1.0f - b), rampColor(a, min, max, display),
+                                rampColor(std::max(b, limit + inside), min, max, display)};
         }
+        const ImU32 fail = rampColor(0.0f, min, max, display);
+        entry.gradient[ramp] = {height * (1.0f - limit), height, fail, fail};
     }
     return entry;
 }
 
 }  // namespace
 
+bool legendWhole() { return legendReserveWidth() > 0.0f && !s_textCut; }
+
 float legendReserveWidth() {
     return s_reserveFrame >= ImGui::GetFrameCount() - 1 ? s_reserveW : 0.0f;
 }
 
 void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1) {
-    if (!st.legendOn) return;
+    // Lines under the title: what the field is relative to, and how far the shape is stretched. The
+    // second one stays while a deformed shape is on screen, colours or not.
+    std::vector<std::string> notes;
+    if (st.legendOn && st.colormapOn) {
+        std::istringstream lines(st.legendNote + "\n" + st.legendLineNote);
+        for (std::string line; std::getline(lines, line);)
+            if (!line.empty()) notes.push_back(line);
+    }
+    const float deform = st.renderer && st.docMeshHasDisp ? st.renderer->deformScale() : 0.0f;
+    if (deform != 0.0f) notes.push_back("Shape \xc3\x97" + kit::fmtValue(deform, 3));
+    const bool bar = st.legendOn;
+    if (!bar && notes.empty()) return;
 
     const float lineH  = ImGui::GetTextLineHeight() + ui::metrics::px(2);
     const float barW   = ui::metrics::px(18);
@@ -280,48 +314,59 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const float availH = (c1.y - margin) - (c0.y + margin);
     if (availW <= 0.0f || availH <= 0.0f) return;
 
-    // Title: the field label on ONE line (elided with a hover tooltip when it cannot fit) and the
-    // display unit on its own line below — the same two-row shape for every field, never a
-    // word-wrap that splits "Von Mises / stress (psi)".
-    const std::string label = legendLabel(st.legendTitle);
+    // Title: the field label, wrapped between words when the pill cannot grow enough to hold it on
+    // one line, and the display unit on its own line below.
+    const std::string label = bar ? legendLabel(st.legendTitle) : std::string("Deformed");
     const std::string unitCanon = kit::unitText(st.legendUnits.c_str());
     const result_ramp::Display display = st.colormapOn && st.renderer
         ? st.renderer->scalarDisplay() : result_ramp::Display{};
     const double rawMin = display.fixedRange ? display.min * st.legendValueScale : st.legendMin;
     const double rawMax = display.fixedRange ? display.max * st.legendValueScale : st.legendMax;
-    const LegendScale scale = legendScale(rawMin, rawMax, unitCanon);
+    const LegendScale scale = bar ? legendScale(rawMin, rawMax, unitCanon) : LegendScale{};
     const double vmin = rawMin / scale.div, vmax = rawMax / scale.div;
-    const bool reversed = display.reversed;
 
     // Bar height: preferred, clamped to the viewport rect once the title is known. Size the ticks
     // at the preferred height first (labels only widen with more ticks).
     const float minGap = lineH * 1.6f;
-    const LegendCache* cached = &cachedLegend(0, vmin, vmax, barPref, minGap, reversed);
+    const LegendCache* cached = &cachedLegend(0, vmin, vmax, barPref, minGap, display);
     const float labelW = cached->labelW;
 
-    // Shrink-wrap the pill to the bar+labels; the title may widen it (up to 2x the body) so
-    // ordinary field names ("Peak pressure", "Von Mises") stay whole, and the unit line always
+    // Shrink-wrap the pill to the bar+labels; the title may widen it (up to 4x the body) so
+    // ordinary field names ("Peak pressure", "Factor of safety") stay whole, and the unit line always
     // fits. Never wider than the rect.
-    const float bodyW = pad + barW + tickGap + labelW + pad;
+    const float openW = st.legendMaxOpen ? ImGui::CalcTextSize("+").x : 0.0f;
+    const float bodyW = bar ? pad + barW + tickGap + labelW + openW + pad : 0.0f;
     const float labelTextW = ImGui::CalcTextSize(label.c_str()).x;
     const float unitTextW = scale.unit.empty() ? 0.0f : ImGui::CalcTextSize(scale.unit.c_str()).x;
-    float boxW = std::max({bodyW, std::min(labelTextW + pad * 2.0f, bodyW * 2.0f),
-                           unitTextW + pad * 2.0f});
+    float notesW = 0.0f;
+    for (const auto& note : notes) notesW = std::max(notesW, ImGui::CalcTextSize(note.c_str()).x);
+    float boxW = std::max({bodyW, bar ? std::min(labelTextW + pad * 2.0f, bodyW * 4.0f)
+                                      : labelTextW + pad * 2.0f,
+                           std::max(unitTextW, notesW) + pad * 2.0f});
     boxW = std::min(boxW, availW);
     const float innerW = boxW - pad * 2.0f;
-    const bool labelElided = labelTextW > innerW;
-    const std::string labelShown = labelElided ? kit::elide(label.c_str(), innerW) : label;
+    constexpr int kTitleLines = 4, kNoteLines = 3;
+    const std::vector<std::string> labelShown =
+        kit::detail::wrapLines(label.c_str(), innerW, kTitleLines, &s_textCut);
+    std::vector<std::string> notesShown;
+    bool cut = unitTextW > innerW;
+    s_textCut = s_textCut || cut;
+    for (const auto& note : notes)
+        for (auto& line : kit::detail::wrapLines(note.c_str(), innerW, kNoteLines, &cut)) {
+            notesShown.push_back(std::move(line));
+            s_textCut = s_textCut || cut;
+        }
     const std::string unitShown =
         unitTextW > innerW ? kit::elide(scale.unit.c_str(), innerW) : scale.unit;
-    const int titleRows = unitShown.empty() ? 1 : 2;
+    const int titleRows = (int)labelShown.size() + (unitShown.empty() ? 0 : 1) + (int)notesShown.size();
     const float titleH = lineH * (float)titleRows;
 
     // Clamp the bar to what the viewport rect leaves after the title and padding. Too short to
     // carry even the two end labels: draw nothing rather than spill over the rect.
-    const float chromeH = pad * 2.0f + titleH + titleGap + lineH;   // + half a label above/below
-    const float barH = std::min(barPref, availH - chromeH);
-    if (barH < lineH * 2.0f) return;
-    if (barH < barPref) cached = &cachedLegend(1, vmin, vmax, barH, minGap, reversed);
+    const float chromeH = pad * 2.0f + titleH + (bar ? titleGap + lineH : 0.0f);  // + half a label above/below
+    const float barH = bar ? std::min(barPref, availH - chromeH) : 0.0f;
+    if (bar ? barH < lineH * 2.0f : availH < chromeH) return;
+    if (barH < barPref) cached = &cachedLegend(1, vmin, vmax, barH, minGap, display);
     const float boxH = chromeH + barH;
 
     const ImVec2 b1(rightLimit, c1.y - margin);
@@ -337,14 +382,27 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const ui::AdaptiveSurface& surf =
         ui::adaptivePanel(ui::panelId("vp_legend"), ImRect(b0, b1), ui::GlassGroup::Hud);
     ui::glassPanel(dl, ImRect(b0, b1), ui::GlassLevel::Regular, 6.0f, surf);
+    // Flow lines and strong colours run behind it: a nearly solid backing, as light or dark as the
+    // surface the text was chosen for but grey, so the scene behind does not tint the colour bar.
+    const float tone = 0.299f * surf.tint.x + 0.587f * surf.tint.y + 0.114f * surf.tint.z;
+    const ImVec4 backing(tone, tone, tone, 0.92f);
+    dl->AddRectFilled(b0, b1, ImGui::ColorConvertFloat4ToU32(backing), ui::metrics::px(6.0f));
     dl->PushClipRect(b0, b1, true);
 
     // Title rows: label, then the display unit.
     const ImVec2 titleTL(b0.x + pad, b0.y + pad);
-    ui::glassText(dl, nullptr, ImGui::GetFontSize(), titleTL, surf, labelShown.c_str());
-    if (!unitShown.empty())
-        ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(titleTL.x, titleTL.y + lineH), surf,
-                      unitShown.c_str());
+    float textY = titleTL.y;
+    auto row = [&](const std::string& text) {
+        ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(titleTL.x, textY), surf, text.c_str());
+        textY += lineH;
+    };
+    for (const auto& line : labelShown) row(line);
+    if (!unitShown.empty()) row(unitShown);
+    for (const auto& line : notesShown) row(line);
+    if (!bar) {
+        dl->PopClipRect();
+        return;
+    }
 
     // Colour bar (top = max, bottom = min), sampled from the renderer's LUT stops.
     const ImVec2 barTL(b0.x + pad, b0.y + pad + titleH + titleGap + lineH * 0.5f);
@@ -364,17 +422,10 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
         dl->AddLine(ImVec2(barBR.x, y), ImVec2(barBR.x + tickL, y), tick,
                     ui::metrics::stroke(1.0f));
         ui::glassText(dl, nullptr, ImGui::GetFontSize(),
-                      ImVec2(barBR.x + tickGap, y - textH * 0.5f), surf, t.text.c_str());
+                      ImVec2(barBR.x + tickGap, y - textH * 0.5f), surf,
+                      (st.legendMaxOpen && t.frac == 1.0f ? t.text + "+" : t.text).c_str());
     }
     dl->PopClipRect();
-
-    // Full title on hover when the label had to elide (only while the viewport itself is hovered,
-    // so a pane floating over the legend never triggers it).
-    if (labelElided && ImGui::IsWindowHovered() &&
-        ImGui::IsMouseHoveringRect(titleTL, ImVec2(b1.x - pad, titleTL.y + titleH))) {
-        const std::string full = scale.unit.empty() ? label : label + " (" + scale.unit + ")";
-        kit::tooltip(full.c_str());
-    }
 }
 
 }  // namespace ui

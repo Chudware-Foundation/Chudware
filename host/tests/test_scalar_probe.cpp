@@ -1,11 +1,54 @@
+#include "render/result_shape.h"
 #include "render/scalar_probe.h"
+#include "result_ramp.h"
 
 #include <cmath>
 #include <cstdio>
 
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "Failed: %s\n", #test); return 1; } } while (0)
 
+// Largest channel difference between two colours once each is scaled to the same brightness: what
+// is left to tell them apart on a face that lighting darkens.
+static float hueGap(const float a[3], const float b[3]) {
+    const float ma = std::fmax(a[0], std::fmax(a[1], a[2])), mb = std::fmax(b[0], std::fmax(b[1], b[2]));
+    float gap = 0.0f;
+    for (int c = 0; c < 3; ++c) gap = std::fmax(gap, std::fabs(a[c] / ma - b[c] / mb));
+    return gap;
+}
+
+static int safetyColours() {
+    result_ramp::Display fos{true, true, 0.0f, 5.0f};
+    fos.failBelow = 1.0f;
+    float fail[3], other[3];
+    result_ramp::color(fos, 0.0f, 0, 5, fail);
+    for (float v : {0.5f, 0.87f, 0.9999f}) {
+        result_ramp::color(fos, v, 0, 5, other);
+        CHECK(other[0] == fail[0] && other[1] == fail[1] && other[2] == fail[2]);
+    }
+    for (float v = 1.0f; v <= 15.0f; v += 0.01f) {  // no value that holds looks like a failure
+        result_ramp::color(fos, v, 0, 5, other);
+        CHECK(hueGap(fail, other) > 0.3f);
+    }
+    float two[3], three[3], five[3], fifteen[3], bottom[3];
+    result_ramp::color(fos, 1.0f, 0, 5, other);
+    result_ramp::color(fos, 2.0f, 0, 5, two);
+    result_ramp::color(fos, 3.0f, 0, 5, three);
+    result_ramp::color(fos, 5.0f, 0, 5, five);
+    result_ramp::color(fos, 15.0f, 0, 5, fifteen);
+    CHECK(hueGap(other, two) > 0.3f && hueGap(two, three) > 0.3f && hueGap(three, five) > 0.3f);
+    CHECK(five[2] == fifteen[2] && five[0] == fifteen[0]);
+    // Without a limit the ramp is unchanged, either way round.
+    result_ramp::color({}, 3.0f, 2, 6, other);
+    result_ramp::sample(0.25f, bottom);
+    CHECK(other[0] == bottom[0] && other[1] == bottom[1] && other[2] == bottom[2]);
+    result_ramp::color({true}, 9.0f, 2, 6, other);
+    result_ramp::sample(0.0f, bottom);
+    CHECK(other[2] == bottom[2]);
+    return 0;
+}
+
 int main() {
+    CHECK(safetyColours() == 0);
     // Surface translated +2 mm in x and +1 mm in z by a 2x display exaggeration.
     const std::vector<float> xyz{0,0,0, 1,0,0, 0,1,0}, disp{1,0,.5f, 1,0,.5f, 1,0,.5f};
     const std::vector<float> values{0,4,8};
@@ -35,5 +78,40 @@ int main() {
     render::probeTriangles(front, indices, {}, {}, 0, eye, dir, all, hit);
     render::probeTriangles(front, indices, values, {}, 0, eye, {0,0,1}, all, hit);
     CHECK(!std::isfinite(hit.distance));
+
+    // The marked extreme is the real one, across bodies, and missing values never win.
+    float best = NAN;
+    size_t at = 9;
+    CHECK(render::extremeVertex({NAN, 3, 7, 5}, false, best, at) && best == 7 && at == 2);
+    CHECK(!render::extremeVertex({6, NAN}, false, best, at) && best == 7 && at == 2);
+    best = NAN;
+    CHECK(render::extremeVertex({NAN, 3, 7, -5}, true, best, at) && best == -5 && at == 3);
+    best = NAN;
+    CHECK(!render::extremeVertex({NAN, NAN}, true, best, at));
+
+    // Pure bending of a flat strip, w = x^2: the drawn normals are those of the bent strip,
+    // (-2x, 0, 1) normalized, not the flat strip's (0, 0, 1).
+    std::vector<float> strip, bend;
+    std::vector<uint32_t> tris;
+    const int n = 40;
+    for (int i = 0; i <= n; ++i)
+        for (float y : {0.f, 1.f}) {
+            const float x = float(i) / n;
+            strip.insert(strip.end(), {x, y, 0});
+            bend.insert(bend.end(), {0, 0, x * x * .5f});
+            if (i < n && y == 0) {
+                const uint32_t a = uint32_t(i) * 2;
+                tris.insert(tris.end(), {a, a + 2, a + 3, a, a + 3, a + 1});
+            }
+        }
+    const auto bent = render::deformedShape(strip, bend, tris, 2);
+    for (size_t v = 2; v + 2 < strip.size() / 3; ++v) {
+        const float x = strip[v * 3], len = std::sqrt(4 * x * x + 1);
+        CHECK(std::fabs(bent.pos[v * 3 + 2] - x * x) < 1e-6f);
+        CHECK(std::fabs(bent.nrm[v * 3] + 2 * x / len) < 0.02f);
+        CHECK(std::fabs(bent.nrm[v * 3 + 2] - 1 / len) < 0.02f);
+    }
+    const auto flat = render::deformedShape(strip, bend, tris, 0);
+    for (size_t v = 0; v < strip.size() / 3; ++v) CHECK(flat.nrm[v * 3 + 2] == 1);
     return 0;
 }
