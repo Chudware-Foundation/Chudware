@@ -1147,9 +1147,17 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     stype = study.get("type", "unknown")
     sname = study.get("name", "Study")
     mat = study.get("material", {}) or {}
+    if not isinstance(mat, dict):  # the app stores the material's key
+        mat = {"name": str(mat)}
     mat_name = mat.get("name", "unknown")
     yield_mpa = mat.get("yield_mpa")
     results = study.get("results", {}) or {}
+    # The solver's own warnings about these numbers: the app and most tools keep them beside
+    # the results, buckling inside them, and the flow solver's note under its own name.
+    warnings = [w for w in (study.get("warnings") or results.get("warnings") or [])
+                if isinstance(w, str)]
+    if isinstance(results.get("reynolds_note"), str) and results["reynolds_note"]:
+        warnings.append(results["reynolds_note"])
 
     lines = [f'FEA results — "{sname}" ({stype})']
 
@@ -1161,7 +1169,14 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
 
-    if stype == "fea_static":
+    if warnings:
+        lines.append('\nSolver warnings (state them with any number below):')
+        lines.extend(f'  - {w}' for w in warnings)
+
+    if not results and study.get("result_summary"):
+        lines.append(f'\nLast run in the app: {study["result_summary"]}')
+
+    elif stype == "fea_static":
         vm = results.get("max_von_mises_mpa")
         disp = results.get("max_disp_mm")
         fos = results.get("min_fos")

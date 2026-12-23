@@ -904,7 +904,9 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // CHUDWARE_SHOT_STUDY=<saved study id> the capture is that study's setup in Simulate, unsolved;
 // CHUDWARE_SHOT_RESULTS=<field,field,...> also runs it and writes one capture per result field
 // (a chunk name such as von_mises, "" = the default view) beside --ui-screenshot as
-// <stem>_<field>.png. A field may end in @<scale>, the drawn deformation. Fails by name,
+// <stem>_<field>.png. A field may end in @<scale>, the drawn deformation. CHUDWARE_SHOT_REOPEN=1
+// then saves the solved document beside the original, opens that file and captures the study's
+// Results page as <stem>_reopened.png; losing a warning on the way is a failure. Fails by name,
 // exiting non-zero, when the document never loads or a hidden component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
@@ -915,6 +917,8 @@ struct DocShot {
     std::vector<std::string> results;  // CHUDWARE_SHOT_RESULTS still to capture
     std::string capture;               // file suffix of the capture due this frame
     std::string mismatch;              // captures whose colours disagree with the numbers
+    bool reopened = false;             // CHUDWARE_SHOT_REOPEN: the saved copy is the document now
+    nlohmann::json warnings;           // what the live result warned about
 };
 static DocShot g_docshot;
 
@@ -1080,6 +1084,17 @@ void docShotTick(AppState& st) {
         if (!idle()) return;
         ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no hover highlight in the capture
         if (const char* fields = std::getenv("CHUDWARE_SHOT_RESULTS")) {
+            if (D.reopened) {
+                const auto kept = st.simManager->activeStudyDefinition().value("warnings", nlohmann::json());
+                std::printf("docshot: %d warning(s) saved, %s after reopening\n", (int)D.warnings.size(),
+                            kept == D.warnings ? "the same" : "NOT the same");
+                if (kept != D.warnings) { docShotFail("warnings_lost", kept.dump()); return; }
+                st.simManager->handleCommand(st, "sim_results");
+                D.capture = "reopened";
+                D.step = 6;
+                D.settle = 10;
+                return;
+            }
             D.results = *fields ? docShotList("CHUDWARE_SHOT_RESULTS") : std::vector<std::string>{"default"};
             st.simManager->handleCommand(st, "sim_run");
             D.step = 5;
@@ -1091,9 +1106,29 @@ void docShotTick(AppState& st) {
     case 5: {  // solved: show each result field in turn
         const auto run = st.simManager->runUi();
         if (run.running || !idle()) return;
+        if (D.reopened) { D.done = true; return; }
         if (!st.simManager->activeStudySolved()) { docShotFail("solve_failed", saRunRefusal(st)); return; }
         if (D.results.empty()) {
             if (!D.mismatch.empty()) docShotFail("result_plot", D.mismatch);
+            if (!D.done && std::getenv("CHUDWARE_SHOT_REOPEN")) {
+                D.warnings = st.simManager->activeStudyDefinition().value("warnings", nlohmann::json());
+                const std::filesystem::path from = D.doc;
+                const std::string saved = (from.parent_path() / (from.stem().string() + "_saved.step+")).string();
+                const std::string copy = (from.parent_path() / (from.stem().string() + "_reopened.step+")).string();
+                nlohmann::json reply;
+                std::string err;
+                std::error_code ec;
+                if (!st.simManager->flushPendingEdits(st, st.docMirror.docId()) ||
+                    !st.worker.call("doc_save", {{"doc_id", st.docMirror.docId()}, {"path", saved}}, reply, err) ||
+                    !std::filesystem::copy_file(saved, copy, std::filesystem::copy_options::overwrite_existing, ec)) {
+                    docShotFail("save_failed", err + reply.dump() + ec.message());
+                    return;
+                }
+                D.doc = copy;
+                D.reopened = true;
+                D.step = 0;
+                return;
+            }
             D.done = true;
             return;
         }

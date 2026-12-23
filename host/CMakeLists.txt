@@ -1685,6 +1685,14 @@ set_target_properties(test_sim_topology PROPERTIES
 add_test(NAME test_sim_topology COMMAND test_sim_topology
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+add_executable(test_saved_result tests/test_saved_result.cpp)
+target_include_directories(test_saved_result PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_result PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_saved_result PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_saved_result COMMAND test_saved_result
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # Windows: the shipped programs use UTF-8 as their code page (applied at the end of this file).
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
 chudware_add_utf8_manifest_test(test_utf8_manifest

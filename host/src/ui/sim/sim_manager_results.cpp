@@ -564,6 +564,15 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
     kit::spinner(ru.stage.empty() ? "Solving\xe2\x80\xa6" : ru.stage.c_str());
     return;
   }
+  // Solved before the document was closed: the record kept the headline and its warnings.
+  if ((!s.summary.empty() || !s.warnings.empty()) && !savedresult::noResult(s.summary)) {
+    kit::inlineStatus(s.summary.empty() ? "This study was solved earlier."
+                                        : ("Last run: " + s.summary).c_str(), kit::Tone::Neutral);
+    drawEngineWarnings(s.warnings);
+    kit::dimText("The plot is not saved with the document, and the part may have changed since. "
+                 "Run the study again to see the full result.");
+    return;
+  }
   const char *body = runBlocker(s).empty() ? "Run the study to see results."
                                            : "Results appear here once the study runs.";
   kit::emptyState(studyTypeIcon(s.type), "No results yet", body);
@@ -1530,9 +1539,6 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                         kit::Tone::Info);
     kit::dimText(res.value("note", std::string()).c_str());
   } else if (s.type == StudyType::FreqResponse && haveRes) {
-    // The response is built on the modal solve, so its warnings apply here too.
-    if (const auto modal = res.find("modal_evidence"); modal != res.end() && modal->is_object())
-      drawEngineWarnings(sim::jarr(*modal, "warnings"));
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)

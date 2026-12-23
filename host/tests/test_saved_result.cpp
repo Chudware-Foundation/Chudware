@@ -1,0 +1,39 @@
+// A saved study keeps its headline and the solver's warnings together, or neither.
+#include "ui/sim/saved_result.h"
+
+#include <cstdio>
+
+#define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "Failed: %s\n", #test); return 1; } } while (0)
+
+using nlohmann::json;
+namespace sr = ui::savedresult;
+
+int main() {
+    const std::vector<std::string> said{"mesh_shape: the mesh misses the part", "Load 0: scaled"};
+    // Solve, save, reopen: the text comes back unchanged.
+    json record{{"name", "Static 1"}, {"result_summary", "min FoS 2.1"}, {"loads", json::array()}};
+    sr::setWarnings(record, "min FoS 2.1", said);
+    const json reopened = json::parse(record.dump());
+    CHECK(sr::warnings(reopened) == said);
+    // A solve without warnings leaves none behind from the one before.
+    sr::setWarnings(record, "min FoS 3", {});
+    CHECK(!record.contains("warnings"));
+    // A run that gave no result does not carry an older result's warnings.
+    for (const char* headline : {"Run failed: no mesh", "Run cancelled", "Contact: no pair",
+                                 "Run discarded: the part or study setup changed. Run again."}) {
+        CHECK(sr::noResult(headline));
+        sr::setWarnings(record, headline, said);
+        CHECK(!record.contains("warnings"));
+    }
+    CHECK(!sr::noResult("Lowest load factor 56.9"));
+    // A setup change drops the number and its warnings, never the setup.
+    json solved = reopened;
+    solved["results"] = {{"min_fos", 2.1}};
+    sr::erase(solved);
+    CHECK(solved == json({{"name", "Static 1"}, {"loads", json::array()}}));
+    // Copilot buckling records keep them inside the results; damaged records are no crash.
+    CHECK(sr::warnings({{"results", {{"warnings", said}}}}) == said);
+    CHECK(sr::warnings({{"warnings", "text"}}).empty() && sr::warnings(json(3)).empty());
+    CHECK(sr::warnings({{"results", {{"warnings", 1}}}}).empty() && sr::warnings(json::object()).empty());
+    return 0;
+}

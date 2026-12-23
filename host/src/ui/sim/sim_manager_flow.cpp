@@ -1144,10 +1144,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     definition["flow"]["n_steps"] = resolution.steps;
     definition.erase("cells");
     definition.erase("n_steps");
-    for (const char *key : {"results", "result", "result_summary", "summary",
-                            "mesh_quality", "reactions", "provenance", "advisor",
-                            "n_nodes", "n_elems", "n_dof", "freqs_hz"})
-      definition.erase(key);
+    savedresult::erase(definition);
     s.definition = std::move(definition);
     clearTransientResult(s);
     clearResultOverlay(st);
