@@ -10,6 +10,7 @@ Hunter's OK before it goes on the Store.
 | Path | What it is |
 |------|------------|
 | `trailer.mp4`, `thumbnail.png` | The finished cut (1920x1080, 30 fps, stereo) and its Store thumbnail |
+| `store/trailer-upload.mp4` | The same cut, under 10 MB, for uploading to Partner Center |
 | `steps/` | One still of the app per modeling step |
 | `footage/` | App recordings, plus the intro and outro cards |
 | `captions/` | Caption overlays |
