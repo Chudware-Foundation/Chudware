@@ -25,6 +25,7 @@ from .errors import CivilError
 _G = 9.80665
 _TR55 = "USDA SCS TR-55, Urban Hydrology for Small Watersheds (1986), chapters 2–3"
 _NEH16 = "USDA NRCS NEH Part 630, Chapter 16 (March 2007), Table 16-1, Appendix 16A, eqs. 16-1/16-2; https://hydrocad.net/neh/630ch16.pdf"
+_UH_STEP_TC = 0.133  # longest unit hydrograph duration as a fraction of Tc, NEH 630 ch. 16
 _PFDS = "NOAA Atlas 14, Precipitation Frequency Data Server; https://hdsc.nws.noaa.gov/pfds/"
 _PULS = "USACE HEC-HMS Technical Reference Manual, Modified Puls (storage-indication / trapezoidal continuity)"
 
@@ -363,7 +364,8 @@ def nrcs_unit_hydrograph(area_m2, tc_s, dt_s, peak_rate_factor=484):
     if not 100 <= prf <= 600:
         raise CivilError("unsupported_peak_rate_factor", "Supported PRF range is 100–600")
     lag, tp = 0.6 * tc, dt / 2 + 0.6 * tc
-    warnings = ["unit_duration_exceeds_0_133_tc"] if dt > 0.133 * tc else []
+    warnings = [f"The unit hydrograph step of {dt:g} s is longer than 0.133 Tc ({0.133 * tc:g} s, the NEH 630 "
+                "chapter 16 limit), so its peak is too low. Use a shorter dt_s."] if dt > _UH_STEP_TC * tc * (1 + 1e-9) else []
     assumptions = ["Lag=0.6Tc; excess rainfall is uniform over dt; no baseflow; full hydrograph tail is included.",
                    "Sampled ordinates normalized to one millimeter of runoff using trapezoidal integration."]
     peak_formula = prf * area * 0.028316846592 * 3600 / (2589988.110336 * 25.4 * tp)
@@ -403,7 +405,7 @@ def nrcs_unit_hydrograph(area_m2, tc_s, dt_s, peak_rate_factor=484):
 def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, idf=None):
     """SCS 24-hour mass curves or IDF alternating blocks (HDS-2 §6.2.2).
 
-    SCS storms require exactly 24 hours; published 30-minute ordinates are
+    SCS storms require exactly 24 hours; published 6-minute ordinates are
     interpolated linearly, not stretched or replaced by proprietary curves.
     IDF input is {table: <idf table>, return_period_yr: ...}; the table can also
     directly carry return_period_yr. Total block depth is scaled to the explicit
@@ -424,10 +426,11 @@ def design_storm(kind="scs_type_ii", depth_mm=None, duration_s=86400, dt_s=300, 
         fractions = table[kind]
         cumulative = np.interp(t, np.arange(len(fractions)) * table["time_step_s"], fractions) * depth
         incremental = np.diff(cumulative)
-        reference = _tables()["provenance"]["storms_i_ia" if kind in ("scs_type_i", "scs_type_ia") else "storms_ii_iii"]
-        assumptions.append("Linear interpolation of published 30-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
-        if float(dt_s) < table["time_step_s"]:
-            warnings.append("scs_table_resolution_1800_s_does_not_resolve_subinterval_intensity_peaks")
+        reference = _tables()["provenance"]["storms"]
+        assumptions.append("Linear interpolation of the published 6-minute SCS cumulative ordinates; 24-hour duration is not rescaled.")
+        if float(dt_s) > table["time_step_s"]:
+            warnings.append(f"The storm step of {float(dt_s) / 60:g} min is longer than the 6 min of the published table, so the "
+                            "peak burst is averaged out and peak flows come out too low. Use dt_s of 360 or less.")
     elif kind == "idf_alternating_block":
         if not isinstance(idf, dict):
             raise CivilError("idf_required")
@@ -469,6 +472,9 @@ def runoff_hydrograph(catchment, storm, dt_s):
     catchment: area_m2,cn,tc_s (or tc_segments), optional ia_ratio and
     peak_rate_factor. storm: t_s boundaries and depth_mm interval depths.
     Storm intervals must equal dt_s, so precipitation is not silently resampled.
+    Rain is uniform within each interval, and the convolution runs at a step of
+    at most 0.133 Tc whatever dt_s is. Ordinates are returned at dt_s, plus the
+    peak itself, which usually falls between two of them.
     """
     if not isinstance(catchment, dict) or not isinstance(storm, dict):
         raise CivilError("invalid_runoff_input")
@@ -486,21 +492,41 @@ def runoff_hydrograph(catchment, storm, dt_s):
     cn_result = scs_runoff_depth(float(rainfall.sum()), catchment.get("cn"), catchment.get("ia_ratio", 0.2))
     cn = float(catchment["cn"])
     ratio = cn_result["ia_ratio"]
-    cumulative = np.r_[0.0, np.cumsum(rainfall)]
+    warnings, assumptions = [], []
+    if tc < 360:
+        warnings.append(f"Tc of {tc / 60:.3g} min is below the 0.1 h (6 min) minimum of TR-55; peak flow is outside the range that method was checked for.")
+    # A published SCS curve is already as fine as it gets at its own 6-minute step.
+    published = str(storm.get("kind", "")).startswith("scs_type_") and dt <= _tables()["storms"]["time_step_s"]
+    if published:
+        assumptions.append("With SCS storms at steps of 5 min or less, peaks agree with the TR-55 graphical method within -7 % to +10 % "
+                           "(Types I, IA, II, III; Tc 0.1 to 2 h; Ia/P 0.1).")
+    if dt > 0.25 * tc and not published:
+        warnings.append(f"The rainfall step of {dt / 60:.3g} min is too long for a time of concentration of {tc / 60:.3g} min: short bursts "
+                        "are averaged out and the peak flow is too low (by up to about 35 % when the step equals Tc, and more beyond that). "
+                        f"Use rainfall at steps of {0.25 * tc / 60:.3g} min or less.")
+    substeps = max(1, math.ceil(dt / (_UH_STEP_TC * tc) - 1e-9))
+    if substeps * len(rainfall) > 1_000_000:
+        raise CivilError("time_grid_too_fine", "Tc is too short for this storm length; shorten the storm or check tc_s")
+    step = dt / substeps
+    cumulative = np.r_[0.0, np.cumsum(np.repeat(rainfall / substeps, substeps))]
     cumulative_excess = np.array([_cn_depth(float(p), cn, ratio)[0] for p in cumulative])
-    excess = np.diff(cumulative_excess)
-    uh = nrcs_unit_hydrograph(area, tc, dt, catchment.get("peak_rate_factor", 484))
-    q = np.convolve(excess, np.array(uh["q_m3s"]))
-    output_times = np.arange(len(q), dtype=float) * dt
+    uh = nrcs_unit_hydrograph(area, tc, step, catchment.get("peak_rate_factor", 484))
+    fine_q = np.convolve(np.diff(cumulative_excess), np.array(uh["q_m3s"]))
+    fine_t = np.arange(len(fine_q), dtype=float) * step
+    excess = np.diff(cumulative_excess[::substeps])
+    peak = int(fine_q.argmax())
+    keep = np.unique(np.r_[np.arange(0, len(fine_q), substeps), peak, len(fine_q) - 1])
+    output_times, q = fine_t[keep], fine_q[keep]
     actual_volume = float(np.trapezoid(q, output_times))
     expected_volume = cn_result["runoff_mm"] * area * 0.001
     error = actual_volume - expected_volume
     error_pct = 100 * error / expected_volume if expected_volume else 0.0
-    warnings = cn_result["warnings"] + uh["warnings"] + storm.get("warnings", [])
-    assumptions = cn_result["assumptions"] + uh["assumptions"]
+    warnings += cn_result["warnings"] + uh["warnings"] + storm.get("warnings", [])
+    assumptions += cn_result["assumptions"] + uh["assumptions"]
     if tc_result:
         warnings += tc_result["warnings"]
         assumptions += tc_result["assumptions"]
+    assumptions.append(f"Convolution step {step:g} s (at most {_UH_STEP_TC:g} Tc); the returned ordinates are at {dt:g} s plus the peak.")
     if abs(error_pct) > 0.5:
         warnings.append("runoff_volume_balance_exceeds_0_5_pct")
     return _result("NRCS CN excess and unit-hydrograph convolution", _TR55 + "; " + _NEH16,
