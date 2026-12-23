@@ -69,7 +69,14 @@ tool(5, "add_features", {"doc_id": part, "ops": [{"op": "add_feature", "feature"
 volume = tool(6, "measure_part", {"doc_id": part})["volume_mm3"]
 if abs(volume - (48000 - (4 - math.pi) * 250)) > 0.01:
     fail(f"the plate with rounded corners has the wrong volume: {volume}")
+# It is also the only reader of files from other programs.
+step = f"{tempfile.mkdtemp()}/plate.step"
+tool(7, "export_part", {"path": step, "doc_id": part})
+opened = tool(8, "import_part", {"path": step})["doc_id"]
+reread = tool(9, "measure_part", {"doc_id": opened})["volume_mm3"]
+if abs(reread - volume) > 0.01:
+    fail(f"the plate read back from STEP has the wrong volume: {reread}")
 # The bundled libraries look for certificates where the build machine keeps them.
-tool(7, "research_fetch_page", {"url": "https://chudware.com/"})
+tool(10, "research_fetch_page", {"url": "https://chudware.com/"})
 SERVER.kill()
-print("cold start OK: engine loaded, part built, rounded and measured, web page read over HTTPS")
+print("cold start OK: engine loaded, part built, rounded, measured and read back from STEP, web page read over HTTPS")
