@@ -9,20 +9,23 @@
 #   cmake -S host -B host/build-cef -DCHUDWARE_ENABLE_CEF=ON \
 #         -DCEF_ROOT=extern/cef/cef_binary_..._linux64_minimal
 #
-# CEF_ROOT defaults to the checked-out SDK under extern/cef if unset. Its Chromium
-# version must match the Playwright-bundled Chromium (149 — see stealth.py) so
-# cookies interoperate.
+# CEF_ROOT defaults to the checked-out SDK under extern/cef if unset (the newest one).
+#
+# On Windows a program that uses CEF's sandbox is two files: its code in <name>.dll, and
+# <name>.exe, a copy of CEF's bootstrap program that loads it (docs/design/cef_webview.md).
 
 if(NOT DEFINED CEF_ROOT OR CEF_ROOT STREQUAL "")
   file(GLOB _cef_candidates "${CMAKE_CURRENT_SOURCE_DIR}/../extern/cef/cef_binary_*")
   if(_cef_candidates)
+    list(SORT _cef_candidates COMPARE NATURAL ORDER DESCENDING)
     list(GET _cef_candidates 0 CEF_ROOT)
   endif()
 endif()
 if(NOT CEF_ROOT OR NOT EXISTS "${CEF_ROOT}")
   message(FATAL_ERROR
     "CHUDWARE_ENABLE_CEF=ON but no CEF SDK found. Download a CEF binary distribution "
-    "(Chromium ~149 to match the scraper) into extern/cef/ or pass -DCEF_ROOT=<dir>. "
+    "into extern/cef/ (scripts/fetch_cef_windows.ps1, scripts/fetch_cef_posix.sh) or pass "
+    "-DCEF_ROOT=<dir>. "
     "See docs/design/cef_webview.md.")
 endif()
 # CEF's cmake macros embed CEF_LIB_* into set_target_properties strings. Windows
@@ -36,8 +39,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Chudware (and the rest of the host) uses the dynamic CRT (/MD). CEF's stock
-# cmake defaults the wrapper to /MT (sandbox-oriented). With no_sandbox we must
-# match /MD or the final link fails with LNK2038 RuntimeLibrary mismatch.
+# cmake defaults the wrapper to /MT; it must match /MD or the final link fails with
+# LNK2038 RuntimeLibrary mismatch.
 if(MSVC)
   set(CEF_RUNTIME_LIBRARY_FLAG "/MD" CACHE STRING "CEF CRT flag — must match host (/MD)" FORCE)
   # CEF defaults its wrapper to /Zi, whose shared PDB ccache cannot cache, so every build
@@ -79,6 +82,29 @@ endif()
 add_logical_target("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
 set_cef_target_out_dir()                         # → CEF_TARGET_OUT_DIR
 
+# chudware_cef_program(<target> <name> <description>)
+# Windows: makes bin/<name>.exe, the bootstrap program that loads the DLL <target> (named
+# <name>.dll), with Chudware's icons, version and manifest. No-op on Linux, where <target>
+# is the program. <name> may not be a target: CMake would take the program for that target.
+function(chudware_cef_program _target _name _description)
+  if(NOT WIN32)
+    return()
+  endif()
+  # The tool that writes the program carries the program's resources itself.
+  add_executable(${_name}_program ../tools/cef_program.cpp app.rc chudware.exe.manifest)
+  chudware_version_resource(${_name}_program ${_name}.exe "${_description}")
+  target_link_libraries(${_name}_program PRIVATE imagehlp)
+  set_target_properties(${_name}_program PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cef_program")
+  set(_exe "${CMAKE_BINARY_DIR}/bin/${_name}.exe")
+  add_custom_command(OUTPUT "${_exe}"
+    COMMAND ${_name}_program "${CEF_ROOT}/Release/bootstrap.exe" "${_exe}"
+    DEPENDS ${_name}_program "${CEF_ROOT}/Release/bootstrap.exe"
+    VERBATIM)
+  add_custom_target(${_name}_exe DEPENDS "${_exe}")
+  add_dependencies(${_target} ${_name}_exe)
+endfunction()
+
 # --- OSR backend sources compiled INTO Chudware (guarded by the compile define) ---
 target_sources(Chudware PRIVATE
   src/ui/widgets/cef/cef_web_view.cpp
@@ -90,7 +116,10 @@ target_sources(Chudware PRIVATE
   src/ui/widgets/cef/cef_spool_reaper.cpp       # GL/CEF-free startup cleanup for metrics PMAs
   src/ui/widgets/cef/cef_app.cpp)
 if(WIN32)
-  target_sources(Chudware PRIVATE src/ui/widgets/cef/cef_platform_windows.cpp)
+  target_sources(Chudware PRIVATE src/ui/widgets/cef/cef_platform_windows.cpp
+                                  src/ui/widgets/cef/cef_win_main.cpp)
+  target_link_options(Chudware PRIVATE /ENTRY:ChudwareDllStartup)
+  chudware_cef_program(Chudware chudware "Chudware")
 else()
   target_sources(Chudware PRIVATE src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
@@ -105,7 +134,7 @@ target_link_libraries(Chudware PRIVATE libcef_lib libcef_dll_wrapper ${CEF_STAND
 set_property(TARGET Chudware APPEND PROPERTY BUILD_RPATH "$ORIGIN")
 set_property(TARGET Chudware APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
 
-# CEF 149 headers use C++20 concepts (std::same_as, …). The host is C++17; only
+# CEF headers use C++20 concepts (std::same_as, …). The host is C++17; only
 # the cef/*.cpp TUs include CEF headers, so bump JUST those to C++20 (ABI-
 # compatible with the C++17 objects at link time). cef_web_view.h itself is
 # CEF-free, so nothing else needs bumping.
@@ -114,6 +143,10 @@ if(MSVC)
 else()
   set(_CEF_CXX20 "-std=c++20")
 endif()
+# The structures these files share with CEF's wrapper depend on the API version the SDK
+# compiled the wrapper for.
+set(_CEF_API_DEFINES ${CEF_COMPILER_DEFINES})
+list(FILTER _CEF_API_DEFINES INCLUDE REGEX "^CEF_")
 set_source_files_properties(
   src/ui/widgets/cef/cef_web_view.cpp
   src/ui/widgets/cef/cef_osr_shot.cpp
@@ -123,57 +156,78 @@ set_source_files_properties(
   src/ui/widgets/cef/cef_app.cpp
   src/ui/widgets/cef/cef_platform_linux.cpp
   src/ui/widgets/cef/cef_platform_windows.cpp
-  PROPERTIES COMPILE_OPTIONS "${_CEF_CXX20}")
+  src/ui/widgets/cef/cef_win_main.cpp
+  PROPERTIES COMPILE_OPTIONS "${_CEF_CXX20}" COMPILE_DEFINITIONS "${_CEF_API_DEFINES}")
 
-# --- mandatory subprocess helper (its own executable) ---------------------------
-# CEF's render/GPU/utility processes re-exec this; CefExecuteProcess() dispatches
-# them. Must sit next to Chudware at runtime.
-add_executable(chudware_cef_helper
-  src/ui/widgets/cef/cef_helper_main.cpp
+# --- mandatory subprocess helper -------------------------------------------------
+# CEF's render/GPU/utility processes run this; CefExecuteProcess() dispatches them. Must
+# sit next to Chudware at runtime. An executable on Linux; on Windows a DLL, which
+# chudware.exe loads instead of chudware.dll in a sandboxed child process.
+set(_CEF_PROCESS_SOURCES
   src/ui/widgets/cef/cef_app.cpp
   src/ui/widgets/cef/cef_spool_reaper.cpp
   src/ui/widgets/cef/cef_stealth.cpp   # render-process OnContextCreated injects this
   ../core/util/platform_paths.cpp)     # executable_dir() in the platform seam
 if(WIN32)
-  target_sources(chudware_cef_helper PRIVATE src/ui/widgets/cef/cef_platform_windows.cpp)
+  list(APPEND _CEF_PROCESS_SOURCES
+    src/ui/widgets/cef/cef_platform_windows.cpp src/ui/widgets/cef/cef_win_main.cpp)
 else()
-  target_sources(chudware_cef_helper PRIVATE src/ui/widgets/cef/cef_platform_linux.cpp)
+  list(APPEND _CEF_PROCESS_SOURCES src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
-set_executable_target_properties(chudware_cef_helper)
-if(UNIX AND NOT APPLE)
-  # CEF's linker flags give the helper an old-style DT_RPATH of "." (the CURRENT
-  # directory, searched before LD_LIBRARY_PATH), and CMake adds the build machine's SDK
-  # Release dir. So the helper loaded libcef.so from wherever it was started, and found
-  # the staged copy only by accident. Load it from the helper's own folder, as Chudware does.
-  get_target_property(_cef_helper_link_flags chudware_cef_helper LINK_FLAGS)
-  string(REPLACE "-Wl,-rpath,." "" _cef_helper_link_flags "${_cef_helper_link_flags}")
-  set_target_properties(chudware_cef_helper PROPERTIES
-    LINK_FLAGS "${_cef_helper_link_flags}"
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH "$ORIGIN")
-endif()
-chudware_version_resource(chudware_cef_helper chudware_cef_helper.exe "Chudware web view")
-target_compile_definitions(chudware_cef_helper PRIVATE CHUDWARE_ENABLE_CEF=1)
-target_include_directories(chudware_cef_helper PRIVATE
-  "${CEF_ROOT}" ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-target_link_libraries(chudware_cef_helper
-  libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
-# Helper TUs also include CEF headers (C++20 concepts on CEF 149+).
-set_source_files_properties(
-  src/ui/widgets/cef/cef_helper_main.cpp
-  src/ui/widgets/cef/cef_app.cpp
-  src/ui/widgets/cef/cef_stealth.cpp
-  src/ui/widgets/cef/cef_platform_linux.cpp
-  src/ui/widgets/cef/cef_platform_windows.cpp
-  TARGET_DIRECTORY chudware_cef_helper
-  PROPERTIES COMPILE_OPTIONS "${_CEF_CXX20}")
 
-# --- stage the CEF runtime next to Chudware ---------------------------------------
-set(CEF_TARGET_OUT_DIR "$<TARGET_FILE_DIR:Chudware>")
-copy_files(Chudware "${CEF_BINARY_FILES}"   "${CEF_BINARY_DIR}"   "${CEF_TARGET_OUT_DIR}")
-copy_files(Chudware "${CEF_RESOURCE_FILES}" "${CEF_RESOURCE_DIR}" "${CEF_TARGET_OUT_DIR}")
-add_custom_command(TARGET Chudware POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          "$<TARGET_FILE:chudware_cef_helper>" "${CEF_TARGET_OUT_DIR}")
+# A small program that is all CEF: the helper and the sandbox test.
+function(chudware_cef_target _target)
+  if(WIN32)
+    add_library(${_target} SHARED ${ARGN} ${_CEF_PROCESS_SOURCES})
+    set_library_target_properties(${_target})
+    target_link_options(${_target} PRIVATE /ENTRY:ChudwareDllStartup)
+  else()
+    add_executable(${_target} ${ARGN} ${_CEF_PROCESS_SOURCES})
+    set_executable_target_properties(${_target})
+  endif()
+  if(UNIX AND NOT APPLE)
+    # CEF's linker flags give the program an old-style DT_RPATH of "." (the CURRENT
+    # directory, searched before LD_LIBRARY_PATH), and CMake adds the build machine's SDK
+    # Release dir. So the helper loaded libcef.so from wherever it was started, and found
+    # the staged copy only by accident. Load it from its own folder, as Chudware does.
+    get_target_property(_flags ${_target} LINK_FLAGS)
+    string(REPLACE "-Wl,-rpath,." "" _flags "${_flags}")
+    set_target_properties(${_target} PROPERTIES
+      LINK_FLAGS "${_flags}"
+      BUILD_WITH_INSTALL_RPATH ON
+      INSTALL_RPATH "$ORIGIN")
+  endif()
+  target_compile_definitions(${_target} PRIVATE CHUDWARE_ENABLE_CEF=1)
+  target_include_directories(${_target} PRIVATE
+    "${CEF_ROOT}" ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+  target_link_libraries(${_target}
+    libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+  # These also include CEF headers (C++20 concepts).
+  target_compile_options(${_target} PRIVATE "${_CEF_CXX20}")
+  set_target_properties(${_target} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endfunction()
+
+chudware_cef_target(chudware_cef_helper src/ui/widgets/cef/cef_helper_main.cpp)
+if(WIN32)
+  chudware_version_resource(chudware_cef_helper chudware_cef_helper.dll "Chudware web view")
+endif()
+
+# --- stage the CEF runtime next to the helper and Chudware -----------------------
+set(CEF_TARGET_OUT_DIR "${CMAKE_BINARY_DIR}/bin")
+copy_files(chudware_cef_helper "${CEF_BINARY_FILES}"   "${CEF_BINARY_DIR}"   "${CEF_TARGET_OUT_DIR}")
+copy_files(chudware_cef_helper "${CEF_RESOURCE_FILES}" "${CEF_RESOURCE_DIR}" "${CEF_TARGET_OUT_DIR}")
+if(WIN32)
+  # Left in a build tree by the CEF versions before this layout; a package must not ship them.
+  add_custom_command(TARGET chudware_cef_helper POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+            "${CEF_TARGET_OUT_DIR}/chudware_cef_helper.exe" "${CEF_TARGET_OUT_DIR}/libEGL.dll"
+            "${CEF_TARGET_OUT_DIR}/libGLESv2.dll" "${CEF_TARGET_OUT_DIR}/dxil.dll")
+else()
+  add_custom_command(TARGET chudware_cef_helper POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+            "${CEF_TARGET_OUT_DIR}/libEGL.so" "${CEF_TARGET_OUT_DIR}/libGLESv2.so")
+endif()
+add_dependencies(Chudware chudware_cef_helper)
 
 message(STATUS "Chudware: CEF backend enabled (CEF_ROOT=${CEF_ROOT}).")

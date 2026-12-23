@@ -772,6 +772,7 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "windows-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later AND LicenseRef-Microsoft-MPI",
@@ -1671,15 +1672,16 @@
     {
       "name": "openfoam",
       "title": "OpenFOAM",
+      "always": true,
       "platform": "linux-x86_64",
       "version": "v2412",
       "license": "GPL-3.0-or-later AND Zlib AND CECILL-C AND BSD-3-Clause",
       "homepage": "https://www.openfoam.com/",
-      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/openfoam-v2412-source.tar",
-      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/openfoam-v2412-linux-x86_64.tar.xz",
-      "sha256": "b5f3dc8a1e6781ac477404336b3da124aa67df2eb4b985166222bca523647e84",
-      "size": 53626152,
-      "unpacked": 304325349,
+      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-4/openfoam-v2412-source.tar",
+      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-4/openfoam-v2412-linux-x86_64.tar.xz",
+      "sha256": "ed1a72ec6e40e4c9acf9003e58c20e801656257cfe7c321973f7e7525ef9fadb",
+      "size": 53792420,
+      "unpacked": 305547189,
       "archive": "tar.xz",
       "bin": [
         "OpenFOAM-v2412/etc"

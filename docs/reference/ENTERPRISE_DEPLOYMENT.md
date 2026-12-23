@@ -165,7 +165,8 @@ Block outbound SMB (TCP 445) to other networks at the network edge as well: a fi
 network path.
 
 Block inbound connections to Chudware too. Phone photo capture opens a port on the local network
-while someone uses it.
+while someone uses it, and the photos travel over that network unencrypted. Do not use it for
+controlled parts.
 
 Loopback traffic must stay allowed. Chudware's own parts and a local model use it.
 
@@ -187,8 +188,11 @@ know it is meant to stay offline, so it still tries, and your firewall log will 
   Copilot can ask for, so this is not a compliance control: use the firewall for that.
 - Ask and Plan modes cannot change files or run programs. Agent mode, without the policies
   above, can run any program the user can, without asking.
-- A project's own `.omp` settings and `.env` file are not used by the Copilot. `AGENTS.md` and
-  similar notes in a project still are, so text in a received project can influence it.
+- A project's own `.omp` settings, plugins and helper agents and its `.env` file are not used by the
+  Copilot. `AGENTS.md` and similar notes, rules and skills in a project are, so text in a received
+  project can influence it. The chat names such files the first time. Turn them off for one project
+  under Settings > AI > Memory. That is the user's choice for each project folder, not a policy, and
+  the Copilot still reads any file it opens for its work.
 
 ## 5. Files from outside
 
@@ -197,6 +201,10 @@ in parts from other computers, are read in a separate process with reduced right
 such as DXF, DWG and meshes, are read with the user's rights. Treat files from outside the way you treat Office
 documents: scan them, run Chudware as a standard user, and open files you do not trust on a
 separate machine or virtual machine.
+
+**Exports.** Chudware can save and export to any folder the user can write to, including network
+drives and folders that a cloud service synchronizes. Use Windows or your file server to limit
+where users can write.
 
 ## 6. Where data is stored
 

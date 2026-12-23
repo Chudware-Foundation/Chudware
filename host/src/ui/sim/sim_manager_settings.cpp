@@ -117,13 +117,16 @@ void addContact(const json &record, const std::vector<form::Choice> &bodies,
     out.push_back(form::integer("/contact/max_iterations", "Maximum contact passes")
                       .in(group).range(1, 500).usually(25)
                       .tip("How often the solver may update which faces touch."));
-    out.push_back(form::toggle("/contact/closed_fit", "Treat snug fits as touching", true)
+    out.push_back(form::toggle("/contact/closed_fit", "Ignore small gaps",
+                               !form::valueAt(record, "/contact/closed_fit_gap_mm").is_null())
                       .in(group)
-                      .tip("Faces modelled with a tiny gap start in contact."));
-    if (form::valueAt(record, "/contact/closed_fit") != json(false))
-      out.push_back(form::number("/contact/closed_fit_gap_mm", "Snug fit gap", "mm")
+                      .tip("Starts faces with a small gap in contact. Leaves out the play between "
+                           "them, so movement and stress can read far too low."));
+    if (form::valueAt(record, "/contact/closed_fit") == json(true) ||
+        !form::valueAt(record, "/contact/closed_fit_gap_mm").is_null())
+      out.push_back(form::number("/contact/closed_fit_gap_mm", "Largest gap to ignore", "mm")
                         .in(group).range(0.0, 1e4).empty("Auto")
-                        .tip("Gaps up to this size count as touching. Automatic is a quarter of "
+                        .tip("Gaps below this size count as touching. Automatic is a quarter of "
                              "the element size at the contact."));
   }
   out.push_back(form::choice("/interfaces/default", "Where bodies touch",

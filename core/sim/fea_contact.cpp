@@ -628,6 +628,14 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 }
             }
             out.support_normals.push_back(support);
+            const auto on_edge = [&](int node) {
+                const auto& dirs = node_dirs[static_cast<std::size_t>(node)];
+                for (const NodeDir& p : dirs)
+                    for (const NodeDir& q : dirs)
+                        if (p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] <= 0.5) return true;
+                return false;
+            };
+            out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
             facet_gaps.push_back(b.gap);
             analytic_gaps.push_back(measured_on_cad);
         }
@@ -959,7 +967,8 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
 
 void fea_contact_resolution_load_path(ContactResolution& resolution,
                                       double applied_load_n, double carried_load_n,
-                                      bool held_by_contact_only) {
+                                      bool held_by_contact_only,
+                                      const ContactUnsupported& unsupported) {
     resolution.applied_load_n = applied_load_n;
     resolution.carried_load_n = carried_load_n;
     resolution.load_fraction = 0.0;
@@ -999,9 +1008,24 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         return;
     }
     resolution.load_fraction = carried_load_n / applied_load_n;
-    resolution.contact_carries_load = resolution.load_fraction >= kMinLoadFraction;
-    if (resolution.contact_carries_load) return;
-    std::snprintf(
+    resolution.unsupported = unsupported;
+    const auto over = [&](const ContactUnsupported& limit) {
+        return unsupported.total > limit.total || unsupported.along_load > limit.along_load;
+    };
+    const bool held = !over(kMaxUnsupported);
+    resolution.contact_carries_load = held && resolution.load_fraction >= kMinLoadFraction;
+    if (resolution.contact_carries_load && !over(kWarnUnsupported)) return;
+    if (!held || resolution.contact_carries_load) std::snprintf(
+        text, sizeof(text),
+        "a body held only by contact %s held against this load: the contact pushes leave "
+        "%.3g %% of it unbalanced (%.3g %% along the load itself), so without friction the "
+        "body slides or turns and its displacement and stress %s. Press it onto the faces it "
+        "rests on, or raise max_gap_mm to reach the face it moves toward. If something else "
+        "holds it in the real assembly, model that: bolts=[...], a fixture, or a bonded "
+        "interface. Friction is not modelled",
+        held ? "may not be" : "is not", 100.0 * unsupported.total,
+        100.0 * unsupported.along_load, held ? "are doubtful" : "mean nothing");
+    else std::snprintf(
         text, sizeof(text),
         "the contact did not carry the load: %.4g N of the %.4g N applied to the "
         "body(ies) held only by this interface crossed it (%.3g %%, bar %.0f %%). A "
@@ -1015,7 +1039,7 @@ void fea_contact_resolution_load_path(ContactResolution& resolution,
         100.0 * kMinLoadFraction);
     resolution.load_path_note = text;
     resolution.pressure_reliable = false;
-    if (resolution.resolved) {
+    if (resolution.resolved && !resolution.contact_carries_load) {
         resolution.reason = resolution.load_path_note;
         resolution.resolved = false;
     }

@@ -1867,7 +1867,7 @@ def map_rpc_frame(
         if not text:
             return []
         if event == "notice":
-            return [_status(link, "notice", text)]
+            return [_status(link, "notice", text, lasting=data.get("lasting") is True or None)]
         # reason "turn_budget" marks the pre-expiry reminder of a budgeted turn.
         return [_status(link, "progress_nudge", text, reason=_str(data, "reason"),
                         budget_s=data.get("budget_s"), remaining_s=data.get("remaining_s"))]

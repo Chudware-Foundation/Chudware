@@ -1,5 +1,5 @@
 ﻿# Download + extract the CEF minimal binary distribution for Windows x64
-# (Chromium 149 — matches services/browser/stealth.py cookie interop).
+# (the in-app browser; docs/design/cef_webview.md).
 #
 # Usage (from repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_cef_windows.ps1
@@ -13,17 +13,17 @@ param([string]$DestinationRoot = "", [switch]$Offline)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Dest = if ($DestinationRoot) { $DestinationRoot } else { Join-Path $Root "extern\cef" }
-$Version = "149.0.6+g0d0eeb6+chromium-149.0.7827.201"
+$Version = "158.0.7+g8900448+chromium-158.0.8127.108"
 $FileName = "cef_binary_${Version}_windows64_minimal.tar.bz2"
 # Spotify CDN encodes + as %2B
 $UrlName = $FileName -replace '\+', '%2B'
 $Url = "https://cef-builds.spotifycdn.com/$UrlName"
-$Archive = Join-Path $Dest "cef_binary_149.0.6_windows64_minimal.tar.bz2"
+$Archive = Join-Path $Dest "cef_binary_158.0.7_windows64_minimal.tar.bz2"
 $Extracted = Join-Path $Dest "cef_binary_${Version}_windows64_minimal"
 # SHA256 bootstrapped from inert primary HTTPS bytes, matched against the
 # primary https://cef-builds.spotifycdn.com/index.json SHA1 before extraction:
-# fe8f461b743f03dc640e998ae08264407d8bc2c9. Ongoing verification is SHA256.
-$Sha256 = "a8942099a69e46c1d7243068303d21df5cab3bcdea82f55ef1aa07ee99d70ac0"
+# 2b5634cb982bdac9463a161e009240fcb2601726. Ongoing verification is SHA256.
+$Sha256 = "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af"
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 if (-not (Test-Path $Archive)) {
     if ($Offline) { throw "Authenticated CEF archive missing (offline): $Archive" }

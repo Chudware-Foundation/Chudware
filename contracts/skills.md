@@ -35,3 +35,8 @@ metadata always in context (~100 tokens/skill), full body injected on activation
 The Python skill registry injects an automatic skill once per session. An explicit
 `services.agent.skills.reset_session()` permits reinjection; there is no Python
 compaction callback. Online context compaction is owned by OMP.
+
+## Project skills can be off
+
+Where `agent.project_notes_off` in the user's config.json lists the project folder (Settings > AI >
+Memory), `.chudware/skills` of that project is not discovered. User and builtin skills stay.

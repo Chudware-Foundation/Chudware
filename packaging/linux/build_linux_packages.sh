@@ -594,6 +594,10 @@ def command_stage(args: argparse.Namespace) -> int:
         shutil.rmtree(root)
     payload = root / PAYLOAD_PREFIX
     _copy_payload(appdir, payload)
+    # Chromium's sandbox starts through this helper on systems that refuse it user
+    # namespaces (Ubuntu's default), and only when the helper is setuid root. The
+    # installed program's integrity check compares the permission bits without setuid.
+    os.chmod(payload / "usr/bin/chrome-sandbox", 0o4755)
 
     # The launcher. AppRun exports LD_LIBRARY_PATH and pins the hostd instance key, so
     # it — not usr/bin/chudware — is the correct entry point for an installed tree. The
@@ -1173,7 +1177,8 @@ if order != ["debian-binary", "control.tar.gz", "data.tar.xz"]:
 if found is None:
     raise SystemExit("error: the deb has no data.tar.xz member")
 PY
-    tar -C "$extracted" -xf "$extracted/data.tar.xz" "./$PAYLOAD_PREFIX_LITERAL"
+    # --no-same-permissions: without the setuid bit, which the signed manifest does not list.
+    tar -C "$extracted" --no-same-permissions -xf "$extracted/data.tar.xz" "./$PAYLOAD_PREFIX_LITERAL"
     pkgtool verify --root "$extracted/$PAYLOAD_PREFIX_LITERAL" --repo "$REPO"
     rm -rf "$extracted"
 }

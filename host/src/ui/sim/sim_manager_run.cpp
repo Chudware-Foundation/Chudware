@@ -306,19 +306,23 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
 #endif
   if (s.type != StudyType::Motion && s.type != StudyType::Contact && !st.simClient)
     return "Start the simulation backend.";
-  if ((isFlowFamily(s.type) && s.flowSolver == 1) || s.type == StudyType::Thermal) {
+  if (s.type == StudyType::Thermal) {
     if (!thermalCfdCapabilityKnown_)
       return "Checking flow solver availability\xe2\x80\xa6";
     if (!thermalCfdCapabilityAvailable_)
-      return s.type == StudyType::Thermal
-                 ? "Use Thermal FEA: Thermal CFD is unavailable with this backend."
-                 : "Choose Fast (LBM): OpenFOAM is unavailable with this backend.";
+      return "Use Thermal FEA: Thermal CFD is unavailable with this backend.";
+  } else if (isFlowFamily(s.type) && s.flowSolver == 1) {
+    if (s.flowThermal)
+      return "Turn heat transfer off: this panel runs OpenFOAM for airflow only.";
+    const std::string missing = openfoamBlocker();
+    if (!missing.empty())
+      return missing;
   }
   if (s.type == StudyType::Contact || s.type == StudyType::FreqResponse) {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
-      return "Chudware could not check its simulation parts. It tries again by itself.";
+      return "Solver check failed; restart the worker.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
     const auto it = caps_.find(leg);
@@ -460,8 +464,61 @@ void SimManager::syncStudies(AppState &st) {
   // Modal solves ignore loads, but opening/running one must not erase authored setup.
 }
 
+std::string SimManager::openfoamBlocker() const {
+  if (capsStatus_ == 0)
+    return "Checking flow solver availability\xe2\x80\xa6";
+  const auto it = caps_.find("openfoam");
+  if (capsStatus_ < 0 || it == caps_.end() || !it->is_object())
+    return "Solver check failed; restart the worker.";
+  return it->value("available", false) ? std::string()
+                                       : it->value("hint", std::string("OpenFOAM is unavailable."));
+}
+
+void SimManager::takeOpenfoamOffer(AppState &st) {
+  Study &s = studies_[sel_];
+  s.flowSolver = 1;
+  persist(st, s);
+  s.summary = "Starting OpenFOAM\xe2\x80\xa6";
+  st.status = s.summary;
+  st.statusKind = 0;
+  openfoamOfferFor_.clear();
+  openfoamStartFor_ = {st.docMirror.docId(), s.id}; // tick() runs it once the choice is saved
+}
+
+void SimManager::startOpenfoamWhenSaved(AppState &st) {
+  if (openfoamStartFor_.second.empty())
+    return;
+  const auto key = openfoamStartFor_;
+  const auto it = std::find_if(studies_.begin(), studies_.end(),
+                               [&](const Study &s) { return s.id == key.second; });
+  if (key.first != st.docMirror.docId() || it == studies_.end()) {
+    openfoamStartFor_ = {};
+    return;
+  }
+  // The engine refuses a run while the edit is on its way.
+  if (pendingStudyEdits_.count(key) || st.rpc.interactionBusy())
+    return;
+  openfoamStartFor_ = {};
+  Study &s = *it;
+  std::string why;
+  if (unsavedStudyEdits_.count(key) || s.flowSolver != 1)
+    why = "the choice of solver could not be saved. Run again.";
+  else if ((why = runBlockerFor(st, s)).empty()) {
+    run(st, s);
+    if (!prepInFlight_ && !running_)
+      why = "the simulation backend did not take it. Run again.";
+  }
+  if (why.empty())
+    return;
+  s.summary = "OpenFOAM did not start: " + why;
+  st.status = s.summary;
+  st.statusKind = 2;
+  st.addLog("[sim] " + s.summary);
+}
+
 void SimManager::run(AppState &st, Study &s) {
   appSt_ = &st;
+  openfoamOfferFor_.clear();
   // Always re-seed material from the part so a FeatureManager / Mass Props
   // change is honored.
   resolveStudyMaterialFromDoc(st, s);
@@ -1222,6 +1279,7 @@ void SimManager::tick(AppState &st) {
   syncStudies(st); // material keys + setup normalisation, kept off the draw path
   if (sel_ >= 0 && sel_ < (int)studies_.size() && isFlowFamily(studies_[sel_].type))
     syncFlowStudy(st, studies_[sel_]);
+  startOpenfoamWhenSaved(st);
   syncPickIdentities(st);
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
@@ -1263,7 +1321,8 @@ void SimManager::tick(AppState &st) {
   if (toolSetupSteps_ != st.toolSetupSteps && !capsInflight_ && !fwProbeInflight_) {
     toolSetupSteps_ = st.toolSetupSteps;
     const auto ccx = caps_.find("ccx");
-    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false)))
+    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false) ||
+                             !openfoamBlocker().empty()))
       capsStatus_ = 0;
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
@@ -1514,6 +1573,11 @@ void SimManager::drainSimClientJob(AppState &st) {
         }
       } else {
         s.summary = "Run failed: " + job.error;
+        if (job.errorCode == "outside_proven_range") {
+          openfoamOfferFor_ = s.id;
+          if (openfoamOffered()) // the offer is on the Run page
+            runPage_ = RunPageView{s.id, node_, false};
+        }
         if (uiActive) {
           st.status = s.summary;
           st.statusKind = 2;
@@ -1580,7 +1644,10 @@ void SimManager::drainSimClientJob(AppState &st) {
         rejectResult(diverged
                          ? "flow solver reported divergence"
                          : (!converged
-                                ? "flow solver did not converge"
+                                ? (res.contains("settled") && res["settled"] == false
+                                       ? "OpenFOAM found no settled answer, so no drag is shown. "
+                                         "This is common for long blunt shapes across the flow."
+                                       : "flow solver did not converge")
                                 : "flow solver returned incomplete/non-finite fields"));
         return;
       }
@@ -1590,6 +1657,18 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.cd = cd;
       s.cl = cl;
       s.ld = (std::fabs(cd) > 1e-12) ? cl / cd : 0.0;
+      // The fast solver states a percentage, OpenFOAM a coefficient (-1 = never compared).
+      double error = 0.0, meshError = 0.0;
+      s.dragError.clear();
+      if (finiteNumber(res, "drag_error_pct", error))
+        s.dragError = "\xc2\xb1" + kit::fmtValue(error, 2) + "%";
+      else if (!isThermal && finiteNumber(res, "cd_error", error)) {
+        s.dragError = error < 0.0 || std::fabs(cd) < 1e-12
+                          ? std::string("Unchecked")
+                          : "\xc2\xb1" + kit::fmtValue(100.0 * error / std::fabs(cd), 2) + "%";
+        if (error >= 0.0 && finiteNumber(res, "cd_mesh_error", meshError) && meshError < 0.0)
+          s.dragError += " + mesh error";
+      }
       s.reynolds = re;
       s.frontalMm2 = area;
       s.refAreaMm2 = area;
