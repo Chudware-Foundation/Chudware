@@ -750,7 +750,7 @@ struct SimulationFaceDrag {
     std::string docId;
     nlohmann::json selector;
     render::PickHit hit;
-    long revision = -1;
+    uint64_t mesh = 0;  // Renderer::meshGeneration() the face was picked on
 };
 static SimulationFaceDrag s_simFaceDrag;
 
@@ -4063,8 +4063,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             !s_viewSelector.active() && !tabModelLoading(st) && !st.colormapOn &&
             !st.simManager->runUi().running && ImGui::GetTopMostPopupModal() == nullptr;
         const bool simGestures = simGesturesAllowed && !st.rpc.interactionBusy();
-        if (!simGestures || s_simFaceDrag.docId != st.docMirror.docId() ||
-            s_simFaceDrag.revision != static_cast<long>(st.docMirror.revision()) ||
+        // A held face outlives short engine calls and study saves: neither changes the model.
+        if (!simGesturesAllowed || s_simFaceDrag.docId != st.docMirror.docId() ||
+            s_simFaceDrag.mesh != renderer.meshGeneration() ||
+            st.committedMeshDocId != st.docMirror.docId() ||
+            st.committedMeshRevision != st.docMirror.revision() ||
             (!sceneToolArmed && ImGui::IsKeyPressed(ImGuiKey_Escape)))
             s_simFaceDrag = {};
         if (simGestures && imgHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -4080,7 +4083,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 auto selector = nlohmann::json::parse(resolved, nullptr, false);
                 if (ui::sim::validFace(selector, face.body_id, face.topo_id)) {
                     s_simFaceDrag.docId = st.docMirror.docId();
-                    s_simFaceDrag.revision = static_cast<long>(st.docMirror.revision());
+                    s_simFaceDrag.mesh = renderer.meshGeneration();
                     s_simFaceDrag.selector = std::move(selector);
                     s_simFaceDrag.hit = face;
                 }
@@ -4146,10 +4149,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 ui::anim::requestFramesAt(60.0f);   // keep looking for the settle
             }
         }
-        if (simGestures && s_simFaceDrag.hit.valid())
+        if (s_simFaceDrag.hit.valid())
             ui::sim::faceDragSource(s_simFaceDrag.docId, s_simFaceDrag.selector,
                 s_simFaceDrag.hit.body_id, s_simFaceDrag.hit.topo_id, "Model face");
-        const bool simFaceOwnsDrag = simGestures && s_simFaceDrag.hit.valid() &&
+        const bool simFaceOwnsDrag = s_simFaceDrag.hit.valid() &&
                                      ImGui::IsMouseDown(ImGuiMouseButton_Left);
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) s_simFaceDrag = {};
         // Tab-switch loading state: while the ACTIVE part/asm tab's async activation + mesh load

@@ -15,8 +15,8 @@ calls that still go through :class:`RedactingProvider` are scrubbed as follows:
    or tool dispatch.
 4. **Images blocked** in redact mode (v1 honest limitation: no image redaction).
 
-``local_only`` mode is enforced at ``config.get_provider`` (reuses offline_mode
-machinery) and refuses every non-loopback provider.
+``config.get_provider`` refuses every non-loopback provider in both ``redact`` and
+``local_only`` mode.
 
 The mapping table lives in-process on the wrapper (one session = one wrapper
 instance). Placeholders are stable across turns so multi-turn conversations keep
@@ -775,10 +775,4 @@ def compliance_mode(cfg: dict | None = None) -> str:
             cfg = _cfg.load_config()
         except Exception:  # noqa: BLE001
             cfg = {}
-    # local_only is also implied by legacy offline_mode
-    mode = normalize_compliance_mode((cfg or {}).get(COMPLIANCE_SETTING))
-    if mode == COMPLIANCE_OFF and (cfg or {}).get("offline_mode"):
-        # offline_mode remains the hard local-only switch; compliance_mode is additive.
-        # Do NOT auto-upgrade offline → redact; offline is stricter (no cloud at all).
-        pass
-    return mode
+    return normalize_compliance_mode((cfg or {}).get(COMPLIANCE_SETTING))

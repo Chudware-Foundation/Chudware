@@ -120,7 +120,6 @@ struct Settings {
     char reasoningEffort[16] = "";  // Empty uses the runtime default.
     char baseUrl[256] = "http://localhost:1234/v1";
     bool vision = true;
-    bool offlineMode = false;    // C35: local-only mode — refuse any non-loopback provider (ITAR)
     // PreferenceMode 0=Off 1=Option 2=Encourage 3=Require. Serialized as
     // task_list_preference / advisor_preference strings.
     // Gates whether the agent publishes the live task list rendered by the copilot Task list panel.
@@ -194,8 +193,8 @@ struct Settings {
     // Serialized as "disabled_providers".
     std::set<std::string> disabledProviders;
 
-    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". "redact" sends AI
-    // requests only to a model on this computer; "local_only" is the same as offlineMode.
+    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". Both of the
+    // others send AI requests only to a model on this computer; the app writes "redact".
     char complianceMode[16] = "off";
 
     // ---- Experimental AI features (Settings → Experimental) -> config.json "experimental" ----

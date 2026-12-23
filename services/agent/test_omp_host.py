@@ -6202,10 +6202,11 @@ def test_stop_ends_a_turn_that_only_waits_for_its_job(monkeypatch):
     assert len(_terminals(emitted)) == 1
 
 
-def test_a_timed_out_runtime_probe_is_asked_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("omp", 1), OSError(9, "The handle is invalid")])
+def test_a_failed_runtime_probe_is_asked_again(tmp_path, monkeypatch, failure):
     binary = tmp_path / "omp"
     binary.write_text("x")
-    replies = [subprocess.TimeoutExpired("omp", 1),
+    replies = [failure,
                types.SimpleNamespace(stdout="  --config <file>", stderr="")]
 
     def fake_run(*_args, **_kwargs):

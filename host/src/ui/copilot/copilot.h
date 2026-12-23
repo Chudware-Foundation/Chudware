@@ -56,7 +56,7 @@ bool placeSteerInTranscript(AppState& state, std::vector<ChatMsg>& msgs,
 
 // Shared AI settings fields (provider/model/auth, generation). Rendered by the Settings modal's
 // Providers tab as glass-grouped sections — one call per section, each inside its own glass
-// card, so the caller owns the headers. Privacy (offline mode) + assistant-thoughts live in the
+// card, so the caller owns the headers. Privacy (local AI model only) + assistant-thoughts live in the
 // AI Behavior "Session knobs" grid now, and per-model visibility moved to Settings -> AI -> Providers
 // (per-provider model checkboxes) — so neither is a shared section anymore.
 // Returns true if a setting changed this frame (caller may persist).
@@ -123,7 +123,6 @@ const std::vector<BridgeModelMeta>& bridgeModelCatalog();
 void setModelSettingsScenarioCatalog(AppState& state, std::vector<BridgeModelMeta> models);
 // Model presence alone does not prove current availability.
 bool bridgePickerModelUsable(const AppState& state, const BridgeModelMeta& model);
-bool pickerLocalModelUsable(const AppState& state, int provider, const std::string& id);
 void refreshSignedInProviders(AppState& state, bool force);
 bool modelPickerLoading();
 bool modelPickerError();

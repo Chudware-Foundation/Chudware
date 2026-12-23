@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from services.net import egress
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,14 +122,9 @@ class ProjectMemoryUnavailable(RuntimeError):
     """The online Omp memory service could not serve the request."""
 
 
-def _offline_memory(cfg: dict | None = None) -> bool:
-    """True only for the explicit offline mode that owns the SQLite fallback."""
-    try:
-        from services.agent.config import offline_enabled  # noqa: PLC0415
-
-        return offline_enabled(cfg)
-    except Exception:  # noqa: BLE001 - unreadable config is not an offline opt-in
-        return False
+def _offline_memory() -> bool:
+    """Whether the SQLite fallback holds the memory: only under network lockdown."""
+    return egress.locked()
 
 
 def _default_host():
@@ -260,7 +257,7 @@ def remember(
     """Insert a project memory, returning its backend ID (or None if empty).
 
     Online calls have one authority: the process-global Omp service.
-    Explicit offline mode uses the deterministic project-local SQLite store.
+    Network lockdown uses the deterministic project-local SQLite store.
     """
     text = _normalize_content(content)
     if not text:

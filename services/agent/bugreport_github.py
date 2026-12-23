@@ -297,8 +297,8 @@ def _skip_reason() -> str | None:
     cfg = cfg_mod.load_config()
     if cfg_mod.bug_reports_github_mode(cfg) == "never":
         return "disabled"
-    if cfg_mod.local_only_enabled(cfg) or cfg_mod.compliance_mode(cfg) != "off":
-        return "offline_mode"
+    if cfg_mod.local_only_enabled(cfg):
+        return "local_only"
     return None
 
 
