@@ -2330,7 +2330,7 @@ def _audit_standards_sheet(full: dict, rows: list[dict]) -> dict:
             fail("annotation_anchor", "stale_dimension",
                  f"dimension {annotation.get('id')} cannot be re-measured: "
                  f"{annotation.get('stale_reason') or 'model anchor unresolved'}",
-                 "Reattach or replace the dimension against the current model.",
+                 "Delete the dimension and place it again on the current model.",
                  view_id=annotation.get("view_id"), annotation_id=annotation.get("id"))
         if _canon_word(annotation.get("kind")) == "hole_callout":
             view = _find_view(full, annotation.get("view_id")) or {}
@@ -3081,14 +3081,16 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     # broken link on a later page before writing the first SVG.
                     for view in sheet_row.get("views") or []:
                         for ann in view.get("annotations") or []:
-                            if ann.get("stale") and (ann.get("model_anchors") or ann.get("feature_ref")):
+                            if ann.get("stale") and (ann.get("lost") or ann.get("model_anchors")
+                                                     or ann.get("feature_ref")):
                                 return _dumps({
                                     "ok": False, "code": "export_failed", "sheet_id": sheet_id,
                                     "view_id": view.get("view_id"), "annotation_id": ann.get("id"),
-                                    "error": f"Stale drawing annotation {ann.get('id')} in "
-                                             f"{view.get('view_id')} on sheet {sheet_id}. "
-                                             "Restore its model reference or remove and recreate "
-                                             "the annotation before exporting.",
+                                    "error": f"Stale drawing annotation {ann.get('id')} "
+                                             f"\"{ann.get('text') or ''}\" in "
+                                             f"{view.get('view_id')} on sheet {sheet_id}: "
+                                             f"{ann.get('stale_reason') or 'unresolved reference'}. "
+                                             "Delete it and place it again before exporting.",
                                 })
                     target = (svg_path if len(sheets) == 1 else
                               _sanitize_output_path(f"{svg_stem}_{sheet_id}.svg"))
