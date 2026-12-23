@@ -924,6 +924,113 @@ def test_pricing_a_saved_part_leaves_it_savable(tmp_path):
         cb.call("doc_close", {"doc_id": doc})
 
 
+def test_cost_estimate_prices_the_machining_of_the_parts_cam_job(tmp_path, monkeypatch):
+    """The CAM job was looked up by the part's document id, which never names a job, so no
+    part with a real toolpath was ever priced. Machining time that is unknown, ambiguous or
+    incomplete must be named in the answer, never left out of a price."""
+    from services.mcp import cam_tools
+
+    monkeypatch.setitem(cam_tools._CAM, "doc_id", None)
+    monkeypatch.setattr(cam_tools, "_KNOWN_JOBS", [], raising=False)
+    target = str(tmp_path / "machined.step+")
+    doc, other = _new_plate_with_hole(), None
+    jobs = []
+
+    def cam(tool, **args):
+        out, _ = _call(tool, args)
+        assert out.get("ok") is not False, out
+        return out
+
+    def drilled_job(name):
+        jobs.append(cam("cam_new_job", name=name, part_doc_id=doc)["doc_id"])
+        setup = cam("cam_add_setup", material="aluminum")["setup_id"]
+        cam("cam_add_tool", number=1, type="drill", diameter=8)
+        cam("cam_add_operation", type="drill", tool_number=1, setup_id=setup,
+            geometry={"points": [[0, 0]]},
+            heights={"top": 5, "bottom": -5, "retract": 10, "clearance": 20})
+        return jobs[-1]
+
+    def price(**args):
+        return _call("cam_cost_estimate", {"doc_path": target, **args})[0]
+
+    def refused(out):
+        assert out["ok"] is False and out["cost"]["unit_cost"] is None, out
+        return out["cost"]["reason"]
+
+    try:
+        cam("save_part", doc_id=doc, path=target)
+        assert "no open CAM job" in refused(price(material="6061"))
+
+        first = drilled_job("Drill")
+        cycle = cam("cam_simulate", check_gouge=False)["results"][0]["cycle_time_s"]
+        priced = price()  # the material comes from the job's stock
+        assert priced["ok"], priced
+        assert priced["machining"]["cam_doc_id"] == first
+        assert priced["cost"]["inputs"]["cycle_time_s"] == pytest.approx(cycle)
+        assert cycle > 0 and priced["cost"]["machine_cost"] > 0, priced
+
+        # A second setup that cuts nothing simulates as ok with 0 s.
+        empty = cam("cam_add_setup", name="Underside", material="aluminum")["setup_id"]
+        assert "Underside: it has no active operations" in refused(price())
+        # An operation that yields no toolpath is left out of the setup's cycle time.
+        cam("cam_add_operation", type="drill", tool_number=1, setup_id=empty,
+            geometry={"points": [[0, 0]]},
+            heights={"top": 5, "bottom": -5, "retract": 10, "clearance": 20})
+        cam("cam_add_operation", type="pocket2d", tool_number=1, setup_id=empty)
+        assert "Underside: operation" in refused(price())
+
+        second = drilled_job("Other way")
+        out = price()
+        assert first in refused(out) and second in refused(out), out
+        assert [row["cam_doc_id"] for row in out["cost"]["cam_jobs"]] == [first, second]
+        assert price(cam_doc_id=second)["machining"]["cam_doc_id"] == second
+
+        # A job for another part is never priced for this one.
+        elsewhere = str(tmp_path / "other.step+")
+        other = cam("new_part", name="other plate")["doc_id"]
+        cam("add_features", doc_id=other, ops=[cb.feat("box", "Plate", {
+            "length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)})])
+        cam("save_part", doc_id=other, path=elsewhere)
+        out = _call("cam_cost_estimate", {"doc_path": elsewhere, "cam_doc_id": first})[0]
+        assert "machines another part" in refused(out), out
+        assert "no open CAM job" in refused(_call("cam_cost_estimate", {"doc_path": elsewhere})[0])
+    finally:
+        for job in jobs:
+            cb.call("cam_close", {"doc_id": job})
+        for part in filter(None, (doc, other)):
+            cb.call("doc_close", {"doc_id": part})
+
+
+def test_a_saved_cam_job_names_its_part_by_file(tmp_path, monkeypatch):
+    """cam_save never found the file of the bound part and stored the document id, which
+    names nothing, or another part, in the next run (contracts/doc_ops.md §45)."""
+    import zipfile
+
+    from services.mcp import cam_tools
+
+    monkeypatch.setitem(cam_tools._CAM, "doc_id", None)
+    monkeypatch.setattr(cam_tools, "_KNOWN_JOBS", [])
+    doc = _new_plate_with_hole()
+    target, saved = str(tmp_path / "plate.step+"), str(tmp_path / "job.cam+")
+    job = None
+    try:
+        assert _call("save_part", {"doc_id": doc, "path": target})[0]["ok"]
+        job = _call("cam_new_job", {"part_doc_id": doc})[0]["doc_id"]
+        _call("cam_save", {"path": saved})
+        with zipfile.ZipFile(saved) as archive:
+            assert json.loads(archive.read("job.json"))["part"] == {"path": "plate.step+"}
+        cb.call("cam_close", {"doc_id": job})
+        job = _call("cam_open", {"path": saved})[0]["doc_id"]
+        assert _call("cam_job_tree", {})[0]["tree"]["part"]["doc_id"] == doc
+        # Found again as this part's job, which has nothing to machine yet.
+        out = _call("cam_cost_estimate", {"doc_path": target})[0]
+        assert "has no setups" in out["cost"]["reason"], out
+    finally:
+        if job:
+            cb.call("cam_close", {"doc_id": job})
+        cb.call("doc_close", {"doc_id": doc})
+
+
 def test_turn_end_saves_a_drawing_edited_after_its_part(tmp_path, monkeypatch):
     """Editing a drawing leaves its part clean, so the edit was dropped with a warning."""
     import zipfile

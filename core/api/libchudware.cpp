@@ -4173,11 +4173,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                       .value("part", json::object());
                 const std::string part_doc = part.is_object() ? part.value("doc_id", std::string())
                                                               : std::string();
-                if (!part_doc.empty())
-                    for (const json& row : chudware::doc::doc_list())
+                if (!part_doc.empty()) {
+                    const json open = chudware::doc::doc_list();
+                    for (const json& row : open.at("docs"))
                         if (row.is_object() && row.value("doc_id", std::string()) == part_doc &&
                             row.contains("path") && row["path"].is_string())
                             part_file = row["path"].get<std::string>();
+                }
                 return emit(chudware::cam::cam_save(cam_id, params.value("path", std::string()),
                                                  part_file), out_json, 0);
             }

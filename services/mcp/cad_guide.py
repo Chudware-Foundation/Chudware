@@ -3501,10 +3501,12 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("cost", "cost_estimate", "cam_cost", "quote", "request_quote", "pricing"):
         return (
             "COST-OUT — made-part cost model and supplier website handoff\n\n"
-            "Tools: cam_cost_estimate(doc_path, material?, process?) / request_quote(doc_path, vendor, qty?)\n\n"
+            "Tools: cam_cost_estimate(doc_path, material?, quantity?, cam_doc_id?) / request_quote(doc_path, vendor, qty?)\n\n"
             "  cam_cost_estimate(doc_path)   Material + machining cost seed from the CAM job.\n"
-            "                                Returns cost_usd_low/mid/high, cycle_time_min.\n"
-            "                                Call AFTER cam_generate so toolpaths exist.\n"
+            "    Save the part, then program it with cam_new_job so the job is bound to it.\n"
+            "    Returns cost.unit_cost and machining (the job priced, its cycle_time_s). No job,\n"
+            "    several jobs or a setup without machining time gives no price: read cost.reason.\n"
+            "    Pass cam_doc_id to choose between several jobs.\n"
             "  request_quote(doc_path, vendor, quantity)\n"
             "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP or DXF in mm,\n"
             "    oshpark, pcbway or jlcpcb for Gerber ZIP. xometry or protolabs for CNC or metal printing. Native .step+ exports to STEP. Use open_browser=True\n"

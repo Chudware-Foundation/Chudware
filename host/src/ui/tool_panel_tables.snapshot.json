@@ -746,7 +746,7 @@
   "cam_audit": "Deterministic G-code verification (aicad.cam_audit/1, contracts/cam.md §4).",
   "cam_bend_plan": "Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1 `flat`): bend sequence (short flanges first, part flips …",
   "cam_check_feeds_envelope": "Check whether supplied cutting params fall within the feeds/speeds table envelope. Returns an ``aicad.advisory/1`` item …",
-  "cam_cost_estimate": "Estimate the made-part cost of a doc that has CAM operations.",
+  "cam_cost_estimate": "Estimate the made-part cost of a saved part from the CAM job that machines it.",
   "cam_extract": "Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the current part), or from a `path` to a …",
   "cam_generate": "Generate toolpaths for the job (or one setup / one op). Returns a per-toolpath DIGEST — bbox, cut length, cycle time, move count and a …",
   "cam_job_diff": "Diff a saved ``.cam+`` file against the current CAM job tree (``aicad.cam_job_diff/1``, contracts/cam.md §6).",
@@ -1487,7 +1487,7 @@
    "prompt_note": "Range-checks caller-pinned rpm/feed/stepdown against the table envelope; use feeds_speeds when you want the envelope itself."
   },
   "cam_cost_estimate": {
-   "prompt_note": "Runs cam_simulate internally for cycle time — the doc just needs CAM ops, not a pre-run sim. Unknown material returns ok=false; pass material= to override.",
+   "prompt_note": "Runs cam_simulate internally for cycle time — the part needs an open CAM job, not a pre-run sim. No job, several jobs (pass cam_doc_id=) or an unknown material (pass material=) returns ok=false with the reason.",
    "timeout_s": 180
   },
   "cam_extract": {
