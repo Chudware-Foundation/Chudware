@@ -1614,8 +1614,6 @@ void SimManager::drainSimClientJob(AppState &st) {
                          res["reynolds_note"].is_string()
                      ? res["reynolds_note"].get<std::string>()
                      : std::string();
-      if (res.contains("warning") && res["warning"].is_string())
-        s.solverNotes.push_back(res["warning"].get<std::string>());
       s.overlayPath.clear();
       if (res.contains("overlay_aicm") && res["overlay_aicm"].is_string())
         s.overlayPath = res["overlay_aicm"].get<std::string>();

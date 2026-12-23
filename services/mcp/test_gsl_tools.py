@@ -460,6 +460,7 @@ def test_describe_results_states_the_saved_warnings(monkeypatch):
          "results": {"min_fos": 2.1}},
         {"type": "fea_buckling", "name": "b", "results": {"load_factor": 3.0, "warnings": [said]}},
         {"type": "cfd_flow", "name": "c", "results": {"cd": 0.4, "reynolds_note": said}},
+        {"type": "cfd_flow", "name": "e", "results": {"cd": 0.4, "warning": said}},
         {"type": "static", "name": "d", "material": "steel_1018", "warnings": [said],
          "result_summary": "Max von Mises 12 MPa"},
     ]

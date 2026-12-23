@@ -1153,11 +1153,11 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     yield_mpa = mat.get("yield_mpa")
     results = study.get("results", {}) or {}
     # The solver's own warnings about these numbers: the app and most tools keep them beside
-    # the results, buckling inside them, and the flow solver's note under its own name.
+    # the results, buckling inside them, and the flow solver's two texts under their own names.
     warnings = [w for w in (study.get("warnings") or results.get("warnings") or [])
                 if isinstance(w, str)]
-    if isinstance(results.get("reynolds_note"), str) and results["reynolds_note"]:
-        warnings.append(results["reynolds_note"])
+    warnings += [results[key] for key in ("warning", "reynolds_note")
+                 if isinstance(results.get(key), str) and results[key]]
 
     lines = [f'FEA results — "{sname}" ({stype})']
 

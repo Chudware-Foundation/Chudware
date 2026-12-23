@@ -384,7 +384,7 @@ A study record keeps the solver's warnings next to its numbers. The app writes t
 top-level `warnings` list of strings together with `result_summary`, drops both when the
 setup changes, and shows both when the document is reopened. The copilot tools use the same
 key; buckling records keep it inside `results`, and flow records keep the solver's
-`reynolds_note` there. `run_fea_fatigue` now returns and stores `warnings` as well.
+`reynolds_note` and `warning` there. `run_fea_fatigue` now returns and stores `warnings` as well.
 
 `describe_results` lists every saved warning before the numbers, under "Solver warnings
 (state them with any number below):". For a record the app saved without `results` it prints

@@ -33,6 +33,11 @@ int main() {
     CHECK(solved == json({{"name", "Static 1"}, {"loads", json::array()}}));
     // Copilot buckling records keep them inside the results; damaged records are no crash.
     CHECK(sr::warnings({{"results", {{"warnings", said}}}}) == said);
+    // The flow solver's single text counts too, in its reply and in a copilot record.
+    const std::vector<std::string> coarse{"coarse grid: thin features are under-resolved"};
+    CHECK(sr::warnings({{"warning", coarse[0]}, {"cd", 1.2}}) == coarse);
+    CHECK(sr::warnings({{"results", {{"warning", coarse[0]}}}}) == coarse);
+    CHECK(sr::warnings({{"warning", ""}}).empty());
     CHECK(sr::warnings({{"warnings", "text"}}).empty() && sr::warnings(json(3)).empty());
     CHECK(sr::warnings({{"results", {{"warnings", 1}}}}).empty() && sr::warnings(json::object()).empty());
     return 0;

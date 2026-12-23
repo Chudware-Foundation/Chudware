@@ -13,7 +13,7 @@ namespace ui::savedresult {
 // Everything the solver, not the user, writes into a study record. It describes the setup it
 // was solved with and goes when that setup changes.
 inline constexpr const char *kKeys[] = {
-    "results",      "result",    "result_summary", "summary", "warnings", "mesh_quality",
+    "results",      "result",    "result_summary", "summary", "warnings", "warning", "mesh_quality",
     "reactions",    "provenance", "advisor",       "n_nodes", "n_elems",  "n_dof",
     "freqs_hz"};
 
@@ -30,7 +30,8 @@ inline bool noResult(const std::string &headline) {
   return headline.rfind("Contact:", 0) == 0;
 }
 
-// The warnings of a record or solver reply. Copilot tools keep some inside `results`.
+// The warnings of a record or solver reply. Copilot tools keep some inside `results`; the flow
+// solver sends one text under `warning`.
 inline std::vector<std::string> warnings(const nlohmann::json &record) {
   std::vector<std::string> out;
   const auto child = [](const nlohmann::json *in, const char *key) -> const nlohmann::json * {
@@ -46,6 +47,11 @@ inline std::vector<std::string> warnings(const nlohmann::json &record) {
     for (const auto &item : *list)
       if (item.is_string())
         out.push_back(item.get<std::string>());
+  const nlohmann::json *one = child(&record, "warning");
+  if (!one)
+    one = child(child(&record, "results"), "warning");
+  if (one && one->is_string() && !one->get_ref<const std::string &>().empty())
+    out.push_back(one->get<std::string>());
   return out;
 }
 
