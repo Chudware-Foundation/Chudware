@@ -578,9 +578,21 @@ void compactUiTick(AppState& st) {
                        st.queuedPrompts.size() == 1 &&
                        st.queuedPrompts[0] == "Please continue after compaction.",
                        {{"queued", st.queuedPrompts}});
-        st.queuedPrompts.clear();
-        st.queuedPromptDrafts.clear();
+        // /compact is accepted during an ordinary run: it waits ahead of the queued message and
+        // leaves the unsent attachment in the composer.
         auto& job = *st.activeRun();
+        job.isCompaction = false;
+        st.pendingAttachments = {"/tmp/unsent.png"};
+        ui::submitTurn(st, "/compact keep the holes");
+        compactUiCheck("compact_queues_first_during_a_run",
+                       st.queuedPrompts == std::vector<std::string>{
+                           "/compact keep the holes", "Please continue after compaction."} &&
+                       st.queuedPromptDrafts.size() == 2 && st.queuedPromptDrafts[0].empty() &&
+                       st.pendingAttachments.size() == 1 && job.running.load(),
+                       {{"queued", st.queuedPrompts}, {"drafts", st.queuedPromptDrafts}});
+        job.isCompaction = true;
+        st.pendingAttachments.clear();
+        ui::composerSetText(st, "/comp");   // 01a shows the menu row during a run
         event(job, "agent.context", {{"used", 22000}, {"source", "estimate"}});
         event(job, "sub_run", {{"id", "compaction:compact-ui"},
                                {"purpose", "Context compacted (150.0k to ~22.0k tokens)"},
@@ -590,6 +602,9 @@ void compactUiTick(AppState& st) {
         break;
     }
     case 101: {
+        st.queuedPrompts.clear();
+        st.queuedPromptDrafts.clear();
+        ui::composerSetText(st, "");
         auto& m = st.chat.back();
         compactUiCheck("terminal_stream_waits_for_receipt",
                        m.running && m.text.empty() && !m.activity.empty() &&
@@ -715,13 +730,28 @@ void compactUiTick(AppState& st) {
             compactUiCheck("compact_admitted_while_other_conversation_runs", launched,
                            {{"launched", launched}, {"other_running", st.convRunning(p.ownerId)}});
             if (launched) ui::requestStopRun(st);
-            next(110, "09a_admission");
+            ui::submitTurn(st, "/compact summary");   // waits for the stopped run to settle
+            compactUiCheck("compact_waits_for_the_settling_run", st.queuedPrompts.size() == 1,
+                           {{"queued", st.queuedPrompts}});
+            next(109, "09a_admission");
             break;
         }
         st.status = "Other conversation is working.";
         st.statusKind = 2;
         st.livePhase = "Other work";
         next(12, "09_background");
+        break;
+    }
+    case 109: {
+        if (!st.queuedPrompts.empty()) return;
+        const auto compactions = std::count_if(st.chat.begin(), st.chat.end(),
+                                               [](const ChatMsg& m) { return m.compactionRun; });
+        const auto* own = st.runIfExists(st.activeConvId());
+        compactUiCheck("queued_compact_launches_when_the_run_settles",
+                       compactions == 2 && own && own->isCompaction,
+                       {{"compactions", compactions}});
+        if (own && own->running.load()) ui::requestStopRun(st);
+        next(110);
         break;
     }
     case 110: {

@@ -73,7 +73,9 @@ already runs, its old worker cannot release the idle runtime, or the pool has no
 capacity, hostd returns `worker_lane_busy` instead of queueing maintenance behind an
 unbounded turn. An owner busy with another conversation may release the idle session
 to an available worker. Refusal must not abort existing work, change the method, or run
-later when capacity frees up; ordinary turns retain single-flight waiting. A compaction
+later when capacity frees up; ordinary turns retain single-flight waiting. The composer
+never sends one into its conversation's live run: `/compact` typed then waits at the front of
+that conversation's message queue and launches when the run ends. A compaction
 spinner alone is not evidence of provider activity: for a stalled legacy session, inspect
 the worker state without pausing it (for example, `py-spy dump --pid <worker-pid>
 --nonblocking`, without `--locals`). A surviving turn may be waiting for an unanswered

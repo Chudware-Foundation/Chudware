@@ -1362,7 +1362,7 @@ static bool tryHandleSkillsListCommand(AppState& st) {
 // notation); enumerated arguments get their own options menu with plain-word rows.
 static const SlashItem kSessionSlashItems[] = {
     {SlashKind::Session, "/compact ", "/compact",
-     "Summarize older messages to free up context", "ai_panel", true, "[focus]",
+     "Summarize older messages to free up context", "ai_panel", false, "[focus]",
      {{"summary", "The model writes a summary that replaces older messages"},
       {"snapcompact", "Archive older history as images (image-capable models only)"}},
      "Enter alone uses your Compaction setting; other text tells the summary what to keep"},
@@ -1734,12 +1734,17 @@ static bool drawSlashAutocomplete(AppState& st, const ImVec2& inputMin, const Im
         (headerNote ? ImGui::CalcTextSize(headerNote, nullptr, false, headerTextW).y + rowGap
                     : 0.0f);
     const float gap = 4.0f * sc;
-    // Compaction owns a conversation run slot; other service commands can still
-    // require the shared control lane.
+    // /compact queues behind a run in this conversation; the other service commands need the
+    // shared control lane now.
     const bool runBusy = aiTurnActive(st) || st.anyRunActive();
     const bool compactBusy = !canCompactConversation(st);
-    auto rowDisabled = [runBusy, compactBusy](const SlashItem& it) {
-        return it.needsIdle && (it.insert.rfind("/compact ", 0) == 0 ? compactBusy : runBusy);
+    auto rowDisabled = [runBusy](const SlashItem& it) {
+        return it.needsIdle && runBusy;
+    };
+    auto rowDetail = [&](const SlashItem& it) {
+        return rowDisabled(it) ? kAvailableAfterRun
+               : compactBusy && it.label == "/compact" ? "Runs as soon as the current run finishes."
+                                                       : it.detail.c_str();
     };
     // Up to 8 rows, but never taller than the space above the composer: the menu drops UP
     // and must not run off the top of the window. The list scrolls for the rest. Rows are
@@ -1754,8 +1759,7 @@ static bool drawSlashAutocomplete(AppState& st, const ImVec2& inputMin, const Im
     float listContentH = 0.0f;
     for (size_t i = 0; i < shownMax; ++i) {
         const SlashItem& it = s_slash.matches[i];
-        const float h = slashRowHeight(rowDisabled(it) ? kAvailableAfterRun : it.detail.c_str(),
-                                       textW);
+        const float h = slashRowHeight(rowDetail(it), textW);
         const float next = listContentH + (i ? rowGap : 0.0f) + h;
         if (i > 0 && next > roomAbove) break;   // always at least one row
         listContentH = next;
@@ -1815,8 +1819,7 @@ static bool drawSlashAutocomplete(AppState& st, const ImVec2& inputMin, const Im
             const auto& it = s_slash.matches[(size_t)i];
             const bool sel = (i == s_slash.selected);
             const bool off = rowDisabled(it);
-            if (slashMenuRow(it.icon, it.label.c_str(),
-                             off ? kAvailableAfterRun : it.detail.c_str(), sel, i, off)) {
+            if (slashMenuRow(it.icon, it.label.c_str(), rowDetail(it), sel, i, off)) {
                 accepted = true;
                 acceptText = it.insert;
                 s_slash.selected = i;
@@ -2001,6 +2004,8 @@ static bool stopPendingHandoff(AppState& st, const std::string& convId) {
     return true;
 }
 
+static void queueComposerPrompt(AppState& st, const std::string& text);
+
 // Returns true if `text` was a slash command (handled; do not run a normal turn).
 static bool tryHandleSlashCommand(AppState& st, const std::string& text) {
     if (text.empty() || text[0] != '/') return false;
@@ -2094,9 +2099,9 @@ static bool tryHandleSlashCommand(AppState& st, const std::string& text) {
     }
 
     if (cmd == "/compact") {
+        // Always accepted: during a run it waits in the queue and compacts when the run ends.
         if (!canCompactConversation(st)) {
-            s_keepCompactDraft = true;
-            st.toast(ui::ToastLevel::Info, cmd + ": " + kAvailableAfterRun);
+            queueComposerPrompt(st, text);
             return true;
         }
         // `/compact [summary|snapcompact] [focus]`, as in Omp: a leading option runs that
@@ -2340,6 +2345,15 @@ void drawBtwPanel(AppState& st) {
 }
 
 static void queueComposerPrompt(AppState& st, const std::string& text) {
+    // A compaction goes ahead of queued messages, so they run in the smaller context, and
+    // leaves the composer's unsent attachments alone: it would not send them.
+    if (const SlashItem* cmd = slashCommandFor(text); cmd && cmd->label == "/compact") {
+        st.queuedPromptDrafts.resize(st.queuedPrompts.size(), nlohmann::json::object());
+        st.queuedPrompts.insert(st.queuedPrompts.begin(), text);
+        st.queuedPromptDrafts.insert(st.queuedPromptDrafts.begin(), nlohmann::json::object());
+        markChatHistoryDirty();
+        return;
+    }
     // Freeze this prompt's exact roster; a later draft is independent.
     st.queuedPromptDrafts.resize(st.queuedPrompts.size(), nlohmann::json::object());
     st.queuedPrompts.emplace_back(text);
@@ -4889,7 +4903,9 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
             st.queuedPromptDrafts.erase(st.queuedPromptDrafts.begin());
         }
         st.queuedPrompts.erase(st.queuedPrompts.begin());
+        s_keepCompactDraft = false;
         submitTurn(st, next);
+        if (s_keepCompactDraft) composerRestoreUnsent(st, next);   // refused: hand it back
         st.pendingAttachments = std::move(files);
         st.pendingInlineImagePaths = std::move(images);
         st.pendingContextRefs = std::move(contexts);
