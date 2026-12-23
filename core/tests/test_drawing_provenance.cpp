@@ -39,10 +39,15 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <TopExp.hxx>
+#include <gp_Vec.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopExp_Explorer.hxx>
+#include <BRep_Tool.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Lin.hxx>
 #include <gp_XY.hxx>
 
@@ -934,9 +939,41 @@ std::vector<std::string> wrongly_drawn(const std::vector<TopoDS_Shape>& bodies) 
         TopTools_IndexedMapOfShape edges;
         TopExp::MapShapes(bodies[b], TopAbs_EDGE, edges);
         for (int e = 1; e <= edges.Extent(); ++e) {
+            if (BRep_Tool::Degenerated(TopoDS::Edge(edges(e)))) continue;
             const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
             const double first = curve.FirstParameter(), last = curve.LastParameter();
-            if (curve.Value(first).XYZ().Subtracted(curve.Value(last).XYZ()).Modulus() < 1e-9) continue;
+            // A view leaves these out: edges seen as a point, and the seams of round faces.
+            gp_Pnt middle;
+            gp_Vec along_edge;
+            curve.D1(0.5 * (first + last), middle, along_edge);
+            if (along_edge.IsParallel(gp::DZ(), 1e-9)) continue;
+            bool seam = false;
+            for (TopExp_Explorer face(bodies[b], TopAbs_FACE); face.More(); face.Next())
+                seam = seam || BRep_Tool::IsClosed(TopoDS::Edge(edges(e)), TopoDS::Face(face.Current()));
+            if (seam) continue;
+            // So is an edge right below another one, such as the foot of an upright wall.
+            const auto below_another = [&](const gp_Pnt& p) {
+                for (int other = 1; other <= edges.Extent(); ++other) {
+                    if (other == e) continue;
+                    if (BRep_Tool::Degenerated(TopoDS::Edge(edges(other)))) continue;
+                    const BRepAdaptor_Curve above(TopoDS::Edge(edges(other)));
+                    if (above.GetType() == GeomAbs_Circle && above.Circle().Axis().Direction().IsParallel(gp::DZ(), 1e-9)) {
+                        const gp_Pnt c = above.Circle().Location();
+                        if (c.Z() > p.Z() + 1e-6 &&
+                            std::fabs(std::hypot(p.X() - c.X(), p.Y() - c.Y()) - above.Circle().Radius()) < 1e-6)
+                            return true;
+                    }
+                    if (above.GetType() != GeomAbs_Line) continue;
+                    const gp_Pnt a = above.Value(above.FirstParameter()), c = above.Value(above.LastParameter());
+                    const gp_XY from(a.X(), a.Y()), along(c.X() - a.X(), c.Y() - a.Y());
+                    if (along.Modulus() < 1e-9) continue;
+                    const gp_XY here(p.X() - from.X(), p.Y() - from.Y());
+                    const double t = here.Dot(along) / along.SquareModulus();
+                    if (t > -1e-9 && t < 1.0 + 1e-9 && std::fabs(here.Crossed(along)) < 1e-6 * along.Modulus() &&
+                        a.Z() + t * (c.Z() - a.Z()) > p.Z() + 1e-6) return true;
+                }
+                return false;
+            };
             // How far `p` is from what is drawn of this edge, and from the ends of that.
             const auto drawn = [&](const gp_Pnt& p) {
                 double off = 1e9, end = 1e9;
@@ -963,7 +1000,7 @@ std::vector<std::string> wrongly_drawn(const std::vector<TopoDS_Shape>& bodies) 
                 const gp_Pnt p = curve.Value(first + (last - first) * i / 4000);
                 const auto [off, end] = drawn(p);
                 const bool seen = reached(p, 1e-3);
-                if ((off < 1e-3) == seen || end < 5e-3 || seen != reached(p, 2e-4)) continue;
+                if ((off < 1e-3) == seen || end < 5e-3 || seen != reached(p, 2e-5) || below_another(p)) continue;
                 wrong.push_back("body " + std::to_string(b + 1) + " edge " + std::to_string(e) + " at " +
                                 std::to_string(p.X()) + " " + std::to_string(p.Y()) +
                                 (seen ? " is hidden" : " is shown"));

@@ -395,11 +395,16 @@ public:
                               [&](std::size_t cell) { grid_[cell].push_back({&line, i}); });
     }
 
+    struct Crossing {
+        double at;
+        double per_mm;  // how far along the line, as a parameter, it gets 1 mm away from the outline
+    };
+
     // Where `curve` crosses, in the view, the outlines that lie nearer to the viewer, in order.
-    std::vector<double> crossings(const BRepAdaptor_Curve& curve, const TopoDS_Edge& edge, double first,
+    std::vector<Crossing> crossings(const BRepAdaptor_Curve& curve, const TopoDS_Edge& edge, double first,
                                   double last) const {
         const double close = view_.coarsest();
-        std::vector<double> all;
+        std::vector<Crossing> all;
         GCPnts_TangentialDeflection points(curve, first, last, 0.35, 0.5 * close);
         std::vector<std::pair<const Outline*, std::size_t>> nearby;
         for (int n = 1; n < points.NbPoints(); ++n) {
@@ -427,11 +432,16 @@ public:
                 const auto at = meet(curve, other, from + std::clamp(s, 0.0, 1.0) * (to - from),
                                      other_from + std::clamp(t, 0.0, 1.0) * (other_to - other_from));
                 if (!at || !(at->first > first && at->first < last)) continue;
-                const gp_Vec up(curve.Value(at->first), other.Value(at->second));
-                if (up.Dot(gp_Vec(view_.toward_viewer())) > 1e-6) all.push_back(at->first);
+                gp_Pnt here, there;
+                gp_Vec onward, outline;
+                curve.D1(at->first, here, onward);
+                other.D1(at->second, there, outline);
+                if (gp_Vec(here, there).Dot(gp_Vec(view_.toward_viewer())) < 1e-6) continue;
+                const gp_XY way = view_.in_view(outline.XYZ());
+                all.push_back({at->first, way.Modulus() / std::abs(view_.in_view(onward.XYZ()).Crossed(way))});
             }
         }
-        std::sort(all.begin(), all.end());
+        std::sort(all.begin(), all.end(), [](const Crossing& a, const Crossing& b) { return a.at < b.at; });
         return all;
     }
 
@@ -680,10 +690,11 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     const double per_mm = (last - first) / std::max(length, 1e-9);
     // What hides a line changes only where the line passes an outline in front of it or runs into
     // a face. So it is looked at between every two crossings, however short, and at even steps.
-    std::vector<double> cuts = outlines.crossings(sight.curve(), edge, first, last);
+    std::vector<Outlines::Crossing> cuts = outlines.crossings(sight.curve(), edge, first, last);
     constexpr double kApart = 0.002;  // mm; crossings nearer than this are one
     cuts.erase(std::unique(cuts.begin(), cuts.end(),
-                           [&](double a, double b) { return b - a < kApart * per_mm; }), cuts.end());
+                           [&](const auto& a, const auto& b) { return b.at - a.at < kApart * per_mm; }),
+               cuts.end());
     struct Look {
         double at;
         bool exactly;  // too close to outlines for the facets to tell
@@ -691,10 +702,18 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
     std::vector<Look> looks;
     for (int i = 0; i < samples; ++i) looks.push_back({first + (i + 0.5) * step, false});
     for (std::size_t i = 0; i <= cuts.size() && !cuts.empty(); ++i) {
-        const double from = i ? cuts[i - 1] : first, to = i < cuts.size() ? cuts[i] : last;
+        const double from = i ? cuts[i - 1].at : first, to = i < cuts.size() ? cuts[i].at : last;
         if (to - from > kApart * per_mm) looks.push_back({0.5 * (from + to), to - from < 2.0 * step});
     }
     std::sort(looks.begin(), looks.end(), [](const Look& a, const Look& b) { return a.at < b.at; });
+    // A line can stay as near to an outline as the facets are off for long, on either side.
+    for (const Outlines::Crossing& cut : cuts) {
+        const double unsure = 2.0 * occluders.coarsest() * cut.per_mm;
+        for (auto near_it = std::lower_bound(looks.begin(), looks.end(), cut.at - unsure,
+                                             [](const Look& a, double u) { return a.at < u; });
+             near_it != looks.end() && near_it->at < cut.at + unsure; ++near_it)
+            near_it->exactly = true;
+    }
     const auto look = [&](const Look& at) {
         return at.exactly ? sight.visible_exactly(at.at, nullptr, nullptr) : sight.visible(at.at);
     };
@@ -734,12 +753,15 @@ void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occlude
         if (look(looks[i]) != seen) {
             // The crossing it changes at has it seen on one side and hidden on the other.
             std::optional<double> end;
-            for (const double u : cuts) {
+            for (std::size_t k = 0; k < cuts.size(); ++k) {
+                const double u = cuts[k].at;
                 if (u <= start || u < at - reach || u > next + reach) continue;
-                const double beside = (seen ? 0.5 : -0.5) * kApart * per_mm;
-                if (u - std::abs(beside) < first || u + std::abs(beside) > last ||
-                    sight.visible_exactly(u + beside, nullptr, nullptr) ||
-                    !sight.visible_exactly(u - beside, nullptr, nullptr)) continue;
+                // Far enough to either side to be clear of the outline, but not past the next one.
+                const double before = std::min(kApart * cuts[k].per_mm, 0.5 * (u - (k ? cuts[k - 1].at : first)));
+                const double after =
+                    std::min(kApart * cuts[k].per_mm, 0.5 * ((k + 1 < cuts.size() ? cuts[k + 1].at : last) - u));
+                if (sight.visible_exactly(u - before, nullptr, nullptr) != seen ||
+                    sight.visible_exactly(u + after, nullptr, nullptr) == seen) continue;
                 if (!end || std::abs(u - 0.5 * (at + next)) < std::abs(*end - 0.5 * (at + next))) end = u;
             }
             if (!end) {
