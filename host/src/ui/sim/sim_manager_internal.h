@@ -407,6 +407,13 @@ inline bool applyPartMaterial(AppState &st, Study &s, const std::string &key) {
 // ---------------------------------------------------------------- result
 // fields
 
+// Why the result of a static study carries no safety factor (contact on linear elements), or "".
+inline std::string draftNote(const Study &s) {
+  if (s.type != StudyType::Static || !s.resultSummary.is_object()) return {};
+  const auto it = s.resultSummary.find("draft");
+  return it != s.resultSummary.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
 // Named scalar fields a STATIC study's overlay carries (must match
 // core/sim/overlay.cpp chunk names). kind: 0 = stress, 1 = length, 2 =
 // dimensionless. The host switches between these with NO re-solve by re-loading

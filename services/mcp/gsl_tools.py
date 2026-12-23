@@ -1169,6 +1169,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                      f'source: {mat_src} material record)')
     elif mat_name != "unknown":
         lines.append(f'Material: {mat_name} (yield not specified)')
+    if results.get("draft"):
+        lines.append(results["draft"])
 
     if result_version.is_old(study):
         lines.append(f'\n{result_version.OLD_RESULT} Say this with any number below.')
@@ -1210,6 +1212,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             peak_fos = peak.get("factor_of_safety")
             if peak_fos == 15:
                 peak_fos = "15 or more"
+            elif peak_fos is None:
+                peak_fos = "not available"
             lines.append(f'  Unmasked peak node: {peak.get("location_mm")} mm, '
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
                          f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '

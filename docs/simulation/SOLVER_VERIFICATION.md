@@ -1168,7 +1168,8 @@ How far each solver can be relied on today:
 
 ## 6. Using the solvers for real work
 
-1. Use **tet10** (`mesh_order=2`, the default for static studies). Contact studies default to tet4:
+1. Use **tet10** (`mesh_order=2`, the default for static studies). A contact study on tet4 gives no
+   safety factor, because its stress reads far too low. Contact studies default to tet4:
    ask for tet10. For `ν ≥ 0.45`, tet10 is required.
 2. Run `run_fea_convergence` with three sizes, each at least 1.3 times finer, monitoring a point
    that is **not** a sharp corner. Quote the result with its `gci_pct`.

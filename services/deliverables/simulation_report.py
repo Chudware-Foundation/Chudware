@@ -36,6 +36,7 @@ _LABELS = {
     "max_disp_mm": "Maximum displacement (mm)",
     "max_tresca_mpa": "Tresca stress intensity (MPa)",
     "max_shear_mpa": "Maximum shear stress (MPa)",
+    "draft": "Not for design",
     "min_fos": "Minimum von Mises factor of safety",
     "min_fos_raw": "Unfiltered minimum factor of safety",
     "min_fos_tresca": "Minimum Tresca factor of safety",

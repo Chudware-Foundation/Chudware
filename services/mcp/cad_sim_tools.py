@@ -2373,7 +2373,8 @@ def _collect_static(
             "doc_id": d,
             "error": "static solver reported success without a result summary.",
         }
-    needed = ("max_von_mises_mpa", "max_disp_mm", "min_fos")
+    # Contact on linear elements: summary.draft instead of a safety factor.
+    needed = ("max_von_mises_mpa", "max_disp_mm") + (() if summary.get("draft") else ("min_fos",))
     try:
         values = {k: _finite_float(summary.get(k), f"summary.{k}") for k in needed}
         counts = {
@@ -2500,7 +2501,7 @@ def _collect_static(
         out.update(advisor_record)
     # min_fos saturates at 15 (core/sim/fea_static.cpp clamp_fos) — say so, otherwise a cap
     # is read as a computed margin.
-    if values["min_fos"] >= _FOS_CAP:
+    if values.get("min_fos", 0.0) >= _FOS_CAP:
         out["fos_note"] = (
             f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
             '"15 or more", never as exactly 15.'
@@ -7193,7 +7194,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         is compared with bolt_friction (default 0.15) times the clamp. Read bolts.verdict,
         bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
         bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
-        tightening alone. bolts cannot be combined with plasticity.
+        tightening alone. bolts cannot be combined with plasticity. With linear elements a
+        joint that would pass reads "draft": solve with mesh_order=2 for a verdict.
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
@@ -7286,7 +7288,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    peak plastic strain over 5 % raises a "warnings" entry: the mesh is
                    never updated, so past that the patch the solve spread the load over
                    is not the patch the part has.
-        mesh_order : 1 = tet4 (default, fastest), 2 = tet10.
+        mesh_order : 1 = linear elements (default, fast): for trying out the setup only. They
+                   read contact stress far too low (about half beside a 24 mm pin), so the
+                   reply has summary.draft and no safety factor. 2 = quadratic elements: use
+                   these before judging a part. They take minutes; keep calling wait_job.
         vtu_path : optional .vtu path for the solved fields, as for
                    run_fea_static (displacement, von_mises and the summary_node mask).
 

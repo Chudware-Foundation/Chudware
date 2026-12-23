@@ -108,7 +108,8 @@ closes a requirement:
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
   `contact.tangential_force_fraction` and `resolution.mode`; clearances
   stay open unless `closed_fit=True`, which leaves out the clearance and any tilt within it. No large sliding/deflection;
-  an unsettled active set is a refusal, not a result.
+  an unsettled active set is a refusal, not a result. Linear elements (`mesh_order=1`, the default)
+  give `summary.draft` and no safety factor: solve with `mesh_order=2` before judging a part.
 - **Bolted joints:** size them first with `bolt_select` (which bolts, how many, torque),
   then pass `bolts=[{head, nut, size, grade}]` to `run_fea_contact` for the real parts.
   Model the holes, not the bolts. Report `bolts.verdict`, the clamp left and the slip factor.

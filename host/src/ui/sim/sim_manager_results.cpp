@@ -101,7 +101,9 @@ void SimManager::applyResultField(AppState &st, Study &s) {
       return st.activeScalarField == field.chunk;
     });
   };
-  if (s.type == StudyType::Static && !supports(kStaticFields))
+  if (s.type == StudyType::Static &&
+      (!supports(kStaticFields) ||
+       (!draftNote(s).empty() && st.activeScalarField.rfind("fos", 0) == 0)))
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
     st.activeScalarField = "fatigue_fos";
@@ -928,6 +930,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const bool vmExceeds = isStatic && num("min_fos", 99.0) < 1.0;
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
+  // Contact on linear elements: the engine sends no safety factor and says why.
+  const std::string draft = draftNote(s);
   const double vmMpa = isStatic ? num("max_von_mises_mpa", 0.0) : 0.0;
   // The solver caps every factor of safety at 15 (fea_run clamp_fos); a value
   // at the cap means "15 or more", never a computed 15.
@@ -964,9 +968,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     std::string fatigueTip;
     if (isStatic) {
       status = fosFail ? kit::Status::Failed
-               : adaptShort ? kit::Status::Retry
-                            : kit::Status::Done;
-      if (fos > 0.0) {
+               : adaptShort || !draft.empty() ? kit::Status::Retry
+                                              : kit::Status::Done;
+      if (!draft.empty()) {
+        chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
+        verdict = "No safety factor from this mesh.";  // the warning below says why
+      } else if (fos > 0.0) {
         chips.push_back({"Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
                          fosFail ? kit::Tone::Err : kit::Tone::Ok, fosTip.c_str()});
@@ -1264,7 +1271,8 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       std::vector<int> idx;
       std::vector<const char *> labels;
       for (int i = 0; i < n; ++i)
-        if (!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) {
+        if ((!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) &&
+            (draftNote(s).empty() || std::string(arr[i].chunk).rfind("fos", 0) != 0)) {
           idx.push_back(i);
           labels.push_back(arr[i].label);
         }
