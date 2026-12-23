@@ -14,12 +14,14 @@
 #include <cstddef>
 
 #ifdef __CUDACC__
-#define LBM_HD __host__ __device__ __forceinline__
+#define LBM_INLINE __host__ __device__ __forceinline__
 #elif defined(_MSC_VER)
-#define LBM_HD __forceinline
+#define LBM_INLINE __forceinline
 #else
-#define LBM_HD inline __attribute__((always_inline))
+#define LBM_INLINE inline __attribute__((always_inline))
 #endif
+// Static, so each file keeps its own copy: one built with AVX2 must never be linked elsewhere.
+#define LBM_HD static LBM_INLINE
 
 namespace chudware::sim::lbmk {
 

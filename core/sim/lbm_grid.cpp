@@ -153,15 +153,14 @@ void slabs_for(int count, int threads, const Body& body) {
 }
 
 bool cpu_has_avx2() {
-    if (!lbm_avx2::built()) return false;
 #if defined(_MSC_VER) && defined(_M_X64)
     int r[4];
     __cpuidex(r, 1, 0);
     if (!(r[2] & (1 << 27)) || (_xgetbv(0) & 6) != 6) return false;
     __cpuidex(r, 7, 0);
-    return (r[1] & (1 << 5)) != 0;
+    return (r[1] & (1 << 5)) != 0 && lbm_avx2::built();
 #elif defined(__x86_64__)
-    return __builtin_cpu_supports("avx2");
+    return __builtin_cpu_supports("avx2") && lbm_avx2::built();
 #else
     return false;
 #endif

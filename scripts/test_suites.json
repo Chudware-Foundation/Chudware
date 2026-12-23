@@ -437,6 +437,7 @@
       "services/structural"
     ],
     "sim": [
+      "scripts/test_cpu_flag_objects.py",
       "services/civil",
       "services/mcp/test_cfd_lbm_live.py",
       "services/mcp/test_civil_hydro_tools.py",

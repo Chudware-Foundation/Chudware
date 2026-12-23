@@ -506,10 +506,10 @@ TEST_CASE("wind tunnel: flows outside the proven range give no force") {
 }
 
 TEST_CASE("wind tunnel: AVX2 and baseline loops give the same bits") {
-    if (!lbm_avx2::built()) return;
 #if defined(__x86_64__) && defined(__GNUC__)
     if (!__builtin_cpu_supports("avx2")) return;
 #endif
+    if (!lbm_avx2::built()) return;
     constexpr int n = 21;
     std::mt19937 rng(7);
     std::uniform_real_distribution<float> noise(-0.05f, 0.05f);

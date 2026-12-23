@@ -2,10 +2,10 @@
 // Compiled twice, as baseline x86-64 / generic code (lbm_rows.cpp) and with AVX2
 // (lbm_rows_avx2.cpp). Both run the same operations in the same order without fused
 // multiply-add, so they give the same bits; only the speed differs.
+// No std:: maths here: its inline functions would be shared with files built for older CPUs.
 #include "sim/lbm_kernel.h"
 #include "sim/lbm_rows.h"
 
-#include <cmath>
 #include <cstring>
 #ifdef _MSC_VER
 #include <immintrin.h>
@@ -27,14 +27,15 @@ LBM_HD F8 operator+(F8 x, F8 y) { return {_mm_add_ps(x.a, y.a), _mm_add_ps(x.b, 
 LBM_HD F8 operator-(F8 x, F8 y) { return {_mm_sub_ps(x.a, y.a), _mm_sub_ps(x.b, y.b)}; }
 LBM_HD F8 operator*(F8 x, F8 y) { return {_mm_mul_ps(x.a, y.a), _mm_mul_ps(x.b, y.b)}; }
 LBM_HD F8 operator/(F8 x, F8 y) { return {_mm_div_ps(x.a, y.a), _mm_div_ps(x.b, y.b)}; }
+LBM_HD float root1(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
 LBM_HD F8 root8(F8 x) { return {_mm_sqrt_ps(x.a), _mm_sqrt_ps(x.b)}; }
 #else
 typedef float V8 __attribute__((vector_size(32)));
 struct F8 {
     V8 v;
     F8() = default;
-    LBM_HD F8(float x) : v{x, x, x, x, x, x, x, x} {}
-    LBM_HD explicit F8(const V8& x) : v(x) {}
+    LBM_INLINE F8(float x) : v{x, x, x, x, x, x, x, x} {}
+    LBM_INLINE explicit F8(const V8& x) : v(x) {}
 };
 LBM_HD F8 load(const float* p) { F8 r; std::memcpy(&r.v, p, sizeof r.v); return r; }
 LBM_HD void store(float* p, const F8& x) { std::memcpy(p, &x.v, sizeof x.v); }
@@ -42,16 +43,17 @@ LBM_HD F8 operator+(const F8& x, const F8& y) { return F8(x.v + y.v); }
 LBM_HD F8 operator-(const F8& x, const F8& y) { return F8(x.v - y.v); }
 LBM_HD F8 operator*(const F8& x, const F8& y) { return F8(x.v * y.v); }
 LBM_HD F8 operator/(const F8& x, const F8& y) { return F8(x.v / y.v); }
+LBM_HD float root1(float x) { return __builtin_sqrtf(x); }
 LBM_HD F8 root8(const F8& x) {
     F8 r;
-    for (int i = 0; i < 8; ++i) r.v[i] = std::sqrt(x.v[i]);
+    for (int i = 0; i < 8; ++i) r.v[i] = root1(x.v[i]);
     return r;
 }
 #endif
 
 struct Root {
-    LBM_HD float operator()(float x) const { return std::sqrt(x); }
-    LBM_HD F8 operator()(const F8& x) const { return root8(x); }
+    LBM_INLINE float operator()(float x) const { return root1(x); }
+    LBM_INLINE F8 operator()(const F8& x) const { return root8(x); }
 };
 
 }  // namespace
