@@ -402,6 +402,22 @@ TEST_CASE("static pressure reports the actual loaded patch independently of equi
     }
 }
 
+TEST_CASE("a modal study says that its loads are not used") {
+    json study = {{"points", {0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10}},
+                  {"tets", {0, 1, 2, 3}},
+                  {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"density_g_cm3", 7.85}}},
+                  {"fixtures", {{{"points", {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}}}, {"tol_mm", 0.1}}}}};
+    const json plain = chudware::sim::fea_run_modal(study, 1);
+    REQUIRE_MESSAGE(plain.value("ok", false), plain.dump());
+    CHECK(plain["solver_notes"].dump().find("study.loads were NOT used") == std::string::npos);
+    study["loads"] = {{{"type", "force"}, {"vector", {0, 0, -100}},
+                       {"faces", {{"points", {{0, 0, 10}}}, {"tol_mm", 0.1}}}}};
+    const json loaded = chudware::sim::fea_run_modal(study, 1);
+    REQUIRE_MESSAGE(loaded.value("ok", false), loaded.dump());
+    CHECK(loaded["solver_notes"].dump().find("study.loads were NOT used") != std::string::npos);
+    CHECK(loaded["freqs_hz"] == plain["freqs_hz"]);
+}
+
 TEST_CASE("public FEA run wrappers return JSON failures for malformed mesh setup") {
     json malformed_mesh = {
         {"points", {0.0, 0.0, 0.0, 1.0, 0.0, 0.0,

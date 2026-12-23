@@ -179,3 +179,27 @@ Rules:
   understand them: the live handoff inside one build, and a `.step+` `cache.aicm` gated by
   `cache.json` `assembly_appearance: 2` ([stepplus.md](stepplus.md) §42). Part documents,
   overlays and the golden fixture are unchanged.
+
+## 7. Result surfaces: `SEGS` lines and several shapes per body — additive (2026-12-22)
+
+A simulation result is drawn on the solver's own boundary mesh, which has no B-rep edges.
+
+### `SEGS` — line segments on a body's vertices
+```
+u32 body_id          // a BODY earlier in this file
+str name             // "outline": sharp and open edges; "elements": edges of the solver's elements
+u32 n                // number of segments
+u32 v[2*n]           // vertex indices of that BODY
+```
+Segments index vertices, not points, so they move with a `DISP` shape. Readers MUST reject a
+truncated chunk and an index outside the body, and skip names they do not know.
+
+A vertex on a sharp edge is written once per side of the edge, with equal position, scalar and
+displacement and its own normal.
+
+**Several shapes.** A body may carry several `DISP` chunks. When it has as many `DISP` as `SCLR`
+chunks, the k-th `DISP` belongs to the k-th `SCLR` (a modal study writes `mode_amplitude`,
+`mode_amplitude_2`, ... and one shape for each; buckling writes `buckling_mode`, ...; 1 is the
+point that moves most). In every
+other case the first `DISP` belongs to all scalars. A reader that predates this section shows the
+first shape for every field.

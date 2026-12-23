@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "render/result_shape.h"
 #include "render/scalar_probe.h"
 
 #include "gl_compat.h"
@@ -64,6 +65,9 @@ uniform vec3 uColor;      // sRGB part color
 uniform int  uUseScalar;  // C19: 1 = sample the LUT by the per-vertex scalar
 uniform float uScalarMin, uScalarMax;
 uniform int uScalarReversed;
+uniform float uFailBelow;   // result_ramp::Display::failBelow, 0 = off
+uniform vec3 uFailColor;
+uniform float uFailRampTop;
 uniform sampler2D uLut;   // 256x1 jet ramp
 uniform int   uClipCount;              // C28-C: 0 = off; 1..3 active planes
 uniform vec3  uClipN[3];               // plane normals
@@ -129,17 +133,22 @@ void main(){
         return;
     }
 
-    vec3 srgbColor = uColor;
+    // Result colours: one soft headlight in sRGB, no highlight and no tint, so a face seen square on
+    // shows exactly the legend's colour and a tilted one a darker shade of the same hue.
     if (uUseScalar == 1) {
-        if (vScalar != vScalar) {           // NaN = no data -> neutral grey
-            srgbColor = vec3(0.62, 0.64, 0.66);
-        } else {
-            float t = clamp((vScalar - uScalarMin) / max(uScalarMax - uScalarMin, 1e-9), 0.0, 1.0);
+        vec3 rgb = vec3(0.62, 0.64, 0.66);  // NaN = no data -> neutral grey
+        if (vScalar == vScalar) {
+            float t = clamp((vScalar - uScalarMin) / max(uScalarMax - uScalarMin, 1e-30), 0.0, 1.0);
             if (uScalarReversed == 1) t = 1.0 - t;
-            srgbColor = texture(uLut, vec2(t, 0.5)).rgb;
+            if (uFailBelow > 0.0)  // result_ramp::color
+                t = uFailRampTop * (1.0 - clamp((vScalar - uFailBelow) / (uScalarMax - uFailBelow), 0.0, 1.0));
+            rgb = uFailBelow > 0.0 && vScalar < uFailBelow ? uFailColor : texture(uLut, vec2(t, 0.5)).rgb;
         }
+        float facing = max(dot(N, normalize(V + 0.45 * uKeyDir)), 0.0);
+        frag = vec4(rgb * min(1.0, 0.70 + 0.36 * facing), uAlpha);
+        return;
     }
-    vec3 base = pow(srgbColor, vec3(2.2));  // sRGB -> linear
+    vec3 base = pow(uColor, vec3(2.2));  // sRGB -> linear
 
     // Tuned for a near-white studio background: bright neutral hemisphere ambient dominates,
     // a soft key adds top-down shaping, fill lifts the shadow side, rim is nearly off (halos
@@ -175,8 +184,8 @@ void main(){
     // C30-C + C32-A: RealView environment reflection. Schlick fresnel weights a procedural studio
     // reflection. F0 lifts from the dielectric 0.04 toward a body-color-tinted 0.6 with metallic, and
     // the strength k climbs from 0.42 (plastic sheen) to ~0.8 (clear metal). Roughness fakes a blur
-    // by mixing the sharp env(R) toward the hemisphere ambient. Gated off for the FEA colormap path.
-    if (uRealView > 0.5 && uUseScalar == 0) {
+    // by mixing the sharp env(R) toward the hemisphere ambient.
+    if (uRealView > 0.5) {
         vec3 R = reflect(-V, N);
         float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
         vec3 F0   = mix(vec3(0.04), base * 0.6 + 0.4 * uMetallic, uMetallic);
@@ -467,7 +476,8 @@ uint64_t meshBufferBytes(const std::vector<Renderer::PartMesh>& parts) {
         bytes += (positions + m.normals.size() + m.edgeLines.size()) * sizeof(float);
         bytes += uint64_t(m.indices.size()) * sizeof(unsigned int);
         if (p.scalar.size() == positions / 3) bytes += uint64_t(p.scalar.size()) * sizeof(float);
-        if (!p.disp.empty()) bytes += (positions + p.disp.size()) * sizeof(float);
+        if (!p.disp.empty()) bytes += (positions * 2 + p.disp.size()) * sizeof(float);
+        bytes += (p.outline.size() * 2 + p.elements.size()) * sizeof(uint32_t);
         if (!p.scalarName.empty() && p.scalar.size() == positions / 3) {
             bytes += p.scalar.size() * sizeof(float) + m.indices.size() * sizeof(uint32_t);
             if (p.disp.empty()) bytes += positions * sizeof(float);
@@ -504,6 +514,8 @@ std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& pa
         key.vector(p.scalar);
         key.scalar(p.scalarMin); key.scalar(p.scalarMax);
         key.vector(p.disp);
+        key.vector(p.outline);
+        key.vector(p.elements);
     }
     return key.value;
 }
@@ -802,6 +814,9 @@ void Renderer::cacheUniformLocations() {
     uFace_.scalarMin  = glGetUniformLocation(prog_, "uScalarMin");
     uFace_.scalarMax  = glGetUniformLocation(prog_, "uScalarMax");
     uFace_.scalarReversed = glGetUniformLocation(prog_, "uScalarReversed");
+    uFace_.failBelow = glGetUniformLocation(prog_, "uFailBelow");
+    uFace_.failColor = glGetUniformLocation(prog_, "uFailColor");
+    uFace_.failRampTop = glGetUniformLocation(prog_, "uFailRampTop");
     uFace_.metallic   = glGetUniformLocation(prog_, "uMetallic");
     uFace_.roughness  = glGetUniformLocation(prog_, "uRoughness");
     uFace_.lut        = glGetUniformLocation(prog_, "uLut");
@@ -1160,6 +1175,11 @@ void Renderer::freeSubVector(std::vector<Sub>& subs) {
         if (s.edgeVao) glDeleteVertexArrays(1, &s.edgeVao);
         if (s.vboEdge) glDeleteBuffers(1, &s.vboEdge);
         if (s.vboScalar) glDeleteBuffers(1, &s.vboScalar);
+        for (Lines* l : {&s.outline, &s.elements, &s.restOutline}) {
+            if (l->vao) glDeleteVertexArrays(1, &l->vao);
+            if (l->ebo) glDeleteBuffers(1, &l->ebo);
+        }
+        if (s.vboRest) glDeleteBuffers(1, &s.vboRest);
         if (s.vboDrag) glDeleteBuffers(1, &s.vboDrag);
         if (s.vboEdgeDrag) glDeleteBuffers(1, &s.vboEdgeDrag);
     }
@@ -1642,12 +1662,37 @@ void Renderer::uploadDeformed(Sub& s) {
         std::fprintf(stderr, "[render] deform skipped: disp=%zu != basePos=%zu (body %u)\n",
                      s.disp.size(), s.basePos.size(), s.body_id);
     if (s.disp.empty() || s.disp.size() != s.basePos.size() || s.vboPos == 0) return;
-    std::vector<float> p(s.basePos.size());
-    for (size_t i = 0; i < p.size(); ++i) p[i] = s.basePos[i] + deformScale_ * s.disp[i];
+    const auto shape = render::deformedShape(s.basePos, s.disp, s.probeIndices, deformScale_);
     glBindBuffer(GL_ARRAY_BUFFER, s.vboPos);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, p.size() * sizeof(float), p.data());
+    glBufferSubData(GL_ARRAY_BUFFER, 0, shape.pos.size() * sizeof(float), shape.pos.data());
+    glBindBuffer(GL_ARRAY_BUFFER, s.vboNrm);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, shape.nrm.size() * sizeof(float), shape.nrm.data());
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    // The edge buffer stays on the undeformed cage as a reference.
+    // The B-rep edge buffer and restOutline stay on the undeformed part as a reference.
+}
+
+void Renderer::drawResultLines(int colorLoc) {
+    auto draw = [](const Lines& l) {
+        if (!l.count) return;
+        glBindVertexArray(l.vao);
+        glDrawElements(GL_LINES, l.count, GL_UNSIGNED_INT, nullptr);
+    };
+    for (const auto& s : subs_) {
+        if (!s.visible || !(s.outline.count || s.elements.count)) continue;
+        if (meshEdges_) {
+            glLineWidth(edgeWidthPx_ * 0.5f * (float)SS);
+            draw(s.elements);
+        }
+        glLineWidth(edgeWidthPx_ * (float)SS);
+        draw(s.outline);
+        if (deformScale_ != 0.0f && s.restOutline.count) {
+            float faint[3];  // halfway to the background: the part before it moved
+            for (int i = 0; i < 3; ++i) faint[i] = 0.5f * (bgMid_[i] + edgeLineColor_[i]);
+            glUniform3fv(colorLoc, 1, faint);
+            draw(s.restOutline);
+            glUniform3fv(colorLoc, 1, edgeColor_);
+        }
+    }
 }
 
 void Renderer::setDeformScale(float sc) {
@@ -1675,6 +1720,22 @@ bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction
     displacement = hit.displacement;
     value = hit.value;
     return true;
+}
+
+bool Renderer::scalarExtreme(const std::string& field, bool lowest,
+                             Vec3& point, Vec3& displacement, float& value) const {
+    if (field.empty()) return false;
+    value = std::numeric_limits<float>::quiet_NaN();
+    for (const auto& s : subs_) {
+        size_t i = 0;
+        if (!s.visible || s.scalarName != field || s.probeValues.size() * 3 != s.basePos.size() ||
+            !render::extremeVertex(s.probeValues, lowest, value, i))
+            continue;
+        point = {s.basePos[3*i], s.basePos[3*i+1], s.basePos[3*i+2]};
+        displacement = s.disp.size() == s.basePos.size()
+            ? Vec3{s.disp[3*i], s.disp[3*i+1], s.disp[3*i+2]} : Vec3{};
+    }
+    return std::isfinite(value);
 }
 
 bool Renderer::scalarRange(float& vmin, float& vmax) const {
@@ -1916,7 +1977,32 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         s.idxCount = static_cast<int>(m.indices.size());
         s.vertexCount = nverts;
         s.edgeVerts = static_cast<int>(m.edgeLines.size() / 3);
+        // Lines over the body's own vertices; the loader checked the indices.
+        auto uploadLines = [](Lines& l, unsigned int vbo, const std::vector<uint32_t>& pairs) {
+            if (pairs.empty()) return;
+            glGenVertexArrays(1, &l.vao);
+            glGenBuffers(1, &l.ebo);
+            glBindVertexArray(l.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, l.ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, pairs.size() * sizeof(uint32_t), pairs.data(),
+                         GL_STATIC_DRAW);
+            glBindVertexArray(0);
+            l.count = static_cast<int>(pairs.size());
+        };
+        uploadLines(s.outline, s.vboPos, part.outline);
+        uploadLines(s.elements, s.vboPos, part.elements);
+        if (!part.disp.empty() && !part.outline.empty()) {
+            glGenBuffers(1, &s.vboRest);
+            glBindBuffer(GL_ARRAY_BUFFER, s.vboRest);
+            glBufferData(GL_ARRAY_BUFFER, m.positions.size() * sizeof(float), m.positions.data(),
+                         GL_STATIC_DRAW);
+            uploadLines(s.restOutline, s.vboRest, part.outline);
+        }
         if (!part.disp.empty()) {
+            s.probeIndices = m.indices;
             if (movable) {
                 auto& source = (*movable)[partIndex];
                 if (source.documentBody) s.basePos = m.positions;
@@ -2248,6 +2334,9 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
                 glUniform1f(sminLoc, scalarDisplay_.fixedRange ? scalarDisplay_.min : s.scalarMin);
                 glUniform1f(smaxLoc, scalarDisplay_.fixedRange ? scalarDisplay_.max : s.scalarMax);
                 glUniform1i(uFace_.scalarReversed, scalarDisplay_.reversed ? 1 : 0);
+                glUniform1f(uFace_.failBelow, scalarDisplay_.failBelow);
+                glUniform3fv(uFace_.failColor, 1, result_ramp::kFail);
+                glUniform1f(uFace_.failRampTop, result_ramp::kFailRampTop);
             }
             glBindVertexArray(s.vao);
             if (!hlr && !useScalar) {
@@ -2428,6 +2517,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
             glDrawArrays(GL_LINES, 0, s.edgeVerts);
         }
         if (edgeShifted) glUniform3f(uEdge_.offset, 0.0f, 0.0f, 0.0f);
+        drawResultLines(eColorLoc);
         glBindVertexArray(0);
     }
 

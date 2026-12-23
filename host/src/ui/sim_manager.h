@@ -407,6 +407,9 @@ public:
     void clearResultOverlay(AppState& st);
     bool probingResult() const;
     bool handleResultProbe(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
+    // Ring and value at the critical point of the shown field: its highest value, or its lowest
+    // for safety factor and life.
+    void drawResultExtreme(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
     // Reconcile the viewport with the current view: the result overlay (FEA mesh, colormap, deformed)
     // is shown ONLY while the Simulation tab + the selected study's Results node are active. The
     // moment focus moves elsewhere (another sub-node, another study, another left-pane tab) the real
@@ -504,6 +507,7 @@ public:
     // The speed-banded streamline + slice batches for the selected flow result (world coords). Honors
     // the show-streamlines / show-slices toggles. Rebuilt lazily from the cached overlay AICM.
     void collectFlowResultLines(AppState& st, std::vector<FlowLineBatch>& out);
+    double flowLinesMaxSpeed() const { return flowLinesVmax_; }  // m/s at the top colour band
 
     // Number of studies the active document carries (mirror count after the last refresh, the
     // piping / vessel / duct / hydraulic-circuit records included). Used by the tab-switch hook
@@ -585,6 +589,12 @@ public:
     // Select a study by its engine id (false when absent). Resets the sub-node to Study.
     bool selectStudyById(AppState& st, const std::string& id);
     std::string activeStudyId() const;
+    // Whether the selected study holds a result, and its viewport field by chunk name; false when
+    // the shown result has no such field. Used by the field selector and the screenshot scenario.
+    bool activeStudySolved() const {
+        return sel_ >= 0 && sel_ < (int)studies_.size() && studies_[sel_].hasResult;
+    }
+    bool showResultField(AppState& st, const std::string& chunk);
 
     // Material lookup (singleton: built-in engine/sim/materials.json + user custom_materials.json).
     struct Material {
@@ -657,6 +667,11 @@ private:
     std::string probingStudyId_;
     uint64_t probeMeshGeneration_ = 0;
     bool probePressed_ = false;
+    struct ResultExtreme {
+        bool present = false;
+        std::array<float, 3> position{}, displacement{};
+        std::string text;
+    } extreme_;
     // Results step with no result: spinner while this study runs, else emptyState "Run <type>"
     // (or blockedState + "Go to <step>") — sim_manager_results.cpp.
     void drawResultsEmpty(AppState& st, Study& s);
@@ -1037,6 +1052,9 @@ private:
     bool modelBbox(AppState& st, float lo[3], float hi[3]) const;
     // Draw the results block for the multiphysics kinds (tables + line plots, no overlay).
     void drawAdvancedResults(AppState& st, Study& s);
+    void showSolvedField(AppState& st, Study& s, const nlohmann::json& res, const char* field,
+                         bool uiActive);
+    void drawViewportCard(AppState& st, Study& s);  // field/mode selector + display toggles
     // One "Provenance: <coupling> — <domain>/<tool>" line when a result carries a
     // simhandoff envelope (study provenance display).
     static void drawProvenance(const nlohmann::json& result);

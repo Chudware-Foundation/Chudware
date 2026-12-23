@@ -561,6 +561,30 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
                 if (ls.has_scalar) c.floats(ls.scalar, total_pts);
                 mesh.lines.push_back(std::move(ls));
             }
+        } else if (fcc("SEGS")) {
+            SegmentSet set;
+            set.body_id = c.u32();
+            set.name = c.str();
+            const uint32_t n = c.u32();
+            const uint64_t elements = uint64_t(n) * 2;
+            if (!c.ok || elements * sizeof(uint32_t) != c.remaining() ||
+                !c.arrayFits<uint32_t>(elements) ||
+                elements > uint64_t(std::numeric_limits<int>::max())) {
+                err = "invalid SEGS payload length";
+                return false;
+            }
+            if (!thumbnail) {
+                const auto body = std::find_if(mesh.bodies.begin(), mesh.bodies.end(),
+                    [&](const BodyMesh& b) { return b.body_id == set.body_id; });
+                c.uints(set.pairs, elements);
+                if (body == mesh.bodies.end() ||
+                    std::any_of(set.pairs.begin(), set.pairs.end(),
+                                [&](uint32_t v) { return v >= body->n_verts; })) {
+                    err = "invalid SEGS vertex index";
+                    return false;
+                }
+                mesh.segments.push_back(std::move(set));
+            }
         }
         // else: unknown fourcc — fall through and skip by payload_len below.
 
@@ -645,6 +669,20 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
 } catch (const std::length_error&) {
     err = "mesh too large";
     return false;
+}
+
+int displacementFor(const DocMesh& mesh, uint32_t body_id, const ScalarField* field) {
+    size_t scalars = 0, shapes = 0, at = 0;
+    for (const auto& s : mesh.scalars) {
+        if (s.body_id != body_id) continue;
+        if (&s == field) at = scalars;
+        ++scalars;
+    }
+    for (const auto& d : mesh.displacements) shapes += d.body_id == body_id;
+    if (scalars != shapes) at = 0;
+    for (size_t i = 0; i < mesh.displacements.size(); ++i)
+        if (mesh.displacements[i].body_id == body_id && at-- == 0) return static_cast<int>(i);
+    return -1;
 }
 
 bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {

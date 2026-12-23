@@ -378,10 +378,14 @@ void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
 }
 
 // Both ways a mesh can be a different part from the CAD model it stands for.
-void warn_mesh_shape(json& out, const MeshQualityFacts& quality) {
+void warn_mesh_shape(json& out, const MeshQualityFacts& quality, bool thermal = false) {
     warn_closed_gap(out, quality);
-    const std::string text = chudware::sim::cad_departure_warning(quality.departure);
+    const std::string text = thermal
+        ? chudware::sim::cad_departure_warning(quality.departure, "temperatures and heat flow there belong")
+        : chudware::sim::cad_departure_warning(quality.departure);
     if (text.empty()) return;
+    if (out.contains("mesh_quality") && out["mesh_quality"].contains("shape"))
+        out["mesh_quality"]["shape"]["warning"] = text;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
     out["warnings"].push_back(text);
 }
@@ -4102,6 +4106,20 @@ static nlohmann::json fea_run_static_impl(
                     {"error", "fea_static: study.contact needs finite max_gap_mm > 0 "
                               "(mm), penalty_scale > 0, and max_iterations in 1..500"}};
             contact_solver_opts.max_iterations = static_cast<int>(iters);
+            // Contact here has no friction. A setting this solve does not read is named in the
+            // result, so nobody takes the answer for one that used it.
+            for (const auto& item : c.items()) {
+                static const std::set<std::string> kRead = {
+                    "enabled", "max_gap_mm", "penalty_scale", "max_iterations", "closed_fit",
+                    "closed_fit_gap_mm", "interface_size_mm"};
+                if (kRead.count(item.key()) || item.value().is_null()) continue;
+                const bool friction = item.key().find("friction") != std::string::npos ||
+                                      item.key() == "mu";
+                notes.push_back("study.contact." + item.key() + " was NOT used" +
+                                (friction ? ": contact is solved without friction, so touching "
+                                            "faces slide freely"
+                                          : ": this solve has no such setting"));
+            }
             if (c.contains("closed_fit") && !c["closed_fit"].is_boolean())
                 return json{{"ok", false}, {"error", "fea_static: contact.closed_fit must be boolean"}};
             contact_opts.closed_fit = c.value("closed_fit", true);
@@ -5737,9 +5755,14 @@ static nlohmann::json fea_run_static_impl(
         out["provenance"]["material_mode"] = per_body_material ? "per_body" : "single";
         out["material"] = material_packet;
         out["material"]["interface_stiffness_rule"] = "softer_body_E";
-        out["material_id"] = per_body_material
+        out["material_id"] = !element_materials.materials.empty()
             ? json(element_materials.elem_material)
             : json(std::vector<uint16_t>(static_cast<size_t>(r.n_elems), 0));
+        // The yield strength the solve used for each material_id.
+        json yields = json::array();
+        for (const auto& m : element_materials.materials) yields.push_back(m.yield_mpa);
+        if (yields.empty()) yields.push_back(yield_mpa);
+        out["material_yield_mpa"] = std::move(yields);
         out["element_von_mises"] = r.element_von_mises;
         out["factor_of_safety"] = r.factor_of_safety;
         out["element_factor_of_safety"] = r.element_factor_of_safety;
@@ -6045,6 +6068,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     notes.push_back(nodes_per_elem == 10 ? "modal uses 2nd-order (tet10) elements"
                                          : "modal uses 1st-order (tet4) elements");
+    if (study.contains("loads") && study["loads"].is_array() && !study["loads"].empty())
+        notes.push_back("study.loads were NOT used: preload does not change the frequencies here");
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
     // Governor admission: 2x the calibrated static peak (K + M plus eigensolver
@@ -7169,11 +7194,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 if (cad_area > 0.0) {
                     const double mesh_area = chudware::sim::thermal_boundary_area(
                         points, tets, nodes_per_elem, ids, exterior_face_ids);
-                    const std::string label =
-                        "load " + std::to_string(i) +
-                        (faces.contains("selector") && faces["selector"].is_string()
-                             ? " (" + faces["selector"].get<std::string>() + ")"
-                             : std::string());
+                    const std::string selector =
+                        faces.contains("selector") && faces["selector"].is_string()
+                            ? " (" + faces["selector"].get<std::string>() + ")"
+                            : std::string();
+                    const std::string label = "load " + std::to_string(i) + selector;
                     if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
                         return json{{"ok", false},
                                     {"error", "fea_thermal: " + label +
@@ -7202,10 +7227,12 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                    area_scale >= 1.0 / kAreaRescaleReliableMax;
                         if (reliable)
                             load_warnings.push_back(
-                                label + ": the mesh covers " + pct +
-                                " of the CAD face area, so " + what + " was scaled x" +
-                                scale + " to apply the CAD total (mesh_quality.load_area); "
-                                "a smaller mesh_size_mm meshes the face more faithfully");
+                                "Load " + std::to_string(i) + selector +
+                                ": the mesh covers " + std::string(pct, std::strlen(pct) - 1) +
+                                " % of the CAD face, so the " +
+                                (type == "flux" ? "heat flow" : "heat transfer coefficient") +
+                                " was scaled by " + scale + " to keep the total. A smaller "
+                                "element size follows the face more closely.");
                         else
                             unreliable_warnings.push_back(
                                 "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
@@ -7442,7 +7469,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-        detail::warn_mesh_shape(out, mesh_quality);
+        detail::warn_mesh_shape(out, mesh_quality, true);
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7521,7 +7548,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
-    detail::warn_mesh_shape(out, mesh_quality);
+    detail::warn_mesh_shape(out, mesh_quality, true);
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";

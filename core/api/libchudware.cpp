@@ -280,34 +280,46 @@ const json& field_or_empty(const json& obj, const char* key) {
     return it == obj.end() ? empty : *it;
 }
 
-// Arrays can be flat or nested. A preview of the first vibration mode needs
-// only one node field, even when the solver has returned many modes.
+// Arrays can be flat or nested.
 template <typename T>
-std::vector<T> flat_values(const json& j, size_t limit = std::numeric_limits<size_t>::max()) {
+std::vector<T> flat_values(const json& j) {
     std::vector<T> v;
-    if (!j.is_array() || !limit) return v;
+    if (!j.is_array()) return v;
     size_t count = j.size();
     if (!j.empty() && j.front().is_array()) {
         count = 0;
-        for (const auto& row : j) {
-            count += std::min(limit - count, row.is_array() ? row.size() : size_t{1});
-            if (count == limit) break;
-        }
+        for (const auto& row : j) count += row.is_array() ? row.size() : size_t{1};
     }
-    v.reserve(std::min(count, limit));
+    v.reserve(count);
     for (const auto& x : j) {
-        if (x.is_array()) {
-            for (const auto& c : x) {
-                v.push_back(c.get<T>());
-                if (v.size() == limit) return v;
-            }
-        } else {
+        if (x.is_array())
+            for (const auto& c : x) v.push_back(c.get<T>());
+        else
             v.push_back(x.get<T>());
-            if (v.size() == limit) break;
-        }
     }
     return v;
 }
+
+#ifdef CHUDWARE_WITH_POLYMESH
+// Package the display overlay of a finished STEP-backed study: recover the exact mesh the
+// solver used (same content and options key; modal and buckling take tet10 unless told otherwise)
+// and let `build` draw on it. Without an overlay the solver notes say why; the result stands.
+template <typename Build>
+void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build build) {
+    if (!res.value("ok", false) || !study.contains("step_path") || !study["step_path"].is_string())
+        return;
+    const std::string step_path = study["step_path"].get<std::string>();
+    if (!std::filesystem::exists(std::filesystem::u8path(step_path))) return;
+    auto options = chudware::sim::mesh_options_from_study(study);
+    if (eigenmodes) options.order = study.value("mesh_order", 2);
+    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
+    std::string why = "the mesh could not be read again (" + mesh->error + ")", uri;
+    if (mesh->ok) uri = build(*mesh, step_path, why);
+    if (!uri.empty()) res["overlay_aicm"] = uri;
+    if (uri.empty()) res["solver_notes"].push_back(chudware::sim::overlay_note(why));
+    else if (!why.empty()) res["solver_notes"].push_back(why);
+}
+#endif
 
 // Hex-encode a byte blob (lowercase) for the chunk-bytes diagnostic handlers.
 std::string to_hex(const std::vector<uint8_t>& b) {
@@ -2285,7 +2297,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     std::string ov =
                         chudware::sim::static_overlay(step_path, mesh->points, mesh->tets,
                                                      mesh->nodes_per_elem, vm, dm, dv,
-                                                     p1, p3, ms, yield_mpa, summary, why);
+                                                     p1, p3, ms,
+                                                     chudware::sim::node_yield_mpa(
+                                                         res, mesh->tets, mesh->nodes_per_elem,
+                                                         mesh->points.size() / 3, yield_mpa),
+                                                     summary, why);
                     if (!ov.empty()) res["overlay_aicm"] = ov;
                     else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
                 }
@@ -2323,6 +2339,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // study "vtu_path" carrying the final temperature field.
             const json& study = field_or_empty(params, "study");
             json res = chudware::sim::fea_run_thermal(study);
+            attach_study_overlay(study, res, false, [&](const auto& mesh, const std::string&,
+                                                    std::string& why) {
+                return chudware::sim::thermal_overlay(
+                    mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "temperature")),
+                    flat_values<double>(field_or_empty(res, "envelope_max")), why);
+            });
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_modal") {
@@ -2333,50 +2356,14 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             const json& study = field_or_empty(params, "study");
             int n_modes = params.value("n_modes", 6);
             json res = chudware::sim::fea_run_modal(study, n_modes);
-            // P55b: when the study carries a STEP path, ALSO package a display overlay
-            // for mode 0 (best-effort — mirrors the Python worker _modal_overlay_path;
-            // an overlay failure NEVER fails the solve). Existing fields are untouched.
-            if (res.value("ok", false) && study.contains("step_path") &&
-                study["step_path"].is_string()) {
-                const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
-                    res.contains("mode_shapes") &&
-                    res["mode_shapes"].is_array() && !res["mode_shapes"].empty() &&
-                    res.contains("freqs_hz") && res["freqs_hz"].is_array() &&
-                    !res["freqs_hz"].empty()) {
-                    // fea_run_modal defaults STEP studies to tet10. Recover the same
-                    // content/options-keyed mesh rather than reinterpreting it as tet4.
-                    auto options = chudware::sim::mesh_options_from_study(study);
-                    options.order = study.value("mesh_order", 2);
-                    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-                    if (!mesh->ok) {
-                        res["solver_notes"].push_back(chudware::sim::overlay_note(
-                            "the mesh could not be read again (" + mesh->error + ")"));
-                        return emit(std::move(res), out_json, 0);
-                    }
-
-                    // mode_shapes is serialized as one flat [mode][node][xyz] array.
-                    // Extract exactly the first mode; indexing the JSON array first
-                    // produces a scalar and silently yielded an empty overlay.
-                    const int n_nodes = res.value("n_nodes", 0);
-                    const size_t mode_size =
-                        n_nodes > 0 ? static_cast<size_t>(n_nodes) * 3u : 0u;
-                    const auto mode0 = flat_values<double>(res["mode_shapes"], mode_size);
-                    const double freq = res["freqs_hz"][0].get<double>();
-                    if (mode_size > 0 && mode0.size() == mode_size && std::isfinite(freq) &&
-                        std::all_of(mode0.begin(), mode0.end(),
-                                    [](double value) { return std::isfinite(value); })) {
-                        std::string why;
-                        std::string ov = chudware::sim::modal_overlay(
-                            step_path, mesh->points, mesh->tets, mesh->nodes_per_elem, mode0, freq, why);
-                        if (!ov.empty()) res["overlay_aicm"] = ov;
-                        else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
-                    } else {
-                        res["solver_notes"].push_back(chudware::sim::overlay_note(
-                            "the first mode shape is incomplete or holds invalid values"));
-                    }
-                }
-            }
+            // P55b: when the study carries a STEP path, ALSO package a display overlay of the
+            // mode shapes (best-effort; an overlay failure NEVER fails the solve).
+            attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
+                                                    std::string& why) {
+                return chudware::sim::modal_overlay(
+                    step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why);
+            });
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_buckling") {
@@ -2398,9 +2385,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
             const json& study = field_or_empty(params, "study");
-            return emit(chudware::sim::fea_run_buckling(
-                            study, params.value("n_modes", 4),
-                            params.value("max_load_factor", 1e4)), out_json, 0);
+            json res = chudware::sim::fea_run_buckling(
+                study, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
+            attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
+                                                    std::string& why) {
+                return chudware::sim::modal_overlay(
+                    step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
+                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why,
+                    "buckling_mode");
+            });
+            return emit(std::move(res), out_json, 0);
         }
         if (m == "aicm_scalar_chunk") {
             // DIAGNOSTIC (byte-contract proof): return the SCLR chunk bytes (hex) for a
@@ -2462,13 +2456,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             std::string why;
             std::string ov =
                 chudware::sim::static_overlay(step_path, pts, tets, npe, vm, dm, dv, p1, p3,
-                                           ms, yield_mpa, summary, why);
+                                           ms, {yield_mpa}, summary, why);
             if (ov.empty()) return emit_error("sim_static_overlay: " + why, out_json);
             return emit(json{{"overlay_aicm", ov}}, out_json, 0);
         }
         if (m == "sim_modal_overlay") {
-            // P55b: package a single-mode modal overlay AICM.
-            // {step_path, points[n*3], mode_shape[n*3], freq_hz?} -> {overlay_aicm}.
+            // P55b: package a modal overlay AICM of one or more mode shapes.
+            // {step_path, points[n*3], mode_shape[modes*n*3], freq_hz?} -> {overlay_aicm}.
             const std::string step_path = params.value("step_path", std::string());
             std::vector<double> pts = flat_values<double>(field_or_empty(params, "points"));
             std::vector<int> tets = flat_values<int>(field_or_empty(params, "tets"));

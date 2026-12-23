@@ -451,7 +451,8 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
         {"fixtures", json::array({faces(0)})},
         {"loads", json::array({json{{"faces", faces(30.05)}, {"type", "force"},
                                     {"vector", {0, 0, -4000}}}})},
-        {"contact", {{"max_gap_mm", 0.1}, {"penalty_scale", 0.5}, {"max_iterations", 50}}},
+        {"contact", {{"max_gap_mm", 0.1}, {"penalty_scale", 0.5}, {"max_iterations", 50},
+                     {"friction", 0.3}}},
         {"interfaces", {{"bonded", {{1, 2}}}, {"contact", {{2, 3}}}, {"default", "free"}}}};
     auto packet = chudware::sim::fea_run_static(study);
     INFO(packet.dump());
@@ -461,6 +462,8 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["a"] == 1);
     CHECK(packet["contact"]["interfaces"]["contact"][0]["b"] == 3);
     CHECK(packet["contact"]["penalty_scale"] == 0.5);
+    // The solve has no friction, so a friction value is reported as not used.
+    CHECK(packet["solver_notes"].dump().find("study.contact.friction was NOT used") != std::string::npos);
     CHECK(packet["contact"]["load_path"]["fraction"].get<double>() > 0.95);
     study["loads"][0]["vector"] = {0, 0, 4000};
     auto lifted = chudware::sim::fea_run_static(study);

@@ -85,7 +85,8 @@ def _resolve_ref(name: str, value: dict, attached: dict) -> dict:
     return {
         "raw": raw,
         "unit": unit,
-        "text": _fmt(raw, unit, rnd),
+        # The engine holds a static factor of safety at 15.
+        "text": "15 or more" if key.startswith("min_fos") and raw == 15 else _fmt(raw, unit, rnd),
         "ref": {"tool": tool or (entry.get("tool") if isinstance(entry, dict) else None),
                 "key": key, "result": result_id},
     }

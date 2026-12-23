@@ -117,8 +117,8 @@ def _rows(data, prefix="", depth=0):
             if value and len(value) <= 12 and all(not isinstance(v, (list, dict)) for v in value):
                 yield name, value
         else:
-            if key.startswith("min_fos") and _number(value) and value == 15:
-                value = "15+ (display cap)"
+            if key.startswith(("min_fos", "factor_of_safety")) and _number(value) and value == 15:
+                value = "15 or more"
             yield name, value
 
 

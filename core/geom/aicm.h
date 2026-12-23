@@ -186,6 +186,10 @@ std::vector<uint8_t> lines_chunk(const std::string& name,
                                  const std::vector<std::vector<float>>& polylines,
                                  const std::vector<std::vector<float>>* scalars = nullptr);
 
+// SEGS payload: u32 body_id · str name · u32 n · u32[2*n] vertex indices of the BODY.
+std::vector<uint8_t> segments_chunk(uint32_t body_id, const std::string& name,
+                                    const std::vector<uint32_t>& pairs);
+
 // --- Instanced bodies (contracts/mesh_format.md §6) ---
 // Each returns a complete length-prefixed chunk, to append to an AICM stream whose header
 // chunk_count the caller maintains.
