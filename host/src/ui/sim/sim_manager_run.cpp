@@ -1894,8 +1894,9 @@ void SimManager::drainSimClientJob(AppState &st) {
         if (!finiteNumber(s.resultSummary, "max_von_mises_mpa", vm) ||
             vm <= 0.0 ||
             !finiteNumber(s.resultSummary, "max_disp_mm", disp) ||
-            disp <= 0.0 || !finiteNumber(s.resultSummary, "min_fos", fos) ||
-            fos <= 0.0) {
+            disp <= 0.0 ||
+            (draftNote(s).empty() &&
+             (!finiteNumber(s.resultSummary, "min_fos", fos) || fos <= 0.0))) {
           rejectResult(
               "static solver returned zero or non-finite response fields");
           return;
@@ -1939,10 +1940,11 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(sm.value("max_von_mises_mpa", 0.0), "MPa", 3) +
                     " \xc2\xb7 max displacement " +
                     kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
-                    " \xc2\xb7 min FoS " +
+                    (!draftNote(s).empty() ? std::string(" \xc2\xb7 coarse mesh, no safety factor")
+                     : " \xc2\xb7 min FoS " +
                     (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
                          ? std::string("15 or more")
-                         : kit::fmtValue(sm.value("min_fos", 0.0), 3));
+                         : kit::fmtValue(sm.value("min_fos", 0.0), 3)));
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
@@ -1960,7 +1962,10 @@ void SimManager::drainSimClientJob(AppState &st) {
       bool adaptUnproven = false;
       switch (s.type) {
       case StudyType::Static:
-        if (!s.adaptEnabled) {
+        if (!draftNote(s).empty()) {
+          adaptUnproven = true;
+          st.status = "Solved on a coarse mesh: no safety factor";
+        } else if (!s.adaptEnabled) {
           st.status = "Static FEA complete";
         } else if (s.adaptEtaTargetMet) {
           st.status = "Adaptive static FEA complete (error target met)";

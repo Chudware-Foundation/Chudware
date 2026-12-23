@@ -104,6 +104,7 @@ def fea_static(result: dict, result_id: str = "fea1", ts: str | None = None) -> 
         "max_disp_mm": _first(r, "max_disp_mm", "max_displacement_mm", "max_disp"),
         "yield_strength_mpa": _first(r, "yield_strength_mpa", "yield_mpa"),
         "margin": _first(r, "margin", "margin_of_safety"),
+        "draft": _first(r, "draft"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     return attach(result_id, "run_fea_static", payload, ts)

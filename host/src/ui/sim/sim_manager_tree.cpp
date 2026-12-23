@@ -48,6 +48,13 @@ StudyStatusView studyStatusView(const Study &s, bool running, const std::string 
     }
     return v;
   }
+  if (const std::string draft = draftNote(s); s.hasResult && !draft.empty()) {
+    v.status = kit::Status::Retry;
+    v.chip = "Coarse mesh";
+    v.tone = kit::Tone::Warn;
+    v.tip = draft;
+    return v;
+  }
   if (s.hasResult || s.motionHasResult) {
     v.status = kit::Status::Done;
     v.chip = "Solved";

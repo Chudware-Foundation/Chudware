@@ -236,16 +236,12 @@ def test_steel_pin_in_bronze_bore_uses_each_bodys_yield(tools, tmp_path):
     bore_result = summaries[str(bore)]
     pin_result = summaries[str(pin)]
     bore_stress = bore_result["max_von_mises_mpa"]
-    # Stay below the reporting cap: the assertion must discriminate bronze yield
-    # from incorrectly using the steel pin's yield everywhere.
-    assert bore_stress > bronze["yield_mpa"] / 15.0, bore_result
-    assert bore_result["min_fos"] == pytest.approx(
-        bronze["yield_mpa"] / bore_stress, rel=1e-5)
+    assert bore_stress > 0.0 and pin_result["max_von_mises_mpa"] > 0.0, summaries
     steel_yield = material["per_body"][str(pin)]["yield_mpa"]
     assert steel_yield != bronze["yield_mpa"]
-    assert bore_result["min_fos"] != pytest.approx(steel_yield / bore_stress, rel=0.01)
-    assert out["summary"]["min_fos"] == pytest.approx(
-        min(bore_result["min_fos"], pin_result["min_fos"]), abs=5e-5)
+    # Linear elements read contact stress far too low, so no safety factor is given.
+    assert "not for a safety factor" in out["summary"]["draft"], out["summary"]
+    assert "min_fos" not in out["summary"] and "min_fos" not in bore_result, out["summary"]
     from xml.etree import ElementTree
     grid = ElementTree.parse(out["vtu_path"])
     material_cells = grid.find(".//CellData/DataArray[@Name='material_id']")
@@ -833,7 +829,7 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert out.get("ok"), out.get("error")
 
     joint = out["bolts"]
-    assert joint["verdict"] == "pass", joint
+    assert joint["verdict"] == "draft", joint  # linear elements: no pass from this mesh
     result, face = joint["bolts"][0], joint["clamped_faces"][0]
     preload = picked["data"]["fea_bolt"]["preload_n"]
     assert abs(result["preload_n"] - preload) < 1e-3 * preload, result

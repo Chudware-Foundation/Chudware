@@ -708,10 +708,12 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     // fixture's plate envelope and axial extent; radius, clearance, curvature
     // and sub-mm delivery stay unchanged. CHUDWARE_FEA_SOLVER=ldlt replays it on Linux.
     const bool compact = scalar_direct && !limited;
-    const double plate_x = compact ? 22.0 : 30.0;
+    // The reduced plate is symmetric about the bore, so its load is centred over the pin: a
+    // load beside the pin's axis turns the plate, and that study is refused.
+    const double plate_x = compact ? 24.0 : 30.0;
     const double wall = compact ? 1.0 : 6.0, plate_z = compact ? 16.0 : 24.0;
     const double bore_r = 6.35, pin_r = 6.0;  // 0.35 mm radial clearance
-    const double bore_x = compact ? 8.0 : 9.0, bore_z = plate_z / 2.0;
+    const double bore_x = compact ? 12.0 : 9.0, bore_z = plate_z / 2.0;
     TopoDS_Shape plate =
         BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), plate_x, wall, plate_z).Shape();
     const TopoDS_Shape bore =
@@ -737,7 +739,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     builder.MakeCompound(assembly);
     builder.Add(assembly, plate);
     builder.Add(assembly, pin);
-    const std::string step = write_step(assembly, "contact_bore");
+    const std::string step = write_step(assembly, compact ? "contact_bore_reduced" : "contact_bore");
 
     // Fixture: both flat ends of the pin (a disc grid inside r = pin_r, so every
     // point lands on the face and not past its rim).

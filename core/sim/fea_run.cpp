@@ -3717,6 +3717,39 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
 
 }  // namespace
 
+// Linear tetrahedra read contact stress far too low (half, beside a 12 mm radius pin), so such a
+// result carries no safety factor. docs/simulation/SOLVER_VERIFICATION.md has the cases.
+constexpr const char* kLinearContactDraft =
+    "Coarse mesh: use it to try out the setup, not for a safety factor. Linear elements read "
+    "contact stress far too low. Set Element order to Quadratic and solve again.";
+
+static void mark_linear_contact(nlohmann::json& out) {
+    using nlohmann::json;
+    json& summary = out["summary"];
+    summary["draft"] = kLinearContactDraft;
+    for (const char* key : {"min_fos", "min_fos_raw", "min_fos_tresca", "min_fos_rankine"})
+        summary.erase(key);
+    for (const char* list : {"reduction_masked_keys", "reduction_unmasked_keys"}) {
+        if (!summary.contains(list)) continue;
+        json kept = json::array();
+        for (const auto& key : summary[list])
+            if (key.get<std::string>().rfind("min_fos", 0) != 0) kept.push_back(key);
+        summary[list] = std::move(kept);
+    }
+    for (const char* key : {"factor_of_safety", "element_factor_of_safety", "low_fos_regions"})
+        out.erase(key);
+    if (out.contains("hot_spots"))
+        for (auto& spot : out["hot_spots"]) spot.erase("factor_of_safety");
+    if (out.contains("material") && out["material"].contains("body_summary"))
+        for (auto& body : out["material"]["body_summary"]) body.erase("min_fos");
+    if (out.contains("bolts") && out["bolts"].is_object() && out["bolts"]["verdict"] == "pass") {
+        out["bolts"]["verdict"] = "draft";
+        out["bolts"]["headline"] = kLinearContactDraft;
+    }
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    out["warnings"].insert(out["warnings"].begin(), kLinearContactDraft);
+}
+
 static nlohmann::json fea_run_static_impl(
     const nlohmann::json& study, const SimCancelToken& inherited_token) {
     SimJobScope job(study, inherited_token);
@@ -5912,7 +5945,7 @@ static nlohmann::json fea_run_static_impl(
                 "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, so the peak "
                 "stress there keeps rising with a finer mesh and neither it nor the factor of "
                 "safety from it is a real figure. %.4g mm away from those edges the peak is %.4g "
-                "MPa. Movement and contact forces are not affected. A real edge is rounded: model "
+                "MPa. A real edge is rounded: model "
                 "its radius to judge the stress there, or a closer fit to stop the part tilting",
                 100.0 * fraction, away, peak);
             if (!out.contains("warnings") || !out["warnings"].is_array())
@@ -6097,6 +6130,7 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(plastic_report.plastic_fraction) +
             ") says how much of the part is involved.");
     }
+    if (contact_enabled && nodes_per_elem == 4) mark_linear_contact(out);
     {
         std::string vtu_path, vtu_error;
         if (!detail::write_result_vtu(study, points, tets, nodes_per_elem, out,

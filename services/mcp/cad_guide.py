@@ -225,6 +225,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
+  mesh_order=1 (default) is for trying out the setup: summary.draft and no safety factor.
+  Solve with mesh_order=2 before judging a part.
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
   as a mechanism, and so is a part that can slide or turn: contact.load_path.
   unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part

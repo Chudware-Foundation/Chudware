@@ -1863,6 +1863,13 @@ TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is 
     CHECK(packet["summary"]["max_von_mises_away_from_contact_edges_mpa"].get<double>() <
           packet["summary"]["max_von_mises_raw_mpa"].get<double>());
     CHECK(packet["warnings"].dump().find("contact_edge_peak") != std::string::npos);
+    // Linear elements read contact stress far too low: no safety factor anywhere in the reply.
+    CHECK(packet["summary"]["draft"].get<std::string>().find("not for a safety factor") != std::string::npos);
+    CHECK(packet["warnings"][0] == packet["summary"]["draft"]);
+    for (const char* key : {"min_fos", "min_fos_raw", "min_fos_tresca", "min_fos_rankine"})
+        CHECK_FALSE(packet["summary"].contains(key));
+    for (const char* key : {"factor_of_safety", "element_factor_of_safety", "low_fos_regions"})
+        CHECK_FALSE(packet.contains(key));
 }
 #endif
 
@@ -2503,7 +2510,7 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
           doctest::Approx(20000).epsilon(1e-3));
     CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
-    CHECK(out["bolts"]["verdict"] == "pass");
+    CHECK(out["bolts"]["verdict"] == "draft");  // linear elements: never a pass
     // Shigley Eq. 8-20 for 40 mm of steel under an M10 head (d_w = 1.5 d): 2.6e6 N/mm.
     const double t = 40.0, d = 10.0, c = 0.5774;
     const double cone = c * M_PI * kE * d /
@@ -2533,7 +2540,7 @@ TEST_CASE("bolts: a pull is shared between the bolt and the joint") {
     CHECK(face["friction_needed_n"].get<double>() < 0.01 * 8000);  // a straight pull slides nothing
     CHECK(out["reactions"]["applied_force_n"][2].get<double>() == doctest::Approx(8000).epsilon(1e-6));
     CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
-    CHECK(out["bolts"]["verdict"] == "pass");
+    CHECK(out["bolts"]["verdict"] == "draft");
 
     // Past the preload the joint is open and the bolt takes the lot, whatever was assumed.
     out = rings.run(0, 30000);
@@ -2554,7 +2561,7 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
     // Friction carries what the bolt shank does not.
     CHECK(face["friction_needed_n"].get<double>() + held["bolts"]["bolts"][0]["side_force_n"].get<double>() >
           1400.0);
-    CHECK(held["bolts"]["verdict"] == "pass");
+    CHECK(held["bolts"]["verdict"] == "draft");
     auto slid = rings.run(6000, 0);
     REQUIRE(slid["ok"] == true);
     CHECK(slid["bolts"]["clamped_faces"][0]["slip_safety_factor"].get<double>() < 1.0);
