@@ -1093,7 +1093,8 @@ json solve(const json& study, const SimCancelToken& token) {
         "Small strain, ten-node tetrahedra. Only plies with fracture_n_mm soften. "
         "Separation is limited to declared interfaces. below_checked_limits is not a pass: see "
         "not_checked. Stress at clamped edges, free edges and load edges rises without limit as the mesh "
-        "is refined. Check refinement, load steps and material calibration.";
+        "is refined. Parts longer than about 200 times their thickness may be refused, because rounding spoils "
+        "the solve. Check refinement, load steps and material calibration.";
     check_finite(out);
     return out;
 }

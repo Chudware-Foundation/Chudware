@@ -1323,14 +1323,12 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
       valid = elastic(material["default"]) && valid;
   }
   if (oldCarbon) {
-    blocker = "These are the old carbon fiber values, which hold only along the fibers. Pick another "
-              "material, or change the yield strength slightly if yours is equally strong in every direction.";
+    blocker = "Old carbon fiber values, true only along fibers. Pick another material or change the yield.";
     return false;
   }
   if (!valid) {
     blocker = library && !(library->E_mpa > 0.0) && material.empty()
-                  ? "This material has no single stiffness or strength (a laminate depends on its "
-                    "ply angles). Pick another material or define native properties."
+                  ? "This material's strength depends on its layup. Pick another or ask Chat for a layup check."
                   : "Define positive modulus and Poisson ratio between -1 and 0.5.";
     return false;
   }

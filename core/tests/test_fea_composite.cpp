@@ -370,7 +370,8 @@ TEST_CASE("A very thin plate solves the same at any load size") {
           Approx(100 * 1e6 / 3 / (130000 * 20 * .125 / 12)).epsilon(.01));
     CHECK(r["solution_error"].get<double>() > 1e-4);
     CHECK(warned(r));
-    // Length/thickness 500 at 1e8 is out of reach, and says so.
+    // Length/thickness 500 at 1e8 is out of reach, and says so. Every result warns of that limit.
+    CHECK(r["limitations"].get<std::string>().find("200 times their thickness may be refused") != std::string::npos);
     s["interfaces"][0]["K_n_mm3"] = 1e8;
     for (auto& ply : s["plies"]) ply["thickness_mm"] = .1;
     const auto refused = fea_run_composite(s);
