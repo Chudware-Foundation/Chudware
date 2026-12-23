@@ -217,6 +217,10 @@ def test_temporary_files_go_to_a_folder_only_the_user_can_open(tmp_path, monkeyp
 
     assert use(shared) == own
     assert use(own) == own            # a child process stays in it
+    import fcntl
+    with pytest.raises(BlockingIOError):  # the system's cleaner takes this lock first
+        fd = os.open(own, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     own.rmdir()
     own.symlink_to(tmp_path)          # someone else was first
     other = use(shared)
