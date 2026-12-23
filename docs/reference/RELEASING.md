@@ -172,7 +172,7 @@ configured maintainer procedure, not a claim that public installers are availabl
    Linux and Windows builds succeed. The publish job first waits for `linux-gate`
    and `windows-gate` on the tagged commit (`packaging/release_gates.py`): it waits
    up to two hours while one is still running, stops if neither a run of it passed
-   nor one is running, and goes ahead with a warning if the gate was never started.
+   nor one is running, and fails as well if the gate was never started.
    If a gate failed for a reason unrelated to the release, re-run that gate and then
    the `release` run's failed jobs; only `publish` runs again. When the builds are good
    and the release cannot wait for a fix, run `release.yml` by hand with the tag and
