@@ -990,6 +990,10 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
         // The interface facts to quote differ with the criterion: a clearance has a
         // number to compare against, two touching faces do not (printing
         // "clearance 0 mm" told a reader to resolve a gap that does not exist).
+        // Too few pairs says the mesh is too coarse for the patch, not how small the clearance
+        // is: a pin with 0.004 mm of play was told to use 0.016 mm. Halve the size and see.
+        resolution.required_interface_size_mm =
+            std::max(resolution.required_interface_size_mm, 0.5 * resolution.h_interface_mm);
         char interface_facts[288];
         if (criterion_is(resolution.criterion, kCriterionPatchArea))
             std::snprintf(interface_facts, sizeof(interface_facts),

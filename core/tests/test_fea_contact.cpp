@@ -1797,7 +1797,8 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     auto refusal = chudware::sim::fea_contact_resolution(resolved);
     chudware::sim::fea_contact_resolution_after_solve(refusal, 2, force, 0.1);
     CHECK_FALSE(refusal.resolved);
-    CHECK(refusal.required_interface_size_mm == doctest::Approx(4 * gap));
+    CHECK(refusal.required_interface_size_mm ==
+          doctest::Approx(std::max(4 * gap, 0.5 * refusal.h_interface_mm)));
 }
 
 TEST_CASE("contact: a clearance stays open unless closing it is asked for") {

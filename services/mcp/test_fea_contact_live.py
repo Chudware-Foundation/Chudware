@@ -339,11 +339,14 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     ]))
     assert built.get("ok"), built
 
-    def run(interface_size_mm, **fit):
-        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+    def solve(interface_size_mm, force=FORCE_N, **fit):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [force, 0.0, 0.0]},
             max_gap_mm=0.4, max_iterations=100, mesh_size_mm=4.0, min_size_mm=0.5,
             interface_size_mm=interface_size_mm, doc_id=doc, **fit)))
+
+    def run(interface_size_mm, **fit):
+        out = solve(interface_size_mm, **fit)
         assert out.get("ok"), json.dumps(out)
         return out
 
@@ -363,9 +366,45 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     # loaded end by geometry alone, plus the bending of the parts.
     assert min(moved) > 0.33, moved
     assert abs(moved[1] - moved[2]) < 0.1 * moved[2], moved
+    # From 1.2 mm down the clearance once read 0, and a steel pin then moved 0.25 to 0.96 mm.
+    steel = {size: solve(size, force=400.0, material="steel") for size in (1.5, 1.2, 1.0)}
+    for size, out in steel.items():
+        measured = out["contact"]["resolution"]
+        assert measured["gap_mm"] == pytest.approx(0.2, abs=0.002), (size, measured)
+        assert measured["gap_fallback_nodes"] == 0, (size, measured)
+    assert steel[1.5].get("ok"), json.dumps(steel[1.5])
+    assert 0.33 < steel[1.5]["summary"]["max_disp_mm"] < 0.47, steel[1.5]["summary"]
     closed = run(3.0, closed_fit=True)
     assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
     assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
+
+
+@pytest.mark.parametrize("order, mesh_mm", [(1, 1.0), (2, 3.0)])
+def test_a_plate_pulled_on_a_centred_pin_moves_by_the_clearance(tools, order, mesh_mm):
+    """0.05 mm of play all round. CalculiX moves the plate 0.009 mm once it bears."""
+    doc = json.loads(tools["new_part"](name="contact_live_centred_pin"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Plate", "at": [13.35, 0, 0],
+            "params": {"length": 51.4, "width": 6, "height": 24.7}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut",
+            "params": {"radius": 6.35, "height": 30, "axis": [0, 1, 0]}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "mode": "new",
+            "params": {"radius": 6.3, "height": 16, "axis": [0, 1, 0]}}},
+    ]))
+    assert built.get("ok"), built
+
+    def end(x, y):
+        return {"of": "face", "surf": "flat", "near": [x, y, 0], "count": 1}
+
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[end(0, -8), end(0, 8)], load={"face": end(39.05, 0), "force": [1000.0, 0, 0]},
+        material="steel", max_gap_mm=0.2, mesh_size_mm=mesh_mm, mesh_order=order, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["contact"]["resolution"]["gap_fallback_nodes"] == 0, out["contact"]["resolution"]
+    assert 0.05 < out["summary"]["max_disp_mm"] < 0.075, out["summary"]
 
 
 @pytest.mark.parametrize("mesh_mm", [6.0, 3.0])
