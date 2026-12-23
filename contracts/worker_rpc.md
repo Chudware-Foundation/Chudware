@@ -4456,6 +4456,24 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
 
+## Contact clearance stays open by default (2026-12-22)
+
+`closed_fit` now defaults to false (it was true), so the result no longer depends on whether
+the mesh happens to be coarser than the clearance. With `closed_fit:true` the rules of the
+closed-fit section above still apply, except that its pressure is no longer described as an
+upper bound: closing a clearance can put movement and peak stress far below the real ones.
+A fit that is tight at one end and loose at the other keeps every measured gap by default;
+with `closed_fit:true` only the gaps below the threshold close. A study that stores only
+`closed_fit_gap_mm` still closes gaps below it.
+
+A contact covered by fewer than 200 point pairs, of which less than half touch, adds a warning
+starting with `contact_coarse:` that names an `interface_size_mm`.
+
+`contact.edge_force_fraction` is the share of the contact force on sharp edges (60 degrees or
+more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
+`summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
+the peak outside a tenth of the square root of the candidate contact area from those edges.
+
 ## A project's own instructions (additive)
 
 `agent.project_notes_off` in the user's config.json lists the project folders whose instructions,

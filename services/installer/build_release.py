@@ -92,7 +92,9 @@ REQUIRED_WINDOWS_RUNTIME = (
 # The bundled Chromium (CEF), with its locales/ folder. Every payload must contain it except
 # the Microsoft Store's, which uses the system's WebView2 runtime (--no-bundled-browser).
 REQUIRED_WINDOWS_BROWSER = (
-    "chudware_cef_helper.exe",
+    # The application itself: with the browser, chudware.exe is CEF's sandbox launcher.
+    "chudware.dll",
+    "chudware_cef_helper.dll",
     "libcef.dll",
     "chrome_elf.dll",
     "icudtl.dat",
@@ -103,6 +105,7 @@ REQUIRED_WINDOWS_BROWSER = (
 )
 # What else a CEF build puts beside the program.
 OPTIONAL_WINDOWS_BROWSER = (
+    "chudware_cef_helper.exe",
     "d3dcompiler_47.dll",
     "dxcompiler.dll",
     "dxil.dll",

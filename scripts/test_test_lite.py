@@ -515,7 +515,7 @@ def test_named_suite_union_uses_unit_groups_without_budget_or_stamp(tmp_path, mo
         assert calls[2 * index] == (['ninja', '-C', build_dir, *targets], None, False)
         assert calls[2 * index + 1] == (['ctest', '--test-dir', build_dir, '-L',
                                        '^(sketch|infra)$', '--output-on-failure'], None, False)
-    pytest_prefix = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
+    pytest_prefix = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q', '-rfEs']
     assert calls[6:] == [
         (pytest_prefix + ['scripts/test_infra.py', 'scripts/test_sketch.py'], None, True),
         (pytest_prefix + ['services/alpha/test_one.py', 'services/alpha/test_two.py'], None, True),
@@ -735,7 +735,7 @@ def test_pytest_workers_only_when_xdist_can_help(monkeypatch, jobs, xdist, files
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', jobs)
     monkeypatch.setattr(lite, 'has_xdist', lambda: xdist)
     paths = [f'scripts/test_{index}.py' for index in range(files)]
-    expected = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
+    expected = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q', '-rfEs']
     if workers:
         expected += ['-n', str(workers), '--dist', 'loadfile']
     assert lite.pytest_command(paths) == [*expected, *paths]
@@ -769,7 +769,7 @@ def test_suites_and_changes_share_parallel_units(tmp_path, monkeypatch):
     monkeypatch.setattr(lite, 'has_xdist', lambda: True)
     selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('sketch',))
     pytests = {label: command for label, command, _ in lite.commands(selection) if label.startswith('pytest')}
-    prefix = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
+    prefix = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q', '-rfEs']
     assert pytests['pytest services/alpha'] == [
         *prefix, '-n', '2', '--dist', 'loadfile', 'services/alpha/test_one.py', 'services/alpha/test_two.py']
     # A unit of one file stays in-process.

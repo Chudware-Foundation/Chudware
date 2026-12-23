@@ -125,7 +125,7 @@ public:
 
     // Console capture — CHUDWARE_CEF_SHOT_CONSOLE=1 dumps page console to stderr so
     // a --cef-shot of a challenge page reveals why a widget (e.g. Cloudflare
-    // Turnstile) fails to initialise in the CEF single-process/OSR runtime.
+    // Turnstile) fails to initialise in the CEF OSR runtime.
     bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t level,
                           const CefString& message, const CefString& source,
                           int line) override {

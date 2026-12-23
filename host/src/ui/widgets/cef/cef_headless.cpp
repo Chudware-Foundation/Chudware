@@ -46,16 +46,12 @@ bool tenant_cell() {
 }
 
 // A per-site cookie jar for `profile_dir`, or the global context when empty. The
-// cache_path must live under CefSettings.root_cache_path (CEF 149) — callers pass
+// cache_path must live under CefSettings.root_cache_path — callers pass
 // a dir under cef_platform::cache_root(), the same convention CefWebView uses.
 //
-// MEMOISED per dir: several browsers now run concurrently (see the pool below) and
-// CEF is explicit that "when running in single-process mode there is only a single
-// render process ... all browsers created in single-process mode will share the
-// same request context ... the first request context passed into a CefBrowserHost
-// static factory method and all other request context objects will be ignored"
-// (include/cef_request_context.h). Handing out one context object per dir keeps
-// that identity stable instead of minting ignored duplicates per CreateBrowser.
+// MEMOISED per dir: several browsers run concurrently (see the pool below), and one
+// context object per dir keeps them on one cookie jar instead of opening it again for
+// every CreateBrowser.
 CefRefPtr<CefRequestContext> make_context(const std::string& profile_dir) {
     if (profile_dir.empty()) return CefRequestContext::GetGlobalContext();
     static std::map<std::string, CefRefPtr<CefRequestContext>> cache;
@@ -100,9 +96,8 @@ private:
 // CefRenderHandler (OSR requires one) but never touch the pixels — GetViewRect
 // just gives Blink a viewport so responsive/JS-gated content renders.
 // Windowless client for HTML extraction. Created once at about:blank and REUSED
-// across fetches via navigate() — creating/closing a fresh browser per fetch
-// SIGTRAPs on the 2nd create in single-process mode (Chromium can't spawn a 2nd
-// renderer; MEMORY cef-gpu-thread-sigtrap-nvidia). Seeding at about:blank also
+// across fetches via navigate(), which saves starting a browser and its renderer
+// process per fetch. Seeding at about:blank also
 // guarantees the render-process stealth injection is live before the first real
 // document loads. We implement CefRenderHandler (OSR needs one) but ignore paints.
 class FetchClient : public CefClient,
@@ -313,15 +308,10 @@ private:
 // be called on the main application thread ... and only if CefInitialize() is
 // called with a multi_threaded_message_loop value of false" (include/cef_app.h).
 // So exactly ONE thread may ever pump, and a fetch can NEVER be moved onto a
-// worker thread. Overlap therefore comes from N browsers sharing that one pump,
-// which CEF explicitly permits even in the --single-process mode cef_app.cpp
-// selects (include/cef_request_context.h: all such browsers simply share the
-// first request context, the rest being ignored — hence make_context's memo).
+// worker thread. Overlap therefore comes from N browsers sharing that one pump.
 //
-// Browsers are created once and NEVER closed until CefShutdown: closing the last
-// one tears the single-process renderer thread down and the next CreateBrowser
-// re-runs InitializeWtf in a fresh renderer thread → fatal CHECK (MEMORY
-// cef-gpu-thread-sigtrap-nvidia). The pool only ever grows, to a hard cap.
+// Browsers are created once and kept until CefShutdown: the pool only ever grows, to
+// a hard cap.
 //
 // Everything below is main-thread-only; no locking, by construction.
 // ---------------------------------------------------------------------------
@@ -955,7 +945,7 @@ int headless_import_cookies(const std::string& profile_dir,
 
 void shutdown_and_exit(int exit_code) {
     std::fflush(nullptr);
-    // Watchdog: if CefShutdown wedges (single-process teardown can), hard-exit so
+    // Watchdog: if CefShutdown wedges, hard-exit so
     // the CLI never hangs. Detached so it survives the shutdown() call below.
     std::thread([exit_code] {
         std::this_thread::sleep_for(std::chrono::seconds(5));
