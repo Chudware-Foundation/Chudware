@@ -1853,7 +1853,8 @@ DELIVERABLES (export_drawing)
   - add_chamfer_dimension accepts a chamfer edge SID or sheet anchor, with optional feature_ref;
     symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
-    Dimensions whose anchors cannot be re-resolved are stale and must be reattached.
+    Annotations stay on their model edge whatever covers it, and follow a moved component.
+    Those whose anchors cannot be re-resolved are stale and must be reattached.
     To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,
     except credential/key destinations, including companions.
