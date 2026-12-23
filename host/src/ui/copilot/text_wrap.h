@@ -41,6 +41,14 @@ bool isHardBreak(const std::vector<int>& hard, int off);
 // not at the start of the visual row.
 int logicalLineStart(const std::vector<int>& hard, int pos);
 
+// Greedy word wrap in place: turn every '\n' not listed in `hard` back into a space, then break
+// at the last space that keeps the running line within `wrapW`. Same length, so carets stay
+// valid. A line is always as wide as the sum of `byteWidth` over its bytes, so a caller that
+// adds up the same widths never finds a line wider than `wrapW`, unless it is a single word.
+// Returns whether the buffer was touched.
+bool wrapAtSpaces(char* buf, int len, float wrapW, const std::vector<int>* hard,
+                  float (*byteWidth)(const char* byte));
+
 // Return the selected byte range from the live composer buffer, restoring only wrapper-created
 // '\n' bytes to spaces. Offsets listed in `hardBreaks` are user-authored and remain newlines.
 // Bounds are clamped and may be reversed.

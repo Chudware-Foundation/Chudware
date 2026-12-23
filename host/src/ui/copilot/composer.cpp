@@ -45,32 +45,12 @@
 // the same-length invariant forbids adding one, so the offsets the USER broke at are kept per
 // buffer in g_wrap and shifted by each edit. Everything else in the buffer is ours to reflow.
 bool rewrapCore(char* buf, int len, float wrapW, const std::vector<int>* hard) {
-    if (len <= 0 || wrapW <= 1.0f) return false;
-    bool changed = false;
-    const auto isHard = [&](int i) {
-        return hard && std::binary_search(hard->begin(), hard->end(), i);
-    };
-    // 1) flatten our own newlines back to spaces; leave the user's breaks standing.
-    for (int i = 0; i < len; ++i)
-        if (buf[i] == '\n' && !isHard(i)) { buf[i] = ' '; changed = true; }
-    // 2) greedy word-wrap: break at the last space that keeps the running line within wrapW.
-    //    A hard break ends its visual line, so measuring restarts after it.
-    int lineStart = 0, lastSpace = -1;
-    float lineW = 0.0f;
-    for (int i = 0; i < len; ++i) {
-        if (buf[i] == '\n') { lineStart = i + 1; lastSpace = -1; lineW = 0.0f; continue; }
-        float cw = ImGui::CalcTextSize(buf + i, buf + i + 1).x;
-        if (lineW + cw > wrapW && lastSpace >= lineStart) {
-            buf[lastSpace] = '\n';
-            changed = true;
-            lineStart = lastSpace + 1;
-            lineW = ImGui::CalcTextSize(buf + lineStart, buf + i).x;
-            lastSpace = -1;
-        }
-        lineW += cw;
-        if (buf[i] == ' ') lastSpace = i;
-    }
-    return changed;
+    // Every byte is measured on its own. Measuring the word carried onto a new line in one call
+    // rounds once instead of once per byte, which let a line come out wider than chatSoftWrap
+    // adds it up to, and that pass then cut the line's last letter off onto a row of its own.
+    return ui::copilot::wrapAtSpaces(buf, len, wrapW, hard, [](const char* byte) {
+        return ImGui::CalcTextSize(byte, byte + 1).x;
+    });
 }
 // Plain soft wrap, for callers with no editing caret (transcript rendering in ui_common).
 bool rewrapInPlace(char* buf, int len, float wrapW) {

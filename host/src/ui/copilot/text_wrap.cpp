@@ -51,6 +51,34 @@ int logicalLineStart(const std::vector<int>& hard, int pos) {
     return it == hard.begin() ? 0 : *std::prev(it) + 1;
 }
 
+bool wrapAtSpaces(char* buf, int len, float wrapW, const std::vector<int>* hard,
+                  float (*byteWidth)(const char* byte)) {
+    if (len <= 0 || wrapW <= 1.0f) return false;
+    bool changed = false;
+    // 1) flatten our own newlines back to spaces; leave the user's breaks standing.
+    for (int i = 0; i < len; ++i)
+        if (buf[i] == '\n' && !(hard && isHardBreak(*hard, i))) { buf[i] = ' '; changed = true; }
+    // 2) break at the last space that fits. A hard break ends its visual line, so measuring
+    //    restarts after it.
+    int lineStart = 0, lastSpace = -1;
+    float lineW = 0.0f;
+    for (int i = 0; i < len; ++i) {
+        if (buf[i] == '\n') { lineStart = i + 1; lastSpace = -1; lineW = 0.0f; continue; }
+        const float cw = byteWidth(buf + i);
+        if (lineW + cw > wrapW && lastSpace >= lineStart) {
+            buf[lastSpace] = '\n';
+            changed = true;
+            lineStart = lastSpace + 1;
+            lineW = 0.0f;
+            for (int j = lineStart; j < i; ++j) lineW += byteWidth(buf + j);
+            lastSpace = -1;
+        }
+        lineW += cw;
+        if (buf[i] == ' ') lastSpace = i;
+    }
+    return changed;
+}
+
 std::string normalizeComposerSelection(std::string_view wrapped,
                                        const std::vector<int>& hardBreaks,
                                        int selectionStart, int selectionEnd) {
