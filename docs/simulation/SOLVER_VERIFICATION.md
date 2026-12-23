@@ -950,15 +950,15 @@ on a plate with a 3 mm fillet weld on each side.
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
 | Force in each weld, rib pulled off with 8 kN, three meshes | Half of the pull | 1.3 to 2.3 % high |
 | Stress in the weld throat, same cases | Force over throat area | 5 to 7 % high |
-| Force in the pulled weld, rib pushed sideways, 4 elements across | Statics | 2.7 % low |
-| The same, 2 elements across | Statics | 19 % low |
+| Force in the pulled weld, rib pushed sideways, 4 elements across | The least that statics allows, 2512 N | 2.7 % below it |
+| The same, 2 elements across | The same | 19 % below it |
 
 The bolt takes less when the pull is applied away from it. On the same rings, a pull near the outer edge gave
 the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
 
-The low force with 2 elements across is an open fault. Contact reaches up to one element past the edge of a
-part, so the rib finds support beside itself. Use at least 4 elements across a part that is bent or
-could tip.
+A force below that least value is an open fault. Contact reaches up to one element past the edge of a part, so the
+rib finds support beside itself. A free-standing block also stands a little past the load that should tip it. Use
+at least 4 elements across a part that is bent or could tip; the results say so.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
 along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
