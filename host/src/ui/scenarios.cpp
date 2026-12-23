@@ -300,6 +300,7 @@ struct StudyShot {
     bool failed = false;
 };
 static StudyShot g_feaShot, g_flowShot;
+static SceneShotInput g_flowClick;
 
 static void studyShotFail(StudyShot& S, const char* tag, const char* code, const std::string& detail) {
     std::printf("%s: FAILED [%s] %s\n", tag, code, detail.c_str());
@@ -1775,7 +1776,7 @@ void ScenarioRunner::tick(AppState& st) {
                     flowStep = 99; break;
                 }
                 // 10 m/s water is too fast for the built-in solver: it offers OpenFOAM instead.
-                // CHUDWARE_SHOT_FLOW=openfoam takes the offer, otherwise the offer is the picture.
+                // CHUDWARE_SHOT_FLOW=openfoam clicks the offer, otherwise the offer is the picture.
                 if (sm && !sm->runUi().running && sm->openfoamOffered()) {
                     const char* route = std::getenv("CHUDWARE_SHOT_FLOW");
                     if (!route || std::string(route) != "openfoam") {
@@ -1783,15 +1784,16 @@ void ScenarioRunner::tick(AppState& st) {
                         std::fflush(stdout);
                         flowSettle = 8;
                         flowStep = 99;
-                    } else if (sm->takeOpenfoamOffer(st)) {
-                        std::printf("flow: running on OpenFOAM\n");
-                        std::fflush(stdout);
-                        F.stepStart = now;
+                    } else if (now - F.stepStart > 60.0) {
+                        studyShotFail(F, "flow", "openfoam", "Run with OpenFOAM could not be clicked");
+                        flowStep = 99;
+                    } else if (const auto* button = shotItem("Run with OpenFOAM"); button || g_flowClick.phase) {
+                        if (g_flowClick.click(button ? shotPoint(*button) : g_flowClick.point)) {
+                            std::printf("flow: clicked Run with OpenFOAM\n");
+                            std::fflush(stdout);
+                        }
                         F.idleSince = 0.0;
                         resultTimeout = 3600.0;
-                    } else if (now - F.stepStart > 60.0) {
-                        studyShotFail(F, "flow", "openfoam", "the OpenFOAM offer could not be taken");
-                        flowStep = 99;
                     }
                     break;
                 }

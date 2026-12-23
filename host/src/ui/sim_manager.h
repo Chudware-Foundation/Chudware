@@ -564,10 +564,8 @@ public:
     // C++ LBM route may legitimately have no contour overlay, so scripted/live
     // verification must not equate "no colormap" with solver failure.
     bool flowHasResult() const;
-    // The Fast solver refused the selected flow study as too fast for it: offer OpenFOAM, and
-    // run it there. False when nothing is offered or OpenFOAM is missing.
+    // The Fast solver refused the selected flow study as too fast for it: OpenFOAM is offered.
     bool openfoamOffered() const { return !openfoamOfferFor_.empty() && openfoamOfferFor_ == activeStudyId(); }
-    bool takeOpenfoamOffer(AppState& st);
 
     // ---- topology (human UI + scripted scenarios share these) ----
     // Deep-merge `patch` into the SELECTED topology study (objects merge recursively, arrays and
@@ -901,6 +899,9 @@ private:
     bool capsInflight_ = false;
     nlohmann::json caps_;             // cached sim_caps payload
     std::string openfoamOfferFor_;    // study the Fast solver just refused as too fast for it
+    std::pair<std::string, std::string> openfoamStartFor_; // document and study of a taken offer
+    void takeOpenfoamOffer(AppState& st);
+    void startOpenfoamWhenSaved(AppState& st);             // starts it, or says why it cannot
     // Why airflow cannot run on OpenFOAM now; "" when it can.
     std::string openfoamBlocker() const;
     unsigned toolSetupSteps_ = 0;     // AppState::toolSetupSteps at the last two probes

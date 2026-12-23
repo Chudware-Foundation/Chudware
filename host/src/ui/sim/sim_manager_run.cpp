@@ -474,14 +474,46 @@ std::string SimManager::openfoamBlocker() const {
                                        : it->value("hint", std::string("OpenFOAM is unavailable."));
 }
 
-bool SimManager::takeOpenfoamOffer(AppState &st) {
-  if (!openfoamOffered() || !openfoamBlocker().empty())
-    return false;
+void SimManager::takeOpenfoamOffer(AppState &st) {
   Study &s = studies_[sel_];
   s.flowSolver = 1;
   persist(st, s);
-  run(st, s);
-  return true;
+  s.summary = "Starting OpenFOAM\xe2\x80\xa6";
+  st.status = s.summary;
+  st.statusKind = 0;
+  openfoamOfferFor_.clear();
+  openfoamStartFor_ = {st.docMirror.docId(), s.id}; // tick() runs it once the choice is saved
+}
+
+void SimManager::startOpenfoamWhenSaved(AppState &st) {
+  if (openfoamStartFor_.second.empty())
+    return;
+  const auto key = openfoamStartFor_;
+  const auto it = std::find_if(studies_.begin(), studies_.end(),
+                               [&](const Study &s) { return s.id == key.second; });
+  if (key.first != st.docMirror.docId() || it == studies_.end()) {
+    openfoamStartFor_ = {};
+    return;
+  }
+  // The engine refuses a run while the edit is on its way.
+  if (pendingStudyEdits_.count(key) || st.rpc.interactionBusy())
+    return;
+  openfoamStartFor_ = {};
+  Study &s = *it;
+  std::string why;
+  if (unsavedStudyEdits_.count(key) || s.flowSolver != 1)
+    why = "the choice of solver could not be saved. Run again.";
+  else if ((why = runBlockerFor(st, s)).empty()) {
+    run(st, s);
+    if (!prepInFlight_ && !running_)
+      why = "the simulation backend did not take it. Run again.";
+  }
+  if (why.empty())
+    return;
+  s.summary = "OpenFOAM did not start: " + why;
+  st.status = s.summary;
+  st.statusKind = 2;
+  st.addLog("[sim] " + s.summary);
 }
 
 void SimManager::run(AppState &st, Study &s) {
@@ -1251,6 +1283,7 @@ void SimManager::tick(AppState &st) {
   syncStudies(st); // material keys + setup normalisation, kept off the draw path
   if (sel_ >= 0 && sel_ < (int)studies_.size() && isFlowFamily(studies_[sel_].type))
     syncFlowStudy(st, studies_[sel_]);
+  startOpenfoamWhenSaved(st);
   syncPickIdentities(st);
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
