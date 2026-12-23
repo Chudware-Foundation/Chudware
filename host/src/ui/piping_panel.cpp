@@ -1752,6 +1752,16 @@ void PipingPanel::finishFlowJob(AppState& st, bool ok, bool cancelled, const nlo
     }
     const bool answered = result.is_object() && !result.empty();
     if (!ok || (answered && !jbool(result, "ok", false))) {
+        if (jstr(result, "reason") == "openfoam_required") {   // its hint names agent tools
+            const double re = jnum(result, "reynolds");
+            const std::string reTxt = kit::fmtValue(re, 3);
+            say(Form::Flow, re < 4000.0
+                ? "Use the loss on the Solve page: no steady 3-D solver predicts flow between Re 2300 and 4000 (here " +
+                      reTxt + ")."
+                : "Use the loss on the Solve page: it counts every bend. For one bend in 3-D, open Fittings and "
+                  "set Source to From CFD. (Re " + reTxt + " is too turbulent for this solver.)", 3);
+            return;
+        }
         const std::string hint = jstr(result, "hint");   // the plain sentence; the reason is a code
         say(Form::Flow, "Internal flow refused: " +
             (!hint.empty() ? hint : answered ? envelopeWhy(result, error) : error), 3);
@@ -2650,7 +2660,7 @@ void PipingPanel::drawFittingsForm(AppState& st) {
         if (fittingCfdRunning_)
             kit::dimText("Solving the flow through this fitting.");
         else if (!haveCurve)
-            kit::dimText("Compute K from CFD solves the flow through this fitting at several Reynolds numbers.");
+            kit::dimText("Compute K from CFD solves the flow through this fitting at Reynolds number 100000.");
         if (!fittingCfdError_.empty()) kit::inlineStatus(fittingCfdError_.c_str(), kit::Tone::Err);
         if (matching && fittingCfdResult_.is_object()) {
             kit::linePlot("cfd_curve", cfdPlot_);
@@ -3135,7 +3145,8 @@ void PipingPanel::drawNetworkLegend(AppState& st) {
         // conversion is linear, so the colour stops stay where they are.
         const Q q = colorBy_ == 1 ? Q::Press : Q::Vel;
         pipeLegendMin_ = (float)toDisp(low, q, us_); pipeLegendMax_ = (float)toDisp(high, q, us_);
-        pipeLegendTitle_ = colorBy_ == 1 ? "Pressure" : "Velocity";
+        // The pipes always show the network's answer, also beside an internal CFD result.
+        pipeLegendTitle_ = colorBy_ == 1 ? "Network solve: pressure" : "Network solve: velocity";
         pipeLegendUnits_ = colorBy_ == 1 ? std::string(unitOf(q, us_)) + " gauge" : std::string(unitOf(q, us_));
     }
     if (!legendRangeValid_) return;

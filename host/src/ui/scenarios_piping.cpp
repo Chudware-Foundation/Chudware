@@ -287,7 +287,7 @@ void pipingShotTick(AppState& st) {
         case 12: {
             if (flowRunning()) return;
             const std::string why = sm->piping().lastError();
-            if (why.find("OpenFOAM") == std::string::npos) { pipingFail("flow_not_refused", why); return; }
+            if (why.find("From CFD") == std::string::npos) { pipingFail("flow_not_refused", why); return; }
             P.report["flow_refusal"] = why;
             shoot("piping_05_refused.png");
             P.step = 19;
