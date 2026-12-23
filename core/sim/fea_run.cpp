@@ -4830,6 +4830,20 @@ static nlohmann::json fea_run_static_impl(
             return failure;
         }
     }
+    const auto material_at = [&](int node) {
+        json m = scalar_material;
+        if (const size_t body = node_body_index(node); per_body_material && body < mesh_quality.bodies.size()) {
+            const std::string key = std::to_string(mesh_quality.bodies[body].source_ordinals.front());
+            const json& entries = material_input["per_body"];
+            m = entries.contains(key) ? entries[key] : material_input["default"];
+        }
+        mechanical::CalcMaterial out;
+        if (m.contains("name") && m["name"].is_string()) out.name = m["name"].get<std::string>();
+        out.E = m["E_mpa"].get<double>();
+        out.nu = m["nu"].get<double>();
+        out.yield = out.ultimate = m.value("yield_mpa", 250.0);
+        return out;
+    };
     std::vector<FeaBolt> bolts;
     if (!bolt_specs.empty() && !contact_enabled)
         return json{{"ok", false},
@@ -4850,25 +4864,25 @@ static nlohmann::json fea_run_static_impl(
         bolts.emplace_back();
         if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
+        // The study has no ultimate strength, but a material from the library has one there.
+        std::map<size_t, double> of_body;
+        for (int node : bolts.back().seat_nodes) {
+            const auto [ratio, is_new] = of_body.try_emplace(node_body_index(node), 1.0);
+            if (!is_new) continue;
+            const mechanical::CalcMaterial used = material_at(node);
+            try {
+                const mechanical::CalcMaterial known = mechanical::calc_material(used.name);
+                if (std::abs(known.yield - used.yield) < 0.01 * used.yield)
+                    ratio->second = std::max(1.0, known.ultimate / known.yield);
+            } catch (const mechanical::MechError&) {
+            }
+        }
+        bolts.back().ultimate_over_yield =
+            std::min_element(of_body.begin(), of_body.end(),
+                             [](const auto& a, const auto& b) { return a.second < b.second; })->second;
     }
     if (!weld_specs.empty())
-        welds.soften(
-            [&](int node) {
-                json m = scalar_material;
-                if (const size_t body = node_body_index(node);
-                    per_body_material && body < mesh_quality.bodies.size()) {
-                    const std::string key = std::to_string(mesh_quality.bodies[body].source_ordinals.front());
-                    const json& entries = material_input["per_body"];
-                    m = entries.contains(key) ? entries[key] : material_input["default"];
-                }
-                mechanical::CalcMaterial out;
-                if (m.contains("name") && m["name"].is_string()) out.name = m["name"].get<std::string>();
-                out.E = m["E_mpa"].get<double>();
-                out.nu = m["nu"].get<double>();
-                out.yield = out.ultimate = m.value("yield_mpa", 250.0);
-                return out;
-            },
-            FeaMaterial{E_mpa, nu, yield_mpa, fea_density(scalar_material)}, element_materials);
+        welds.soften(material_at, FeaMaterial{E_mpa, nu, yield_mpa, fea_density(scalar_material)}, element_materials);
     if (contact_enabled && bolts.empty() && !held_by_contact_only.empty()) {
         std::vector<std::array<double, 3>> component_loads(contact_set.n_components);
         std::vector<bool> bonded_component(contact_set.n_components, false);

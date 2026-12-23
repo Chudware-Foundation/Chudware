@@ -366,10 +366,13 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         {
             const double pressure = tension / bolts[i].seat_area;
             row["head_pressure_mpa"] = pressure;
-            if (pressure > part_yield[i]) {
+            // Like the bolted_joint calculator: metal squeezed under a head is held by the metal around it.
+            const double crush = part_yield[i] * bolts[i].ultimate_over_yield;
+            row["head_pressure_limit_mpa"] = crush;
+            if (pressure > crush) {
                 lower("marginal");
-                warnings.push_back(s.name + " presses on the part with " + num(pressure) + " MPa, more than the " + num(part_yield[i]) +
-                                   " MPa it yields at. The head can sink in and the bolt goes loose. Use larger washers or a lower preload.");
+                warnings.push_back(s.name + " presses on the part with " + num(pressure) + " MPa, more than the " + num(crush) +
+                                   " MPa it can take. The head can sink in and the bolt goes loose. Use larger washers or a lower preload.");
             }
         }
         rows.push_back(std::move(row));

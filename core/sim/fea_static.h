@@ -292,6 +292,7 @@ struct FeaBolt {
     double preload_n = 0.0, force_n = 0.0;
     double k_axial = 0.0, k_side = 0.0;  // N/mm
     double seat_area = 0.0;              // mm^2 of part under the head or nut, the smaller one
+    double ultimate_over_yield = 1.0;    // of the part under it; 1 when the ultimate is not known
 
     double stretch(const std::vector<double>& u, int row) const {
         double e = 0.0;

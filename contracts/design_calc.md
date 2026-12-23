@@ -76,7 +76,7 @@ clamped parts resists sliding in this study; the friction that takes is reported
 
 The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
 `bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
-proof_used, head_pressure_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
+proof_used, head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
 
@@ -114,6 +114,8 @@ A part with more than half of its nodes in that strip keeps them all. `max_von_m
 `min_fos_raw` include every node. `welds[]` judges the strip by the force on the weld; when an element
 there is above yield, `verdict` is `marginal` at best and `warnings[]` gives the stress and the place.
 Bolts leave nothing out: the preload is an even pressure over the ring under the head and nut.
+`head_pressure_limit_mpa` is the ultimate strength of the part, as in `bolted_joint`, when its material is in
+the library, and the yield strength otherwise. Above it `verdict` is `marginal` at best.
 
 ## Amendment 2026-12-22
 
