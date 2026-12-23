@@ -185,6 +185,7 @@ def test_build_stops_every_native_failure(native_scripts, failure):
 def _stage_inputs(repo):
     for relative in ("build/windows-occt/bin/libchudware.dll", "build/windows-occt/bin/chudware-hostd.exe",
                      "build/windows-occt/bin/chudware-shape-build-worker.exe",
+                     "build/windows-occt/bin/polymesh.exe",
                      "host/build-win/bin/chudware.exe", "engine/runtime.py", "services/__init__.py", "services/agent/runtime.py",
                      "services/ipc/runtime.py", "requirements.txt", "extern/python/RUNTIME_WHEELS.lock",
                      "wheelhouse/fixture.whl", "assets/fixture.dat"):
@@ -222,6 +223,7 @@ def test_stage_accepts_all_robocopy_success_codes_and_literal_paths(native_scrip
 
 @pytest.mark.parametrize("missing", ["build/windows-occt/bin/libchudware.dll", "build/windows-occt/bin/chudware-hostd.exe",
                                      "build/windows-occt/bin/chudware-shape-build-worker.exe",
+                                     "build/windows-occt/bin/polymesh.exe",
                                      "host/build-win/bin/chudware.exe", "requirements.txt", "extern/python/RUNTIME_WHEELS.lock",
                                      "wheelhouse"])
 def test_stage_missing_prerequisite_never_mutates_retained_dist(native_scripts, missing):

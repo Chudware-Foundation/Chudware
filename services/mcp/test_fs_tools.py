@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import subprocess
@@ -551,6 +552,7 @@ def test_run_shell_blocks_destructive():
         assert not r["ok"] and r["reason"] == "blocked", bad
 
 
+@pytest.mark.skipif(shutil.which("rm") is None, reason="no rm command on this machine")
 def test_run_shell_keeps_project_relative_cleanup_usable(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
     (tmp_path / "scratch").mkdir()

@@ -135,9 +135,19 @@ jobs:
       - name: Run Windows suites
         if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.core.outcome == 'success' }}
         run: |
+          # Firmware projects refuse a folder that other accounts can write to, and every
+          # signed-in account can write to the runner's own temp folder.
+          $private = Join-Path $env:SystemDrive "\chudware-gate-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $private -ErrorAction Stop | Out-Null
+          $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls $private /inheritance:r /grant:r "*${me}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP = $env:TMP = $private
           $env:CTEST_PARALLEL_LEVEL = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
           .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $code = $LASTEXITCODE
+          Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue
+          exit $code
 
   # GitHub-hosted runners have independent workspaces and can work in parallel.
   suites:
