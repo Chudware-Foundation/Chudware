@@ -206,7 +206,10 @@
       "sha256": "8f9f40d93838b912bd9ed35e598c0b7eabd08024cb18aa620c6aa9f9d49d0b57",
       "license": "AGPL-3.0-only",
       "license_files": [
-        "LICENSE"
+        "LICENSE",
+        "bundled_deps/agg/agg/copying",
+        "bundled_deps/libnest2d/LICENSE.txt",
+        "bundled_deps/miniz/LICENSE"
       ]
     }
   },
@@ -295,7 +298,8 @@
       "host": [
         "flex",
         "bison",
-        "m4"
+        "m4",
+        "patchelf"
       ],
       "system": [
         "libstdc++.so.6",

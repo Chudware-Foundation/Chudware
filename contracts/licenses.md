@@ -226,9 +226,9 @@ The licenses below are those published by each upstream project.
 
 These eight programs have no official Linux build that setup can install without administrator
 rights, so Chudware compiles them from the projects' own sources
-([how](../docs/dev/linux-helper-builds.md)). **Status: LibreDWG, CalculiX, ngspice,
-Git, OpenOCD and QEMU are published in the `linux-tools-1` release; OpenFOAM and PrusaSlicer are
-planned.** The posture is **subprocess**, as in the table above: each is a separate executable
+([how](../docs/dev/linux-helper-builds.md)). **Status: published. LibreDWG, CalculiX,
+ngspice, Git, OpenOCD and QEMU are in the `linux-tools-1` release, OpenFOAM and PrusaSlicer in
+`linux-tools-2`.** The posture is **subprocess**, as in the table above: each is a separate executable
 that Chudware starts, never linked, imported or put inside a Chudware artifact. What differs is who
 hands it out, so these rules come with it:
 

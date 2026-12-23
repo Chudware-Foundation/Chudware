@@ -34,8 +34,8 @@ FROM fedora:44
 RUN dnf -y install gcc gcc-c++ gcc-gfortran libstdc++-static libgfortran-static \
     libquadmath-static make cmake ninja-build pkgconf-pkg-config binutils autoconf automake \
     libtool bison flex flex-devel m4 perl patch diffutils file which xz bzip2 unzip python3 \
-    python3-packaging python3-pip python3-setuptools python3-wheel git-core dbus-devel \
-    mesa-libGL-devel mesa-libGLU-devel
+    python3-packaging python3-pip python3-setuptools python3-wheel git-core patchelf \
+    dbus-devel mesa-libGL-devel mesa-libGLU-devel
 EOF
 pgrep -x Runner.Worker || podman run --rm --name helper-build --memory=8g --memory-swap=8g \
   --security-opt label=disable -v "$PWD/packaging/linux:/scripts:ro" -v $base:/base helper-build \
@@ -76,8 +76,7 @@ processor. OpenOCD with a real probe also needs a check by hand.
 ## Order
 
 Quick ones first, so problems with the method show up early. The times are from `hunter-pc` with
-three processors, while other work was running there. A weight instead of a time means the program
-has not been built yet.
+three processors, while other work was running there.
 
 | Program | Build time | Worth knowing |
 |---|---|---|
@@ -87,8 +86,8 @@ has not been built yet.
 | Git 2.56.1 | 2.5 min | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
 | CalculiX 2.24 | 10 min | Most of that is OpenBLAS. Its bending, vibration, buckling and heat results match the formulas |
 | QEMU 11.1.0 | 5 min | Arm only, no optional parts |
-| PrusaSlicer 2.9.6 | large | Command line only. Its pinned libraries (Boost 1.83, OCCT 7.6.1) are older than the compiler. The least certain of the eight |
-| OpenFOAM v2412 | largest | Only the programs `services/sim/foam_runner.py` needs, with its own OpenMPI. Uses the system's C++ library |
+| PrusaSlicer 2.9.6 | 1 h 20 min | Command line only. Most of that is its own pinned libraries, OCCT and Z3 above all |
+| OpenFOAM v2412 | 2 h 20 min | Only the programs `services/sim/foam_runner.py` needs, with its own OpenMPI, which is set to run on one computer so that it does not ask for ssh. Uses the system's C++ library |
 
 If one of them turns out not to be practical, leave it out, keep its entry in the `gaps` list of
 `scripts/release_tools.json`, and say so. Do not replace it with someone else's build.
@@ -98,14 +97,15 @@ If one of them turns out not to be practical, leave it out, keep its entry in th
 Most of these programs are under the GPL, and PrusaSlicer is under the AGPL. Whoever hands out a
 program built by us also has to hand out its exact source and the scripts that built it.
 
-- They get a GitHub release of their own, tagged `linux-tools-1`, and marked as a **pre-release**.
+- They get GitHub releases of their own, marked as **pre-releases**: `linux-tools-1` has the first
+  six and `linux-tools-2` has OpenFOAM and PrusaSlicer.
   The updater, `install.sh` and the website read the latest full release, and `release.yml` the
   newest one that is not a pre-release, so none of them can pick it up. A tag without `v` in front
   starts no release build.
 - Put the tag on a commit of its own that holds the build scripts and is **not in `master`'s
   history**. The build takes Chudware's version from `git describe --tags`, which uses the nearest
   tag in the history whatever its name is.
-- Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-2`.
+- Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-3`.
   Never delete one of these releases while a version of the app still downloads from it.
 - The release text says that these are unofficial builds made for Chudware, and links each
   original project.
