@@ -276,9 +276,8 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
   LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
-  If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
+  Windows and Linux; on Linux a copy the user already has is used first (sourced env / system /
+  user-space conda env). If absent the tool returns an honest {ok:false} with what to do. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
@@ -617,7 +616,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       slice_part; only its passing G-code check makes a part print-ready.
 
 SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plus
-  exact numeric fields and an expandable native-parameter editor. Gestures are
+  exact numeric fields, and Advanced parameters lists the remaining settings as
+  labelled fields with units, including keys an agent added. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
       thermal FEA: click a setup tool, then each model face it applies to (click a
@@ -625,9 +625,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
-      and manufacturing controls; the complete native definition stays editable.
-    External flow / thermal CFD: fluid and surface palettes, direction/axis
-      controls and drag-adjustable operating values retain exact custom inputs.
+      and manufacturing controls; keys an agent added are kept and stay editable.
+    External flow / thermal CFD: one field per value; drag it or click to type.
+      Fluid and surface presets fill in values that stay editable.
     Motion: click or drag a mate into a driver, reorder drivers, and edit exact
       sweep/dynamics controls. Driver identity follows the mate, not its row index.
     EM: click/drop waveguide presets or an STL, then edit custom geometry,
@@ -636,7 +636,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       DC, AC and transient settings; PCB thermal and heatsink handoffs retain
       their native mesh, schedule, source and thermal-interface parameters.
     Firmware: the simulation panel and Firmware workspace share editable native
-      scenarios, event tracks and assertions; JSON files can be loaded/dropped.
+      scenarios and event tracks, and pass or fail checks (serial text, pin level, changes
+      or period) as fields; scenario files can be loaded/dropped.
     Hydraulics: choose a Start template (power unit, cylinder circuit, motor circuit)
       or blank; drag components from the canvas toolbar and click two ports to connect.
       Delete removes a selection; Ctrl+Z undoes. Ribbon Simulate runs when ready and
@@ -663,7 +664,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
     samples into one envelope. One authored force stays one force over the union.
   Setup remains editable when an optional backend is unavailable; Run reports
     that capability limit rather than changing physics. Thermal CFD needs
-    OpenFOAM; full-wave openEMS modes need openEMS. Contact/proxy, qualitative
+    OpenFOAM; antennas and metal inside waveguides need openEMS. Contact/proxy, qualitative
     flow and firmware electrical-model limitations remain explicit in results.
   Multiphysics handoffs use aicad.simhandoff/1. Worker seam:
     services/sim/multiphysics_rpc.py (sim_caps / sim_run_contact /
@@ -2575,10 +2576,10 @@ def cad_guide_text(topic: str = "") -> str:
             "run_fea_composite(doc_id=doc, skin_faces=[barrel_sid], reference=[0,0,1], "
             "plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,'thickness_mm':0.5},"
             "{'material':'ud_eglass_epoxy_55','angle_deg':90,'thickness_mm':0.5}], "
-            "interfaces=[{'plies':[1,2],'source':'synthetic test','K_n_mm3':10000,"
+            "interfaces=[{'plies':[1,2],'source':'synthetic test','K_n_mm3':1000000,"
             "'normal_mpa':20,'shear_mpa':30,'GI_n_mm':0.2,'GII_n_mm':0.5,'eta':1.5}], "
             "constraints=[{'box_mm':[[-12,-12,-10.01],[12,12,-9.99]],'displacement_mm':[0,0,0]}], "
-            "loads=[{'box_mm':[[-12,-12,9.99],[12,12,10.01]],'force_n':[0,0,100]}], "
+            "loads=[{'box_mm':[[-12,-12,9.99],[12,12,10.01]],'force_n':[0,0,100]}], refinements=2, "
             "load_factors=[0.25,0.5,0.75,1])\n"
             "The stack grows along CAD normals (inward=True reverses). Project reference into "
             "the local tangent plane, then rotate by angle_deg. refinements subdivides triangles. "
@@ -2593,6 +2594,13 @@ def cad_guide_text(topic: str = "") -> str:
             "For custom_cards see cad_guide('composites') and add E3_mpa, G13_mpa, G23_mpa, nu13, "
             "nu23, Zt_mpa, Zc_mpa, S13_mpa, S23_mpa and (thermal) alpha3_ppm_k. "
             "Inspect history, reactions, ply_peaks and interface_peaks. detail=True returns fields. "
+            "ok=false with code mesh_not_converged means the mesh cannot support an answer: raise "
+            "refinements and repeat. mesh_error_pct is the stress error estimate of the whole model. "
+            "failure.safety_factor is the lowest of maximum stress, Tsai-Wu, interlaminar onset and "
+            "interface onset at the worst load step. below_checked_limits is not a pass: read out "
+            "not_checked (buckling, bearing, impact, fatigue, moisture, cure stress when left out) and "
+            "warnings. angle_deg turns about the growth normal, so inward=True mirrors it; check "
+            "ply_peaks.fiber. K_n_mm3 should be at least 50 E3/t.\n"
             "The solve runs in its own process: a long run returns a job_id for get_job, and "
             "sim_cancel(job_id) stops it. "
             "Repeat at finer mesh and smaller increments. Check actual ply and interface tests."
@@ -2618,14 +2626,18 @@ def cad_guide_text(topic: str = "") -> str:
             "(supplier query) and mechanical {density_g_cm3,E1_mpa,E2_mpa,G12_mpa,nu12,"
             "Xt_mpa,Xc_mpa,Yt_mpa,Yc_mpa,S12_mpa,alpha1_ppm_k,alpha2_ppm_k}. Use positive "
             "strength magnitudes. Expansion coefficients are required for temperature changes.\n"
-            "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
-            "maximum-stress limit. This section screen excludes delamination, buckling, "
-            "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
-            "For solid FEA deflection of a cut carbon plate whose laminate is unknown, "
+            "Read failure.safety_factor (lowest of maximum stress, Tsai-Hill and Tsai-Wu; it scales the "
+            "loads and keeps the thermal stress) and limit_reached. max_utilization is maximum stress "
+            "alone and misses combined stress. Give delta_t_c = service minus cure temperature: cure "
+            "stress can use most of the transverse strength. below_checked_limits is not a pass: tell the "
+            "user what not_checked lists (delamination, free edges, holes, bearing, buckling, impact, "
+            "fatigue, moisture). Never use isotropic CFRP as proof.\n"
+            "Isotropic FEA refuses 'carbon fiber', 'cfrp' and 'carbon' (mass and look only). For in-plane "
+            "loads on a cut carbon plate whose laminate is unknown, "
             "material='quasi-isotropic carbon epoxy' (cfrp_quasi_iso_ud55_clt) is the in-plane "
             "equivalent of a [0/+45/-45/90]s stack of ud_carbon_epoxy_55: E 50.3 GPa, nu 0.31, "
-            "first-ply failure 219 MPa. Bending stiffness depends on ply order; state the "
-            "assumption and confirm against the supplier.\n"
+            "first-ply failure 75 MPa in the worst direction. In bending the real plate can be 2.4 times "
+            "softer; state the assumption and confirm against the supplier.\n"
             "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
             "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
             "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
@@ -2896,19 +2908,26 @@ def cad_guide_text(topic: str = "") -> str:
             "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
             "against free board space. For independent feeds along +X, spacing_mm=0 means "
             "half a free-space wavelength. Sizes are a starting point: monopole and ifa lengths are "
-            "fitted to wave simulations of a board with ground about a third of a wavelength on a "
+            "fitted to wave simulations of boards with ground a fifth to a half of a wavelength on a "
             "side, so join the grounds, leave room for a matching network, measure, then set "
             "velocity_factor to the old value times measured / wanted frequency (ifa and pifa: times "
-            "its square root, they shift about twice as fast as they lengthen). Drive net1..netN (default ANT1..ANTN) with the "
+            "its square root, they shift about twice as fast as they lengthen). A monopole on a small board can shift only half as fast, "
+            "so repeat the step. No monopole or ifa has been compared with a measured board: pass that uncertainty on. Drive net1..netN (default ANT1..ANTN) with the "
             "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
             "doc_id and base_revision to add copper. No feed network is synthesized. "
             "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
             "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
-            "ecad_antenna_analyze takes the same design parameters without placement fields. "
-            "Its resonance repeats the design equations, so it agrees by construction and checks "
-            "nothing; analytic.tolerance_pct is the design rule's measured error. "
-            "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
-            "single elements can run openEMS here, with an unverified model. Null S11 means no simulated match result."
+            "SIMULATE BEFORE BUILDING: ecad_antenna_analyze takes the same design parameters, or set "
+            "verify=True on the design. openEMS then simulates the copper on its laminate and fullwave "
+            "gives match, band, impedance, gain and efficiency. Give ground_w_mm and ground_l_mm, the "
+            "board's real ground, and the laminate's loss_tangent. If the match misses the target, design "
+            "again with the argument in fullwave.retune and simulate again; repeat with refine=1.5 and trust "
+            "the figures that stay put. A run over the call's budget goes on as a job: wait_job(fullwave.job_id), or sim_cancel to stop it. "
+            "Arrays are driven with all feeds at their phases, so active_s11_at_target_db and the beam "
+            "include coupling (array runs are not yet checked against a reference); array.pattern_db is the ideal array "
+            "factor and does not. fullwave.note says what the model was compared with. Enclosure, parts, "
+            "solder mask and batteries are not in the model. analytic repeats the design equations, so it agrees "
+            "by construction and checks nothing. Null S11 means nothing was simulated."
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
@@ -3502,10 +3521,12 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("cost", "cost_estimate", "cam_cost", "quote", "request_quote", "pricing"):
         return (
             "COST-OUT — made-part cost model and supplier website handoff\n\n"
-            "Tools: cam_cost_estimate(doc_path, material?, process?) / request_quote(doc_path, vendor, qty?)\n\n"
+            "Tools: cam_cost_estimate(doc_path, material?, quantity?, cam_doc_id?) / request_quote(doc_path, vendor, qty?)\n\n"
             "  cam_cost_estimate(doc_path)   Material + machining cost seed from the CAM job.\n"
-            "                                Returns cost_usd_low/mid/high, cycle_time_min.\n"
-            "                                Call AFTER cam_generate so toolpaths exist.\n"
+            "    Save the part, then program it with cam_new_job so the job is bound to it.\n"
+            "    Returns cost.unit_cost and machining (the job priced, its cycle_time_s). No job,\n"
+            "    several jobs or a setup without machining time gives no price: read cost.reason.\n"
+            "    Pass cam_doc_id to choose between several jobs.\n"
             "  request_quote(doc_path, vendor, quantity)\n"
             "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP or DXF in mm,\n"
             "    oshpark, pcbway or jlcpcb for Gerber ZIP. xometry or protolabs for CNC or metal printing. Native .step+ exports to STEP. Use open_browser=True\n"
@@ -3742,7 +3763,7 @@ def cad_guide_text(topic: str = "") -> str:
             "  (real stock profile, miter/butt/cope; cad_skill('weldment-frame')).\n"
             "  analysis: build an aicad.structure/1 doc (part_place(domain='section') for\n"
             "  AISC sections) carrying the pipe/vessel operating loads and self weight, then\n"
-            "  struct_check(doc_path) to find members that fail (it cannot pass a beam: see\n"
+            "  struct_check(doc_path) for member verdicts (what it covers: see\n"
             "  cad_guide('structural')) and struct_analyze for raw\n"
             "  member forces; struct_estimate for a rate-table budget. Pipe support spacing\n"
             "  comes from piping_spec_check support_span_m — place supports at or inside it.\n\n"
@@ -3970,28 +3991,32 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("structural", "structure", "struct", "struct_analyze", "struct_check",
                  "struct_estimate", "beam", "frame", "truss", "steel_design"):
         return (
-            "STRUCTURAL — member forces, deflections and a failure screen for aicad.structure/1 docs\n\n"
+            "STRUCTURAL — member forces, deflections and member checks for aicad.structure/1 docs\n\n"
             "Tools: struct_analyze / struct_check / struct_estimate\n\n"
             "WORKFLOW:\n"
             "  Build structure doc via part_place(domain='section') for beams/columns.\n"
-            "  struct_analyze(doc_path, load_combo)  Member forces, deflections, reactions\n"
-            "                                        (first-order elastic).\n"
-            "                                        load_combo: 'DEAD_LIVE' (default, 1.2D+1.6L),\n"
-            "                                        'DEAD_ONLY' (1.4D), 'DEAD_LIVE_WIND' (+0.5W).\n"
-            "  struct_check(doc_path, load_combo)    Finds members that fail. It runs the\n"
-            "                                        analysis itself.\n"
-            "  struct_estimate(doc_path)             Quick material + installation cost estimate.\n\n"
-            "WHAT struct_check CHECKS: steel (AISC 360-16 LRFD) yield, column buckling with pinned\n"
-            "  ends (K=1), web shear of rolled W/S shapes; wood reference stresses and the Euler\n"
-            "  load; total-load deflection L/240.\n"
-            "NOT CHECKED: lateral-torsional and local buckling, sidesway and second-order effects,\n"
-            "  torsion, wood stability/shear/grade values, connections, foundations, snow,\n"
-            "  seismic, and combinations in which wind governs. Self weight is not added: put it\n"
-            "  in a dead load case.\n"
+            "  Loads: one case per kind (dead, live, wind, snow) and direction. self_weight: true\n"
+            "  adds the members' own weight; element_ids limits a case to some members.\n"
+            "  struct_check(doc_path)                Checks every ASCE 7-16 dead, live, snow and\n"
+            "                                        wind combination the loads call for.\n"
+            "  struct_analyze(doc_path, load_combo, second_order)  Raw member forces, deflections,\n"
+            "                                        reactions. second_order=True adds P-Delta.\n"
+            "  struct_estimate(doc_path)             Rough material + installation cost.\n\n"
+            "WHAT struct_check CHECKS: steel A36/A992 (AISC 360-16 LRFD, second-order direct analysis)\n"
+            "  tension, column buckling, lateral-torsional and local buckling in bending, shear and\n"
+            "  combined loads for W, S, RHS/HSS and pipe. Wood df_no2, spf_no2, cedar_no2 (2018 NDS\n"
+            "  ASD): column and beam stability, tension, bending, shear, combined loads. Total-load\n"
+            "  deflection L/240.\n"
+            "BRACING: model the real braces and what holds their far ends. A loose stub, a hanger or\n"
+            "  a strut the other way does not count; each row gives the lengths used. If something\n"
+            "  not modelled (a deck) holds a beam flange, set unbraced_length_mm on the element; do\n"
+            "  not guess it, ask the user.\n"
+            "NOT CHECKED: torsion, channels, solid bars and built-up I shapes in bending, other grades,\n"
+            "  wood columns that can sway, connections, bolt holes, bearing, foundations, seismic.\n"
+            "  Wind acts only in the direction given, so run each direction.\n"
             "READING IT: status 'not_checked' is NOT a pass. Tell the user what missing_checks\n"
-            "  names. Only passed=true with complete=true is a pass, and today only braced steel\n"
-            "  columns and tension members can reach it. loads_not_included names loads that no\n"
-            "  combination used.\n"
+            "  names. Only passed=true with complete=true is a pass, and it is still a preliminary\n"
+            "  check, not sealed engineering.\n"
             "  Use part_search('W8x31') + part_place for AISC sections; standard-before-custom."
         )
     if topic in ("regen", "regen_diagnose", "rebuild", "repair", "fix_ops"):
@@ -4207,7 +4232,10 @@ def cad_guide_text(topic: str = "") -> str:
             "    from AGMA 908 charts or textbook tables (not bundled — cite your source).\n"
             "    Default Cp=191 MPa^0.5 (steel/steel, Shigley's Table 14-8).\n"
             "    Supply allowable_bending_stress (S_t) and allowable_contact_stress (S_c)\n"
-            "    to get safety factors; omit for stress-only output.\n\n"
+            "    to get safety factors; omit for stress-only output. Read notes: factors left out count\n"
+            "    as 1, the best case. Compare SF_contact_load, not SF_contact, with SF_bending.\n"
+            "    Give mate_teeth (the larger gear) for the contact ratio and a tooth interference check of\n"
+            "    standard 20 degree teeth. Scuffing and the lubricant film are never checked.\n\n"
             "  bearing_life(C, Fr, Fa, n_rpm, bearing_type, ...)\n"
             "    ISO 281 L10 life: L10h = 10^6/(60n) * (C/P)^p.\n"
             "    C = dynamic load rating (N) — supply from manufacturer datasheet.\n"

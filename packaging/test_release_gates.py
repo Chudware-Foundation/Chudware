@@ -47,11 +47,10 @@ def test_fails_when_a_gate_failed(monkeypatch: pytest.MonkeyPatch, capsys: pytes
     assert "::error::linux-gate.yml did not pass" in capsys.readouterr().out
 
 
-def test_passes_with_a_warning_when_no_gate_ran(monkeypatch: pytest.MonkeyPatch,
-                                                capsys: pytest.CaptureFixture[str]) -> None:
-    _serve(monkeypatch, {"linux-gate.yml": [[]], "windows-gate.yml": [[]]})
-    assert release_gates.main(["--repo", "o/r", "--sha", "abc"]) == 0
-    assert capsys.readouterr().out.count("::warning::") == 2
+def test_fails_when_a_gate_never_ran(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _serve(monkeypatch, {"linux-gate.yml": [[SUCCESS]], "windows-gate.yml": [[]]})
+    assert release_gates.main(["--repo", "o/r", "--sha", "abc"]) == 1
+    assert "::error::windows-gate.yml was not run" in capsys.readouterr().out
 
 
 def test_gives_up_on_a_gate_that_never_finishes(monkeypatch: pytest.MonkeyPatch) -> None:

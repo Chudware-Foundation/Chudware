@@ -10,8 +10,6 @@ import os
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-from services.net import egress
-
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}\Z")
 # Settings that make Git run a program. A repository received from someone else brings its own
 # .git/config, and `git status` alone runs a content filter named there.
@@ -102,7 +100,7 @@ def git_env() -> dict[str, str]:
     env = {key: os.environ[key] for key in ("PATH", "HOME", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP")
            if key in os.environ}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull, "LC_ALL": "C", **egress.child_env()})
+                "GIT_CONFIG_GLOBAL": os.devnull, "LC_ALL": "C"})
     return env
 
 

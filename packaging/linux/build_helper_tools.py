@@ -382,10 +382,13 @@ def build_openfoam(b: Build) -> None:
     foam_run('cd "$WM_THIRD_PARTY_DIR"\n./makeOPENMPI openmpi-4.1.2 -- --with-hwloc=internal '
              "--with-libevent=internal --with-pmix=internal --with-zlib=no --without-ucx "
              "--without-ofi --without-verbs --without-slurm --without-cuda --without-libnl "
+             "--disable-hwloc-pci --disable-libudev "
              "--disable-mca-dso --disable-oshmem --disable-man-pages")
     foam_run('cd "$WM_THIRD_PARTY_DIR"\n./makeSCOTCH')
     foam_run("wmake/src/Allmake\nsrc/Allwmake")
-    foam_run("".join(f"wmake applications/{app}\n" for app in OPENFOAM_APPS))
+    # surfaceFeatureExtract has a small library of its own.
+    foam_run("wmake applications/utilities/surface/surfaceFeatureExtract/extractionMethod\n"
+             + "".join(f"wmake applications/{app}\n" for app in OPENFOAM_APPS))
     out = b.stage / f"OpenFOAM-{version}"
     out.mkdir()
     for part in ("bin", "etc", "META-INFO"):
@@ -397,6 +400,14 @@ def build_openfoam(b: Build) -> None:
         shutil.copytree(built / part, out / "platforms" / built.name / part, symlinks=True)
     shutil.copytree(third / "platforms", b.stage / beside.name / "platforms", symlinks=True,
                     ignore=shutil.ignore_patterns("*.a", "*.la", "include", "man", "doc"))
+    # Only this computer: otherwise mpirun does not start without ssh.
+    for conf in (b.stage / beside.name).rglob("openmpi-mca-params.conf"):
+        with conf.open("a", encoding="utf-8") as stream:
+            stream.write("plm = isolated\n")
+    # OpenMPI and Scotch remember the build folder. OpenFOAM's bashrc says where they are.
+    for path in (b.stage / beside.name).rglob("*"):
+        if is_elf(path):
+            b.run("patchelf", "--remove-rpath", path, cwd=b.root)
 
 
 def build_prusa_slicer(b: Build) -> None:
@@ -404,12 +415,12 @@ def build_prusa_slicer(b: Build) -> None:
     replace_text(src / "deps/CMakeLists.txt", "list(APPEND SYSTEM_PROVIDED_PACKAGES ZLIB)",
                  "# ZLIB is built here too")
     replace_text(src / "deps/+PNG/PNG.cmake", "if (MSVC OR APPLE)", "if (TRUE)")  # and so is PNG
-    # The project pins its libraries itself, each with a SHA-256. Without the window only these
-    # few are not needed.
+    # The project pins its libraries itself, each with a SHA-256. Without the window these
+    # are not needed.
     b.run("cmake", "-S", src / "deps", "-B", b.root / "deps-build", "-DCMAKE_BUILD_TYPE=Release",
           f"-DPrusaSlicer_deps_DEP_INSTALL_PREFIX={prefix}",
           f"-DPrusaSlicer_deps_DEP_DOWNLOAD_DIR={b.sources / 'prusa-slicer-deps'}",
-          "-DPrusaSlicer_deps_PACKAGE_EXCLUDES=wxWidgets|OpenCSG|z3|Catch2", cwd=b.root)
+          "-DPrusaSlicer_deps_PACKAGE_EXCLUDES=wxWidgets|OpenCSG|Catch2", cwd=b.root)
     b.run("cmake", "--build", b.root / "deps-build", "--parallel", "1", cwd=b.root,
           # -k: one run shows every library that does not build.
           env={"CMAKE_BUILD_PARALLEL_LEVEL": str(b.jobs), "MAKEFLAGS": f"-k -j{b.jobs}",
@@ -484,15 +495,22 @@ def finish(b: Build) -> None:
 
 
 def archived_licenses(archive: Path) -> dict[str, bytes]:
-    """The license files in the top folder of a source archive."""
-    wanted = re.compile(r"^[^/]+/(COPYING|LICEN[CS]E|COPYRIGHT|OCCT_LGPL_EXCEPTION)[^/]*$", re.I)
+    """The license files in the top folder of a source archive, else one folder deeper."""
+    named = r"(COPYING|LICEN[CS]E|COPYRIGHT|OCCT_LGPL_EXCEPTION)[^/]*$"
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as pack_file:
-            return {Path(name).name: pack_file.read(name) for name in pack_file.namelist()
-                    if wanted.match(name)}
-    with tarfile.open(archive) as tar:
-        return {Path(info.name).name: tar.extractfile(info).read() for info in tar
-                if info.isfile() and wanted.match(info.name)}
+            files = {name: pack_file.read(name) for name in pack_file.namelist()
+                     if re.search("licen|copy", name, re.I) and not name.endswith("/")}
+    else:
+        with tarfile.open(archive) as tar:
+            files = {info.name: tar.extractfile(info).read() for info in tar
+                     if info.isfile() and re.search("licen|copy", info.name, re.I)}
+    for place in (f"^[^/]+/{named}", f"^[^/]+/(LICENSES/[^/]+$|[^/]+/{named})"):
+        found = {Path(name).name: text for name, text in files.items()
+                 if re.match(place, name, re.I)}
+        if found:
+            return found
+    return {}
 
 
 def add_licenses(tool: str, src: dict[str, Path], stage: Path, extra: list[Path]) -> None:
@@ -521,7 +539,7 @@ def add_licenses(tool: str, src: dict[str, Path], stage: Path, extra: list[Path]
     for archive in extra:
         texts = archived_licenses(archive)
         if not texts:
-            raise BuildError(f"{archive.name}: no license file in its top folder")
+            raise BuildError(f"{archive.name}: no license file found")
         (folder / archive.parent.name).mkdir(exist_ok=True)
         for name, text in texts.items():
             (folder / archive.parent.name / name).write_bytes(text)

@@ -220,3 +220,10 @@ def test_export_does_not_mutate_the_imported_model():
     output = export_inp(first["network"], flow_units="LPS")
     assert "J1 FLOW 4" in output["inp"]
     assert first == snapshot
+
+
+def test_swmm_curve_number_is_marked_as_the_unpaved_part():
+    # SWMM applies the CURVE_NUMBER infiltration to the pervious subarea only; S1 is 40 % paved.
+    text = (Path(__file__).parent / "data" / "swmm_roundtrip.inp").read_text()
+    catchment, = import_inp(text)["catchments"]
+    assert (catchment["cn"], catchment["imperv_pct"], catchment["cn_basis"]) == (78, 40, "pervious")

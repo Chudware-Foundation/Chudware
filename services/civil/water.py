@@ -21,7 +21,9 @@ import warnings as _warnings
 
 import numpy as np
 
+from .checks import withhold
 from .errors import CivilError
+from .schema import refuse_unknown_network_keys
 
 _G = 9.80665
 _HW = 4.727 * 0.3048 ** (4.871 - 3 * 1.852)
@@ -444,12 +446,15 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         if link["_kind"] == "pumps" and speeds[k] == 0:
             statuses[k] = "closed"
     _connected(nodes, junctions, fixed, links, statuses)
+    typical = max(float(np.sum(abs(required)))/max(m, 1), 0.001)
     if initial:
         H = np.array([initial["nodes"][ident]["head_m"] for ident in junctions])
         q = np.array([initial["links"][l["id"]]["flow_m3s"] for l in links])
+        # The friction slope vanishes with the flow, so a link at rest is no starting point.
+        q[abs(q) < 0.01*typical] = typical
     else:
         H = np.full(n, sum(boundary.values())/len(boundary))
-        q = np.full(m, max(float(np.sum(abs(required)))/max(m, 1), 0.001))
+        q = np.full(m, typical)
     converged, relative, energy_max, continuity_max = False, math.inf, math.inf, math.inf
 
     def evaluate(head, flow, nonlinear, pressure_valves):
@@ -509,13 +514,19 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
             dq[pressure_valves] = correction[n:]
         # Backtracking makes direct Wagner nodal derivatives robust near p_min
         # without substituting demand or forcing positive nodal pressure.
-        norm = max(float(np.max(abs(continuity), initial=0))/max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001),
-                   float(np.max(abs(residual), initial=0)), float(np.max(abs(constraint), initial=0)))
+        # Flow errors count against the total demand and head errors against the largest
+        # head loss. In metres, a change of demand on a link losing many metres made every
+        # useful step look worse, and the next timestep of an extended period stalled.
+        flow_scale = max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001)
+        head_scale = max(1.0, float(np.max(abs(B.T@H+boundary_difference)[nonlinear], initial=0)))
+        def merit(state):
+            return max(float(np.max(abs(state[0]), initial=0))/flow_scale,
+                       float(np.max(abs(state[1]), initial=0))/head_scale, float(np.max(abs(state[2]), initial=0))/head_scale)
+        norm = merit((continuity, residual, constraint))
         factor = 1.0
         for _ in range(24):
             trial = evaluate(H+factor*dH, q+factor*dq, nonlinear, pressure_valves)
-            trial_norm = max(float(np.max(abs(trial[0]), initial=0))/max(float(np.sum(abs(required)+abs(fixed_demand))), 0.001),
-                             float(np.max(abs(trial[1]), initial=0)), float(np.max(abs(trial[2]), initial=0)))
+            trial_norm = merit(trial)
             if trial_norm <= norm*(1-1e-4*factor) or trial_norm < 1e-9:
                 break
             factor *= 0.5
@@ -549,7 +560,7 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         if statuses[k] in ("closed", "tank_closed", "head_closed"):
             q[k] = 0
         area = math.pi*link["diameter"]**2/4 if "diameter" in link else None
-        output_links[link["id"]] = {"flow_m3s": float(q[k]), "velocity_ms": float(abs(q[k])/area) if area else 0.0,
+        output_links[link["id"]] = {"flow_m3s": float(q[k]), "velocity_ms": float(abs(q[k])/area) if area else None,
                                    "headloss_m": float(heads[link["from"]]-heads[link["to"]]), "status": statuses[k]}
         if link["from"] in tank_net:
             tank_net[link["from"]] -= float(q[k])
@@ -591,16 +602,24 @@ def _controls(net, levels, t, imposed):
             apply(control)
 
 
-def _checks(timestep, nodes, junctions, limits):
+def _checks(timestep, junctions, limits, options):
     rows = []
     for ident in junctions:
         pressure = timestep["nodes"][ident]["pressure_m"]
         for key, passed, check in (("water_min_pressure_m", pressure >= limits["water_min_pressure_m"], "minimum_pressure"),
+                                   ("water_normal_min_pressure_m", pressure >= limits["water_normal_min_pressure_m"], "normal_working_pressure"),
                                    ("water_max_pressure_m", pressure <= limits["water_max_pressure_m"], "maximum_pressure")):
             rows.append({"check": check, "element_id": ident, "t_s": timestep["t_s"], "value": pressure,
                          "limit": limits[key], "units": "m", "pass": passed, "criterion": key,
                          "reference": limits["references"][key]})
+        wanted, delivered = timestep["nodes"][ident]["demand_m3s"], timestep["nodes"][ident]["demand_delivered_m3s"]
+        if options["demand_model"] == "PDA" and wanted > 0:
+            rows.append({"check": "demand_delivered", "element_id": ident, "t_s": timestep["t_s"], "value": delivered,
+                         "limit": wanted, "units": "m3/s", "pass": delivered >= wanted*(1-1e-6),
+                         "criterion": "demand_delivered_in_full", "reference": _METHOD["reference"]})
     for ident, link in timestep["links"].items():
+        if link["velocity_ms"] is None:
+            continue
         rows.append({"check": "maximum_velocity", "element_id": ident, "t_s": timestep["t_s"],
                      "value": link["velocity_ms"], "limit": limits["water_max_velocity_ms"], "units": "m/s",
                      "pass": link["velocity_ms"] <= limits["water_max_velocity_ms"], "criterion": "water_max_velocity_ms",
@@ -617,6 +636,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
     """
     from .criteria import resolve
     limits = resolve(criteria)
+    refuse_unknown_network_keys(network, water=True)
     net, options, formula, nodes, junctions, fixed, tanks, links = _prepare(network)
     levels = {ident: tank["init_level"] for ident, tank in tanks.items()}
     imposed, timesteps, checks, warn = {}, [], [], []
@@ -625,7 +645,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
         _controls(net, levels, t, imposed)
         timestep, tank_net = _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels, imposed, t, initial)
         timesteps.append(timestep)
-        checks.extend(_checks(timestep, nodes, junctions, limits))
+        checks.extend(_checks(timestep, junctions, limits, options))
         for pump in net.get("pumps", []):
             state = timestep["links"][pump["id"]]
             if state["status"] == "open" and state["headloss_m"] > 1e-6:
@@ -671,6 +691,10 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
     for entry in net.get("epanet_passthrough", []):
         if entry.get("active"):
             warn.append(f"EPANET [{entry['section']}] preserved but not analyzed (non-hydraulic section).")
+    converged = all(s["converged"] for s in timesteps)
+    if not converged:
+        checks = withhold(checks, "Not checked: the hydraulic solution did not converge.")
+        warn.append("No limit was checked, because the solution did not converge.")
     assumptions = ["SI metres and m3/s; Darcy/minor-loss gravity 9.80665 m/s2.",
                    "Hazen–Williams uses EPANET 4.727 US coefficient converted to SI (10.66682948893); low-flow linear gradient.",
                    "Darcy–Weisbach: laminar 64/Re, EPANET Dunlop transition cubic, Swamee–Jain turbulent friction.",
@@ -679,7 +703,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
                    "Default omitted hydraulic options are the aicad.civil/1 contract values.",
                    "Pump multipoint segments extrapolate linearly at curve ends, as in EPANET; one/three-point curves use a power law.",
                    "max_residual is max of energy residual normalized by 1 m and continuity residual normalized by 1 m3/s."]
-    return {"ok": True, "converged": all(s["converged"] for s in timesteps),
+    return {"ok": True, "converged": converged,
             "iterations": sum(s["iterations"] for s in timesteps),
             "max_residual": max(s["max_residual"] for s in timesteps), "timesteps": timesteps,
             "checks": checks, "warnings": warn, "assumptions": assumptions, "method": dict(_METHOD)}
@@ -692,6 +716,8 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
     EPANET 2.2 fire-flow scenario semantics with Wagner base-demand model
     retained; fire demand itself is prescribed, not pressure-scaled. Scenario is
     at t=0 and initial tank levels (not a duration/supply-volume endurance test).
+    ``pass`` answers only whether a given flow_m3s is available. Without one there is
+    no needed fire flow to compare with, so it is None.
     """
     from .criteria import resolve
     limits = resolve(criteria)
@@ -711,6 +737,8 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
         result = solve(scenario, criteria=criteria)
         if not result["converged"]:
             raise CivilError("fire_flow_not_converged", flow_m3s=flow, max_residual=result["max_residual"])
+        # The 35 psi normal working limit does not apply while a fire is fought.
+        result["checks"] = [row for row in result["checks"] if row["check"] != "normal_working_pressure"]
         nodes = result["timesteps"][0]["nodes"]
         pressures = {j["id"]: nodes[j["id"]]["pressure_m"] for j in scenario["junctions"]}
         limiting = min(pressures, key=pressures.get)
@@ -751,11 +779,12 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
                     break
             flow = lower
             result, pressures, limiting, minimum = run(flow)
+        warnings.append("Not checked against a needed fire flow: compare available_flow_m3s with the flow the fire code requires, or pass it as flow_m3s.")
     return {"ok": True, "converged": result["converged"], "node_id": node_id,
             "flow_m3s": float(flow), "available_flow_m3s": float(flow) if flow_m3s is None else None,
             "residual_min_m": residual, "minimum_pressure_m": float(minimum),
             "residual_pressures_m": pressures, "limiting_node_id": limiting,
-            "pass": minimum >= residual-1e-7, "iterations": iterations,
+            "pass": minimum >= residual-1e-7 if flow_m3s is not None else None, "iterations": iterations,
             "hydraulics": result, "warnings": warnings+result["warnings"],
             "assumptions": result["assumptions"]+["Fire withdrawal is fixed; base demand model retained; initial operating state only."],
             "method": {"name": "System-wide residual-pressure fire-flow scenario and bracketed bisection",

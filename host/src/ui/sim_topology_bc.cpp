@@ -1218,12 +1218,32 @@ std::vector<Issue> validateBoundaries(const json &study,
       i.fieldMessage = localIssueText(study, i.key, i.message);
   return out;
 }
+const std::set<std::string> &nativeKeys() {
+  static const std::set<std::string> keys = [] {
+    std::set<std::string> native = {
+        "name", "material", "mesh_order", "mesh_target_mm", "mesh_fineness",
+        "mesh_min_mm", "fixtures", "loads", "load_cases", "preserve", "exclude",
+        "thermal", "flow", "topology", "build_plate", "print_process", "method", "physics", "objective",
+        "key", "E_mpa", "nu", "yield_mpa", "density_g_cm3", "k_w_mk",
+        "alpha_per_k", "cp_j_kgk", "faces", "dofs", "label", "type", "vec",
+        "vector", "magnitude", "weight", "box_min_mm", "box_max_mm",
+        "thickness_mm", "reference_temperature_c", "temperature_c",
+        "magnitude_w_m2", "power_w", "h_w_m2k", "ambient_c", "inlets",
+        "outlets", "walls", "velocity_m_s", "pressure_pa", "viscosity_pa_s",
+        "density_kg_m3", "fluid_k_w_mk", "fluid_cp_j_kgk", "brinkman_max",
+        "reference_length_mm"};
+    for (const auto &key : scalarKeys())
+      native.insert(key);
+    return native;
+  }();
+  return keys;
+}
 bool applyStudyDefinition(json &study, const json &definition,
                           const Capabilities &caps,
                           const MaterialLookup &lookup, std::string &error) {
   error.clear();
   if (!definition.is_object()) {
-    error = "Study definition must be a JSON object.";
+    error = "The study settings could not be read.";
     return false;
   }
   json candidate = definition;
@@ -1239,20 +1259,7 @@ bool applyStudyDefinition(json &study, const json &definition,
 
   // Only native setup fields are replaceable by omission. Future/agent fields
   // survive an editor that does not know them, including inside retained entries.
-  std::set<std::string> native = {
-      "name", "material", "mesh_order", "mesh_target_mm", "mesh_fineness",
-      "mesh_min_mm", "fixtures", "loads", "load_cases", "preserve", "exclude",
-      "thermal", "flow", "topology", "build_plate", "print_process", "method", "physics", "objective",
-      "key", "E_mpa", "nu", "yield_mpa", "density_g_cm3", "k_w_mk",
-      "alpha_per_k", "cp_j_kgk", "faces", "dofs", "label", "type", "vec",
-      "vector", "magnitude", "weight", "box_min_mm", "box_max_mm",
-      "thickness_mm", "reference_temperature_c", "temperature_c",
-      "magnitude_w_m2", "power_w", "h_w_m2k", "ambient_c", "inlets",
-      "outlets", "walls", "velocity_m_s", "pressure_pa", "viscosity_pa_s",
-      "density_kg_m3", "fluid_k_w_mk", "fluid_cp_j_kgk", "brinkman_max",
-      "reference_length_mm"};
-  for (const auto &key : scalarKeys())
-    native.insert(key);
+  const std::set<std::string> &native = nativeKeys();
   std::function<void(const json &, json &, bool)> keepUnknown =
       [&](const json &old, json &next, bool extension) {
         if (old.is_object() && next.is_object()) {

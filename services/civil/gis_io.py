@@ -142,16 +142,17 @@ def export_geojson(model: dict, *, spacing_m=10.0) -> dict:
     if record["horizontal"] is None:
         raise CivilError("crs_unknown")
     features, dropped = _features(model, spacing_m)
-    provenance = []
+    provenance, notices = [], []
     def convert(point):
         result = crs_ops.to_wgs84(record, point)
         if not provenance:
             provenance.append(result["provenance"])
+            notices.extend(result["warnings"])
         return result["xy"]
     for feature in features:
         feature["geometry"] = _map_geometry(feature["geometry"], convert, geographic=True)
     geojson = {"type": "FeatureCollection", "features": features, "civil_site": _site_metadata(model)}
-    return _result(geojson=geojson, fields_dropped=dropped, provenance=provenance,
+    return _result(geojson=geojson, fields_dropped=dropped, provenance=provenance, warnings=notices,
                    assumptions=["Analytic alignments are densified in geometry; original attributes retained in properties", "Elevation is an attribute, not a transformed GeoJSON height"],
                    method={"name": "GeoJSON civil feature export", "reference": GEOJSON_REFERENCE})
 
@@ -266,18 +267,19 @@ def import_geojson(data: dict | str, model: dict | None = None, *, field_mapping
     if record["horizontal"] is None:
         raise CivilError("crs_unknown")
     out["crs"] = record
-    provenance = []
+    provenance, notices = [], []
     def convert(point):
         if not -180 <= point[0] <= 180 or not -90 <= point[1] <= 90:
             raise CivilError("invalid_geographic_coordinates", "RFC 7946 longitude/latitude must lie within [-180,180]/[-90,90]")
         result = crs_ops.from_wgs84(record, point)
         if not provenance:
             provenance.append(result["provenance"])
+            notices.extend(result["warnings"])
         return result["xy"]
     dropped = _import_features(data["features"], out, field_mapping, convert)
     out.setdefault("provenance", []).append({"source": "GeoJSON", "kind": "gis", "imported_at": datetime.now(timezone.utc).isoformat(),
                                              "crs": "EPSG:4326", "units_in": "degrees", "notes": "RFC 7946 always_xy transform"})
-    return _result(model=out, fields_dropped=dropped, schema_errors=schema.validate(out), provenance=provenance,
+    return _result(model=out, fields_dropped=dropped, schema_errors=schema.validate(out), provenance=provenance, warnings=notices,
                    method={"name": "GeoJSON mapped civil import", "reference": GEOJSON_REFERENCE})
 
 
@@ -410,7 +412,7 @@ def import_geopackage(path, model: dict | None = None, *, field_mapping=None) ->
             has_site = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='civil_site'").fetchone()
             native_site = json.loads(db.execute("SELECT model_json FROM civil_site").fetchone()[0]) if has_site else None
             out = deepcopy(model) if model is not None else (native_site if native_site is not None else schema.new_model("GeoPackage import", f"EPSG:{rows[0][6]}"))
-            dropped, provenance = [], []
+            dropped, provenance, notices = [], [], []
             source_units = {}
             for table, geom_column, srs, z, m, organization, code in rows:
                 if organization.upper() != "EPSG":
@@ -443,6 +445,7 @@ def import_geopackage(path, model: dict | None = None, *, field_mapping=None) ->
                     result = crs_ops.transform(point, source, destination)
                     if not provenance:
                         provenance.append(result["provenance"])
+                        notices.extend(result["warnings"])
                     return result["xy"]
                 dropped.extend(_import_features(features, out, field_mapping, convert))
     except CivilError:
@@ -451,5 +454,5 @@ def import_geopackage(path, model: dict | None = None, *, field_mapping=None) ->
         raise CivilError("invalid_geopackage", str(exc)) from exc
     out.setdefault("provenance", []).append({"source": str(path), "kind": "gis", "imported_at": datetime.now(timezone.utc).isoformat(),
                                              "crs": [f"EPSG:{r[6]}" for r in rows], "units_in": source_units, "notes": "OGC GeoPackage feature import; pyproj converts declared source units to project metres"})
-    return _result(model=out, fields_dropped=dropped, schema_errors=schema.validate(out), provenance=provenance,
+    return _result(model=out, fields_dropped=dropped, schema_errors=schema.validate(out), provenance=provenance, warnings=notices,
                    method={"name": "OGC GeoPackage mapped civil import", "reference": GPKG_REFERENCE})

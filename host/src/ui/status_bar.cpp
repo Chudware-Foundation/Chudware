@@ -306,14 +306,16 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
 #ifndef __EMSCRIPTEN__
     {
         const auto update = chudware::update::globalUpdater().snapshot();
+        const std::string version =
+            update.version.empty() ? "" : " \xe2\x80\x94 " + update.version;
         std::string label;
         if (update.state == chudware::update::State::Available ||
             update.state == chudware::update::State::ManualDownload)
-            label = "Update available \xe2\x80\x94 " + update.version;
+            label = "Update available" + version;
         else if (update.state == chudware::update::State::Staged)
-            label = "Restart to update \xe2\x80\x94 " + update.version;
+            label = "Restart to update" + version;
         else if (update.state == chudware::update::State::Downloading)
-            label = "Downloading update \xe2\x80\x94 " + update.version +
+            label = "Downloading update" + version +
                     (update.percent >= 0 ? " (" + std::to_string(update.percent) + "%)" : "");
         if (!label.empty()) {
             ImGui::SameLine();

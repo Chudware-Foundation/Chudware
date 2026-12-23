@@ -179,7 +179,6 @@
     "agent": [
       "agent",
       "agent_auth",
-      "agent_egress",
       "agent_http",
       "config_secrets"
     ],
@@ -319,6 +318,7 @@
       "test_model_probe_schedule",
       "test_property_manager",
       "test_restored_layout",
+      "test_settings_model",
       "test_spell_check",
       "test_text_wrap",
       "test_win_chrome"

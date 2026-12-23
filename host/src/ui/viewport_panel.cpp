@@ -6319,12 +6319,22 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const float s2 = ui::uiScale;
             const char* hint = !simHint.empty() ? simHint.c_str() :
                 "Pick parts, faces, edges, sketches, or features for chat — Esc to finish";
-            ImVec2 ts = ImGui::CalcTextSize(hint);
-            float bannerRight = cr1.x;
-            {
-                const float e = ui::overlayColumnEdge(1);
-                if (e > cr0.x + ts.x + 60.0f * s2 && e < cr1.x) bannerRight = e;
+            // Between the side columns, on as many lines as that needs.
+            const float edgeL = ui::overlayColumnEdge(0), edgeR = ui::overlayColumnEdge(1);
+            const float bannerLeft  = edgeL > cr0.x && edgeL < cr1.x ? edgeL : cr0.x;
+            const float bannerRight = edgeR > bannerLeft && edgeR < cr1.x ? edgeR : cr1.x;
+            const float wrapW = std::max(bannerRight - bannerLeft - 28.0f * s2, 6.0f * ImGui::GetFontSize());
+            std::string lines;
+            for (const char *s = hint, *end = hint + std::strlen(hint); s < end;) {
+                const char* e = ImGui::GetFont()->CalcWordWrapPositionA(
+                    ImGui::GetFontSize() / ImGui::GetFont()->FontSize, s, end, wrapW);
+                if (e <= s) e = s + 1;
+                if (!lines.empty()) lines += '\n';
+                lines.append(s, e);
+                for (s = e; s < end && *s == ' ';) ++s;
             }
+            hint = lines.c_str();
+            const ImVec2 ts = ImGui::CalcTextSize(hint);
             // Sit just under the pick-status readout row.
             ImVec2 bp0(bannerRight - ts.x - 20.0f * s2,
                        cr0.y + (inSketch ? 32.0f : 64.0f) * s2);

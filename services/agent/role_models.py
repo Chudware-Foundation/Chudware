@@ -32,7 +32,6 @@ import re
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from services.net import egress
 from services.net.egress import is_loopback
 
 log = logging.getLogger(__name__)
@@ -1552,9 +1551,6 @@ _RUNTIME_SERVER_VARIABLES = {
 
 def local_only_message() -> str:
     """What to tell the user when a cloud model is refused, and what they can do about it."""
-    if egress.machine_locked():
-        return ("Your organization allows only AI models on this computer, so nothing was sent. "
-                "Choose a local model in Accounts.")
     return ('"Sensitive data: local AI model only" is on, so Chudware uses only an AI model on '
             "this computer and nothing was sent. Choose a local model in Accounts, or turn the setting off in "
             "Settings > AI > Behavior.")

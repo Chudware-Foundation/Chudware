@@ -1027,13 +1027,13 @@ const char* const kProvKeys[] = { "colmap", "openmvs", "brush", "triposr", "vggt
 // Human fix-it text for a backend the probe did not find. reveng_status() ships
 // provisioning_detail{env_var,note}; this is the fallback when it does not.
 const char* provFallbackHint(const std::string& key) {
-    if (key == "colmap")  return "install COLMAP and set COLMAP_BIN \xe2\x80\x94 required for sparse reconstruction";
+    if (key == "colmap")  return "not ready yet \xe2\x80\x94 finds the camera positions";
     if (key == "openmvs") return "installs from the app (Install missing tools) \xe2\x80\x94 dense mesh";
     if (key == "brush")   return "installs from the app (Install missing tools) \xe2\x80\x94 3D Gaussian splatting";
-    if (key == "triposr") return "provision TripoSR weights \xe2\x80\x94 single-photo tier";
-    if (key == "vggt")    return "provision VGGT weights \xe2\x80\x94 feed-forward sparse alternative to COLMAP";
-    if (key == "docling") return "install docling \xe2\x80\x94 datasheet ingest";
-    return "not provisioned";
+    if (key == "triposr") return "not ready yet \xe2\x80\x94 builds a shape from one photo";
+    if (key == "vggt")    return "not ready yet \xe2\x80\x94 a faster way to find the camera positions";
+    if (key == "docling") return "not ready yet \xe2\x80\x94 reads datasheets";
+    return "not ready yet";
 }
 void kickInstallTools(AppState& st);
 

@@ -120,4 +120,4 @@ overwrite: the save's stamp check remains authoritative. See
 ### Amendment (2026-12-22): Offline mode removed
 
 `offline_enabled(cfg)` in the telemetry rules reads `local_only_enabled(cfg)` (`providers.md`,
-"Offline mode removed").
+"Offline mode and network lockdown removed").

@@ -2,6 +2,7 @@
 
 #if defined(_WIN32)
 
+#include <atomic>
 #include <string>
 #include <thread>
 
@@ -12,13 +13,16 @@ namespace chudware::update {
 // runs hidden. Drawn with GDI because the helper runs alone from a temporary directory.
 class UpdateWindow {
 public:
-    explicit UpdateWindow(std::wstring version);
+    explicit UpdateWindow(std::wstring version);  // the version may be empty
     ~UpdateWindow();
     UpdateWindow(const UpdateWindow&) = delete;
     UpdateWindow& operator=(const UpdateWindow&) = delete;
+    // The HWND, for a dialog that needs an owner. Null while there is no window.
+    void* handle() const { return window_; }
 
 private:
     void* closeEvent_ = nullptr;
+    std::atomic<void*> window_{nullptr};
     std::thread thread_;
 };
 

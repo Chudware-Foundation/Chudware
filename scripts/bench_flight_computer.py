@@ -1475,11 +1475,10 @@ def main() -> int:
         fw_status = "skip"
         t_fw0 = time.time()
         try:
-            # Bound openEMS: use reduced timesteps; if wall budget exceeded, SKIP.
+            # A run over the call's budget comes back as a job, which counts as a SKIP here.
             an_fw = _call(tools, "ecad_antenna_analyze", kind="ifa",
                           freq_hz=2.45e9, substrate_er=4.4, substrate_h_mm=1.6,
-                          meander_turns=3, want_fullwave=True,
-                          n_freq=21, max_timesteps=15_000)
+                          meander_turns=3, want_fullwave=True)
             fw_ms = int((time.time() - t_fw0) * 1000)
             state["antenna_analyze_fullwave"] = an_fw
             fw = (an_fw.get("fullwave") or {}) if an_fw.get("ok") else {}

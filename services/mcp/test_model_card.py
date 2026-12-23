@@ -277,3 +277,29 @@ def test_a_member_is_never_inflated_past_its_limit(tmp_path):
         assert tracemalloc.get_traced_memory()[1] < 8 << 20
     finally:
         tracemalloc.stop()
+
+
+def test_a_part_can_be_saved_while_its_thumbnail_renders(tmp_path, monkeypatch):
+    from services.mcp import core_bridge as cb
+
+    if not cb.available():
+        pytest.skip("needs the native core")
+    path = str(tmp_path / "part.step+")
+    doc = cb.call("doc_new", {"kind": "part", "name": "part"})["doc_id"]
+    saves = []
+    call = cb.call
+
+    def spy(method, params=None):
+        if method == "doc_render_png":
+            saves.append(call("doc_save", {"doc_id": doc, "path": path}))
+        return call(method, params)
+
+    try:
+        call("doc_apply_ops", {"doc_id": doc, "base_revision": -1, "ops": [
+            cb.feat("box", "Base", {"length": cb.dim(30), "width": cb.dim(20), "height": cb.dim(5)})]})
+        call("doc_save", {"doc_id": doc, "path": path})
+        monkeypatch.setattr(cb, "call", spy)
+        model_thumbs._render_engine({"file": path}, tmp_path / "thumb.png")
+        assert len(saves) == 1 and saves[0].get("ok") is not False, saves
+    finally:
+        call("doc_close", {"doc_id": doc})

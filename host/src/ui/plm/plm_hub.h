@@ -374,12 +374,11 @@ std::string plmTeamFriendlyError(const std::string& reason, const std::string& h
 // live_coedit). nullptr = none configured. Live remotes never offer
 // Sync/lock controls — the session replaces both.
 const PlmRemoteRow* plmTeamLiveRemote();
-// True while this GUI holds the live session for that item.
-bool plmLiveJoinedItem(const std::string& itemId);
-// Join the item's authoritative live session, binding the active mirror doc
-// (st.docMirror.docId()). A replacement local_doc_id + open_response in the join
-// reply is adopted into the active mirror/tab atomically (DocMirror::
-// adoptOpenResponse) BEFORE joined state is presented.
+// True while the active document is the one this GUI edits live.
+bool plmLiveActive(AppState& st);
+// Join the item's authoritative live session, binding the active document. When the
+// server's design differs, the shared copy gets a tab of its own; the document the join
+// started from is closed only if that loses nothing (`replaced` in the join reply).
 void plmLiveJoin(AppState& st, const PlmRemoteRow& rm, const std::string& itemId);
 void plmLiveLeave(AppState& st);
 // Per-frame while joined: bounded async event/status poll + bounded best-effort

@@ -286,7 +286,7 @@ def test_explicit_offline_helper_binds_only_offline_safe_provider(monkeypatch):
     assert helper_provider("fixer").complete("", []) == "offline repair"
 
     monkeypatch.setattr(agent_config, "provider_offline_safe", lambda provider: False)
-    with pytest.raises(agent_config.OfflineModeError):
+    with pytest.raises(agent_config.LocalModelOnlyError):
         helper_provider("fixer")
 
 

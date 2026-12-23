@@ -13,6 +13,7 @@
 
 #include "../file_dialog.h"    // openFileDialog — optional driven-sweep geometry STL
 #include "imgui_internal.h"    // ImGuiWindow — field-level landing scrolls the pane body
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -34,6 +35,10 @@ enum EmFocus {
 };
 int gEmFocus = kEmFocusNone;
 bool gEmProbeUnanswered = false;   // em_status failed, which says nothing about what is installed
+const char *emNotLoaded() {
+  static const std::string text = chudware::platform::builtInNotLoaded("The electromagnetics solver");
+  return text.c_str();
+}
 // Where the reason emRunBlocker() last returned is fixed.
 int gEmBlockerFocus = kEmFocusNone;
 int gEmFlashTarget = kEmFocusNone;
@@ -127,8 +132,8 @@ bool SimManager::handleEmCommand(AppState &st, const std::string &cmdId) {
   if (emStatus_ == 0)
     probeEmStatus(st);
   if (emStatus_ < 0 && cmdId == "sim_em_run") {
-    st.toast(ui::ToastLevel::Warn, "Install an electromagnetics solver before "
-                                  "running. Setup remains editable.");
+    st.toast(ui::ToastLevel::Warn, gEmProbeUnanswered ? "The electromagnetics solver did not answer. Choose Check again in its panel."
+                                                     : emNotLoaded());
     return true;
   }
   // Setup remains editable offline; native capability checks still gate Run.
@@ -324,36 +329,6 @@ std::string emWaveguideDims(int stdIdx, int shape, double a, double b, double r,
   return sim::fmtU(a, "mm", us) + " \xc3\x97 " + sim::fmtU(b, "mm", us);
 }
 
-// Frequency drag aid on a LOG scale: EM ranges span 0.01-300 GHz, so a linear
-// track pins every practical value (1-40 GHz) against the left end. The value
-// moves live while dragging (same contract as kit::fieldSlider); returns true
-// when the value changed this frame. Typed entry stays on the numeric fields.
-bool emLogSlider(const char *id, const char *label, double *v, double lo,
-                 double hi, const kit::FieldOpts &options) {
-  lo = std::max(lo, 1e-6);
-  hi = std::max(hi, lo * 1.0001);
-  const float width = kit::fieldBegin(id, label, options);
-  const ImVec2 valueOrigin = ImGui::GetCursorScreenPos();
-  const double before = *v;
-  double value = std::clamp(*v, lo, hi);
-  // Keep the frequency in a readout above the track. A logarithmic slider thumb can cross
-  // every digit in a narrow value column; no text is ever painted beneath it.
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted(kit::fmtValue(value, options.sigFigs).c_str());
-  ImGui::SetCursorScreenPos(ImVec2(valueOrigin.x, ImGui::GetCursorScreenPos().y));
-  ImGui::SetNextItemWidth(width);
-  ImGui::SliderScalar("##log", ImGuiDataType_Double, &value, &lo, &hi, "",
-                      ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
-                          ImGuiSliderFlags_NoInput);
-  ImGuiContext &g = *GImGui;  // IMGUI_TEST_ENGINE_ITEM_INFO expands against a local `g`
-  (void)g;
-  IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label, g.LastItemData.StatusFlags);
-  kit::fieldEnd();
-  if (value == std::clamp(before, lo, hi))
-    return false;
-  *v = value;
-  return true;
-}
 } // namespace
 
 void SimManager::openEmForm(AppState &st, EmForm f) {
@@ -465,7 +440,7 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
   if (emRunning_)
     return fail("Wait for the EM analysis to finish before changing its inputs.");
   if (!params.is_object())
-    return fail("Native parameters must be a JSON object.");
+    return fail("This setup could not be read.");
   const int fi = static_cast<int>(emForm_);
   const bool eigen = emForm_ == EmForm::Eigenmode;
   const bool driven = emForm_ == EmForm::Driven;
@@ -473,7 +448,7 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
     if (!emSupportedKey(it.key(), fi) &&
         (emSupportedKey(it.key(), 0) || emSupportedKey(it.key(), 1) ||
          emSupportedKey(it.key(), 2)))
-      return fail("Native parameter " + it.key() + " belongs to another analysis.");
+      return fail(form::labelFromKey(it.key()) + " belongs to another analysis.");
   auto positive = [&](const nlohmann::json &object, const char *key) {
     return !object.contains(key) ||
            (object[key].is_number() &&
@@ -489,23 +464,23 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
   for (const char *key : {"length_mm", "f_start_ghz", "f_stop_ghz",
                           "f0_ghz", "bw_ghz", "t_max_ns", "end_criteria"})
     if (!positive(params, key))
-      return fail(std::string(key) + " must be finite and positive.");
+      return fail(form::labelFromKey(key) + " must be above zero.");
   if (!integer("n_modes", 1, 40) || !integer("resolution", 24, 512) ||
       !integer("n_freq", 2, 100001) ||
       !integer("cells_per_wavelength", 10, 200) ||
       !integer("max_timesteps", 1, 10000000))
-    return fail("A native integer control is outside its supported range.");
+    return fail("A whole number is outside its supported range.");
   if (params.contains("end_criteria") && params["end_criteria"].get<double>() >= 1)
-    return fail("end_criteria must be below 1.");
+    return fail("The stop energy ratio must be below 1.");
   if (params.contains("fields") && !params["fields"].is_boolean())
-    return fail("fields must be boolean.");
+    return fail("Field maps can only be on or off.");
   if (params.contains("mode") &&
       (!params["mode"].is_string() || params["mode"].get_ref<const std::string &>().empty()))
-    return fail("mode must be a nonempty native mode name.");
+    return fail("Enter a mode name such as TE10.");
   int standard = em_.stdIdx;
   if (params.contains("standard")) {
     if (!params["standard"].is_string())
-      return fail("standard must be a waveguide name.");
+      return fail("Choose a listed EIA waveguide standard.");
     standard = -1;
     for (int i = 0; i < kNEmStandards; ++i)
       if (params["standard"] == kEmStandards[i].name)
@@ -515,18 +490,18 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
   }
   const auto wg = params.value("waveguide", nlohmann::json::object());
   if (!wg.is_object())
-    return fail("waveguide must be an object.");
+    return fail("The waveguide could not be read.");
   for (auto it = wg.begin(); it != wg.end(); ++it)
     if (it.key() != "shape" && it.key() != "a_mm" && it.key() != "b_mm" &&
         it.key() != "radius_mm" && it.key() != "eps_r")
-      return fail("Unsupported waveguide parameter: " + it.key());
+      return fail("The waveguide has no setting named " + it.key() + ".");
   for (const char *key : {"a_mm", "b_mm", "radius_mm", "eps_r"})
     if (!positive(wg, key))
-      return fail(std::string("waveguide.") + key + " must be finite and positive.");
+      return fail(form::labelFromKey(key) + " of the waveguide must be above zero.");
   int shape = em_.shape;
   if (wg.contains("shape")) {
     if (wg["shape"] != "rectangular" && wg["shape"] != "circular")
-      return fail("waveguide.shape must be rectangular or circular.");
+      return fail("The waveguide must be rectangular or circular.");
     shape = wg["shape"] == "circular" ? 1 : 0;
     if (!params.contains("standard"))
       standard = -1;
@@ -537,42 +512,42 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
   if (params.contains("standard") &&
       (wg.contains("a_mm") || wg.contains("b_mm") || wg.contains("radius_mm") ||
        wg.contains("shape")))
-    return fail("A standard fixes its dimensions; remove standard to define Custom geometry.");
+    return fail("A standard fixes its dimensions. Choose Custom to enter your own.");
   if ((shape == 0 && wg.contains("radius_mm")) ||
       (shape == 1 && (wg.contains("a_mm") || wg.contains("b_mm"))))
-    return fail("Use a_mm/b_mm for rectangular guides, or radius_mm for circular guides.");
+    return fail("Rectangular guides have two walls, circular guides have a radius.");
   const double a = wg.value("a_mm", em_.a_mm);
   const double b = wg.value("b_mm", em_.b_mm);
   if (standard < 0 && shape == 0 && b > a)
-    return fail("Broad wall a_mm must be at least b_mm.");
+    return fail("The broad wall must be at least as large as the narrow wall.");
   if (params.contains("f_start_ghz") || params.contains("f_stop_ghz")) {
     if (params.value("f_stop_ghz", em_.fStopGhz) <=
         params.value("f_start_ghz", em_.fStartGhz))
-      return fail("f_stop_ghz must exceed f_start_ghz.");
+      return fail("The stop frequency must be above the start frequency.");
   }
   if (params.contains("geometry")) {
     const auto &geometry = params["geometry"];
     if (!geometry.is_object() || !geometry.contains("stl_path") ||
         !geometry["stl_path"].is_string())
-      return fail("geometry must contain a string stl_path.");
+      return fail("Choose an STL file for the geometry.");
     for (auto it = geometry.begin(); it != geometry.end(); ++it)
       if (it.key() != "stl_path" && it.key() != "priority")
-        return fail("Unsupported geometry parameter: " + it.key());
+        return fail("The geometry has no setting named " + it.key() + ".");
     if (geometry.contains("priority") &&
         (!geometry["priority"].is_number_integer() ||
          geometry["priority"].get<double>() < 0 ||
          geometry["priority"].get<double>() > 1000))
-      return fail("geometry.priority must be an integer from 0 to 1000.");
+      return fail("The overlap priority must be a whole number from 0 to 1000.");
     if (!emStlPathValid(geometry["stl_path"].get<std::string>(),
                         sizeof(em_.stlPath), error))
       return false;
   }
   if (params.contains("solver")) {
     if (!params["solver"].is_string())
-      return fail("solver must be a native backend name.");
+      return fail("Choose a listed analysis solver.");
     const std::string requested = params["solver"].get<std::string>();
     if (requested == "auto" || requested.empty())
-      return fail("Select an explicit backend; automatic fallback is not used.");
+      return fail("Choose one analysis solver.");
     bool supported = false;
     for (const auto &solver : sim::jarr(emStatusResult_, "solvers"))
       if (sim::jstr(solver, "name") == requested &&
@@ -581,7 +556,7 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
         supported = std::find(caps.begin(), caps.end(), emAnalysis(fi)) != caps.end();
       }
     if (!supported)
-      return fail("This backend is unavailable or does not offer the active analysis.");
+      return fail("This solver is unavailable or does not offer the active analysis.");
   }
   const auto defaults = emStatusResult_.find("defaults");
   std::string effectiveSolver;
@@ -595,13 +570,13 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
        params.contains("end_criteria") ||
        (!eigen && !driven && (params.contains("f_start_ghz") ||
                              params.contains("f_stop_ghz") || params.contains("n_freq")))))
-    return fail("Full-wave controls require the openems backend; they are not silently ignored.");
+    return fail("Full-wave settings need the openEMS solver.");
   if (params.contains("t_max_ns") && effectiveSolver != "analytic-uniform")
-    return fail("t_max_ns is supported by analytic-uniform only.");
+    return fail("An end time needs the analytic solver.");
   if (params.contains("geometry") && effectiveSolver != "openems")
-    return fail("STL geometry requires the openems backend; analytic uniform sections cannot use it.");
+    return fail("STL geometry needs the openEMS solver.");
   if (params.value("fields", false) && effectiveSolver != "builtin-fdfd")
-    return fail("Field meshes require builtin-fdfd; this backend does not generate them.");
+    return fail("Field maps need the built-in FDFD solver.");
   // Validation is atomic: only native controls accepted above reach the state/request.
   em_.nativeParameters[fi] = params;
   em_.nativeParameters[fi].erase("standard");
@@ -634,51 +609,58 @@ bool SimManager::configureEmParameters(const nlohmann::json &params,
                       ? params["geometry"]["stl_path"].get_ref<const std::string &>().c_str()
                       : "");
   invalidateEmResults();
-  em_.parameterDraftLoaded[fi] = false;
   return true;
 }
 
-void SimManager::drawEmParameterEditor() {
+// Solver settings without a field of their own above, and anything else the setup holds.
+void SimManager::drawEmParameterEditor(AppState &st) {
   const int fi = static_cast<int>(emForm_);
-  const bool expanded = kit::cardBegin(
-      "native_parameters", "Advanced parameters", "study_em",
-      &em_.parameterEditorOpen);
-  kit::itemTooltip("Optional solver settings as JSON. The controls above are the "
-                   "normal way to set up a run.");
-  if (expanded) {
-    kit::dimText("The full solver request as JSON. Apply checks every setting first "
-                 "and only then updates the controls above; if anything is invalid, "
-                 "nothing changes.");
-    kit::dimText("Walls and matched ports are set by the solver and cannot be "
-                 "edited here.");
-    kit::dimText("Unrecognized top-level settings are saved with the setup but not "
-                 "sent to the solver. Unknown waveguide or geometry settings are "
-                 "rejected.");
-    kit::dimText("Extra settings you can add: fields (eigenmode); t_max_ns "
-                 "(analytic time domain); cells_per_wavelength, max_timesteps, "
-                 "end_criteria, geometry.priority (openEMS). Time-domain openEMS "
-                 "also accepts f_start_ghz, f_stop_ghz and n_freq for spectrum sampling.");
-    if (!em_.parameterDraftLoaded[fi]) {
-      em_.parameterDraft[fi] = activeEmParameters().dump(2);
-      em_.parameterDraftLoaded[fi] = true;
+  auto record = activeEmParameters();
+  const std::string solver = record.value("solver", std::string());
+  std::vector<form::Setting> settings;
+  if (emForm_ == EmForm::Eigenmode) {
+    if (solver == "builtin-fdfd")
+      settings.push_back(form::toggle("/fields", "Save field maps")
+                             .in("Output").tip("Stores the field of each mode with the result."));
+  } else {
+    // The list above has the usual modes; any other one is typed here.
+    if (em_.exactMode.empty())
+      record.erase("mode");
+    settings.push_back(form::text("/mode", "Other port mode")
+                           .in("Port").empty("As chosen above")
+                           .tip("A mode that is not in the list above, such as TE30."));
+    if (solver == "openems" && record.contains("geometry"))
+      settings.push_back(form::integer("/geometry/priority", "Overlap priority")
+                             .in("Geometry").range(0, 1000).usually(10)
+                             .tip("Where shapes overlap, the one with the higher number counts."));
+    if (solver == "openems" && emForm_ == EmForm::TimeDomain) {
+      const char *group = "Spectrum";
+      settings.push_back(form::number("/f_start_ghz", "Start frequency", "GHz")
+                             .in(group).above(0.0).empty("From the pulse"));
+      settings.push_back(form::number("/f_stop_ghz", "Stop frequency", "GHz")
+                             .in(group).above(0.0).empty("From the pulse"));
+      settings.push_back(form::integer("/n_freq", "Frequency points")
+                             .in(group).range(2, 100001).empty("Auto"));
     }
-    if (kit::secondaryButton("Load current parameters###load_current")) {
-      em_.parameterDraft[fi] = activeEmParameters().dump(2);
-      em_.parameterError[fi].clear();
-    }
-    kit::fieldText("request", "Request JSON", &em_.parameterDraft[fi],
-                   kit::FieldOpts().withLines(12));
-    if (kit::secondaryButton("Apply parameters###apply")) {
-      auto request = nlohmann::json::parse(em_.parameterDraft[fi], nullptr, false);
-      if (request.is_discarded())
-        em_.parameterError[fi] = "Invalid JSON; the existing setup is unchanged.";
-      else
-        configureEmParameters(request, em_.parameterError[fi]);
-    }
-    if (!em_.parameterError[fi].empty())
-      kit::inlineStatus(em_.parameterError[fi].c_str(), kit::Tone::Err);
   }
-  kit::cardEnd();
+  for (const auto &other : form::otherSettings(
+           record, settings,
+           {"/standard", "/waveguide", "/solver", "/n_modes", "/resolution", "/fields",
+            "/length_mm", "/mode", "/f_start_ghz", "/f_stop_ghz", "/n_freq", "/f0_ghz", "/bw_ghz",
+            "/cells_per_wavelength", "/max_timesteps", "/end_criteria", "/t_max_ns",
+            "/geometry/stl_path", "/geometry/priority"}))
+    settings.push_back(other);
+  form::drawCard("advanced", "Advanced parameters", "study_em", record, settings,
+                 em_.settingDrafts[fi],
+                 [this](const nlohmann::json &candidate, std::string &error) {
+                   auto params = candidate;
+                   if (!params.contains("mode") && emForm_ != EmForm::Eigenmode)
+                     params["mode"] = kEmModes[em_.modeIdx];
+                   return configureEmParameters(params, error);
+                 },
+                 sim::formU(unitSys(st).us,
+                            emRunning_ ? "Settings can be changed when the analysis is finished."
+                                       : nullptr));
 }
 
 const char *SimManager::emRunBlocker() const {
@@ -720,9 +702,9 @@ const char *SimManager::emRunBlocker() const {
     return at(kEmFocusStl, "Pick an existing .stl file or clear it.");
   if (emStatus_ < 0)
     return gEmProbeUnanswered ? "The electromagnetics solver did not answer. Check again above."
-                              : "Install an EM backend before running; setup remains editable.";
+                              : emNotLoaded();
   if (emStatus_ == 0)
-    return "Wait for the electromagnetics backend capability check.";
+    return "Wait while Chudware checks the electromagnetics solver.";
   const int fi = static_cast<int>(emForm_);
   const auto &native = em_.nativeParameters[fi];
   const auto defaults = emStatusResult_.find("defaults");
@@ -734,7 +716,7 @@ const char *SimManager::emRunBlocker() const {
     requested = &(*defaults)[emAnalysis(fi)];
   if (!requested || !requested->is_string() ||
       requested->get_ref<const std::string &>().empty() || *requested == "auto")
-    return at(kEmFocusBackend, "Select an installed analysis backend.");
+    return at(kEmFocusBackend, "Choose a solver.");
   bool available = false;
   const auto solvers = emStatusResult_.find("solvers");
   if (solvers != emStatusResult_.end() && solvers->is_array())
@@ -748,9 +730,12 @@ const char *SimManager::emRunBlocker() const {
                   std::find(caps->begin(), caps->end(), emAnalysis(fi)) != caps->end();
     }
   if (!available)
-    return at(kEmFocusBackend, "Select an installed backend that supports this analysis.");
+    return at(kEmFocusBackend, "Choose a solver that can run this analysis.");
   if (em_.stlPath[0] && emForm_ != EmForm::Eigenmode && *requested != "openems")
-    return at(kEmFocusBackend, "Select a full-wave backend to use STL geometry.");
+    return at(kEmFocusBackend, std::find(em_.backendNames[fi].begin(), em_.backendNames[fi].end(), "openems") !=
+                      em_.backendNames[fi].end()
+                  ? "Choose the openEMS solver to use an STL shape."
+                  : "An STL shape needs the openEMS solver, which Chudware does not include yet. Clear the shape.");
   if (*requested == "openems" && em_.stdIdx < 0 && em_.shape == 1)
     return at(kEmFocusWaveguide, "Choose a rectangular waveguide for openEMS modal ports.");
   return nullptr;
@@ -974,9 +959,9 @@ void SimManager::drawEmForm(AppState &st) {
   kit::cardEnd();
 
   land(kEmFocusBackend, ImGui::GetCursorScreenPos().y);
-  if (kit::cardBegin("backend", "Analysis backend", "study_em", nullptr,
+  if (kit::cardBegin("backend", "Solver", "study_em", nullptr,
                      tint(kEmFocusBackend, kEmFocusBackend))) {
-    kit::FieldGroup group("backend_fields", "Backend");
+    kit::FieldGroup group("backend_fields", "Solver");
     const int fi = static_cast<int>(emForm_);
     const auto defaults = emStatusResult_.find("defaults");
     const auto &native = em_.nativeParameters[fi];
@@ -1000,8 +985,8 @@ void SimManager::drawEmForm(AppState &st) {
       gEmBackendLabelOwner = this;
       gEmBackendLabelForm = fi;
     }
-    if (kit::fieldCombo("solver", "Backend", &selected, gEmBackendLabels[fi],
-                        kit::FieldOpts().withHint("No installed analysis backend")
+    if (kit::fieldCombo("solver", "Solver", &selected, gEmBackendLabels[fi],
+                        kit::FieldOpts().withHint("No solver is ready")
                             .withTip(current.c_str())
                             .withIssue(gEmBlockerFocus == kEmFocusBackend
                                            ? emRunBlocker() : nullptr))) {
@@ -1066,17 +1051,16 @@ void SimManager::drawEmForm(AppState &st) {
           apply("t_max_ns", end);
         else {
           em_.nativeParameters[fi].erase("t_max_ns");
-          em_.parameterDraftLoaded[fi] = false;
           changed = true;
         }
       }
     }
-    kit::dimText("Installed solvers are checked automatically. Runs use the "
-                 "selected backend explicitly; failures do not switch solvers.");
+    kit::dimText("Runs use the solver you choose. If it fails, Chudware does not "
+                 "switch to another one.");
     if (current == "analytic-uniform")
       kit::dimText("Uniform section only: ideal matched ports and conducting "
                    "walls. Eigenmode grid resolution and field output apply "
-                   "to the FDFD backend, not this closed-form model.");
+                   "to the FDFD solver, not this closed-form model.");
   }
   kit::cardEnd();
 
@@ -1204,7 +1188,7 @@ void SimManager::drawEmForm(AppState &st) {
     kit::cardEnd();
     if (changed)
       invalidateEmResults();
-    drawEmParameterEditor();
+    drawEmParameterEditor(st);
     drawReadiness();
     return;
   }
@@ -1258,50 +1242,14 @@ void SimManager::drawEmForm(AppState &st) {
                            "Gaussian bandwidth parameter (bw_ghz), not the full width "
                            "of the spectrum.").withIssue(notPositive(em_.bwGhz)));
     }
-    if (driven && std::isfinite(em_.fStartGhz) && std::isfinite(em_.fStopGhz) &&
-        std::isfinite(em_.fStartGhz + em_.fStopGhz) &&
-        em_.fStopGhz > em_.fStartGhz && em_.fStartGhz > 0) {
-      double center = 0.5 * (em_.fStartGhz + em_.fStopGhz);
-      double span = em_.fStopGhz - em_.fStartGhz;
-      const double oldCenter = center;
-      const double oldSpan = span;
-      const double half = span * 0.5;
-      emLogSlider("center_drag", "Sweep center", &center,
-                  std::min(center, half + 0.001), std::max(300.0, center + half),
-                  kit::FieldOpts().withUnit(kit::Unit::GHz));
-      if (center != oldCenter) {
-        em_.fStartGhz = center - half;
-        em_.fStopGhz = center + half;
-        changed = true;
-      }
-      emLogSlider("span_drag", "Sweep span", &span, std::min(span, 0.001),
-                  std::max(span, 2.0 * (center - 0.0001)),
-                  kit::FieldOpts().withUnit(kit::Unit::GHz));
-      if (span != oldSpan) {
-        em_.fStartGhz = center - span * 0.5;
-        em_.fStopGhz = center + span * 0.5;
-        changed = true;
-      }
-      kit::fieldReadout("frequency_step", "Sample interval",
-          kit::fmtQuantity((em_.fStopGhz - em_.fStartGhz) /
-                           std::max(1, em_.nFreq - 1),
-                           kit::unitText(kit::Unit::GHz)).c_str());
-    } else if (!driven) {
-      changed |= emLogSlider("pulse_center_drag", "Adjust pulse center",
-                             &em_.f0Ghz, std::min(0.01, em_.f0Ghz), std::max(300.0, em_.f0Ghz),
-                             kit::FieldOpts().withUnit(kit::Unit::GHz));
-      changed |= emLogSlider("pulse_bandwidth_drag", "Adjust bandwidth",
-                             &em_.bwGhz, std::min(0.01, em_.bwGhz), std::max(300.0, em_.bwGhz),
-                             kit::FieldOpts().withUnit(kit::Unit::GHz));
-    }
     bool browse = false;
     land(kEmFocusStl, anTop);
     ImGui::BeginGroup(); // Target the complete path field, not only Browse.
     changed |= kit::fieldPath(
         "stl", "Geometry STL", em_.stlPath, sizeof(em_.stlPath), &browse,
         kit::FieldOpts().withHint("Optional")
-            .withTip("Drop an existing .stl file here. Real geometry requires "
-                     "an installed full-wave backend selected explicitly.")
+            .withTip("Drop an existing .stl file here. It needs the openEMS "
+                     "solver, which Chudware does not include yet.")
             .withIssue(em_.stlPath[0] && !emStlPathExists_
                            ? "An existing .stl mesh file is required." : nullptr));
     ImGui::EndGroup();
@@ -1347,7 +1295,7 @@ void SimManager::drawEmForm(AppState &st) {
   kit::cardEnd();
   if (changed)
     invalidateEmResults();
-  drawEmParameterEditor();
+  drawEmParameterEditor(st);
   drawReadiness();
 }
 
@@ -1439,9 +1387,9 @@ void SimManager::drawEmPanel(AppState &st) {
                    : "Solves only the waveguide section entered in Setup. The open part is not used.");
   if (emStatus_ < 0 &&
       kit::blockedState(gEmProbeUnanswered ? "Electromagnetics solver did not answer"
-                                           : "Electromagnetics solver not installed",
+                                           : "Electromagnetics solver not ready",
                         gEmProbeUnanswered ? "The simulation services may still be starting."
-                                           : "No electromagnetics solver is available on this machine.",
+                                           : emNotLoaded(),
                         nullptr, "Check again"))
     emStatus_ = 0;   // the manager's update asks again
   if (emStatus_ == 0)
@@ -1550,7 +1498,7 @@ void SimManager::drawEmPanel(AppState &st) {
       }
     }
     if (runningHere) {
-      kit::spinner("Solving\xe2\x80\xa6 results appear here when the worker "
+      kit::spinner("Solving\xe2\x80\xa6 results appear here when the solver "
                    "returns.");
     } else if (result == 0) {
       const std::string &err = emForm_ == EmForm::Eigenmode ? em_.eigError
@@ -1678,14 +1626,14 @@ void SimManager::drawEmPanel(AppState &st) {
                                        ? solver->get_ref<const std::string &>() : empty;
       const char *label = emBackendLabel(backend);
       const std::string human = label ? label : simStageLabel(backend);
-      kit::fieldReadout("solver_result", "Backend",
+      kit::fieldReadout("solver_result", "Solver",
                         backend.empty() ? "Not reported" : human.c_str(),
                         kit::FieldOpts().withTip(backend.c_str()));
       if (raw.contains("solver_fallback"))
-        kit::inlineStatus("The solver reported a fallback; copy the result JSON for details.",
+        kit::inlineStatus("Another solver finished this run. Copy all values for details.",
                            kit::Tone::Warn);
-      if (kit::secondaryButton("Copy result JSON###copy_native_result"))
-        ImGui::SetClipboardText(raw.dump(2).c_str());
+      if (kit::secondaryButton("Copy all values###copy_native_result"))
+        ImGui::SetClipboardText(form::readableText(raw).c_str());
     }
     kit::cardEnd();
   }

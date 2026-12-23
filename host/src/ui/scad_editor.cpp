@@ -11,6 +11,7 @@
 #include "../core/async_rpc.h"
 #include "../core/doc_mirror.h"
 #include "util/managed_tools.h"
+#include "settings_model.h"
 
 namespace ui {
 namespace {
@@ -19,6 +20,7 @@ struct Editor {
     bool open = false, pending = false, inspecting = false, conversion = false, diagnosticError = false;
     unsigned long long serial = 0, inspectSerial = 0, sourceGeneration = 0;
     std::string doc, feature, diagnostics, capability, source;
+    bool ready = false;  // OpenSCAD and its sandbox can run
     int revision = -1;
     json saved, draft, controls = json::array();
 };
@@ -59,7 +61,8 @@ void capability(AppState& st) {
     const auto serial = editor.serial;
     st.rpc.call("scad_status", json::object(), [serial](const core::RpcResult& r) {
         if (editor.serial != serial) return;
-        editor.capability = r.ok ? r.result.dump(2) : r.err;
+        editor.ready = r.ok && r.result.is_object() && r.result.value("available", false);
+        editor.capability = r.ok ? ui::form::readableText(r.result) : r.err;
     });
 }
 void submit(AppState& st, json op) {
@@ -87,7 +90,7 @@ void submit(AppState& st, json op) {
                 editor.diagnostics = !r.error_message.empty() ? r.error_message
                     : !r.error_code.empty() ? r.error_code : "Rebuild failed.";
                 if (r.feature_status.is_array() && !r.feature_status.empty())
-                    editor.diagnostics += "\n" + r.feature_status.dump(2);
+                    editor.diagnostics += "\n" + ui::form::readableText({{"feature", r.feature_status}});
                 return;
             }
             editor.revision = r.revision;
@@ -96,7 +99,7 @@ void submit(AppState& st, json op) {
             if (editor.feature.empty() && r.id_map.is_object())
                 editor.feature = r.id_map.value("$0", std::string());
             editor.diagnostics = r.feature_status.is_array() && !r.feature_status.empty()
-                ? "Rebuild completed.\n" + r.feature_status.dump(2) : "Rebuild completed.";
+                ? "Rebuild completed.\n" + ui::form::readableText({{"feature", r.feature_status}}) : "Rebuild completed.";
             if (!r.aicm_path.empty()) st.loadDocMeshAsync(r.aicm_path, false, true, true);
             if (converting) { editor.open = false; return; }
             inspect(st);
@@ -246,9 +249,10 @@ void drawScadEditor(AppState& st) {
             if (split != std::string::npos && ImGui::CollapsingHeader("Diagnostic details"))
                 ImGui::TextWrapped("%s", editor.diagnostics.c_str() + split + 1);
         }
-        if (ImGui::CollapsingHeader("Renderer availability and installation")) {
-            ImGui::TextWrapped("%s", chudware::platform::toolNotReady("OpenSCAD", "Install OpenSCAD on the machine running the CAD engine (server/cell for web). A supported sandbox is also required. No software is installed by this action. See https://openscad.org/downloads.html; then recheck.").c_str());
-            if (ImGui::Button("Recheck renderer")) capability(st);
+        if (ImGui::CollapsingHeader("OpenSCAD status")) {
+            if (!editor.ready)
+                ImGui::TextWrapped("%s", chudware::platform::toolNotReady("OpenSCAD", "OpenSCAD was not found on the computer that runs the CAD engine. Set it up there, then choose Recheck.").c_str());
+            if (ImGui::Button("Recheck")) capability(st);
             ImGui::TextWrapped("%s", editor.capability.c_str());
         }
     }

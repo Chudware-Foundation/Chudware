@@ -250,3 +250,10 @@ def test_outlet_control_velocity_follows_the_tailwater():
         assert result["controlling"] == "outlet"
         assert result["outlet_depth_m"] == pytest.approx(depth)
         assert result["outlet_velocity_ms"] == pytest.approx(3.0 / (2.0 * depth))
+
+
+def test_misspelt_culvert_field_is_refused():
+    with pytest.raises(CivilError) as error:
+        c.inlet_control({"shape": "circular", "diameter_m": 1, "length_m": 30, "slope": .01, "n": .012,
+                               "inlet": "concrete_pipe_square_edge_headwall", "barrel": 2}, 1)
+    assert error.value.reason == "unknown_input"

@@ -562,9 +562,10 @@ _FULL_INSTRUCTIONS = (
         "stacks, delamination and progressive damage. "
         "For flat composite parts use composite_layup (cad_guide('composites')) for "
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
-        "FEA cannot establish laminate strength. For the stiffness of a carbon plate with an "
-        "unknown laminate, material='quasi-isotropic carbon epoxy' is a derived in-plane "
-        "equivalent; report it as an assumption.\n"
+        "FEA cannot establish laminate strength and refuses 'carbon fiber'. For in-plane loads on a "
+        "carbon plate with an unknown laminate, material='quasi-isotropic carbon epoxy' is a derived "
+        "equivalent; report it as an assumption. Always report what a composite result lists in "
+        "not_checked.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
         "describe_part before editing; simple side words work but prose is not a precise "
@@ -897,7 +898,8 @@ _FULL_INSTRUCTIONS = (
         "Quick clearance messages name pads as REF.PAD. "
         "Preview PCB antennas with ecad_antenna_design. Set array_count, spacing_mm and "
         "steer_deg for a linear array. Only place=True with doc_id writes copper. "
-        "ecad_antenna_analyze repeats the design resonance (not a check) and gives the ideal array factor. "
+        "ecad_antenna_analyze (or verify=True) simulates the copper with openEMS: judge a design by its "
+        "fullwave block, with the board's real ground size, not by analytic. "
         "Antenna sizes need trimming against a measurement. "
         "Missing S11 means no match result. See cad_guide('antenna'). "
         "Enter the board "
@@ -1314,8 +1316,7 @@ from services.mcp.em_tools import register_em_tools
 register_em_tools(_reg.view(mcp, "em"))
 
 # PCB antenna design + EM bridge (mission master): ecad_antenna_design (patch/monopole/IFA/PIFA
-# calculators + board copper geometry) + ecad_antenna_analyze (analytic resonance always, openEMS
-# full-wave S11 when installed).
+# calculators + board copper geometry) + ecad_antenna_analyze (the same copper simulated by openEMS).
 from services.mcp.antenna_tools import register_antenna_tools
 register_antenna_tools(_reg.view(mcp, "em"))
 

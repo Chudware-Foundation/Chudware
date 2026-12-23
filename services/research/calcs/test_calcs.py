@@ -108,6 +108,15 @@ class TestBeamSectionProps:
 class TestBeamDeflection:
     """Reference: Shigley §3-4 deflection formulas; Roark Table 3-1."""
 
+    def test_a_load_under_the_wrong_name_is_refused(self):
+        from ...research.calcs.beam import beam
+        dims = dict(section="rect", L_mm=200, E_mpa=200000, b_mm=10, h_mm=20)
+        for load, wrong in (("point", {"w_n_mm": 5}), ("udl", {"F_n": 500}), ("point", {})):
+            r = beam(support="cantilever", load=load, **wrong, **dims)
+            assert r["ok"] is False, (load, wrong, r)
+        short = beam(support="cantilever", load="point", F_n=500, **{**dims, "L_mm": 100})
+        assert any("shear" in n and "shorter" in n for n in short["notes"])
+
     def test_cantilever_point_deflection(self):
         # Reference: Shigley §3-4, Eq. for cantilever end-load.
         # Steel bar: b=10, h=20, L=200, E=200000, F=500
@@ -222,17 +231,20 @@ class TestBoltedJoint:
 
     def test_recommended_torque_M6_88(self):
         # Shigley §8-5:
-        # A_t = 20.12 mm², S_p(8.8) = 600 MPa
-        # F_p = 20.12 × 600 = 12072 N
-        # F_i = 0.75 × 12072 = 9054 N
-        # T = K·F_i·d = 0.2×9054×6 = 10865 N·mm = 10.865 N·m
+        # A_t = 20.12 mm², S_p(8.8, up to M16) = 580 MPa (ISO 898-1)
+        # F_p = 20.12 × 580 = 11670 N
+        # F_i = 0.75 × 11670 = 8752 N
+        # T = K·F_i·d = 0.2×8752×6 = 10503 N·mm = 10.5 N·m
         from ...research.calcs.bolted_joint import bolted_joint
         r = bolted_joint(d_mm=6, grade="8.8")
         assert r["ok"] is True
         assert r["schema"] == "aicad.calc/1"
-        # Check torque: expected ~10.8–11.0 N·m
         T = r["answer"]["recommended_torque_nm"]
-        assert 10.0 < T < 12.0, f"T={T:.2f} N·m, expected ~10.8"
+        assert T == pytest.approx(10.50, abs=0.02)
+        # Larger than M16 the same class is rated 600 MPa.
+        assert bolted_joint(d_mm=20)["answer"]["S_p_mpa"] == 600
+        assert r["answer"]["S_p_mpa"] == bolted_joint(d_mm=16)["answer"]["S_p_mpa"] == 580
+        assert any("not checked" in n for n in r["notes"])
         # Check utilisation at 75%
         assert abs(r["answer"]["utilisation_pct"] - 75.0) < 0.1
 
@@ -240,8 +252,8 @@ class TestBoltedJoint:
         # T=12 N·m applied to M6×1 grade 8.8, K=0.2
         # F_i = T / (K·d) = 12000 / (0.2×6) = 10000 N
         # sigma_i = F_i / A_t = 10000 / 20.12 = 497 MPa
-        # S_p = 600 MPa → no yielding
-        # utilisation = 10000/12072 = 82.8%
+        # S_p = 580 MPa → no yielding
+        # utilisation = 10000/11670 = 85.7%
         from ...research.calcs.bolted_joint import bolted_joint
         r = bolted_joint(d_mm=6, grade="8.8", T_nm=12.0)
         assert r["ok"] is True
@@ -272,12 +284,12 @@ class TestThreadEngagement:
     Work-order anchor: M6 into 6061-T6 → ~9 mm.
     Hand-derivation:
       A_t = (π/4)·(6 − 0.9382×1.0)² = 20.12 mm²
-      S_p(8.8) = 600 MPa
+      S_p(8.8, up to M16) = 580 MPa
       S_y(6061) = 276 MPa  (materials.json)
       τ_y = 0.577 × 276 = 159.25 MPa
-      L_e = (20.12 × 600) / (0.5 × π × 6 × 159.25)
-           = 12072 / (1500.8) = 8.04 mm
-      L_e_rec = 8.04 × 1.1 = 8.85 mm  ≈ 9 mm  ✓
+      L_e = (20.12 × 580) / (0.5 × π × 6 × 159.25)
+           = 11670 / (1500.8) = 7.78 mm
+      L_e_rec = 7.78 × 1.1 = 8.55 mm  ≈ 9 mm  ✓
     """
 
     def test_M6_into_alu_6061_approx_9mm(self):
@@ -286,7 +298,7 @@ class TestThreadEngagement:
                               internal_material_id="alu_6061")
         assert r["ok"] is True
         Le_rec = r["answer"]["recommended_engagement_mm"]
-        # Work-order says ~9 mm; our derivation gives 8.85 mm ✓
+        # Work-order says ~9 mm; our derivation gives 8.55 mm ✓
         assert 8.0 < Le_rec < 10.0, (
             f"recommended engagement {Le_rec:.2f} mm, expected ~9 mm"
         )
@@ -298,6 +310,11 @@ class TestThreadEngagement:
         r_steel = thread_engagement(6, "8.8", "steel_1018")
         assert r_alu["answer"]["recommended_engagement_mm"] > \
                r_steel["answer"]["recommended_engagement_mm"]
+
+    @pytest.mark.parametrize("d", [4, 8, 16, 24])
+    def test_never_recommends_under_one_diameter(self, d):
+        from ...research.calcs.thread_engagement import thread_engagement
+        assert thread_engagement(d, "8.8", "steel_1018")["answer"]["recommended_engagement_mm"] >= d
 
     def test_returns_aicad_schema(self):
         from ...research.calcs.thread_engagement import thread_engagement

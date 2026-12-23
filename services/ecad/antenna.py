@@ -7,10 +7,10 @@ From target frequency and substrate to real board copper (tracks / zones / pads)
     extension); feed inset from the radiation and loss of the same cavity.
   * Monopole and inverted-F: no closed form covers a trace beside a board's ground, so their length
     is ``velocity_factor`` quarter waves, with the factor fitted to three-dimensional wave
-    simulations.
+    simulations in openEMS.
 
-``benchmarks/electromagnetics/antennas.py`` simulates the copper this module returns, with a solver that
-shares nothing with it; ``docs/simulation/SOLVER_VERIFICATION.md`` lists the results. Every design
+``benchmarks/electromagnetics/openems_designs.py`` simulates the copper this module returns, and
+``antennas.py`` does so with a second solver; ``docs/simulation/SOLVER_VERIFICATION.md`` lists the results. Every design
 here is a starting point: a real board, its enclosure and nearby parts detune an antenna, so leave
 room for a matching network and trim against a measurement.
 """
@@ -197,6 +197,20 @@ def _patch_edge(f: float, w: float, l: float, h: float, eeff: float,
     return 1.0 / total, susceptance / total
 
 
+def patch_fringe(w_mm: float, h_mm: float, er: float) -> Tuple[float, float]:
+    """(effective permittivity, length added by the fringing field at each edge in mm) of a patch
+    ``w_mm`` wide: Hammerstad, in Balanis 14-1 and 14-2."""
+    u = w_mm / h_mm
+    eeff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 12.0 / u) ** -0.5
+    return eeff, 0.412 * h_mm * (eeff + 0.3) * (u + 0.264) / ((eeff - 0.258) * (u + 0.8))
+
+
+def patch_resonance_hz(w_mm: float, l_mm: float, h_mm: float, er: float) -> float:
+    """Resonance the design equations give a rectangular patch of any size (Balanis 14-7)."""
+    eeff, extra = patch_fringe(w_mm, h_mm, er)
+    return C0_MM_S / (2.0 * (l_mm + 2.0 * extra) * math.sqrt(eeff))
+
+
 def design_patch(
     freq_hz: float,
     *,
@@ -207,6 +221,7 @@ def design_patch(
     feed_z0: float = 50.0,
     inset_frac: Optional[float] = None,
     loss_tangent: float = 0.02,
+    velocity_factor: Optional[float] = None,
 ) -> dict:
     """Rectangular microstrip patch (Balanis §14.2 / Pozar §14.2).
 
@@ -220,7 +235,8 @@ def design_patch(
     Feed is a 50 Ω microstrip/CPW synthesised via :func:`synthesize_feed_width`, let into the patch
     by ``inset_frac · L``. Left out, that is the depth where the resistance, which falls from the
     edge as ``cos⁴(π y/L)`` for a notched feed (Basilio et al., IEEE Trans. AP 49, 2001), equals
-    ``feed_z0``.
+    ``feed_z0``. ``velocity_factor`` replaces 1/√εeff in the length, to retune a patch whose simulated or
+    measured match is off.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -232,22 +248,17 @@ def design_patch(
 
     # Width for efficient radiation (Balanis 14-6 / Pozar 14.2).
     w_m = C0 / (2.0 * f * math.sqrt((er + 1.0) / 2.0))
-    # Effective permittivity (Hammerstad / Balanis 14-1).
-    u = w_m / h_m
-    eeff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 12.0 / u) ** -0.5
-    # Length extension (Hammerstad, Balanis 14-2).
-    dl_m = (0.412 * h_m
-            * (eeff + 0.3) * (u + 0.264)
-            / ((eeff - 0.258) * (u + 0.8)))
+    eeff, dl_mm = patch_fringe(w_m * 1e3, float(substrate_h_mm), er)
+    dl_m = dl_mm * 1e-3
     # Resonant length (Balanis 14-7).
-    l_m = C0 / (2.0 * f * math.sqrt(eeff)) - 2.0 * dl_m
+    vf = _path_factor(velocity_factor, 1.0 / math.sqrt(eeff))
+    l_m = vf * C0 / (2.0 * f) - 2.0 * dl_m
     if l_m <= 0:
         raise ValueError("patch length non-positive — check freq/substrate")
 
     w_mm = w_m * 1e3
     l_mm = l_m * 1e3
     h_mm = float(substrate_h_mm)
-    dl_mm = dl_m * 1e3
     feed = synthesize_feed_width(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
@@ -269,6 +280,7 @@ def design_patch(
         "width_mm": _round(w_mm, 4),
         "length_mm": _round(l_mm, 4),
         "delta_l_mm": _round(dl_mm, 4),
+        "velocity_factor": _round(vf, 6),
         "eeff": _round(eeff, 6),
         "inset_mm": _round(inset_mm, 4),
         "edge_resistance_ohm": _round(edge_ohm, 1),
@@ -372,18 +384,40 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
 
 # Fitted to benchmarks/electromagnetics: length over a free-space quarter wave, and the smallest
 # fraction of the target frequency matched to -10 dB.
-_MONOPOLE_FACTOR = 0.70
 _MONOPOLE_BAND = 0.10
 _IFA_BAND = 0.09
 _IFA_FOLDS = (1.0, 1.21, 1.36, 1.47)  # by meander turns; more were not simulated
-# How far those simulations resonated from the target, worst case.
-RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 22.0, "ifa": 8.0, "pifa": 8.0}
+# Laminate thickness in free-space wavelengths up to which the designs keep their closer tolerance.
+THIN_LAMINATE = 0.02
+# How far simulated designs resonated from the target, worst case: (on thin laminate, on thicker
+# laminate, thickest laminate simulated in free-space wavelengths).
+_RESONANCE_ERROR = {"patch": (2.5, 9.0, 0.046), "monopole": (17.0, 25.0, 0.032), "ifa": (13.0, 31.0, 0.032)}
+
+
+def resonance_tolerance_pct(dims: dict) -> Optional[float]:
+    """Largest distance from the target seen in simulations of such a design; None if none was as thick."""
+    kind = str(dims.get("kind") or "").lower()
+    f, h_mm = float(dims.get("freq_hz") or 0.0), float(dims.get("substrate_h_mm") or 0.0)
+    if f <= 0 or h_mm <= 0 or (kind != "pifa" and kind not in _RESONANCE_ERROR):
+        return None
+    thin, thick, limit = _RESONANCE_ERROR["ifa" if kind == "pifa" else kind]
+    waves = h_mm * f / C0_MM_S
+    return thin if waves <= THIN_LAMINATE else thick if waves <= limit else None
+
+
+def _loading(f: float, er: float, h_mm: float) -> float:
+    """How much the laminate slows a wave along a trace with no ground under it."""
+    return (er - 1.0) * h_mm * f / C0_MM_S
+
+
+def _monopole_factor(f: float, er: float, h_mm: float) -> float:
+    """A compromise between boards a third of a wavelength on a side, where it resonates high (17 % at worst
+    on thin laminate, on permittivity 2.2), and boards of a quarter, where it resonated 9 % low."""
+    return 0.83 - 2.4 * min(_loading(f, er, h_mm), 0.1)
 
 
 def _ifa_factor(f: float, er: float, h_mm: float, turns: int) -> float:
-    """Thicker or denser laminate slows the wave along the arm, in proportion as far as was tried."""
-    loading = min((er - 1.0) * h_mm * f / C0_MM_S, 0.06)
-    return (0.944 - 3.9 * loading) * _IFA_FOLDS[min(turns, len(_IFA_FOLDS) - 1)]
+    return (0.944 - 3.9 * min(_loading(f, er, h_mm), 0.06)) * _IFA_FOLDS[min(turns, len(_IFA_FOLDS) - 1)]
 
 
 def _path_factor(given: Optional[float], fitted: float) -> float:
@@ -409,8 +443,8 @@ def design_monopole(
         L = velocity_factor · c / (4 f)
 
     There is no ground under the trace, so a microstrip's effective permittivity does not apply. The
-    default factor suits a board whose ground is about a third of a wavelength on a side. The size
-    of that ground moves the resonance as much as the substrate does.
+    default factor falls with the laminate's thickness and permittivity and suits a board whose ground is
+    a fifth to a half of a wavelength on a side. The size of that ground moves the resonance as much as the substrate does.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -422,7 +456,7 @@ def design_monopole(
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
     w_mm = float(trace_width_mm) if trace_width_mm is not None else float(feed["width_mm"])
-    vf = _path_factor(velocity_factor, _MONOPOLE_FACTOR)
+    vf = _path_factor(velocity_factor, _monopole_factor(f, er, h_mm))
     l_mm = vf * C0_MM_S / (4.0 * f)
     dims = {
         "kind": "monopole",
@@ -749,6 +783,7 @@ def design_antenna(
       * ``geometry(origin=(0,0), **kw)`` — callable emitting board copper dicts
     """
     k = (kind or "").strip().lower()
+    loss_tangent = float(opts.get("loss_tangent", 0.02))
     common = dict(
         substrate_er=substrate_er,
         substrate_h_mm=substrate_h_mm,
@@ -758,16 +793,17 @@ def design_antenna(
     )
     if k == "patch":
         return design_patch(freq_hz, inset_frac=opts.get("inset_frac"),
-                            loss_tangent=opts.get("loss_tangent", 0.02), **common)
+                            loss_tangent=loss_tangent, velocity_factor=opts.get("velocity_factor"),
+                            **common)
     if k == "monopole":
-        return design_monopole(
+        design = design_monopole(
             freq_hz,
             velocity_factor=opts.get("velocity_factor"),
             trace_width_mm=opts.get("trace_width_mm"),
             **common,
         )
-    if k == "ifa":
-        return design_ifa(
+    elif k == "ifa":
+        design = design_ifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 3)),
             short_spacing_mm=opts.get("short_spacing_mm"),
@@ -775,14 +811,17 @@ def design_antenna(
             velocity_factor=opts.get("velocity_factor"),
             **common,
         )
-    if k == "pifa":
-        return design_pifa(
+    elif k == "pifa":
+        design = design_pifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 2)),
             velocity_factor=opts.get("velocity_factor"),
             **common,
         )
-    raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
+    else:
+        raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
+    design["dimensions"]["loss_tangent"] = loss_tangent  # their size rule ignores it; a simulation does not
+    return design
 
 
 def linear_array(design: dict, array_count: int = 1, spacing_mm: float = 0.0,

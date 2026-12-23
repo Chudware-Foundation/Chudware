@@ -150,6 +150,11 @@ def _shaft_deviation_um(letter: str, grade: int, nominal: float, row: dict) -> t
         return 0.0, "upper"
     if letter in ("t", "u", "v", "x", "y", "z", "za", "zb", "zc"):
         return -_interference_deviation_um(letter.upper(), nominal), "lower"
+    if letter == "j":
+        if grade not in (5, 6, 7):
+            raise FitError("unsupported_deviation", "j shafts are tabulated only for grades 5, 6 and 7.")
+        index = _iso286()["it_grades"]["ranges"].index(row)
+        return (_J7_SHAFT if grade == 7 else _J5_J6_SHAFT)[index], "lower"
     if letter not in ("k", "m", "n", "p", "r", "s"):
         raise FitError("unsupported_deviation",
                        f"Shaft {letter!r} is not in the bundled fundamental deviation table.")
@@ -197,6 +202,10 @@ _HOLE_ROWS = (
     (450,230,135,68,20, 33,43,66,18, -23,-17,-68,-126,-232),
     (500,230,135,68,20, 33,43,66,18, -23,-17,-68,-132,-252),
 )
+
+# ISO 286-1 Table 2, lower deviation of j shafts, one value per row of the grade table.
+_J5_J6_SHAFT = (-2, -2, -2, -3, -4, -5, -7, -9, -11, -13, -16, -18, -20)
+_J7_SHAFT = (-4, -4, -5, -6, -8, -10, -12, -15, -18, -21, -26, -28, -32)
 
 # ISO 286-1:2010 Table 2, A/B/C deviations align with _HOLE_ROWS.
 _ABC_HOLES = (
@@ -620,6 +629,10 @@ def recommend_fit(function: str) -> dict:
     scored.sort(key=lambda x: x[0], reverse=True)
     results = []
     for _, entry in scored:
+        # Worked out at one size, so the numbers always agree with fit_calc and nobody reads
+        # them as limits for every diameter.
+        at_25 = {fit: fit_calc(25.0, fit)["answer"]["clearance"]
+                 for fit in entry["recommended_classes"] if "/" in fit}
         results.append({
             "id": entry["id"],
             "recommended_classes": entry["recommended_classes"],
@@ -627,7 +640,7 @@ def recommend_fit(function: str) -> dict:
             "rationale": entry["rationale"],
             "applications": entry["applications"],
             "notes": entry["notes"],
-            "typical_clearance_range_um": entry.get("typical_clearance_range_um"),
+            "clearance_mm_at_25_mm": at_25,
         })
 
     return _calc_envelope(

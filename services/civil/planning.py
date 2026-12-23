@@ -17,6 +17,7 @@ from datetime import date, datetime
 from xml.etree import ElementTree as ET
 
 from .errors import CivilError
+from .schema import refuse_unknown
 
 
 def _result(name, reference, **fields):
@@ -156,6 +157,8 @@ def quantity_takeoff(model, *, ground=None, trench=None, surfaces_volume=None):
     if trench is not None:
         if not isinstance(trench, dict):
             raise CivilError("invalid_input", "trench must be a dict")
+        refuse_unknown(trench, {"bedding_depth_m", "sample_step_m", "side_slope", "side_clearance_m", "width_table",
+                                "outer_diameter_by_material", "paved_polygons"}, "trench")
         bedding = _number(trench.get("bedding_depth_m"), "bedding_depth_m", minimum=0)
         step = _number(trench.get("sample_step_m"), "sample_step_m", positive=True)
         slope = _number(trench.get("side_slope", 0), "side_slope", minimum=0)
@@ -357,6 +360,7 @@ def cost_estimate(qto, price_book, *, contingency_pct=0, escalation=None):
         match = entry.get("match", {"item": code})
         if not isinstance(match, dict) or not match or not set(match) <= allowed:
             raise CivilError("invalid_price_book", "Unsupported/empty match rule", item_code=code)
+    lengths = {}
     for row in qto.get("items", []):
         qty = _number(row.get("quantity"), "quantity", minimum=0)
         basis = row.get("basis", {})
@@ -369,6 +373,12 @@ def cost_estimate(qto, price_book, *, contingency_pct=0, escalation=None):
         if len(candidates) > 1:
             raise CivilError("ambiguous_price_match", item=row["item"], item_codes=[c[0] for c in candidates])
         code, entry = candidates[0]
+        if row["item"] in ("pipe_length_plan", "pipe_length_3d"):
+            network = basis.get("network_id")
+            for element in row.get("element_ids", []):
+                if lengths.setdefault((network, element), row["item"]) != row["item"]:
+                    raise CivilError("double_counted_length", "pipe_length_plan and pipe_length_3d measure the same pipe, and both would be priced. "
+                                     "Add item to the match of the price entry to choose one.", element_id=element, item_code=code)
         if row.get("unit") != entry["unit"]:
             raise CivilError("unit_mismatch", item=row["item"], quantity_unit=row.get("unit"), price_unit=entry["unit"])
         amount = qty * entry["unit_price"]
@@ -713,7 +723,7 @@ def requirement_evidence(check_rows, requirement_ids_by_check):
         raise CivilError("invalid_input", "Expected check list and requirement mapping")
     required = {"check", "element_id", "value", "limit", "units", "pass", "criterion", "reference"}
     for row in check_rows:
-        if not isinstance(row, dict) or not required <= row.keys() or not isinstance(row["pass"], bool):
+        if not isinstance(row, dict) or not required <= row.keys() or not (row["pass"] is None or isinstance(row["pass"], bool)):
             raise CivilError("invalid_check_row", "Check row must match civil contract §2")
         ids = requirement_ids_by_check.get(row["check"], [])
         if isinstance(ids, str):
@@ -722,10 +732,15 @@ def requirement_evidence(check_rows, requirement_ids_by_check):
             raise CivilError("invalid_input", "Requirement IDs must be string or list")
         evidence = {"source": "civil", **{key: copy.deepcopy(row[key]) for key in
                     ("check", "element_id", "value", "limit", "units", "pass", "reference")}, "study": row.get("study")}
+        if row["pass"] is None:
+            evidence["note"] = row.get("note") or "Not checked."
         if not ids:
             out["unmapped"].append(copy.deepcopy(row))
         for rid in dict.fromkeys(_id(i) for i in ids):
             out["evidence_by_requirement"].setdefault(rid, []).append(copy.deepcopy(evidence))
     if out["unmapped"]:
         out["warnings"].append("Some check rows have no requirement mapping.")
+    unchecked = sorted({row["check"] for row in check_rows if row["pass"] is None})
+    if unchecked:
+        out["warnings"].append(f"Not checked, so no evidence of compliance: {', '.join(unchecked)}.")
     return out

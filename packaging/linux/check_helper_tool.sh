@@ -105,6 +105,7 @@ qemu)
     ;;
 openfoam)
     foam="$(echo "$tool"/OpenFOAM-*)"
+    set --  # bashrc would read our arguments as settings
     set +eu
     . "$foam/etc/bashrc"
     set -eu

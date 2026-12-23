@@ -11,8 +11,6 @@ import copy
 import importlib
 from typing import Any
 
-from services.net import egress
-
 # ---------------------------------------------------------------------------
 # Handoff prompt
 # ---------------------------------------------------------------------------
@@ -250,7 +248,7 @@ def _run_one_shot_role(
 ) -> str:
     from services.agent.omp_roles import run_role_turn  # noqa: PLC0415
 
-    local = _local_compaction(standalone)
+    local = bool(standalone)
     parent_session = str(session_id or "").strip()
     if not parent_session:
         if not local:
@@ -303,15 +301,6 @@ class SessionCommandUnavailable(RuntimeError):
     def __init__(self, message: str, *, code: str | None = None):
         super().__init__(message)
         self.code = code
-
-
-def _offline_enabled() -> bool:
-    """Whether network lockdown is on, which keeps session upkeep out of the online runtime."""
-    return egress.locked()
-
-
-def _local_compaction(standalone: bool) -> bool:
-    return bool(standalone) or _offline_enabled()
 
 
 def _omp_session_call(
@@ -388,7 +377,7 @@ def handoff_document(
     offline-safe role turn.  Caller messages are snapshotted and never mutated.
     """
     history = _normalize_messages(_snapshot_messages(messages))
-    if _local_compaction(standalone):
+    if standalone:
         request = _HANDOFF_SYSTEM + "\n\n" + _handoff_user_prompt(focus)
         return _run_one_shot_role(
             command="handoff",
@@ -487,7 +476,7 @@ def compact_session(
     Online conversations compact on their own Omp session through the
     ``agent_admin_turn`` compaction run, never here.
     """
-    if not _local_compaction(standalone):
+    if not standalone:
         raise SessionCommandUnavailable(
             "local session compaction is unavailable for online agent sessions"
         )
@@ -545,7 +534,7 @@ def shake_session(
     standalone: bool = False,
 ) -> dict:
     """Mechanically elide a transcript only for explicit offline/standalone use."""
-    if not _local_compaction(standalone):
+    if not standalone:
         raise SessionCommandUnavailable(
             "local session shake is unavailable for online agent sessions"
         )

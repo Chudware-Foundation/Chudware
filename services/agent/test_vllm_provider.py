@@ -43,7 +43,7 @@ def test_vllm_default_endpoint_is_loopback_safe():
 def test_local_model_only_refuses_remote_vllm():
     conf = {"provider": "vllm", "compliance_mode": "local_only",
             "vllm": {"base_url": "http://gpu-box.internal:8000/v1"}}
-    with pytest.raises(cfg.OfflineModeError):
+    with pytest.raises(cfg.LocalModelOnlyError):
         cfg.get_provider(cfg=conf)
 
 
