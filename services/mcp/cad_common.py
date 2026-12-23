@@ -4591,8 +4591,7 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
     if isinstance(material, dict):
         mat = _canonical_material_keys(material)
         # Studies saved before "carbon fiber" lost its isotropic row still carry these numbers.
-        if (str(mat.get("name", "")).startswith("Carbon Fiber (UD") and mat.get("E_mpa") == 135000
-                and mat.get("yield_mpa", 1500) == 1500):
+        if mat.get("E_mpa") == 135000 and mat.get("yield_mpa") == 1500:
             mat["constitutive_model"] = "laminate_incomplete"
     else:
         mat = _resolve_material_name(material)

@@ -127,3 +127,6 @@ The two solvers share ply material IDs and angle conventions.
 - `not_checked` lists the failure modes outside this calculation: delamination, free edges and holes, bearing and
   joints, buckling, impact, fatigue, moisture, damage growth, and cure stress when `delta_t_c` is zero.
   `warnings` names the ones that this stack and load make likely.
+- `stress_free_c` with `service_c` (both or neither, not with `delta_t_c`) set the temperature change of a cured
+  laminate. `cure` then repeats them with `load_index`, the first-ply index of the temperature change alone. Without any
+  temperature input, a warning gives that index for 100 C of cooling when the cards carry expansion data.

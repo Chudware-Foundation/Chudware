@@ -147,8 +147,7 @@ relying on strength or failure predictions.
   170 times too stiff. `mesh_quality.tet4` still counts tetrahedra, `nodes` includes mid-side nodes and
   `elements[].nodes` lists ten indices (corners, then edges 01, 12, 20, 03, 13, 23). Each tetrahedron keeps its damage
   at four points; `elements[]` reports the mean stress and the largest damage. Each interface triangle has six
-  integration points. The free residual limit rises from 1e-7 to at most 1e-5 where rounding in a very thin plate
-  requires it.
+  integration points.
 - `mesh_error_pct` is a Zienkiewicz-Zhu estimate of the stress error in the energy norm, taken on the first loaded
   step. Above 15, or when the longest edge exceeds 0.35 of the model diagonal and the estimate exceeds 1, the reply is
   `ok=false`, `code=mesh_not_converged` with no stress, deflection or safety factor. It is a whole-model figure:
@@ -161,5 +160,17 @@ relying on strength or failure predictions.
   [composite_layup](composite.md). A warning names an interface whose penalty stiffness is below 50 E3/t.
 - With `inward=true`, or a tool surface wound the other way, the ply normal reverses and so does the sense of
   `angle_deg` seen from a fixed side. Check `ply_peaks[].fiber`.
+- `stress_free_c` with `service_c` (both or neither, not with `delta_t_c`) describe a cured laminate. The solve adds a
+  first history step, `stage=cooling`, with the temperature change alone. Every load step then keeps the whole
+  temperature change, and `safety_factor` scales loads and prescribed displacements only. `cure` repeats the
+  temperatures and gives `load_index`, the first-ply index of cooling alone. `delta_t_c` keeps its v1 meaning and scales
+  with `load_factors`; a warning says so.
+- `solution_error` in each step replaces the free residual as the accuracy test and must stay below 1e-3. It is the
+  relative error of the solved stresses in the energy norm, measured by iterative refinement with residuals in twice
+  the working precision. `relative_residual` is now the force imbalance over the applied force, without a 1 N floor:
+  the old test depended on the size of the load and refused correct answers for length/thickness of 200.
+- `mesh_not_converged` adds `raise`: `refinements`, `layers_per_ply` or `mesh_size_mm`.
+- `failure.governing` adds `local_spread_pct`, how far the governing element stands from the average with its neighbours,
+  and `at_support`. `warnings` reports either when it matters.
 - The worked tube example above now needs `refinements=2`: the bare tessellation is refused. Its K = 10000 N/mm3 is
   synthetic and soft enough to raise that warning.

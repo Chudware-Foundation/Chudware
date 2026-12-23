@@ -3,6 +3,7 @@
 // topopt_model.h.
 #include "sim/topopt_model.h"
 
+#include "materials/isotropic_refusal.h"
 #include "util/resource_governor.h"
 #include "util/thread_pool.h"
 
@@ -790,6 +791,8 @@ MaterialInput parse_material(const json &m) {
                " is not supported (normalize to E_mpa, nu, "
                "yield_mpa, density_g_cm3, k_w_mk, alpha_per_k, cp_j_kgk)");
   }
+  if (const auto why = materials::isotropic_refusal(m); !why.empty())
+    fail("invalid_material", why);
   MaterialInput in;
   in.e_mpa = opt_number(m, "E_mpa", ctx);
   in.nu = opt_number(m, "nu", ctx);

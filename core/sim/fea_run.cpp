@@ -77,6 +77,7 @@
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
 #include "sim/mesher.h"
+#include "materials/isotropic_refusal.h"
 #include "sim/sim_cache.h"
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
@@ -3574,6 +3575,8 @@ std::string per_body_input_error(const json& input) {
             it.key().find_first_not_of("0123456789") != std::string::npos ||
             !valid_fea_material(it.value()))
             return "invalid material for body ordinal '" + it.key() + "'";
+        else if (const auto why = materials::isotropic_refusal(it.value()); !why.empty())
+            return why;
     return "";
 }
 
@@ -3687,6 +3690,8 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!valid_fea_material(scalar_material))
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
+    if (const auto why = materials::isotropic_refusal(scalar_material); !why.empty())
+        return json{{"ok", false}, {"error", "fea_static: " + why}};
     const double yield_input = scalar_material.value("yield_mpa", 250.0);
     double E_input = scalar_material["E_mpa"].get<double>();
     if (per_body_material)
@@ -5947,6 +5952,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false},
                     {"error", "fea_modal: material requires numeric E_mpa, nu, and "
                               "density_g_cm3, finite and physically valid"}};
+    if (const auto why = materials::isotropic_refusal(material); !why.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + why}};
     ContactCandidateOptions tie_opts;
     tie_opts.default_interface = InterfaceKind::Free;
     if (std::string bad; !contact_interface_policy(study, false, tie_opts, bad))
@@ -6290,6 +6297,8 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             !material["E_mpa"].is_number() || !material.contains("nu") ||
             !material["nu"].is_number())
             return fail("fea_buckling: material requires numeric E_mpa and nu");
+        if (const auto why = materials::isotropic_refusal(material); !why.empty())
+            return fail("fea_buckling: " + why);
         const double E_mpa = material["E_mpa"].get<double>();
         const double nu = material["nu"].get<double>();
         if (!std::isfinite(E_mpa) || !(E_mpa > 0.0) || !std::isfinite(nu) ||

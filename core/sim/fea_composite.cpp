@@ -3,6 +3,7 @@
 #include "sim/fea_composite.h"
 #include "sim/composite_mesh.h"
 #include "mechanical/ply_failure.h"
+#include "sim/refined_solve.h"
 #include "sim/sim_cancel.h"
 #include "sim/supernodal_llt.h"
 #include "util/resource_governor.h"
@@ -26,7 +27,7 @@ using Sparse = Eigen::SparseMatrix<double>;
 constexpr const char* strength[] = {"Xt_mpa", "Xc_mpa",  "Yt_mpa",  "Yc_mpa", "Zt_mpa",
                                     "Zc_mpa", "S12_mpa", "S23_mpa", "S13_mpa"};
 constexpr double residual = 1e-8;
-constexpr double mesh_error_limit_pct = 15;
+constexpr double mesh_error_limit_pct = 15, local_spread_limit_pct = 10;
 
 json xyz(const Vec& v) { return {v.x(), v.y(), v.z()}; }
 json six(const Six& v) { return {v[0], v[1], v[2], v[3], v[4], v[5]}; }
@@ -364,8 +365,12 @@ struct Model {
     SupernodalLLT solver;
     bool analyzed = false;
     json warnings = json::array();
-    double artificial_ratio = 0, factor = 0;
-    double relative_residual = 0, residual_limit = 1e-7, min_volume = 1e300, max_edge = 0, mass = 0;
+    // A temperature given with the loads scales with them. One left from curing (`held`) stays whole.
+    bool held = false;
+    double artificial_ratio = 0, factor = 0, heat = 0;
+    Vector cooled;  // displacements after cooling alone, when held
+    double relative_residual = 0, solution_error = 0, min_volume = 1e300, max_edge = 0, mass = 0;
+    double longest = 0, tallest = 0;  // element size along the plies and through them
     const uint64_t budget = governor::budget_bytes();
 
     Model(const Mesh& m, const std::vector<Ply>& pl, const json& study)
@@ -380,8 +385,13 @@ struct Model {
             min_volume = std::min(min_volume, e.volume);
             mass += e.volume * p.density / 1000;
             for (int a : cell.nodes)
-                for (int b : cell.nodes)
-                    max_edge = std::max(max_edge, (m.points[a] - m.points[b]).norm());
+                for (int b : cell.nodes) {
+                    const Vec edge = m.points[a] - m.points[b];
+                    const double up = std::abs(edge.dot(cell.normal));
+                    max_edge = std::max(max_edge, edge.norm());
+                    tallest = std::max(tallest, up);
+                    longest = std::max(longest, (edge - edge.dot(cell.normal) * cell.normal).norm());
+                }
         }
         std::map<Pair, Law> table;
         std::set<Pair> used;
@@ -443,8 +453,9 @@ struct Model {
             throw MechError("Unrestrained rigid motion. Check constraints.");
     }
 
-    void equilibrium(double load) {
+    void equilibrium(double load, double warmth) {
         factor = load;
+        heat = warmth;
         std::vector<Eigen::Triplet<double>> entries;
         const size_t nnz = 465 * elements.size() + 666 * interfaces.size();
         if (nnz * 48ULL + elements.size() * 4096ULL > budget)
@@ -461,15 +472,15 @@ struct Model {
             auto& e = elements[i];
             auto& p = plies[mesh.solids[i].ply];
             Eigen::Matrix<double, 30, 30> ke = Eigen::Matrix<double, 30, 30>::Zero();
-            Eigen::Matrix<double, 30, 1> heat = Eigen::Matrix<double, 30, 1>::Zero();
+            Eigen::Matrix<double, 30, 1> expand = Eigen::Matrix<double, 30, 1>::Zero();
             for (int g = 0; g < 4; ++g) {
                 const Element::Operator b = e.B(gauss(g));
                 const Eigen::Matrix<double, 30, 6> btc = e.volume / 4 * b.transpose() * e.points[g].stiffness(p);
                 ke.noalias() += btc * b;
-                heat.noalias() += btc * p.thermal;
+                expand.noalias() += btc * p.thermal;
             }
             for (int a = 0; a < 10; ++a) {
-                rhs.segment<3>(3 * e.nodes[a]) += factor * heat.segment<3>(3 * a);
+                rhs.segment<3>(3 * e.nodes[a]) += heat * expand.segment<3>(3 * a);
                 for (int b = 0; b < 10; ++b)
                     scatter(e.nodes[a], e.nodes[b], ke.block<3, 3>(3 * a, 3 * b));
             }
@@ -493,6 +504,7 @@ struct Model {
         Sparse full(rhs.size(), rhs.size());
         full.setFromTriplets(entries.begin(), entries.end());
         u = factor * bc.prescribed;
+        solution_error = 0;
         Vector shifted = rhs - full.selfadjointView<Eigen::Lower>() * u;
         if (bc.count) {
             entries.clear();
@@ -515,15 +527,10 @@ struct Model {
             }
             if (!solver.factorize(reduced) || !solver.solve_in_place(x.data()) || !x.allFinite())
                 throw MechError("Singular or unstable structure. Check supports and ply connectivity.");
-            // Two refinement passes recover the digits lost to the stiffness contrast of a thin plate.
             Vector wanted(bc.count);
             for (int i = 0; i < u.size(); ++i)
                 if (bc.free[i] >= 0) wanted[bc.free[i]] = shifted[i];
-            for (int pass = 0; pass < 2; ++pass) {
-                Vector fix = wanted - reduced.selfadjointView<Eigen::Lower>() * x;
-                if (!solver.solve_in_place(fix.data()) || !fix.allFinite()) break;
-                x += fix;
-            }
+            solution_error = refine(reduced, wanted, x, [&](Vector& v) { return solver.solve_in_place(v.data()); });
             for (int i = 0; i < u.size(); ++i)
                 if (bc.free[i] >= 0) u[i] = x[bc.free[i]];
         }
@@ -531,13 +538,10 @@ struct Model {
         double error = 0;
         for (int i = 0; i < u.size(); ++i)
             if (bc.free[i] >= 0) error += reaction[i] * reaction[i];
-        const double scale = std::max(1., shifted.norm());
-        relative_residual = std::sqrt(error) / scale;
-        // Rounding alone leaves about this much out of balance when stiff terms cancel.
-        const double rounding = 1e-14 * (full.diagonal().cwiseAbs().cwiseProduct(u.cwiseAbs())).norm() / scale;
-        residual_limit = std::clamp(rounding, 1e-7, 1e-5);
+        const double scale = shifted.norm();
+        relative_residual = scale > 0 ? std::sqrt(error) / scale : 0;
         if (!reaction.allFinite() || !std::isfinite(relative_residual))
-            throw MechError("Excessive equilibrium residual");
+            throw MechError("Nonfinite solution");
     }
 
     bool update() {
@@ -549,7 +553,7 @@ struct Model {
             auto& p = plies[cell.ply];
             for (int g = 0; g < 4; ++g) {
                 auto& q = e.points[g];
-                Six target = q.target(p, e.end, e.strain(gauss(g), u) - factor * p.thermal);
+                Six target = q.target(p, e.end, e.strain(gauss(g), u) - heat * p.thermal);
                 artificial_ratio = std::max(artificial_ratio, residual * q.failed_ratio);
                 change = std::max(change, (target - q.damage).cwiseAbs().maxCoeff());
                 q.damage = target;
@@ -559,11 +563,7 @@ struct Model {
             auto& j = mesh.joints[i];
             for (int g = 0; g < samples; ++g) {
                 auto& ip = interfaces[i][g];
-                Vec jump = Vec::Zero();
-                const Six n = shape(g);
-                for (int a = 0; a < 6; ++a)
-                    jump += n[a] * (u.segment<3>(3 * node(j.upper, a)) - u.segment<3>(3 * node(j.lower, a)));
-                double target = ip.target(laws[i], j.lower.normal, jump);
+                double target = ip.target(laws[i], j.lower.normal, jump(i, g, u));
                 if (ip.closed != (ip.opening < 0) && target > 0 && std::abs(ip.opening) > 1e-13)
                     change = 1;
                 ip.closed = ip.opening < 0;
@@ -586,6 +586,15 @@ struct Model {
         return true;
     }
 
+    Vec jump(size_t i, int g, const Vector& at) const {
+        const auto& j = mesh.joints[i];
+        const Six n = shape(g);
+        Vec out = Vec::Zero();
+        for (int a = 0; a < 6; ++a)
+            out += n[a] * (at.segment<3>(3 * node(j.upper, a)) - at.segment<3>(3 * node(j.lower, a)));
+        return out;
+    }
+
     json reactions() const {
         json groups = json::array();
         for (const auto& group : bc.constraints) {
@@ -602,42 +611,71 @@ struct Model {
         return (hi - lo).norm();
     }
 
-    // Highest demand found so far for one criterion. Index 1 means the first ply or interface fails.
+    // The most demanding point found so far. Index scales loads and temperature together and
+    // reaches 1 at first failure. Factor multiplies the loads alone when the temperature is held.
     struct Peak {
-        double index = 0;
+        double index = 0, factor = mechanical::ply_failure::unlimited;
         const char* mode = "";
         size_t element = 0;
         Bary at = Bary::Zero();
     };
+    struct Demand {
+        Peak highest, first;  // by index, and by factor
+    };
     static constexpr const char* criteria[] = {"max_stress", "tsai_wu", "interlaminar_onset"};
 
     // Undamaged stress at a point of an element, in ply axes.
-    Six effective(size_t i, const Bary& at) const {
+    Six effective(size_t i, const Bary& at) const { return effective(i, at, u); }
+    Six effective(size_t i, const Bary& at, const Vector& state) const {
         const auto& p = plies[mesh.solids[i].ply];
-        return p.C * (elements[i].strain(at, u) - factor * p.thermal);
+        return p.C * (elements[i].strain(at, state) - heat * p.thermal);
     }
 
     // The corners lie on the bottom and top of each ply, where bending stress is highest.
     static Bary probe(int k) { return k < 4 ? gauss(k) : Bary(Bary::Unit(k - 4)); }
 
-    std::vector<std::array<Peak, 3>> demand() const {
-        std::vector<std::array<Peak, 3>> out(plies.size());
+    std::vector<std::array<Demand, 3>> demand() const {
+        std::vector<std::array<Demand, 3>> out(plies.size());
         for (size_t i = 0; i < elements.size(); ++i) {
             const int ply = mesh.solids[i].ply;
             for (int k = 0; k < 8; ++k) {
                 const Bary at = probe(k);
                 const Six stress = effective(i, at);
+                const Six base = held ? effective(i, at, cooled) : Six(Six::Zero());
                 for (const auto& f : plies[ply].surfaces) {
                     const double index = 1 / f.factor(Six::Zero(), stress);
+                    const double factor = held ? f.factor(base, stress - base) : 1 / index;
                     for (int c = 0; c < 3; ++c) {
+                        if (std::string_view(f.criterion) != criteria[c]) continue;
                         auto& peak = out[ply][c];
-                        if (std::string_view(f.criterion) == criteria[c] && index > peak.index)
-                            peak = {index, f.mode, i, at};
+                        if (index > peak.highest.index) peak.highest = {index, factor, f.mode, i, at};
+                        if (factor < peak.first.factor) peak.first = {index, factor, f.mode, i, at};
                     }
                 }
             }
         }
         return out;
+    }
+
+    // Load factor at which an interface point first cracks, with cooling tractions in place.
+    // The onset ratio is convex in the factor, so there is one crossing above a safe start.
+    double onset_factor(size_t i, int g) const {
+        if (!held) return 1 / interfaces[i][g].onset;
+        const auto& law = laws[i];
+        const Vec n = mesh.joints[i].lower.normal, base = jump(i, g, cooled), load = jump(i, g, u) - base;
+        auto ratio = [&](double r) {
+            const Vec d = base + r * load;
+            const double open = d.dot(n);
+            return law.K * std::hypot(std::max(0., open) / law.normal, (d - open * n).norm() / law.shear);
+        };
+        if (ratio(0) >= 1) return 0;
+        double lo = 0, hi = 1;
+        while (ratio(hi) < 1) {
+            lo = hi;
+            if ((hi *= 4) > 1e9) return mechanical::ply_failure::unlimited;
+        }
+        for (int k = 0; k < 60; ++k) (ratio((lo + hi) / 2) < 1 ? lo : hi) = (lo + hi) / 2;
+        return lo;
     }
 
     Vec position(size_t i, const Bary& at) const {
@@ -646,74 +684,110 @@ struct Model {
         return x;
     }
 
+    // Stress averaged at each corner node over the elements of its ply, weighted by volume.
+    std::vector<Six> averaged() const {
+        std::vector<Six> sum(mesh.points.size(), Six::Zero());
+        std::vector<double> volume(mesh.points.size(), 0);
+        for (size_t i = 0; i < elements.size(); ++i)
+            for (int k = 0; k < 4; ++k) {
+                const int n = elements[i].nodes[k];
+                sum[n] += elements[i].volume * effective(i, Bary::Unit(k));
+                volume[n] += elements[i].volume;
+            }
+        for (size_t n = 0; n < sum.size(); ++n)
+            if (volume[n] > 0) sum[n] /= volume[n];
+        return sum;
+    }
+
+    // How far the peak of one element stands from the average with its neighbours, in percent.
+    double local_spread(const Peak& peak, const char* criterion) const {
+        const auto smooth = averaged();
+        Six stress = Six::Zero();
+        for (int k = 0; k < 4; ++k) stress += peak.at[k] * smooth[elements[peak.element].nodes[k]];
+        double index = 0;
+        for (const auto& f : plies[mesh.solids[peak.element].ply].surfaces)
+            if (std::string_view(f.criterion) == criterion)
+                index = std::max(index, 1 / f.factor(Six::Zero(), stress));
+        return 100 * std::abs(peak.index - index) / std::max(peak.index, 1e-300);
+    }
+
+    bool at_support(size_t i) const {
+        for (int n : elements[i].nodes)
+            for (int k = 0; k < 3; ++k)
+                if (bc.free[3 * n + k] < 0) return true;
+        return false;
+    }
+
     json failure() const {
         const auto peaks = demand();
         json rows = json::object(), governing = nullptr;
-        double worst = 0;
-        auto add = [&](const char* name, double index, json where) {
+        double worst = 0, least = mechanical::ply_failure::unlimited;
+        auto limit = [](double r) { return std::isfinite(r) ? json(r) : json(); };
+        auto add = [&](const char* name, double index, double factor, json where) {
             rows[name] = where;
             rows[name]["index"] = index;
-            rows[name]["safety_factor"] = index > 0 ? json(1 / index) : json();
-            if (index > worst) {
-                worst = index;
+            rows[name]["safety_factor"] = limit(factor);
+            worst = std::max(worst, index);
+            if (factor < least) {
+                least = factor;
                 governing = rows[name];
                 governing["criterion"] = name;
+                return true;
             }
+            return false;
         };
         for (int c = 0; c < 3; ++c) {
-            size_t ply = 0;
-            for (size_t p = 1; p < peaks.size(); ++p)
-                if (peaks[p][c].index > peaks[ply][c].index) ply = p;
-            const auto& peak = peaks[ply][c];
+            size_t ply = 0, top = 0;
+            for (size_t p = 1; p < peaks.size(); ++p) {
+                if (peaks[p][c].first.factor < peaks[ply][c].first.factor) ply = p;
+                if (peaks[p][c].highest.index > peaks[top][c].highest.index) top = p;
+            }
+            const auto& peak = peaks[ply][c].first;
             json where = json::object();
-            if (peak.index > 0)
+            if (std::isfinite(peak.factor))
                 where = {{"ply", ply + 1}, {"mode", peak.mode}, {"at_mm", xyz(position(peak.element, peak.at))}};
-            add(criteria[c], peak.index, where);
+            if (add(criteria[c], peaks[top][c].highest.index, peak.factor, where)) {
+                governing["local_spread_pct"] = local_spread(peak, criteria[c]);
+                governing["at_support"] = at_support(peak.element);
+            }
         }
         if (!interfaces.empty()) {
-            double index = 0;
+            double index = 0, factor = mechanical::ply_failure::unlimited;
             json where = json::object();
             for (size_t i = 0; i < interfaces.size(); ++i)
-                for (int g = 0; g < samples; ++g)
-                    if (interfaces[i][g].onset > index) {
-                        index = interfaces[i][g].onset;
+                for (int g = 0; g < samples; ++g) {
+                    index = std::max(index, interfaces[i][g].onset);
+                    const double r = onset_factor(i, g);
+                    if (r < factor) {
+                        factor = r;
                         const auto& l = mesh.joints[i].lower;
                         Vec at = Vec::Zero();
                         for (int a = 0; a < 3; ++a) at += sample(g)[a] * mesh.points[l.nodes[a]];
                         where = {{"plies", {l.ply + 1, mesh.joints[i].upper.ply + 1}}, {"at_mm", xyz(at)}};
                     }
-            add("interface_onset", index, where);
+                }
+            add("interface_onset", index, factor, where);
         }
-        return {{"load_factor", factor}, {"index", worst},
-                {"safety_factor", worst > 0 ? json(1 / worst) : json()},
+        return {{"load_factor", factor}, {"index", worst}, {"safety_factor", limit(least)},
                 {"governing", governing}, {"criteria", rows}};
     }
 
     // Zienkiewicz-Zhu estimate: the energy of the difference between the solved stress and the
     // same stress averaged at each ply node, as a percentage of the total strain energy norm.
     double mesh_error_pct() const {
-        std::vector<Six> sum(mesh.points.size(), Six::Zero());
-        std::vector<double> volume(mesh.points.size(), 0);
+        const auto nodal = averaged();
         auto corners = [&](size_t i) {
             Eigen::Matrix<double, 6, 4> c;
             for (int k = 0; k < 4; ++k) c.col(k) = effective(i, Bary::Unit(k));
             return c;
         };
-        for (size_t i = 0; i < elements.size(); ++i) {
-            const auto c = corners(i);
-            for (int k = 0; k < 4; ++k) {
-                const int n = elements[i].nodes[k];
-                sum[n] += elements[i].volume * c.col(k);
-                volume[n] += elements[i].volume;
-            }
-        }
         double error = 0, energy = 0;
         for (size_t i = 0; i < elements.size(); ++i) {
             const auto& e = elements[i];
             const auto& compliance = plies[mesh.solids[i].ply].compliance;
             const auto c = corners(i);
             Eigen::Matrix<double, 6, 4> smooth;
-            for (int k = 0; k < 4; ++k) smooth.col(k) = sum[e.nodes[k]] / volume[e.nodes[k]];
+            for (int k = 0; k < 4; ++k) smooth.col(k) = nodal[e.nodes[k]];
             for (int g = 0; g < 4; ++g) {
                 const Six stress = c * gauss(g), gap = smooth * gauss(g) - stress;
                 error += e.volume / 4 * gap.dot(compliance * gap);
@@ -737,7 +811,8 @@ struct Model {
                 {"max_effective_ratio", failing.at("criteria").at("max_stress").at("index")},
                 {"safety_factor", failing.at("safety_factor")},
                 {"max_ply_damage", damage},    {"max_interface_damage", delam},
-                {"separated_area_mm2", area},  {"relative_residual", relative_residual}};
+                {"separated_area_mm2", area},  {"relative_residual", relative_residual},
+                {"solution_error", solution_error}};
     }
 
     json report(bool detail) const {
@@ -778,18 +853,18 @@ struct Model {
                                            {"normal", xyz(e.frame.col(2))}});
         }
         for (size_t p = 0; p < plies.size(); ++p) {
-            const auto& peak = worst[p][0];
+            const auto& peak = worst[p][0].highest;
             const auto& e = elements[peak.element];
             // The integration point nearest the peak carries its damage state.
             Eigen::Index near;
             peak.at.maxCoeff(&near);
             const Six stress = e.points[near].stiffness(plies[p]) *
-                               (e.strain(peak.at, u) - factor * plies[p].thermal);
+                               (e.strain(peak.at, u) - heat * plies[p].thermal);
             peaks.push_back({{"ply", p + 1},
                              {"element", peak.element},
                              {"at_mm", xyz(position(peak.element, peak.at))},
                              {"effective_ratio", peak.index},
-                             {"tsai_wu_index", worst[p][1].index},
+                             {"tsai_wu_index", worst[p][1].highest.index},
                              {"mode", peak.mode},
                              {"stress_mpa", six(stress)},
                              {"fiber", xyz(e.frame.col(0))},
@@ -840,14 +915,15 @@ struct Model {
 
 json solve(const json& study, const SimCancelToken& token) {
     fields(study, {"mesh", "plies", "reference", "constraints", "loads", "interfaces", "custom_cards",
-                   "load_factors", "delta_t_c", "detail", "job_id"});
+                   "load_factors", "delta_t_c", "stress_free_c", "service_c", "detail", "job_id"});
     check_finite(study);
     const auto& specs = study.at("plies");
     if (!specs.is_array() || specs.empty() || specs.size() > 128)
         throw MechError("Expected 1..128 plies");
     const auto custom = study.value("custom_cards", json::object());
     if (!custom.is_object()) throw MechError("Invalid custom_cards");
-    const double dt = study.contains("delta_t_c") ? number(study, "delta_t_c") : 0;
+    const Temperature temperature(study);
+    const double dt = temperature.change;
     const auto& mesh = study.at("mesh");
     const bool swept = mesh.contains("triangles");
     json cards = json::object();
@@ -870,10 +946,18 @@ json solve(const json& study, const SimCancelToken& token) {
     const auto solid = make_mesh(mesh, specs);
     Model model(solid, plies, study);
     json history = json::array(), failing = nullptr;
-    double mesh_error = -1;
+    double mesh_error = -1, cooling_index = 0;
+    bool judged = false;
+    model.held = temperature.held && dt != 0;
+    std::vector<double> steps;
+    if (model.held) steps.push_back(0);  // cooling alone comes first
     for (const auto& value : factors) {
         if (!value.is_number()) throw MechError("Non-numeric load factor");
-        double factor = value.get<double>();
+        steps.push_back(value.get<double>());
+    }
+    for (size_t at = 0; at < steps.size(); ++at) {
+        const double factor = steps[at];
+        const bool cooling = model.held && at == 0;
         int iterations = 0;
         while (true) {
             if (token && token->load())
@@ -886,9 +970,9 @@ json solve(const json& study, const SimCancelToken& token) {
                         {"error",
                          "Damage iteration did not converge. Reduce increments or use displacement "
                          "control."}};
-            model.equilibrium(factor);
-            const bool converged = model.update();
-            if (converged || model.relative_residual > model.residual_limit) {
+            model.equilibrium(factor, model.held ? 1 : factor);
+            const bool accurate = model.solution_error < solution_error_limit;
+            if (model.update() || !accurate) {
                 // A fully separated structure can still have a nonsingular numerical
                 // stiffness. Refuse apparent equilibrium supported by that floor.
                 if (model.artificial_ratio > 1e-4)
@@ -899,36 +983,48 @@ json solve(const json& study, const SimCancelToken& token) {
                             {"error",
                              "Residual stiffness carries significant load after failure. Use "
                              "displacement control."}};
-                if (model.relative_residual > model.residual_limit)
+                if (!accurate)
                     return {{"ok", false},
                             {"code", "nonconvergence"},
                             {"history", history},
                             {"failed_factor", factor},
-                            {"error", "Excessive equilibrium residual"}};
+                            {"error",
+                             "The stiffest and softest parts of this model are too far apart to solve "
+                             "accurately. Lower K_n_mm3 toward 50 E3/t and check the units. If it is there already, the "
+                             "part is too thin for its length: model a shorter piece or use composite_layup."}};
                 break;
             }
         }
-        // Judge the mesh on the first step that carries load, before any ply softens.
-        if (mesh_error < 0 && model.u.cwiseAbs().maxCoeff() > 0) {
-            mesh_error = model.mesh_error_pct();
+        if (cooling) model.cooled = model.u;
+        // Judge the mesh on cooling and on the first step that carries load, before any ply softens.
+        if ((cooling || !judged) && model.u.cwiseAbs().maxCoeff() > 0) {
+            judged = !cooling;
+            mesh_error = std::max(mesh_error, model.mesh_error_pct());
             // Averaging needs neighbours: a few large elements can agree with each other and all be wrong.
             const bool sparse = mesh_error > 1 && model.max_edge > .35 * model.diagonal();
             if (mesh_error > mesh_error_limit_pct || sparse) {
-                char text[320];
+                const bool tall = model.tallest > model.longest;
+                const char* remedy = !swept ? "lower mesh_size_mm (or refine the volume mesh)"
+                                     : tall ? "raise layers_per_ply: the elements are taller than they are wide"
+                                            : "raise refinements: the elements are wider than they are tall";
+                char text[400];
                 std::snprintf(text, sizeof text,
                               "Mesh too coarse: %s (estimated stress error %.0f%%, limit %.0f%%). No stress, "
-                              "deflection or safety factor is reported. Raise refinements (or lower "
-                              "mesh_size_mm), then layers_per_ply, and run again.",
+                              "deflection or safety factor is reported. To fix it, %s (%.3g mm along the plies, "
+                              "%.3g mm through them).",
                               sparse ? "too few elements to judge the result" : "stress jumps between elements",
-                              mesh_error, mesh_error_limit_pct);
+                              mesh_error, mesh_error_limit_pct, remedy, model.longest, model.tallest);
                 return {{"ok", false}, {"code", "mesh_not_converged"}, {"error", text},
                         {"mesh_error_pct", mesh_error}, {"mesh_error_limit_pct", mesh_error_limit_pct},
+                        {"raise", !swept ? "mesh_size_mm" : tall ? "layers_per_ply" : "refinements"},
                         {"tetrahedra", solid.solids.size()}};
             }
         }
         const json now = model.failure();
-        if (failing.is_null() || now.at("index") > failing.at("index")) failing = now;
+        if (cooling) cooling_index = now.at("index").get<double>();
+        else if (failing.is_null() || now.at("index") > failing.at("index")) failing = now;
         json step = model.summary(now);
+        if (cooling) step["stage"] = "cooling";
         step["factor"] = factor;
         step["iterations"] = iterations;
         step["reactions"] = model.reactions();
@@ -936,16 +1032,40 @@ json solve(const json& study, const SimCancelToken& token) {
     }
     auto out = model.report(study.value("detail", false));
     const double index = failing.at("index").get<double>();
+    const auto& reserve = failing.at("safety_factor");
+    const bool reached = index >= 1 || cooling_index >= 1 || (reserve.is_number() && reserve.get<double>() <= 1);
     out["failure"] = failing;
-    out["limit_reached"] = index >= 1;
-    out["verdict"] = index >= 1 ? "limit_reached" : index > 0 ? "below_checked_limits" : "no_load";
+    out["limit_reached"] = reached;
+    out["verdict"] = reached ? "limit_reached" : index > 0 ? "below_checked_limits" : "no_load";
+    const auto& governing = failing.at("governing");
+    if (governing.is_object() && governing.value("at_support", false))
+        model.warnings.push_back(
+            "The governing stress is at a support, where it rises without limit as the mesh is refined. "
+            "Judge the strength there from a test or a supported length, not from this number.");
+    else if (governing.is_object() && governing.value("local_spread_pct", 0.) > local_spread_limit_pct) {
+        char text[256];
+        std::snprintf(text, sizeof text,
+                      "The governing stress sits in one element: it differs %.0f%% from the average with its "
+                      "neighbours. Refine there and compare before using the safety factor.",
+                      governing.at("local_spread_pct").get<double>());
+        model.warnings.push_back(text);
+    }
+    if (temperature.held)
+        out["cure"] = {{"stress_free_c", temperature.free}, {"service_c", temperature.service},
+                       {"delta_t_c", dt}, {"load_index", cooling_index}};
+    temperature.warn(model.warnings, cooling_index);
+    if (dt != 0 && !temperature.held)
+        model.warnings.push_back(
+            "The safety factor scales delta_t_c together with the loads. Give stress_free_c and service_c "
+            "instead to keep the cure stress fixed while the loads grow.");
     out["mesh_error_pct"] = std::max(0., mesh_error);
     json not_checked = {"buckling and large deflection", "bearing, pull-through, bolt contact and joints",
                         "impact damage", "fatigue and creep", "moisture and hot/wet strength loss",
                         "ply drops, wrinkles, voids and fiber drape"};
     if (model.interfaces.empty())
         not_checked.push_back("delamination growth: no ply interface is modelled");
-    if (dt == 0 && plies.size() > 1) not_checked.push_back("cure stress: delta_t_c is zero");
+    if (dt == 0 && plies.size() > 1)
+        not_checked.push_back("cure stress: give stress_free_c and service_c");
     out["not_checked"] = not_checked;
     out["warnings"] = model.warnings;
     out["history"] = std::move(history);
