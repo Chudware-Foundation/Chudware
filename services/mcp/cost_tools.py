@@ -1,48 +1,127 @@
 """CAM cost estimates and user-reviewed supplier handoffs (contracts/fabrication_services.md)."""
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 import webbrowser
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp.cad_tools import _dumps, _err
-from services.mcp import core_bridge as cb
+from services.mcp import cam_tools, core_bridge as cb
 from services.parts.fabrication import SITES as _QUOTE_SITES, valid_export, _export
 
 
-def _cam_setup_material(tree: Any) -> Optional[str]:
-    """Best-effort material from the first CAM setup's stock (``setup.stock.material``)."""
-    if not isinstance(tree, dict):
-        return None
-    setups = tree.get("setups")
-    if isinstance(setups, list):
-        for s in setups:
-            if not isinstance(s, dict):
-                continue
-            stock = s.get("stock")
-            mat = stock.get("material") if isinstance(stock, dict) else None
-            mat = mat or s.get("material")
-            if mat:
-                return str(mat)
+class _NotPriced(Exception):
+    """The machining time of a part is unknown, so it has no made-part price."""
+
+    def __init__(self, reason: str, hint: str, **extra: Any) -> None:
+        super().__init__(reason)
+        self.cost = {"ok": False, "unit_cost": None, "reason": reason, "hint": hint, **extra}
+
+
+def _file_key(path: Any) -> str:
+    return os.path.normcase(os.path.realpath(os.path.expanduser(str(path))))
+
+
+def _job_trees() -> dict[str, dict]:
+    """The still-open CAM jobs this process created or opened, by job id."""
+    trees: dict[str, dict] = {}
+    for job in cam_tools._KNOWN_JOBS:
+        with contextlib.suppress(cb.CoreError):  # closed since
+            trees[job] = cb.call("cam_tree", {"doc_id": job}).get("tree") or {}
+    return trees
+
+
+def _job_file(tree: dict) -> Optional[str]:
+    """The file of the part a CAM job machines, or None when it is unbound or unsaved."""
+    part = tree.get("part") or {}
+    if part.get("doc_id"):
+        for row in cb.call("doc_list", {}).get("docs") or []:
+            if row.get("doc_id") == part["doc_id"] and row.get("path"):
+                return _file_key(row["path"])
+    return _file_key(part["path"]) if part.get("path") else None
+
+
+def _job_for(doc_path: str, cam_doc_id: Optional[str]) -> tuple[str, dict]:
+    """The one CAM job that machines `doc_path`, or the job the caller named."""
+    wanted = _file_key(doc_path)
+    if cam_doc_id:
+        tree = cb.call("cam_tree", {"doc_id": cam_doc_id}).get("tree") or {}
+        bound = _job_file(tree)
+        if bound and bound != wanted:
+            raise _NotPriced(f"CAM job {cam_doc_id} machines another part: {bound}",
+                             "Pass the job that machines this part, or omit cam_doc_id.")
+        return cam_doc_id, tree
+    jobs = {job: tree for job, tree in _job_trees().items() if _job_file(tree) == wanted}
+    if not jobs:
+        raise _NotPriced(
+            "no open CAM job machines this part, so its machining time is unknown",
+            "Open its saved job with cam_open, or program one with cam_new_job on the saved "
+            "part. For a job made elsewhere or not bound to a part, pass cam_doc_id.")
+    if len(jobs) > 1:
+        raise _NotPriced(
+            f"{len(jobs)} open CAM jobs machine this part: {', '.join(jobs)}",
+            "Pass cam_doc_id to say which one to price.",
+            cam_jobs=[{"cam_doc_id": job, "name": tree.get("name")} for job, tree in jobs.items()])
+    return next(iter(jobs.items()))
+
+
+def _machining(job: str, tree: dict) -> dict:
+    """Simulated machining time of every setup of the job. A setup that cannot be timed
+    refuses the price: a sum without it would pass for the whole job."""
+    setups = [s for s in tree.get("setups") or [] if isinstance(s, dict)]
+    problems = [] if setups else ["the job has no setups"]
+    results = {r.get("setup_id"): r
+               for r in cb.call("cam_simulate", {"doc_id": job}).get("results") or []}
+    total, warnings = 0.0, []
+    for setup in setups:
+        result = results.get(setup.get("id")) or {}
+        notes = [str(w) for w in result.get("warnings") or []]
+        seconds = result.get("cycle_time_s")
+        if not any(not op.get("suppressed") for op in setup.get("operations") or []):
+            why = "it has no active operations"
+        elif not result.get("ok") or result.get("incomplete"):
+            why = "; ".join(filter(None, [result.get("error"), *notes])) or "the simulation failed"
+        elif not isinstance(seconds, (int, float)) or seconds <= 0:
+            why = "the simulation gave no machining time"
+        else:
+            total += seconds
+            warnings += notes
+            continue
+        problems.append(f"setup {setup.get('name') or setup.get('id')}: {why}")
+    if problems:
+        raise _NotPriced(f"the machining time of CAM job {job} is incomplete: "
+                         + "; ".join(problems),
+                         "Fix or remove these in the job, then price it again.", cam_doc_id=job)
+    return {"cam_doc_id": job, "cycle_time_s": total, "setups": len(setups), "warnings": warnings}
+
+
+def _cam_setup_material(tree: dict) -> Optional[str]:
+    """The stock material of the job's first setup that names one."""
+    for setup in tree.get("setups") or []:
+        if material := (setup.get("stock") or {}).get("material"):
+            return str(material)
     return None
 
 
-def _total_cycle_time_s(sim: Any) -> Optional[float]:
-    """Sum ``cycle_time_s`` across all simulated setups; ``None`` if the sim carried none."""
-    if not isinstance(sim, dict):
-        return None
-    results = sim.get("results")
-    if not isinstance(results, list):
-        return None
-    total = 0.0
-    seen = False
-    for r in results:
-        if isinstance(r, dict) and isinstance(r.get("cycle_time_s"), (int, float)):
-            total += float(r["cycle_time_s"])
-            seen = True
-    return total if seen else None
+@contextlib.contextmanager
+def _opened_copy(path: str) -> Iterator[dict]:
+    """The file opened as a hidden copy that does not own `path`, closed on exit.
+
+    A second document bound to the file makes the engine refuse every save of the one the
+    user or the agent already has open there (path_bound_to_other_doc).
+    """
+    opened = cb.call("doc_open", {"path": path, "detach_path": True, "internal": True})
+    opened = opened if isinstance(opened, dict) else {}
+    try:
+        yield opened
+    finally:
+        if opened.get("doc_id"):
+            with contextlib.suppress(Exception):
+                cb.call("doc_close", {"doc_id": opened["doc_id"]})
 
 
 def register_cost_tools(mcp: FastMCP) -> None:
@@ -50,42 +129,34 @@ def register_cost_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def cam_cost_estimate(doc_path: str, material: Optional[str] = None,
-                          quantity: int = 1, machine_rate_per_hr: Optional[float] = None) -> str:
-        """Estimate the made-part cost of a doc that has CAM operations.
+                          quantity: int = 1, machine_rate_per_hr: Optional[float] = None,
+                          cam_doc_id: Optional[str] = None) -> str:
+        """Estimate the made-part cost of a saved part from the CAM job that machines it.
 
-        Opens `doc_path`, reads its solid volume, the CAM setup's material (override with
-        `material`), and the simulated total `cycle_time_s`, then returns the aicad.sourcing/1 §3
-        cost_model object: material_cost + machine_cost + amortized setup_cost -> unit_cost, with a
-        provenance block (rate $/kg, density, citation). Rates come from a seeded, config-overridable
-        table — an unknown material or a missing input degrades to {"ok": false, "reason", "hint",
-        "unit_cost": null} (price unknown), never a fabricated number. Returns {ok, cost}.
+        Uses the volume of the saved file `doc_path`, the job's stock material (override with
+        `material`) and the simulated cycle time of all the job's setups. The job is the open one
+        bound to that part. `cam_doc_id` picks one when there are several, or names a job that
+        is not bound to a part. Returns {ok, cost, machining}: cost is the aicad.sourcing/1 §3
+        cost_model object (material_cost + machine_cost + amortized setup_cost -> unit_cost, with
+        rate, density and citation), machining says which job was priced and its cycle_time_s.
+        No price is given (ok=false, cost.unit_cost=null, cost.reason, cost.hint) when no job or
+        several jobs match, a setup has no complete machining time, or the material is unknown.
         """
         try:
+            with _opened_copy(str(doc_path)) as opened:
+                volume = opened.get("volume")
+            job, tree = _job_for(str(doc_path), cam_doc_id)
+            machining = _machining(job, tree)
             # estimate_made_cost is C++-dispatched via the sourcing RPC.
-            opened = cb.call("doc_open", {"path": str(doc_path)})
-            doc_id = opened.get("doc_id") if isinstance(opened, dict) else None
-            volume = opened.get("volume") if isinstance(opened, dict) else None
-            volume_mm3 = float(volume) if isinstance(volume, (int, float)) else None
-
-            cycle_time_s: Optional[float] = None
-            mat = material
-            if doc_id:
-                try:
-                    sim = cb.call("cam_simulate", {"doc_id": doc_id})
-                    cycle_time_s = _total_cycle_time_s(sim)
-                except Exception:  # noqa: BLE001 (no CAM ops / sim unavailable -> unknown input)
-                    cycle_time_s = None
-                if mat is None:
-                    try:
-                        mat = _cam_setup_material(cb.call("cam_tree", {"doc_id": doc_id}))
-                    except Exception:  # noqa: BLE001
-                        mat = None
-
             cost = cb.call("estimate_made_cost", {
-                "volume_mm3": volume_mm3, "material": mat, "cycle_time_s": cycle_time_s,
+                "volume_mm3": float(volume) if isinstance(volume, (int, float)) else None,
+                "material": material or _cam_setup_material(tree),
+                "cycle_time_s": machining["cycle_time_s"],
                 "quantity": quantity, "machine_rate_per_hr": machine_rate_per_hr,
             })
-            return _dumps({"ok": bool(cost.get("ok")), "cost": cost})
+            return _dumps({"ok": bool(cost.get("ok")), "cost": cost, "machining": machining})
+        except _NotPriced as e:
+            return _dumps({"ok": False, "cost": e.cost})
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -128,17 +199,13 @@ def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_br
         return {"ok": False, "reason": "unsupported_geometry",
                 "hint": f"Choose an existing file for {label} in " + " or ".join(sorted(formats))}
     if path.suffix.lower() == ".step+":
-        opened = cb.call("doc_open", {"path": str(path)})
-        doc_id = opened.get("doc_id")
-        if not doc_id:
-            return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
-        try:
-            path = _export(doc_id, False)
-        except ValueError:
-            return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
-        finally:
-            if not opened.get("reused"):
-                cb.call("doc_close", {"doc_id": doc_id})
+        with _opened_copy(str(path)) as opened:
+            if not opened.get("doc_id"):
+                return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
+            try:
+                path = _export(opened["doc_id"], False)
+            except ValueError:
+                return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
     try:
         hint = "" if valid_export(path, fmt) else "Check the exported file contents."
     except ValueError as exc:

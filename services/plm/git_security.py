@@ -11,6 +11,15 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}\Z")
+# Settings that make Git run a program. A repository received from someone else brings its own
+# .git/config, and `git status` alone runs a content filter named there.
+_PROGRAM_SETTING = re.compile(
+    r"filter\..*\.(?:clean|smudge|process)|diff\..*\.(?:textconv|command)|merge\..*\.driver"
+    r"|credential\.(?:.*\.)?helper|gpg\.(?:.*\.)?program|submodule\..*\.update"
+    r"|remote\..*\.(?:uploadpack|receivepack|vcs)|protocol\..*"
+    r"|core\.(?:sshcommand|gitproxy|askpass|editor|alternaterefscommand)|sequence\.editor",
+    re.IGNORECASE | re.DOTALL)
+_GIT_LFS = re.compile(r"git[- ]lfs (?:clean|smudge|filter-process)(?: --skip)?(?: -- %f)?")
 SECRET_FIELDS = frozenset({"token", "access_token", "bearer", "authorization", "password"})
 
 
@@ -71,6 +80,19 @@ def validate_location(value: str) -> str:
         raise ValueError("query strings and fragments must not be stored in Git remote URLs")
     _ = parsed.port  # reject malformed ports before a transport is selected
     return value
+
+
+def program_setting(listing: str) -> str | None:
+    """The first repository setting that would run a program, or None, from the output of
+    ``git config --list --show-scope -z``. The ``command`` scope is :func:`git_argv`'s own.
+    Git LFS writes its own fixed filters into a repository; those are allowed."""
+    fields = listing.split("\0")
+    for scope, entry in zip(fields[::2], fields[1::2]):
+        key, _, value = entry.partition("\n")
+        if scope != "command" and _PROGRAM_SETTING.fullmatch(key) and not (
+                key.lower().startswith("filter.lfs.") and _GIT_LFS.fullmatch(value)):
+            return key
+    return None
 
 
 def git_env() -> dict[str, str]:

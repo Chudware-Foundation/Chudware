@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "store_update.h"
+
 namespace chudware::update {
 
 enum class State {
@@ -41,6 +43,7 @@ struct Snapshot {
     std::string message;
     std::string downloadUrl;
     std::uint64_t reportSerial = 0;
+    int percent = -1;  // of the download while Downloading; -1 when not known
 };
 
 enum class ApplyResult {
@@ -72,9 +75,20 @@ public:
 
     void configure(std::string currentVersion, std::filesystem::path dataDir,
                    std::filesystem::path executablePath);
+    // The Microsoft Store version: the same checks, notice and restart, with the Store doing the
+    // download and the install.
+    void configureStore(std::string currentVersion, std::filesystem::path dataDir,
+                        std::filesystem::path executablePath, StoreApi store);
     // Whether applyStagedBeforeWindow() has a staged update to look at.
     bool hasStagedUpdate() const;
-    ApplyResult applyStagedBeforeWindow();
+    // Installs a staged update before any window exists, then reopens `document` (may be
+    // empty). An update that already failed to install once is left for the user to retry.
+    ApplyResult applyStagedBeforeWindow(const std::filesystem::path& document = {});
+    // "Restart to update": the window closes as on any quit, and the exit path then calls
+    // applyStagedAndRestart(), which installs the update and reopens `document`.
+    void requestRestart(std::filesystem::path document);
+    bool restartRequested() const;
+    ApplyResult applyStagedAndRestart();
     void start();
     void stop();
     // Wakes the polling worker so a manual "Check now" does not have to wait out
@@ -114,7 +128,12 @@ Updater& globalUpdater();
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
                                   const std::string& version,
+                                  const std::filesystem::path& document,
                                   std::string* error);
+// Starts the installed app again when a requested update could not be handed over, so
+// "Restart to update" always comes back. Replaces this process on Linux.
+void relaunchApp(const std::filesystem::path& executablePath,
+                 const std::filesystem::path& document);
 
 namespace testing {
 enum class StagedTransactionState { Missing, Staged, Applying, Committed, Invalid };

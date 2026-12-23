@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -156,6 +157,8 @@ std::vector<Issue> validateBoundaries(const nlohmann::json &study,
 // omitted unknown or inactive-physics sections. Checks native field types,
 // capabilities and boundary ranges before changing `study`; error names the
 // rejected parameter. Geometry resolution/buildRunEnvelope remain run gates.
+// The setup keys of a topology study that its own pages edit, at any depth.
+const std::set<std::string> &nativeKeys();
 bool applyStudyDefinition(nlohmann::json &study,
                           const nlohmann::json &definition,
                           const Capabilities &caps,

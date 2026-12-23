@@ -587,6 +587,12 @@ def vertical_curve_checks(al: dict, design_speed_kmh: float, criteria: dict | No
     result["assumptions"] = ["Level-road braking, reaction time 2.5 s, deceleration 3.4 m/s².",
                              "Crest eye/object heights 1.08/0.60 m; sag headlights 0.60 m and 1 degree.",
                              "Design SSD is equation-based and rounded upward to 5 m unless explicitly overridden."]
+    steepest = max((abs(curve[key]) for curve in curves for key in ("grade_in_pct", "grade_out_pct")), default=0.0)
+    if steepest > 3 and "ssd_m" not in limits:
+        friction = 3.4 / 9.81 - steepest / 100
+        downhill = 0.278 * speed * 2.5 + speed * speed / (254 * friction) if friction > 0 else math.inf
+        result["warnings"].append(f"Grades reach {steepest:.3g} %. Braking down that grade needs {downhill:.0f} m, against {ssd:g} m used here for a level road. "
+                                  "Set criteria ssd_m if downhill traffic governs.")
     return result
 
 
@@ -767,7 +773,8 @@ def cross_sections(al: dict, z_at: Callable, template: dict, stations, *, ground
                      daylight_tolerance_m=tolerance, element_ids=[al["id"]] if al.get("id") else [])
     result["assumptions"] = ["Ground is interpolated linearly between sampled offsets.",
                              "Positive cross slope is a symmetric crown; side slopes are H:V.",
-                             "Daylight selects the first crossing bracketed by the ground sampling interval."]
+                             "Daylight selects the first crossing bracketed by the ground sampling interval.",
+                             "Volumes multiply areas by centreline length. On a curve the error is the offset of the area's centroid divided by the radius."]
     return result
 
 

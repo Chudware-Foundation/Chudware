@@ -1341,7 +1341,7 @@ std::string valueText(const json &v) {
         s[0] = char(s[0] - 'a' + 'A');
       return s;
     }
-    return e.dump();
+    return form::valueText(e);
   };
   if (v.is_string())
     return text(v);
@@ -1354,7 +1354,7 @@ std::string valueText(const json &v) {
     }
     return s;
   }
-  return v.is_null() ? std::string() : v.dump();
+  return v.is_null() ? std::string() : form::valueText(v);
 }
 
 // All validation messages of one key folded into one issue line: Err when any

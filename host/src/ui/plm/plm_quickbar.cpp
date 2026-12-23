@@ -62,7 +62,9 @@ std::string activeDocPath(AppState& st) {
 // local lookup; it must not reload every item in the project.
 void resolve(AppState& st) {
     const std::string proj = st.plmProjectPath();
-    const std::string docBase = baseName(activeDocPath(st));
+    // The shared design of a live session belongs to its item even before it has a file.
+    const std::string liveItem = plmLiveActive(st) ? g_plmHub.live.itemId : std::string();
+    const std::string docBase = liveItem.empty() ? baseName(activeDocPath(st)) : liveItem;
     const bool changed = proj != q.proj || docBase != q.docBase;
     if (changed) {
         q.proj = proj; q.docBase = docBase;
@@ -78,7 +80,7 @@ void resolve(AppState& st) {
     q.haveItem = false;
     q.itemId.clear();
     for (const auto& it : H.items) {
-        if (baseName(it.path) != docBase) continue;
+        if ((liveItem.empty() ? baseName(it.path) : it.itemId) != docBase) continue;
         q.haveItem = true;
         q.itemId = it.itemId;
         q.partNumber = it.partNumber;
@@ -226,12 +228,12 @@ struct DocPresence {
     const PlmLockRow* lock = nullptr;          // live advisory lock on this item
     bool lockMine = false;
 };
-DocPresence docPresence() {
+DocPresence docPresence(AppState& st) {
     DocPresence p;
     p.liveRemote = plmTeamLiveRemote();
-    // While THIS item is joined live, the session is the presence signal — every
-    // advisory-lock control for it hides.
-    p.liveJoined = q.haveItem && plmLiveJoinedItem(q.itemId);
+    // While THIS document is joined live, the session is the presence signal — every
+    // advisory-lock control for it hides. The user's own copy of the same item is not live.
+    p.liveJoined = q.haveItem && plmLiveActive(st);
     p.lockRemote = plmTeamLockRemote();
     if (p.lockRemote && q.haveItem && !p.liveJoined)
         for (const auto& l : g_plmHub.locks)
@@ -255,7 +257,7 @@ void drawPlmPresence(AppState& st) {
     // Keep the shared advisory-lock cache warm (g_plmHub team cache — refetches
     // at most once a minute). Advisory locks warn, they never block.
     plmEnsureTeam(st);
-    const DocPresence p = docPresence();
+    const DocPresence p = docPresence(st);
 
     // Presence chip: obvious, never blocking — a teammate holds the advisory
     // lock for THIS document (contract §6.2 "Sarah is editing this part").
@@ -337,7 +339,7 @@ void drawPlmDocBadge(AppState& st) {
         ImGui::SetTooltip("%s", tip.c_str());
     }
 
-    const auto [liveJoined, liveRemote, lockRemote, lock, lockMine] = docPresence();
+    const auto [liveJoined, liveRemote, lockRemote, lock, lockMine] = docPresence(st);
     if (ImGui::BeginPopup("##plm_quick")) {
         const float S = ui::uiScale;
         ImGui::PushStyleColor(ImGuiCol_Text,

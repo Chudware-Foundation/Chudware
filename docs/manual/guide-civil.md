@@ -35,7 +35,7 @@ WORKFLOWS:
      Establish a projected metre CRS, vertical datum and any local-grid transform
      before merging survey/utility data. civil_crs_transform(points, src, dst,
      scale_factors=True) reports transforms/scale; it does not change the site or
-     silently transform vertical datums. Set CRS explicitly with civil_site_edit.
+     silently transform vertical datums. A warning gives the accuracy of a datum shift. Set CRS explicitly with civil_site_edit.
      civil_import(source, format, site, merge=True, options, doc_id) accepts
      landxml / geojson / geopackage / epanet / swmm / dem_ascii / dem_xyz.
      LandXML has north/east coordinate order; adapters convert foreign units.
@@ -52,6 +52,7 @@ WORKFLOWS:
      breaklines/boundaries and choose DEM stride without losing critical features.
      civil_surface_analyze(kind, surface_id, ...) supports contours, slope,
      profile, volume, volume_to_elevation and stage_storage.
+     volume_to_elevation grades the surface to an elevation: ground above is cut.
      civil_grade_pad(surface_id, pad_polygon, pad_elevation, cut_slope, fill_slope,
      graded_surface_id=..., doc_id=...) uses H:V slopes and daylight to ground.
      Inspect daylight coverage and cut/fill signs: surface-surface positive
@@ -68,7 +69,8 @@ WORKFLOWS:
      Give design_speed_kmh for sight-distance checks, a template for sections,
      and suitable stations/step. Earthwork uses average_end_area or prismoidal;
      declare shrink/swell. Stationing is horizontal distance, with no station
-     equations or superelevation. Inspect continuity, terrain coverage, grades,
+     equations or superelevation. Sight distance is for a level road: a warning
+     gives the longer downhill distance on grades over 3 %. Inspect continuity, terrain coverage, grades,
      curve checks and section intervals; cite the returned method, not a sketch.
 
   4. WATER DISTRIBUTION AND FIRE FLOW
@@ -82,29 +84,46 @@ WORKFLOWS:
      checks fixed fire withdrawal; omit flow_m3s to find available flow. Residual
      pressure is checked at ALL junctions: cite the limiting node and flow.
      PDA scales base demand with pressure; DDA enforces demand even at low head.
+     A run that did not converge has pass null on every check row: fix it first.
      State which was used. Fire withdrawal itself stays fixed; the scenario uses
      initial tank levels and is NOT a duration/storage-endurance test.
+     normal_working_pressure is 35 psi, minimum_pressure 20 psi; demand_delivered
+     fails when PDA delivers less than asked. Fire flow found without flow_m3s has
+     pass null: compare it with the flow the fire code requires.
      Quality, rule controls, emitters and unsupported pump/tank cases refuse.
 
   5. SEWER/STORM: CATCHMENTS -> HYDROLOGY -> GRAVITY -> DETENTION -> CULVERTS
      Define catchment area, outlet, C/CN and Tc basis; civil_watershed(dem_path,
-     outlet_xy, ...) delineates a D8 catchment. Inspect DEM nodata/outlet location.
+     outlet_xy, ...) delineates a D8 catchment. Heed its warnings: an outlet beside
+     the channel or a DEM that ends inside the catchment gives far too small an area.
+     cn is the composite value. For the CN of the unpaved part only, as in SWMM, set
+     cn_basis="pervious" and imperv_pct; otherwise imperv_pct is not used.
      civil_hydrology(kind, catchment_id, ...) supports tc, idf, rational,
      scs_runoff, design_storm, unit_hydrograph and runoff_hydrograph.
      Supply local IDF tables, storm depth/distribution and return period; never
      invent rainfall. Rational peaks are not runoff volumes. Storm depth_mm is
      interval depth; hydrograph q_m3s is an instantaneous ordinate, time in s.
+     SCS storm tables have one value per 30 min, so runoff peaks come out TOO LOW:
+     up to 47 % for Tc under 30 min, 22 % under 1 h, 12 % above. Tell the user, and
+     do not size anything on such a peak. Rainfall you supply needs steps of Tc/4 or
+     less, or the peak is too low as well (a warning says so). Where initial
+     abstraction is near half the rain, peaks can instead run up to 40 % high.
      civil_gravity_analyze(network_id, flows=..., surface_id=..., doc_id=...)
      accumulates inflows and checks slope, capacity, depth, velocity and cover.
+     node_surcharge and node_flooding compare the water level with crown and rim;
+     without a rim, flooding is not checked. 48 in (1.2 m) and up need 3 ft/s.
+     Default limits are for wastewater sewers: set criteria for storm drains. A
+     conduit without flow has no depth check. Give outer_diameter_m for true cover.
      catchment_peaks=True adds rational peaks at catchment outlets: simultaneous
      peaks, not network routing. Do not count the same inflow twice.
      civil_gravity_design(..., available_diameters=..., apply=False) proposes
-     sizes; apply=True edits the model. Re-analyze applied sizes and cover.
+     sizes, never smaller downstream; apply=True edits the model. Re-analyze applied sizes and cover.
      civil_open_channel(kind, shape, flow_m3s, ...) is stateless: normal_depth,
      critical_depth, standard_step, hydraulic_jump or capacity for channel work.
      civil_detention_route(...) uses Modified Puls, an inflow hydrograph,
      monotone stage-storage and real outlet geometry; terrain can supply storage.
-     Check mass balance, peak stage/outflow and physical freeboard. Explicitly
+     Check the time-step warning, peak stage/outflow and physical freeboard; the
+     mass balance always closes and proves nothing. Explicitly
      transfer routed downstream flows; gravity screening does not route storage.
      civil_culvert(...) checks inlet/outlet control, tailwater and overtopping;
      supplied flows produce a performance curve. Respect low-flow backwater
@@ -115,11 +134,26 @@ WORKFLOWS:
      prism/Marston, explicit wheel loads, Iowa deflection, ring buckling and
      flotation. Supply OD/wall, embedment, groundwater and load/allowable basis;
      ring EI per axial length is NOT beam EI. Cite every returned check row.
+     Buckling is checked against the soil, groundwater and wheel pressure computed
+     in the same call, plus optional vacuum_kpa and any FURTHER
+     applied_pressure_kpa. No groundwater depth given = water at the surface.
+     Deflection needs material and its allowable, or it stays not checked. Wall
+     stress and strain need wall_m, modulus_gpa and allowable_wall_stress_mpa /
+     allowable_strain_pct; ductile iron takes laying_condition 1-5 and net wall_m.
+     Without them the rows have pass null. Joints are never checked here.
+     With a conduit and surface the WHOLE reach is checked at its least and greatest
+     cover; station_fraction limits it to one station. One wheel is assumed: a
+     warning says when the wheels of an axle overlap. ring_stiffness_kpa is EI/r3,
+     not parallel-plate stiffness (6.7 times larger; a mismatch is refused).
      civil_thrust_restraint(pressure_kpa, fitting, ...) checks hydrostatic force,
-     soil bearing and restrained length; use the applicable operating/design
-     pressure and verified soil/joint data. Live water pressure is not surge.
+     soil bearing and restrained length over the pipe's OUTSIDE diameter
+     (outside_diameter_m; the bore is refused); use the applicable operating/design
+     pressure and verified soil/joint data. A stored water result gives the highest
+     head of all timesteps, which is not surge. Below groundwater use buoyant weight.
      civil_pipe_supports(piping=..., ...) converts piping mm geometry and returns
      beam-based spacing, support reactions and rack loads with user allowables.
+     Size supports for the larger of reaction_n and reaction_continuous_n (a middle
+     support of two spans carries 25 % more), and for the water-filled test.
      civil_fea_handoff(source='thrust'|'buried', target_doc_id=...,
      face_selector=..., site=...) makes a civil_to_fea envelope, NOT an executed
      FEA study. Translate each selected condition to run_fea_static loads: preserve
@@ -149,8 +183,10 @@ WORKFLOWS:
      needs real outer_diameter_m or a material ID-to-OD table, side clearance,
      bedding depth and sample step; hydraulic diameter is NOT OD.
      civil_cost_estimate(price_book, contingency_pct, escalation, doc_id=...)
-     consumes stored qto; no_qto means run quantities first. Users supply prices,
-     units, currency, source/date and escalation; no invented market rates.
+     Price pipe by plan OR 3D length: put item in the match, or it is refused.
+     The estimate consumes stored qto (all stored earthwork is counted; heed the
+     warning); no_qto means run quantities first. Users supply prices, units,
+     currency, source/date and escalation; no invented market rates.
      civil_schedule(tasks, start_date, day, doc_id=...) gives CPM, element-task
      4D links and optional planned state at day. Supply durations/dependencies;
      cite critical path/float and unmapped elements, not an invented build plan.
@@ -159,6 +195,8 @@ WORKFLOWS:
      civil_requirement_evidence(requirement_ids_by_check, source_key, site)
      maps stored check rows to requirements evidence payloads; review and attach
      through the requirements workflow. It does not independently certify PASS.
+     pass null means not checked (note says why) and never counts as a pass.
+     stale_civil_result: the stored result predates a correction, so run it again.
      civil_export(format, path, ...) needs network_id for epanet/swmm; formats:
      landxml, geojson, geopackage, ifc, epanet, swmm, qto_csv, cost_csv, msproject.
      LandXML carries survey/TIN/alignment/networks; IFC 4.3 ADD2 is coordination
@@ -166,6 +204,8 @@ WORKFLOWS:
      elevations/CRS. GIS exports refuse crs_unknown. Do not promise lossless IFC
      delivery of terrain, structures or catchments. Cite current study evidence.
 
+INPUT NAMES: a field no calculation reads is refused by name (unknown_input), so a
+  misspelt load cannot be ignored. Use notes for remarks.
 HONESTY: ten_states_2014 is editable guidance, NOT adopted jurisdictional code.
   Limits are profile values; confirm overrides/references with the authority.
   Gravity HGL/EGL is preliminary steady Manning/K screening, not SWMM dynamic

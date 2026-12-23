@@ -318,6 +318,39 @@ def test_box_hash_and_upload_use_same_verified_bytes(tmp_path, monkeypatch):
     assert state["files"]["docs/manual.pdf"]["sha1"] == hashlib.sha1(b"authored").hexdigest()
 
 
+@pytest.mark.parametrize("where", [".git/config", ".git/config.worktree", "included"])
+def test_a_repository_that_names_a_program_to_run_is_refused(git_repo, tmp_path, where):
+    ran = tmp_path / "ran"
+    setting = f'[filter "x"]\n\tclean = "echo ran > \'{ran.as_posix()}\'; cat"\n'
+    config = git_repo / ".git" / "config"
+    if where == ".git/config":
+        config.write_text(config.read_text() + setting)
+    elif where == "included":
+        (git_repo / "extra").write_text(setting)
+        config.write_text(config.read_text() + "[include]\n\tpath = ../extra\n")
+    else:
+        config.write_text(config.read_text() + "[extensions]\n\tworktreeConfig = true\n")
+        (git_repo / ".git" / "config.worktree").write_text(setting)
+    (git_repo / ".gitattributes").write_text("* filter=x\n")
+    (git_repo / "file.txt").write_text("changed\n")
+    for result in (gitscm.status(str(git_repo)), gitscm.diff(str(git_repo)), gitscm.stage(str(git_repo))):
+        assert not result["ok"] and "filter.x.clean" in result["hint"]
+    assert not ran.exists()
+    # The same repository does run it when Git is asked directly, so the refusal is what stops it.
+    subprocess.run(git_argv(["add", "-A"]), cwd=git_repo, env=git_env(), capture_output=True)
+    assert ran.exists()
+
+
+def test_a_repository_that_uses_git_lfs_still_works(git_repo):
+    for name, value in (("clean", "git-lfs clean -- %f"), ("smudge", "git-lfs smudge -- %f"),
+                        ("process", "git-lfs filter-process"), ("required", "true")):
+        subprocess.run(git_argv(["config", f"filter.lfs.{name}", value]), cwd=git_repo, env=git_env(), check=True)
+    assert gitscm.status(str(git_repo))["ok"]
+    subprocess.run(git_argv(["config", "filter.lfs.clean", "git-lfs clean -- %f; echo x"]),
+                   cwd=git_repo, env=git_env(), check=True)
+    assert not gitscm.status(str(git_repo))["ok"]
+
+
 def test_git_configured_helper_transport_is_refused(git_repo, tmp_path):
     marker = tmp_path / "helper-marker"
     helper = tmp_path / "helper"

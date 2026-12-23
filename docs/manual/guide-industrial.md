@@ -38,7 +38,8 @@ PRESSURE VESSELS — vessel_size(inner_diameter_mm, design_pressure_kpa,
   pad_outside_diameter_mm, pad_thickness_mm, nozzle_weld_leg_mm,
   pad_weld_leg_mm, mill_undertolerance (0.125 for pipe), material, name}]
   -> UG-37 area replacement (A vs A1+A2+A41+A42+A5) and the UG-45 neck check
-  per nozzle; a bare nozzle that falls short gets suggested_pad. Large
+  per nozzle, and with external pressure the UG-37(d)(1) half-area check
+  (nozzles[].external); a bare nozzle that falls short gets suggested_pad. Large
   openings (UG-36(b)(1)) are flagged for Appendix 1-7, not evaluated.
   Then MODEL it: revolve the shell+head profile at the returned thicknesses
   (cad_guide('overview')), add nozzles, and route piping to the nozzle faces
@@ -60,7 +61,10 @@ PRESSURE VESSELS — vessel_size(inner_diameter_mm, design_pressure_kpa,
 DUCTS — duct_size(segments=[{id, parent=None, airflow_m3s, length_m,
   k_fittings=0, shape='round'|'rect', aspect_ratio=2}, ...],
   method='equal_friction', friction_pa_per_m=1.0, max_velocity_ms=10,
-  air_temp_c=20, roughness_mm=0.09, doc_id=None, name=None)
+  air_temp_c=20, roughness_mm=0.09, altitude_m=None, pressure_kpa=None,
+  doc_id=None, name=None)
+  Sea-level air unless altitude_m or pressure_kpa (absolute) is given: ask for
+  the site's altitude above about 300 m.
   Segments form a tree through `parent` (the fan end has none). Standard round
   sizes, Huebscher equivalent diameter for rectangular ducts, Colebrook/
   Clamond friction. Returns per-segment size, velocity, Reynolds, friction and
@@ -70,8 +74,9 @@ SKIDS, PIPE RACKS, SUPPORTS — structural frames:
   geometry: sketch member centrelines, then add_features with a weld_member op
   (real stock profile, miter/butt/cope; cad_skill('weldment-frame')).
   analysis: build an aicad.structure/1 doc (part_place(domain='section') for
-  AISC sections) carrying the pipe/vessel operating loads, then
-  struct_check(doc_path) for AISC LRFD D/C ratios and struct_analyze for raw
+  AISC sections) carrying the pipe/vessel operating loads and self weight, then
+  struct_check(doc_path) for member verdicts (what it covers: see
+  cad_guide('structural')) and struct_analyze for raw
   member forces; struct_estimate for a rate-table budget. Pipe support spacing
   comes from piping_spec_check support_span_m — place supports at or inside it.
 

@@ -4,6 +4,8 @@ Default OFF. Start with start_session(port, token) -> returns QR string (data UR
 Guided shot list: top, front, right, back, left, bottom, 3x angled 45 degrees.
 Upload endpoint: POST /upload?token=<tok> with multipart/form-data photo field.
 All endpoints check token. The listener binds to one selected LAN interface, not all interfaces.
+The link stops working when the session is stopped, or after LINK_IDLE_S without use. Photos
+received until then are kept either way.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import secrets
 import socket
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from email.parser import BytesParser
 from email.policy import default as _EMAIL_POLICY
@@ -30,6 +33,7 @@ except Exception:  # noqa: BLE001
     qrcode = None  # type: ignore
     HAVE_QRCODE = False
 
+LINK_IDLE_S = 30 * 60.0
 _HANDSHAKE_TIMEOUT_S = 5.0
 _BODY_TIMEOUT_S = 30.0
 _MAX_CONNECTIONS = 16
@@ -45,6 +49,10 @@ def _close_connection(connection):
     except OSError:
         pass
     connection.close()
+
+
+class _LinkExpired(Exception):
+    pass
 
 
 class _CaptureServer(ThreadingMixIn, HTTPServer):
@@ -193,6 +201,8 @@ class CaptureSession:
     bind_host: str = "127.0.0.1"
     _upload_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _received_bytes: int = field(default=0, repr=False)
+    _last_used: float = field(default_factory=time.monotonic, repr=False)
+    closed: bool = False  # the link no longer works: stopped, or not used for LINK_IDLE_S
 
     @property
     def upload_url(self) -> str:
@@ -269,6 +279,7 @@ def _make_handler(session: CaptureSession):
             tok = (qs.get("token") or [""])[0]
             authorized = hmac.compare_digest(tok, session.token)
             if authorized:
+                session._last_used = time.monotonic()
                 self._deadline.cancel()
                 self.rfile = self._body_stream
                 self.connection.settimeout(_BODY_TIMEOUT_S)
@@ -348,6 +359,8 @@ def _make_handler(session: CaptureSession):
                     if fn_ext in (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"):
                         ext = fn_ext
                 with session._upload_lock:
+                    if session.closed:
+                        raise ValueError("this capture has ended")
                     idx = len(session.received)
                     if idx >= _MAX_UPLOAD_COUNT or session._received_bytes + len(data) > _MAX_SESSION_BYTES:
                         raise ValueError("capture session upload limit reached")
@@ -404,17 +417,35 @@ def start_session(port: int = 8742, token: Optional[str] = None,
     )
     handler_class = _make_handler(session)
     server = _CaptureServer((bind_host, port), handler_class)
+
+    def expire_when_unused():
+        if time.monotonic() - session._last_used > LINK_IDLE_S:
+            raise _LinkExpired
+
+    def serve():
+        try:
+            server.serve_forever()
+        except _LinkExpired:
+            _close_link(session, server)
+
+    server.service_actions = expire_when_unused  # serve_forever calls it twice a second
     session.port = server.server_address[1]                # resolves port=0 -> real port
     session._server = server
-    t = threading.Thread(target=server.serve_forever, name=f"chudware-capture-{port}", daemon=True)
+    t = threading.Thread(target=serve, name=f"chudware-capture-{port}", daemon=True)
     t.start()
     session._thread = t
     return session
+
+
+def _close_link(session: CaptureSession, server: _CaptureServer) -> None:
+    with session._upload_lock:  # an upload that is being stored still counts
+        session.closed = True
+    server.server_close()
 
 
 def stop_session(session: CaptureSession) -> None:
     """Shut down the HTTP server. The caller is responsible for session.work_dir cleanup."""
     if session._server is not None:
         session._server.shutdown()
-        session._server.server_close()
+        _close_link(session, session._server)
         session._server = None

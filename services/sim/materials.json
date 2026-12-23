@@ -180,13 +180,8 @@
     "endurance_mpa": 22
   },
   "carbon_fiber_ud": {
-    "name": "Carbon Fiber (UD, iso-equivalent)",
-    "E_mpa": 135000,
-    "nu": 0.3,
-    "density_g_cm3": 1.6,
-    "yield_mpa": 1500,
-    "ultimate_mpa": 1600,
-    "endurance_mpa": 640
+    "name": "Carbon fiber (layup not stated)",
+    "density_g_cm3": 1.6
   },
   "concrete": {
     "name": "Concrete",

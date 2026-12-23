@@ -370,23 +370,8 @@ class CoordinationBoard:
             return
         rd = self._runs_dir or _runs_dir()
         rd.mkdir(parents=True, exist_ok=True)
-        with open(_claim_lock_path(self.run_id, rd), "a+b") as lock:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-                try:
-                    yield
-                finally:
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        with open(_claim_lock_path(self.run_id, rd), "a+b") as lock, file_lock.exclusive(lock):
+            yield
 
     def _flush_sidecar(self) -> None:
         if not self._persist:

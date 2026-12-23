@@ -169,7 +169,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "folder/ssh/https remotes use plm_lock instead. Pass item_id plus "
             "local_doc_id so the open document joins the session; the reply "
             "may return a REPLACEMENT local_doc_id when the server's "
-            "authoritative snapshot supersedes local state. The bearer token "
+            "authoritative snapshot supersedes local state. The document you "
+            "passed then stays open: replaced.state says whether it holds work "
+            "that the session does not (anything but clean), so never close or "
+            "discard it unasked. The bearer token "
             "comes from CHUDWARE_PLM_LIVE_TOKEN; never write it into a "
             "project file."
         ),

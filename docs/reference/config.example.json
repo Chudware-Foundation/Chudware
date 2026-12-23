@@ -21,12 +21,12 @@
     "vision": false
   },
   "telemetry_consent": "off",
-  "_telemetry_consent_note": "Telemetry capture consent tier: off (default — events stored locally only, never exported) | meta (event kinds + verifier scores + hashes, no geometry/prompts) | full (everything). offline_mode always hard-forces off. See contracts/telemetry.md.",
+  "_telemetry_consent_note": "Telemetry capture consent tier: off (default — events stored locally only, never exported) | meta (event kinds + verifier scores + hashes, no geometry/prompts) | full (everything). A local-model-only setting (compliance_mode) always hard-forces off. See contracts/telemetry.md.",
   "experimental": {
     "_note": "Opt-in, default-off AI features. They run fully local and are additive — omit this block for the standard copilot. Also settable in Settings → Experimental.",
     "vision_review": {
       "enabled": false,
-      "_note": "When enabled, a SEPARATE local OpenAI-compatible vision model judges the rendered viewport in the review/fix stages while the main provider plans + emits ops (the Seek-CAD split). The endpoint must be loopback when offline_mode is true. Serve it with llama.cpp and a vision projector (--mmproj), e.g. Qwen3-VL-4B-Instruct (Apache-2.0). The VLM proposes coarse claims; deterministic code verifies them.",
+      "_note": "When enabled, a SEPARATE local OpenAI-compatible vision model judges the rendered viewport in the review/fix stages while the main provider plans + emits ops (the Seek-CAD split). The endpoint must be loopback unless compliance_mode is off. Serve it with llama.cpp and a vision projector (--mmproj), e.g. Qwen3-VL-4B-Instruct (Apache-2.0). The VLM proposes coarse claims; deterministic code verifies them.",
       "base_url": "http://localhost:1234/v1",
       "model": "qwen3-vl-4b-instruct"
     },

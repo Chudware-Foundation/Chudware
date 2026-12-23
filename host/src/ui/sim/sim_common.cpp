@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "../../core/app_state.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace sim {
@@ -160,7 +161,7 @@ std::string fmtText(const json& o, const char* k) {
     if (v.is_boolean()) return v.get<bool>() ? "yes" : "no";
     if (v.is_number_integer()) return std::to_string(v.get<long long>());
     if (v.is_number()) return fmtNum(v.get<double>(), 2);
-    return v.dump();
+    return form::inlineText(v);
 }
 
 int indexOf(const char* const* items, int n, const std::string& key) {

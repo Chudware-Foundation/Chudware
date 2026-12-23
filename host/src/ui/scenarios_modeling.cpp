@@ -1936,10 +1936,10 @@ void scadEditTick(AppState& st) {
         if (st.rpc.busy()) return;
         s.capture = s.dir + "/01_source.png"; advance(109); return;
     case 109:
-        if (click("Renderer availability and installation")) advance(110);
+        if (click("OpenSCAD status")) advance(110);
         return;
     case 110:
-        if (click("Recheck renderer")) advance(101);
+        if (click("Recheck")) advance(101);
         return;
     case 101:
         if (clickScoped(nullptr, "source_unit", "##combo")) advance(102);

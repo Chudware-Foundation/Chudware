@@ -229,7 +229,8 @@ TEST_CASE("machine profiles: upgrade a spindle or add a plasma torch to a Shapeo
     Posted r = square_job(router, 18000, "1/4 in downcut end mill from a long product name that runs on");
     PostResult pr = post_setup(r.setup, r.tools, "carbide_motion", r.tps);
     REQUIRE_MESSAGE(pr.ok, pr.error);
-    CHECK(has(pr.gcode, "set the router speed dial to 3 (about 17000 rpm), then resume"));
+    // Brackets, since a ")" would end the comment.
+    CHECK(has(pr.gcode, "set the router speed dial to 3 [about 17000 rpm], then resume"));
     const size_t ask = pr.gcode.find("speed dial"), pause = pr.gcode.find("M0"), on = pr.gcode.find("M3");
     CHECK((ask < pause && pause < on));
     CHECK_MESSAGE(has(pr.gcode, "S17000 M3"), pr.gcode);

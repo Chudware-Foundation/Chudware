@@ -19,7 +19,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | system library | Provided by the operating system or package manager. The Linux AppImage may carry it in its bundled dependency closure. |
 | Python runtime package | Wheel installed into the Chudware Python runtime from `requirements.txt`; release builds compile these into the Python sidecars. |
 | downloaded at runtime | Fetched from upstream only when the user requests the feature. |
-| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. |
+| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. Eight of the Linux programs are builds that Chudware makes and publishes separately ([section 7](#7-subprocess-only-tools)). |
 | model weights downloaded on demand | Fetched only on explicit user request, or supplied by the user. Never bundled. |
 
 ## License files in this repository
@@ -160,10 +160,8 @@ programs, separately installed models or browser-incompatible features are provi
 | Werkzeug | 3.1.9 | BSD-3-Clause | PyPI | |
 
 Optional packages (pdfminer.six, cairosvg, CoolProp, open3d, docling, torch, transformers,
-huggingface_hub, pytorch3d, the vggt and mapanything packages, and the openEMS/CSXCAD
-modules) are listed with their postures in `contracts/licenses.md`. They are not bundled
-or installed by default. An explicit `python -m tools.provision_em --install` can build
-and install openEMS/CSXCAD into the user's environment.
+huggingface_hub, pytorch3d, and the vggt and mapanything packages) are listed with their
+postures in `contracts/licenses.md`. They are not bundled or installed by default.
 
 ## 4. Build, packaging and deployment tooling
 
@@ -220,7 +218,7 @@ the notices below, which the originals require. The full texts are in
 
 Chudware drives the following separate programs through files, command-line arguments,
 standard streams or local sockets; it never links or imports them into its processes.
-Chudware does not distribute them. On Windows its setup downloads the programs marked
+Chudware does not distribute them, except the Linux builds named below. On Windows its setup downloads the programs marked
 "setup" from their own projects, at the versions, addresses and checksums pinned in
 `services/installer/tools.lock.json`, which also names each one's source code. The browser
 image installs ngspice as a separate Fedora executable, not in a Chudware
@@ -228,20 +226,30 @@ binary. Each program retains its own license; copyleft obligations (GPL source o
 the AGPL network clause) apply to whoever distributes or hosts that program. Licenses
 below are as published upstream.
 
+On Linux, CalculiX, Git, LibreDWG, ngspice, OpenFOAM, OpenOCD, PrusaSlicer and QEMU have no
+official build that setup can install, so Chudware compiles them from the projects' own sources and
+publishes them in its
+[`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1) and
+[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2)
+releases. They are unofficial builds, not made or endorsed by the original projects. Each one's
+complete source and build scripts are on the same page as its `-source.tar`, and its license texts
+are in its `licenses` folder.
+
 | Tool | License (SPDX) | How it is obtained |
 |---|---|---|
-| PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows, else user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
+| PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows and Linux, else user install; vendor profiles are read from the installed copy |
 | OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
-| CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows, else user install, `PATH` or `CHUDWARE_CCX` |
-| OpenFOAM | GPL-3.0-or-later | setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
+| CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows and Linux, else user install, `PATH` or `CHUDWARE_CCX` |
+| openEMS 0.37.0 (with CSXCAD, fparser) | GPL-3.0-or-later AND LGPL-3.0-or-later | setup on Windows; else `PATH` or `CHUDWARE_OPENEMS`, or `tools/provision_em.py --install` builds the pinned source on the user's machine |
+| OpenFOAM | GPL-3.0-or-later | setup on Windows and Linux, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
-| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.15 release on the user's machine |
-| ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
+| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows and Linux; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.15 release on the user's machine |
+| ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows and Linux; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
 | pandoc | GPL-2.0-or-later | user install |
 | LibreOffice (headless) | MPL-2.0 | setup on Windows, else user install |
 | ODA File Converter | proprietary freeware | user install |
-| git | GPL-2.0-only | setup on Windows, else user install; optional accelerator for the PLM vault |
-| QEMU (`qemu-system-arm`) | GPL-2.0-only | setup on Windows, else user install |
+| git | GPL-2.0-only | setup on Windows and Linux, else user install; optional accelerator for the PLM vault |
+| QEMU (`qemu-system-arm`) | GPL-2.0-only | setup on Windows and Linux, else user install |
 | Renode | MIT | setup on Windows, else user install |
 | probe-rs | MIT OR Apache-2.0 | setup on Windows, else user install |
 | esptool | GPL-2.0-or-later | setup on Windows, else user install |
@@ -249,7 +257,7 @@ below are as published upstream.
 | ESP-IDF | Apache-2.0 | user install |
 | arduino-cli | GPL-3.0-only | setup on Windows, else user install |
 | avrdude | GPL-2.0-or-later | setup on Windows, else user install |
-| OpenOCD | GPL-2.0-or-later | setup on Windows, else user install |
+| OpenOCD | GPL-2.0-or-later | setup on Windows and Linux, else user install |
 | clangd | Apache-2.0 WITH LLVM-exception | user install |
 | COLMAP | BSD-3-Clause | user install, `COLMAP_BIN` |
 | Meshroom / AliceVision | MPL-2.0 | user install, `MESHROOM_BIN` |
@@ -265,10 +273,6 @@ below are as published upstream.
 | TinyUSB 0.18.0 | MIT | setup on Windows and Linux, else `PICO_TINYUSB_PATH`; source compiled only into the user's firmware |
 | picotool 2.3.1 | BSD-3-Clause (Windows build: libusb statically linked, LGPL-2.1-or-later) | setup on Windows and Linux, else user install |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | detected only; no execution path exists yet |
-
-The openEMS and CSXCAD Python modules (GPL-3.0-or-later) are the one optional GPL component that
-Chudware imports in-process when the user has installed it; that exception is tracked as
-`license_debt.md` item 9.
 
 ## 8. Model weights downloaded on demand
 

@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "windows_update_helper.h"
 
 #include <algorithm>
 #include <array>
@@ -630,6 +631,11 @@ struct Updater::Impl {
     std::filesystem::path executablePath;
     Snapshot status;
     std::unordered_set<std::string> reported;
+    bool restart = false;
+    std::filesystem::path restartDocument;
+    StoreApi store;            // set only in the Microsoft Store version
+    bool storeReady = false;   // the Store has an update to install
+    std::string storeVersion;
 
     std::filesystem::path updateDir() const { return dataDir / "updates"; }
     // Written by the installer too (packaging/windows/chudware.iss).
@@ -648,6 +654,100 @@ struct Updater::Impl {
         if (manifest) status.version = manifest->version;
         status.message = std::move(message);
         status.downloadUrl = std::move(url);
+        status.percent = -1;
+    }
+
+    void setProgress(std::uint64_t written, std::uint64_t total) {
+        const int percent = total ? static_cast<int>(written * 100 / total) : -1;
+        std::lock_guard<std::mutex> lock(mutex);
+        status.percent = percent;
+    }
+
+    static std::string readyMessage(const std::string& version) {
+        return (version.empty() ? "An update" : "Update " + version) +
+               " is ready. Restart Chudware when you finish your work to install it.";
+    }
+
+    // The update waiting to be installed, or null.
+    json stagedUpdate() const {
+        std::ifstream in(stagedMetadata());
+        json value = json::parse(in, nullptr, false);
+        if (!value.is_object() || value.value("state", "") != "staged") return nullptr;
+        return value;
+    }
+
+    // Shows the staged update, if there is one: "Restart to update" stays on offer through a
+    // failed check, and an update that is already here is never downloaded again. Every byte
+    // is verified again before it is installed, so the size is enough here.
+    bool showStaged(const Manifest* offered = nullptr) {
+        if (store.check) return showStoreUpdate();
+        try {
+            const json value = stagedUpdate();
+            if (!value.is_object()) return false;
+            Manifest staged;
+            staged.version = value.at("version").get<std::string>();
+            if (compareVersions(staged.version, currentVersion) <= 0) return false;
+            if (offered && (offered->version != staged.version ||
+                            offered->sha256 != value.at("sha256").get<std::string>()))
+                return false;
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(
+                updateDir() / value.at("artifact").get<std::string>(), ec);
+            if (ec || size != value.at("size").get<std::uint64_t>()) return false;
+            setStatus(State::Staged, &staged, value.value("install_failed", false)
+                ? "Update " + staged.version + " could not be installed last time. Restart Chudware to try again."
+                : readyMessage(staged.version));
+            return true;
+        } catch (const json::exception&) {
+            return false;
+        }
+    }
+
+    bool showStoreUpdate() {
+        if (!storeReady) return false;
+        Manifest offered;
+        offered.version = storeVersion;
+        setStatus(State::Staged, &offered, readyMessage(storeVersion));
+        return true;
+    }
+
+    bool checkStore() {
+        StoreOffer offer;
+        std::string error;
+        if (!store.check(offer, error)) {
+            setStatus(State::Error, nullptr, error);
+            return false;
+        }
+        if (!offer.available) {
+            storeReady = false;
+            setStatus(State::Current, nullptr, "Chudware is up to date");
+            return true;
+        }
+        Manifest manifest;
+        manifest.version = offer.version;
+        setStatus(State::Downloading, &manifest, "Downloading the update");
+        // Without a download the restart does it, so the update is on offer either way.
+        if (!store.download([this](int percent) { setProgress(percent, 100); },
+                            [this] { return stopRequested(); }, error))
+            std::fprintf(stderr, "[update] not downloaded in advance: %s\n", error.c_str());
+        if (stopRequested()) return true;
+        storeReady = true;
+        storeVersion = offer.version;
+        return showStoreUpdate();
+    }
+
+    // Installers and partial downloads of other versions, each several hundred MB.
+    void removeOtherDownloads(std::initializer_list<std::filesystem::path> keep) {
+        std::error_code ec;
+        std::vector<std::filesystem::path> stale;
+        for (std::filesystem::directory_iterator it(updateDir(), ec), end; !ec && it != end;
+             it.increment(ec)) {
+            if (it->path().filename().string().rfind("Chudware-", 0) == 0 &&
+                isRegularFile(it->path()) &&
+                std::find(keep.begin(), keep.end(), it->path()) == keep.end())
+                stale.push_back(it->path());
+        }
+        for (const auto& path : stale) removeQuietly(path);
     }
 
     bool stopRequested() const {
@@ -802,8 +902,8 @@ struct Updater::Impl {
             removeQuietly(staged);
             return false;
         }
-        setStatus(State::Staged, &manifest,
-                  "Update " + manifest.version + " verified and ready for next launch");
+        removeOtherDownloads({staged});
+        setStatus(State::Staged, &manifest, readyMessage(manifest.version));
         return true;
     }
 
@@ -813,7 +913,7 @@ struct Updater::Impl {
         std::uint64_t written = 0;
         std::uint64_t maximum = 0;
         bool overflow = false;
-        const Impl* owner = nullptr;
+        Impl* owner = nullptr;
     };
     static std::size_t curlWrite(char* data, std::size_t size, std::size_t count, void* opaque) {
         auto& sink = *static_cast<CurlSink*>(opaque);
@@ -825,6 +925,7 @@ struct Updater::Impl {
         sink.out->write(data, static_cast<std::streamsize>(bytes));
         if (!*sink.out) return 0;
         sink.written += bytes;
+        sink.owner->setProgress(sink.written, sink.maximum);
         return bytes;
     }
     static int curlProgress(void* opaque, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
@@ -832,10 +933,20 @@ struct Updater::Impl {
     }
 #endif
 
+    // Streams the artifact into `destination`, continuing a partial file an earlier attempt
+    // left there (a dropped connection, or the app closed). verifyFile() hashes the whole
+    // file afterwards, so nothing about the partial file is trusted.
     bool download(const Manifest& manifest, const std::filesystem::path& destination,
                   std::string& error) {
         createDirectoriesQuietly(destination.parent_path());
-        std::ofstream out(destination, std::ios::binary | std::ios::trunc);
+        std::uint64_t have = 0;
+        {
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(destination, ec);
+            if (!ec && size == manifest.size) return true;
+            if (!ec && size < manifest.size) have = size;
+        }
+        std::ofstream out(destination, std::ios::binary | (have ? std::ios::app : std::ios::trunc));
         if (!out) {
             error = "could not create temporary update download";
             return false;
@@ -873,8 +984,10 @@ struct Updater::Impl {
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr};
         // WinHTTP follows the release-asset redirect to GitHub's object storage
         // by default and refuses any HTTPS-to-HTTP downgrade on the way.
+        const std::wstring range = have ? L"Range: bytes=" + std::to_wstring(have) + L"-" : L"";
         if (!session || !connection || !request ||
-            !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+            !WinHttpSendRequest(request, have ? range.c_str() : WINHTTP_NO_ADDITIONAL_HEADERS,
+                                have ? static_cast<DWORD>(-1) : 0,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
             !WinHttpReceiveResponse(request, nullptr)) {
             error = "WinHTTP update download failed"; return false;
@@ -882,10 +995,19 @@ struct Updater::Impl {
         DWORD status = 0, statusSize = sizeof(status);
         if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
-                                 WINHTTP_NO_HEADER_INDEX) || status != 200) {
-            error = "update download returned HTTP " + std::to_string(status); return false;
+                                 WINHTTP_NO_HEADER_INDEX) ||
+            (status != 200 && !(have && status == 206))) {
+            error = "update download returned HTTP " + std::to_string(status);
+            out.close();
+            removeQuietly(destination);
+            return false;
         }
-        std::uint64_t written = 0;
+        if (have && status == 200) {  // the server sent the whole file instead of the rest
+            out.close();
+            out.open(destination, std::ios::binary | std::ios::trunc);
+            have = 0;
+        }
+        std::uint64_t written = have;
         while (!stopRequested()) {
             DWORD available = 0;
             if (!WinHttpQueryDataAvailable(request, &available)) { error = "WinHTTP read failed"; return false; }
@@ -900,12 +1022,14 @@ struct Updater::Impl {
                 return false;
             }
             out.write(chunk.data(), got); written += got;
+            setProgress(written, manifest.size);
         }
         if (stopRequested()) { error = "update download cancelled"; return false; }
+        if (written < manifest.size) { error = "the connection closed early"; return false; }
 #else
         CURL* curl = curl_easy_init();
         if (!curl) { error = "libcurl initialization failed"; return false; }
-        CurlSink sink{&out, 0, manifest.size, false, this};
+        CurlSink sink{&out, have, manifest.size, false, this};
         curl_easy_setopt(curl, CURLOPT_URL, manifest.url.c_str());
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "chudware-updater/1");
         // GitHub answers a release-asset URL with a redirect to its object
@@ -914,7 +1038,12 @@ struct Updater::Impl {
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 600L);
+        // Give up on a stalled transfer, not on a slow one: a fixed time limit made this
+        // several-hundred-MB file impossible to get below about 10 Mbit/s.
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+        curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);  // never save an error page
+        curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(have));
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWrite);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &curlProgress);
@@ -932,10 +1061,12 @@ struct Updater::Impl {
         if (rc != CURLE_OK || status < 200 || status >= 300) {
             error = sink.overflow
                 ? "integrity: downloaded update exceeds manifest size"
-                : rc != CURLE_OK ? curl_easy_strerror(rc)
-                                 : "update download returned HTTP " + std::to_string(status);
+                : status >= 300 ? "update download returned HTTP " + std::to_string(status)
+                                : curl_easy_strerror(rc);
             out.close();
-            removeQuietly(destination);
+            // Keep what a dropped connection already delivered. Start over when the server
+            // refused the request or cannot continue a file.
+            if (sink.overflow || status >= 300 || rc == CURLE_RANGE_ERROR) removeQuietly(destination);
             return false;
         }
 #endif
@@ -985,6 +1116,7 @@ struct Updater::Impl {
                 manifest.url.empty() ? manifest.notesUrl : manifest.url);
         }
         if (manifest.url.empty()) return true;
+        if (showStaged(&manifest)) return true;
         if (!canReplaceInstall(executable)) {
             setStatus(State::ManualDownload, &manifest,
                 "Update available; install location is not writable",
@@ -996,11 +1128,17 @@ struct Updater::Impl {
     }
 
     bool downloadAndStagePublic(const Manifest& manifest, std::string& error) {
-        const auto part = updateDir() / (artifactName(manifest.version) + ".part");
+        // Named by digest too, so a replaced release never continues the old file.
+        const auto part = updateDir() /
+            (artifactName(manifest.version) + "." + manifest.sha256.substr(0, 12) + ".part");
+        const json waiting = stagedUpdate();
+        removeOtherDownloads({part, updateDir() / (waiting.is_object()
+            ? waiting.value("artifact", std::string()) : std::string())});
         if (!download(manifest, part, error)) {
-            removeQuietly(part);
-            if (error.rfind("integrity: ", 0) == 0)
+            if (error.rfind("integrity: ", 0) == 0) {
+                removeQuietly(part);
                 reportOnce(manifest, error.substr(std::strlen("integrity: ")));
+            }
             setStatus(State::Error, &manifest, "Update download failed: " + error,
                       manifest.notesUrl);
             return false;
@@ -1013,7 +1151,11 @@ struct Updater::Impl {
     }
 
     void loop() {
+#if defined(_WIN32)
+        try { removeFinishedWindowsUpdates(); } catch (const std::exception&) {}  // next launch
+#endif
         auto backoff = std::chrono::duration_cast<std::chrono::seconds>(kInitialBackoff);
+        showStaged();  // left by a failed install; offered even when no check may run
         while (true) {
             {
                 std::unique_lock<std::mutex> lock(mutex);
@@ -1028,12 +1170,13 @@ struct Updater::Impl {
             // the app the user is working in.
             bool ok = false;
             try {
-                ok = checkOnce();
+                ok = store.check ? checkStore() : checkOnce();
             } catch (const std::exception& e) {
                 setStatus(State::Error, nullptr, std::string("Update check failed: ") + e.what());
             } catch (...) {
                 setStatus(State::Error, nullptr, "Update check failed");
             }
+            if (!ok) showStaged();
             const auto delay = ok
                 ? std::chrono::duration_cast<std::chrono::seconds>(kCheckInterval)
                 : backoff;
@@ -1070,9 +1213,16 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     if (isRegularFile(impl_->stagedMetadata())) {
         try {
             auto value = json::parse(std::ifstream(impl_->stagedMetadata()));
-            if (value.value("state", "staged") == "applying" &&
-                compareVersions(impl_->currentVersion,
-                                value.at("version").get<std::string>()) >= 0) {
+            const bool applying = value.value("state", "staged") == "applying";
+            if (applying && compareVersions(impl_->currentVersion,
+                                value.at("version").get<std::string>()) < 0) {
+                // The old version is running again: the install did not finish. Keep the
+                // download and let the user retry it, so no launch repeats a failing install.
+                value["state"] = "staged";
+                value["install_failed"] = true;
+                std::string error;
+                impl_->writeMetadataAtomic(value, error);
+            } else if (applying) {
                 value["state"] = "committed";
                 std::string error;
                 if (impl_->writeMetadataAtomic(value, error)) {
@@ -1088,12 +1238,56 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     }
 }
 
+void Updater::configureStore(std::string currentVersion, std::filesystem::path dataDir,
+                             std::filesystem::path executablePath, StoreApi store) {
+    stop();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->currentVersion = std::move(currentVersion);
+    impl_->dataDir = std::move(dataDir);
+    impl_->executablePath = std::move(executablePath);
+    impl_->store = std::move(store);
+    impl_->configured = true;
+    impl_->stopping = false;
+    impl_->status = {};
+}
+
 bool Updater::hasStagedUpdate() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->configured && isRegularFile(impl_->stagedMetadata());
 }
 
-ApplyResult Updater::applyStagedBeforeWindow() {
+void Updater::requestRestart(std::filesystem::path document) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->restart = true;
+    impl_->restartDocument = std::move(document);
+}
+
+bool Updater::restartRequested() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->restart;
+}
+
+ApplyResult Updater::applyStagedAndRestart() {
+    std::filesystem::path document;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        document = impl_->restartDocument;
+    }
+    ApplyResult result;
+    if (impl_->store.install) {
+        std::string error;
+        result = impl_->store.install(impl_->storeVersion, document, error)
+            ? ApplyResult::Relaunching : ApplyResult::Failed;
+        if (result == ApplyResult::Failed)
+            std::fprintf(stderr, "[update] not installed: %s\n", error.c_str());
+    } else {
+        result = applyStagedBeforeWindow(document);
+    }
+    if (result != ApplyResult::Relaunching) relaunchApp(impl_->executablePath, document);
+    return result;
+}
+
+ApplyResult Updater::applyStagedBeforeWindow(const std::filesystem::path& document) {
     Manifest manifest;
     std::filesystem::path artifact;
     json metadata;
@@ -1116,6 +1310,8 @@ ApplyResult Updater::applyStagedBeforeWindow() {
             // launch owns final cleanup; this process must never apply it again.
             if (state == "applying") return ApplyResult::NothingStaged;
             if (state != "staged") throw std::runtime_error("invalid staged state");
+            if (metadata.value("install_failed", false) && !impl_->restart)
+                return ApplyResult::NothingStaged;
             manifest.version = metadata.at("version").get<std::string>();
             manifest.platform = metadata.at("platform").get<std::string>();
             manifest.arch = metadata.at("arch").get<std::string>();
@@ -1148,9 +1344,10 @@ ApplyResult Updater::applyStagedBeforeWindow() {
         return ApplyResult::Failed;
     }
     const ApplyResult result = applyPlatformArtifact(
-        artifact, impl_->executablePath, manifest.version, &error);
+        artifact, impl_->executablePath, manifest.version, document, &error);
     if (result != ApplyResult::Relaunching) {
         metadata["state"] = "staged";
+        metadata["install_failed"] = true;
         std::string restoreError;
         if (!impl_->writeMetadataAtomic(metadata, restoreError) && error.empty())
             error = std::move(restoreError);

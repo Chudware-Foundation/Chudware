@@ -286,6 +286,9 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/sim_manager_motion.cpp
   src/ui/sim/sim_manager_em.cpp
   src/ui/sim/sim_manager_topology.cpp
+  src/ui/sim/sim_manager_settings.cpp
+  src/ui/settings_model.cpp        # stored record -> labelled fields, one-value edits (no ImGui)
+  src/ui/settings_form.cpp         # draws settings_model fields with the kit
   src/ui/sim/sim_manager_electronics.cpp
   src/ui/piping_panel.cpp
   src/ui/hydraulic_panel.cpp
@@ -497,6 +500,8 @@ else()
     ../core/agent/http.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
+    src/update/windows_update_window.cpp
+    src/update/store_update_windows.cpp
     src/update/apply_linux.cpp
     src/update/apply_windows.cpp
     src/update/apply_macos.cpp
@@ -509,6 +514,11 @@ else()
     src/platform/camera_stub.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/src/gl.c)
   add_executable(Chudware ${CHUDWARE_NATIVE_SOURCES})
+  if(MSVC)
+    # The Windows SDK's C++/WinRT headers use coroutines, which MSVC has only in C++20.
+    set_source_files_properties(src/update/store_update_windows.cpp PROPERTIES
+      COMPILE_OPTIONS "/std:c++20")
+  endif()
 endif()
 
 if(CHUDWARE_LTO AND _chudware_ipo_ok)
@@ -538,6 +548,7 @@ if(NOT EMSCRIPTEN)
     add_executable(chudware-update-helper WIN32
       src/update/windows_update_helper_main.cpp
       src/update/windows_update_helper.cpp
+      src/update/windows_update_window.cpp
       ../core/security/integrity.cpp
       ../core/util/randombytes.cpp
       ../core/util/tweetnacl.c)
@@ -546,7 +557,7 @@ if(NOT EMSCRIPTEN)
       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
     target_compile_definitions(chudware-update-helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(chudware-update-helper PRIVATE
-      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32)
+      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32 gdi32 user32)
     # Runs from a copy in a temporary directory, away from the installed C++ runtime.
     set_target_properties(chudware-update-helper PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
@@ -660,7 +671,7 @@ else()
   # target name (`ninja ... Chudware`), so only the on-disk filename changes here.
   set_target_properties(Chudware PROPERTIES OUTPUT_NAME "chudware")
   if(WIN32)
-    target_link_libraries(Chudware PRIVATE winhttp bcrypt crypt32 ws2_32)
+    target_link_libraries(Chudware PRIVATE winhttp bcrypt crypt32 ws2_32 windowsapp)  # windowsapp: Store updates
   else()
     find_package(CURL REQUIRED)
     target_link_libraries(Chudware PRIVATE CURL::libcurl)
@@ -858,6 +869,7 @@ add_executable(test_updater
   src/update/apply_linux.cpp
   src/update/apply_windows.cpp
   src/update/windows_update_helper.cpp
+  src/update/windows_update_window.cpp
   src/update/apply_macos.cpp
   ../core/util/randombytes.cpp
   ../core/util/tweetnacl.c
@@ -867,7 +879,7 @@ target_include_directories(test_updater PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_updater PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32)
+  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32 gdi32)
 else()
   target_link_libraries(test_updater PRIVATE CURL::libcurl)
   if(APPLE)
@@ -1049,6 +1061,7 @@ add_test(NAME test_runtime_data
 # agent.answer folding and the session-file round trip.
 add_executable(test_ask_answers
   src/ui/copilot/ask_answers.cpp
+  src/ui/settings_model.cpp
   tests/test_ask_answers.cpp)
 target_include_directories(test_ask_answers PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -1617,6 +1630,17 @@ add_test(NAME test_pipe_geom COMMAND test_pipe_geom)
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
+
+# Every settings form: no stored value may be lost or hidden, and an edit changes one value.
+add_executable(test_settings_model
+  src/ui/settings_model.cpp
+  tests/test_settings_model.cpp)
+target_include_directories(test_settings_model PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_settings_model PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_settings_model PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_settings_model COMMAND test_settings_model
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 add_executable(test_sim_topology
   src/ui/sim_topology.cpp

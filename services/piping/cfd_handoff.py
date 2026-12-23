@@ -419,28 +419,18 @@ def verify_pressure_drop(
 ) -> dict:
     """Compare the 1D network pressure drop with the 3D CFD pressure drop.
 
-    The 1D budget comes from ``solve_result`` (``piping_solve`` output) — either the
-    total network ``max_imbalance``-corrected drop, or a per-link drop for
-    ``run_id``. The CFD budget comes from ``cfd_result`` (``run_cfd_flow`` or
-    ``run_cfd_accurate`` output) — interpreted as the drag-based pressure drop across
-    the fluid domain.
-
-    The CFD pressure drop is estimated from the drag force and the pipe
-    cross-section::
-
-        dP_cfd = drag_n / frontal_area_m2  [Pa]  →  kPa
-
-    For internal pipe flow this is the wall drag divided by the bore area — a
-    first-principles approximation that is exact for a straight duct, approximate for
-    bends/fittings (which is why the 20 % default tolerance is generous).
+    The 1D budget comes from ``solve_result`` (``piping_solve`` output): the drop of link
+    ``run_id``, by default the run the CFD result was solved for, else of the whole network.
+    The CFD side is the total-pressure loss of an internal-flow solve (``run_pipe_flow``). An
+    external-flow result (``run_cfd_flow``, ``run_cfd_accurate``) is refused: it blows air
+    around the bore solid, and its drag says nothing about the loss inside.
 
     Parameters
     ----------
     solve_result:
         Output of the core ``piping_solve`` RPC.
     cfd_result:
-        Output of ``run_cfd_flow`` (LBM) or the result dict from a completed
-        ``run_cfd_accurate`` job.
+        Output of ``run_pipe_flow`` (or ``piping_cfd_handoff``'s ``cfd``).
     tolerance_pct:
         Acceptable deviation between 1D and 3D pressure drop as a percentage of the
         1D value. Default 20 %.
@@ -463,10 +453,20 @@ def verify_pressure_drop(
     if not cfd_result.get("ok"):
         return _err(
             "cfd_result is not ok",
-            hint="run piping_cfd_handoff or run_cfd_flow first",
+            hint="run piping_cfd_handoff or run_pipe_flow first",
         )
 
+    loss_pa = cfd_result.get("total_loss_pa")
+    if not isinstance(loss_pa, (int, float)) or not math.isfinite(loss_pa):
+        return _err(
+            "cfd_result is not an internal-flow result (no total_loss_pa)",
+            hint="run_pipe_flow solves the flow inside the bore; run_cfd_flow and "
+                 "run_cfd_accurate are wind tunnels around a body",
+        )
+    dp_3d_kpa = float(loss_pa) / 1000.0
     warnings: list = []
+    if run_id is None:
+        run_id = (cfd_result.get("one_d_breakdown") or {}).get("run_id")
 
     # ── 1D pressure drop ──────────────────────────────────────────────────────
     links = solve_result.get("links", [])
@@ -485,48 +485,16 @@ def verify_pressure_drop(
     if dp_1d_kpa <= 0.0:
         warnings.append("1D pressure drop is zero — result may be trivial")
 
-    # ── 3D CFD pressure drop ──────────────────────────────────────────────────
-    # run_cfd_flow reports drag_n (N) and frontal_area_mm2 (mm²).
-    # For internal pipe flow: dP = F_drag / A_bore → Pa → kPa.
-    # run_cfd_accurate reports drag_n and ref_area_mm2 similarly.
-    drag_n = float(cfd_result.get("drag_n", 0.0))
-    # prefer bore area from the solve boundary extraction; fall back to CFD report
-    area_mm2 = float(
-        cfd_result.get("frontal_area_mm2")
-        or cfd_result.get("ref_area_mm2")
-        or 0.0
-    )
-
-    dp_3d_kpa: float
-    if drag_n == 0.0 or area_mm2 == 0.0:
-        # Fallback: try to derive from velocity + Cd using Bernoulli
-        # (run_cfd_flow always provides cd + velocity_ms + ref_length_mm)
-        cd = float(cfd_result.get("cd", 0.0))
-        v_ms = float(cfd_result.get("velocity_ms", 0.0))
-        rho = float((solve_result.get("fluid") or {}).get("rho", 998.2))
-        if cd > 0.0 and v_ms > 0.0:
-            dp_3d_kpa = 0.5 * rho * v_ms ** 2 * cd / 1000.0
-            warnings.append(
-                "frontal_area_mm2 not in CFD result — pressure drop estimated from "
-                "Cd × ½ρV² (approximate; prefer internal-flow CFD mode)"
-            )
-        else:
-            return _err(
-                "CFD result has no drag_n/frontal_area_mm2 or cd/velocity_ms — "
-                "cannot derive pressure drop",
-                hint="run run_cfd_flow with the fluid-domain STEP imported as a CAD part",
-            )
-    else:
-        area_m2 = area_mm2 * 1e-6  # mm² → m²
-        dp_3d_kpa = drag_n / area_m2 / 1000.0  # Pa → kPa
-
     # ── comparison ────────────────────────────────────────────────────────────
     if dp_1d_kpa > 0.0:
         deviation_pct = abs(dp_3d_kpa - dp_1d_kpa) / dp_1d_kpa * 100.0
     else:
         deviation_pct = 0.0 if dp_3d_kpa == 0.0 else float("inf")
 
-    passed = deviation_pct <= tolerance_pct
+    # A result its own solver does not vouch for can neither pass nor fail the 1D model.
+    rating = (cfd_result.get("accuracy") or {}).get("rating")
+    trusted = rating == "verified" and bool(cfd_result.get("converged"))
+    passed = trusted and deviation_pct <= tolerance_pct
 
     # ── velocity limits ───────────────────────────────────────────────────────
     # Advisory: flag any pipe link whose velocity exceeds recommended limits.
@@ -549,7 +517,13 @@ def verify_pressure_drop(
         )
 
     verdict: str
-    if passed:
+    if not trusted:
+        warnings.append(f"cfd_result is rated {rating or 'unknown'}")
+        verdict = (
+            f"INCONCLUSIVE: the CFD result ({dp_3d_kpa:.2f} kPa) is rated "
+            f"{rating or 'unknown'}, so it cannot confirm the 1D solve ({dp_1d_kpa:.2f} kPa)"
+        )
+    elif passed:
         verdict = (
             f"PASS: 3D CFD dp ({dp_3d_kpa:.2f} kPa) within {tolerance_pct:.0f}% "
             f"of 1D solve dp ({dp_1d_kpa:.2f} kPa) — Δ {deviation_pct:.1f}%"
@@ -575,9 +549,7 @@ def verify_pressure_drop(
         },
         "warnings": warnings,
         "hint": None if passed else (
-            "Large 1D vs 3D deviation is expected for elbows/tees (secondary flows) — "
-            "check that the CFD domain is the fluid bore, not the pipe wall solid. "
-            "If using run_cfd_flow on the bore STEP, ensure inlet velocity matches "
-            "the 1D solve velocity (use piping_cfd_handoff to set BCs automatically)."
+            "Compare one run at a time, at the 1D solve's velocity and with the same wall "
+            "roughness; read cfd_result.accuracy.dp_error_pct for the CFD's own error."
         ),
     }

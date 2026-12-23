@@ -288,8 +288,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "slicer_status": {
         "prompt_note": (
-            "If no slicer is installed, give the user the returned install "
-            "command (Linux: per-user flatpak) instead of improvising one."
+            "If no slicer is installed, pass on the returned message instead of "
+            "improvising an install command."
         ),
     },
     "print_media_inventory": {

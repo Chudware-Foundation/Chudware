@@ -108,6 +108,15 @@ class TestBeamSectionProps:
 class TestBeamDeflection:
     """Reference: Shigley §3-4 deflection formulas; Roark Table 3-1."""
 
+    def test_a_load_under_the_wrong_name_is_refused(self):
+        from ...research.calcs.beam import beam
+        dims = dict(section="rect", L_mm=200, E_mpa=200000, b_mm=10, h_mm=20)
+        for load, wrong in (("point", {"w_n_mm": 5}), ("udl", {"F_n": 500}), ("point", {})):
+            r = beam(support="cantilever", load=load, **wrong, **dims)
+            assert r["ok"] is False, (load, wrong, r)
+        short = beam(support="cantilever", load="point", F_n=500, **{**dims, "L_mm": 100})
+        assert any("shear" in n and "shorter" in n for n in short["notes"])
+
     def test_cantilever_point_deflection(self):
         # Reference: Shigley §3-4, Eq. for cantilever end-load.
         # Steel bar: b=10, h=20, L=200, E=200000, F=500
@@ -222,17 +231,20 @@ class TestBoltedJoint:
 
     def test_recommended_torque_M6_88(self):
         # Shigley §8-5:
-        # A_t = 20.12 mm², S_p(8.8) = 600 MPa
-        # F_p = 20.12 × 600 = 12072 N
-        # F_i = 0.75 × 12072 = 9054 N
-        # T = K·F_i·d = 0.2×9054×6 = 10865 N·mm = 10.865 N·m
+        # A_t = 20.12 mm², S_p(8.8, up to M16) = 580 MPa (ISO 898-1)
+        # F_p = 20.12 × 580 = 11670 N
+        # F_i = 0.75 × 11670 = 8752 N
+        # T = K·F_i·d = 0.2×8752×6 = 10503 N·mm = 10.5 N·m
         from ...research.calcs.bolted_joint import bolted_joint
         r = bolted_joint(d_mm=6, grade="8.8")
         assert r["ok"] is True
         assert r["schema"] == "aicad.calc/1"
-        # Check torque: expected ~10.8–11.0 N·m
         T = r["answer"]["recommended_torque_nm"]
-        assert 10.0 < T < 12.0, f"T={T:.2f} N·m, expected ~10.8"
+        assert T == pytest.approx(10.50, abs=0.02)
+        # Larger than M16 the same class is rated 600 MPa.
+        assert bolted_joint(d_mm=20)["answer"]["S_p_mpa"] == 600
+        assert r["answer"]["S_p_mpa"] == bolted_joint(d_mm=16)["answer"]["S_p_mpa"] == 580
+        assert any("not checked" in n for n in r["notes"])
         # Check utilisation at 75%
         assert abs(r["answer"]["utilisation_pct"] - 75.0) < 0.1
 
@@ -240,8 +252,8 @@ class TestBoltedJoint:
         # T=12 N·m applied to M6×1 grade 8.8, K=0.2
         # F_i = T / (K·d) = 12000 / (0.2×6) = 10000 N
         # sigma_i = F_i / A_t = 10000 / 20.12 = 497 MPa
-        # S_p = 600 MPa → no yielding
-        # utilisation = 10000/12072 = 82.8%
+        # S_p = 580 MPa → no yielding
+        # utilisation = 10000/11670 = 85.7%
         from ...research.calcs.bolted_joint import bolted_joint
         r = bolted_joint(d_mm=6, grade="8.8", T_nm=12.0)
         assert r["ok"] is True
@@ -272,12 +284,12 @@ class TestThreadEngagement:
     Work-order anchor: M6 into 6061-T6 → ~9 mm.
     Hand-derivation:
       A_t = (π/4)·(6 − 0.9382×1.0)² = 20.12 mm²
-      S_p(8.8) = 600 MPa
+      S_p(8.8, up to M16) = 580 MPa
       S_y(6061) = 276 MPa  (materials.json)
       τ_y = 0.577 × 276 = 159.25 MPa
-      L_e = (20.12 × 600) / (0.5 × π × 6 × 159.25)
-           = 12072 / (1500.8) = 8.04 mm
-      L_e_rec = 8.04 × 1.1 = 8.85 mm  ≈ 9 mm  ✓
+      L_e = (20.12 × 580) / (0.5 × π × 6 × 159.25)
+           = 11670 / (1500.8) = 7.78 mm
+      L_e_rec = 7.78 × 1.1 = 8.55 mm  ≈ 9 mm  ✓
     """
 
     def test_M6_into_alu_6061_approx_9mm(self):
@@ -286,7 +298,7 @@ class TestThreadEngagement:
                               internal_material_id="alu_6061")
         assert r["ok"] is True
         Le_rec = r["answer"]["recommended_engagement_mm"]
-        # Work-order says ~9 mm; our derivation gives 8.85 mm ✓
+        # Work-order says ~9 mm; our derivation gives 8.55 mm ✓
         assert 8.0 < Le_rec < 10.0, (
             f"recommended engagement {Le_rec:.2f} mm, expected ~9 mm"
         )
@@ -298,6 +310,11 @@ class TestThreadEngagement:
         r_steel = thread_engagement(6, "8.8", "steel_1018")
         assert r_alu["answer"]["recommended_engagement_mm"] > \
                r_steel["answer"]["recommended_engagement_mm"]
+
+    @pytest.mark.parametrize("d", [4, 8, 16, 24])
+    def test_never_recommends_under_one_diameter(self, d):
+        from ...research.calcs.thread_engagement import thread_engagement
+        assert thread_engagement(d, "8.8", "steel_1018")["answer"]["recommended_engagement_mm"] >= d
 
     def test_returns_aicad_schema(self):
         from ...research.calcs.thread_engagement import thread_engagement
@@ -370,6 +387,66 @@ class TestPressFit:
         from ...research.calcs.press_fit import press_fit
         r = press_fit(50, 80, 0.05)
         assert any("diametral" in n.lower() for n in r["notes"])
+
+    def test_published_fn4_example(self):
+        # Shrink-fit example after Shigley (1 in FN4, hub 2 in outside, E = 30e6 psi, nu = 0.292):
+        # tightest fit 0.0023 in on diameter gives p = 25 875 psi, hub hoop 43 125, radial -25 875.
+        r = press_fit_raw(1.0, 2.0, 0.0, 0.0023, 30e6, 0.292, 30e6, 0.292)
+        assert r["p_mpa"] == pytest.approx(25875, rel=1e-6)
+        assert r["sigma_t_hub_mpa"] == pytest.approx(43125, rel=1e-6)
+        # Those two published stresses combined.
+        vm = math.sqrt(43125**2 + 43125 * 25875 + 25875**2)
+        assert r["sigma_vm_hub_mpa"] == pytest.approx(vm, rel=1e-6)
+
+    @pytest.mark.parametrize("bore", [0.0, 20.0, 40.0])
+    def test_von_mises_against_solved_cylinders(self, bore):
+        """Solve sr = A - B/r^2, st = A + B/r^2 for both parts from the boundary conditions
+        alone, then search the whole section for the highest von Mises stress."""
+        np = pytest.importorskip("numpy")
+        r0, r1, r2, half = bore / 2, 25.0, 40.0, 0.025
+        Es, ns, Eh, nh = 200000.0, 0.29, 71000.0, 0.33
+
+        def radial(r):
+            return [1.0, -1.0 / r**2]
+
+        def displacement(r, E, nu):  # u = r (st - nu sr) / E
+            return [r * (1 - nu) / E, (1 + nu) / (E * r)]
+
+        inner = [0.0, 1.0] if r0 == 0 else radial(r0)  # solid: B = 0; hollow: free bore
+        system = np.array([
+            inner + [0.0, 0.0],
+            [0.0, 0.0] + radial(r2),
+            radial(r1) + [-x for x in radial(r1)],
+            [-x for x in displacement(r1, Es, ns)] + displacement(r1, Eh, nh)])
+        As, Bs, Ah, Bh = np.linalg.solve(system, [0, 0, 0, half])
+
+        def peak(A, B, lo, hi):
+            r = np.linspace(max(lo, 1e-3), hi, 2001)
+            sr, st = A - B / r**2, A + B / r**2
+            return float(np.sqrt(sr**2 - sr * st + st**2).max())
+
+        out = press_fit_raw(50, 80, bore, 0.05, Eh, nh, Es, ns)
+        assert out["p_mpa"] == pytest.approx(-(As - Bs / r1**2), rel=1e-9)
+        assert out["sigma_vm_hub_mpa"] == pytest.approx(peak(Ah, Bh, r1, r2), rel=1e-6)
+        assert out["sigma_vm_shaft_mpa"] == pytest.approx(peak(As, Bs, r0, r1), rel=1e-6)
+
+    def test_hub_that_only_von_mises_catches(self):
+        from ...research.calcs.press_fit import press_fit
+        # 1018 (370 MPa yield), 40 mm hub on 20 mm shaft: hoop 312.5 MPa looks safe, von Mises does not.
+        r = press_fit(20, 40, 0.05)
+        a = r["answer"]
+        assert a["sigma_t_hub_mpa"] < a["hub_yield_mpa"] < a["sigma_vm_hub_mpa"]
+        assert a["yields"] is True and a["hub_yield_safety_factor"] < 1
+        assert any("Hub von Mises" in n and "yields" in n for n in r["notes"])
+
+    def test_thin_hollow_shaft_yield_is_reported(self):
+        from ...research.calcs.press_fit import press_fit
+        r = press_fit(20, 60, 0.04, d_i_mm=16)
+        a = r["answer"]
+        assert a["shaft_yield_safety_factor"] < 1 < a["hub_yield_safety_factor"]
+        assert a["yields"] is True
+        assert any(n.startswith("Shaft von Mises") for n in r["notes"])
+        assert press_fit(20, 60, 0.01)["answer"]["yields"] is False
 
     def test_invalid_hub_diameter_fails(self):
         from ...research.calcs.press_fit import press_fit

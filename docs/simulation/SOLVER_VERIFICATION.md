@@ -452,10 +452,13 @@ about whether the mesh is fine enough.
    counting support reactions as loads: loads + reactions = 0 **on every mesh**, coarse or fine. ∎
 
 So a tiny `equilibrium_error_pct` shows that the equations were solved and no load was lost. It
-is **not** evidence of an accurate stress. Only refinement is (P18).
+is **not** evidence of an accurate stress. Only refinement is (P18). The percentage is measured
+against the sum of all the load, not the net force, so it still means something when the loads
+cancel, as in a pressurised bore.
 
 **Checked by.** [C++] `elasticity: distorted patches reproduce every constant strain exactly`
 (agreement to 10 digits bounds the rounding error directly)
+[C++] `elasticity: the equilibrium error stays small when the loads cancel`
 
 ### P18. How to put an error bar on your own result
 
@@ -524,7 +527,7 @@ radius. Peak pressure error, with the contact force balancing the load:
 re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
 part for CalculiX), circuits in [`test_spice_netlist.cpp`](../../core/tests/test_spice_netlist.cpp),
 fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibration in
-[`test_vibration.py`](../../services/sim/test_vibration.py). The composite strip was measured once.
+[`test_vibration.py`](../../services/sim/test_vibration.py).
 
 | Solver | Reference | Largest difference |
 |---|---|---|
@@ -538,7 +541,10 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 | Waveguide cutoffs, 160 cells | Analytic, first 8 modes | rectangular 0.014 %, circular 0.36 % |
 | Looped pipe network | Separate solution of the same equations | 0.005 m³/h, 0.02 kPa |
 | Laminate stiffness and strain | Separate derivation, unsymmetric four-ply | none to 12 digits |
-| 3-D composite strip | Beam theory with layered shear | 16, 5 and 1.4 % on three finer meshes |
+| Ply failure factor, maximum stress, Tsai-Hill and Tsai-Wu | Separate derivation, 200 random stacks and loads | none to 14 digits |
+| 3-D composite strips [0/90/0], [90/0/90] and 30°, five to six meshes each | Laminate beam theory | every accepted mesh within 5 % in deflection; the coarsest are refused |
+| 3-D composite plate [0/90/0], length 4, 10 and 50 thicknesses | Exact elasticity (own derivation) | 0.8 to 1 % |
+| "Quasi-isotropic carbon epoxy" limit, 75 MPa | Separate search over every load direction, in plane and bending | lowest first-ply failure 75.2 MPa |
 | OpenFOAM drag, sphere at Re 10 000 | Experiment, about 0.47 | 0.33, 0.38, 0.53 on three finer meshes: 30 % low to 12 % high, not settled |
 | OpenFOAM drag, cube at Re 10 000 | Experiment, about 1.05 | 1.70, 1.74, 1.71: 61 to 66 % high, and refining does not help |
 
@@ -583,7 +589,7 @@ different board.
 | E4 | Laminate has one permittivity in every direction, as entered | Woven glass varies by a few percent. Usually the largest error in real work |
 | E5 | A power network carries steady current, in copper at 20 °C | Copper gains 0.39 % resistance per degree. Decoupling and ripple are not modelled |
 | E6 | A waveguide is straight, lossless and perfectly matched | Any real joint. S11 is zero by assumption, not a result |
-| E7 | An antenna sits on a bare board with ground about a third of a wavelength square | Enclosures, batteries, cables, hands and other board sizes all detune it |
+| E7 | An antenna sits on a bare board with ground a fifth to a half of a wavelength square | Enclosures, batteries, cables, hands and other board sizes all detune it |
 
 **How each was checked.** The formulas are compared with a field solver, and the field solver with exact
 theory and other vendors' published results, so the chain ends outside Chudware.
@@ -609,51 +615,46 @@ theory and other vendors' published results, so the chain ends outside Chudware.
 | Waveguide cutoffs, WR-90, square, round | Exact | 0.13, 0.03 and 1.4 % (0.5 % with 200 cells) |
 | Waveguide pulse, 0.05 to 30 m | Nothing may arrive before light; energy in = energy out | 0.002 % arrives early; 0.13 % of the energy unaccounted for |
 
-**Antennas.** The copper each calculator returns was laid on a grid and Maxwell's equations stepped
-through a pulse by a separate program
-([`benchmarks/electromagnetics`](../../benchmarks/electromagnetics/antennas.py)), which uses none of the
-calculators' formulas. That program was first checked on a thin half-wave dipole: resonant at 0.460 and
-0.466 wavelengths with 72 Ω on two grids, where textbooks give 0.46 to 0.48 and 70 to 73 Ω. S11 is in dB
-at a 50 Ω feed: −10 dB reflects a tenth of the power, −6 dB a quarter.
+**openEMS**, an established open-source field solver that Chudware starts as a separate program, was checked before
+it was used to judge anything:
 
-| Antenna | GHz | εr | Laminate mm | Ground side, wavelengths | Best match against target | S11 at target |
-|---|---|---|---|---|---|---|
-| Patch | 2.45 | 4.4 | 1.6 | full | −2.2 % | −5.7 |
-| Patch | 2.45 | 2.2 | 1.6 | full | +0.8 % | −14.6 |
-| Patch | 5.8 | 4.4 | 0.8 | full | −1.5 % | −9.3 |
-| Patch | 5.8 | 4.4 | 1.6 | full | +0.5 % | −8.4 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.33 | +8.7 % | −12.5 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.20 | −6.0 % | −13.5 |
-| Monopole | 2.45 | 4.4 | 1.6 | 0.50 | −5.8 % | −9.7 |
-| Monopole | 2.45 | 2.2 | 1.6 | 0.33 | +22.2 % | −7.5 |
-| Monopole | 2.45 | 10.2 | 1.27 | 0.33 | −8.0 % | −13.0 |
-| Monopole | 5.8 | 4.4 | 0.8 | 0.33 | −0.7 % | −20.5 |
-| Monopole | 1.575 | 4.4 | 1.6 | 0.33 | +9.0 % | −12.9 |
-| Monopole | 0.915 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
-| Inverted-F | 2.45 | 4.4 | 0.8 | 0.33 | −0.2 % | −13.4 |
-| Inverted-F | 2.45 | 2.2 | 1.6 | 0.33 | +1.8 % | −19.8 |
-| Inverted-F | 2.45 | 4.4 | 1.6 | 0.33 | +0.5 % | −33.1 |
-| Inverted-F | 5.8 | 4.4 | 0.8 | 0.33 | −1.7 % | −17.5 |
-| Inverted-F, 1 fold | 2.45 | 4.4 | 1.6 | 0.33 | −0.5 % | −16.7 |
-| Inverted-F, 2 folds | 2.45 | 4.4 | 1.6 | 0.33 | +2.2 % | −15.0 |
-| Inverted-F, 3 folds | 2.45 | 4.4 | 1.6 | 0.33 | −2.0 % | −17.2 |
-| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.20 | −0.5 % | −13.4 |
-| Inverted-F † | 2.45 | 4.4 | 1.6 | 0.50 | −2.0 % | −14.4 |
-| Inverted-F † | 0.915 | 4.4 | 1.6 | 0.33 | −2.0 % | −12.2 |
-| Inverted-F † | 2.45 | 3.5 | 1.0 | 0.33 | −7.8 % | −10.7 |
-| Inverted-F † | 1.575 | 4.4 | 1.6 | 0.33 | −3.5 % | −15.8 |
-| Inverted-F, 2 folds † | 2.45 | 4.4 | 0.8 | 0.33 | −4.2 % | −14.2 |
+| Case | Reference | Largest difference |
+|---|---|---|
+| Straight WR-90 guide, 100 mm, empty and filled | Exact | Phase 0.4° of 639°, transmission 0.05 dB |
+| WR-62 guide, εr 1 and 3, chosen and run separately in review | Exact | Phase 0.3° of 653°, transmission 0.2 % |
+| Guide narrowed to 9 mm, too small for the wave to pass | Exact decay | 0.5 % |
+| Metal iris in WR-90 | Mode matching | 0.012 in S11 and S21 |
+| Half-wave dipole | Moment method | Length 0.1 %, resistance 72.2 against 72.2 Ω |
+| Three microstrip lines, εr 2.2 to 9.8 | Hammerstad and Jensen | Impedance 1.2 % |
+| Three patch antennas that others built and measured | Published measurements | Resonance +1.8, +0.7 and −0.8 % |
 
-† Not used to set the inverted-F rule, so these test it. The monopole's single factor is an average of
-its cases.
+The feed resistance of the third patch was 99 Ω against 73 measured; the cause is not known.
 
-What this says: a patch lands within about 2.5 % of the target, but its whole band is only about that wide,
-so expect to trim it. On 1.6 mm laminate at 5.8 GHz its best match is only −8.7 dB: use thinner laminate. A monopole can land 22 % off on low-permittivity laminate and still reflect less than a
-fifth of the power at the target, because its band is wide. An inverted-F stays within 8 %. The runs used
-copper with no thickness or loss, and square boards with nothing else on them. The simulation has its own
-error: the 2.45 GHz patch moved 0.3 % on a 1.5 times finer grid, but the 5.8 GHz patches moved about 5 %, so
-the finer runs are listed for those. The monopoles and inverted-Fs were run on one grid each, and a few
-percent of their error may be the simulation's. Nothing here has been measured on a real board.
+**Antenna sizes.** The calculators' copper was then simulated in openEMS on bare square boards. "Best match" is how
+far from the target the antenna reflects least. S11 is in dB at a 50 Ω feed: −10 dB reflects a tenth of the power,
+−6 dB a quarter. Laminate thickness is given in wavelengths in air: 1.6 mm is 0.013 at 2.45 GHz and 0.031 at 5.8 GHz.
+
+| Antenna | Laminate | Cases | Best match against target | Error the tool states |
+|---|---|---|---|---|
+| Patch | Up to 0.02 | 8 | −1.4 to +0.8 % | 2.5 % |
+| Patch | 0.025 to 0.045 | 6 | +1.0 to +8.4 % | 9 %, with a warning |
+| Monopole | Up to 0.02 | 15 | −8.8 to +16.8 % | 17 % |
+| Monopole | 0.031 | 4 | −24.6 to +22.0 % | 25 %, with a warning |
+| Inverted-F, 0 to 3 folds | Up to 0.02 | 14 | −0.2 to +12.8 % | 13 % |
+| Inverted-F | 0.031 | 2 | +5.8 and +30.0 % | 31 %, with a warning |
+
+On thicker laminate than this the tool states no error, because nothing was simulated there. The worst cases are all
+on low permittivity (2.2). The full list is in [EM_SIMULATION.md](../reference/EM_SIMULATION.md#how-far-to-trust-it).
+
+What this says: the calculators give a starting size. A patch is close, but its band is only about 2.5 % wide, so
+expect to trim it. A monopole or inverted-F on thin laminate usually still works at the target, because its band is
+wide. On thick, low-permittivity laminate do not build one without simulating it.
+
+A second solver written for this work
+([`antennas.py`](../../benchmarks/electromagnetics/antennas.py)) puts monopoles up to 19 % and inverted-Fs up to 10 %
+lower than openEMS. It moves towards openEMS as its grid is refined, so openEMS is the one used here, but this
+disagreement is not fully explained. No monopole, inverted-F, gain, efficiency or bandwidth has been compared with
+a measured board, and openEMS has not been run on Windows.
 
 **Defects found by the electromagnetic work, and fixed:**
 
@@ -664,7 +665,8 @@ percent of their error may be the simulation's. Nothing here has been measured o
 | Power network | Tracks off the grid's axes read 15 to 58 % too resistive and up to twice the current density. Arc tracks counted as open. Long pads and wide copper were cut off at the edge of the grid |
 | Waveguide modes | Modes missing from the tables were mislabelled or left without a name |
 | Waveguide pulse | In guides longer than a few metres the late part of the pulse appeared at the start; past 10 m the whole pulse did |
-| Monopole antenna | Tuned 36 to 43 % above the target, because it was sized as if ground ran under it |
+| Monopole antenna | Tuned 36 to 43 % above the target, because it was sized as if ground ran under it. One fixed factor replaced that, and was still up to 18 % off on ordinary laminate; the size now depends on the laminate |
+| Antenna error stated by the tool | One figure for all laminates. Thick laminates were up to 8 % off for patches, 25 % for monopoles and 30 % for inverted-Fs |
 | Inverted-F antenna | No usable resonance near the target |
 | Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
 | Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
@@ -722,11 +724,213 @@ Found and fixed. The first four made a system look safer than it is:
 **Not checked:** measurements from a real hydraulic circuit (none were used), NEMA frames below 1 hp, and
 culvert headwater against anything better than chart readings (8 % low for a pipe, 5 % high for a box).
 
+### Pipe networks, ducts, pressure vessels and pipe strength
+
+This covers the network calculation (`piping_solve`) and the sizing tools, which use published
+correlations for friction and fittings. The 3-D flow inside a single fitting is a different solver.
+
+**What it assumes**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| N1 | The flow is steady | Valves shut quickly or pumps trip. No water hammer is calculated here |
+| N2 | A pipe's friction depends on its bore, wall roughness and speed only, by Colebrook's formula | The wall roughness is not known. Real new steel pipe and the formula differ, see below |
+| N3 | Each fitting causes a loss of its own, as if long straight pipes sat on both sides | Fittings follow each other closely |
+| N4 | Gas stays at one temperature along the pipe | Insulated, fast gas flow. Its largest possible flow is then up to 7 % higher |
+| N5 | One fluid, one phase | Liquid boils or gas condenses. Refused when the inlet state is already on the wrong side |
+
+**Is the network solved correctly?** The reference is a separate program that balances loops, where
+Chudware balances the junctions.
+
+| Quantity | Reference | Error |
+|---|---|---|
+| 200 random networks with loops and pumps, laminar to rough | Separate loop solver | 0.0001 % of the largest flow |
+| Three-reservoir problem | Larock, Jeppson and Watters, example 2.7 | up to 0.13 % |
+| Friction factor, Re 4000 to 10⁸ | Colebrook, iterated fully | 0.05 % |
+| Pumps: duty point, speed, two in series, two and three in parallel | Worked separately | below 0.001 % |
+| Gas pressure drop, up to Mach 0.78 and 1500 m of rise | The flow equation integrated along the pipe | 0.03 % |
+| Choked gas flow | Closed form | 0.02 % |
+| Published gas examples | Giles, Evett and Liu; Menon | up to 1.5 % |
+| Water properties, 275 to 615 K | NIST | 0.02 % |
+| Methane and nitrogen, to 10 and 20 MPa | NIST | density 0.3 %, viscosity 2.1 % |
+| Carbon dioxide | NIST | density 1.3 %, viscosity 5.7 % near its condensing pressure |
+| Pump suction head | Purdue and two other worked examples | 0.1 % |
+| Site water networks (Hazen–Williams), 100 random | Balance of every junction and loop | below 0.0001 % |
+
+**How far the correlations are from measurements.** This is the real uncertainty of a design, and no
+solver removes it.
+
+| Quantity | Measurement or other source | Chudware against it |
+|---|---|---|
+| Smooth pipe, Re 3×10⁴ to 3.5×10⁷ | Princeton superpipe | 0 to 5 % low |
+| New steel pipe, 150 to 350 mm, default roughness | US Bureau of Reclamation | 1 % low to 20 % high, 8 % high on average |
+| Sand-roughened pipe, between smooth and fully rough | Nikuradse | up to 19 % high |
+| Orifice plates | ISO 5167-2 | 1 to 4 % low |
+| 90° bends | Four other published formulas | From 61 % below to 4 times ours |
+| Reducers | Six other published formulas | **At the low end:** others are up to 9 times ours |
+| Tees | Crane's examples; Gardel; Ito and Imai | Crane 0.3 %; others differ by up to 0.4 velocity heads |
+
+So the sum of many fittings can be wrong by tens of percent. For a loss that decides the design, enter
+the maker's own K value.
+
+**Strength checks.**
+
+| Quantity | Reference | Error |
+|---|---|---|
+| Pipe wall, ASME B31.3 | Published example | 0.03 % |
+| Vessel shell and head, ASME VIII-1 | CodeCalc; Farr and Jawad | 0.03 % |
+| Nozzle reinforcement and neck wall | Published scrubber example | 0.02 % |
+| Collapse under vacuum, allowable pressure | Five published examples | 0.2 % |
+| Air pressure at altitude, for ducts | ISO 2533 | below 0.001 % |
+
+Found and fixed. The first six could make a system look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Nozzles on a vessel under vacuum | Not checked for reinforcement under outside pressure, and the neck of a vacuum-only vessel was checked against the minimum plate thickness alone |
+| Pipe wall | Welded pipe was treated as seamless, which overstates A312 by 25 % and A53 by 18 % |
+| Pipe wall, very thick or very cold | Could still be reported as passed when the code asks for special design or impact testing |
+| Checking a pipe against 3-D flow | Accepted the drag of a wind-tunnel run as the pressure loss inside the pipe |
+| Site water networks | No warning when pressure fell below atmospheric |
+| Pumps with thick liquids | The water curve was used unchanged. It is now corrected by ANSI/HI 9.6.7, or a warning asks for the best-efficiency point |
+| Networks with tees | Some never settled. None of 24 000 random ones is refused now |
+| Ducts | Sized with sea-level air at any altitude |
+
+**Not checked:** measurements from a complete real pipe network. B31.3 flexibility, wind, earthquake and
+branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), are **not calculated**;
+the results list them. Some allowable stresses in the material tables could not be compared with a
+published copy, so check them against your own edition of the code.
+
+### Steel and wood frames, and the member code checks
+
+**What the check assumes.** The frame is elastic and drawn with its real supports, joints and releases. All loads,
+including self weight, are in the load cases. Steel is A36 or A992, wood is No. 2 Douglas fir-larch,
+spruce-pine-fir or cedar, dry and at normal temperature. Connections are strong enough.
+
+**How it works.** Forces come from a frame solution that includes sway and the loss of stiffness under compression
+(direct analysis method, AISC 360-16 chapter C). Strengths follow AISC 360-16 chapters E to H for steel and the
+2018 NDS for wood. The dead, live, snow and wind combinations of ASCE 7-16 that the loads call for are all checked.
+
+| Case | Reference | Difference |
+|---|---|---|
+| Beam bending, six cases with and without bracing, compact and slender flanges, W, HSS | AISC Design Examples F.1-1A, F.1-2A, F.1-3B, F.3, F.5, F.8B | 0.5 % |
+| Column, W14x132, 30 ft | AISC E.1A, 893 kips | 0.5 % |
+| Columns with slender walls | AISC E.2 and E.10 | 1 % |
+| Shear, W and HSS | AISC G.1, G.4, G.6 | 0.5 % |
+| Combined load, W14x99 | AISC H.1B | Strengths 0.5 %. Our ratio is higher, because bowing of the member is added |
+| Wood column and beam stability factors | Aghayere and Vigil 5.6; Dlubal KB 1714 and 1587 | 1 % |
+| Column that sways, with moment growth | AISC Commentary C2, case 2 | 3 % on moment, 5 % on deflection |
+| Portal frame that sways | Enercalc example 4 | 3 % with second-order effects |
+| 75 random 3-D frames, first order | A separate solver written for this check | 0.13 % |
+| 24 random swaying frames, moments grown by up to 32 % | The same | 0.7 % |
+
+The published values were read from pages and manuals that reproduce them; the AISC documents themselves were not
+opened.
+
+**Bracing decides most beam and column results, so it was attacked separately.** A joint shortens the unbraced
+length only if the rest of the structure holds it, in the direction that matters, with the stiffness of AISC
+Appendix 6. Three cases were worked out by hand before they were run: a 9 m beam with a loose piece hanging at
+midspan, and two columns held at mid-height in one direction only. The first version of this rule passed all three
+wrongly, at 0.85, 0.64 and 0.96; they now fail at 1.22, 1.07 and 1.11 (by hand 1.21, 1.04 and 1.06). In 60 random
+beams and columns, adding loose members never lowered a ratio.
+
+**Never a pass, reported as "not checked":** torsion of any size, bending of channels, solid bars and built-up
+shapes, deep hollow sections that could twist, other steels and wood grades, wood columns that can sway.
+**Never looked at:** connections, bolt holes, bearing, foundations, earthquakes, creep, fatigue, fire.
+
+**Defects found, and fixed:**
+
+| Where | What was wrong |
+|---|---|
+| Member check | Only yield was compared. Column buckling, sideways buckling of beams, shear, sway and snow were left out, and the member still "passed" |
+| Building-code check | Wood posts passed without a height, and fasteners by name alone |
+| Wood | Cedar was 74 % too stiff. Timbers 5 in and thicker used the stronger values of thin lumber |
+| Lumber sizes | 4x6 weak-axis inertia 29 % low; 6x8, 6x10 and 6x12 a quarter inch too shallow |
+| Load cases | Misspelled keys were ignored without a word |
+| Cost estimate | A 2.4 m wood post was priced as steel by volume, at $29,528 instead of about $47. Prices are still unverified |
+
+### Site drainage, sewers and buried pipe
+
+| Case | Compared with | Result |
+|---|---|---|
+| Storm runoff peak, Types I, IA, II and III, time of concentration 0.1 to 5 h, initial loss a tenth of the rain | TR-55 graphical method (Table F-1) | **Up to 47 % low** below half an hour, 22 % low below one hour, 12 % low above; never more than 3 % high. The result says so |
+| TR-55 example 4-1 | 345 cfs | 320 cfs, 7 % low |
+| Critical buckling pressure of a buried iron pipe | DIPRA worked example (2022) | within 0.2 % |
+| Buckling limit and total outside pressure, separate case | Hand calculation | same to four digits |
+| Water networks over time, 30 random loops, 180 hours | The pipe law on every pipe and the flow balance at every node, worked separately | head loss within 0.002 % and flows balance to 1e-13 m³/s |
+| Water networks over time, 396 cases with changing demand | Each hour solved again from scratch | all converge, same heads; 134 did not converge before |
+| Pipe on 1 to 7 uneven spans | Separate beam solution | reactions and largest moment agree to 7 digits. Two equal spans had been given 25 % too little moment |
+| Runoff from a site 80 % paved, unpaved CN 61, 120 mm rain | TR-55 Figure 2-3 by hand | 93.3 mm, the same. An imported SWMM model gave 30.7 mm before, because paving was ignored |
+| Buried pipe wall thrust, wall area and ductile iron stress | NEH 636 chapter 52, examples 1 and 4 | the printed values; iron within 0.1 %. The strain formulas have no worked example and were checked by hand only |
+| Earthwork volume between surfaces | Random sampling | inside the sampling error |
+| Thrust on a bend | DIPRA method, over the outside diameter | same to four digits; it was up to 24 % low before, because the bore was used |
+
+The storm peaks are low because the storm tables in use have one value per half hour, which averages out
+the burst at the peak. The band is a measured spread between two approximate methods, not an error against measured
+floods, at an initial loss of a tenth of
+the rain. At three tenths the same limits hold; at half the rain the peak can instead be 40 % too high, and the result says so. The two methods differ by design: the graphical
+one is itself a curve fitted to computed hydrographs.
+
+Until this check, several results could look safe when they were not: buckling counted only pressure the user
+typed in, a surcharged or flooded sewer raised no failure, sewers of 48 in and more were held to 2 ft/s
+instead of the 3 ft/s of the Ten States Standards, an unconverged water network could pass, and the
+thrusts above were too low. Storm peaks are still too low, but no longer without a warning. Results saved by an older version must be run again before they can
+be used as evidence or passed to a stress study.
+
+### Bolts, gears, bearings, shafts and springs
+
+These are hand formulas from machine design textbooks, not a mesh. They size a part. They do not replace
+a study of an unusual shape, or the full gear standards (AGMA 2101, ISO 6336).
+
+**What they assume**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| D1 | Parts under a bolted joint are stiff, and the bolts share a tilt in proportion to their distance | Thin flanges bend and pry on the bolts |
+| D2 | A bolt's clamp force follows from its torque, within the spread of the tightening method | Friction in the thread is unknown. The spread is then larger than any other error here |
+| D3 | Gears have standard 20° full-depth straight teeth and are well aligned | Helical or profile-shifted teeth, bent shafts, shock loads |
+| D4 | Tooth fatigue uses average strength, half of all teeth last longer and half fail sooner, with each tooth bent one way | Idler and reversing gears stand about 1.7 times less |
+| D5 | Bearing life is the life 90 % of bearings reach, clean and well lubricated | Dirt, poor lubrication, misalignment |
+
+| Quantity | Reference | Error |
+|---|---|---|
+| Gear bending and contact stress and safety, AGMA method | Shigley, example 14-4 | 0.1 % |
+| Gear tooth bending stress | Shigley, example 14-1 | 0.2 % |
+| Gear tooth fatigue strength | Shigley, example 14-2 | 1.1 % |
+| The same, for a 20 and 60 tooth pair | Worked separately | 0.2 % |
+| Smallest pinion that does not cut into its gear | Geometry of the tooth tips, 311 pairs | no difference |
+| Contact ratio | Stepping along the line of contact, 7 pairs | 0.01 % |
+| Shaft fatigue and yield | Shigley, example 7-1 | 0.2 % |
+| Power screw torque | Shigley, example 8-1 | 0.05 % |
+| Ball bearing equivalent load and life | JTEKT examples | load 1.0 %, life 2.7 % |
+| Most loaded bolt of an off-centre group | Statics, every direction | below 0.01 % |
+| Fillet weld stress, four shapes | The weld summed in short pieces | 0.02 % |
+| Press fit pressure, hollow shaft | Thick-cylinder equations, solved separately | below 0.01 % |
+
+Found and fixed. Each could make a part look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Bolted joint with a tilting load | The extra opening of the joint at the outer bolts was not counted. Four M10 bolts under 24 kN and 600 N·m showed a safety of 1.54 against opening; it is 1.18 |
+| Gear pair | Tooth stress was compared with yield strength only. Surface wear and tooth fatigue are now checked: a pair that showed 5.4 has 3.2 for tooth fatigue and 0.94 for wear |
+| Gear pair | Teeth that cut into each other passed. A 14 and 60 tooth pair is now "Not safe" |
+| Fatigue in push and pull | Treated as bending, which is 6 % too strong for a 20 mm section |
+
+**Not checked:** scuffing, the oil film, helical and profile-shifted gears, uneven contact across the
+tooth, and overload. The gear results say so. Some textbook tables were typed from memory and not compared with
+the printed page; the interference table and the gear notch factor are two of them.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
   those code paths unlikely. It does not exclude one. The tests call the solver kernels directly;
   meshing, face selection and unit conversion are covered by other tests, not by these proofs.
+- **The shape of the mesh. Known fault, being fixed.** The proofs hold for the mesh the solver is given,
+  and that mesh can differ from the part: sharp inward corners are partly filled and straight edges can be
+  stepped. On a 30 × 25 × 2 mm plate with a slot and a notch the third natural frequency read 3 % high at
+  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. Stress at such
+  a corner has not been measured and must not be relied on. Look at the mesh before you use a result, and
+  repeat the study with a smaller element size.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
@@ -755,15 +959,21 @@ How far each solver can be relied on today:
 | Trace loss and crosstalk | Current solved inside the metal; exact modes | Design work below E2's limit. Roughness uses Hammerstad's factor, which is not checked here and is too low above about 5 GHz on rough foil |
 | Power network, DC | Exact resistances and corner | Design work. Add 0.39 % per degree above 20 °C. AC impedance and decoupling are **not modelled** |
 | Waveguide driven and pulse | Exact, with energy and causality checks | An ideal straight guide only (E6) |
-| Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A first prototype, never a final design. Leave copper to trim and room for a matching network, and measure |
+| Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A starting size, never a final design. Simulate it, leave copper to trim and room for a matching network, and measure |
 | Antenna arrays | Definition of the array factor | Beam direction. Coupling between elements is ignored |
-| openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
+| openEMS (full-wave S-parameters and antenna S11) | Exact guides, moment method, three measured patches, section 4 | Straight guides, irises and board antennas like those tested. Repeat an unusual shape with a finer `refine`. Set up by the Windows installer only; on Linux it must be built. Radiated emissions, vias, connectors and enclosures are not covered |
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
-| Culverts and runoff | Published worked examples | Design work where it does not refuse; allow 10 % on headwater |
-| Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
-| Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
-| 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
+| Culverts and runoff | Published worked examples; storm peaks against the TR-55 graphical method, section 4 | Design work where it does not refuse; allow 10 % on headwater. **Do not size on an SCS storm peak**: it can be 47 % low. Give your own rainfall at steps of a quarter of the time of concentration or less |
+| Buried pipe, sewers and fitting thrust | Published worked examples and hand calculation, section 4 | Design work with your own soil values. Cover is checked along the whole reach. Joints, bending along the pipe and pressure rating are not checked, and a row marked "not checked" is not a pass |
+| Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
+| Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
+| Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
+| Steel and wood frames, forces | Two separate solvers, AISC and Enercalc cases, section 4 | Design work for elastic frames. Turn on `second_order` when anything can sway |
+| Steel and wood member checks | Published AISC and NDS examples, section 4 | Preliminary sizing of common steel and No. 2 lumber. Read `missing_checks` and the bracing lengths in the result. An engineer must check connections and sign |
+| Composite layup | Separate derivation | Stiffness, ply stress and first-ply failure, design work with your own material data. The built-in cards are illustrative. Delamination, holes, joints, buckling, impact and fatigue are listed as not checked |
+| 3-D composites | Laminate beam theory and exact plates, section 4; delamination by exact cases in its own tests | Design work with a finer mesh as a check. It refuses a mesh whose estimated stress error is over 15 %, but that estimate covers the whole part, so refine at local peaks yourself |
+| "Carbon fiber" with no layup given | Not possible | Refused by FEA: strength is about 1800 MPa along the fibers and 40 MPa across them. The quasi-isotropic entry is for in-plane loads; in bending the plate can be 2.4 times softer |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
 
 ## 6. Using the solvers for real work
@@ -819,9 +1029,17 @@ python -m pytest services/sim/test_independent_references.py   # the CalculiX pa
 python -m tools.foam_validation                                # needs OpenFOAM
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
+core/build-occt-linux/bin/test_structural                      # frames and member checks
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
+python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
+python benchmarks/machine_elements/references.py               # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
+python benchmarks/civil/verify_civil.py                        # ten seconds
+python -m pytest -q services/civil services/mcp/test_civil_*.py
+python benchmarks/electromagnetics/openems_checks.py           # needs openEMS; set CHUDWARE_OPENEMS to its folder
+python benchmarks/electromagnetics/openems_designs.py          # the same
+python benchmarks/electromagnetics/openems_install_check.py    # Windows: installs it first, then compares with Linux
 ```
 
 The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.

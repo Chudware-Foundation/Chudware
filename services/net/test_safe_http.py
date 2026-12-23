@@ -62,7 +62,7 @@ def server():
                 self.close_connection = True
             self.end_headers()
             if self.path == "/idle":
-                time.sleep(0.2)
+                time.sleep(2.0)
             try:
                 self.wfile.write(payload)
             except (BrokenPipeError, ConnectionResetError):
@@ -150,7 +150,6 @@ def test_nonrendered_public_research_remains_functional(public_fixture, monkeypa
             assert server_hostname == "public.fixture"
             return sock  # local fixture only; production uses hostname-verifying TLS
     monkeypatch.setattr(http.ssl, "create_default_context", FixtureTLS)
-    monkeypatch.setattr(module, "is_offline", lambda: False)
     monkeypatch.setattr(module, "_render_page", lambda *_: pytest.fail("static content rendered"))
     result = module.fetch_page(url.replace("http://", "https://") + "/ok", cache=Cache(root=tmp_path))
     assert result["ok"] is True and result["cached"] is False
@@ -209,7 +208,7 @@ def test_response_idle_budget_stops_waiting_and_removes_partial_artifact(public_
     url, seen, _, _ = public_fixture
     destination = tmp_path / "artifact.step"
     with pytest.raises(TimeoutError):
-        http.download(url + "/idle", destination, idle_timeout=0.03)
+        http.download(url + "/idle", destination, idle_timeout=0.5)
     assert seen == ["/idle"]
     assert not destination.exists()
 

@@ -30,6 +30,17 @@ from .cad_tools import _CUR  # the "current part" doc_id (shared with the modeli
 
 # The "current CAM job" so single-argument calls just work.
 _CAM: dict = {"doc_id": None}
+# Every job this process created or opened, oldest first, except a reopened one that does
+# not say which file it machines. The engine cannot list its CAM jobs, and
+# cam_cost_estimate needs the ones that machine a given part.
+_KNOWN_JOBS: list[str] = []
+
+
+def _set_job(doc_id: Optional[str], part_known: bool = True) -> None:
+    """Make `doc_id` the current CAM job."""
+    _CAM["doc_id"] = doc_id
+    if doc_id and part_known and doc_id not in _KNOWN_JOBS:
+        _KNOWN_JOBS.append(doc_id)
 
 # Point the C++ core at the bundled materials registry at IMPORT time:
 # the CuttingDB folds the registry's ``cam`` sub-sections in, and material_cam_id /
@@ -651,7 +662,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
             if part:
                 params["part"] = {"doc_id": part}
             r = cb.call("cam_new", params)
-            _CAM["doc_id"] = r.get("doc_id")
+            _set_job(r.get("doc_id"))
             r["changes"] = (f"created CAM job '{name}' (post={post}, doc_id={r.get('doc_id')}"
                              + (f", part={part}" if part else ", no part bound") + ")")
             return _dumps(r)
@@ -1027,7 +1038,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
                                                      "setup": setup})
                 r = {"flat": r, "setup": r.pop("setup")}
             out_setup = r["setup"]
-            _CAM["doc_id"] = out_setup.get("doc_id")
+            _set_job(out_setup.get("doc_id"))
             stats = _job_stats(out_setup.pop("tree", None))
             if stats is not None:
                 out_setup["job_stats"] = stats
@@ -1261,7 +1272,10 @@ def register_cam_tools(mcp: FastMCP) -> None:
         try:
             in_path = _sanitize_output_path(path)
             r = cb.call("cam_open", {"path": in_path})
-            _CAM["doc_id"] = r.get("doc_id")
+            # A part stored without its file is a document id of the run that saved the job;
+            # in this run the same id may name another part.
+            part = (r.get("tree") or {}).get("part") or {}
+            _set_job(r.get("doc_id"), part_known=bool(part.get("path")))
             stats = _job_stats(r.pop("tree", None))
             r["path"] = in_path
             if stats is not None:
@@ -1472,7 +1486,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
 
         Accepts metric coarse (``M6x1.0``, ``M8``), metric fine, UNC
         (``1/4-20``, ``#10-24``) and UNF designations. Returns
-        ``answer.tap_drill_mm`` (mm) and ``answer.pct_thread`` (typically 75%).
+        ``answer.tap_drill_mm`` (mm) and ``answer.pct_thread`` (thread height left by that drill, usually 68 to 80%).
         Use ``research_thread_spec`` for full thread geometry (minor/pitch diameter,
         tensile stress area, etc.).
         """

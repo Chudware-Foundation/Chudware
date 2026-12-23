@@ -24,7 +24,7 @@ enum ProviderIndex {
     PROV_GEMINI = 4,      // Google Gemini (generativelanguage)
     PROV_CLOUDCOMPAT = 5, // Cloud OpenAI-compatible API w/ custom base_url (Alibaba DashScope /
                           // DeepSeek API / etc.). Resolves as provider "openai" + a cloud base_url,
-                          // so the offline (ITAR) guard REFUSES it while local stays allowed.
+                          // so the local-model-only setting refuses it while local stays allowed.
     PROV_XAI = 6,         // xAI Grok — API key (console.x.ai) and/or SuperGrok OAuth (xai-sub)
     PROV_CURSOR = 7,      // Cursor (Composer + proxied Anthropic/OpenAI models)
     PROV_KIMISUB = 8,     // Legacy Kimi Code provider slot.
@@ -34,7 +34,7 @@ enum ProviderIndex {
                           // tiers behind one endpoint + one unified key. Own native wire
                           // "freellmapi" (core/agent/providers.cpp + config.cpp) — NOT the
                           // shared "openai" slot, so it stays correctly cloud-classified
-                          // (offline/ITAR mode refuses it) even though its default endpoint is
+                          // (the local-model-only setting refuses it) even though its default endpoint is
                           // http://localhost:3001/v1 (the router itself runs locally but
                           // forwards to real cloud model providers over the internet).
     PROV_COUNT = 11,
@@ -312,7 +312,7 @@ inline const std::vector<ModelInfo>& builtinModels() {
     return kModels;
 }
 
-// ---- experimental local-model presets (research-backed, ITAR-safe self-hostable) ----
+// ---- experimental local-model presets (research-backed, self-hostable) ----
 // Local OpenAI-compatible servers (LM Studio / Ollama / vLLM) can serve ANY model, so these are
 // NOT live-discovered like the cloud catalog — they are one-click presets that fill the model id
 // (+ vision flag + a sensible default base URL) for the open-weight models the research flagged as
@@ -375,8 +375,8 @@ inline const std::vector<LocalPreset>& freellmapiPresets() {
 }
 
 // Cloud OpenAI-compatible API presets (PROV_CLOUDCOMPAT). Each bundles the service base URL with a
-// model id, so picking one fills both. These are NETWORK providers: they are REFUSED when Offline
-// (ITAR) mode is on — only the local open-weight presets above run under ITAR. DashScope = Alibaba
+// model id, so picking one fills both. These are NETWORK providers: they are refused while
+// only a local AI model is allowed; the local open-weight presets above still run. DashScope = Alibaba
 // Cloud's Qwen API; api.deepseek.com = the official DeepSeek API; api.moonshot.ai = Moonshot (Kimi).
 inline const std::vector<LocalPreset>& cloudPresets() {
     static const std::string kDashScope = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";

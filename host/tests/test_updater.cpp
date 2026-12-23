@@ -4,6 +4,7 @@
 #include "update/windows_update_helper.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
@@ -581,6 +582,27 @@ void windowsRollbackTests(const fs::path& root) {
             "Windows rollback must remove newly installed owned files");
     require(readFile(install / "unowned.txt") == "leave me",
             "Windows rollback must never alter unowned files");
+
+    // Snapshots are hard links. A file Setup never replaced is still the snapshot itself.
+    fs::create_hard_link(install / "owned.exe", rollback / "linked.exe");
+    fs::rename(install / "owned.exe", install / "linked.exe");
+    writeFile(state, R"({"files":[{"path":"linked.exe","existed":true}]})");
+    require(chudware::update::testing::restoreWindowsSnapshotForTest(
+                install, rollback, state, &error),
+            "Windows rollback must accept a file that is still its own snapshot");
+    require(readFile(install / "linked.exe") == "original",
+            "Windows rollback must keep the bytes of an untouched file");
+
+    // The helper saves files under their row number; see snapshot().
+    fs::create_directories(install / "sidecars");
+    writeFile(install / "sidecars" / "numbered.pyc", "changed");
+    writeFile(rollback / "7", "original");
+    writeFile(state, R"({"files":[{"path":"sidecars/numbered.pyc","existed":true,"saved":"7"}]})");
+    require(chudware::update::testing::restoreWindowsSnapshotForTest(
+                install, rollback, state, &error),
+            "Windows rollback must restore a numbered snapshot");
+    require(readFile(install / "sidecars" / "numbered.pyc") == "original",
+            "Windows rollback must restore a numbered file to its own path");
 }
 
 #ifdef CHUDWARE_DEVELOPER_BUILD
@@ -872,6 +894,111 @@ void applyStagedOnceTest(const fs::path& root, const fs::path& installed) {
               << ", executable, relaunch " << name << '\n';
 }
 
+// Runs the production check on whatever `root` already holds until the update is staged.
+void stageOnceTest(const std::string& endpoint, const fs::path& root) {
+    setEnv("CHUDWARE_UPDATE_MANIFEST_URL", endpoint.c_str());
+    fs::create_directories(root);
+    writeFile(root / "running-app", "RUNNING APP MUST STAY UNTOUCHED\n");
+    Updater updater;
+    updater.configure("1.0.0", root / "data", root / "running-app");
+    updater.start();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (updater.snapshot().state != State::Staged) {
+        require(updater.snapshot().state != State::Error,
+                ("update did not stage: " + updater.snapshot().message).c_str());
+        require(std::chrono::steady_clock::now() < deadline, "update never staged");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    // The stop below ends a check that is still running, so let one that would download
+    // again get that far.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    require(updater.snapshot().state == State::Staged, "a staged update must stay on offer");
+    updater.stop();
+}
+
+// The Microsoft Store version, with a Store that answers from here.
+void storeUpdateTest(const fs::path& root) {
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::atomic<int> checks{0};
+    std::atomic<bool> offered{false}, reachable{true}, downloads{true};
+    std::string installedVersion;
+    fs::path installedDocument;
+    chudware::update::StoreApi store;
+    store.check = [&](chudware::update::StoreOffer& offer, std::string& error) {
+        ++checks;
+        offer.available = offered;
+        offer.version = "2.0.0";
+        if (!reachable) error = "no answer";
+        return reachable.load();
+    };
+    store.download = [&](const std::function<void(int)>& percent, const std::function<bool()>&,
+                         std::string& error) {
+        percent(50);
+        if (!downloads) error = "metered";
+        return downloads.load();
+    };
+    store.install = [&](const std::string& version, const fs::path& document, std::string&) {
+        installedVersion = version;
+        installedDocument = document;
+        return true;
+    };
+    Updater updater;
+    updater.configureStore("1.0.0", root, root / "app", store);
+    require(!updater.hasStagedUpdate(), "the Store version has no installer of its own");
+    updater.start();
+    const auto waitFor = [&](State state, int check, const char* message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (checks < check || updater.snapshot().state != state) {
+            require(std::chrono::steady_clock::now() < deadline, message);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    waitFor(State::Current, 1, "no update must read as up to date");
+    offered = true;
+    downloads = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 2, "an update the Store will not download ahead must still be offered");
+    require(updater.snapshot().version == "2.0.0", "the offered version must be shown");
+    reachable = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 3, "a failed check must keep the update on offer");
+    reachable = true;
+    downloads = true;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 4, "a downloaded update must be offered");
+    updater.requestRestart(root / "part.step+");
+    updater.stop();
+    require(updater.applyStagedAndRestart() == chudware::update::ApplyResult::Relaunching &&
+                installedVersion == "2.0.0" && installedDocument == root / "part.step+",
+            "the restart must have the Store install the update and reopen the document");
+    fs::remove_all(root);
+    std::cout << "store: offer, refused download, failed check, restart=ok\n";
+}
+
+#if defined(__linux__)
+// An install that did not finish is not repeated at every launch, only when the user asks.
+// "Restart to update" then installs it and replaces this process with the new version.
+void failedThenRestartTest(const fs::path& root, const fs::path& document) {
+    using namespace chudware::update::testing;
+    const fs::path metadata = root / "data/updates/staged.json", app = root / "running-app";
+    setEnv("APPIMAGE", app.c_str());
+    require(transitionStagedTransaction(metadata, StagedTransactionState::Staged,
+                                        StagedTransactionState::Applying),
+            "no staged update to apply; run --stage-once first");
+    Updater updater;
+    updater.configure("1.0.0", root / "data", app);
+    require(updater.applyStagedBeforeWindow() == chudware::update::ApplyResult::NothingStaged,
+            "a failed install must not run again by itself");
+    require(stagedTransactionState(metadata) == StagedTransactionState::Staged,
+            "a failed install must keep the verified download");
+    require(readFile(app) == "RUNNING APP MUST STAY UNTOUCHED\n", "launch changed the app");
+    updater.requestRestart(document);
+    updater.applyStagedAndRestart();
+    require(false, "the restart must replace this process");
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -880,6 +1007,7 @@ int main(int argc, char** argv) {
     releaseKeyringTests();
     stagedLifecycleTests(fs::temp_directory_path() / "chudware-updater-state-test");
     automaticChecksOffTest(fs::temp_directory_path() / "chudware-updater-off-test");
+    storeUpdateTest(fs::temp_directory_path() / "chudware-updater-store-test");
     if (argc == 5 && std::string(argv[1]) == "--served") {
         servedSecurityTest(argv[2], argv[3], argv[4]);
     } else if (argc == 4 && std::string(argv[1]) == "--check-once") {
@@ -888,6 +1016,12 @@ int main(int argc, char** argv) {
         manifestMetadataTest(argv[2], argv[3], argv[4]);
     } else if (argc == 5 && std::string(argv[1]) == "--live") {
         liveReleaseTest(argv[2], argv[3], argv[4]);
+    } else if (argc == 4 && std::string(argv[1]) == "--stage-once") {
+        stageOnceTest(argv[2], argv[3]);
+#if defined(__linux__)
+    } else if (argc == 4 && std::string(argv[1]) == "--failed-then-restart") {
+        failedThenRestartTest(argv[2], argv[3]);
+#endif
     } else if (argc == 4 && std::string(argv[1]) == "--apply-once") {
         applyStagedOnceTest(argv[2], argv[3]);
     } else {

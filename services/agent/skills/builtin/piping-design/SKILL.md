@@ -89,9 +89,12 @@ values.
 1. Run `piping_solve(doc=doc, boundary=boundary, fluid=fluid, doc_id=doc_id, network=network)`. At least one node must fix
    pressure or head. Address the first boundary as `{run, end}`, then read
    `node_menu`.
+   Act on `warnings`: boiling, a pump off its curve and choked gas mean the design does not
+   work as solved. A check valve needs `params.flow_direction` to stop reverse flow.
 2. `piping_report()` gives the per-segment K-factor and dP table.
 3. For a pump, run `piping_operating_point(pump_curve, system)`. Report the duty point
-   and the NPSH margin. A negative margin is a failed design.
+   and the NPSH margin. A negative margin is a failed design. Pass `suction.atm_kpa` for a
+   site above sea level, and `bep` when the liquid is above about 10 cSt.
 4. If a velocity or dP is out of range, change the NPS or routing and solve again.
    Don't argue the number away.
 
@@ -99,6 +102,8 @@ values.
 
 1. Run `piping_spec_check(design_pressure_kpa=design_pressure_kpa, piping=piping,
    design_temp_c=design_temp_c, doc_id=doc_id, network=network)` (ASME B31.3 eq. 3a, B16.5 flange rating, support span).
+   Leave `joint_factor` out unless the pipe is known to be seamless, and repeat
+   `not_checked` in the report.
 2. `all_pass:false` blocks delivery. Raise the schedule, change the material, or raise
    the flange class, then re-check.
 3. Cite per run: `t_required_mm`, `t_nominal_mm`, `mawp_kpa`, `utilization`,
@@ -151,7 +156,8 @@ How to run it:
   the resulting `fan_static_pa` — never a formula in place of the number. A velocity
   warning means a lower friction rate (bigger duct) or a split branch.
 - **Skid, rack, or supports:** build the frame with `weld_member` (cad_skill
-  `weldment-frame`) and check it with `struct_check`. Space supports at or inside the
+  `weldment-frame`) and check it with `struct_check` (`not_checked` is not a pass, so say what it did
+  not check). Space supports at or inside the
   spec check's `support_span_m`.
 
 ## 7. Evidence rules (done means)

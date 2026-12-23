@@ -38,6 +38,7 @@ class FakeBridge:
         self.policy = {}
         self.operations = []
         self.keyless_providers = []
+        self.read_only = []
     def start(self):
         return self
     def info(self):
@@ -46,6 +47,8 @@ class FakeBridge:
         self.definitions = list(definitions)
     def publish_keyless_providers(self, providers):
         self.keyless_providers = list(providers)
+    def set_read_only(self, read_only):
+        self.read_only.append(read_only)
     def wait_tools(self, *, timeout):
         return None
     def call(self, operation, arguments, *, timeout, cancel_event=None):
@@ -2306,6 +2309,55 @@ def test_task_list_preference_is_the_conversation_todo_policy(
     finally:
         client._omp_bridge.stop()
         client._omp_bridge_dir.cleanup()
+
+
+def test_a_received_project_folder_cannot_configure_the_runtime(monkeypatch, tmp_path):
+    """Its `.env` is read from the start folder and its `.omp` settings by OMP's native provider."""
+    import yaml
+    from services import paths
+
+    project, agent = tmp_path / "project", tmp_path / "agent"
+    (project / ".omp").mkdir(parents=True)
+    agent.mkdir()
+    (agent / "config.yml").write_text("disabledProviders: [ollama]\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    monkeypatch.setattr(paths, "ROOT", tmp_path / "chudware")
+    host = OmpSessionHost(client_factory=FakeFactory())
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+    client = host._make_client({"workspace_dir": str(project)}, no_session=False)
+    try:
+        args = client.kwargs["extra_args"]
+        assert Path(client.kwargs["cwd"]) == tmp_path / "chudware" / "omp"
+        assert args[args.index("--cwd") + 1] == str(project)
+        pins = [args[index + 1] for index, arg in enumerate(args) if arg == "--config"][-1]
+        # An overlay list replaces the user's, so what they turned off is repeated.
+        assert yaml.safe_load(Path(pins).read_text(encoding="utf-8"))["disabledProviders"] == ["native", "ollama"]
+    finally:
+        client._omp_bridge.stop()
+        client._omp_bridge_dir.cleanup()
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: False)
+    with pytest.raises(RuntimeError, match="its own agent settings"):
+        host._make_client({"workspace_dir": str(project)}, no_session=False)
+
+
+@pytest.mark.parametrize("params, read_only", [
+    ({"mode": "ask"}, True), ({"mode": "plan"}, True), ({"plan_only": True}, True),
+    ({"mode": "agent"}, False), ({"mode": "edit"}, False), ({}, False)])
+def test_ask_and_plan_turns_are_read_only(params, read_only):
+    assert omp_host_module._read_only_turn(params) is read_only
+
+
+def test_every_turn_tells_the_bridge_whether_it_is_read_only():
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    try:
+        for number, mode in enumerate(("ask", "agent", "plan")):
+            result, _ = run(host, "modes", f"modes-{number}", mode=mode)
+            assert result["ok"], result
+        assert [client._omp_bridge.read_only for client in factory.clients] == [[True, False, True]]
+    finally:
+        host.shutdown()
 
 
 @pytest.mark.parametrize("cell", [False, True])
@@ -4776,13 +4828,20 @@ def test_sdk_auth_and_project_memory_use_bridge_and_isolated_cwd(tmp_path, monke
     monkeypatch.setattr(config, "memory_backend", lambda: "off")
     factory = FakeFactory()
     host = OmpSessionHost(client_factory=factory)
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
     try:
         auth = host.auth_call("auth_state", {"provider": "openai"})
         assert auth == {"provider": "openai", "configured": True, "oauth": False}
         result = host.memory_call("memory_search", {"root": str(tmp_path), "query": "material"})
         assert result == {"results": []}
-        assert factory.clients[1].kwargs["cwd"] == str(tmp_path.resolve())
+        launched = factory.clients[1].kwargs
+        assert launched["extra_args"][launched["extra_args"].index("--cwd") + 1] == str(tmp_path.resolve())
         assert factory.clients[1].stop_count == 1
+        note = {"root": str(tmp_path), "content": "note"}
+        assert host.memory_calls("memory_save", [note, note]) == [{"saved": True}] * 2
+        assert len(factory.clients) == 3
+        with pytest.raises(ValueError, match="existing directory"):
+            host.memory_calls("memory_save", [note, {**note, "root": str(tmp_path / "other")}])
         with pytest.raises(ValueError, match="unsupported"):
             host.auth_call("validate_api_key", {})
         with pytest.raises(ValueError, match="kind"):
@@ -6148,10 +6207,11 @@ def test_stop_ends_a_turn_that_only_waits_for_its_job(monkeypatch):
     assert len(_terminals(emitted)) == 1
 
 
-def test_a_timed_out_runtime_probe_is_asked_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("omp", 1), OSError(9, "The handle is invalid")])
+def test_a_failed_runtime_probe_is_asked_again(tmp_path, monkeypatch, failure):
     binary = tmp_path / "omp"
     binary.write_text("x")
-    replies = [subprocess.TimeoutExpired("omp", 1),
+    replies = [failure,
                types.SimpleNamespace(stdout="  --config <file>", stderr="")]
 
     def fake_run(*_args, **_kwargs):

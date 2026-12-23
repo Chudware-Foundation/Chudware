@@ -55,7 +55,7 @@ public:
                 ? study["job_id"].get<std::string>()
                 : std::string()),
         token_(inherited_token ? inherited_token : sim_job_register(id_)),
-        owns_registration_(!inherited_token) {}
+        owns_registration_(!inherited_token), scope_(token_) {}
   ~SimJobScope() {
     if (owns_registration_)
       sim_job_unregister(id_, token_);
@@ -72,6 +72,7 @@ private:
   std::string id_;
   SimCancelToken token_;
   bool owns_registration_ = false;
+  SimCancelScope scope_;
 };
 
 // ── Prepared mesh

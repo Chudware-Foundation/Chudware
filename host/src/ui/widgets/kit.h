@@ -121,6 +121,7 @@ struct RowStyle {
     ImTextureID thumb     = 0;        // overrides `icon` when non-zero (artifact/part previews)
     Tone        iconTone  = Tone::Neutral;
     const char* secondary = nullptr;  // dim second line
+    bool        wrapSecondary = false; // `secondary` takes the lines it needs (rows without icon or meta)
     const char* meta      = nullptr;  // right-aligned dim string (size, time, count)
     const char* tooltip   = nullptr;
     bool        selected  = false;

@@ -212,10 +212,9 @@ def renode_provisioning_status() -> dict:
 
 
 def openems_provisioning_status() -> dict:
-    """Availability of the OPTIONAL openEMS FDTD backend — never raises.
+    """Availability of the openEMS program — never raises.
 
-    openEMS is GPLv3, python-module only (``import openEMS`` / ``CSXCAD``).
-    Absence is not an error — em_* adapters degrade to builtin-FDFD/analytic.
+    Without it, straight waveguides still have their exact answer; antennas are not simulated.
     Delegates to ``tools.provision_em.status()`` when importable.
     """
     try:

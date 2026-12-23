@@ -94,8 +94,8 @@ def helper_provider(
 ) -> Provider:
     """The provider for one CAD helper model step performed on behalf of mission ``role``.
 
-    ``offline_mode``/``compliance_mode: local_only`` bind the configured provider and
-    refuse anything that is not offline-safe. Otherwise the step runs through the OMP
+    A local-model-only setting (``config.local_only_enabled``) binds the configured provider and
+    refuses anything that is not offline-safe. Otherwise the step runs through the OMP
     runtime with the role's governed provider/model (``ai_roles``, then config.json
     ``provider``/``model``). With neither set the runtime selects its own model; an
     incomplete selection fails rather than silently dropping the user's choice.
@@ -121,7 +121,7 @@ def helper_provider(
     if agent_config.local_only_enabled(cfg):
         provider = agent_config.get_provider(cfg=cfg, role=role)
         if not agent_config.provider_offline_safe(provider):
-            raise agent_config.OfflineModeError(
+            raise agent_config.LocalModelOnlyError(
                 "offline helper model step requires a loopback or deterministic provider"
             )
         return provider

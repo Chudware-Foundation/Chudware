@@ -248,3 +248,38 @@ def test_unknown_point_load_never_silently_dropped():
         supports.supports_for_piping(piping_fixture(), **BEAM_INPUTS,
                                     fitting_weights_n={"not_in_document": 1000})
     assert exc.value.reason == "unknown_fitting"
+
+
+@pytest.mark.parametrize("spans,moment,reactions", [
+    (1, 1/8, [.5, .5]), (2, 1/8, [.375, 1.25, .375]), (3, 1/10, [.4, 1.1, 1.1, .4]),
+    (4, 3/28, [11/28, 32/28, 26/28, 32/28, 11/28])])
+def test_continuous_beam_matches_the_standard_equal_span_coefficients(spans, moment, reactions):
+    # Standard continuous-beam coefficients (exact fractions, from memory; also in AISC Manual Table 3-23).
+    found, largest = supports._continuous_beam([2.0*i for i in range(spans+1)], 7.0)
+    assert found == pytest.approx([7*2*r for r in reactions])
+    assert largest == pytest.approx(moment*7*2**2)
+
+
+def test_two_continuous_spans_are_placed_for_wl2_over_8():
+    # Stress-governed 10 m run. With wL2/10 two long spans were accepted at 25 % over the stress budget.
+    doc = {"schema": "aicad.piping/1", "fittings": [], "runs": [
+        {"id": "r1", "path": [[0, 0, 0], [10000, 0, 0]], "nps": 2, "schedule": "40"}]}
+    trial = supports.supports_for_piping(doc, **{**BEAM_INPUTS, "allowable_sag_mm": 1000})
+    weight, z = trial["runs"]["r1"]["weight_n_m"], supports.section_properties(.0603, .00391)["section_modulus_m3"]
+    budget = weight*5**2/10/z/1e6*1.001  # just enough for two 5 m spans by wL2/10
+    result = supports.supports_for_piping(doc, **{**BEAM_INPUTS, "allowable_sag_mm": 1000, "allowable_stress_mpa": budget, "condition": "continuous"})
+    assert result["runs"]["r1"]["support_count"] == 4  # three spans, not two
+    assert result["runs"]["r1"]["continuous_beam_stress_mpa"] == pytest.approx(weight*(10/3)**2/10/z/1e6)
+    assert result["runs"]["r1"]["continuous_beam_stress_mpa"] <= budget
+    assert [s["reaction_n"] for s in result["supports"]] == pytest.approx([weight*10/3*r for r in (.4, 1.1, 1.1, .4)])
+    assert result["total_reaction_n"] == pytest.approx(result["total_weight_n"])
+
+
+def test_tributary_reactions_warn_when_a_continuous_pipe_would_load_one_support_more():
+    doc = {"schema": "aicad.piping/1", "fittings": [], "runs": [
+        {"id": "r1", "path": [[0, 0, 0], [2000, 0, 0]], "nps": 2, "schedule": "40"}]}
+    result = supports.supports_for_piping(doc, **{**BEAM_INPUTS, "allowable_stress_mpa": 1.5, "fluid_density_kg_m3": 1})
+    middle = result["supports"][1]
+    assert len(result["supports"]) == 3 and middle["reaction_continuous_n"] == pytest.approx(1.25*middle["reaction_n"])
+    assert any("reaction_continuous_n" in w for w in result["warnings"])
+    assert any("pressure test is heavier" in w for w in result["warnings"])

@@ -616,7 +616,7 @@ def _check_detail_pass(check_name: str, result: dict) -> str:
         return f"all {count} assertion(s) held  (source: fw_sim_run)"
     if check_name == "dc_ratio":
         rows = result.get("results", [])
-        max_dc = max((float(r.get("dc_ratio", 0)) for r in rows), default=0.0)
+        max_dc = max((float(r.get("dc_ratio") or 0) for r in rows), default=0.0)
         return f"max dc_ratio={max_dc:.3g} ≤ 1.0  (source: struct_check)"
     if check_name == "budget":
         cost = result.get("unit_cost")
@@ -674,10 +674,14 @@ def _check_detail_fail(check_name: str, result: dict) -> str:
         rows = result.get("results", [])
         failed_rows = [r for r in rows if not r.get("passed", True)]
         if failed_rows:
-            worst = max(failed_rows, key=lambda r: float(r.get("dc_ratio", 0)))
+            worst = max(failed_rows, key=lambda r: float(r.get("dc_ratio") or 0))
             elem = worst.get("element_id", "?")
-            dc = worst.get("dc_ratio", "?")
-            return f"{len(failed_rows)} member(s) exceed dc_ratio=1.0; worst: {elem} dc={dc:.3g}  (source: struct_check)"
+            if worst.get("dc_ratio") is None:  # nothing failed; these members were not fully checked
+                why = worst.get("reason", "not fully checked")
+                return f"{len(failed_rows)} member(s) not fully checked, e.g. {elem}: {why}  (source: struct_check)"
+            over = [r for r in failed_rows if r.get("dc_ratio") is not None]
+            return (f"{len(over)} member(s) fail; worst: {elem} dc={worst['dc_ratio']:.3g}"
+                    "  (source: struct_check)")
         return "dc_ratio check failed  (source: struct_check)"
     if check_name == "budget":
         cost = result.get("unit_cost")

@@ -122,7 +122,7 @@ public:
                       study["job_id"].is_string()
                   ? study["job_id"].get<std::string>()
                   : std::string()),
-          token_(sim_job_register(id_)) {}
+          token_(sim_job_register(id_)), scope_(token_) {}
     ~FatigueJobScope() { sim_job_unregister(id_, token_); }
     const SimCancelToken& token() const { return token_; }
     bool cancelled() const {
@@ -132,6 +132,7 @@ public:
 private:
     std::string id_;
     SimCancelToken token_;
+    SimCancelScope scope_;
 };
 
 }  // namespace
@@ -519,6 +520,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                   {"status", limit_morrow ? "mean_stress_limit_exceeded" : "ok"}}}}}}},
             {"solver_notes", notes}};
         (void)crit_i;
+        // The stress field came from a static solve, so what that solve says about
+        // its mesh holds for the life computed from it.
+        for (const char* key : {"warnings", "mesh_quality"})
+            if (st.contains(key)) res[key] = st[key];
         if (!overlay_path.empty()) res["overlay_aicm"] = overlay_path;
         if (post_job.cancelled())
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};

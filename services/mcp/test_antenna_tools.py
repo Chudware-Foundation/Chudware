@@ -10,6 +10,8 @@ import json
 import time
 import unittest
 
+import pytest
+
 from services.mcp import antenna_tools
 
 
@@ -92,9 +94,9 @@ class TestAntennaMcpTools(unittest.TestCase):
         self.assertTrue(preview["ok"], preview)
         self.assertEqual(preview["geometry"]["feed_nets"], ["RF1", "RF2", "RF3", "RF4"])
         self.assertNotIn("placement", preview)
-        result = _call(self.tools, "ecad_antenna_analyze", **request)
+        result = _call(self.tools, "ecad_antenna_analyze", **request, want_fullwave=False)
         self.assertEqual(result["array"], preview["array"])
-        self.assertTrue(result["fullwave"]["skipped"])
+        self.assertNotIn("fullwave", result)
         self.assertIsNone(result["s11_min_db"])
         self.assertFalse(_call(self.tools, "ecad_antenna_design", **request, spacing_mm=1)["ok"])
 
@@ -110,56 +112,6 @@ class TestAntennaMcpTools(unittest.TestCase):
         self.assertIsNone(r["s11_min_db"])
         self.assertTrue(r["analytic"]["ok"])
         self.assertIn("f_res_ghz", r)
-
-    def test_analyze_fullwave_skip_or_real(self):
-        """With want_fullwave=True: either real openEMS result or honest skip.
-
-        Monkeypatch absence path is covered separately; here we accept either
-        outcome but require a structured envelope.
-        """
-        t0 = time.perf_counter()
-        r = _call(self.tools, "ecad_antenna_analyze",
-                  kind="monopole", freq_hz=2.45e9,
-                  want_fullwave=True, n_freq=21, max_timesteps=8000)
-        elapsed = _ms(t0)
-        fw = r.get("fullwave") or {}
-        print(f"  mcp analyze fullwave: ok={r.get('ok')} source={r.get('source')} "
-              f"fw_ok={fw.get('ok')} skipped={fw.get('skipped')}  [{elapsed:.1f} ms]")
-        self.assertTrue(r["ok"], r)
-        self.assertIn("analytic", r)
-        self.assertIn("fullwave", r)
-        # Analytic always present.
-        self.assertTrue(r["analytic"]["ok"])
-        # Fullwave is either ok or skipped/reason — never a traceback.
-        blob = json.dumps(r)
-        self.assertNotIn("Traceback", blob)
-        if fw.get("skipped"):
-            self.assertIn("reason", fw)
-            self.assertTrue(r.get("fullwave_skipped") or fw.get("skipped"))
-        elif fw.get("ok"):
-            self.assertIn("s11_min_db", fw)
-
-    def test_analyze_monkeypatch_skip_envelope(self):
-        t0 = time.perf_counter()
-        from services.sim.em import antenna_bridge as bridge  # em lives services-side
-        real = bridge.openems_available
-
-        def _gone():
-            return {"installed": False, "version": None, "detail": "mcp-test absent"}
-
-        bridge.openems_available = _gone  # type: ignore[assignment]
-        try:
-            r = _call(self.tools, "ecad_antenna_analyze",
-                      kind="patch", freq_hz=2.4e9, want_fullwave=True)
-        finally:
-            bridge.openems_available = real  # type: ignore[assignment]
-        print(f"  mcp analyze monkeypatch skip: "
-              f"fw={r.get('fullwave')}  [{_ms(t0):.2f} ms]")
-        self.assertTrue(r["ok"], r)
-        fw = r["fullwave"]
-        self.assertTrue(fw.get("skipped") or r.get("fullwave_skipped"))
-        self.assertIn("hint", r)
-        self.assertNotIn("Traceback", json.dumps(r))
 
 
 if __name__ == "__main__":
@@ -192,3 +144,68 @@ def test_place_array_in_live_board(tmp_path, monkeypatch):
         assert (tmp_path / "array.kicad_pcb").is_file()
     finally:
         ecad_session.close_session(session.doc_id)
+
+
+FULLWAVE = {
+    "ok": True, "skipped": False, "solver": "openems", "f_res_hz": 2.6e9, "f_res_ghz": 2.6, "off_target_pct": 6.1,
+    "s11_min_db": -18.0, "s11_at_target_db": -5.0, "gain_dbi": 1.2, "radiation_efficiency": 0.4,
+    "retune": {"velocity_factor": 0.743}, "freq_ghz": [2.4, 2.5], "s11_db": [-5.0, -6.0]}
+
+
+@pytest.fixture
+def simulated(monkeypatch):
+    """The tools with the solver replaced; what it was asked is recorded."""
+    asked = {}
+
+    def fullwave(design, array=None, **options):
+        asked.update(options, loss_tangent=design["dimensions"]["loss_tangent"], array=array)
+        return dict(FULLWAVE)
+    monkeypatch.setattr("services.sim.em.antenna_bridge.fullwave", fullwave)
+    return asked
+
+
+@pytest.mark.parametrize("tool, extra", (("ecad_antenna_analyze", {}), ("ecad_antenna_design", {"verify": True})))
+def test_a_simulated_design_is_judged(simulated, tool, extra):
+    r = _call(_load(), tool, kind="monopole", loss_tangent=0.009, ground_w_mm=40, ground_l_mm=70, **extra)
+    assert simulated == {"ground_mm": (40, 70), "refine": 1.0, "loss_tangent": 0.009, "array": None}
+    assert r["ok"] and r["fullwave"]["f_res_ghz"] == 2.6
+    assert "s11_db" not in r["fullwave"]                      # the curve only with detail=True
+    text = " ".join(r["warnings"])
+    assert "velocity_factor=0.743" in text and "40%" in text  # mistuned, and most of the power lost
+    if tool == "ecad_antenna_analyze":
+        assert (r["source"], r["f_res_ghz"], r["s11_min_db"]) == ("fullwave-openems", 2.6, -18.0)
+
+
+def test_nothing_is_simulated_unasked_or_without_openems(simulated, monkeypatch):
+    tools = _load()
+    assert "fullwave" not in _call(tools, "ecad_antenna_design", kind="patch") and not simulated
+    assert not _call(tools, "ecad_antenna_analyze", kind="monopole", ground_w_mm=40)["ok"]
+    monkeypatch.undo()
+    monkeypatch.setattr("services.sim.em.openems.status",
+                        lambda: {"installed": False, "version": None, "detail": "openEMS is not ready yet"})
+    r = _call(tools, "ecad_antenna_analyze", kind="patch")
+    assert r["ok"] and r["source"] == "analytic" and r["s11_min_db"] is None
+    assert r["fullwave"]["skipped"] and "openEMS is not ready yet" in r["warnings"]
+
+
+@pytest.mark.parametrize("tool", ("ecad_antenna_design", "ecad_antenna_analyze"))
+def test_unmeasured_kinds_say_so(simulated, tool):
+    tools = _load()
+    for kind, gap in (("monopole", "19 %"), ("ifa", "10 %"), ("pifa", "10 %")):
+        text = " ".join(_call(tools, tool, kind=kind)["warnings"])
+        assert "compared with a measured board" in text and gap in text
+    assert "Uncertain" not in " ".join(_call(tools, tool, kind="patch")["warnings"])
+
+
+def test_a_long_run_goes_on_as_a_job(simulated, monkeypatch):
+    monkeypatch.setattr("services.mcp.cad_common._solve_sync_or_handoff",
+                        lambda kind, fn, progress: {"ok": True, "status": "running", "job_id": "job-1"})
+    r = _call(_load(), "ecad_antenna_analyze", kind="patch")
+    assert r["source"] == "analytic" and r["fullwave"]["job_id"] == "job-1" and "wait_job" in r["hint"]
+
+
+def test_a_thick_laminate_is_called_out():
+    tools = _load()
+    thick, thin = (" ".join(_call(tools, "ecad_antenna_design", kind="patch", freq_hz=4.27e9, substrate_er=2.33,
+                                  substrate_h_mm=h)["warnings"]) for h in (3.175, 0.8))
+    assert "wavelengths thick" in thick and "wavelengths thick" not in thin

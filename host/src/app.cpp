@@ -4753,6 +4753,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });
+  st.docMirror.setStudiesOnlyCallback([&st](const std::string &docId, int from, int to) {
+    if (st.committedMeshDocId == docId && st.committedMeshRevision == from)
+      st.committedMeshRevision = to;
+  });
   st.docMirror.setStaleResyncCallback([&st]() {
     st.toast(ui::ToastLevel::Warn,
              "Model changed — action was discarded, try again");
@@ -4803,6 +4807,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   st.wantPick = shot && shotMode && std::strcmp(shotMode, "pick") == 0;
   st.wantRibbon = shot && shotMode && std::strcmp(shotMode, "ribbon") == 0;
 #ifndef __EMSCRIPTEN__
+  if (shot && shotMode && std::strcmp(shotMode, "update_staged") == 0) {
+    chudware::update::Snapshot update;
+    update.state = chudware::update::State::Staged;
+    update.version = "1.2.0";
+    update.message = "Update 1.2.0 is ready. Restart Chudware when you finish your work to install it.";
+    chudware::update::globalUpdater().setTestSnapshot(std::move(update));
+  }
   if (shot && shotMode && std::strcmp(shotMode, "update_available") == 0) {
     chudware::update::Snapshot update;
     update.state = chudware::update::State::Available;
@@ -5695,6 +5706,23 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       quitAfterPendingEdits = false;
       glfwSetWindowShouldClose(win, GLFW_TRUE);
     }
+#ifndef __EMSCRIPTEN__
+    {
+      // Say once that an update is ready. The status bar keeps offering it afterwards.
+      static std::string announced;
+      const auto update = chudware::update::globalUpdater().snapshot();
+      if (update.state == chudware::update::State::Staged && announced != update.message) {
+        announced = update.message;
+        ui::toastWithAction(st, ui::ToastLevel::Info, update.message, "Restart to update",
+                            [](AppState &s) { s.wantRestartToUpdate = true; }, 30.0);
+      }
+    }
+    if (st.wantRestartToUpdate) {
+      st.wantRestartToUpdate = false;
+      st.restartToUpdate = true;
+      glfwSetWindowShouldClose(win, GLFW_TRUE);
+    }
+#endif
     // Unsaved-changes guard on exit, at the loop HEAD so it sees every close
     // request before the loop can end: the title-bar X and File > Quit set
     // glfwSetWindowShouldClose mid-frame (after any check in the body, so a
@@ -5722,8 +5750,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           st.wantQuitConfirm = true;
         }
       }
-      if (glfwWindowShouldClose(win))
+      if (glfwWindowShouldClose(win)) {
+#ifndef __EMSCRIPTEN__
+        if (st.restartToUpdate) {
+          const bool open = st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size();
+          chudware::update::globalUpdater().requestRestart(
+              open ? std::filesystem::u8path(st.docTabs[st.activeTab].path)
+                   : std::filesystem::path());
+        }
+#endif
         break;
+      }
     }
     core::framestats::Frame frameTiming;
 #ifdef __EMSCRIPTEN__
@@ -7924,7 +7961,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const ImGuiConfigFlags configFlags = io.ConfigFlags;
       if (chrome::ownsPointer())
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImVector<ImGuiInputEvent> &queued = ImGui::GetCurrentContext()->InputEventsQueue;
+      const int queuedBefore = queued.Size;
       ImGui_ImplGlfw_NewFrame();
+      // The backend reads the desk's own mouse here; moving it must not steer a scripted run.
+      if (shot)
+        queued.resize(queuedBefore);
       io.ConfigFlags = configFlags;
     }
     static ImVec2 lastDisplaySize;
@@ -9201,9 +9243,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         ImGui::Text("%d agent run%s still in progress.", nActive,
                     nActive == 1 ? " is" : "s are");
         ImGui::Spacing();
+        // An update replaces the daemon too, so nothing can go on in the background.
         ImGui::TextUnformatted(
-            "Continue in background keeps the work running in the\n"
-            "background daemon (tray icon); results land in the document.");
+            st.restartToUpdate
+                ? "Updating stops this work. To let it finish, cancel and\n"
+                  "restart to update later."
+                : "Continue in background keeps the work running in the\n"
+                  "background daemon (tray icon); results land in the document.");
         ImGui::Spacing();
         // After the agent choice: dirty user docs still get the save prompt,
         // otherwise the quit proceeds.
@@ -9222,14 +9268,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           }
         };
         const float bw = 190.0f * scale;
-        if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
-          st.quitAgentContinues = true;
-          s_quitAgentModalOpen = false;
-          ImGui::CloseCurrentPopup();
-          proceedQuit();
+        if (!st.restartToUpdate) {
+          if (ImGui::Button("Continue in background", ImVec2(bw, 0))) {
+            st.quitAgentContinues = true;
+            s_quitAgentModalOpen = false;
+            ImGui::CloseCurrentPopup();
+            proceedQuit();
+          }
+          ImGui::SameLine();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Stop agent & quit", ImVec2(bw, 0))) {
+        if (ImGui::Button(st.restartToUpdate ? "Stop agent & update" : "Stop agent & quit",
+                          ImVec2(bw, 0))) {
 #ifdef __EMSCRIPTEN__
           for (const auto& entry : st.runs)
             if (entry.second && entry.second->running.load())
@@ -9246,12 +9295,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(90.0f * scale, 0))) {
           s_quitAgentModalOpen = false;
+          st.restartToUpdate = false;
           ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
       }
-      if (!openAgent)
-        s_quitAgentModalOpen = false; // dismissed via the title-bar X = Cancel
+      if (!openAgent) // dismissed via the title-bar X = Cancel
+        s_quitAgentModalOpen = st.restartToUpdate = false;
     }
 
     // ---------- unsaved-changes confirmation on app exit ----------
@@ -9317,13 +9367,14 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(90.0f * scale, 0))) {
           s_quitModalOpen = false;
+          st.restartToUpdate = false;
           ImGui::CloseCurrentPopup();
         }
         if (controlsDisabled) ImGui::EndDisabled();
         ImGui::EndPopup();
       }
-      if (!open)
-        s_quitModalOpen = false; // dismissed via the title-bar X = Cancel
+      if (!open) // dismissed via the title-bar X = Cancel
+        s_quitModalOpen = st.restartToUpdate = false;
     }
 
     // ---------- orphan recovery prompt (daemon mode) ----------

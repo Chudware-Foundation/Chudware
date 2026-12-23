@@ -56,7 +56,7 @@ Head types: **SHCS** socket head cap (ISO 4762 / DIN 912), **BHCS** button head 
 
 ## 3. Nuts & washers
 
-**Hex nuts** (width across flats A/F = the hex-head A/F above), thickness ≈ 0.8×nominal:
+**Hex nuts** (width across flats A/F = the hex-head A/F above), thickness ≈ 0.8×nominal (DIN 934; ISO 4032 nuts are up to 0.8 thicker):
 M3 A/F 5.5 × t 2.4; M4 7.0 × 3.2; M5 8.0 × 4.0; M6 10.0 × 5.0; M8 13.0 × 6.5; M10 16.0 × 8.0;
 M12 18.0 × 10.0. **Nylock** (ISO 10511): add ~40% to thickness for the nylon collar.
 
@@ -93,8 +93,8 @@ nominal clearance-hole Ø from §1.
 - **Sliding / location** H7/g6 — slides freely, small clearance (locating pins, shafts).
 - **Locational transition** H7/k6 — accurate location, light tap to seat.
 - **Press / interference** H7/p6 (light) … H7/s6 (heavy) — needs press/heat; bearings, dowels.
-- Quick numbers (radial): slip fit 0.025–0.075 clearance; close slip 0.01–0.03; light press
-  0.01–0.03 interference; heavy press 0.03–0.08. Bearing on shaft = H7/k6; bearing in housing = H7/N7→ light press.
+- The clearance or interference depends on the size: get it from `fit_calc(d, "H7/p6")`, on diameter.
+  Bearing seats: shaft k6, housing H7, or N7 when the outer ring turns with the load.
 
 ---
 
@@ -110,7 +110,7 @@ M2 → 3.2 × 4 · M2.5 → 3.5 × 5 · M3 → 4.0 × 6 (insert OD ~4.6) · M4 �
 M5 → 6.4 × 10 (OD ~6.4) · M6 → 8.1 × 12. Boss OD ≥ hole + 2×wall (≥1.5 wall). Taper the mouth 0.5×45°.
 
 **Dowel pins** (h6, press into reamed hole): Ø 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10. Hole = nominal H7
-(slip) or m6 (press). **Set screws** (grub, ISO 4029) hex key: M3→1.5, M4→2, M5→2.5, M6→3, M8→4.
+(slip) or P7 (press). **Set screws** (grub, ISO 4029) hex key: M3→1.5, M4→2, M5→2.5, M6→3, M8→4.
 
 **Retaining rings** (external E-clip groove Ø × width) for shaft Ø: 3→2.7/0.4 · 4→3.7/0.4 ·
 5→4.7/0.6 · 6→5.6/0.7 · 8→7.4/0.9 · 10→9.6/1.1 · 12→11.5/1.1.

@@ -33,6 +33,8 @@ apply to them, and they are not part of the three-file clean-room set.
 - **[CI.md](CI.md)** — continuous integration: workflows, gates and how to reproduce them
   locally.
 - **[RELEASING.md](RELEASING.md)** — release pipeline and GitHub Releases publishing.
+- **[ENTERPRISE_DEPLOYMENT.md](ENTERPRISE_DEPLOYMENT.md)** — deploying where designs are
+  export-controlled or restricted: firewall rules, policies, offline setup and limits.
 - **[SIGNING.md](SIGNING.md)** — release signing, platform certificates and notarization.
 
 ### Product and domain references

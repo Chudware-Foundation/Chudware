@@ -454,3 +454,10 @@ Every training record derived per §5 must carry a `provenance` field:
 Legal cleanliness constraint: corpus = consented telemetry
 + synthetic factory + licensed/OSS datasets; every record must be traceable to its
 consent grant.
+
+---
+
+## Amendment (2026-12-22): Offline mode removed
+
+`offline_enabled` above reads `local_only_enabled` (`providers.md`, "Offline mode and network
+lockdown removed"): the tier is forced to `"off"` whenever only a local AI model is allowed.

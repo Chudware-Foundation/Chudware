@@ -19,7 +19,7 @@ at the end of PATH, after those of the copies the user already has.
 
 Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The file
 ``tools/setup-off`` pauses setup; the GUI creates and removes it. ``CHUDWARE_NO_AUTO_SETUP=1``
-turns all of it off.
+turns all of it off, and with it the Copilot runtime's background updates.
 """
 from __future__ import annotations
 
