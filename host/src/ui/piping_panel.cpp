@@ -809,7 +809,7 @@ void PipingPanel::persistFlow(AppState& st) {
     store_.saveRecord(st, flowSlot_,
                       {{"type", "pipe_flow"},
                        {"name", "Internal flow " + (runId.empty() ? std::string("(model)") : runId)},
-                       {"engine", "cpp-lbm-internal"},
+                       {"engine", "cpp-fv-internal"},
                        {"params", params},
                        {"results", flow_}});
 }
@@ -1726,7 +1726,9 @@ void PipingPanel::finishFlowJob(AppState& st, bool ok, bool cancelled, const nlo
     }
     const bool answered = result.is_object() && !result.empty();
     if (!ok || (answered && !jbool(result, "ok", false))) {
-        say(Form::Flow, "Internal flow refused: " + (answered ? envelopeWhy(result, error) : error), 3);
+        const std::string hint = jstr(result, "hint");   // the plain sentence; the reason is a code
+        say(Form::Flow, "Internal flow refused: " +
+            (!hint.empty() ? hint : answered ? envelopeWhy(result, error) : error), 3);
         return;
     }
     flow_ = result;
@@ -2627,12 +2629,10 @@ void PipingPanel::drawFittingsForm(AppState& st) {
             kit::keyValueRowId("fit_kinf", "2-K fit K infinite", val(fit, "Kinf").c_str());
             kit::keyValueRowId("correlation", "Handbook K", val(fittingCfdResult_, "correlation_K").c_str());
             kit::keyValueRowId("deviation", "Difference", qty(fittingCfdResult_, "deviation_pct", "%").c_str());
-            const auto& band = jobj(fittingCfdResult_, "bend_loss_band");
-            if (jnum(band, "k_ratio_max", 1.0) > 1.0)
-                kit::inlineStatus(("This CFD is known to read a long-radius bend " + kit::fmtValue(jnum(band, "k_ratio_min"), 3) +
-                                   " to " + kit::fmtValue(jnum(band, "k_ratio_max"), 3) +
-                                   " times too high at this resolution. Prefer the handbook K for a standard elbow.").c_str(),
-                                  kit::Tone::Warn);
+            const auto& ranges = jarr(jobj(fittingCfdResult_, "accuracy"), "K_range");
+            if (!ranges.empty())
+                kit::keyValueRowId("k_range", "True K between",
+                                   (val(ranges.back(), "low") + " and " + val(ranges.back(), "high")).c_str());
             warningsList(fittingCfdResult_);
         } else if (!fittingCfdResult_.is_null()) {
             kit::dimText("The CFD result belongs to another fitting. Select its original fitting to apply it.");
@@ -4078,6 +4078,16 @@ void PipingPanel::drawFlowForm(AppState& st) {
     if (!regime.empty() && regime != "unknown")
         kit::flowChip(regimeTxt.c_str(), regime == "laminar" ? kit::Tone::Ok : kit::Tone::Info, true);
     kit::flowValueChip("Pressure drop", dp.c_str());
+    // The solver's own verdict on this kind of flow.
+    const json& accuracy = jobj(flow_, "accuracy");
+    const std::string rating = jstr(accuracy, "rating");
+    if (rating == "transitional")
+        kit::flowChip("Transitional flow: not predictable", kit::Tone::Warn, true);
+    else if (rating == "unchecked")
+        kit::flowChip("Outside the checked range", kit::Tone::Warn, true);
+    else if (jhas(accuracy, "dp_error_pct"))
+        kit::flowChip(((rating == "verified" ? "Error about " : "Approximate: error about ") + kit::fmtValue(jnum(accuracy, "dp_error_pct"), 2) + " %").c_str(),
+                      kit::Tone::Info, true);
     kit::chipFlowEnd();
 
     std::vector<kit::KeyValueItem> rows;
@@ -4089,12 +4099,8 @@ void PipingPanel::drawFlowForm(AppState& st) {
         rows.push_back({"1-D estimate", dpQ(flow_, "one_d_estimate_pa")});
         if (jhas(flow_, "cfd_over_one_d")) {
             const double ratio = jnum(flow_, "cfd_over_one_d");
-            // Within the measured bend over-prediction band the gap is the model's known bias.
-            const double bandHi = jnum(jobj(flow_, "bend_loss_band"), "k_ratio_max", 1.0);
-            const kit::Tone tone = std::fabs(ratio - 1.0) <= 0.25           ? kit::Tone::Ok
-                                   : (ratio > 1.0 && ratio <= bandHi) ? kit::Tone::Info
-                                                                      : kit::Tone::Warn;
-            rows.push_back({"CFD / 1-D", kit::fmtValue(ratio, 3), tone});
+            rows.push_back({"CFD / 1-D", kit::fmtValue(ratio, 3),
+                            std::fabs(ratio - 1.0) <= 0.25 ? kit::Tone::Ok : kit::Tone::Warn});
         }
     } else {
         rows.push_back({"Darcy estimate", dpQ(flow_, "darcy_estimate_pa")});

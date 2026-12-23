@@ -12,7 +12,7 @@
 //   piping_solve        1-D network hydraulics (same params as services/mcp/piping_tools.py)
 //   piping_spec_check   ASME B31.3 wall / MAWP / flange rating / support span
 //   piping_bom          line list, material take-off, spools
-//   sim_run_pipe_flow   native internal-flow LBM, launched on the shared SimClient (cancellable)
+//   sim_run_pipe_flow   flow inside the bore, launched on the shared SimClient (cancellable)
 //   vessel_size         ASME VIII-1 shell + head sizing
 //   duct_size           equal-friction duct sizing
 //   pump_drive_size     electric motor for the network's pump duty point (Solve > Pump drive)

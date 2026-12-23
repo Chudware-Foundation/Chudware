@@ -114,6 +114,11 @@ void pipingShotTick(AppState& st) {
         P.waitStart = pipingNow();
         ++P.step;
     };
+    auto flowRunning = [&]() -> bool {
+        if (!sm->piping().busy() && !st.rpc.busy()) return false;
+        if (pipingNow() - P.waitStart > 420.0) pipingFail("flow_timeout", "no answer after 420 s");
+        return true;
+    };
     auto refused = [&](const char* what) -> bool {
         if (sm->piping().lastError().empty()) return false;
         pipingFail(std::string(what) + "_refused", sm->piping().lastError());
@@ -275,10 +280,25 @@ void pipingShotTick(AppState& st) {
             P.step = P.formsOnly ? 13 : 11;
             return;
         }
-        case 11: {  // Internal CFD in the bore of the routed pipe, coarse so the check stays short
+        case 11: {  // Turbulent water through the bends: refused, the solver would read it low
+            launch("sim_piping_flow", &ui::PipingPanel::runFlow, "flow");
+            return;
+        }
+        case 12: {
+            if (flowRunning()) return;
+            const std::string why = sm->piping().lastError();
+            if (why.find("OpenFOAM") == std::string::npos) { pipingFail("flow_not_refused", why); return; }
+            P.report["flow_refusal"] = why;
+            shoot("piping_05_refused.png");
+            P.step = 19;
+            return;
+        }
+        case 19: {  // Heavy oil is laminar; coarse so the check stays short
             sm->handleCommand(st, "sim_piping_flow");
             auto setup = sm->piping().setupDefinition(ui::PipingPanel::Form::Flow);
-            setup["voxel_mm"] = 4.4;
+            for (const char* k : {"fluid", "flow_m3s"}) setup.erase(k);
+            setup.update({{"voxel_mm", 4.4}, {"density_kgm3", 900.0}, {"viscosity_pas", 0.1},
+                          {"mean_velocity_ms", 1.0}});
             std::string err;
             if (!sm->piping().configureSetup(st, ui::PipingPanel::Form::Flow, setup, err)) {
                 pipingFail("flow_setup", err);
@@ -287,21 +307,18 @@ void pipingShotTick(AppState& st) {
             launch("sim_piping_flow", &ui::PipingPanel::runFlow, "flow");
             return;
         }
-        case 12: {
-            if (sm->piping().busy() || st.rpc.busy()) {
-                if (pipingNow() - P.waitStart > 420.0) pipingFail("flow_timeout", "no answer after 420 s");
-                return;
-            }
-            if (refused("flow")) return;
-            const nlohmann::json& f = sm->piping().flowResult();
+        case 20: {
+            if (flowRunning()) return;
+            const nlohmann::json& f = sm->piping().flowResult();   // reset when this run started
+            if (!f.is_object()) { pipingFail("flow_refused", sm->piping().lastError()); return; }
             const double dp = f.value("dp_pa", 0.0), ratio = f.value("cfd_over_one_d", 0.0);
             std::printf("piping: internal CFD drop %.1f Pa, %.2f x the 1-D estimate\n", dp, ratio);
             std::fflush(stdout);
             P.report["flow"] = f;
-            // Coarse bends read high (bend_loss_band); only a wrong bore or port is this far out.
+            // Only a wrong bore or port is this far out.
             if (!(dp > 0) || !(ratio > 0.5 && ratio < 4)) { pipingFail("flow_result", f.dump()); return; }
-            shoot("piping_05_final.png");
-            ++P.step;
+            shoot("piping_06_flow.png");
+            P.step = 13;
             return;
         }
         case 13:    // a check valve in the line, selected, then the network's runs
