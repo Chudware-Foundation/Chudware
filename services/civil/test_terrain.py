@@ -397,3 +397,15 @@ def test_degenerate_breakline_and_noniterable_triangles_have_named_refusals():
     with pytest.raises(CivilError) as exc:
         surface_sampler({"kind": "tin", "points": [[0, 0, 0]], "triangles": None})
     assert exc.value.reason == "invalid_triangle"
+
+
+def test_pad_on_a_surface_whose_triangle_edges_cross_the_pad_edge():
+    # The diagonal of this flat square crosses the turned pad's edges. The crossing found from both
+    # triangles differed by one rounding step and the pad was refused as "grading_overlap".
+    ground = build_tin([[0, 0, 0], [100, 0, 0], [100, 60, 0], [0, 60, 0]], id="g", name="g")
+    ground = ground.get("surface", ground)
+    c, s = math.cos(.3), math.sin(.3)
+    pad = [[50+c*x-s*y, 30+s*x+c*y] for x, y in ((-10, -5), (10, -5), (10, 5), (-10, 5))]
+    volumes = grade_pad(ground, pad, 3, 2, 2)["volumes"]
+    # Prismoidal formula by hand: 20x10 pad, 3 m high, 2:1 slopes, base 32x22, middle 26x16.
+    assert volumes["fill_m3"] == pytest.approx(3/6*(200+4*416+704)) and volumes["cut_m3"] == pytest.approx(0, abs=1e-9)

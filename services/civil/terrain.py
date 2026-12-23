@@ -979,8 +979,12 @@ def grade_pad(existing, pad_polygon, pad_elevation, cut_slope, fill_slope, *, st
                 raise CivilError("incomplete_surface_coverage")
             if (za - z) * (zb - z) < 0:
                 fractions.append(ta + (tb - ta) * (z - za) / (zb - za))
+        # One crossing found from two triangles differs in the last digits; a sector
+        # between the two would have no width.
+        gap, previous = 1e-8 / math.dist(p, q), 0.0
         for t in sorted(set(fractions)):
-            if 1e-10 < t < 1 - 1e-10:
+            if previous + gap < t < 1 - gap:
+                previous = t
                 origins.append([p[k] + t * (q[k] - p[k]) for k in (0, 1)])
                 directions.append(after)
     for p, direction in zip(origins, directions):
@@ -1051,15 +1055,17 @@ def grade_pad(existing, pad_polygon, pad_elevation, cut_slope, fill_slope, *, st
     if not daylight_lines or any(line[0] != line[-1] for line in daylight_lines):
         raise CivilError("grading_overlap", "Daylight does not form closed boundaries.")
     daylight_lines.sort(key=lambda line: -abs(_area(line)))
+    design_grid = _Grid(design_tris)
     for i, tri in enumerate(design_tris):
-        for other in design_tris[i + 1:]:
-            part = _clip(tri, other)
+        for j in design_grid.query(design_grid.boxes[i]):
+            if j <= i:
+                continue
+            part = _clip(tri, design_tris[j])
             if len(part) >= 3 and _area(part) > 1e-8:
                 raise CivilError("grading_overlap", "Cut/fill slope sectors overlap.")
     # Replace precisely the designed footprint, retaining all unchanged ground
     # outside it. Convex subtraction preserves non-convex boundaries and holes.
     merged_facets = list(design_tris)
-    design_grid = _Grid(design_tris)
     for tri in ground_triangles:
         remaining = [tri]
         box = (min(p[0] for p in tri), min(p[1] for p in tri),
