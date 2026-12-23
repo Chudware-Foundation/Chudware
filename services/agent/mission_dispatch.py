@@ -508,6 +508,7 @@ class MissionDispatch:
         led = self._ledger(run_id, reading=True)
         if led is None:
             return {"ok": False, "error": "no ledger bound to this mission run"}
+        ignored = self._ignored_run_id(run_id, led)
         # Resolve the model's spelling to a canonical section (shared vocabulary):
         # normalises decoration/case/separators, walks path-like values
         # ("/project/mission-123/design/specs/" → "specs" → geometry_specs), then
@@ -528,6 +529,7 @@ class MissionDispatch:
                 "section": "events",
                 "data": list(led.events),
                 "event_count": len(led.events),
+                **ignored,
             }
         if section:
             if section == "manifest":
@@ -546,12 +548,14 @@ class MissionDispatch:
                     "run_id": led.run_id,
                     "section": "manifest",
                     "data": data,
+                    **ignored,
                 }
             return {
                 "ok": True,
                 "run_id": led.run_id,
                 "section": section,
                 "data": led.state.get(section),
+                **ignored,
             }
         from services.agent.ledger import ledger_render
 
@@ -561,6 +565,7 @@ class MissionDispatch:
             "run_id": led.run_id,
             "rendered": rendered,
             "event_count": len(led.events),
+            **ignored,
         }
 
     def ledger_note(
@@ -705,9 +710,19 @@ class MissionDispatch:
                 "ts": event["ts"],
                 **({"aliased_from": raw_kind} if raw_kind != kind else {}),
                 **({"project_memory": memory} if memory else {}),
+                **self._ignored_run_id(run_id, led),
             }
         except Exception as exc:  # noqa: BLE001 — error is data for the model
             return {"ok": False, "error": f"ledger write failed: {exc}"}
+
+    def _ignored_run_id(self, run_id: str | None, led: Any) -> dict:
+        """What a result says when the call named a ledger other than the one it used."""
+        if not run_id or run_id in (led.run_id, self.run_id):
+            return {}
+        return {"run_id_ignored": run_id,
+                "hint": f"This is {led.run_id}, not the run_id you named: notes are written only "
+                        "to this chat's ledger, and another one is read only when it belongs to "
+                        "a chat of the same project."}
 
     def _ledger(self, run_id: str | None = None, *, reading: bool = False):
         """The bound ledger.  A model-supplied run_id for a DIFFERENT run is
