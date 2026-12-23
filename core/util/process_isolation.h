@@ -112,7 +112,8 @@ struct ShapeDecodeRequest {
     std::string path;  // UTF-8; iges only
 };
 // `failure` none: `shapes` and the reader's `notes`. construction: the reader refused the data
-// and `notes` says why (empty when it could not). Otherwise the helper itself ended.
+// and `notes` says why (empty when it could not). unavailable: no helper ran; `notes` says so when
+// it is missing or not the one the signed manifest lists. Otherwise the helper itself ended.
 struct IsolatedShapes {
     ShapeBuildFailure failure = ShapeBuildFailure::unavailable;
     std::vector<TopoDS_Shape> shapes;

@@ -209,7 +209,9 @@ only this table. Sharing between shapes, orientations, meshes and normals are pr
 **Outcomes.** Exit 101 is a refusal with a reason. A crash, or an answer that cannot be read, means
 the data is damaged. The deadline is 60 s plus 3 s per
 MB, for STEP and IGES 120 s plus 30 s per MB. A
-missing or altered worker is unavailable. None of them falls back to reading in the engine: a
+missing or altered worker, or one that cannot start, is unavailable: the reason names the helper
+and says how to repair the installation, and a refused import has `details.helper`
+`missing_or_changed` when the worker is missing or altered. None of them falls back to reading in the engine: a
 cache becomes a miss (`decode_error`, with the reason in `detail`) and the part is rebuilt from
 its features, an import fails with `import_failed` and the reason in words.
 
