@@ -329,12 +329,13 @@ SMALL_SWING = 0.02      # below this the swing says nothing about the real flow
 
 
 def _swing(run: dict) -> float:
-    return (max(run["cd_swing"], run["cl_swing"])
-            / max(abs(run["cd"]), abs(run["cl"]), 1e-12))
+    # A plain float: the averages carry numpy numbers, whose comparisons JSON cannot store.
+    return float(max(run["cd_swing"], run["cl_swing"])
+                 / max(abs(run["cd"]), abs(run["cl"]), 1e-12))
 
 
 def settled(run: dict) -> bool:
-    return _swing(run) <= MAX_SWING and run["residual"] <= MAX_RESIDUAL
+    return _swing(run) <= MAX_SWING and float(run["residual"]) <= MAX_RESIDUAL
 
 
 def forces_note(run: dict) -> str:

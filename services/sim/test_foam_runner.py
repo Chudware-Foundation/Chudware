@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -243,21 +244,65 @@ def test_a_good_build_is_checked_once_until_its_library_changes(tmp_path, monkey
 
 
 @pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
-def test_parallel_runs_use_the_unpacked_mpi(tmp_path, monkeypatch):
-    """The managed packages were built for /usr; Open MPI must be told where it really is."""
+def test_parallel_runs_use_the_mpi_setup_installed(tmp_path, monkeypatch):
+    """Setup's OpenFOAM brings its own Open MPI and puts it in the environment by itself."""
     monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
     monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
-    _stub_install(tmp_path / "tools/openfoam" / fr._MANAGED_PROJECT)
-    launcher = tmp_path / "tools/openfoam/usr/bin/mpirun.openmpi"
-    launcher.parent.mkdir(parents=True)
-    launcher.write_text('#!/bin/sh\necho "$OPAL_PREFIX|$OMPI_MCA_mca_base_component_path|'
-                        '$OMPI_MCA_btl_vader_backing_directory|$*"\n')
-    launcher.chmod(0o755)
+    project = _stub_install(tmp_path / "tools/openfoam/OpenFOAM-v2412")
+    mpi = tmp_path / "tools/openfoam/ThirdParty-v2412/bin"
+    mpi.mkdir(parents=True)
+    (mpi / "mpirun").write_text('#!/bin/sh\necho "$0|$OMPI_MCA_btl_vader_backing_directory|$*"\n')
+    (mpi / "mpirun").chmod(0o755)
+    with open(project / "etc/bashrc", "a") as rc:
+        rc.write(f"export PATH={mpi}:$PATH\n")
     lines: list[str] = []
     fr.LinuxRunner().run(str(tmp_path), "simpleFoam", np=2, on_line=lines.append)
-    usr = tmp_path / "tools/openfoam/usr"
-    assert lines == [f"{usr}|{usr}/lib/x86_64-linux-gnu/openmpi/lib/openmpi3|"
-                     f"{tmp_path}|-np 2 simpleFoam -parallel"]
+    assert lines == [f"{mpi}/mpirun|{tmp_path}|-np 2 simpleFoam -parallel"]
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_the_openfoam_setup_installed_solves_an_exact_flow_on_two_processes(tmp_path, monkeypatch):
+    """The real program from the tools folder, started with its own MPI, not the computer's."""
+    from services.sim import foam_check, foam_case
+
+    # Tests get an empty data folder, so the package is linked into it from where it really is:
+    # the folder named by CHUDWARE_OPENFOAM, or the one setup fills for this user.
+    named = os.environ.get("CHUDWARE_OPENFOAM")
+    package = Path(named).parent if named else Path.home() / ".local/share/Chudware/tools/openfoam"
+    if not all((package / name).is_dir() for name in ("OpenFOAM-v2412/etc", "ThirdParty-v2412")):
+        pytest.skip("Chudware's own OpenFOAM package is not on this computer")
+    root = tmp_path / "tools/openfoam"
+    root.parent.mkdir()
+    root.symlink_to(package)
+    monkeypatch.setattr(fr, "tools_root", lambda: root.parent)
+    monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
+    runner = fr.LinuxRunner()
+    assert runner.available() and runner._bashrc == str(root / "OpenFOAM-v2412/etc/bashrc")
+    launcher = subprocess.run(["bash", "-c", runner._setup() + "command -v mpirun"],
+                              capture_output=True, text=True).stdout.strip()
+    assert Path(launcher).resolve().is_relative_to((root / "ThirdParty-v2412").resolve())
+
+    case, lines = str(tmp_path / "case"), []
+    (tmp_path / "case").mkdir()
+    foam_check._write_case(tmp_path / "case", "simpleFoam")
+    foam_case._write_decompose(tmp_path / "case", 2)
+    runner.run(case, "blockMesh")
+    runner.run(case, "decomposePar")
+    runner.run(case, "simpleFoam", np=2, on_line=lines.append)
+    runner.run(case, "reconstructPar")
+    assert any(line.split() == ["nProcs", ":", "2"] for line in lines)
+    assert foam_check._mean_speeds(tmp_path / "case") == pytest.approx(
+        [foam_check.EXACT_MEAN] * len(foam_check.CASES), rel=foam_check.TOLERANCE)
+
+
+@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
+def test_a_missing_folder_does_not_pass_for_the_one_on_path(tmp_path, monkeypatch):
+    on_path = _stub_install(tmp_path / "path")
+    monkeypatch.setenv("PATH", f"{on_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path / "tools")
+    monkeypatch.setenv("CHUDWARE_OPENFOAM", str(tmp_path / "gone"))
+    runner = fr.LinuxRunner()
+    assert runner.available() and "gone" not in runner.version()
 
 
 def test_windows_falls_back_to_the_build_setup_installed(tmp_path, monkeypatch):
@@ -303,12 +348,3 @@ def test_a_blow_up_ends_in_one_plain_sentence():
         fr.FoamRunner._pump(proc, "simpleFoam", None, 60.0)
     assert "blew up, so there is no result" in str(err.value)
     assert "\n" not in str(err.value) and "0x" not in str(err.value)
-
-
-@pytest.mark.skipif(not _POSIX, reason="LinuxRunner is posix-only")
-def test_linux_runner_finds_the_copy_setup_installs(tmp_path, monkeypatch):
-    _stub_install(tmp_path / "openfoam" / "OpenFOAM-v2412")
-    monkeypatch.setattr(fr, "tools_root", lambda: tmp_path)
-    monkeypatch.delenv("CHUDWARE_OPENFOAM", raising=False)
-    # Last, so a copy the user installed is used first.
-    assert fr.LinuxRunner._bashrc_candidates()[-1] == tmp_path / "openfoam/OpenFOAM-v2412/etc/bashrc"

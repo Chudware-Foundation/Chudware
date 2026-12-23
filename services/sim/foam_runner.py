@@ -15,7 +15,7 @@ Three runners are provided:
   (an install root containing ``etc/bashrc`` OR a flat ``bin/`` layout like the
   conda packages), and the usual system/user install roots (``/usr/lib/openfoam``,
   ``/opt``, ``~/OpenFOAM``, ``~/openfoam*``, conda environments).  Chudware's setup unpacks
-  the official openfoam.com packages into its own tools folder; no root is needed.
+  its own OpenFOAM into its tools folder; no root is needed.
 * :class:`WslRunner` — OpenFOAM installed inside a WSL2 distro (``apt install openfoam2412``).
   Used as a verified fallback on Windows when no native build is present.  Case directories
   on the Windows filesystem are reached from Linux under ``/mnt/<drive>/…`` (via ``wslpath``).
@@ -133,11 +133,13 @@ class FoamRunner(ABC):
             place, reason = next(iter(self._refused.items()), (self.kind, "no OpenFOAM found"))
             if any(Path(p).is_relative_to(_managed_root()) for p in self._refused):
                 fix = ("Chudware's own OpenFOAM fails too, so accurate airflow is not available "
-                       "on this computer; run_cfd_flow still works.")
+                       "on this computer unless you install the v2412 package from openfoam.com; "
+                       "run_cfd_flow still works.")
             else:
                 from services.installer.tool_setup import not_ready
 
-                fix = not_ready("OpenFOAM", "Install the official v2412 package from openfoam.com.")
+                fix = (not_ready("OpenFOAM", "Chudware's setup does not install it on this system.")
+                       + " Another way is to install the v2412 package from openfoam.com.")
             raise FoamError("simpleFoam", -1, f"{reason} (in {place}). {fix}")
 
     def _check(self) -> None:
@@ -333,11 +335,11 @@ class WslRunner(FoamRunner):
 
 # --------------------------------------------------------------------------- linux
 
-_MANAGED_PROJECT = "usr/lib/openfoam/openfoam2412"
+_MANAGED_PROJECT = "OpenFOAM-v2412"
 
 
 def _managed_root() -> Path:
-    """Where setup unpacks the official OpenFOAM packages and the libraries they need."""
+    """Where setup unpacks OpenFOAM and the libraries it needs."""
     return tools_root() / "openfoam"
 
 
@@ -347,7 +349,7 @@ class LinuxRunner(FoamRunner):
     Detection (no root needed, cached after the first probe):
 
       1. ``CHUDWARE_OPENFOAM`` env var: an install root holding ``etc/bashrc``.
-      2. The official build that Chudware's setup unpacked into its tools folder.
+      2. The build that Chudware's setup unpacked into its tools folder.
       3. Already-sourced environment: ``simpleFoam`` resolvable on PATH.
       4. Well-known roots, system and user-space::
 
@@ -393,7 +395,6 @@ class LinuxRunner(FoamRunner):
                 b = d / "etc" / "bashrc"
                 if b.is_file():
                     cands.append(b)
-        cands += LinuxRunner._bashrc_candidates(str(tools_root() / "openfoam"))  # setup's copy
         return [c for c in cands if c.is_file()]
 
     def _probe(self, bashrc: str) -> Optional[str]:
@@ -413,7 +414,9 @@ class LinuxRunner(FoamRunner):
     def _installs(self) -> List[str]:
         """Every install to try, best first; "" is the environment this process already has."""
         root = self._root or os.environ.get("CHUDWARE_OPENFOAM")
-        found = [str(b) for b in self._bashrc_candidates(root)] if root else []
+        # A missing file must not be tried: sourcing it fails silently, and whatever is on PATH
+        # would be reported under its name.
+        found = [str(b) for b in self._bashrc_candidates(root) if b.is_file()] if root else []
         if self._root is None:
             managed = _managed_root() / _MANAGED_PROJECT / "etc" / "bashrc"
             found += [str(managed)] if managed.is_file() else []
@@ -447,18 +450,7 @@ class LinuxRunner(FoamRunner):
 
     def _setup(self) -> str:
         """Shell text that puts this install in the environment."""
-        if not self._bashrc:
-            return ""
-        text = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; "
-        root = _managed_root()
-        if Path(self._bashrc).is_relative_to(root):
-            # The libraries came as packages for /usr; tell Open MPI where they really are.
-            usr, lib = root / "usr", root / "usr" / "lib" / "x86_64-linux-gnu"
-            text += (f"export OPAL_PREFIX={shlex.quote(str(usr))} "
-                     f"OMPI_MCA_mca_base_component_path={shlex.quote(str(lib / 'openmpi/lib/openmpi3'))} "
-                     f'LD_LIBRARY_PATH="$LD_LIBRARY_PATH":{shlex.quote(str(lib))} '
-                     "PMIX_MCA_pcompress_base_silence_warning=1; ")
-        return text
+        return f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; " if self._bashrc else ""
 
     def to_case_path(self, path: str) -> str:
         return path                 # native posix: no translation
@@ -470,9 +462,7 @@ class LinuxRunner(FoamRunner):
         args = args or []
         app_argv = [app, *args]
         if np > 1:
-            managed = Path(self._bashrc).is_relative_to(_managed_root()) if self._bashrc else False
-            launcher = str(_managed_root() / "usr/bin/mpirun.openmpi") if managed else "mpirun"
-            app_argv = [launcher, "-np", str(np), app, "-parallel", *args]
+            app_argv = ["mpirun", "-np", str(np), app, "-parallel", *args]
         # A full /dev/shm kills Open MPI with a bus error: keep its shared files in the case.
         shared = "".join(f"export OMPI_MCA_btl_{name}_backing_directory={shlex.quote(case_dir)}; "
                          for name in ("vader", "sm")) if np > 1 else ""
