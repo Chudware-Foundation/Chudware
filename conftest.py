@@ -386,7 +386,6 @@ _SPLIT_TEST_FILES = frozenset({
     "services/mcp/test_cad_tools.py",
     "services/mcp/test_fea_static_suite.py",
     "services/mcp/test_hostd_registry.py",
-    "services/sim/test_lbm.py",
 })
 
 

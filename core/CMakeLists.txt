@@ -385,6 +385,11 @@ add_library(chudware_sim STATIC
   sim/numpy_rng.cpp
   sim/netlist.cpp
   sim/lbm.cpp
+  sim/lbm_grid.cpp
+  sim/lbm_rows.cpp
+  sim/lbm_rows_avx2.cpp
+  sim/tunnel_grid.cpp
+  sim/tunnel_run.cpp
   sim/flow_run.cpp
   sim/pipe_flow.cpp
   sim/sim_cache.cpp
@@ -429,14 +434,27 @@ if(OpenMP_CXX_FOUND)
   target_compile_definitions(chudware_sim PRIVATE CHUDWARE_HAVE_OPENMP)
 endif()
 
+# The wind tunnel's inner loops, built for baseline and AVX2 machines and picked at run time.
+# No fused multiply-add anywhere: every CPU and the GPU must give the same digits.
+if(MSVC)
+  set_source_files_properties(sim/lbm_rows_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+else()
+  set_source_files_properties(sim/lbm_rows.cpp sim/lbm_rows_avx2.cpp sim/lbm_grid.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off;-Wno-psabi")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND NOT APPLE)
+    set_property(SOURCE sim/lbm_rows_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS "-mavx2")
+  endif()
+endif()
 
-# --- Optional CUDA LBM backend (D3Q19 collide/stream/BC) -------------------------
-# Default OFF so CPU-only builds stay unchanged. When ON, finds CUDAToolkit at the
-# CUDA 13.3 toolkit path if present and compiles sim/lbm_cuda.cu into chudware_sim.
+# --- Optional CUDA wind-tunnel backend -------------------------------------------
+# Default OFF so CPU-only builds stay unchanged. When ON, finds CUDAToolkit under
+# /usr/local if present and compiles sim/lbm_cuda.cu into chudware_sim.
 option(CHUDWARE_WITH_CUDA "Build optional CUDA LBM backend (requires CUDAToolkit 13+)" OFF)
 if(CHUDWARE_WITH_CUDA)
-  if(NOT DEFINED CMAKE_CUDA_COMPILER AND EXISTS "/usr/local/cuda-13.3/bin/nvcc")
-    set(CMAKE_CUDA_COMPILER "/usr/local/cuda-13.3/bin/nvcc" CACHE FILEPATH "nvcc" FORCE)
+  file(GLOB _nvcc "/usr/local/cuda-13*/bin/nvcc")
+  if(NOT DEFINED CMAKE_CUDA_COMPILER AND _nvcc)
+    list(GET _nvcc -1 _nvcc)
+    set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "nvcc" FORCE)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -721,6 +739,12 @@ set_target_properties(struct_cli PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 enable_testing()
+
+add_executable(test_wind_tunnel tests/test_wind_tunnel.cpp)
+target_link_libraries(test_wind_tunnel PRIVATE chudware_sim chudware_doctest_main)
+set_target_properties(test_wind_tunnel PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME wind_tunnel COMMAND test_wind_tunnel)
 
 add_executable(test_sim tests/test_sim.cpp)
 target_include_directories(test_sim PRIVATE ${doctest_SOURCE_DIR})
@@ -3099,6 +3123,11 @@ endif()
 add_executable(lbm_profile tools/lbm_profile.cpp)
 target_link_libraries(lbm_profile PRIVATE chudware_sim)
 set_target_properties(lbm_profile PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+add_executable(tunnel_study tools/tunnel_study.cpp)
+target_link_libraries(tunnel_study PRIVATE chudware_sim)
+set_target_properties(tunnel_study PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_executable(ecad_profile tools/ecad_profile.cpp)
