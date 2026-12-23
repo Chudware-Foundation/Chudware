@@ -304,6 +304,23 @@ TEST_CASE("the worker reads geometry for a program that runs as administrator") 
     ElevatedDefaults elevated;
     CHECK(error_of([&] { CHECK(read_saved_bodies(blob, false).size() == 1); }) == "");
 }
+
+TEST_CASE("the worker reads a file that it may not open itself") {
+    Folder folder;
+    for (const std::string format : {"brep", "step", "iges"}) {
+        CAPTURE(format);
+        const std::string path = folder.file("private." + format);
+        export_bodies({BRepPrimAPI_MakeBox(10, 20, 30).Shape()}, path, format);
+        // Readable from this process's integrity level upwards; the worker's is lower.
+        PSECURITY_DESCRIPTOR label = nullptr;
+        REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"S:(ML;;NWNRNX;;;ME)", SDDL_REVISION_1, &label, nullptr));
+        const BOOL labelled = SetFileSecurityW(fs::u8path(path).c_str(), LABEL_SECURITY_INFORMATION, label);
+        LocalFree(label);
+        REQUIRE(labelled);
+        CHECK(error_of([&] { CHECK(import_bodies(path, format).size() == 1); }) == "");
+    }
+}
 #endif
 
 TEST_CASE("STEP, IGES and BREP files are read by the worker") {

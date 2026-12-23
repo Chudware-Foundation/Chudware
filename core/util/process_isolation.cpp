@@ -514,8 +514,6 @@ bool set_token_integrity(HANDLE token, DWORD level) {
                                  sizeof(label) + ::GetLengthSid(&sid)) != 0;
 }
 
-// This process's own token without its privileges and administrator group, at low integrity: the
-// worker cannot write to the user's files, settings or other programs.
 // Let the token's own user open what its processes create. An elevated session grants that to
 // Administrators only, a group the restricted token no longer counts as, so its process could
 // not even open itself: it failed to start, or never finished starting.
@@ -547,6 +545,8 @@ bool grant_own_user(HANDLE token) {
     return set;
 }
 
+// This process's own token without its privileges and administrator group, at low integrity: the
+// worker cannot write to the user's files, settings or other programs.
 HANDLE restricted_token() {
     HANDLE raw = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(),
@@ -1352,16 +1352,6 @@ std::string descriptor_path(int fd) {
     return "/dev/fd/" + std::to_string(fd);
 #endif
 }
-#else
-std::string descriptor_path(int fd) {
-    std::wstring path(32768, L'\0');
-    const DWORD length = ::GetFinalPathNameByHandleW(
-        reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), path.data(),
-        static_cast<DWORD>(path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!length || length >= path.size()) return {};
-    path.resize(length);
-    return std::filesystem::path(path).u8string();
-}
 #endif
 
 }  // namespace
@@ -1656,10 +1646,11 @@ int shape_decode_worker_main(int argc, char** argv, const ShapeWorkerDecode& dec
     ShapeDecodeRequest request;
     request.format = static_cast<ShapeDecodeFormat>(format);
     request.allow_partial = partial != 0;
-    if (request.format == ShapeDecodeFormat::iges) {
-        request.path = descriptor_path(streams.request);
-        if (request.path.empty()) return unavailable;
-    }
+#if !defined(_WIN32)
+    // On Windows the path stays empty and the reader takes standard input, which is the request:
+    // this process may not be allowed to open the file by name.
+    if (request.format == ShapeDecodeFormat::iges) request.path = descriptor_path(streams.request);
+#endif
     if (!restrict_decode_worker()) return unavailable;
     bool rights_only = false;
     if (const char* fault = std::getenv("CHUDWARE_TEST_DECODE_FAULT")) {
