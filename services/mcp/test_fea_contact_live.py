@@ -351,7 +351,10 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     for out in (coarse, middle, fine):
         assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
         assert "contact_resolution_note" not in out["summary"], out["summary"]
-    assert any("contact_coarse" in text for text in coarse["warnings"]), coarse["warnings"]
+    warned = [text for text in coarse["warnings"] if "contact_coarse" in text]
+    assert warned and "25 % low to 76 % high" in warned[0], coarse["warnings"]
+    size = float(warned[0].split("interface_size_mm to about ")[1].split(" mm")[0])
+    assert 0.2 < size < 3.0, warned
     for out in (middle, fine):
         assert any("contact_edge_peak" in text for text in out["warnings"]), out["warnings"]
         assert out["summary"]["peak_stress_converges"] is False, out["summary"]

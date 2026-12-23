@@ -4519,7 +4519,8 @@ saying that it tips over or slides away, and gives no stress or safety factor. T
 no friction, so a part that only friction keeps from turning is refused too, such as a plate
 that can spin on its pin. A part that is held only by squeezing it with more than 100 times the
 load is refused with an error that says so. Studies with
-`bolts` and bodies on rollers are not checked. A contact solve that ends with a movement larger
+`bolts` and bodies on rollers are not checked. When a contact is too large for the check, or the
+check does not settle, `warnings` has a `tipping_unchecked` entry. A contact solve that ends with a movement larger
 than the model is refused the same way.
 
 Bonded interfaces follow the same rule in every study that uses them, vibration included: a joint
@@ -4554,3 +4555,28 @@ rules and skills the Copilot leaves out. It is never read from the project. A ru
 cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
 finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
 files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.
+
+## Drawing annotations stay on the model edge (2026-12-23, additive)
+
+A point of an annotation in `model_anchors` is a place on its whole model edge, whatever covers that
+edge in the view. A block that moves in front of a part changes none of the part's dimensions.
+
+- `edge_fraction` (0..1): how far along the whole edge the point lies, in the direction of the
+  selector's `axis`, or of `edge_direction` (a unit model vector) for a curve that a view shows
+  edge-on, as a straight line.
+- `visible_end` (0 or 1) instead of `edge_fraction`: the point where something covers or cuts the
+  edge, at the first or last end of its visible piece. It follows that end.
+- `placement` (12 numbers, 3 rows of 4): where an assembly component was when the annotation was
+  made. Its annotations follow the component.
+- `fraction` and `line_vector` are still written for older versions, which measure along the visible
+  piece. An anchor that has only those is placed on its whole edge from its selector and its
+  stored point.
+
+Balloons and weld symbols now have a `leader` anchor, like notes. A leader whose model edge cannot
+be found again is marked `stale`, as a dimension is: it draws as STALE and blocks the export of its
+sheet. A dimension that cannot be placed keeps its last value and is marked the same way. A hole
+callout counts a hole that is partly covered. When holes it counted are covered completely, it keeps
+its count and is marked `stale`.
+
+View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
+the model origin lies on the sheet, in mm).

@@ -44,13 +44,16 @@
 #endif // CHUDWARE_WITH_POLYMESH_ADVISOR
 
 #include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -5333,10 +5336,190 @@ std::vector<BodyGroup> group_touching_solids(
   return groups;
 }
 
+// ── A part meshes in its own orientation ─────────────────────────────────────
+// The fill starts from a lattice along the axes. Faces across that lattice come out
+// with dents along their edges: a 20 x 100 x 10 mm bar tilted 37 degrees lost 0.7 % of
+// its volume and read 90 % too much stress in plain tension, against 0.2 % when
+// straight. So a tilted part is turned until its main faces lie along the axes, meshed,
+// and its nodes are turned back.
+//
+// Returns the turn, or nothing for a part that already lies as well as it can.
+std::optional<Eigen::Matrix3d> turn_to_axes(const TopoDS_Shape &shape) {
+  struct Direction {
+    Eigen::Vector3d n;
+    double area;
+  };
+  constexpr double kParallel = 1e-9; // of 1 - |cos|, about 0.003 degrees
+  constexpr double kSquare = 1e-5;
+  std::vector<Direction> flat;
+  double total = 0.0;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    const TopoDS_Face &face = TopoDS::Face(it.Current());
+    const BRepAdaptor_Surface surface(face, false);
+    if (surface.GetType() != GeomAbs_Plane)
+      continue;
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    const double area = std::abs(props.Mass());
+    const gp_Dir d = surface.Plane().Axis().Direction();
+    const Eigen::Vector3d n(d.X(), d.Y(), d.Z());
+    total += area;
+    const auto same = std::find_if(flat.begin(), flat.end(), [&](const Direction &have) {
+      return std::abs(have.n.dot(n)) > 1.0 - kParallel;
+    });
+    if (same != flat.end())
+      same->area += area;
+    else
+      flat.push_back({n, area});
+  }
+  if (!(total > 0.0))
+    return std::nullopt;
+  // A drilled plate with a hundred small facets is judged on its largest faces.
+  std::stable_sort(flat.begin(), flat.end(),
+                   [](const Direction &a, const Direction &b) { return a.area > b.area; });
+  if (flat.size() > 48)
+    flat.resize(48);
+  // The flat area that lies along the axes of a frame (its columns).
+  const auto aligned = [&](const Eigen::Matrix3d &frame) {
+    double area = 0.0;
+    for (const Direction &f : flat)
+      if ((frame.transpose() * f.n).cwiseAbs().maxCoeff() > 1.0 - kParallel)
+        area += f.area;
+    return area;
+  };
+  // Of the 24 ways to lay a frame along the axes, the smallest turn.
+  const auto smallest_turn = [](const Eigen::Matrix3d &frame) {
+    Eigen::Matrix3d turn = Eigen::Matrix3d::Identity();
+    double least = -std::numeric_limits<double>::infinity();
+    std::array<int, 3> order{0, 1, 2};
+    do {
+      for (int signs = 0; signs < 8; ++signs) {
+        Eigen::Matrix3d way;
+        for (int row = 0; row < 3; ++row)
+          way.row(row) = (signs >> row & 1 ? -1.0 : 1.0) * frame.col(order[row]).transpose();
+        if (way.determinant() > 0.0 && way.trace() > least + 1e-9) {
+          least = way.trace();
+          turn = way;
+        }
+      }
+    } while (std::next_permutation(order.begin(), order.end()));
+    return turn;
+  };
+  // Frames as good as each other, such as the three of a hexagonal bar, differ only by
+  // rounding, so that must not pick one: the smallest turn wins, then the first in a
+  // fixed order.
+  const auto before = [](const Eigen::Matrix3d &a, const Eigen::Matrix3d &b) {
+    if (std::abs(a.trace() - b.trace()) > 1e-6)
+      return a.trace() > b.trace();
+    for (int i = 0; i < 9; ++i)
+      if (std::abs(a(i) - b(i)) > 1e-6)
+        return a(i) > b(i);
+    return false;
+  };
+  const double same_area = 1e-6 * total;
+  double best_area = aligned(Eigen::Matrix3d::Identity()) + 1e-3 * total;
+  std::optional<Eigen::Matrix3d> best;
+  const auto consider = [&](const Eigen::Vector3d &u, const Eigen::Vector3d &v) {
+    Eigen::Matrix3d frame;
+    frame.col(0) = u;
+    frame.col(1) = (v - v.dot(u) * u).normalized();
+    frame.col(2) = frame.col(0).cross(frame.col(1));
+    const double area = aligned(frame);
+    if (area < best_area - (best ? same_area : 0.0))
+      return;
+    const Eigen::Matrix3d turn = smallest_turn(frame);
+    if (!best || area > best_area + same_area || before(turn, *best)) {
+      best_area = best ? std::max(best_area, area) : area;
+      best = turn;
+    }
+  };
+  for (std::size_t i = 0; i < flat.size(); ++i) {
+    bool square = false;
+    for (std::size_t j = i + 1; j < flat.size(); ++j)
+      if (std::abs(flat[i].n.dot(flat[j].n)) < kSquare) {
+        consider(flat[i].n, flat[j].n);
+        square = true;
+      }
+    // Faces of one direction only, such as the ends of a shaft.
+    if (!square)
+      consider(flat[i].n, flat[i].n.unitOrthogonal());
+  }
+  return best;
+}
+
+void turn_points(const Eigen::Matrix3d &turn, std::vector<double> &points) {
+  for (std::size_t i = 0; i + 2 < points.size(); i += 3) {
+    Eigen::Map<Eigen::Vector3d> p(points.data() + i);
+    p = (turn * p).eval();
+  }
+}
+
+void turn_point(const Eigen::Matrix3d &turn, std::array<double, 3> &point) {
+  Eigen::Map<Eigen::Vector3d> p(point.data());
+  p = (turn * p).eval();
+}
+
+// Load one shape as a model, turned by `turn` when there is one.
+bool load_shape(const TopoDS_Shape &shape, const std::optional<Eigen::Matrix3d> &turn,
+                const MeshOptions &options, LoadedModel &loaded, std::string &error) {
+  TopoDS_Shape placed = shape;
+  if (turn) {
+    gp_Trsf move;
+    const Eigen::Matrix3d &r = *turn;
+    move.SetValues(r(0, 0), r(0, 1), r(0, 2), 0.0, r(1, 0), r(1, 1), r(1, 2), 0.0,
+                   r(2, 0), r(2, 1), r(2, 2), 0.0);
+    placed = BRepBuilderAPI_Transform(shape, move, true).Shape();
+  }
+  static std::atomic<uint64_t> sequence{0};
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() /
+      ("chudware-mesh-body-" + std::to_string(stamp) + "-" +
+       std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) + ".brep");
+  const bool written = BRepTools::Write(placed, path.string().c_str());
+  const bool ok = written && load_model(path.string(), options, loaded, error);
+  std::error_code remove_error;
+  std::filesystem::remove(path, remove_error);
+  // Callers tell a body that did not load by its text, so it is there then and only then.
+  if (ok)
+    error.clear();
+  else if (!written)
+    error = "the body could not be written for meshing";
+  else if (error.empty())
+    error = "the body could not be read back for meshing";
+  return ok;
+}
+
+MeshOptions turned_options(const MeshOptions &options, const Eigen::Matrix3d &turn) {
+  MeshOptions out = options;
+  turn_points(turn, out.local_refine.points);
+  return out;
+}
+
+void turn_back(const Eigen::Matrix3d &turn, MeshOut &out) {
+  const Eigen::Matrix3d back = turn.transpose();
+  turn_points(back, out.points);
+  turn_point(back, out.departure.point);
+  turn_point(back, out.buried_cad_point);
+}
+
+// Mesh one body in its own orientation. `load_error` is set when it could not be loaded.
+bool mesh_body(const TopoDS_Shape &shape, const MeshOptions &options,
+               const MeshProbeBudget &budget, MeshOut &out, std::string &load_error) {
+  const std::optional<Eigen::Matrix3d> turn = turn_to_axes(shape);
+  const MeshOptions placed = turn ? turned_options(options, *turn) : options;
+  LoadedModel loaded;
+  if (!load_shape(shape, turn, placed, loaded, load_error))
+    return false;
+  const bool ok = mesh_loaded_model(loaded, placed, budget, out);
+  if (turn)
+    turn_back(*turn, out);
+  return ok;
+}
+
 bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
                           const MeshOptions &options,
                           const MeshProbeBudget &budget, MeshOut &out) {
-  static std::atomic<uint64_t> sequence{0};
   MeshOut combined;
   combined.nodes_per_elem = options.order == 2 ? 10 : 4;
   combined.mesh_type_used = options.order == 2 ? "tet10" : "tet4";
@@ -5348,28 +5531,14 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
   } body_progress;
   for (size_t i = 0; i < bodies.size(); ++i) {
     set_progress_body(i + 1, bodies.size());
-    const uint64_t ticket = sequence.fetch_add(1, std::memory_order_relaxed);
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() /
-        ("chudware-mesh-solid-" + std::to_string(stamp) + "-" +
-         std::to_string(ticket) + "-" + std::to_string(i) + ".brep");
-    if (!BRepTools::Write(bodies[i].shape, path.string().c_str())) {
-      out.error = "failed to serialize solid " + std::to_string(i + 1) +
-                  " for separate-body meshing";
-      return false;
-    }
-    LoadedModel loaded;
     std::string load_error;
-    const bool loaded_ok = load_model(path.string(), options, loaded, load_error);
-    std::error_code remove_error;
-    std::filesystem::remove(path, remove_error);
-    if (!loaded_ok) {
+    MeshOut part;
+    const bool meshed = mesh_body(bodies[i].shape, options, budget, part, load_error);
+    if (!load_error.empty()) {
       out.error = "solid " + std::to_string(i + 1) + ": " + load_error;
       return false;
     }
-    MeshOut part;
-    if (!mesh_loaded_model(loaded, options, budget, part)) {
+    if (!meshed) {
       out = std::move(part);
       out.governor_probes.insert(out.governor_probes.begin(),
                                  combined.governor_probes.begin(),
@@ -5574,19 +5743,9 @@ MeshOut mesh_step(const std::string &step_path, const MeshOptions &options) {
         if (bodies.size() == 1) {
           // One body after fusing: mesh it as ONE fill, which is the whole
           // point — a single fill shares nodes across the weld.
-          const uint64_t ticket = static_cast<uint64_t>(
-              std::chrono::steady_clock::now().time_since_epoch().count());
-          const std::filesystem::path path =
-              std::filesystem::temp_directory_path() /
-              ("chudware-mesh-fused-" + std::to_string(ticket) + ".brep");
-          LoadedModel fused_model;
           std::string load_error;
-          bool ready = BRepTools::Write(bodies[0].shape, path.string().c_str()) &&
-                       load_model(path.string(), options, fused_model, load_error);
-          std::error_code remove_error;
-          std::filesystem::remove(path, remove_error);
-          if (ready) {
-            mesh_loaded_model(fused_model, options, probe_budget, out);
+          mesh_body(bodies[0].shape, options, probe_budget, out, load_error);
+          if (load_error.empty()) {
             MeshOut::Body span;
             span.source_ordinals = bodies[0].ordinals;
             span.node_begin = 0;
@@ -5612,7 +5771,12 @@ MeshOut mesh_step(const std::string &step_path, const MeshOptions &options) {
           append_note(out.note, fuse_note);
       }
     } else {
-      mesh_loaded_model(loaded, options, probe_budget, out);
+      std::string load_error;
+      if (solids.empty() || !turn_to_axes(solids[0]))
+        mesh_loaded_model(loaded, options, probe_budget, out);
+      else if (!mesh_body(solids[0], options, probe_budget, out, load_error) &&
+               !load_error.empty())
+        out.error = load_error;
       MeshOut::Body span;
       span.source_ordinals.push_back(1);
       span.node_begin = 0;
@@ -5644,6 +5808,7 @@ MeshOut mesh_step(const std::string &step_path, const MeshOptions &options) {
 
 struct AdaptiveMesher::Impl {
   LoadedModel loaded;
+  std::optional<Eigen::Matrix3d> turn; // the part is meshed turned by this
   MeshOptions options;
   double h = 0.0; // coarse background element size, mm (never rises)
   double h_fine =
@@ -5671,7 +5836,15 @@ AdaptiveMesher::open(const std::string &step_path, const MeshOptions &options,
     auto impl = std::make_unique<Impl>();
     if (!load_model(step_path, options, impl->loaded, error))
       return nullptr;
-    AdvisorPlan plan = make_advisor_plan(impl->loaded, options);
+    MeshOptions placed = options;
+    const std::vector<TopoDS_Shape> solids = model_solids(impl->loaded);
+    if (solids.size() == 1 && (impl->turn = turn_to_axes(solids[0]))) {
+      placed = turned_options(options, *impl->turn);
+      impl->loaded = LoadedModel();
+      if (!load_shape(solids[0], impl->turn, placed, impl->loaded, error))
+        return nullptr;
+    }
+    AdvisorPlan plan = make_advisor_plan(impl->loaded, placed);
     impl->options = plan.options;
     impl->h = plan.h;
     impl->h_fine = plan.h;
@@ -5709,6 +5882,8 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       return false;
     }
     check_departure(impl_->loaded, out);
+    if (impl_->turn)
+      turn_back(*impl_->turn, out);
     return true;
   } catch (const MeshCancelled &) {
     error = "cancelled";
@@ -5743,6 +5918,9 @@ bool AdaptiveMesher::estimate_error(const std::vector<double> &disp_mm,
     Eigen::VectorXd u(static_cast<Eigen::Index>(disp_mm.size()));
     for (size_t i = 0; i < disp_mm.size(); ++i)
       u[static_cast<Eigen::Index>(i)] = disp_mm[i];
+    if (impl_->turn)
+      for (Eigen::Index i = 0; i + 2 < u.size(); i += 3)
+        u.segment<3>(i) = (*impl_->turn * u.segment<3>(i)).eval();
     const pm::fea::ZzRecovery zz =
         pm::fea::recover_zz(impl_->nodal, material, u);
     element_eta = zz.element_eta;

@@ -483,7 +483,7 @@ def support_data(ctx: CheckContext) -> dict:
         return ctx._support
     peel, g, p = ctx.peel, ctx.geom, ctx.params
     active = getattr(peel, "_active_surface", np.ones(len(peel.z), dtype=bool))
-    needed = ((ctx.angles[peel.tri] > p.overhang_max_deg + 1e-6) & ~ctx.bed_contact[peel.tri] & active)
+    needed = ((ctx.angles[peel.tri] > p.overhang_limit_deg) & ~ctx.bed_contact[peel.tri] & active)
     if p.process in ("fdm", "dmls"):
         needed &= ~bridge_data(ctx)["accepted"]
         needed &= ~np.isin(peel.tri, ctx.small_horizontal)
@@ -525,7 +525,7 @@ def overhang(ctx: CheckContext) -> dict:
                                    out=np.zeros_like(g.areas), where=projected > 1e-12), 1.)
     # Sub-grid sloped surfaces still have exact normal evidence.
     unobserved = ((total == 0) & (projected <= 2*peel.cell**2) &
-                  (ctx.angles > p.overhang_max_deg) & ~ctx.bed_contact)
+                  (ctx.angles > p.overhang_limit_deg) & ~ctx.bed_contact)
     unobserved[ctx.small_horizontal] = False
     fraction[unobserved] = 1
     tids = np.flatnonzero(fraction > 0)

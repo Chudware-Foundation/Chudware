@@ -15,7 +15,7 @@ the complete application image through its own Fedora-based Dockerfile.
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
 | `linux-gate.yml` | Manual, at a checkpoint and with each release tag | Runs the strict Linux gate in Fedora 44, as three jobs side by side (`core`, `python` and `app`, the parts of `CHUDWARE_GATE_PART` in `scripts/gate.sh`). It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
-| `windows-gate.yml` | Manual, at a checkpoint and with each release tag | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files in `sim,platform,mesh_fea,geom`, and calls `packaging-check.yml`. |
+| `windows-gate.yml` | Manual, at a checkpoint and with each release tag | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files of every suite, and calls `packaging-check.yml`. |
 | `packaging-check.yml` | Pull requests and pushes to `master` that change `packaging/`, `services/installer/`, `build.bat` or `release.yml`; called by `windows-gate.yml`; manual | A few minutes on hosted runners: the packaging scripts' tests (`pytest packaging`) on Linux, which build real `.deb` and `.rpm` files from a fixture AppDir, and on Windows, and `Setup.exe`, the MSI and the Store package compiled around fixtures. Catches release-packaging breakage on the pull request instead of two hours into a release. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
@@ -102,7 +102,7 @@ each suite and respects `RUN_SERIAL`.
 On hosted Windows runners, the native and Python jobs run in parallel.
 The native job builds every core target and runs the full CTest inventory.
 The Python job builds only the engine DLL, hostd and shape worker. It runs
-`scripts/test_lite.py --python-only --suite sim,platform,mesh_fea,geom`.
+`scripts/test_lite.py --python-only` with every suite.
 
 With `WINDOWS_GATE_SELF_HOSTED=true`, the runner labelled
 `chudware-windows-gate` (or `WINDOWS_GATE_RUNNER_LABEL`) runs the Python suites in the native job using

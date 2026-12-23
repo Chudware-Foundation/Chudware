@@ -412,6 +412,10 @@ struct CefWebView::Shared {
     std::function<void(const std::string&, bool)> onMainLoadEnd;
 };
 
+constexpr const char* kBlockedMessage =
+    "the browser's protected page process could not start. "
+    "Security software may be blocking it.";
+
 // ---- Client: the CEF-refcounted handler (owned by CefRefPtr only) ------------
 class CefWebView::Client : public CefClient,
                            public CefRenderHandler,
@@ -620,7 +624,9 @@ public:
     // CefLoadHandler / CefDisplayHandler — status for the login chip.
     void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                      TransitionType) override {
-        if (frame->IsMain()) CEF_TRACE("OnLoadStart %s", frame->GetURL().ToString().c_str());
+        if (!frame->IsMain()) return;
+        pageProcessRan_ = true;
+        CEF_TRACE("OnLoadStart %s", frame->GetURL().ToString().c_str());
     }
     void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int httpStatus) override {
         if (frame->IsMain()) {
@@ -661,14 +667,16 @@ public:
         if (cb) cb(failedUrl.ToString(), false);
     }
     // The page's own process died; Chudware and the browser go on. Reload starts a new one.
-    void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int,
+    // One that never got as far as showing a page was most likely not allowed to run.
+    void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus status, int,
                                    const CefString&) override {
-        CEF_TRACE("OnRenderProcessTerminated");
+        const bool neverRan = status == TS_LAUNCH_FAILED || !pageProcessRan_;
+        CEF_TRACE("OnRenderProcessTerminated status=%d", (int)status);
         std::function<void(const std::string&, bool)> cb;
         {
             std::lock_guard<std::mutex> lk(s_->mtx);
             s_->starting = false;
-            s_->lastError = "the page stopped working; reload it";
+            s_->lastError = neverRan ? kBlockedMessage : "the page stopped working; reload it";
             cb.swap(s_->onMainLoadEnd);
         }
         if (cb) cb({}, false);
@@ -761,6 +769,7 @@ private:
 
     std::shared_ptr<Shared> s_;
     CefRefPtr<CefBrowser> browser_;   // set in OnAfterCreated (CEF/UI thread)
+    bool pageProcessRan_ = false;     // a page got as far as loading (CEF/UI thread)
     CefRefPtr<CefRegistration> devtoolsReg_;  // keeps the DevTools observer alive
     bool tracedFirstPaint_ = false;   // CHUDWARE_CEF_TRACE: log only the first OnPaint
     IMPLEMENT_REFCOUNTING(Client);
@@ -934,6 +943,16 @@ void CefWebView::finishFrame() {
     const int frame = ImGui::GetFrameCount();
     for (auto* view : Impl::instances())
         if (view->lastDrawFrame != frame) view->setVisible(false);
+    if (!cef::initialized() || !cef::children_blocked()) return;
+    for (auto* view : Impl::instances()) {
+        // One still being created has no browser() yet; a later frame closes it.
+        if (!view->client || !view->client->browser()) continue;
+        view->closeBrowser();
+        std::lock_guard<std::mutex> lk(view->s->mtx);
+        view->s->active = view->s->starting = false;
+        view->s->lastError = kBlockedMessage;
+    }
+    cef::shutdown_when_closed();
 }
 // available() == "can host a browser". Every caller asks right before it opens one, on
 // the GUI thread, and the GUI starts CEF on first use (main.cpp), so start it here: a
@@ -956,7 +975,7 @@ void CefWebView::open(AppState& st, const std::string& siteOrUrl, bool isUrl) {
         std::lock_guard<std::mutex> lk(impl_->s->mtx);
         impl_->s->starting = false;
         impl_->s->active = false;
-        impl_->s->lastError = "CEF failed to initialize";
+        impl_->s->lastError = cef::children_blocked() ? kBlockedMessage : "CEF failed to initialize";
         return;
     }
     impl_->pendingUrlReq.clear();
@@ -1553,5 +1572,6 @@ const std::string& CefWebView::loginState() const { return impl_->s->loginState;
 bool CefWebView::active() const                   { return impl_->s->active; }
 bool CefWebView::starting() const                 { return impl_->s->starting; }
 const std::string& CefWebView::lastError() const  { return impl_->s->lastError; }
+bool CefWebView::sandboxed() const                { return cef::sandboxed(); }
 
 }  // namespace ui

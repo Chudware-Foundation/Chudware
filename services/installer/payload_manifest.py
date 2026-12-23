@@ -78,6 +78,9 @@ _SIDECAR_FORBIDDEN_SUFFIXES = frozenset(
 # Playwright's Node driver included, and Chudware's own modules (<runtime>/app) as bytecode
 # only, so no Chudware source ships.
 _PYTHON_RUNTIME_PREFIXES = ("sidecars/python/", "usr/lib/chudware-python/")
+# The runtime's packed bytecode (packaging/launcher/chudware_code.py) is program code, so it is
+# listed as a library. Released versions know that kind; they refuse a list with a new one.
+_PYTHON_CODE_FILES = frozenset(prefix + "code.bin" for prefix in _PYTHON_RUNTIME_PREFIXES)
 _DEBUG_SUFFIXES = frozenset({".pdb", ".dwo", ".dwp", ".dbg", ".sym", ".debug"})
 
 
@@ -277,7 +280,8 @@ def default_kind(relative: str) -> str:
         "chudware-mcp.exe",
     }:
         return "worker"
-    if suffix in {".dll", ".pyd", ".so", ".dylib"} or ".so." in name:
+    if (suffix in {".dll", ".pyd", ".so", ".dylib"} or ".so." in name
+            or relative in _PYTHON_CODE_FILES):
         return "library"
     if suffix in {".exe", ".ps1", ".bat", ".cmd"} or name in {"chudware", "appimage"}:
         return "executable"

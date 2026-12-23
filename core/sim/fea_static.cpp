@@ -1403,8 +1403,9 @@ struct ContactPair {
 };
 
 // What is left of `load` after the best pushes x >= 0 in A x = load (Lawson-Hanson; the
-// columns of A have length 1). 0 when it does not settle, so that nothing is refused on it.
-double unbalanced_by_pushes(const Eigen::MatrixXd& A, const Eigen::VectorXd& load) {
+// columns of A have length 1). When it does not settle: 0, so that nothing is refused on it, and
+// `settled` turns false.
+double unbalanced_by_pushes(const Eigen::MatrixXd& A, const Eigen::VectorXd& load, bool& settled) {
     std::vector<Eigen::Index> used;
     Eigen::VectorXd x = Eigen::VectorXd::Zero(A.cols()), left = load;
     for (Eigen::Index round = 0; round < 30 * A.rows(); ++round) {
@@ -1437,6 +1438,7 @@ double unbalanced_by_pushes(const Eigen::MatrixXd& A, const Eigen::VectorXd& loa
         left = load - A * x;
         if (left.norm() <= 1e-9 * load.norm()) return left.norm();
     }
+    settled = false;
     return 0.0;
 }
 
@@ -2672,7 +2674,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     }
                 const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
                 const Eigen::Index cols = static_cast<Eigen::Index>(touching.size()) * 4;
-                if (rows * cols > 50000000) continue;
+                if (rows * cols > 50000000) {
+                    if (contact_report) contact_report->tipping_unchecked = true;
+                    continue;
+                }
                 // Force and moment about the middle of the seat, in units of its half size.
                 const auto add_force = [&](auto&& to, int node, const Eigen::Vector3d& at,
                                            const Eigen::Vector3d& f) {
@@ -2698,7 +2703,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (!(total > 0.0)) continue;
                 load /= total;
                 double tipping = 0.0;
-                bool squeezed = false;
+                bool squeezed = false, settled = true;
                 for (const double lean : {0.0, 0.01, 0.02, 0.05, 0.1}) {
                     Eigen::MatrixXd push = Eigen::MatrixXd::Zero(rows + 1, cols);
                     for (Eigen::Index p = 0; p < static_cast<Eigen::Index>(touching.size()); ++p) {
@@ -2722,15 +2727,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         force_load.segment<3>(r * 3) = load.segment<3>(r * 6);
                     }
                     // A load that pulls the parts apart has its own refusal below.
-                    if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load) > 0.01)
+                    if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load, settled) > 0.01)
                         continue;
-                    tipping = unbalanced_by_pushes(push.topRows(rows), load.head(rows));
+                    tipping = unbalanced_by_pushes(push.topRows(rows), load.head(rows), settled);
                     squeezed = tipping <= 0.01 &&
-                        std::hypot(tipping, 0.01) < unbalanced_by_pushes(push, load);
+                        std::hypot(tipping, 0.01) < unbalanced_by_pushes(push, load, settled);
                     prof.note("contact statics: %.4g of the load is left on the parts at node %d "
                               "with a lean of %g", tipping, group, lean);
                     break;
                 }
+                if (!settled && contact_report) contact_report->tipping_unchecked = true;
                 if (tipping <= 0.01 && !squeezed) continue;
                 res.error = squeezed ? kSqueezesTooHard : kTipsOver;
                 return res;

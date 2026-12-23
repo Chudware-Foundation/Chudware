@@ -792,11 +792,9 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     if (off_seat) {
         REQUIRE_FALSE(r.value("ok", true));
         CHECK_FALSE(r.contains("summary"));
-        // Whether the active set settles is chance; neither outcome may pass as an answer.
+        // Refused by the statics, not because the active set happened not to settle.
         const std::string error = r.value("error", "");
-        CHECK_MESSAGE((error.find("not held against this load") != std::string::npos ||
-                       error.find("active set did not settle") != std::string::npos),
-                      error);
+        CHECK_MESSAGE(error.find("not held against this load") != std::string::npos, error);
         return;
     }
     if (limited) {

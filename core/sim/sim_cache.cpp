@@ -67,8 +67,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /12: remesh rectangular plates with several mounting holes.
 // /13: thin orthogonal walls now keep their loaded and cooled face areas.
 // /14: contact passes on moments, a clearance stays open unless closed_fit is asked for, and a
-// contact-held body that can slide is refused. Contact and bonded support end at a body edge.
-constexpr const char* kCacheSchema = "chudware-simcache/14";
+// contact-held body that can slide is refused.
+// /15: a tilted part is meshed in its own orientation. Its old mesh had dents along the edges.
+// /16: contact and bonded support end at a body edge, and a body that tips over is refused.
+constexpr const char* kCacheSchema = "chudware-simcache/16";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -5848,6 +5848,13 @@ static nlohmann::json fea_run_static_impl(
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
         }
+        if (contact_report.tipping_unchecked) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(
+                "tipping_unchecked: the contact is too large for the check that its pushes can "
+                "balance the load. Check by hand that no part tips over or slides away");
+        }
         // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
         // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
         // from 435 up both agreed with finer meshes within 4 %.
@@ -5856,7 +5863,7 @@ static nlohmann::json fea_run_static_impl(
             char text[400];
             std::snprintf(text, sizeof(text),
                 "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can be far off: 25 % low to 76 % high for one pin and bore. Set "
+                "touch, so movement can be far off: 25 %% low to 76 %% high for one pin and bore. Set "
                 "contact.interface_size_mm to about %.2g mm and compare",
                 static_cast<int>(pairs), contact_set.interface_h_mm *
                     std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));

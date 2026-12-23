@@ -1858,7 +1858,8 @@ DELIVERABLES (export_drawing)
   - add_chamfer_dimension accepts a chamfer edge SID or sheet anchor, with optional feature_ref;
     symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
-    Dimensions whose anchors cannot be re-resolved are stale and must be reattached.
+    Annotations stay on their model edge whatever covers it, and follow a moved component.
+    Those whose anchors cannot be re-resolved are stale and must be reattached.
     To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,
     except credential/key destinations, including companions.
@@ -3129,7 +3130,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  describe_results([doc_id], [study_name])\n"
             "    Narrates the latest (or named) FEA/CFD study on a part: max von Mises stress,\n"
             "    max displacement, factor of safety, margin vs yield, the fixed/loaded faces\n"
-            "    named by sid, modal frequencies, and mesh convergence caveat.\n"
+            "    named by sid, modal frequencies, and mesh convergence caveat. Solver warnings\n"
+            "    saved with the study come first: repeat them with the numbers.\n"
             "    Use INSTEAD of dumping run_fea_static / run_fea_modal JSON.\n"
             "    Returns a graceful 'no results attached' message when no study exists.\n\n"
             "  describe_assembly([doc_id])\n"

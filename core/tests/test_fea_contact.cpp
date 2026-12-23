@@ -1865,6 +1865,206 @@ TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is 
 }
 #endif
 
+namespace {
+
+struct ContactTrial {
+    FeaStaticResult result;
+    FeaContactReport report;
+    bool refused(const char* words) const {
+        return !result.ok && result.error.find(words) != std::string::npos;
+    }
+};
+
+ContactTrial push_on(const Mesh& m, const std::vector<int>& fixed,
+                     const std::vector<double>& forces, const ContactCandidateOptions& options) {
+    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(found.error.empty());
+    REQUIRE_FALSE(found.springs.empty());
+    FeaContactOptions solver;
+    solver.max_iterations = 100;
+    solver.interface_h_mm = found.interface_h_mm;
+    ContactTrial t;
+    t.result = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed, forces, 4, {},
+                                        found.springs, solver, t.report);
+    return t;
+}
+
+// `force` shared by the nodes in the box from `low` to `high`.
+void pull(const Mesh& m, std::vector<double>& forces, const std::array<double, 3>& low,
+          const std::array<double, 3>& high, const std::array<double, 3>& force) {
+    std::vector<std::size_t> nodes;
+    for (std::size_t i = 0; i < m.points.size() / 3; ++i) {
+        bool inside = true;
+        for (std::size_t c = 0; c < 3; ++c)
+            inside = inside && m.points[i * 3 + c] > low[c] - 1e-6 && m.points[i * 3 + c] < high[c] + 1e-6;
+        if (inside) nodes.push_back(i);
+    }
+    REQUIRE_FALSE(nodes.empty());
+    for (std::size_t n : nodes)
+        for (std::size_t c = 0; c < 3; ++c) forces[n * 3 + c] += force[c] / nodes.size();
+}
+
+constexpr const char* kTipsWords = "tips over or slides away";
+constexpr const char* kSqueezeWords = "more than 100 times the load";
+
+}  // namespace
+
+TEST_CASE("contact: a leaning block stands only above its limit") {
+    // 1000 N down on a 20 mm foot, 500 N sideways into a wall that starts at 80 mm: without
+    // friction the foot turns the block until the push is 60 mm up.
+    Mesh m;
+    add_box(m, 4, 4, 20, -10, -10, 0, 20, 20, 100);
+    const int block = static_cast<int>(m.points.size() / 3);
+    add_box(m, 6, 4, 2, -15, -10, -10, 30, 20, 10);
+    add_box(m, 2, 4, 3, 10, -10, 80, 10, 20, 15);
+    std::vector<int> fixed;
+    for (int i = block; i < static_cast<int>(m.points.size() / 3); ++i)
+        if (m.points[i * 3 + 2] < -9.99 || m.points[i * 3] > 19.99) fixed.push_back(i);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.2;
+    const auto run = [&](double height, double scale) {
+        std::vector<double> forces(m.points.size(), 0.0);
+        pull(m, forces, {-10, -10, 100}, {10, 10, 100}, {0, 0, -1000 * scale});
+        // The push acts between two rows of nodes.
+        const double below = std::floor(height / 5.0) * 5.0, share = (height - below) / 5.0;
+        pull(m, forces, {-10, -10, below}, {-10, 10, below}, {500 * scale * (1 - share), 0, 0});
+        pull(m, forces, {-10, -10, below + 5}, {-10, 10, below + 5}, {500 * scale * share, 0, 0});
+        return push_on(m, fixed, forces, options);
+    };
+    for (double height : {62.0, 75.0}) {
+        const auto t = run(height, 1.0);
+        CHECK_MESSAGE(t.result.ok, height << ": " << t.result.error);
+        CHECK_FALSE(t.report.tipping_unchecked);
+    }
+    for (double height : {58.0, 30.0}) CHECK(run(height, 1.0).refused(kTipsWords));
+    // The size of the load does not matter, and no load is nothing to tip.
+    CHECK(run(75.0, 1e-6).result.ok);
+    CHECK(run(30.0, 1e-6).refused(kTipsWords));
+    const auto idle = run(30.0, 0.0);
+    CHECK_FALSE(idle.refused(kTipsWords));
+    CHECK_FALSE(idle.refused(kSqueezeWords));
+}
+
+TEST_CASE("contact: a ring turns on its pin unless the load passes through the pin") {
+    constexpr double r_pin = 6.35, r_bore = 6.4;
+    Mesh m;
+    add_tube(m, 1, 24, 3, 3.0, r_pin, 0, 9, 0, 0);
+    const int pin = static_cast<int>(m.points.size() / 3);
+    add_tube(m, 3, 31, 3, r_bore, 16.0, 0, 9, 0, 0);
+    std::vector<int> fixed;
+    for (int i = 0; i < pin; ++i)
+        if (std::hypot(m.points[i * 3], m.points[i * 3 + 1]) < 3.01) fixed.push_back(i);
+    // The round surfaces themselves: the facets' own normals miss the axis.
+    struct Probe : chudware::sim::ContactGapProbe {
+        bool pair_gap_mm(int, const double*, int, const double*, double& gap) const override {
+            gap = r_bore - r_pin;
+            return true;
+        }
+        bool push_line(int, const double* p, int, const double*, const double* toward,
+                       std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+            const double r = std::hypot(p[0], p[1]);
+            const double way = p[0] * toward[0] + p[1] * toward[1] > 0.0 ? 1.0 : -1.0;
+            at = {p[0] / r * r_pin, p[1] / r * r_pin, p[2]};
+            direction = {way * p[0] / r, way * p[1] / r, 0.0};
+            return true;
+        }
+    } probe;
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.3;
+    options.gap_probe = &probe;
+    options.closed_fit = true;
+    // 1000 N along +y on the whole ring, moved sideways by a couple.
+    const auto run = [&](double lever) {
+        std::vector<double> forces(m.points.size(), 0.0);
+        double square = 0.0;
+        const int count = static_cast<int>(m.points.size() / 3) - pin;
+        for (int i = pin; i < pin + count; ++i)
+            square += m.points[i * 3] * m.points[i * 3] + m.points[i * 3 + 1] * m.points[i * 3 + 1];
+        for (int i = pin; i < pin + count; ++i) {
+            forces[i * 3] = -1000.0 * lever * m.points[i * 3 + 1] / square;
+            forces[i * 3 + 1] = 1000.0 / count + 1000.0 * lever * m.points[i * 3] / square;
+        }
+        return push_on(m, fixed, forces, options);
+    };
+    const auto held = run(0.0);
+    CHECK_MESSAGE(held.result.ok, held.result.error);
+    for (double lever : {1.0, 9.0}) CHECK(run(lever).refused(kTipsWords));
+}
+
+TEST_CASE("contact: a shallow slot holds a lever until it must squeeze too hard") {
+    // A tongue between two jaws, loaded down at its far end.
+    const auto run = [](double width, double depth, double lever) {
+        Mesh m;
+        const int along = static_cast<int>(std::ceil(lever / 20.0));
+        add_box(m, 2, 4, 2, 0, 0, 0, depth, width, 4);
+        const int seat = static_cast<int>(m.points.size() / 3);
+        // The free length shares the seat's end nodes.
+        Mesh free_length;
+        add_box(free_length, along, 4, 2, depth, 0, 0, lever, width, 4);
+        std::vector<int> number(free_length.points.size() / 3);
+        for (std::size_t i = 0; i < number.size(); ++i) {
+            number[i] = -1;
+            for (std::size_t j = 0; j < static_cast<std::size_t>(seat); ++j)
+                if (std::hypot(m.points[j * 3] - free_length.points[i * 3],
+                               m.points[j * 3 + 1] - free_length.points[i * 3 + 1],
+                               m.points[j * 3 + 2] - free_length.points[i * 3 + 2]) < 1e-9)
+                    number[i] = static_cast<int>(j);
+            if (number[i] >= 0) continue;
+            number[i] = static_cast<int>(m.points.size() / 3);
+            m.points.insert(m.points.end(), free_length.points.begin() + i * 3,
+                            free_length.points.begin() + i * 3 + 3);
+        }
+        for (int n : free_length.tets) m.tets.push_back(number[static_cast<std::size_t>(n)]);
+        const int jaws = static_cast<int>(m.points.size() / 3);
+        add_box(m, 2, 4, 2, 0, 0, -4, depth, width, 4);
+        add_box(m, 2, 4, 2, 0, 0, 4, depth, width, 4);
+        std::vector<int> fixed;
+        for (int i = jaws; i < static_cast<int>(m.points.size() / 3); ++i)
+            if (m.points[i * 3 + 2] < -3.99 || m.points[i * 3 + 2] > 7.99) fixed.push_back(i);
+        std::vector<double> forces(m.points.size(), 0.0);
+        pull(m, forces, {depth + lever, 0, 0}, {depth + lever, width, 4}, {0, 0, -10});
+        ContactCandidateOptions options;
+        options.max_gap_mm = 0.1;
+        return push_on(m, fixed, forces, options);
+    };
+    for (const auto& t : {run(10, 3, 60), run(10, 3, 500)}) {
+        CHECK_MESSAGE(!t.refused(kSqueezeWords), t.result.error);
+        CHECK_MESSAGE(!t.refused(kTipsWords), t.result.error);
+    }
+    const auto wide = run(400, 2, 300);
+    CHECK_MESSAGE(wide.refused(kSqueezeWords), wide.result.error);
+}
+
+TEST_CASE("contact: a stack too large for the tipping check says so") {
+    Mesh m;
+    const int cubes = 60;
+    for (int i = 0; i < cubes; ++i) add_box(m, 1, 1, 1, 0, 0, i, 1, 1, 1);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(found.error.empty());
+    REQUIRE_FALSE(found.springs.empty());
+    std::vector<double> forces(m.points.size(), 0.0);
+    pull(m, forces, {0, 0, cubes}, {1, 1, cubes}, {0, 0, -1});
+    const auto run = [&](std::size_t copies) {
+        std::vector<chudware::sim::ContactSpring> springs;
+        for (const auto& s : found.springs)
+            for (std::size_t i = 0; i < copies; ++i) {
+                springs.push_back(s);
+                springs.back().k /= static_cast<double>(copies);
+                springs.back().area_mm2 /= static_cast<double>(copies);
+            }
+        FeaContactReport report;
+        const auto result = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield,
+            nodes_at_z(m, 0.0), forces, 4, {}, springs, FeaContactOptions{}, report);
+        CHECK_MESSAGE(result.ok, result.error);
+        return report.tipping_unchecked;
+    };
+    CHECK_FALSE(run(1));
+    // 6 rows a cube, 4 columns a pair, 50 million entries.
+    CHECK(run(50000000 / (24 * (cubes - 1) * found.springs.size()) + 1));
+}
+
 TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch") {
     // Nonmatching 32/31-sector surfaces, a cantilevered pin, and a 0.0038-degree
     // off-axis load. The zero-threshold loop alternated two sets at iteration 6

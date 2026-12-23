@@ -2336,6 +2336,11 @@ def _evidence_fields(res: dict) -> dict:
     return {k: res[k] for k in _EVIDENCE_KEYS if res.get(k) is not None}
 
 
+def _solver_warnings(res: dict) -> dict:
+    """Only the engine's warnings, for a reply whose numbers are derived from the solve."""
+    return {"warnings": res["warnings"]} if res.get("warnings") else {}
+
+
 def _setup_fields(ctx: dict, res: dict) -> dict:
     """The resolved setup, and what its numbers say about this result."""
     out: dict = {}
@@ -2836,6 +2841,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "stress_basis": meta.get("stress_basis"),
             "material": mat.get("name", meta.get("material_arg")),
             **_setup_fields(meta, {}),
+            **_solver_warnings(raw),
         }
     )
     sid = _persist_study(
@@ -2855,6 +2861,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
             },
+            **_solver_warnings(raw),
         },
     )
     life["saved_to_study"] = bool(sid)
@@ -7400,7 +7407,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         max_gap_mm to reach the face it moves toward, or model what really holds it:
         bolts, a fixture or a bonded interface. load_path.note carries the diagnosis in both cases and is empty
         exactly when the interface is the load path. Support ends at the edge of the touching
-        faces, so a load past the seat is refused before the solve: the part tips over.
+        faces, so a load past the seat is refused before the solve: the part tips over. The
+        warning tipping_unchecked means the contact was too large for that check: do it by hand.
         force_vector_n is what the lower-numbered component pushes onto the higher one, so
         its direction says WHICH side is in contact. A load that pulls the bodies apart
         leaves nothing holding them: that is refused as a mechanism, not solved.

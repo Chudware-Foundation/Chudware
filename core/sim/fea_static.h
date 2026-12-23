@@ -385,6 +385,8 @@ struct FeaContactReport {
     // the stabilizer only removed the rigid-body nullspace; a large value means the
     // model needs a real tangential fixture.
     double tangential_force_fraction = 0.0;
+    // The statics check for tipping was too large or did not settle, so it refused nothing.
+    bool tipping_unchecked = false;
     std::vector<FeaContactGroup> groups;
 };
 
