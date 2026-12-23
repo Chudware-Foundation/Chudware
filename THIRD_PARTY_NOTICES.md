@@ -231,8 +231,9 @@ On Linux, CalculiX, Git, LibreDWG, ngspice, OpenFOAM, OpenOCD, PrusaSlicer and Q
 official build that setup can install, so Chudware compiles them from the projects' own sources and
 publishes them in its
 [`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1),
-[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2) and
-[`linux-tools-3`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-3)
+[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2),
+[`linux-tools-3`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-3) and
+[`linux-tools-4`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-4)
 releases. They are unofficial builds, not made or endorsed by the original projects. Each one's
 complete source and build scripts are on the same page as its `-source.tar`, and its license texts
 are in its `licenses` folder.
