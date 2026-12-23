@@ -17,6 +17,7 @@ from datetime import date, datetime
 from xml.etree import ElementTree as ET
 
 from .errors import CivilError
+from .schema import refuse_unknown
 
 
 def _result(name, reference, **fields):
@@ -156,6 +157,8 @@ def quantity_takeoff(model, *, ground=None, trench=None, surfaces_volume=None):
     if trench is not None:
         if not isinstance(trench, dict):
             raise CivilError("invalid_input", "trench must be a dict")
+        refuse_unknown(trench, {"bedding_depth_m", "sample_step_m", "side_slope", "side_clearance_m", "width_table",
+                                "outer_diameter_by_material", "paved_polygons"}, "trench")
         bedding = _number(trench.get("bedding_depth_m"), "bedding_depth_m", minimum=0)
         step = _number(trench.get("sample_step_m"), "sample_step_m", positive=True)
         slope = _number(trench.get("side_slope", 0), "side_slope", minimum=0)

@@ -258,11 +258,17 @@ def _exchange(result, tie, row, rho):
             "piping_pressure_kpa": pressure}
 
 
-def _relative(a, b):
+def _relative(a, b, floor=0.0):
     # Symmetric relative error: zero/zero is exactly zero; zero/nonzero is one.
     # This convention avoids infinite JSON percentages and is declared in envelopes.
-    denominator = max(abs(a), abs(b))
+    denominator = max(abs(a), abs(b), floor)
     return abs(a - b) / denominator if denominator else 0.0
+
+
+def _head_error(head, other, elevation):
+    # Relative to the pressure head. Against the elevation datum, 1 % of a site at
+    # 1500 m would be 15 m of head.
+    return _relative(head-elevation, other-elevation, floor=1.0)
 
 
 def _validated(envelope):
@@ -294,7 +300,8 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
         for quantity, units, source, target_value in (
                 (f"head:{tid}", "m", row["head_m"], row["piping_head_m"]),
                 (f"flow:{tid}", "m3/s", applied[tid], row["civil_demand_m3s"])):
-            deviation = _relative(source, target_value) * 100.0
+            deviation = 100.0 * (_head_error(source, target_value, row["elevation_m"]) if units == "m"
+                                 else _relative(source, target_value))
             checks.append(sh.check(quantity, units, source, target_value, deviation, tol_rel * 100.0, deviation <= tol_rel * 100.0))
     if not converged:
         checks.append(sh.check("coupling_converged", "1", 1.0, 0.0, 100.0, tol_rel * 100.0, False))
@@ -314,7 +321,7 @@ def _envelopes(network_id, ties, rows, entries, applied, converged, tol_rel, war
          "FAIL: final tie-in head or exchanged flow does not agree." if converged else
          "FAIL: the coupled iteration did not converge, so no agreement counts as a pass."),
         handoff_id=to_piping["id"], warnings=warnings,
-        advisories=[{"name": "relative_error_definition", "detail": "abs(a-b)/max(abs(a),abs(b)); zero/zero=0"},
+        advisories=[{"name": "relative_error_definition", "detail": "abs(a-b)/max(abs(a),abs(b)); zero/zero=0; heads are measured above the tie-in elevation, with at least 1 m as the base"},
                     {"name": "iteration_stability", "detail": {"converged": converged}}]))
     return {"handoff_civil_to_piping": to_piping, "handoff_piping_to_civil": to_civil, "verify": verify}
 
@@ -351,7 +358,7 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
     ties = _ties(model, network_id, piping_inputs.get("tie_in_ids") if isinstance(piping_inputs, dict) else None)
     entries, rho, assumptions = _inputs(piping_inputs, ties)
     assumptions += ["Steady incompressible coupling; civil base junction demands are preserved and plant exchanges are additive.",
-                    "Relative deviations use abs(a-b)/max(abs(a),abs(b)); zero/zero=0."]
+                    "Relative deviations use abs(a-b)/max(abs(a),abs(b)); zero/zero=0. Heads are compared above the tie-in elevation, with at least 1 m as the base."]
     base_demands = {t["civil_node"]: _number(_junction(network, t["civil_node"]).get("demand_m3s", 0.0), "junction.demand_m3s") for t in ties}
     if any(_junction(network, t["civil_node"]).get("pattern") is not None for t in ties):
         raise CivilError("unsupported_tie_in_pattern", "Tie-in junction demand must be unpatterned so imposed exchange remains unscaled")
@@ -388,10 +395,10 @@ def couple(model: dict, network_id: str, piping_solver: Callable, *, piping_inpu
                     raise
                 raise CivilError("piping_solver_failed", exc.hint, solver_reason=exc.reason) from exc
             rows[tid]["civil_flow_m3s"] = applied[tid] if tie["direction"] == "supply" else -applied[tid]
-        head_change = max(_relative(rows[t]["head_m"], previous[t]["head_m"]) for t in rows) if previous is not None else None
+        head_change = max(_head_error(rows[t]["head_m"], previous[t]["head_m"], rows[t]["elevation_m"]) for t in rows) if previous is not None else None
         flow_change = max(_relative(rows[t]["flow_m3s"], previous[t]["flow_m3s"]) for t in rows) if previous is not None else None
         exchange_error = max(_relative(applied[t], rows[t]["civil_demand_m3s"]) for t in rows)
-        head_error = max(_relative(rows[t]["head_m"], rows[t]["piping_head_m"]) for t in rows)
+        head_error = max(_head_error(rows[t]["head_m"], rows[t]["piping_head_m"], rows[t]["elevation_m"]) for t in rows)
         history.append({"iteration": iteration, "head_change_rel": head_change, "flow_change_rel": flow_change,
                         "flow_exchange_residual_rel": exchange_error, "head_agreement_rel": head_error,
                         "tie_ins": deepcopy(rows)})

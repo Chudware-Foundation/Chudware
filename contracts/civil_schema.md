@@ -320,3 +320,30 @@ Optional fields below are additive; absent means the stated default.
   returns ordinates at `dt_s` plus the peak, so `t_s` need not be uniform.
 - **`volume_to_elevation`** is the earthwork to grade the surface to the elevation: ground above it
   is `cut_m3`, below it `fill_m3`. The signs used to be the other way round.
+
+## Amendment 2026-12-22: unknown inputs, reach cover, wall checks and supports (append-only)
+
+- **Unknown fields** in network elements and `options`, catchments, storms, Tc segments, culverts,
+  outlets, trench options and the buried, thrust and support inputs are refused with
+  `unknown_input`, which lists `unknown` and `allowed`. Always accepted: `id`, `name`, `x`, `y`,
+  `z`, `description`, `desc`, `notes`, `note`, `tag`, `source`, `provenance`, and names that start
+  with `_`, `swmm_` or `epanet_`.
+- **Buried pipe:** with a conduit and a surface, cover is sampled along the whole reach and the
+  checks run at the least and greatest cover. `checks` holds the worst row of each kind with its
+  `cover_m` and `location`; `other_cover` holds the second set. `station_fraction` selects one
+  station instead. New rows `wall_compression` and `wall_strain`, or `ring_bending_stress` for
+  ductile iron (`laying_condition` 1-5), are null without their inputs. `ring_buckling` includes
+  `deflection_reduction`. `ring_stiffness_kpa` (EI/r3) must agree with `ring_ei_kn_m`, otherwise
+  `inconsistent_ring_stiffness`.
+- **Thrust** from a stored water result uses the highest head of all timesteps;
+  `pressure_source` has `timestep` and `t_s`.
+- **Supports** have `reaction_continuous_n` and `continuous_beam_stress_mpa`. With
+  `condition: "continuous"`, `reaction_n` is the exact reaction of the level continuous beam and
+  spans are placed so that its exact moment meets the stress budget.
+- **Water:** `velocity_ms` is null for links without a bore (pumps). New rows
+  `normal_working_pressure` (`water_normal_min_pressure_m`) and, for PDA, `demand_delivered`.
+  `fire_flow` has `pass: null` when no `flow_m3s` was given.
+- **Gravity:** `maximum_depth_ratio` is null for a conduit without flow. Cover is measured to the
+  outside top when `outer_diameter_m` is given. `design_sizes` never proposes a pipe smaller than
+  the largest one entering its upstream node.
+- **Tie-in coupling** compares heads above the tie-in elevation, with at least 1 m as the base.

@@ -19,6 +19,9 @@ Site = Union[str, dict, None]
 _HEAD_TO_KPA = 9.80665  # rho=1000 kg/m3, g=9.80665 m/s2
 
 
+_STORM_KEYS = {"kind", "depth_mm", "duration_s", "dt_s", "idf", "idf_table", "return_period_yr", "intensity_mm_h"}
+
+
 def _context(site: Site, doc_id: Optional[str]) -> tuple[dict, Optional[str]]:
     doc = cc.target_doc(doc_id)
     return cc.resolve_site(site, doc), doc
@@ -55,7 +58,7 @@ def _water_summary(result: dict, network: dict) -> dict:
                  for step in result["timesteps"] for nid, node in step["nodes"].items()
                  if nid in junctions]
     velocities = [(lid, link["velocity_ms"], step["t_s"])
-                  for step in result["timesteps"] for lid, link in step["links"].items()]
+                  for step in result["timesteps"] for lid, link in step["links"].items() if link["velocity_ms"] is not None]
     return {**_extrema(pressures, velocities, result["checks"]),
             "hydraulic_instants": len(result["timesteps"]),
             "pressure_basis": "Junction gauge pressure; fixed-head reservoirs are excluded."}
@@ -84,6 +87,8 @@ def _tc(catchment: dict) -> dict:
 def _rational(catchment: dict, storm: dict, *, c=None, area_m2=None, tc_s=None) -> dict:
     if not isinstance(storm, dict):
         raise CivilError("storm_required", "Supply intensity_mm_h or an IDF table and return_period_yr.")
+    schema.refuse_unknown(catchment, hydrology.CATCHMENT_KEYS, "catchment")
+    schema.refuse_unknown(storm, _STORM_KEYS | {"durations_s", "return_periods_yr", "intensities_mm_h"}, "storm")
     concentration = {"warnings": [], "assumptions": []}
     intensity = storm.get("intensity_mm_h")
     idf_result = None
@@ -118,6 +123,7 @@ def _storm(storm: Any, dt_s: float) -> dict:
         raise CivilError("storm_required", "Supply t_s/depth_mm hyetograph or a design-storm specification.")
     if "t_s" in spec:
         return spec
+    schema.refuse_unknown(spec, _STORM_KEYS, "storm")
     idf = spec.get("idf")
     if idf is None and spec.get("idf_table") is not None:
         table = spec["idf_table"]
@@ -165,7 +171,8 @@ def register_civil_hydro_tools(mcp) -> None:
         UNITS: SI flow m3/s, residual head m; summary pressure kPa, velocity m/s.
         Omitting flow_m3s bisects to the limiting junction's residual boundary, using site criteria.
         Persists full fire_flow results in civil_site; baseline demands are not edited.
-        Returns available flow, limiting node, residual pressures, pass and compact hydraulics;
+        Returns available flow, limiting node, residual pressures and compact hydraulics; pass is
+        null when flow_m3s is omitted, because no needed fire flow was given to compare with;
         detail=True includes all hydraulic node/link tables; failed checks precede passes,
         without severity ranking within either group.
         Refuses non-junction targets, invalid withdrawal/residual, nonconvergence or no finite limit.

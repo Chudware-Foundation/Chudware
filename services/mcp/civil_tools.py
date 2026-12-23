@@ -707,7 +707,7 @@ def register_civil_tools(mcp):
             doc = cc.target_doc(doc_id)
             entry = cc.resolve_site(site, doc)
             ground = terrain.surface_sampler(schema.find(entry["model"], "surfaces", surface_id)) if surface_id else None
-            volumes = []
+            volumes, counted = [], []
             for key, run in (entry.get("results", {}).get("earthwork") or {}).items():
                 if not isinstance(run, dict):
                     continue
@@ -718,7 +718,11 @@ def register_civil_tools(mcp):
                     volume = {**volume, "cut_m3": volume["total_cut_m3"], "fill_m3": volume["total_fill_m3"]}
                 if "cut_m3" in volume and "fill_m3" in volume:
                     volumes.append(volume)
+                    counted.append(key)
             result = planning.quantity_takeoff(entry["model"], ground=ground, trench=cc.as_obj(trench), surfaces_volume=volumes)
+            if len(counted) > 1:
+                result["warnings"].append(f"Earthwork from {len(counted)} stored analyses is listed and would all be priced ({', '.join(counted)}). "
+                                          "If two of them measure the same ground, keep one.")
             cc.store_result(entry, "qto", result)
             return _finish(result, entry=entry, doc_id=doc, next_actions=("civil_cost_estimate", "civil_export"))
         return cc.run_tool(body)
@@ -740,6 +744,7 @@ def register_civil_tools(mcp):
             qto = entry.get("results", {}).get("qto")
             if qto is None:
                 raise CivilError("no_qto", "Run civil_quantities for this site first")
+            cc.require_current(qto, "qto")
             result = planning.cost_estimate(qto, cc.as_obj(price_book), contingency_pct=contingency_pct,
                                             escalation=cc.as_obj(escalation))
             cc.store_result(entry, "cost", result)

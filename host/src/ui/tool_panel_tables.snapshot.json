@@ -1613,7 +1613,7 @@
    "prompt_note": "kind=profile|design_vs_existing|sight_distance|sections|earthwork; ground kinds need surface_id, sections/earthwork also a template, sight_distance the real design_speed_kmh. Sections/earthwork persist under earthwork for civil_quantities."
   },
   "civil_buried_pipe_check": {
-   "prompt_note": "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed. Buckling uses the load computed here; applied_pressure_kpa is only FURTHER external pressure; conduit/network/surface ids sample cover at ONE station. Next: civil_fea_handoff source='buried'."
+   "prompt_note": "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed. Buckling uses the load computed here; applied_pressure_kpa is only FURTHER external pressure; conduit/network/surface ids check the whole reach unless station_fraction is given. Wall checks need wall_m, modulus_gpa and allowables. Next: civil_fea_handoff source='buried'."
   },
   "civil_cost_estimate": {
    "prompt_note": "Prices the stored qto (no_qto -> run civil_quantities) with a USER price_book of unit/unit_price/currency/source/date; never invent rates — unpriced items are listed, not zeroed."
@@ -1634,7 +1634,7 @@
    "prompt_note": "Builds a civil_to_fea envelope from stored source='thrust'|'buried' results (kN/kPa -> N/Pa) — it never solves. Pass target_doc_id and face_selector to bind the load, then run run_fea_static."
   },
   "civil_fire_flow": {
-   "prompt_note": "Give flow_m3s (m³/s) to test a required withdrawal at junction node_id, or omit it to find the residual-limited available flow; initial-state only — it does not prove fire-duration storage."
+   "prompt_note": "Give flow_m3s (m³/s) to test a required withdrawal at junction node_id, or omit it to find the residual-limited available flow (pass null: compare it with the required flow); initial-state only — it does not prove fire-duration storage."
   },
   "civil_grade_pad": {
    "prompt_note": "cut_slope/fill_slope are positive H:V ratios (2 = 2H:1V), pad_elevation m; creates a distinct graded surface (graded_surface_id must differ from surface_id) and stores cut/fill earthwork. Recheck cover/drainage on the graded surface afterwards."
@@ -1658,7 +1658,7 @@
    "prompt_note": "Stateless (nothing persisted): kind=normal_depth (n, slope)|critical_depth|standard_step (length_m, control_depth_m)|hydraulic_jump (y1_m)|capacity; shape={shape: circular|rectangular|trapezoidal, diameter|width|height, side_slope}, SI m and m³/s."
   },
   "civil_pipe_supports": {
-   "prompt_note": "Support spacing on a piping model (paths mm): supply elastic_modulus_gpa, allowable_stress_mpa (available bending budget at temperature) and pipe_density_kg_m3 — none inferred from a material name. Tributary screening, not ASME acceptance; verify with run_fea_static."
+   "prompt_note": "Support spacing on a piping model (paths mm): supply elastic_modulus_gpa, allowable_stress_mpa (available bending budget at temperature) and pipe_density_kg_m3 — none inferred from a material name. Size supports for the larger of reaction_n and reaction_continuous_n. Not ASME acceptance; verify with run_fea_static."
   },
   "civil_piping_couple": {
    "prompt_note": "Fixed-point couple of a civil water network_id with a real plant piping solve at tie-ins (civil m/m³/s, plant mm, kPa, m³/h); needs steady DDA and liquid piping. Check converged AND per-tie agreement within tol_rel; re-couple after editing either side."
@@ -1688,7 +1688,7 @@
    "prompt_note": "Build/update a TIN from EXACTLY ONE of points (XYZ m, optional breaklines/boundary) or dem_path (ESRI ASCII, dem_stride subsamples); clears stored results. Next: civil_surface_analyze or civil_grade_pad."
   },
   "civil_thrust_restraint": {
-   "prompt_note": "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads a stored civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction (global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
+   "prompt_note": "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads the highest stored civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction (global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
   },
   "civil_water_solve": {
    "prompt_note": "Solve a pressurized water network by network_id (head m, summary kPa); check convergence/residuals before reading the failing-first check rows. The stored heads feed civil_thrust_restraint; pass doc_id to persist them."

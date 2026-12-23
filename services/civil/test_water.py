@@ -325,7 +325,7 @@ def test_fire_flow_bisection_system_limiting_node_not_withdrawal_node():
     assert result["minimum_pressure_m"] == pytest.approx(20, abs=1e-5)
     assert result["limiting_node_id"] == "K"
     assert result["residual_pressures_m"]["T"] > 20
-    assert result["pass"]
+    assert result["pass"] is None  # no needed flow was given to compare with
     assert net == untouched
     _continuity(net, result["hydraulics"]["timesteps"][0])
     fixed = water.fire_flow(net, "T", expected*1.1, residual_min_m=20)
@@ -450,6 +450,33 @@ def test_a_solution_that_did_not_converge_passes_nothing():
     result = water.solve(net)
     assert result["converged"] is False and result["checks"]
     assert all(row["pass"] is None and "did not converge" in row["note"] for row in result["checks"])
+
+
+def test_normal_working_pressure_is_a_separate_row_and_not_a_fire_limit():
+    # Ten States Water Works (2018) 8.2.1 as cited by the criteria profile: 20 psi always, 35 psi normally.
+    net = _single(flow=0)
+    net["reservoirs"][0]["head"] = 2+20
+    rows = {row["check"]: row for row in water.solve(net)["checks"]}
+    assert rows["minimum_pressure"]["pass"] and not rows["normal_working_pressure"]["pass"]
+    assert rows["normal_working_pressure"]["limit"] == pytest.approx(35*6894.757293168/9806.65)
+    assert "normal_working_pressure" not in {row["check"] for row in water.fire_flow(net, "J", .001)["hydraulics"]["checks"]}
+
+
+def test_undelivered_pressure_dependent_demand_fails_a_check():
+    net = _single(flow=.01)
+    net["reservoirs"][0]["head"] = 2+10
+    net["options"].update(demand_model="PDA", p_min_m=0, p_req_m=20)
+    row, = [row for row in water.solve(net)["checks"] if row["check"] == "demand_delivered"]
+    assert row["pass"] is False and row["value"] < row["limit"] == .01
+
+
+@pytest.mark.parametrize("collection,key", [("junctions", "demand"), ("pipes", "minorloss"), ("options", "max_iterations")])
+def test_a_misspelt_network_field_is_refused_by_name(collection, key):
+    net = _single()
+    (net["options"] if collection == "options" else net[collection][0])[key] = 1
+    with pytest.raises(CivilError) as error:
+        water.solve(net)
+    assert error.value.reason == "unknown_input" and key in str(error.value.hint)
 
 
 @pytest.mark.parametrize("formula,roughness", [("H-W", 130), ("D-W", 1e-4)])

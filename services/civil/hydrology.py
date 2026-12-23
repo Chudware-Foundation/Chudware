@@ -21,11 +21,17 @@ from pathlib import Path
 import numpy as np
 
 from .errors import CivilError
+from .schema import refuse_unknown
 
 _G = 9.80665
 _TR55 = "USDA SCS TR-55, Urban Hydrology for Small Watersheds (1986), chapters 2–3"
 _NEH16 = "USDA NRCS NEH Part 630, Chapter 16 (March 2007), Table 16-1, Appendix 16A, eqs. 16-1/16-2; https://hydrocad.net/neh/630ch16.pdf"
 _UH_STEP_TC = 0.133  # longest unit hydrograph duration as a fraction of Tc, NEH 630 ch. 16
+CATCHMENT_KEYS = {"outlet", "area_m2", "runoff_coeff", "cn", "imperv_pct", "polygon", "tc_s", "tc_segments",
+                  "ia_ratio", "peak_rate_factor", "paved"}
+_OUTLET_KEYS = {"rating_curve": {"stage_discharge"}, "orifice": {"cd", "diameter_m", "invert_m"},
+                "weir": {"cd", "crest_m", "shape", "width_m", "angle_deg"},
+                "riser": {"cd", "orifice_cd", "diameter_m", "crest_m"}}
 _PFDS = "NOAA Atlas 14, Precipitation Frequency Data Server; https://hdsc.nws.noaa.gov/pfds/"
 _PULS = "USACE HEC-HMS Technical Reference Manual, Modified Puls (storage-indication / trapezoidal continuity)"
 
@@ -271,6 +277,10 @@ def scs_runoff_depth(p_mm, cn, ia_ratio=0.2):
         raise CivilError("invalid_initial_abstraction_ratio")
     runoff, storage, ia = _cn_depth(p, cn, ratio)
     warnings = [] if ratio == 0.2 else ["nonstandard_initial_abstraction_ratio_requires_consistent_cn_calibration"]
+    if cn < 40:
+        warnings.append(f"CN {cn:g} is below 40: TR-55 chapter 2 says to use another procedure.")
+    if 0 < p and runoff < 12.7:
+        warnings.append(f"Runoff of {runoff:.3g} mm is below 0.5 in (12.7 mm), where TR-55 chapter 2 says the curve-number method is less accurate; check it with another procedure.")
     return _result("NRCS curve-number runoff", _TR55, runoff_mm=runoff, storage_mm=storage,
                    initial_abstraction_mm=ia, ia_ratio=ratio, warnings=warnings,
                    assumptions=["Event cumulative rainfall, uniform CN and antecedent moisture represented by the supplied CN; no baseflow."])
@@ -331,6 +341,7 @@ def time_of_concentration(segments):
     for segment in segments:
         if not isinstance(segment, dict):
             raise CivilError("invalid_tc_segments")
+        refuse_unknown(segment, {"type", "length", "length_m", "slope", "n", "p2_mm", "paved", "area_m2", "wetted_perimeter_m"}, "tc segment")
         length = segment.get("length_m", segment.get("length"))
         kind = segment.get("type")
         if kind == "sheet":
@@ -477,6 +488,7 @@ def runoff_hydrograph(catchment, storm, dt_s):
     """
     if not isinstance(catchment, dict) or not isinstance(storm, dict):
         raise CivilError("invalid_runoff_input")
+    refuse_unknown(catchment, CATCHMENT_KEYS, "catchment")
     dt = _number(dt_s, "dt_s", positive=True)
     t = _vector(storm.get("t_s"), "t_s", nonnegative=True)
     rainfall = _vector(storm.get("depth_mm"), "depth_mm", nonnegative=True)
@@ -501,6 +513,8 @@ def runoff_hydrograph(catchment, storm, dt_s):
         warnings.append(f"PEAK FLOW MAY BE TOO LOW by up to {low} % for this time of concentration ({tc / 60:.3g} min): the SCS storm "
                         "table has only one value per 30 min. For a design flow use the TR-55 graphical method, or give rainfall "
                         f"at steps of {0.25 * tc / 60:.3g} min or less (storm_kind idf_alternating_block).")
+        if cn_result["initial_abstraction_mm"] > 0.35 * float(rainfall.sum()):
+            assumptions.append("Initial abstraction is over 35 % of the rain. Near 50 % these peaks run up to 40 % above the TR-55 graphical method.")
     if dt > 0.25 * tc and not published:
         warnings.append(f"The rainfall step of {dt / 60:.3g} min is too long for a time of concentration of {tc / 60:.3g} min: short bursts "
                         "are averaged out and the peak flow is too low (by up to about 35 % when the step equals Tc, and more beyond that). "
@@ -559,6 +573,8 @@ def _prepare_outlet(outlet, stage_bounds):
     if not isinstance(outlet, dict):
         raise CivilError("invalid_outlet")
     kind = outlet.get("type")
+    if isinstance(kind, str) and kind in _OUTLET_KEYS:
+        refuse_unknown(outlet, _OUTLET_KEYS[kind] | {"type", "tailwater_m"}, f"{kind} outlet")
     if kind == "rating_curve":
         stages, flows = _curve(outlet.get("stage_discharge"), "stage_discharge")
         if stages[0] > stage_bounds[0] or stages[-1] < stage_bounds[1]:
@@ -645,6 +661,32 @@ def outlet_flow(outlet, stage_m):
                    flow_m3s=function(stage), stage_m=stage, assumptions=[assumption])
 
 
+def _route(times, inflow, initial, stages, storage, discharge):
+    from scipy.optimize import brentq
+    stage, volumes, outflow = [initial], [storage(initial)], [discharge(initial)]
+    for i in range(1, len(times)):
+        step = float(times[i] - times[i - 1])
+        target = volumes[-1] + step / 2 * (inflow[i - 1] + inflow[i] - outflow[-1])
+        def indication(z):
+            return storage(z) + step * discharge(z) / 2
+        lower, upper = indication(float(stages[0])), indication(float(stages[-1]))
+        tolerance = 1e-10 * max(1, abs(target), abs(lower))
+        if target < lower - tolerance:
+            raise CivilError("routing_timestep_too_large", "Storage would fall below table; reduce dt_s or extend physical lower-stage data", t_s=float(times[i]))
+        if target > upper + tolerance:
+            raise CivilError("stage_storage_exceeded", "Extend stage-storage and supply an explicit spillway if appropriate", t_s=float(times[i]))
+        if abs(target - lower) <= tolerance:
+            next_stage = float(stages[0])
+        elif abs(target - upper) <= tolerance:
+            next_stage = float(stages[-1])
+        else:
+            next_stage = brentq(lambda z: indication(z) - target, float(stages[0]), float(stages[-1]), xtol=1e-12, rtol=1e-12)
+        stage.append(next_stage)
+        volumes.append(storage(next_stage))
+        outflow.append(discharge(next_stage))
+    return stage, volumes, outflow
+
+
 def modified_puls(inflow_hydrograph, stage_storage, outlets, initial_stage, dt_s):
     """Storage-indication routing: S2+dt O2/2=S1+dt(I1+I2-O1)/2.
 
@@ -654,8 +696,8 @@ def modified_puls(inflow_hydrograph, stage_storage, outlets, initial_stage, dt_s
     Piecewise-linear inflow knots are retained in addition to dt_s grid points
     so interpolation does not discard storm volume. Each actual interval is no
     longer than dt_s. No extrapolation of stage-storage and no hidden spillway.
+    The routing is repeated at half the step; a warning gives both peaks if they differ.
     """
-    from scipy.optimize import brentq
     dt = _number(dt_s, "dt_s", positive=True)
     if not isinstance(inflow_hydrograph, dict):
         raise CivilError("invalid_hydrograph")
@@ -684,27 +726,9 @@ def modified_puls(inflow_hydrograph, stage_storage, outlets, initial_stage, dt_s
     times = np.unique(np.r_[grid, source_t])
     times = times[times <= source_t[-1]]
     inflow = np.interp(times, source_t, source_q)
-    stage, volumes, outflow = [initial], [storage(initial)], [discharge(initial)]
-    for i in range(1, len(times)):
-        step = float(times[i] - times[i - 1])
-        target = volumes[-1] + step / 2 * (inflow[i - 1] + inflow[i] - outflow[-1])
-        def indication(z):
-            return storage(z) + step * discharge(z) / 2
-        lower, upper = indication(float(stages[0])), indication(float(stages[-1]))
-        tolerance = 1e-10 * max(1, abs(target), abs(lower))
-        if target < lower - tolerance:
-            raise CivilError("routing_timestep_too_large", "Storage would fall below table; reduce dt_s or extend physical lower-stage data", t_s=float(times[i]))
-        if target > upper + tolerance:
-            raise CivilError("stage_storage_exceeded", "Extend stage-storage and supply an explicit spillway if appropriate", t_s=float(times[i]))
-        if abs(target - lower) <= tolerance:
-            next_stage = float(stages[0])
-        elif abs(target - upper) <= tolerance:
-            next_stage = float(stages[-1])
-        else:
-            next_stage = brentq(lambda z: indication(z) - target, float(stages[0]), float(stages[-1]), xtol=1e-12, rtol=1e-12)
-        stage.append(next_stage)
-        volumes.append(storage(next_stage))
-        outflow.append(discharge(next_stage))
+    stage, volumes, outflow = _route(times, inflow, initial, stages, storage, discharge)
+    halves = np.unique(np.r_[times, (times[1:] + times[:-1]) / 2])
+    fine_stage, _, fine_outflow = _route(halves, np.interp(halves, source_t, source_q), initial, stages, storage, discharge)
     volume_in = float(np.trapezoid(inflow, times))
     volume_out = float(np.trapezoid(outflow, times))
     balance = volumes[0] + volume_in - volumes[-1] - volume_out
@@ -712,12 +736,17 @@ def modified_puls(inflow_hydrograph, stage_storage, outlets, initial_stage, dt_s
     balance_pct = 100 * balance / denominator if denominator else 0.0
     peak_in, peak_out = float(inflow.max()), max(outflow)
     warnings = []
+    if abs(max(fine_outflow) - peak_out) > 0.01 * max(peak_out, 1e-12) or abs(max(fine_stage) - max(stage)) > 0.01:
+        warnings.append(f"Results depend on the time step: at half of dt_s the peak outflow is {max(fine_outflow):.4g} m3/s instead of {peak_out:.4g}, "
+                        f"and the highest stage {max(fine_stage):.3f} m instead of {max(stage):.3f} m. Use a smaller dt_s.")
+    if len(outflow) > 1 and outflow[-1] >= peak_out and outflow[-1] > outflow[-2]:
+        warnings.append("Outflow is still rising when the inflow hydrograph ends, so the peak outflow and stage are not reached. Extend the hydrograph with zero inflow.")
     if abs(balance_pct) > 0.5:
         warnings.append("routing_mass_balance_exceeds_0_5_pct")
     if outflow[0] > 0:
         warnings.append("initial_storage_release_contributes_to_outflow")
     assumptions += ["Level pool; stage-storage is piecewise linear; outlet ratings are time invariant; no seepage, evaporation or unlisted spillway.",
-                    "Trapezoidal continuity on a grid retaining all original inflow knots; ending storage is included in mass balance."]
+                    "Trapezoidal continuity on a grid retaining all original inflow knots; ending storage is included in mass balance. The balance closes by construction, so it does not show that dt_s is small enough."]
     return _result("Modified Puls level-pool routing", _PULS,
                    inflow_hydrograph={"t_s": times.tolist(), "q_m3s": inflow.tolist()},
                    outflow_hydrograph={"t_s": times.tolist(), "q_m3s": outflow},

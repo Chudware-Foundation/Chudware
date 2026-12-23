@@ -174,7 +174,7 @@ def persist(doc_id: Optional[str], entry: dict) -> dict:
 
 
 # Raised when a fix changes what a stored result's numbers or verdicts mean.
-RESULT_REVISION = 2
+RESULT_REVISION = 3
 
 
 def require_current(result: dict, key: str) -> dict:
@@ -222,6 +222,8 @@ def run_tool(fn: Callable[[], dict]) -> str:
         return dumps(err("bad_argument", hint=str(exc)))
     except OSError as exc:
         return dumps(err("io_error", hint=str(exc)))
+    except (LookupError, AttributeError, ArithmeticError) as exc:
+        return dumps(err("civil_internal_error", hint=f"{type(exc).__name__}: {exc}"))
     return dumps(out)
 
 

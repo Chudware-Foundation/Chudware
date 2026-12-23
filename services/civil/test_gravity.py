@@ -399,3 +399,39 @@ def test_design_applies_the_large_sewer_velocity():
     with pytest.raises(CivilError) as error:
         gravity.design_sizes(_network(q=.3, slope=slope), available_diameters=[1.2192])
     assert error.value.reason == "design_no_feasible_size"
+
+
+def test_misspelt_gravity_field_is_refused_and_import_fields_are_not():
+    network = _network()
+    network["nodes"][0]["swmm_ponded_area_m2"] = 0
+    network["nodes"][0]["notes"] = "survey 12"
+    assert gravity.analyze(network)["ok"]
+    network["nodes"][0]["inflow"] = .5
+    with pytest.raises(CivilError) as error:
+        gravity.analyze(network)
+    assert error.value.reason == "unknown_input" and "inflow" in error.value.hint
+
+
+def test_no_flow_is_not_a_depth_pass():
+    row, = _rows(gravity.analyze(_network(q=0)), "maximum_depth_ratio")
+    assert row["pass"] is None and "no flow" in row["note"]
+
+
+def test_cover_is_measured_to_the_outside_of_the_wall():
+    network = _network()
+    inside, = _rows(gravity.analyze(network), "minimum_cover")
+    network["conduits"][0]["outer_diameter_m"] = network["conduits"][0]["diameter"]+.1
+    outside, = _rows(gravity.analyze(network), "minimum_cover")
+    assert outside["value"] == pytest.approx(inside["value"]-.05)
+
+
+def test_design_never_reduces_the_pipe_downstream():
+    # The steep second reach would carry the flow in a smaller pipe.
+    network = {"id": "g", "kind": "storm", "nodes": [
+        {"id": "A", "type": "manhole", "x": 0, "y": 0, "rim": 14, "invert": 10, "inflow_m3s": .05},
+        {"id": "B", "type": "manhole", "x": 100, "y": 0, "rim": 14, "invert": 9.5},
+        {"id": "C", "type": "outfall", "x": 200, "y": 0, "rim": 9, "invert": 6.5}],
+        "conduits": [{"id": "P2", "from": "B", "to": "C", "shape": "circular", "diameter": 1, "n": .013},
+                     {"id": "P1", "from": "A", "to": "B", "shape": "circular", "diameter": 1, "n": .013}]}
+    sizes = gravity.design_sizes(network, available_diameters=[.2, .25, .3, .375])["sizes"]
+    assert sizes["P1"]["diameter_m"] == .3 and sizes["P2"]["diameter_m"] == .3

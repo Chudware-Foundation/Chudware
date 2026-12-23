@@ -117,7 +117,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "civil_fire_flow": {
         "prompt_note": (
             "Give flow_m3s (m³/s) to test a required withdrawal at junction node_id, or omit it to "
-            "find the residual-limited available flow; initial-state only — it does not prove "
+            "find the residual-limited available flow (pass null: compare it with the required flow); initial-state only — it does not prove "
             "fire-duration storage."
         ),
     },
@@ -170,13 +170,14 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "inputs={cover_m, od_m, gamma_kn_m3, wheel/contact loads, ring stiffness/EI, E' or "
             "soil_class, groundwater, ...} in m/kPa/kN — no truck or soil values are assumed. Buckling "
             "uses the load computed here; applied_pressure_kpa is only FURTHER external pressure; "
-            "conduit/network/surface ids sample cover at ONE station. Next: civil_fea_handoff "
+            "conduit/network/surface ids check the whole reach unless station_fraction is given. Wall checks need "
+            "wall_m, modulus_gpa and allowables. Next: civil_fea_handoff "
             "source='buried'."
         ),
     },
     "civil_thrust_restraint": {
         "prompt_note": (
-            "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads a stored "
+            "Fitting thrust in kPa/m/kN (angle_deg degrees) over outside_diameter_m, never the bore; omitted pressure_kpa reads the highest stored "
             "civil_water_solve head at node_id — not surge/test pressure. Give fitting.direction "
             "(global unit XYZ) if a thrust FEA handoff follows; bearing_kpa needs fitting.block geometry."
         ),
@@ -185,7 +186,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Support spacing on a piping model (paths mm): supply elastic_modulus_gpa, "
             "allowable_stress_mpa (available bending budget at temperature) and pipe_density_kg_m3 — "
-            "none inferred from a material name. Tributary screening, not ASME acceptance; verify "
+            "none inferred from a material name. Size supports for the larger of reaction_n and reaction_continuous_n. Not ASME acceptance; verify "
             "with run_fea_static."
         ),
     },

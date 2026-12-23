@@ -53,6 +53,68 @@ def _combined(method, parts, **fields):
             **parts}
 
 
+_BURIED_INPUTS = {
+    "cover_m", "od_m", "diameter_m", "station_fraction", "gamma_kn_m3", "trench_width_m", "ku_prime", "marston_load",
+    "wheel_load_kn", "contact_w_m", "contact_l_m", "impact_factor", "distribution", "lldf",
+    "ring_stiffness_kpa", "ring_ei_kn_m", "e_prime_kpa", "soil_class", "compaction", "saturated", "method",
+    "deflection_lag_factor", "bedding_constant", "time_lag_factor", "design_factor", "material", "criteria",
+    "gw_depth_m", "hw_m", "vacuum_kpa", "applied_pressure_kpa", "gamma_water_kn_m3", "buckling_fs",
+    "wall_m", "modulus_gpa", "wall_area_mm2_per_mm", "allowable_wall_stress_mpa", "allowable_strain_pct",
+    "internal_pressure_kpa", "laying_condition",
+    "empty_weight_kn_m", "gamma_dry_kn_m3", "gamma_sat_kn_m3", "fs_required"}
+_RESTRAINED = {"od_m", "cover_m", "gamma_kn_m3", "pipe_weight_kn_m", "contents_weight_kn_m", "cohesion_kpa",
+               "friction_angle_rad", "adhesion_factor", "friction_angle_factor", "bearing_reduction_factor", "fs",
+               "polyethylene_encased"}
+_AXLE_GAUGE_M = 1.829  # AASHTO design truck: 6 ft between the wheel lines of one axle.
+
+
+def _ring_agreement(stiffness, ei, diameter):
+    """ring_stiffness_kpa is EI/r3; the pipe-stiffness test value F/dy is 6.7 times that."""
+    implied = _number(ei, "ring_ei_kn_m", positive=True)/(_number(diameter, "diameter_m", positive=True)/2)**3
+    if not 0.75 <= _number(stiffness, "ring_stiffness_kpa")/implied <= 1.33:
+        raise CivilError("inconsistent_ring_stiffness",
+                         f"ring_stiffness_kpa is EI/r^3, and ring_ei_kn_m with this diameter gives {implied:.4g} kPa. "
+                         "A parallel-plate pipe stiffness (F/dy, e.g. PS 46 psi) is 6.7 times EI/r^3: divide it by 6.7.",
+                         ring_stiffness_kpa=stiffness, implied_ring_stiffness_kpa=implied)
+
+
+def _cover_range(sampler, points, lengths, total, z1, z2, crown_offset):
+    """Smallest and largest cover over the plan length, sampled every metre or 1/500 of the reach."""
+    step = max(1.0, total/500)
+    rows, missing, travelled = [], False, 0.0
+    for a, b, length in zip(points, points[1:], lengths):
+        count = max(1, math.ceil(length/step))
+        for i in range(count+1):
+            f = i/count
+            fraction = (travelled+f*length)/total
+            ground = sampler(a[0]+f*(b[0]-a[0]), a[1]+f*(b[1]-a[1]))
+            if ground is None:
+                missing = True
+            else:
+                rows.append((ground-(z1+fraction*(z2-z1)+crown_offset), fraction))
+        travelled += length
+    low, high = min(rows), max(rows)
+    return {"cover_min_m": low[0], "cover_min_station_fraction": low[1], "cover_max_m": high[0],
+            "cover_max_station_fraction": high[1], "reach_fully_sampled": not missing}
+
+
+def _governing(results):
+    """One row per check: a failure first, then not checked, then the pass closest to its limit."""
+    def severity(item):
+        row = item[0]
+        if row["pass"] is not True:
+            return (0 if row["pass"] is False else 1, 0.0)
+        if row["value"] is None or not row["limit"]:
+            return (3, 0.0)
+        ratio = row["value"]/row["limit"]
+        return (2, ratio if row["check"] == "flotation" else -ratio)
+    rows = {}
+    for result, label in results:
+        for row in result["checks"]:
+            rows.setdefault(row["check"], []).append(({**row, "cover_m": result["cover_m"], "location": label}, label))
+    return [min(group, key=severity)[0] for group in rows.values()]
+
+
 def _conduit_cover(model, inputs, conduit_id, network_id, surface_id):
     if not all((conduit_id, network_id, surface_id)):
         raise CivilError("cover_references_required", "Supply conduit_id, network_id and surface_id together")
@@ -69,7 +131,7 @@ def _conduit_cover(model, inputs, conduit_id, network_id, surface_id):
     total = sum(lengths)
     if total <= 0:
         raise CivilError("invalid_input", "Conduit plan length must be positive")
-    fraction = _number(inputs.get("station_fraction", 0.5), "station_fraction")
+    fraction = _number(0.5 if inputs.get("station_fraction") is None else inputs["station_fraction"], "station_fraction")
     if not 0 <= fraction <= 1:
         raise CivilError("invalid_input", "station_fraction must be in [0,1]")
     remaining = fraction * total
@@ -95,7 +157,8 @@ def _conduit_cover(model, inputs, conduit_id, network_id, surface_id):
     od = _number(od, "od_m", positive=True)
     if od <= diameter:
         raise CivilError("invalid_input", "od_m must exceed the conduit's inside diameter", od_m=od, inside_diameter_m=diameter)
-    ground = terrain.surface_sampler(schema.find(model, "surfaces", surface_id))(*xy)
+    sampler = terrain.surface_sampler(schema.find(model, "surfaces", surface_id))
+    ground = sampler(*xy)
     if ground is None:
         raise CivilError("outside_surface", "Conduit sample is outside the surface TIN", xy=xy)
     crown = invert + (diameter+od)/2  # outside top: inside diameter plus one wall
@@ -103,7 +166,8 @@ def _conduit_cover(model, inputs, conduit_id, network_id, surface_id):
     inputs["od_m"] = od
     return {"surface_id": surface_id, "network_id": network_id, "conduit_id": conduit_id,
             "station_fraction": fraction, "xy_m": xy, "ground_elevation_m": ground,
-            "invert_elevation_m": invert, "crown_elevation_m": crown, "cover_m": ground-crown}
+            "invert_elevation_m": invert, "crown_elevation_m": crown, "cover_m": ground-crown,
+            **_cover_range(sampler, points, lengths, total, z1, z2, (diameter+od)/2)}
 
 
 def _piping_doc(piping, network=None, target=None):
@@ -148,13 +212,14 @@ def _water_node(entry, network_id, node_id):
     if node is None:
         raise CivilError("not_found", collection="junctions", id=node_id)
     steps = result.get("timesteps") or []
-    solved = (steps[0].get("nodes") or {}).get(node_id) if steps else None
-    if not isinstance(solved, dict):
+    heads = [((step.get("nodes") or {}).get(node_id) or {}).get("head_m") for step in steps]
+    if not heads or any(head is None for head in heads):
         raise CivilError("water_node_not_found", "Node is absent from the stored water result", node_id=node_id)
     rho = _number(result.get("density_kgm3", 1000.0), "density_kgm3", positive=True)
-    head, elevation = _number(solved.get("head_m"), "head_m"), _number(node.get("elevation"), "elevation")
+    head = max(_number(value, "head_m") for value in heads)
+    timestep, elevation = heads.index(head), _number(node.get("elevation"), "elevation")
     return rho*_G*(head-elevation)/1000, network, {
-        "network_id": network_id, "node_id": node_id, "timestep": 0,
+        "network_id": network_id, "node_id": node_id, "timestep": timestep, "t_s": steps[timestep].get("t_s"),
         "head_m": head, "elevation_m": elevation, "density_kgm3": rho}
 
 
@@ -199,12 +264,19 @@ def register_civil_link_tools(mcp) -> None:
         distribution/lldf, buckling_fs (2.5, or 3.0 when cover <= 2 OD),
         and Iowa factors/method/material/criteria use the buried engine's names.
         Without material+criteria the deflection row has pass null (not checked).
-        With conduit/network/surface IDs, od_m or the conduit's outer_diameter_m is required
-        and cover=surface z-outside crown at
-        station_fraction of plan length (default 0.5); this is NOT a reach envelope.
+        ring_stiffness_kpa is EI/r^3 (r = diameter_m/2), NOT the parallel-plate pipe stiffness;
+        it must agree with ring_ei_kn_m. One wheel is assumed: heed the overlap warning.
+        Wall stress and strain need wall_m, modulus_gpa and allowable_wall_stress_mpa /
+        allowable_strain_pct (optional internal_pressure_kpa, wall_area_mm2_per_mm for profile
+        walls); ductile iron takes laying_condition 1-5 and wall_m net of service allowance and
+        casting tolerance. Without them those rows have pass null.
+        With conduit/network/surface IDs, od_m or the conduit's outer_diameter_m is required.
+        The whole reach is checked, at its least and greatest cover: checks holds the worst row
+        of each kind with its cover_m, other_cover the second set. station_fraction (0-1 of plan
+        length) checks one station instead.
         Returns component calculations, check rows and selected crown pressure;
         persists results.buried in civil_site when doc_id is supplied.
-        Refuses missing_input, outside_surface, invalid_input and engine-named
+        Refuses missing_input, unknown_input, inconsistent_ring_stiffness, outside_surface, invalid_input and engine-named
         incompatible soil/load-basis cases; no implicit truck or soil allowable.
         next_actions: civil_fea_handoff, civil_requirement_evidence.
         """
@@ -212,9 +284,34 @@ def register_civil_link_tools(mcp) -> None:
             target = cc.target_doc(doc_id)
             entry = cc.resolve_site(site, target)
             data = copy.deepcopy(_object(inputs, "inputs"))
+            schema.refuse_unknown(data, _BURIED_INPUTS, "inputs")
             cover_source = None
             if any((conduit_id, network_id, surface_id)):
                 cover_source = _conduit_cover(entry["model"], data, conduit_id, network_id, surface_id)
+                if data.get("station_fraction") is None:
+                    if not cover_source["reach_fully_sampled"]:
+                        raise CivilError("outside_surface", "Part of this conduit is outside the surface, so its cover cannot be checked; "
+                                         "supply station_fraction to check one station", conduit_id=conduit_id)
+                    low, high = cover_source["cover_min_m"], cover_source["cover_max_m"]
+                    if low <= 0:
+                        raise CivilError("pipe_above_ground", f"The pipe crown is {-low:.3f} m above the surface at station fraction "
+                                         f"{cover_source['cover_min_station_fraction']:.3f}", **cover_source)
+                    results = [(check({**data, "cover_m": low}, cover_source, entry), "least cover on the reach"),
+                               (check({**data, "cover_m": high}, cover_source, entry), "greatest cover on the reach")]
+                    (first, _), (second, _) = results
+                    heavier, other = (first, second) if first["pressure_kpa"] >= second["pressure_kpa"] else (second, first)
+                    result = {**heavier, "checks": _governing(results),
+                              "warnings": list(dict.fromkeys(first["warnings"]+second["warnings"])),
+                              "other_cover": {k: other[k] for k in ("cover_m", "pressure_kpa", "checks", "earth", "live", "deflection",
+                                                                    "external_pressure", "buckling", "wall", "flotation")}}
+                    result["assumptions"].append(f"Checked at the least ({low:.3f} m) and greatest ({high:.3f} m) cover on the reach, sampled every "
+                                                 "metre or 1/500 of its length. pressure_kpa is the larger crown pressure of the two.")
+                    return _saved(entry, "buried", result, target, next_actions)
+            return _saved(entry, "buried", check(data, cover_source, entry), target, next_actions)
+
+        next_actions = ["civil_fea_handoff(source='buried')", "civil_requirement_evidence(source_key='buried', requirement_ids_by_check=...)"]
+
+        def check(data, cover_source, entry):
             cover, od = _required(data, "cover_m"), _required(data, "od_m")
             gamma = _required(data, "gamma_kn_m3")
             basis = "marston" if data.get("trench_width_m") is not None else "prism"
@@ -238,15 +335,22 @@ def register_civil_link_tools(mcp) -> None:
             iowa_args = {k: data[k] for k in iowa_keys if k in data}
             if "criteria" in iowa_args:
                 iowa_args["criteria"] = cc.as_obj(iowa_args["criteria"])
-            else:
-                criteria = entry["model"].get("criteria", {})
-                if "allowable_deflection_pct_by_material" in criteria.get("overrides", criteria):
-                    iowa_args["criteria"] = criteria
             diameter = data.get("diameter_m", od)
+            _ring_agreement(_required(data, "ring_stiffness_kpa"), _required(data, "ring_ei_kn_m"), diameter)
             deflection = buried.iowa_deflection(
                 earth_pressure, live["pressure_kpa"], _required(data, "ring_stiffness_kpa"), diameter,
                 method=data.get("method", "modified_iowa"), earth_load_basis=basis, **iowa_args)
             gw, hw, notes = data.get("gw_depth_m"), data.get("hw_m"), []
+            width = data["contact_w_m"]+data.get("lldf", 1.15)*cover
+            if live["pressure_kpa"] and width > _AXLE_GAUGE_M:
+                ratio = 2*width/(width+_AXLE_GAUGE_M)
+                notes.append(f"One wheel only. At {cover:.2f} m cover the loads of the two wheels of a truck axle, 1.83 m apart, overlap: "
+                             f"the axle gives about {ratio:.2f} times this wheel pressure. For the axle, double wheel_load_kn "
+                             "and add 1.83 m to contact_w_m; axles closer than the load spread add up in the same way.")
+            if data.get("method", "modified_iowa") == "modified_iowa" and "deflection_lag_factor" not in data:
+                notes.append("Deflection uses a lag factor of 1.0, so no growth with time is added"
+                             + ("; that is too low for a Marston trench load, which needs an explicit deflection_lag_factor." if basis == "marston" else
+                                ", which relies on the full prism load being used."))
             if gw is None:
                 gw = 0.0 if hw is None else max(0.0, cover-_number(hw, "hw_m"))
                 if hw is None:
@@ -264,7 +368,13 @@ def register_civil_link_tools(mcp) -> None:
             buckling_fs = data.get("buckling_fs", usual_fs)
             buckling = buried.ring_buckling(diameter, _required(data, "ring_ei_kn_m"),
                                             deflection["e_prime_kpa"], cover, hw,
-                                            external["total_kpa"], fs=buckling_fs)
+                                            external["total_kpa"], fs=buckling_fs,
+                                            deflection_pct=deflection["deflection_pct"])
+            wall = buried.wall_stress(
+                external["total_kpa"], od, deflection["deflection_pct"], wall_m=data.get("wall_m"),
+                modulus_gpa=data.get("modulus_gpa"), wall_area_mm2_per_mm=data.get("wall_area_mm2_per_mm"),
+                allowable_stress_mpa=data.get("allowable_wall_stress_mpa"), allowable_strain_pct=data.get("allowable_strain_pct"),
+                internal_pressure_kpa=data.get("internal_pressure_kpa", 0.0), laying_condition=data.get("laying_condition"))
             if buckling_fs < usual_fs:
                 buckling["warnings"].append(f"buckling_fs {buckling_fs:g} is below the usual {usual_fs:g} for this cover (NEH 636 chapter 52).")
             flotation = buried.flotation(od, _required(data, "empty_weight_kn_m"), cover, gw,
@@ -273,17 +383,17 @@ def register_civil_link_tools(mcp) -> None:
                                          gamma_water_kn_m3=data.get("gamma_water_kn_m3", _G))
             result = _combined("Buried pipe screening", {"earth": earth, "live": live,
                                "deflection": deflection, "external_pressure": external,
-                               "buckling": buckling, "flotation": flotation},
+                               "buckling": buckling, "wall": wall, "flotation": flotation},
                                inputs=data, cover_m=cover, cover_source=cover_source,
                                earth_load_basis=basis, selected_earth_load=selection,
                                pressure_kpa=earth_pressure+live["pressure_kpa"])
             result["warnings"] += notes
-            result["warnings"].append("Not checked: ring wall stress or thrust, bending strain, joints, and handling loads.")
+            result["warnings"].append("Not checked: joints, longitudinal bending, internal pressure rating and handling loads.")
             result["assumptions"].append("FEA crown pressure is selected earth plus live pressure; buckling uses external_pressure.total_kpa, which adds groundwater, vacuum and any further applied pressure.")
-            if cover_source:
-                result["assumptions"].append("Conduit cover is a single plan-station sample, not a whole-reach envelope; the outside diameter locates the crown.")
-            return _saved(entry, "buried", result, target,
-                          ["civil_fea_handoff(source='buried')", "civil_requirement_evidence(source_key='buried', requirement_ids_by_check=...)"])
+            if cover_source and data.get("station_fraction") is not None:
+                result["warnings"].append(f"Checked at one station only. Cover on this reach runs from {cover_source['cover_min_m']:.2f} to "
+                                          f"{cover_source['cover_max_m']:.2f} m; leave out station_fraction to check both ends of that range.")
+            return result
         return cc.run_tool(work)
 
     @mcp.tool()
@@ -297,7 +407,7 @@ def register_civil_link_tools(mcp) -> None:
         """Compute hydrostatic fitting thrust, optional bearing block and restrained legs.
 
         UNITS: m, kPa, kN; angle_deg is degrees; restrained friction_angle_rad is radians.
-        Omitted pressure uses stored converged water head at node_id, timestep 0:
+        Omitted pressure uses the highest stored converged water head at node_id over all timesteps:
         p=rho*g*(head-elevation)/1000 kPa (freshwater rho=1000 unless stored).
         Thrust acts over the pipe's OUTSIDE diameter (DIPRA Table 2): give outside_diameter_m
         (tee: the branch), restrained.od_m, or one outer_diameter_m on the pipes at node_id.
@@ -312,13 +422,17 @@ def register_civil_link_tools(mcp) -> None:
         fs/polyethylene_encased; applies only to horizontal bends.
         Returns thrust_kn, optional force_vector_n/block/restraint; persists
         results.thrust in civil_site with doc_id. Refuses no_water_result,
-        civil_solver_failed, outside_diameter_required, block_geometry_required and engine reasons.
+        civil_solver_failed, unknown_input, outside_diameter_required, block_geometry_required and engine reasons.
         next_actions: civil_fea_handoff (then run_fea_static).
         """
         def work():
             target = cc.target_doc(doc_id)
             entry = cc.resolve_site(site, target)
             spec = {"kind": fitting} if isinstance(fitting, str) and not fitting.strip().startswith("{") else _object(fitting, "fitting")
+            schema.refuse_unknown(spec, {"kind", "direction", "area2_m2", "outside_diameter2_m", "diameter2_m", "block"}, "fitting")
+            block = None if spec.get("block") is None else _object(spec["block"], "fitting.block")
+            if block is not None:
+                schema.refuse_unknown(block, {"depth_m", "height_max_m", "fs", "od_m"}, "fitting.block")
             kind = spec.get("kind", "bend")
             pressure, network, source = pressure_kpa, None, None
             if pressure is None:
@@ -326,6 +440,8 @@ def register_civil_link_tools(mcp) -> None:
             elif network_id:
                 network = schema.find(entry["model"], "water_networks", network_id)
             legs = None if restrained is None else _object(restrained, "restrained")
+            if legs is not None:
+                schema.refuse_unknown(legs, _RESTRAINED, "restrained")
             incident = [p for p in network["pipes"] if node_id in (p["from"], p["to"])] if network is not None and node_id else []
             bore = None if diameter_m is None else _number(diameter_m, "diameter_m", positive=True)
             if bore is None and len({p["diameter"] for p in incident}) == 1:
@@ -358,8 +474,7 @@ def register_civil_link_tools(mcp) -> None:
             force = buried.thrust_force(pressure, area, kind, angle, a2, direction=spec.get("direction"))
             parts = {"force": force}
             if bearing_kpa is not None:
-                block = spec.get("block")
-                if not isinstance(block, dict) or block.get("depth_m") is None or block.get("height_max_m") is None:
+                if block is None or block.get("depth_m") is None or block.get("height_max_m") is None:
                     raise CivilError("block_geometry_required", "Supply fitting.block.depth_m and height_max_m for bearing face sizing")
                 parts["block"] = buried.thrust_block(force["thrust_kn"], bearing_kpa, block.get("fs", 1.5),
                                                      depth=block["depth_m"], height_max=block["height_max_m"], od_m=block.get("od_m"))
@@ -370,10 +485,12 @@ def register_civil_link_tools(mcp) -> None:
             result = _combined("Hydrostatic thrust and restraint", parts,
                                thrust_kn=force["thrust_kn"], fitting=kind, design_pressure_kpa=pressure,
                                outside_diameter_m=od, bore_m=bore, area_m2=area, pressure_source=source)
+            if "restraint" in parts or "block" in parts:
+                result["warnings"].append("Groundwater is not applied: below the water table use the buoyant unit weight for gamma_kn_m3 and the saturated soil strengths, or the restraint is overstated.")
             if "force_vector_n" in force:
                 result["force_vector_n"] = force["force_vector_n"]
             if source:
-                result["assumptions"].append("Pressure derived from stored water timestep 0 with rho*g*(head-elevation); freshwater rho=1000 kg/m3 unless the result supplies density_kgm3. Surge/test pressure is not added.")
+                result["assumptions"].append("Pressure is the highest of the stored water timesteps, with rho*g*(head-elevation); freshwater rho=1000 kg/m3 unless the result supplies density_kgm3. Surge/test pressure is not added.")
             return _saved(entry, "thrust", result, target, ["civil_fea_handoff(source='thrust', target_doc_id=..., face_selector=...)"])
         return cc.run_tool(work)
 
@@ -410,6 +527,7 @@ def register_civil_link_tools(mcp) -> None:
             entry = cc.resolve_site(site, target)
             doc, name = _piping_doc(piping, network, target)
             props = {} if material is None else _object(material, "material")
+            schema.refuse_unknown(props, {"elastic_modulus_gpa", "allowable_stress_mpa", "pipe_density_kg_m3"}, "material")
             for key, value in (("elastic_modulus_gpa", elastic_modulus_gpa),
                                ("allowable_stress_mpa", allowable_stress_mpa),
                                ("pipe_density_kg_m3", pipe_density_kg_m3)):

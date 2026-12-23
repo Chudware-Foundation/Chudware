@@ -16,6 +16,7 @@ from typing import Callable
 
 from .checks import not_checked
 from .errors import CivilError
+from .schema import refuse_unknown_network_keys
 
 G = 9.80665
 _REFERENCE = "FHWA HEC-22, 4th ed. (2024), chapters 6 and 9; Chow (1959)"
@@ -365,6 +366,7 @@ def analyze(network: dict, *, flows: dict | None = None, z_at: Callable | None =
     gradually varied or transient network solver. Junction K uses outlet velocity
     head; no exit loss is assumed unless the outfall has explicit loss_k.
     """
+    refuse_unknown_network_keys(network, water=False)
     nodes, pipes, incoming, outgoing, order = _network(network)
     node_flows, pipe_flows = _accumulate(nodes, pipes, incoming, outgoing, order, flows)
     results = {}
@@ -535,7 +537,7 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
     """
     limits = _limits(criteria)
     nodes, pipes, incoming, outgoing, _ = _network(network)
-    rows, warnings = [], []
+    rows, warnings, idle = [], [], []
     def row(name, key, value, limit, passed, criterion, units):
         rows.append({"check": name, "element_id": key, "value": value, "limit": limit,
                      "units": units, "pass": bool(passed), "criterion": criterion,
@@ -554,7 +556,12 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
         vmax = max(result["velocity_ms"], vfull or 0)
         row("maximum_velocity", pid, vmax, limits["gravity_max_velocity_ms"], vmax <= limits["gravity_max_velocity_ms"], "gravity_max_velocity_ms", "m/s")
         ratio = _governing_depth_ratio(result, height)
-        row("maximum_depth_ratio", pid, ratio, limits["gravity_max_depth_ratio"], ratio <= limits["gravity_max_depth_ratio"] and not result.get("exceeds_capacity", False), "gravity_max_depth_ratio", "1")
+        if result["flow_m3s"] == 0 and ratio <= limits["gravity_max_depth_ratio"]:
+            idle.append(pid)
+            rows.append(not_checked("maximum_depth_ratio", pid, ratio, limits["gravity_max_depth_ratio"], "1", "gravity_max_depth_ratio",
+                                    limits["references"]["gravity_max_depth_ratio"], "Not checked: no flow was given for this conduit."))
+        else:
+            row("maximum_depth_ratio", pid, ratio, limits["gravity_max_depth_ratio"], ratio <= limits["gravity_max_depth_ratio"] and not result.get("exceeds_capacity", False), "gravity_max_depth_ratio", "1")
         if network.get("kind") in ("sanitary", "combined"):
             if pipe["shape"] != "circular":
                 warnings.append(f"{pid}: sanitary minimum diameter is not defined for a non-circular section.")
@@ -567,11 +574,16 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
             row("manhole_spacing", pid, result["length_m"], spacing, result["length_m"] <= spacing, "manhole_max_spacing_m", "m")
         a, b = nodes[pipe["from"]], nodes[pipe["to"]]
         z1, z2 = result["inlet_invert_m"], result["outlet_invert_m"]
+        wall = 0.0
+        if pipe["shape"] == "circular" and pipe.get("outer_diameter_m") is not None:
+            wall = (_number(pipe["outer_diameter_m"], "outer_diameter_m", positive=True) - height) / 2
+            if wall <= 0:
+                raise CivilError("invalid_input", "outer_diameter_m must exceed the inside diameter", element_id=pid)
         if z_at is None:
             if a.get("rim") is None or b.get("rim") is None:
                 warnings.append(f"{pid}: cover not checked: endpoint rims and terrain are unavailable.")
                 continue
-            cover = min(_number(a["rim"], "rim") - z1 - height, _number(b["rim"], "rim") - z2 - height)
+            cover = min(_number(a["rim"], "rim") - z1 - height, _number(b["rim"], "rim") - z2 - height) - wall
         else:
             points = [[a.get("x"), a.get("y")], *pipe.get("vertices", []), [b.get("x"), b.get("y")]]
             lengths = [math.dist(u, v) for u, v in zip(points, points[1:])]
@@ -589,7 +601,7 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
                         raise CivilError("terrain_outside_surface", element_id=pid, x=x, y=y)
                     ground = _number(ground, "ground_elevation")
                     invert = z1 + (z2 - z1) * (travelled + f * span) / total
-                    cover = min(cover, ground - invert - height)
+                    cover = min(cover, ground - invert - height - wall)
                 travelled += span
         row("minimum_cover", pid, cover, limits["min_cover_m"], cover >= limits["min_cover_m"], "min_cover_m", "m")
     flooded, surcharged, no_rim = [], [], []
@@ -612,6 +624,11 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
                                     "Not checked: the node has no rim elevation."))
         if state["flooding"]:
             flooded.append(nid)
+    if idle:
+        warnings.append(f"No flow in {', '.join(idle)}: depth was not checked there.")
+    if network.get("kind") == "storm":
+        warnings.append("Slope, velocity and manhole spacing limits come from the site criteria profile, by default a wastewater sewer standard. "
+                        "For storm drains the local drainage manual governs: set criteria.overrides.")
     if flooded:
         warnings.append(f"Water level is above the rim at {', '.join(flooded)}: the network floods at this flow.")
     if surcharged:
@@ -631,12 +648,18 @@ def check(network: dict, results: dict, z_at: Callable | None = None, criteria: 
                     warnings.append(f"{nid}: outgoing crown is above incoming crown ({pin} -> {pout}); crown matching/drop requires review.")
     out = _result("jurisdictional gravity design criteria", checks=rows)
     out["warnings"] = warnings
-    out["assumptions"] = ["Minimum-slope table uses the next-smaller diameter conservatively; manhole-spacing table uses its upper diameter bound.", "Terrain cover sampling <=10 m cannot certify unsampled terrain minima."]
+    out["assumptions"] = ["Minimum-slope table uses the next-smaller diameter conservatively; manhole-spacing table uses its upper diameter bound.", "Terrain cover sampling <=10 m cannot certify unsampled terrain minima.",
+                          "Cover is measured to the outside top where outer_diameter_m is given, otherwise to the inside crown, which overstates it by the wall thickness."]
     return out
 
 
 def design_sizes(network: dict, flows: dict | None = None, criteria: dict | None = None, available_diameters=None) -> dict:
-    """Pick the smallest supplied circular standard size satisfying all criteria."""
+    """Pick the smallest supplied circular standard size satisfying all criteria.
+
+    Practice rule: a pipe is never smaller than the largest one entering its
+    upstream node, so debris that enters the sewer can leave it.
+    """
+    refuse_unknown_network_keys(network, water=False)
     if not isinstance(available_diameters, (list, tuple)) or not available_diameters:
         raise CivilError("invalid_available_diameters")
     diameters = sorted({_number(d, "available_diameters", positive=True) for d in available_diameters})
@@ -644,7 +667,9 @@ def design_sizes(network: dict, flows: dict | None = None, criteria: dict | None
     nodes, pipes, incoming, outgoing, order = _network(network)
     _, qflows = _accumulate(nodes, pipes, incoming, outgoing, order, flows)
     updated, choices = deepcopy(network), {}
-    for pipe in updated.get("conduits") or []:
+    drawn = {pipe["id"]: pipe for pipe in updated.get("conduits") or []}
+    for pipe in (drawn[pid] for nid in order for pid in outgoing[nid]):
+        largest = max((choices[pid]["diameter_m"] for pid in incoming[pipe["from"]]), default=0.0)
         if pipe["shape"] != "circular":
             raise CivilError("unsupported_design_shape", element_id=pipe["id"])
         _, _, _, slope, n = _reach(pipe, nodes)
@@ -652,6 +677,8 @@ def design_sizes(network: dict, flows: dict | None = None, criteria: dict | None
             raise CivilError("adverse_slope", element_id=pipe["id"], slope=slope)
         selected = None
         for diameter in diameters:
+            if diameter < largest:
+                continue
             if network.get("kind") in ("sanitary", "combined") and diameter < limits["gravity_min_diameter_sanitary_m"]:
                 continue
             if slope < _table_value(limits["gravity_min_slope_by_diameter"], diameter):

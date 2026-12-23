@@ -265,3 +265,38 @@ def test_deflection_without_a_limit_is_not_checked():
     row, = result["checks"]
     assert row["pass"] is None and row["value"] == result["deflection_pct"] and row["limit"] is None
     assert any("not checked" in w for w in result["warnings"])
+
+
+_PSI, _INCH = 6.894757293168, .0254
+
+
+def test_wall_thrust_and_buckling_reduction_match_the_nrcs_plastic_pipe_example():
+    # NEH 636 chapter 52 (2005), design example 1, read in the document: 12 in SDR 26 PVC, 1245 lb/ft2,
+    # thrust 661 lb/ft, wall needed .034 in at 1600 psi, 4.38 % deflection reduces buckling by 0.676.
+    result = buried.wall_stress(1245/144*_PSI, 12.75*_INCH, 4.38, wall_m=.49*_INCH, modulus_gpa=400e3*_PSI/1e6,
+                                allowable_stress_mpa=1.6*_PSI)
+    assert result["wall_thrust_kn_m"]*.3048/.0044482216 == pytest.approx(661, abs=1)
+    compression, strain = result["checks"]
+    assert .49*compression["value"]/compression["limit"] == pytest.approx(.034, abs=.0005) and compression["pass"] is True
+    assert strain["pass"] is None and "allowable_strain_pct" in strain["note"]
+    # Eqs. 52-37 and 52-36 by hand: 3(.49/12.26)(.0438)/(1-.0876) and (1245/144)(12.26)/(2*.49*400000).
+    assert result["bending_strain_pct"] == pytest.approx(100*3*.49/12.26*.0438/(1-2*.0438))
+    assert result["hoop_strain_pct"] == pytest.approx(100*1245/144*12.26/(2*.49*4e5))
+    assert buried.ring_buckling(.3, 1, 1400, 3, 0, 10, deflection_pct=4.38)["deflection_reduction"] == pytest.approx(.676, abs=.0005)
+
+
+@pytest.mark.parametrize("wall_in,pressure_psi", [(.18, 11.43), (.28, 18.16)])
+def test_ductile_iron_ring_bending_matches_the_nrcs_example(wall_in, pressure_psi):
+    # NEH 636 chapter 52 (2005), design example 4, read in the document: 24 in pipe, laying condition 3.
+    # 48,000 psi is reached at 11.43 psi with .18 in of net wall and at 18.16 psi with .28 in.
+    result = buried.wall_stress(pressure_psi*_PSI, 24*_INCH, 1, wall_m=wall_in*_INCH, laying_condition=3)
+    row, = result["checks"]
+    assert row["check"] == "ring_bending_stress" and row["limit"]/_PSI*1000 == pytest.approx(48000)
+    assert row["value"]/_PSI*1000 == pytest.approx(48000, rel=1e-3)
+    assert buried.wall_stress(2*pressure_psi*_PSI, 24*_INCH, 1, wall_m=wall_in*_INCH, laying_condition=3)["checks"][0]["pass"] is False
+
+
+def test_wall_checks_without_inputs_are_not_checked():
+    result = buried.wall_stress(100, .3, 2)
+    assert [row["pass"] for row in result["checks"]] == [None, None]
+    assert buried.wall_stress(100, .3, 2, laying_condition=4)["checks"][0]["pass"] is None

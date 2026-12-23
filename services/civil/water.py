@@ -23,6 +23,7 @@ import numpy as np
 
 from .checks import withhold
 from .errors import CivilError
+from .schema import refuse_unknown_network_keys
 
 _G = 9.80665
 _HW = 4.727 * 0.3048 ** (4.871 - 3 * 1.852)
@@ -559,7 +560,7 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         if statuses[k] in ("closed", "tank_closed", "head_closed"):
             q[k] = 0
         area = math.pi*link["diameter"]**2/4 if "diameter" in link else None
-        output_links[link["id"]] = {"flow_m3s": float(q[k]), "velocity_ms": float(abs(q[k])/area) if area else 0.0,
+        output_links[link["id"]] = {"flow_m3s": float(q[k]), "velocity_ms": float(abs(q[k])/area) if area else None,
                                    "headloss_m": float(heads[link["from"]]-heads[link["to"]]), "status": statuses[k]}
         if link["from"] in tank_net:
             tank_net[link["from"]] -= float(q[k])
@@ -601,16 +602,24 @@ def _controls(net, levels, t, imposed):
             apply(control)
 
 
-def _checks(timestep, nodes, junctions, limits):
+def _checks(timestep, junctions, limits, options):
     rows = []
     for ident in junctions:
         pressure = timestep["nodes"][ident]["pressure_m"]
         for key, passed, check in (("water_min_pressure_m", pressure >= limits["water_min_pressure_m"], "minimum_pressure"),
+                                   ("water_normal_min_pressure_m", pressure >= limits["water_normal_min_pressure_m"], "normal_working_pressure"),
                                    ("water_max_pressure_m", pressure <= limits["water_max_pressure_m"], "maximum_pressure")):
             rows.append({"check": check, "element_id": ident, "t_s": timestep["t_s"], "value": pressure,
                          "limit": limits[key], "units": "m", "pass": passed, "criterion": key,
                          "reference": limits["references"][key]})
+        wanted, delivered = timestep["nodes"][ident]["demand_m3s"], timestep["nodes"][ident]["demand_delivered_m3s"]
+        if options["demand_model"] == "PDA" and wanted > 0:
+            rows.append({"check": "demand_delivered", "element_id": ident, "t_s": timestep["t_s"], "value": delivered,
+                         "limit": wanted, "units": "m3/s", "pass": delivered >= wanted*(1-1e-6),
+                         "criterion": "demand_delivered_in_full", "reference": _METHOD["reference"]})
     for ident, link in timestep["links"].items():
+        if link["velocity_ms"] is None:
+            continue
         rows.append({"check": "maximum_velocity", "element_id": ident, "t_s": timestep["t_s"],
                      "value": link["velocity_ms"], "limit": limits["water_max_velocity_ms"], "units": "m/s",
                      "pass": link["velocity_ms"] <= limits["water_max_velocity_ms"], "criterion": "water_max_velocity_ms",
@@ -627,6 +636,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
     """
     from .criteria import resolve
     limits = resolve(criteria)
+    refuse_unknown_network_keys(network, water=True)
     net, options, formula, nodes, junctions, fixed, tanks, links = _prepare(network)
     levels = {ident: tank["init_level"] for ident, tank in tanks.items()}
     imposed, timesteps, checks, warn = {}, [], [], []
@@ -635,7 +645,7 @@ def solve(network: dict, *, criteria: dict | None = None) -> dict:
         _controls(net, levels, t, imposed)
         timestep, tank_net = _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels, imposed, t, initial)
         timesteps.append(timestep)
-        checks.extend(_checks(timestep, nodes, junctions, limits))
+        checks.extend(_checks(timestep, junctions, limits, options))
         for pump in net.get("pumps", []):
             state = timestep["links"][pump["id"]]
             if state["status"] == "open" and state["headloss_m"] > 1e-6:
@@ -706,6 +716,8 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
     EPANET 2.2 fire-flow scenario semantics with Wagner base-demand model
     retained; fire demand itself is prescribed, not pressure-scaled. Scenario is
     at t=0 and initial tank levels (not a duration/supply-volume endurance test).
+    ``pass`` answers only whether a given flow_m3s is available. Without one there is
+    no needed fire flow to compare with, so it is None.
     """
     from .criteria import resolve
     limits = resolve(criteria)
@@ -725,6 +737,8 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
         result = solve(scenario, criteria=criteria)
         if not result["converged"]:
             raise CivilError("fire_flow_not_converged", flow_m3s=flow, max_residual=result["max_residual"])
+        # The 35 psi normal working limit does not apply while a fire is fought.
+        result["checks"] = [row for row in result["checks"] if row["check"] != "normal_working_pressure"]
         nodes = result["timesteps"][0]["nodes"]
         pressures = {j["id"]: nodes[j["id"]]["pressure_m"] for j in scenario["junctions"]}
         limiting = min(pressures, key=pressures.get)
@@ -765,11 +779,12 @@ def fire_flow(network: dict, node_id: str, flow_m3s: float | None = None, *,
                     break
             flow = lower
             result, pressures, limiting, minimum = run(flow)
+        warnings.append("Not checked against a needed fire flow: compare available_flow_m3s with the flow the fire code requires, or pass it as flow_m3s.")
     return {"ok": True, "converged": result["converged"], "node_id": node_id,
             "flow_m3s": float(flow), "available_flow_m3s": float(flow) if flow_m3s is None else None,
             "residual_min_m": residual, "minimum_pressure_m": float(minimum),
             "residual_pressures_m": pressures, "limiting_node_id": limiting,
-            "pass": minimum >= residual-1e-7, "iterations": iterations,
+            "pass": minimum >= residual-1e-7 if flow_m3s is not None else None, "iterations": iterations,
             "hydraulics": result, "warnings": warnings+result["warnings"],
             "assumptions": result["assumptions"]+["Fire withdrawal is fixed; base demand model retained; initial operating state only."],
             "method": {"name": "System-wide residual-pressure fire-flow scenario and bracketed bisection",
