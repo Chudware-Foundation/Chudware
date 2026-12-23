@@ -1241,6 +1241,88 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
 // the contact (the interface IS the load path, fraction ~ 1), once with the pad's
 // own seat face fixtured too, so both bodies are grounded independently and the
 // interface is a redundant parallel spring.
+#ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a block on a frictionless slope is refused, not answered") {
+    using nlohmann::json;
+    const Mesh m = stacked_boxes(0.0);
+    double top = 0.0;
+    for (size_t i = 2; i < m.points.size(); i += 3) top = std::max(top, m.points[i]);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    // Weight on a slope, seen from the slope: the load tilts by the slope angle.
+    const auto rest_on = [&](double degrees) {
+        const double a = degrees * M_PI / 180.0;
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0)})},
+             {"loads", json::array({json{{"faces", faces(top)}, {"type", "force"},
+                 {"vector", {4000.0 * std::sin(a), 0, -4000.0 * std::cos(a)}}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}}});
+    };
+    const json flat = rest_on(0.0);
+    INFO(flat.dump());
+    REQUIRE(flat["ok"] == true);
+    CHECK(flat["plausibility"]["flag"] == "ok");
+    CHECK(flat["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
+    const json slight = rest_on(4.0);  // sin = 7.0 %: answered, with a warning
+    INFO(slight.dump());
+    REQUIRE(slight["ok"] == true);
+    CHECK(slight["plausibility"]["flag"] == "suspect");
+    CHECK(slight["warnings"].dump().find("contact_unheld") != std::string::npos);
+    const json slope = rest_on(10.0);  // sin = 17.4 %
+    INFO(slope.dump());
+    REQUIRE(slope["ok"] == false);
+    CHECK(slope["error"].get<std::string>().find("not held against this load") != std::string::npos);
+    CHECK(slope["contact"]["load_path"]["unsupported_fraction"].get<double>() ==
+          doctest::Approx(std::sin(M_PI / 18.0)).epsilon(0.02));
+}
+
+TEST_CASE("contact: a loose part is not hidden by the other parts of the study") {
+    using nlohmann::json;
+    // Two separate stacks, each a fixed base with two boxes bonded together resting on it.
+    Mesh m;
+    for (const double x : {0.0, 40.0})
+        for (const double z : {0.0, 10.0, 20.0}) add_box(m, 3, 3, 2, x, 0.0, z, 20.0, 20.0, 10.0);
+    const auto faces = [&](double z, double from, double to) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] > from && m.points[i * 3] < to)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto push = [&](std::array<double, 3> first, std::array<double, 3> second) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", json::array({faces(0.0, -1.0, 61.0)})},
+             {"loads", json::array({
+                 json{{"faces", faces(30.0, -1.0, 21.0)}, {"type", "force"}, {"vector", first}},
+                 json{{"faces", faces(30.0, 39.0, 61.0)}, {"type", "force"}, {"vector", second}}})},
+             {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}},
+             {"interfaces", {{"bonded", {{2, 3}, {5, 6}}}, {"contact", {{1, 2}, {4, 5}}},
+                             {"default", "free"}}}});
+    };
+    const json held = push({0, 0, -4000}, {0, 0, -200});
+    INFO(held.dump());
+    REQUIRE(held["ok"] == true);
+    CHECK(held["plausibility"]["flag"] == "ok");
+    // Equal and opposite sideways pushes: the leftovers cancel in the sum of both stacks.
+    const json opposed = push({700, 0, -4000}, {-700, 0, -4000});
+    INFO(opposed.dump());
+    CHECK(opposed["ok"] == false);
+    // A small part that slides beside one that carries twenty times its load.
+    const json small = push({0, 0, -4000}, {35, 0, -200});
+    INFO(small.dump());
+    CHECK(small["ok"] == false);
+    CHECK(small["contact"]["load_path"]["unsupported_fraction"].get<double>() > 0.1);
+}
+#endif
+
 TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     const double gap = 0.35, pad = 4.0;
     Mesh m = seated_pad(/*plate_n=*/20, /*pad_n=*/8, gap, pad);
@@ -1336,6 +1418,31 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     CHECK(miss.load_fraction == doctest::Approx(9.9 / 1500.0).epsilon(1e-6));
     CHECK(miss.load_fraction < chudware::sim::kMinLoadFraction);
     CHECK(miss.reason == miss.load_path_note);
+
+    // ── Most of the load crosses, but the body is still free to slide ───────────
+    chudware::sim::ContactResolution loose = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        loose, held_rep.active_pairs, 0.88 * F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(loose, F, 0.88 * F,
+                                                    /*held_by_contact_only=*/true, {0.12, 0.12});
+    CHECK(loose.load_fraction > chudware::sim::kMinLoadFraction);
+    CHECK_FALSE(loose.contact_carries_load);
+    CHECK_FALSE(loose.pressure_reliable);
+    CHECK_FALSE(loose.resolved);
+    CHECK(loose.reason.find("not held against this load") != std::string::npos);
+    chudware::sim::ContactResolution doubtful = res;
+    chudware::sim::fea_contact_resolution_after_solve(
+        doubtful, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, {0.06, 0.0});
+    CHECK(doubtful.resolved);
+    CHECK_FALSE(doubtful.pressure_reliable);
+    CHECK(doubtful.load_path_note.find("doubtful") != std::string::npos);
+    chudware::sim::ContactResolution levered = res;  // a pin held only by its bore
+    chudware::sim::fea_contact_resolution_after_solve(
+        levered, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+    chudware::sim::fea_contact_resolution_load_path(levered, F, F, true, {0.03, 0.001});
+    CHECK(levered.pressure_reliable);
+    CHECK(levered.load_path_note.empty());
 
     std::printf("(j) seated pad: pad held by contact -> %.1f N of %.0f N crosses "
                 "(fraction %.3f, %d active pairs) reliable=%d; both bodies grounded "
