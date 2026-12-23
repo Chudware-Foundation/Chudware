@@ -23,6 +23,7 @@
 //   ✓ a first sighting seeds instead of shifting garbage
 //   ✓ copied composer selections flatten synthetic wraps while preserving hard breaks and UTF-8
 //   ✓ Home's logical line start skips soft wraps and stops just past the user's break
+//   ✓ a wrapped line never adds up to more than the wrap width, so no letter is cut off its end
 
 #include "ui/copilot/text_wrap.h"
 
@@ -36,6 +37,7 @@ using ui::copilot::normalizeComposerSelection;
 using ui::copilot::noteEdit;
 using ui::copilot::logicalLineStart;
 using ui::copilot::seedHardBreaks;
+using ui::copilot::wrapAtSpaces;
 
 static int g_failures = 0;
 
@@ -239,6 +241,35 @@ int main() {
         CHECK(logicalLineStart({}, 18) == 0);
         CHECK(logicalLineStart({3, 4}, 5) == 5);  // blank line between two breaks
         CHECK(logicalLineStart({3, 4}, 4) == 4);
+    }
+
+    // ---- Word wrap: every line fits when its bytes are added up one by one ----
+    // Live 2026-12-23: a sent message showed "woul / d / fit". The wrapper measured the word
+    // it carried to a new line differently from the letters after it, so the line was too wide
+    // for the transcript's own check, which cut its last letter off. The space that ends a line
+    // hides a small error, so this only shows after a long word: hence the narrow space.
+    {
+        const auto width = [](const char* c) { return *c == ' ' || *c == 'i' || *c == 'l' ? 3.0f : 7.0f; };
+        const std::string text =
+            "The reinforcement is unsupported at the back, and with thicker mounting brackets we "
+            "could strengthen the unsupported side, then double-check the manufacturability.";
+        for (int w = 130; w <= 400; ++w) {   // wider than any single word here
+            std::string buf = text;
+            wrapAtSpaces(buf.data(), (int)buf.size(), (float)w, nullptr, width);
+            float line = 0.0f, widest = 0.0f;
+            for (const char& c : buf) {
+                line = c == '\n' ? 0.0f : line + width(&c);
+                if (line > widest) widest = line;
+            }
+            CHECK(widest <= (float)w);
+            CHECK(normalizeComposerSelection(buf, {}, 0, (int)buf.size()) == text);
+        }
+
+        // The user's break stays; an old soft break is reflowed.
+        std::string buf = "aa\nbb\ncc";
+        const std::vector<int> hard{5};
+        wrapAtSpaces(buf.data(), (int)buf.size(), 100.0f, &hard, width);
+        CHECK(buf == "aa bb\ncc");
     }
 
     if (g_failures == 0) std::printf("test_text_wrap: all checks passed\n");
