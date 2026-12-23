@@ -585,7 +585,7 @@ def test_material_requirements_are_analysis_specific():
     assert transient["conductivity_w_mk"] == 1.5
     assert transient["cp_j_kgk"] == 800
 
-    with pytest.raises(ValueError, match=r"material\.conductivity_w_mk"):
+    with pytest.raises(ValueError, match="no recorded thermal conductivity. Pass conductivity_w_mk"):
         sim_tools._resolve_study_material(
             {"name": "missing-thermal-fields"}, "thermal_steady")
     with pytest.raises(ValueError, match=r"material\.cp_j_kgk"):
