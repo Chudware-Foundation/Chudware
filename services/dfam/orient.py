@@ -110,7 +110,7 @@ def best_bed_yaw(geom: BuildGeometry, params: PrintParams) -> tuple[float, list[
 def _support_metrics(geom, params):
     nz = geom.normals[:, 2]
     bed = (geom.triangles[:, :, 2].max(axis=1) <= _BED_TOL) & (nz < -0.999)
-    downward = (nz < -math.sin(math.radians(params.overhang_max_deg)) - 1e-10) & ~bed
+    downward = (nz < -math.sin(math.radians(params.overhang_limit_deg)) - 1e-10) & ~bed
     ids = np.flatnonzero(downward)
     heights = geom.centroids[ids, 2].copy()
     active = np.ones(len(ids), dtype=bool)

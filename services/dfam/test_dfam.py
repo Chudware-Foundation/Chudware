@@ -282,6 +282,20 @@ def test_cantilever_is_not_a_bridge_and_support_envelope():
     assert rows["support"]["metrics"]["enclosed_support_mm3"] == 0
 
 
+@pytest.mark.parametrize("angle,needs_support", [(45, False), (46, True)])
+@pytest.mark.parametrize("turn_deg", [0, 30, 45, 101])
+def test_a_slope_at_the_limit_needs_no_support(angle, needs_support, turn_deg):
+    """Meshes store rounded points, so a 45 degree face can measure 45.0001."""
+    reach = 10 * np.tan(np.radians(angle))
+    wedge = trimesh.convex.convex_hull([[x, y, z] for y in (0, 20) for x, z in
+                                        ((0, 0), (5, 0), (5 + reach, 10), (0, 10))])
+    wedge.apply_transform(trimesh.transformations.rotation_matrix(np.radians(turn_deg), [0, 0, 1]))
+    points = np.asarray(wedge.vertices + [27.047, 38.007, 0], dtype=np.float32)
+    area = check(PrintMesh.from_arrays(points, wedge.faces), "overhang")["metrics"]["area_mm2"]
+    assert (area > 100) == needs_support
+    assert needs_support or area == 0
+
+
 def test_bridge_clean_sag_warning_and_failure_tiers():
     m=slot(6)
     clean=check(m,"bridges",PrintParams(max_bridge_mm=10))

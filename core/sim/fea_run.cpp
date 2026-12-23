@@ -40,6 +40,7 @@
 // the mesher still owns volume generation. NOMINMAX is set project-wide so the
 // OCCT -> windows.h transitive include cannot clobber std::min/std::max below.
 #include <BRepAdaptor_Surface.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -62,6 +63,7 @@
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
@@ -907,7 +909,7 @@ bool declares_body_interfaces(const json& study) {
 // Share of the contact force on sharp edges above which a study is an edge bite. A flat pad
 // two elements wide still has about half of it on its rim.
 constexpr double kEdgeBiteFraction = 0.75;
-constexpr size_t kCoarseContactPairs = 200;
+constexpr size_t kCoarseContactPairs = 250;
 // A contact-held part that carries less of the load than this is below what the solve resolves.
 constexpr double kMinJudgedShare = 0.01;
 constexpr const char* kClosedFitNote =
@@ -1838,17 +1840,17 @@ namespace {
 
 // ── The CAD-face gap oracle (fea_run.h make_cad_gap_probe) ────────────────────
 // One solid per body, each with its faces and their bounding boxes. A query is
-//   1. which solid does this node belong to?  -> the one whose boundary is
-//      nearest it (a boundary node lies ON its own body's surface to within the
-//      mesher's snap residual, and a clearance fit puts the other body a whole
-//      clearance away, so the argmin is not close),
+//   1. which solid does this node belong to?  -> the one the mesh names. Where it
+//      names none, the one whose boundary is nearest: a midside node on a chord can
+//      be nearer to the other body than to its own when the clearance is small,
 //   2. how far is the node from the OTHER solid's boundary, signed?
 // Both are the same primitive, so one memo table serves both: a node takes part
 // in one or two pairs and each pair asks about two solids.
 class CadGapProbe final : public ContactGapProbe {
 public:
-    CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm)
-        : reach_(reach_mm) {
+    CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm,
+                std::function<int(int)> solid_of_node)
+        : solid_of_node_(std::move(solid_of_node)), reach_(reach_mm) {
         bodies_.reserve(solids.size());
         for (TopoDS_Solid& solid : solids) {
             Body body;
@@ -1859,7 +1861,10 @@ public:
                 facet.box.SetGap(facet.box.GetGap() + reach_);
                 body.faces.push_back(std::move(facet));
             }
-            if (body.faces.empty()) continue;
+            if (body.faces.empty()) {
+                solid_of_node_ = nullptr;  // the numbers no longer match
+                continue;
+            }
             // BRepClass3d_SolidClassifier is neither copyable nor movable (its
             // solid explorer's copy ctor is private), so the body owns one.
             body.classifier =
@@ -1878,6 +1883,11 @@ public:
         double ga = 0.0, gb = 0.0;
         const bool ok_a = signed_gap(node_a, pa, own_b, ga);
         const bool ok_b = signed_gap(node_b, pb, own_a, gb);
+        // A midside node of a straight-edged element lies on the chord, up to several hundredths
+        // of a millimetre off its own round face. That is not part of the gap.
+        double off = 0.0;
+        if (ok_a && signed_gap(node_a, pa, own_a, off)) ga += off;
+        if (ok_b && signed_gap(node_b, pb, own_b, off)) gb += off;
         if (ok_a && ok_b) {
             // The CLOSEST of the two perpendicular measurements. Each is exact for
             // a concentric fit; where the clearance varies along the interface the
@@ -1914,6 +1924,46 @@ public:
             return true;
         }
         return false;
+    }
+
+    bool push_line(int node, const double* p, int other, const double* q, const double* toward,
+                   std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+        const int own_p = owner(node, p), own_q = owner(other, q);
+        if (own_p < 0 || own_q < 0) return false;
+        int body = std::min(own_p, own_q);
+        // Without a name from the mesh, both nodes can read as one body's where the gap closes.
+        double gap = 0.0;
+        for (int b = 0; own_p == own_q && b < body; ++b)
+            if (signed_gap(node, p, b, gap) && signed_gap(other, q, b, gap)) body = b;
+        const gp_Pnt pnt(p[0], p[1], p[2]);
+        const gp_Vec wanted(toward[0], toward[1], toward[2]);
+        const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(pnt);
+        direction = {0.0, 0.0, 0.0};
+        double best = 0.5;
+        for (const Facet& facet : bodies_[static_cast<std::size_t>(body)].faces) {
+            if (facet.box.IsOut(pnt)) continue;
+            BRepExtrema_DistShapeShape dss(vertex, facet.face, Extrema_ExtFlag_MIN);
+            if (!dss.IsDone() || dss.NbSolution() < 1 || dss.Value() > reach_) continue;
+            // The whole surface, not the face's edge: at a rim that is still along the radius.
+            GeomAPI_ProjectPointOnSurf foot(pnt, BRep_Tool::Surface(facet.face));
+            if (foot.NbPoints() < 1) continue;
+            double u = 0.0, v = 0.0;
+            foot.LowerDistanceParameters(u, v);
+            gp_Pnt on;
+            gp_Vec du, dv;
+            BRep_Tool::Surface(facet.face)->D1(u, v, on, du, dv);
+            gp_Vec normal = du.Crossed(dv);
+            if (normal.Magnitude() < 1e-12) continue;
+            normal.Normalize();
+            const double facing = normal.Dot(wanted) / std::max(wanted.Magnitude(), 1e-12);
+            if (std::abs(facing) <= best) continue;
+            best = std::abs(facing);
+            for (int axis = 0; axis < 3; ++axis) {
+                at[axis] = on.Coord(axis + 1);
+                direction[axis] = std::copysign(1.0, facing) * normal.Coord(axis + 1);
+            }
+        }
+        return true;
     }
 
 private:
@@ -1973,6 +2023,8 @@ private:
     }
 
     int owner(int node, const double* p) const {
+        const int solid = solid_of_node_ ? solid_of_node_(node) : 0;
+        if (solid >= 1 && solid <= static_cast<int>(bodies_.size())) return solid - 1;
         int best = -1;
         double best_d = std::numeric_limits<double>::infinity();
         for (std::size_t b = 0; b < bodies_.size(); ++b) {
@@ -1987,6 +2039,7 @@ private:
     }
 
     std::vector<Body> bodies_;
+    std::function<int(int)> solid_of_node_;  // counted from 1; 0 where the mesh does not say
     double reach_ = 0.0;
     mutable std::mutex mu_;
     mutable std::unordered_map<long long, Measurement> memo_;
@@ -1995,7 +2048,8 @@ private:
 }  // namespace
 
 std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_path,
-                                                    double reach_mm, std::string& note) {
+                                                    double reach_mm, std::string& note,
+                                                    std::function<int(int)> solid_of_node) {
     note.clear();
     if (geometry_path.empty() || !(reach_mm > 0.0)) {
         note = "no geometry file to measure contact gaps against";
@@ -2041,7 +2095,8 @@ std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_
                " solid(s), so there is no second body's face to measure against";
         return nullptr;
     }
-    auto probe = std::make_unique<CadGapProbe>(std::move(solids), reach_mm);
+    auto probe = std::make_unique<CadGapProbe>(std::move(solids), reach_mm,
+                                               std::move(solid_of_node));
     if (probe->bodies() < 2) {
         note = "contact gaps stayed on the mesh facets: fewer than two of the study "
                "geometry's solids carry faces";
@@ -4319,7 +4374,12 @@ static nlohmann::json fea_run_static_impl(
                 const double h_mesh = (h_n > 0 && h_sum > 0.0) ? h_sum / h_n : 1.0;
                 std::string probe_note;
                 gap_probe = detail::make_cad_gap_probe(
-                    geometry, 2.0 * contact_opts.max_gap_mm + h_mesh, probe_note);
+                    geometry, 2.0 * contact_opts.max_gap_mm + h_mesh, probe_note, [&](int node) {
+                        const auto index = node_body_index(node);
+                        return index < mesh_quality.bodies.size() &&
+                                       mesh_quality.bodies[index].source_ordinals.size() == 1
+                                   ? mesh_quality.bodies[index].source_ordinals.front() : 0;
+                    });
                 if (!probe_note.empty()) notes.push_back("contact: " + probe_note);
                 contact_opts.gap_probe = gap_probe.get();
             }
@@ -5834,10 +5894,12 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled) {
         // A part that bites at sharp edges has no converged peak stress: it rises with every
         // refinement. Say so, and give the peak a fixed distance away from those edges.
-        double pushed = 0.0, on_edges = 0.0;
+        double pushed = 0.0, on_edges = 0.0, area = 0.0, edge_area = 0.0;
         std::vector<int> bites;
         for (size_t p = 0; p < contact_set.springs.size(); ++p) {
             const ContactSpring& s = contact_set.springs[p];
+            area += s.area_mm2;
+            if (contact_set.edge_node[p] >= 0) edge_area += s.area_mm2;
             double gap = s.gap0_mm;
             const auto move = [&](int node, double weight) {
                 for (size_t c = 0; c < 3; ++c)
@@ -5851,14 +5913,22 @@ static nlohmann::json fea_run_static_impl(
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
         }
-        // A coarse contact that only partly touches reads low. A 5 mm pin in its bore moved up to
-        // 36 % too little with 138 pairs or fewer, and within 10 % of finer meshes from 209 up.
+        if (contact_report.tipping_unchecked) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(
+                "tipping_unchecked: the contact is too large for the check that its pushes can "
+                "balance the load. Check by hand that no part tips over or slides away");
+        }
+        // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
+        // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
+        // from 435 up both agreed with finer meshes within 4 %.
         const size_t pairs = contact_set.springs.size();
         if (pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
             char text[400];
             std::snprintf(text, sizeof(text),
                 "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can read low, by a third in one pin and bore. Set "
+                "touch, so movement can be far off: 25 %% low to 76 %% high for one pin and bore. Set "
                 "contact.interface_size_mm to about %.2g mm and compare",
                 static_cast<int>(pairs), contact_set.interface_h_mm *
                     std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
@@ -5868,7 +5938,9 @@ static nlohmann::json fea_run_static_impl(
         }
         const double fraction = pushed > 0.0 ? on_edges / pushed : 0.0;
         out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
-        if (fraction > kEdgeBiteFraction) {
+        // Half the force is enough where the edges are a small part of the contact; on a flat pad
+        // with a coarse mesh they are most of it.
+        if (fraction > kEdgeBiteFraction || (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
             const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
             double peak = 0.0;
             for (size_t i = 0; i < r.von_mises.size(); ++i) {

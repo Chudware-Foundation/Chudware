@@ -240,6 +240,8 @@ class _RedirectCapture(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib callback name
         self.paths.append(self.path)
+        # Closing with the body unread resets the connection on Windows before the reply is read.
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(302)
         self.send_header("Location", "/internal-admin")
         self.end_headers()

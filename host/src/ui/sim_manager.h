@@ -272,7 +272,7 @@ struct Study {
     // Result state (transient — regenerated on Run; never persisted).
     bool hasResult = false;
     std::string summary;            // human result summary text (headline, also cached in the doc)
-    std::string banner;             // permanent CFD qualitative-result banner (reynolds_note)
+    std::string banner;             // one line on a flow solve, plain information (reynolds_note)
     // Live CFD drag sparkline. BOUNDED AT INGESTION: a long OpenFOAM run streams one sample per
     // iteration for as long as it runs, so the raw stream is unbounded. `dragTrace` holds at most
     // kDragTraceCap samples, uniformly thinned by `dragTraceStride` (deterministic power-of-two
@@ -301,6 +301,7 @@ struct Study {
     double cpMin = 0, cpMax = 0, vmaxMps = 0;  // legend ranges for the Cp / velocity plots
     std::vector<std::string> flowFields;       // scalar_fields available to plot (pressure_cp, velocity)
     std::vector<std::string> warnings;         // engine warnings, shown under the headline
+    int resultVersion = 0;                     // savedresult::kResultVersion of the solver that made it
     std::vector<std::string> solverNotes;      // solver_notes echoed verbatim (pressure area, fallbacks…)
     // Adaptive static convergence history (transient; never persisted).
     struct AdaptPass {

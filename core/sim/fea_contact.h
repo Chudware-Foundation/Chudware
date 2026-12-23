@@ -61,6 +61,11 @@ struct ContactGapProbe {
     // proof. It does not change the mesh-normal penalty spring law.
     virtual bool pair_normal(int, const double*, int, const double*,
                              std::array<double, 3>&) const { return false; }
+    // Line of the push at `node`, which faces `other` along the mesh normal `toward`: a point
+    // on the CAD face and its normal, taken from the same body for the whole interface.
+    // `direction` is zero when no CAD face there points that way. false: no CAD known.
+    virtual bool push_line(int, const double*, int, const double*, const double*,
+                           std::array<double, 3>&, std::array<double, 3>&) const { return false; }
 };
 
 enum class InterfaceKind { Contact, Bonded, Free };

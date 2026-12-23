@@ -103,14 +103,6 @@ void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
       to[key] = from[key];
 }
 
-nlohmann::json nativeSetup(nlohmann::json record) {
-  for (const char *key : {"id", "name", "result_summary", "results", "result", "runs",
-                          "last_job", "last_run", "summary", "provenance", "mesh_quality",
-                          "reactions", "advisor"})
-    record.erase(key);
-  return record;
-}
-
 bool nativeSourceCurrent(const AppState &st, const std::string &docId,
                          const std::string &geometryKey, std::uint64_t mutationGen) {
   if (st.docMirror.hasDoc() && st.docMirror.docId() == docId)
@@ -716,7 +708,7 @@ void SimManager::beginExportPrep(
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, docId, s);
   clearMeshPreview();
   resultShown_ = false;
@@ -1549,7 +1541,7 @@ void SimManager::drainSimClientJob(AppState &st) {
         staticModalPrep_.reset();
       if (!nativeSourceCurrent(st, ownerDocId, completedPrep->sourceGeometryKey,
                                completedPrep->sourceMutationGen) ||
-          nativeSetup(studyToJson(s)) != nativeSetup(completedPrep->canonical)) {
+          savedresult::setup(studyToJson(s)) != savedresult::setup(completedPrep->canonical)) {
         staticModalPrep_.reset();
         clearTransientResult(s);
         s.summary = "Run discarded: the part or study setup changed. Run again.";
@@ -1606,11 +1598,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       for (const auto &n : res["solver_notes"])
         if (n.is_string())
           s.solverNotes.push_back(n.get<std::string>());
-    s.warnings.clear();
-    if (res.contains("warnings") && res["warnings"].is_array())
-      for (const auto &w : res["warnings"])
-        if (w.is_string())
-          s.warnings.push_back(w.get<std::string>());
+    s.warnings = savedresult::warnings(res);
     // Optional shared core-advisor envelope. Absent for every solver route that
     // does not carry one, which leaves s.advisor default-constructed and the
     // whole advisor UI silent — the pre-advisor behaviour, unchanged.
@@ -1692,13 +1680,14 @@ void SimManager::drainSimClientJob(AppState &st) {
       else
         s.summary = "Drag " + kit::fmtQuantity(s.dragN, "N", 3) + " \xc2\xb7 lift " +
                     kit::fmtQuantity(s.liftN, "N", 3) + " \xc2\xb7 Cd " +
-                    kit::fmtValue(s.cd, 3) + " \xc2\xb7 Cl " + kit::fmtValue(s.cl, 3);
+                    kit::fmtValue(s.cd, 3) + " \xc2\xb7 Cl " + kit::fmtValue(s.cl, 3) +
+                    (s.dragError.empty() ? std::string()
+                                         : " \xc2\xb7 drag error " +
+                                               (s.dragError == "Unchecked" ? "unchecked" : s.dragError));
       s.banner = res.contains("reynolds_note") &&
                          res["reynolds_note"].is_string()
                      ? res["reynolds_note"].get<std::string>()
                      : std::string();
-      if (res.contains("warning") && res["warning"].is_string())
-        s.solverNotes.push_back(res["warning"].get<std::string>());
       s.overlayPath.clear();
       if (res.contains("overlay_aicm") && res["overlay_aicm"].is_string())
         s.overlayPath = res["overlay_aicm"].get<std::string>();
@@ -2066,7 +2055,7 @@ void SimManager::runContact(AppState &st, Study &s) {
   copyNativeKeys(params, canonical, {"L_mm", "b_mm", "h_mm", "E_mpa", "nu", "pressure_mpa"});
   const std::string sourceGeometryKey = topologyGeometryKey(st);
   const auto sourceMutationGen = st.docMirror.mutationGen();
-  clearTransientResult(s);
+  dropSavedResult(s);
   persist(st, s);
   resultShown_ = false;
   shownStudyId_.clear();
@@ -2095,7 +2084,7 @@ void SimManager::runContact(AppState &st, Study &s) {
             }
           };
           if (!nativeSourceCurrent(st, docId, sourceGeometryKey, sourceMutationGen) ||
-              nativeSetup(studyToJson(stu)) != nativeSetup(canonical)) {
+              savedresult::setup(studyToJson(stu)) != savedresult::setup(canonical)) {
             fail("Contact result discarded: the part or study setup changed. Run again.");
             return;
           }
@@ -2118,6 +2107,7 @@ void SimManager::runContact(AppState &st, Study &s) {
             return;
           }
           stu.advResult = r.result;
+          stu.warnings = savedresult::warnings(r.result);
           stu.advisor = parseAdvisor(r.result);
           stu.hasResult = true;
           stu.summary = "Applied " + kit::fmtQuantityScaled(applied, "N", 4) +
@@ -2165,7 +2155,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   };
   if (!prep || prep->docId != docId || prep->studyId != s.id ||
       !nativeSourceCurrent(st, docId, prep->sourceGeometryKey, prep->sourceMutationGen) ||
-      nativeSetup(studyToJson(s)) != nativeSetup(prep->canonical)) {
+      savedresult::setup(studyToJson(s)) != savedresult::setup(prep->canonical)) {
     failNow("Vibration result discarded: the part or study setup changed. Run again.");
     return;
   }
@@ -2249,7 +2239,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
             }
           };
           if (!nativeSourceCurrent(st, docId, prep->sourceGeometryKey, prep->sourceMutationGen) ||
-              nativeSetup(studyToJson(stu)) != nativeSetup(prep->canonical)) {
+              savedresult::setup(studyToJson(stu)) != savedresult::setup(prep->canonical)) {
             fail("Vibration result discarded: the part or study setup changed. Run again.");
             return;
           }

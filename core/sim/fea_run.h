@@ -14,6 +14,7 @@
 // confines nglib.h to its own TU), so it stays includable in any link config.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -152,10 +153,14 @@ bool vtu_evidence_missing(const nlohmann::json& study);
 // consulted, and a node with no face inside it is reported as unmeasurable so the
 // caller can fall back to the facet value and count it.
 //
+// `solid_of_node` names a mesh node's solid, counted from 1 in file order; 0 or no function
+// leaves it to the nearest one.
+//
 // Returns nullptr when the file cannot be read or carries fewer than two solids —
 // there is no "other body" then — with `note` saying which. Never throws.
 std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_path,
-                                                    double reach_mm, std::string& note);
+                                                    double reach_mm, std::string& note,
+                                                    std::function<int(int)> solid_of_node = {});
 }  // namespace detail
 
 // Combined modal run. `study` carries the same mesh + material + fixtures

@@ -388,35 +388,38 @@ exclude the test client and child services.
 
 ### Internal pipe flow
 
-The CPU solver keeps one array of 19 double-precision populations per node.
-On odd steps a node gathers its incoming populations and writes its outgoing
-populations back to the same slots in the opposite direction. On even steps
-the node reads and writes its local slots. This saves 152 bytes per node,
-about 145 MiB per million nodes, before counting the boundary indices and
-other fields. The turbulent solver keeps four complete density windows.
-Comparing the last eight pressure drops for convergence needs only scalars.
-After voxelization the solver checks the active node count against the memory
-budget if it exceeds the volume estimate. It checks live pressure at solver
-checkpoints, at most once a second.
+The built-in solver is a steady finite-volume solver on cut cells. It budgets
+1,300 bytes per fluid cell and refuses a grid that does not fit the memory budget,
+naming a voxel size that does. It also checks live memory while it iterates and
+stops a small solve at a checkpoint when memory runs low.
 
-Three pairs of Windows runs used `--pipe-flow` with builds `518429cac396`
-and `3fa3a59b2fa9`. Each process had the same three CPUs available, with
-other work running on the machine. The two builds alternated which ran
-first. Times are medians in seconds. The memory columns show the largest
-sampled increase in private commit in MiB. All three report hashes matched
-between builds. The laminar and turbulent cases converged at steps 3,420
-and 6,292 respectively.
+These figures come from three Linux runs of `--pipe-flow` (Ryzen 5 7600X3D), one
+solver thread, with other work running on the machine. Times are medians in
+seconds; memory is the largest sampled increase in resident memory. The two
+smaller cases follow in the same process and add nothing to it. All three
+report hashes matched between runs.
 
-| Case | Elapsed before | Elapsed after | CPU before | CPU after | MiB before | MiB after |
-|---|---:|---:|---:|---:|---:|---:|
-| Dense, 41 steps | 6.49 | 4.23 | 7.69 | 5.17 | 71.6 | 42.0 |
-| Laminar | 11.02 | 9.86 | 20.13 | 12.66 | 5.7 | 3.9 |
-| Turbulent | 31.79 | 19.77 | 63.75 | 31.39 | 6.2 | 4.4 |
+| Case | Steps | Elapsed | CPU | MiB |
+|---|---:|---:|---:|---:|
+| Dense, stopped | 41 | 21.5 | 17.2 | 174 |
+| Laminar | 81 | 1.2 | 0.9 | - |
+| Turbulent | 188 | 3.5 | 3.0 | - |
 
-For verification, compare both odd and even stop steps on a straight pipe,
-contraction and 90-degree bend. Include the pressure profile, mass balance,
-step count and convergence status. The native `test_sim` tests also cover
-fixed-step reference pressures, thread counts, cancellation and low memory.
+All three are straight pipes, to which the solver adds no pipe, so the longer
+outlet that laminar bends have since December 23, 2026 does not change them. A
+laminar bend costs more than before: at Re 472 on 12 cells across it solves
+66,000 cells in 189 steps. The dense case is stopped on purpose; such a run now
+ends in the refusal `not_converged` and reports its steps, not a pressure drop.
+
+Do not compare them with figures from before December 22, 2026: those describe
+the lattice Boltzmann solver this one replaced, on another machine, and its
+steps are not the same kind of step.
+
+For verification, solve a straight pipe and a contraction and compare the
+pressure profile, mass balance, step count and convergence status. A turbulent
+bend or contraction is refused by this solver. The native `test_sim` tests also
+cover thread counts, cancellation and low memory. Accuracy is measured by
+`benchmarks/pipe_flow/verify_pipe_flow.py`.
 
 ### Selecting faces for finite element analysis
 

@@ -1293,6 +1293,7 @@ bool annot_is_known(const std::string& kind) {
 
 bool lost_annotation_reference(const json& ann) {
     if (!ann.is_object() || !ann.contains("stale") || ann["stale"] != true) return false;
+    if (ann.value("lost", false)) return true;  // never had one, but what it lay on is gone
     auto anchors = ann.find("model_anchors");
     auto feature = ann.find("feature_ref");
     return (anchors != ann.end() && anchors->is_object() && !anchors->empty()) ||

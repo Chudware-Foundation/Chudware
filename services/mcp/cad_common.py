@@ -3667,6 +3667,7 @@ def _solve_sync_or_handoff(kind: str, fn, progress: Optional[dict] = None,
 # that shares no documents.
 
 from services.sim import jobs as _simjobs  # noqa: E402
+from services.sim.result_version import stamp as _stamp_result  # noqa: E402
 
 #: Durable job kind -> collector(status_dict, raw_stage_result) -> reply envelope.
 #: Registered by services/mcp/cad_sim_tools.py, which owns the reply shapes. ``get_job``
@@ -9206,6 +9207,7 @@ def _persist_study(doc_id: str, record: dict, *, raise_errors: bool = False) -> 
     propagates, because a dead engine is not a skipped save. `raise_errors=True` propagates
     EVERY failure, for callers (simulate_motion) that must report a study that did not persist.
     """
+    _stamp_result(record)
     try:
         rid = record.get("id")
         name = record.get("name", "")

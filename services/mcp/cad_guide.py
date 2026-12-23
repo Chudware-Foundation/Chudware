@@ -229,7 +229,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   as a mechanism, and so is a part that can slide or turn: contact.load_path.
   unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
   they alone hold and unsupported_along_load the part of it along the load (warned above
-  0.05 or 0.005, refused above 0.10 or 0.01). Press the part onto the faces it rests on, or fix the
+  0.05 or 0.005, refused above 0.10 or 0.01). Support ends at the edge of the seat: a load past
+  it is refused as tipping over. Press the part onto the faces it rests on, or fix the
   direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
@@ -334,8 +335,8 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   carries {checks[] ({quantity, units, source_value, target_value, deviation_pct,
   tolerance_pct, pass}), pass, verdict, advisories}. Study refs {domain, tool, doc_id?,
   study?, handoff_id?} let any sim result name exactly what produced it.
-  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_cfd_flow with
-  1D-derived BCs) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
+  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_pipe_flow at
+  the 1D velocity) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
   advisories). Hydraulic pairs: hydraulic_piping_handoff/hydraulic_verify_piping (hose
   runs → piping 1D solve, real line losses back into the pump margin; doc-to-doc — the
   generated piping doc rides INLINE in the envelope, consumable via
@@ -1841,7 +1842,7 @@ DELIVERABLES (export_drawing)
     reposition labels with edit_drawing_annotation, then review again. Frame and view
     labels have no annotation ID. These estimates use the drawing's paper font metrics.
   - If a model reference breaks, the sheet shows STALE in place of the measurement.
-    Export stops on that sheet. Restore the reference or remove and recreate the annotation
+    Export stops on that sheet and lists each one with its reason. Delete the annotation and place it again,
     using its sheet, view and annotation IDs. Review the corrected drawing before retrying.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
@@ -1857,7 +1858,10 @@ DELIVERABLES (export_drawing)
   - add_chamfer_dimension accepts a chamfer edge SID or sheet anchor, with optional feature_ref;
     symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
-    Dimensions whose anchors cannot be re-resolved are stale and must be reattached.
+    Annotations stay on their model edge whatever covers it, and follow a moved component.
+    Those whose anchors cannot be re-resolved are stale: delete and place them again.
+    Automatic overall sizes follow the view (never a detail or pictorial one); ordinate, bolt circle and hole count values follow
+    the model or go STALE. BOM and hole table rows you type yourself stay as typed.
     To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,
     except credential/key destinations, including companions.
@@ -3128,7 +3132,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  describe_results([doc_id], [study_name])\n"
             "    Narrates the latest (or named) FEA/CFD study on a part: max von Mises stress,\n"
             "    max displacement, factor of safety, margin vs yield, the fixed/loaded faces\n"
-            "    named by sid, modal frequencies, and mesh convergence caveat.\n"
+            "    named by sid, modal frequencies, and mesh convergence caveat. Solver warnings\n"
+            "    saved with the study come first: repeat them with the numbers. A result saved by\n"
+            "    an earlier version of Chudware says so: solve it again before relying on it.\n"
             "    Use INSTEAD of dumping run_fea_static / run_fea_modal JSON.\n"
             "    Returns a graceful 'no results attached' message when no study exists.\n\n"
             "  describe_assembly([doc_id])\n"
@@ -3651,7 +3657,7 @@ def cad_guide_text(topic: str = "") -> str:
             "     Line list, pipe/elbow/tee/reducer/flange quantities with masses, shop\n"
             "     spools broken at flanges and at max spool length, shop/field weld counts.\n"
             "  7. run_pipe_flow(...)                  3-D internal-flow check of a CRITICAL\n"
-            "     fitting or manifold (native D3Q19 LBM over the bore). Geometry: either\n"
+            "     fitting or manifold (flow solved inside the bore). Geometry: either\n"
             "     piping=<doc or network> + run_id (bore and inlet/outlet planes derived from\n"
             "     the run ends) or stl_path / doc_id(+body) of a fluid-volume solid with\n"
             "     inlet={'point','normal'} / outlet={...} (normals point INTO the domain).\n"
@@ -3660,7 +3666,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     diameter; raise it to refine) or an explicit voxel_mm; max_steps;\n"
             "     background=True -> poll get_job(job_id).\n"
             "     Returns dp_pa, reynolds, regime, converged, pressure_profile and\n"
-            "     darcy_estimate_pa; quote dp only when converged and read `caveats` (an\n"
+            "     darcy_estimate_pa; a loss that has not settled is refused (not_converged),\n"
+            "     with no dp_pa. Read `caveats` (an\n"
             "     unresolvable physical Re is stated, never hidden). doc_id+name persist a\n"
             "     pipe_flow study.\n"
             "  8. piping_operating_point(pump_curve=<CSV text/path>,\n"
@@ -3679,10 +3686,49 @@ def cad_guide_text(topic: str = "") -> str:
             "1-D vs 3-D: piping_solve is the sizing truth for straight runs and catalogue\n"
             "  fittings (fast, deterministic). Use run_pipe_flow only where the K-factor\n"
             "  model is doubtful — close-coupled fittings, manifolds, tees with strong\n"
-            "  branch flow, custom transitions — and compare its dp_pa with the 1-D link\n"
-            "  dP. piping_cfd_handoff(doc, boundary) + piping_verify_cfd(solve_result,\n"
-            "  cfd_result) remain the one-call bore -> run_cfd_flow chain with a 1-D vs\n"
-            "  3-D verdict; piping_internal_volume(doc) gives the bore STEP + volume_mm3.\n\n"
+            "  branch flow, custom transitions — and compare its total_loss_pa with the 1-D\n"
+            "  link dP. Read accuracy {rating, dp_error_pct} first: straight ducts are\n"
+            "  'verified' on the built-in solver (laminar, and turbulent from Re 50000); a laminar\n"
+            "  sudden 1:2.6 expansion (Re 4 to 60) is 'approximate', a laminar bend 'unchecked';\n"
+            "  turbulent bends and area changes go to OpenFOAM (solver='auto'), 'approximate' at\n"
+            "  Re 1e5 for smooth 90 degree bends of radius 1.5 D, sudden 1:2 expansions and 2:1\n"
+            "  contractions; any other shape or Re is 'unchecked'. Without it, and for\n"
+            "  turbulent orifices, valves and tees, the call is refused (openfoam_required): use\n"
+            "  piping_solve or piping_fitting_k. Re 2300-4000 is 'transitional'. piping_cfd_handoff(doc, boundary, run_id) +\n"
+            "  piping_verify_cfd(solve_result, cfd_result) run the same solve on one run with a\n"
+            "  1-D vs 3-D verdict (never feed it run_cfd_flow, a wind tunnel);\n"
+            "  piping_internal_volume(doc) gives the bore STEP + volume_mm3.\n"
+            "  Why bends stay 'approximate': the two measurements they are checked against do\n"
+            "  not agree. K of a smooth 90 degree bend of radius 1.5 D, bend friction included:\n"
+            "    Re 1e5: Ito 0.227, Coffield 0.323 (42% higher); Re 1e6: Coffield 20% higher.\n"
+            "    Ito (1960, as printed in Crawford et al. 2007): water, polished brass bends of\n"
+            "    radius 1.0 to 7.3 D in copper pipe.\n"
+            "    Coffield et al. (1995, OSTI 78568): acrylic elbows of radius 1.2 and 1.5 D in\n"
+            "    3 inch copper pipe, Re 1e5 to 2.5e6; bend friction, left out of their K, is added.\n"
+            "  Mesh: K 0.240, 0.253 and 0.256 on 14, 20 and 28 cells across (the app runs 14 and\n"
+            "  20). The finest run did not settle: 0.256 is an average. The first cell keeps the\n"
+            "  same y+ (60) on all three, so finer meshes do not test the wall functions; friction\n"
+            "  in the straight pipe before the bend does: 2.4% below Colebrook.\n"
+            "  accuracy.fitting_loss_error_pct covers both. leg_friction_error_pct is the doubt\n"
+            "  about the friction of the 60 D of pipe added after the fitting and taken off again\n"
+            "  (measured in a smooth straight pipe at Re 1e5 only); a fitting whose own loss is\n"
+            "  under ten times that doubt is 'unchecked' (loss_too_small_to_resolve).\n"
+            "  Rough straight pipe, OpenFOAM, Re 1e5, sand grain 0.001 D: friction 6.5% below\n"
+            "  Colebrook on 14 and on 20 cells across. The missing pressure drop grows with length,\n"
+            "  so for a long rough run take the friction of piping_solve, not the 3-D solve. The\n"
+            "  built-in solver reads 14% low at a sand grain of 0.01 D.\n"
+            "  Laminar bends: dp_pa counts the last bend's whole loss, most of which arises in the\n"
+            "  pipe after it (over 10 D at Re 100, 36 D at Re 472, 70 D at Re 1000);\n"
+            "  dp_run_ends_pa is the drop between the run's own ends. The 1-D elbow loss there is\n"
+            "  Hooper's correlation, about 1.4 times higher than two solvers: one 90 degree bend of\n"
+            "  radius 1.45 D at Re 472, K 1.99 against 1.36 and 1.43 (built-in, 12 and 20\n"
+            "  cells) and 1.43 (OpenFOAM, 20 cells). That is\n"
+            "  the safe side for a pressure drop; bends close together lose less than the sum.\n"
+            "  A laminar bend in a bore that is not round can read about 10 % too low (warning\n"
+            "  may_read_low), the unsafe side: allow for it.\n"
+            "  'unchecked' (warning\n"
+            "  outside_checked_range) = no measurement at that shape or Re, so no error figure:\n"
+            "  do not size from it; use piping_fitting_k.\n\n"
             "FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at\n"
             "  junctions/bends) and adds inline valve/orifice/custom/reducer/flange fittings.\n"
             "  A fixed loss is params.k_model={'kind':'constant','K':k} (also two_k,\n"

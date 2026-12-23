@@ -1,0 +1,103 @@
+[
+ {
+  "contact": {
+   "enabled": true
+  },
+  "fixtures": [
+   {
+    "centroid": [
+     15.0,
+     16.624309392264998,
+     -6.0
+    ],
+    "kind": "face"
+   },
+   {
+    "centroid": [
+     11.353591160220994,
+     0.5524861878453038,
+     4.0
+    ],
+    "kind": "face"
+   }
+  ],
+  "id": "static",
+  "loads": [
+   {
+    "faces": [
+     {
+      "centroid": [
+       13.116378117800577,
+       11.937943976127379,
+       8.0
+      ],
+      "kind": "face"
+     }
+    ],
+    "type": "force",
+    "vec": [
+     0,
+     0.0,
+     -2000.0
+    ],
+    "vector": [
+     0,
+     0.0,
+     -2000.0
+    ]
+   }
+  ],
+  "material": {
+   "E_mpa": 68900.0,
+   "density_g_cm3": 2.7,
+   "name": "6061-T6",
+   "nu": 0.33,
+   "yield_mpa": 276.0
+  },
+  "mesh_order": 2,
+  "name": "Contact between bodies",
+  "result_summary": "Max von Mises 61.9 MPa · max displacement 0.00116 mm · min FoS 4.46",
+  "type": "static"
+ },
+ {
+  "contact": {
+   "enabled": true
+  },
+  "fixtures": [
+   {
+    "centroid": [
+     15.0,
+     16.624309392264998,
+     -6.0
+    ],
+    "kind": "face"
+   },
+   {
+    "centroid": [
+     11.353591160220994,
+     0.5524861878453038,
+     4.0
+    ],
+    "kind": "face"
+   }
+  ],
+  "flow": {
+   "dir": 0,
+   "preset": 0,
+   "speed": 10.0
+  },
+  "id": "flow",
+  "loads": [],
+  "material": {
+   "E_mpa": 68900.0,
+   "density_g_cm3": 2.7,
+   "name": "6061-T6",
+   "nu": 0.33,
+   "yield_mpa": 276.0
+  },
+  "mesh_order": 2,
+  "name": "Airflow",
+  "result_summary": "Drag -0.0196 N · lift 0.00125 N · Cd -0.981 · Cl 0.0623",
+  "type": "flow"
+ }
+]

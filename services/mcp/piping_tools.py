@@ -227,7 +227,7 @@ def _handoff_envelope(solve_res: dict, bc_cfd: dict, step_path: Optional[str],
                      result_digest={"converged": solve_res.get("converged"),
                                     "total_dp_kpa": round(total_dp, 3),
                                     "fluid": fluid.get("name") or fluid}),
-        sh.study_ref("cfd", "run_cfd_flow", doc_id=bore_doc_id),
+        sh.study_ref("cfd", "run_pipe_flow", doc_id=bore_doc_id),
         geometry=geometry, conditions=conditions, expectations=expectations)
 
 
@@ -247,7 +247,7 @@ def _verify_envelope(result: dict) -> dict:
     return sh.build_verify(
         "piping_to_cfd",
         sh.study_ref("piping", "piping_solve"),
-        sh.study_ref("cfd", "run_cfd_flow"),
+        sh.study_ref("cfd", "run_pipe_flow"),
         checks, result.get("verdict", ""),
         advisories=advisories,
         warnings=result.get("warnings") or None)
@@ -531,7 +531,8 @@ def _collect_pipe_flow(st: dict, raw: dict) -> dict:
     out["source"] = meta.get("source")
     if d:
         out.update(_persist_record(
-            d, "pipe_flow", meta.get("name") or "Pipe flow", "cpp-lbm-internal",
+            d, "pipe_flow", meta.get("name") or "Pipe flow",
+            (raw.get("provenance") or {}).get("engine") or "cpp-fv-internal",
             {**(meta.get("params") or {}), "source": meta.get("source")}, _body(raw)))
     return out
 
@@ -834,27 +835,19 @@ def register_piping_tools(mcp) -> None:
                            fluid: Union[str, dict, None] = None,
                            pumps: Union[str, list, None] = None,
                            run_id: Optional[str] = None,
-                           cells: int = 96,
-                           n_steps: int = 2000,
                            background: bool = False) -> str:
-        """One-click 3D CFD handoff for pipe internals.
+        """One-click 3D CFD handoff for the flow inside one pipe run.
 
         Runs the full pipeline in one call:
         1. Solves the 1D pipe network (same as ``piping_solve``).
         2. Extracts the internal fluid-domain bore solid as STEP (same as
            ``piping_internal_volume``) — the watertight void the fluid occupies.
-        3. Derives CFD inlet/outlet boundary conditions from the 1D result
-           (inlet velocity, inlet/outlet pressures).
-        4. Imports the bore STEP as a CAD part and invokes ``run_cfd_flow`` (LBM) with the
-           1D-derived boundary conditions.
+        3. Derives the inlet velocity and end pressures of the run from the 1D result.
+        4. Solves the flow inside the bore as ``run_pipe_flow`` does (same solvers, accuracy
+           rating), at the 1D solve's fluid and velocity.
 
-        ``run_cfd_accurate`` (OpenFOAM RANS) is NOT invoked here because it requires
-        OpenFOAM to be installed; use ``piping_verify_cfd`` after a manual
-        ``run_cfd_accurate`` call if you need RANS accuracy. The LBM path is always
-        available and gives fast directional results for comparing configurations.
-
-        ``run_id`` restricts the bore extraction to one named run; if omitted all runs are
-        joined. ``cells`` / ``n_steps`` / ``background`` are forwarded to ``run_cfd_flow``.
+        ``run_id`` picks the run; it may be omitted only for a network with one run.
+        ``background=True`` returns the CFD job id under ``cfd`` (poll ``get_job``).
 
         Returns ``{ok, solve, boundary_cfd, step_path, cfd, next_actions}`` — all sub-results
         included so ``piping_verify_cfd`` can be called immediately on the returned data.
@@ -898,6 +891,15 @@ def register_piping_tools(mcp) -> None:
         solve_res = {k: v for k, v in res.items() if k != "node_menu"}
         _PIPING.update({"doc": d, "result": solve_res, "boundary": bc, "fluid": fl, "pumps": pp})
 
+        runs = _active_runs(d)
+        if run_id is None and len(runs) == 1:
+            run_id = runs[0].get("id")
+        run = next((x for x in runs if x.get("id") == run_id), None)
+        if run is None or not any(lk.get("id") == run_id for lk in solve_res["links"]):
+            return _dumps({
+                "ok": False, "reason": "unknown_run" if run_id else "run_id_required",
+                "hint": f"pass run_id=, one of {[x.get('id') for x in runs]}", "solve": solve_res})
+
         # ── extract CFD BCs from 1D result ────────────────────────────────────
         try:
             bc_cfd = cb.call("piping_cfd_boundary", {
@@ -908,8 +910,6 @@ def register_piping_tools(mcp) -> None:
             return _dumps({"ok": False, "stage": "bc_extraction",
                            "reason": bc_cfd.get("reason"),
                            "solve": solve_res, "boundary_cfd": bc_cfd})
-
-        inlet_v_ms = bc_cfd["inlet_velocity_ms"]
 
         # ── extract bore solid ────────────────────────────────────────────────
         import tempfile
@@ -937,65 +937,29 @@ def register_piping_tools(mcp) -> None:
                 "solve": solve_res, "boundary_cfd": bc_cfd, "cfd": None,
             })
 
-        # ── import bore STEP as CAD part + invoke run_cfd_flow ────────────────
-        # We invoke run_cfd_flow through the MCP bridge (core_bridge) if available;
-        # otherwise we record the step_path and BCs so the user can invoke CFD manually.
+        # ── solve the flow inside the bore ────────────────────────────────────
+        link = next(lk for lk in solve_res["links"] if lk.get("id") == run_id)
+        velocity = float(link.get("velocity_ms") or 0.0)
+        inlet, outlet = run_flow_planes(run)
+        if velocity < 0.0:                       # the run flows from its last point to its first
+            inlet, outlet = outlet, inlet
+        fl_solved = solve_res.get("fluid") or {}
+        params = {
+            "inlet": inlet, "outlet": outlet, "mean_velocity_ms": abs(velocity),
+            "density_kgm3": fl_solved.get("rho"), "viscosity_pas": fl_solved.get("mu"),
+            "progress_path": simjobs.PROGRESS_TOKEN}
+        if velocity > 0.0:                       # the 1-D loss model walks the run forwards
+            params.update({"piping": d, "run_id": run_id})
+        payload = {"method": "sim_run_pipe_flow", "params": params, "solver": "auto",
+                   "open_step": step_path,
+                   "progress_file": simjobs.PROGRESS_TOKEN}
+        meta = {"analysis": _PIPE_FLOW_KIND, "doc": None, "name": f"Pipe flow ({run_id})",
+                "source": {"run_id": run_id}, "params": {"mean_velocity_ms": abs(velocity)}}
         try:
-            # Import the bore STEP as a new part
-            imp = cb.call("import_file", {"path": step_path, "format": "step"})
-            bore_doc_id = imp.get("doc_id") if isinstance(imp, dict) else None
-        except Exception:  # noqa: BLE001
-            bore_doc_id = None
-
-        if bore_doc_id is None:
-            # Core bridge not available or import failed — return the STEP + BCs,
-            # instruct the caller to import manually then run run_cfd_flow.
-            return _dumps(sh.attach({
-                "ok": True,
-                "stage": "cfd_pending_manual_import",
-                "solve": solve_res,
-                "boundary_cfd": bc_cfd,
-                "step_path": step_path,
-                "volume_mm3": vol_res.get("volume_mm3"),
-                "cfd": None,
-                "next_actions": [
-                    f"import_part('{step_path}') to load the bore solid into the CAD session",
-                    f"run_cfd_flow(velocity={inlet_v_ms}, fluid='water', cells={cells}) "
-                    "on the imported bore part",
-                    "then call piping_verify_cfd(solve_result, cfd_result) to compare 1D vs 3D dP",
-                ],
-                "hint": (
-                    "Core bridge not available in this context — import the bore STEP manually "
-                    "and call run_cfd_flow. All BCs are in boundary_cfd."
-                ),
-            }, _handoff_envelope(solve_res, bc_cfd, step_path,
-                                 vol_res.get("volume_mm3"), None)))
-
-        # Run CFD on the imported bore part
-        try:
-            # Call via core_bridge sim_run_flow (what run_cfd_flow uses internally).
-            # NB: never `from services.mcp import cad_tools` here — every other tool
-            # module imports it as `services.mcp.cad_tools`, and a second module identity
-            # would mean a second _PERIODIC_TIMER (the autosave thread-leak class).
-            prog_path = os.path.join(tmp_dir, "progress.json")
-            cfd_raw = cb.call("sim_run_flow", {
-                "doc_id": bore_doc_id,
-                "velocity": float(inlet_v_ms) if inlet_v_ms > 0 else 1.0,
-                "aoa": 0.0,
-                "fluid": "water",
-                "cells": cells,
-                "n_steps": n_steps,
-                "progress_path": prog_path,
-            })
-            cfd_res = {"ok": cfd_raw.get("ok", False)}
-            for k in ("drag_n", "lift_n", "cd", "frontal_area_mm2", "reynolds",
-                      "ref_length_mm", "velocity_ms", "aoa_deg", "fluid", "grid",
-                      "converged", "residual", "voxel_mm", "min_feature_mm",
-                      "min_feature_voxels", "steps_run", "diverged", "warning"):
-                if k in cfd_raw:
-                    cfd_res[k] = cfd_raw[k]
+            cfd_res = _run_solve(_PIPE_FLOW_KIND, "core_rpc", payload, meta,
+                                 background=background, doc_id=None)
         except Exception as exc:  # noqa: BLE001
-            cfd_res = {"ok": False, "reason": f"run_cfd_flow failed: {exc}"}
+            cfd_res = {"ok": False, "reason": f"the pipe-flow solve did not start: {exc}"}
 
         return _dumps(sh.attach({
             "ok": True,
@@ -1007,11 +971,9 @@ def register_piping_tools(mcp) -> None:
             "next_actions": [
                 "call piping_verify_cfd(solve_result=<solve>, cfd_result=<cfd>) "
                 "to compare 1D vs 3D pressure drop and check velocity limits",
-                "raise cells/n_steps for more accurate CFD (at cost of runtime)",
-                "use run_cfd_accurate for RANS-quality results (requires OpenFOAM)",
             ],
         }, _handoff_envelope(solve_res, bc_cfd, step_path,
-                             vol_res.get("volume_mm3"), bore_doc_id)))
+                             vol_res.get("volume_mm3"), None)))
 
     @mcp.tool()
     @model_selectors("run_id")
@@ -1022,16 +984,16 @@ def register_piping_tools(mcp) -> None:
         """DAG verify node: compare 1D pipe-network pressure drop with 3D CFD pressure drop.
 
         Takes the output of ``piping_solve`` (or the ``solve`` field from
-        ``piping_cfd_handoff``) and the output of ``run_cfd_flow`` / ``run_cfd_accurate``
-        (or the ``cfd`` field from ``piping_cfd_handoff``) and:
+        ``piping_cfd_handoff``) and the output of ``run_pipe_flow`` (or its ``cfd`` field) and:
 
-        * Computes the 1D pressure drop budget (sum of all link dp_kpa, or a single
-          run when ``run_id`` is given).
-        * Derives the CFD pressure drop from ``drag_n`` / ``frontal_area_mm2``
-          (or falls back to Cd × ½ρV²).
-        * Flags PASS / FAIL at the given ``tolerance_pct`` (default 20 %).
+        * Compares the CFD ``total_loss_pa`` with the 1D drop of ``run_id`` (default: the run
+          the CFD was solved for, else the sum over all links).
+        * Reports PASS / FAIL at ``tolerance_pct`` (default 20 %), or INCONCLUSIVE when the CFD
+          result is not rated ``verified`` or not converged.
         * Checks every pipe link for velocity limits (> 3 m/s = erosion advisory for
           liquid service).
+
+        Wind-tunnel results (``run_cfd_flow`` / ``run_cfd_accurate``) are refused.
 
         If called with no live results, falls back to the most recent ``piping_cfd_handoff``
         result stored in session state. Always returns ``{ok, pass, dp_1d_kpa, dp_3d_kpa,
@@ -1052,12 +1014,13 @@ def register_piping_tools(mcp) -> None:
             sr = _PIPING.get("result")
 
         try:
-            result = cb.call("piping_verify_cfd", {
-                "solve_result": sr, "cfd_result": cr,
-                "tolerance_pct": float(tolerance_pct), "run_id": run_id})
-        except Exception as exc:  # noqa: BLE001
-            return _dumps(_err(f"core engine unavailable: {exc}"))
-        return _dumps(result)
+            result = piping_cfd_mod.verify_pressure_drop(
+                sr or {}, cr or {}, tolerance_pct=float(tolerance_pct), run_id=run_id)
+        except (ValueError, TypeError, AttributeError) as exc:
+            return _dumps(_err(f"could not compare the results: {exc}"))
+        if not result.get("ok"):
+            return _dumps(result)
+        return _dumps(sh.attach(result, _verify_envelope(result)))
 
     # ----------------------------------------------------------- piping design
 
@@ -1151,7 +1114,13 @@ def register_piping_tools(mcp) -> None:
         """Compute a fitting's CFD loss curve K(Re), optionally apply it to the saved network.
 
         fitting is a spec, or fitting_id selects a network fitting and its run's NPS/
-        schedule. quick = two Re points, 12 cells across; standard = three, 16.
+        schedule. both quality settings solve Re 1e5, the only one checked so far; ``reynolds`` lists others
+        (OpenFOAM: 30000 or more). Turbulent points need OpenFOAM and are refused without it
+        (reason openfoam_required): the built-in solver reads turbulent fitting losses low.
+        K is the total-pressure loss minus straight-pipe friction along the centreline, on the
+        inlet velocity (``K_definition`` has the details; add it to piping_solve's friction);
+        each point carries ``K_range``, where the true K lies by the solver's measured error, and
+        ``rating``. Fittings are rated approximate, never verified: quote K with its range.
         Elbows have generated bore geometry. Other types require geometry={stl_path
         OR doc_id, body?, inlet:{point,normal}, outlet:{point,normal}, inner_dia_mm};
         the geometry must be the closed FLUID volume, not the fitting metal.
@@ -1714,9 +1683,11 @@ def register_piping_tools(mcp) -> None:
                       cells_across: Optional[int] = None,
                       max_steps: Optional[int] = None,
                       roughness_mm: Optional[float] = None,
+                      solver: str = "auto",
+                      probe_points: Union[str, list, None] = None,
                       name: Optional[str] = None,
                       background: bool = False) -> str:
-        """3-D internal-flow CFD (LBM) through a pipe bore / duct / manifold: pressure drop, Re, regime, profile.
+        """3-D internal-flow CFD through a pipe bore / duct / manifold: pressure drop, Re, regime, profile.
 
         The solid you give IS the fluid volume. Geometry, one of: ``piping`` (+ ``run_id``) —
         the bore of a pipe run is extracted automatically (inline aicad.piping/1 doc or a
@@ -1724,37 +1695,55 @@ def register_piping_tools(mcp) -> None:
         fluid-volume STL; or ``doc_id`` (+ ``body``) — a part whose solid is the fluid volume.
         ``inlet`` / ``outlet`` are planes ``{"point":[x,y,z], "normal":[nx,ny,nz]}`` (mm,
         normal pointing into the fluid); from a pipe run they default to the run's ends.
-        Velocity inlet + pressure outlet, bounce-back walls.
+
+        Read ``accuracy`` before using ``dp_pa``: ``{rating, dp_error_pct, basis}``. Laminar flow
+        and turbulent straight ducts run on the built-in solver. ``solver="auto"`` sends turbulent
+        bends and area changes to OpenFOAM (two meshes, several
+        minutes; end planes must be flat end caps; Re 30000 or more). Those losses are rated
+        ``approximate``: the two bend measurements used (Ito 1960, Coffield 1995) themselves
+        disagree by 20 to 42%. ``unchecked`` means solved but never compared with a measurement at
+        these conditions (anything but a smooth 90 degree bend of radius 1.5 D, a sudden 1:2
+        expansion or a 2:1 contraction at Re 1e5): no error figure, so
+        do not size from it. Without
+        OpenFOAM, and for turbulent orifices, valves, tees and chambers, the call is refused
+        (``openfoam_required``): use the handbook K of piping_solve or piping_fitting_k.
+        ``solver="openfoam"`` refuses rather than fall back; ``"builtin"`` never leaves the engine.
+        Re 2300 to 4000 is rated ``transitional``: no steady solver predicts it.
 
         Fluid: ``fluid`` name (water, air, methane, natural_gas, nitrogen, co2; ``temp_c``
         optional) or ``density_kgm3`` + ``viscosity_pas`` (also ``fluid={"rho","mu"}``). Rate:
         ``mean_velocity_ms`` or ``flow_m3s``. From a solved network (piping_solve) both
         default to that run's fluid and velocity; otherwise fluid defaults to water.
-        ``voxel_mm`` (or ``cells_across`` = voxels across the hydraulic diameter; default: the
-        engine picks 12 for a straight turbulent run, 16 when the path bends, 20+ laminar) and
-        ``max_steps`` default to the engine's resolution and convergence budget;
-        ``roughness_mm`` only feeds the Darcy and 1-D cross-checks (default smooth, like the
-        lattice walls).
+        ``voxel_mm`` (or ``cells_across``, default 20 across the narrower end's hydraulic
+        diameter) and ``max_steps`` set the built-in solver's grid and iteration budget;
+        ``roughness_mm`` applies to the wall in the 3-D solve and to the 1-D estimates (default
+        smooth). ``probe_points`` ([[x,y,z], ...] mm) returns velocity and pressure there
+        (built-in solver only).
 
         Runs as a durable job (like run_cfd_flow): ``background=True`` returns a ``job_id`` at
         once (poll ``get_job`` / ``sim_status``; ``sim_cancel`` stops it); otherwise the call
         waits its sync budget and hands off a job id if the solve outlasts it. Returns
-        ``{dp_pa, mean_velocity_ms, reynolds, regime, hydraulic_diameter_mm, mass_imbalance,
-        converged, pressure_profile, darcy_estimate_pa, caveats, provenance}``.
+        ``{dp_pa, total_loss_pa, accuracy, mean_velocity_ms, reynolds, regime, hydraulic_diameter_mm, mass_imbalance,
+        converged, pressure_profile, darcy_estimate_pa, warnings, caveats, provenance}``. A loss
+        that has not settled is refused (reason ``not_converged``), with no pressure drop.
+        Warning ``may_read_low``: a laminar bend in a bore that is not round can read about
+        10 % too low.
         ``darcy_estimate_pa`` is straight-pipe friction only. From a single pipe run
         (``piping`` + ``run_id``) the result also carries ``one_d_estimate_pa`` (Darcy friction
         + the run's elbow/tee/reducer/flange K-factors, as piping_solve computes them),
         ``cfd_over_one_d`` and ``one_d_breakdown {friction_pa, fittings:[{id,type,K,dp_pa}]}``
-        — compare dp_pa against that, and read ``bend_loss_band`` for the model's measured
-        bend over-prediction at the resolution used. A run's straight end legs are extended
-        to 5 D for the solve (``extended_legs``); ``dp_pa`` is then between the run's own end
-        planes and ``dp_domain_pa`` spans the extended domain. With a ``doc_id`` the result
+        — compare total_loss_pa against that. End legs are lengthened for the solve;
+        ``dp_pa`` counts the last fitting's whole
+        loss, also the part arising in the pipe after the outlet plane; ``dp_run_ends_pa``
+        (built-in solver) is the drop between the given end planes alone. ``dp_pa`` includes the kinetic-energy
+        change where the area changes, ``total_loss_pa`` does not. With a ``doc_id`` the result
         is saved as a ``pipe_flow`` study (``name``).
         """
         try:
             inl = _as_obj(inlet)
             outl = _as_obj(outlet)
             fl = _as_obj(fluid) if isinstance(fluid, str) and fluid.strip()[:1] == "{" else fluid
+            probes = _as_obj(probe_points)
         except (ValueError, TypeError) as exc:
             return _dumps(_err("bad_input", hint=f"could not parse inputs: {exc}"))
         from_piping = piping is not None or run_id is not None
@@ -1872,8 +1861,8 @@ def register_piping_tools(mcp) -> None:
             "max_steps": int(max_steps) if max_steps is not None else None,
             "cells_across": int(cells_across) if cells_across is not None else None,
             "roughness_mm": roughness_mm, "progress_path": simjobs.PROGRESS_TOKEN,
-            "piping": d if one_d_src else None, "run_id": run_id if one_d_src else None})
-        payload: dict = {"method": "sim_run_pipe_flow", "params": params,
+            "probe_points": probes, "piping": d if one_d_src else None, "run_id": run_id if one_d_src else None})
+        payload: dict = {"method": "sim_run_pipe_flow", "params": params, "solver": solver,
                          "progress_file": simjobs.PROGRESS_TOKEN}
         if step:
             payload["open_step"] = step

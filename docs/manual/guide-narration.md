@@ -13,7 +13,8 @@ NARRATION TOOLS — compact text summaries of every domain state:
   describe_results([doc_id], [study_name])
     Narrates the latest (or named) FEA/CFD study on a part: max von Mises stress,
     max displacement, factor of safety, margin vs yield, the fixed/loaded faces
-    named by sid, modal frequencies, and mesh convergence caveat.
+    named by sid, modal frequencies, and mesh convergence caveat. Solver warnings
+    saved with the study come first: repeat them with the numbers.
     Use INSTEAD of dumping run_fea_static / run_fea_modal JSON.
     Returns a graceful 'no results attached' message when no study exists.
 

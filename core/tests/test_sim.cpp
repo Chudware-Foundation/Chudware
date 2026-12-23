@@ -35,6 +35,7 @@
 #include "sim/flow_run.h"
 #include "sim/lbm.h"
 #include "sim/pipe_flow.h"
+#include "sim/pipe_fv.h"
 #include "piping/solve.h"
 #include "sim/sim_cancel.h"
 #include "util/aicm_handoff.h"
@@ -1332,7 +1333,7 @@ TEST_CASE("tet10 nodal stress recovery reports the extreme-fibre bending stress"
     CHECK(fibre < 1.03 * analytic);
 }
 
-// ── sim_run_pipe_flow: internal-flow LBM validation ─────────────────────────────────
+// ── sim_run_pipe_flow: internal-flow validation ─────────────────────────────────
 // Closed, outward-oriented stepped circular duct along +X: sections {x0, x1, R} share the
 // axis at (y0, z0); an annular step closes each radius change, fans cap both ends.
 namespace {
@@ -1454,18 +1455,19 @@ chudware::sim::PipeFlowShell bend_tube(double l_in, double rb, double l_out, dou
 }
 
 // Turbulent straight-pipe run: 10 mm smooth bore, 8 diameters, 10 cells across D.
-nlohmann::json turbulent_pipe(double re) {
+nlohmann::json turbulent_pipe(double re, double roughness_mm = 0.0) {
     const double L = 80.0, y0 = 0.37, z0 = -0.21;
     const auto shell = stepped_duct({{0.0, L, 5.0}}, y0, z0, 48);
     auto p = pipe_params(0.0, L, y0, z0);
     p["mean_velocity_ms"] = re * 1.0016e-3 / (998.21 * 0.010);
     p["cells_across"] = 10;
+    p["roughness_mm"] = roughness_mm;
     return chudware::sim::run_pipe_flow({shell}, p);
 }
 
 void check_turbulent_straight(const nlohmann::json& r, double re, double f_moody) {
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
-    CHECK(r["model"] == "mixing_length+wall_function");
+    CHECK(r["model"] == "spalart_allmaras+wall_function");
     CHECK(r["regime"] == "turbulent");
     CHECK(r["reynolds"].get<double>() == doctest::Approx(re).epsilon(0.01).scale(0));
     CHECK(r["converged"].get<bool>());
@@ -1481,7 +1483,8 @@ void check_turbulent_straight(const nlohmann::json& r, double re, double f_moody
     MESSAGE("turbulent straight pipe Re=", re, ": dp=", dp, " Pa, Darcy-Colebrook=", darcy,
             " Pa, ratio=", dp / darcy, ", y+=", r["provenance"]["y_plus_first_cell"]["mean"].get<double>(),
             ", steps=", r["steps"].get<int>());
-    CHECK(dp == doctest::Approx(darcy).epsilon(0.20).scale(0));
+    CHECK(dp == doctest::Approx(darcy).epsilon(0.05).scale(0));
+    CHECK(r["accuracy"]["rating"] == "verified");
 }
 }  // namespace
 
@@ -1494,6 +1497,7 @@ TEST_CASE("pipe_flow: laminar straight duct matches Hagen-Poiseuille") {
     auto p = pipe_params(0.0, L, y0, z0);
     p["mean_velocity_ms"] = U;
     p["cells_across"] = 12;
+    p["probe_points"] = {{40.0, y0, z0}, {40.0, y0 + 0.25 * D, z0}};
     const auto r = run_pipe_flow({shell}, p);
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
     CHECK(r["converged"].get<bool>());
@@ -1501,7 +1505,7 @@ TEST_CASE("pipe_flow: laminar straight duct matches Hagen-Poiseuille") {
     CHECK(r["reynolds"].get<double>() == doctest::Approx(re_target).epsilon(0.01).scale(0));
     CHECK(r["mass_imbalance"].get<double>() < 0.02);
     CHECK(r["path_length_mm"].get<double>() == doctest::Approx(L).epsilon(0.01).scale(0));
-    CHECK(r["provenance"]["engine"] == "cpp-lbm-internal");
+    CHECK(r["provenance"]["engine"] == "cpp-fv-internal");
     CHECK(r["provenance"]["inlet_profile"] == "developed_laminar");
 
     // Hagen-Poiseuille on the faceted bore the mesh actually carries (its exact section).
@@ -1513,7 +1517,13 @@ TEST_CASE("pipe_flow: laminar straight duct matches Hagen-Poiseuille") {
     const double dp = r["dp_pa"].get<double>();
     MESSAGE("pipe_flow dp=", dp, " Pa, Hagen-Poiseuille=", hp, " Pa, ratio=", dp / hp,
             ", steps=", r["steps"].get<int>(), ", voxels=", r["voxels"].get<int>());
-    CHECK(dp == doctest::Approx(hp).epsilon(0.10).scale(0));
+    CHECK(dp == doctest::Approx(hp).epsilon(0.02).scale(0));
+    // u = 2 U (1 - (r/R)^2) on the axis and at half radius.
+    REQUIRE(r["probes"].size() == 2);
+    CHECK(r["probes"][0]["velocity_ms"][0].get<double>() ==
+          doctest::Approx(2.0 * U).epsilon(0.02).scale(0));
+    CHECK(r["probes"][1]["velocity_ms"][0].get<double>() ==
+          doctest::Approx(1.5 * U).epsilon(0.02).scale(0));
     // The laminar Darcy comparison is Hagen-Poiseuille itself (f = 64/Re).
     CHECK(r["darcy_estimate_pa"].get<double>() == doctest::Approx(hp).epsilon(0.03).scale(0));
 
@@ -1564,6 +1574,11 @@ TEST_CASE("pipe_flow: a contraction costs more pressure than the straight pipe")
                          128.0 * mu * 0.030 * Q / (pi * std::pow(0.006, 4));
     CHECK(dpc > 0.9 * hp_lo);
     CHECK(dpc < 1.6 * hp_lo);
+    // No published loss was compared at this shape and Re, so it may not quote an error.
+    CHECK(rc["accuracy"]["rating"] == "unchecked");
+    CHECK(rc["accuracy"]["dp_error_pct"].is_null());
+    CHECK(rs["accuracy"]["rating"] == "verified");
+    CHECK(rc["section_area_mm2"]["min"].get<double>() < 0.45 * rc["section_area_mm2"]["max"].get<double>());
 }
 
 TEST_CASE("pipe_flow: refusals name the problem") {
@@ -1606,60 +1621,238 @@ TEST_CASE("pipe_flow: refusals name the problem") {
     }
 }
 
-TEST_CASE("pipe_flow: turbulent straight pipe at Re 1e4 tracks Darcy-Colebrook") {
-    check_turbulent_straight(turbulent_pipe(1.0e4), 1.0e4, 0.0309);
-}
-
 TEST_CASE("pipe_flow: turbulent straight pipe at Re 1e5 tracks Darcy-Colebrook") {
     check_turbulent_straight(turbulent_pipe(1.0e5), 1.0e5, 0.0180);
 }
 
-TEST_CASE("pipe_flow: turbulent 90-degree long-radius bend loss vs Rennels") {
-    // 10 mm bore, centreline radius 1.5 D, 2 D straight inlet leg (recycled developed inflow),
-    // 4 D outlet leg, Re 5e4, 14 cells across D.
+TEST_CASE("pipe_flow: turbulent straight pipe at Re 1e6 tracks Darcy-Colebrook") {
+    check_turbulent_straight(turbulent_pipe(1.0e6), 1.0e6, 0.0116);
+}
+
+TEST_CASE("pipe_flow: wall roughness reaches the 3-D solve") {
+    // 10 mm bore, 0.01 mm grains (ks/D 0.001), Re 1e6: Colebrook 0.0199 against 0.0116 smooth.
+    const auto smooth = turbulent_pipe(1.0e6), rough = turbulent_pipe(1.0e6, 0.01);
+    REQUIRE_MESSAGE(rough.value("ok", false), rough.dump());
+    const double dp = rough["dp_pa"].get<double>();
+    CHECK(dp == doctest::Approx(rough["darcy_estimate_pa"].get<double>()).epsilon(0.05).scale(0));
+    CHECK(dp > 1.5 * smooth["dp_pa"].get<double>());
+    // ks/D 0.01 reads 14 % low, so it may not carry the label of a smooth pipe.
+    const auto very_rough = turbulent_pipe(1.0e6, 0.1);
+    REQUIRE_MESSAGE(very_rough.value("ok", false), very_rough.dump());
+    CHECK(very_rough["accuracy"]["rating"] == "approximate");
+    CHECK(std::abs(very_rough["dp_pa"].get<double>() / very_rough["darcy_estimate_pa"].get<double>() - 1.0) <
+          very_rough["accuracy"]["dp_error_pct"].get<double>() / 100.0);
+}
+
+TEST_CASE("pipe_flow: the cut grid holds the bore's volume whichever way it runs") {
+    // A counting line that grazed the bore's outermost edge, level only to the last bit of a
+    // float, was once miscounted and filled the space up to the next leg on that line.
+    namespace fv = chudware::sim::pipefv;
+    const double v = 5.2;
+    auto tube = bend_tube(40.0 * v, 15.0 * v, 40.0 * v, 5.0 * v, 96, 48);
+    const size_t corners = tube.pos.size(), sides = tube.idx.size();
+    for (size_t i = 0; i < corners; ++i)  // the next leg: a second bore further along x
+        tube.pos.push_back(tube.pos[i] + (i % 3 == 0 ? (float)(90.0 * v) : 0.0f));
+    for (size_t i = 0; i < sides; ++i) tube.idx.push_back(tube.idx[i] + (uint32_t)(corners / 3));
+    for (int step = 0; step < 24; ++step) {
+        const double a = 0.0654498 * step, b = 0.37 * step;  // 3.75 degrees about z, then tilted
+        std::vector<float> pos = tube.pos;
+        fv::V3 lo{1e9, 1e9, 1e9}, hi{-1e9, -1e9, -1e9};
+        for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+            const double x = pos[i], y = pos[i + 1];
+            const double z = pos[i + 2] + 2e-6 * ((double)((i / 3 + step) * 7919 % 11 % 5) - 2.0);
+            const double u = x * std::cos(a) - y * std::sin(a), w = x * std::sin(a) + y * std::cos(a);
+            const double q[3] = {u, step % 2 ? w * std::cos(b) - z * std::sin(b) : w,
+                                 step % 2 ? w * std::sin(b) + z * std::cos(b) : z};
+            for (int k = 0; k < 3; ++k) pos[i + k] = (float)q[k];
+            lo = {std::min(lo.x, q[0]), std::min(lo.y, q[1]), std::min(lo.z, q[2])};
+            hi = {std::max(hi.x, q[0]), std::max(hi.y, q[1]), std::max(hi.z, q[2])};
+        }
+        double exact = 0.0;
+        for (size_t t = 0; t + 2 < tube.idx.size(); t += 3) {
+            fv::V3 P[3];
+            for (int k = 0; k < 3; ++k) {
+                const float* q = &pos[(size_t)tube.idx[t + k] * 3];
+                P[k] = {q[0], q[1], q[2]};
+            }
+            exact += fv::dot(P[0], fv::cross(P[1], P[2])) / 6.0;
+        }
+        fv::Grid g;
+        g.v = v;
+        g.o = lo - fv::V3{2.0, 2.0, 2.0} * v;
+        g.nx = (int)((hi.x - lo.x) / v) + 5;
+        g.ny = (int)((hi.y - lo.y) / v) + 5;
+        g.nz = (int)((hi.z - lo.z) / v) + 5;
+        const auto cut = fv::cut_grid(g, {{&pos, &tube.idx}});
+        double held = 0.0, between = 0.0;
+        for (size_t c = 0; c < g.size(); ++c) {
+            held += cut.fraction[c];
+            const double x = g.center(c).x / v;
+            if (step == 0 && x > 62.0 && x < 88.0) between += cut.fraction[c];
+        }
+        CAPTURE(step);
+        CHECK(between == 0.0);
+        CHECK(held * v * v * v == doctest::Approx(std::abs(exact)).epsilon(0.02).scale(0));
+    }
+}
+
+TEST_CASE("pipe_flow: no wall distance is far below its volume's own size at a step") {
+    // A wall through a centroid at a sudden expansion made the solve blow up at some grids.
+    namespace fv = chudware::sim::pipefv;
+    const double pi = 3.14159265358979323846;
+    const int n = 96;
+    std::vector<float> pos;
+    std::vector<uint32_t> idx;
+    const double ring[4][2] = {{0, 5}, {20, 5}, {20, 10}, {40, 10}};  // x, radius
+    for (const auto& r : ring)
+        for (int i = 0; i < n; ++i)
+            for (double c : {r[0], r[1] * std::cos(2 * pi * i / n), r[1] * std::sin(2 * pi * i / n)})
+                pos.push_back((float)c);
+    pos.insert(pos.end(), {0, 0, 0, 40, 0, 0});
+    for (uint32_t i = 0; i < (uint32_t)n; ++i) {
+        const uint32_t j = (i + 1) % n;
+        for (uint32_t k = 0; k < 3; ++k)
+            idx.insert(idx.end(), {k * n + i, k * n + n + j, k * n + j,
+                                   k * n + i, k * n + n + i, k * n + n + j});
+        idx.insert(idx.end(), {4 * n, i, j, 4 * n + 1, 3 * n + j, 3 * n + i});
+    }
+    fv::Grid g;
+    g.v = 0.5;
+    g.o = {-1.0, -11.25, -11.25};
+    g.nx = 84;
+    g.ny = g.nz = 45;
+    const std::vector<fv::Shell> shells{{&pos, &idx}};
+    const auto cut = fv::cut_grid(g, shells);
+    std::vector<uint8_t> kind(g.size());
+    for (size_t c = 0; c < g.size(); ++c) kind[c] = cut.fraction[c] > 0.0f ? fv::kKeep : fv::kDrop;
+    const auto m = fv::build_mesh(g, shells, cut, kind);
+    REQUIRE(m.cells() > 10000);
+    double least = 1e9;
+    for (size_t i = 0; i < m.cells(); ++i)
+        if (m.wall_area[i] > 0.0) least = std::min(least, m.y[i] * m.wall_area[i] / m.vol[i]);
+    CHECK(least > 0.499);
+}
+
+TEST_CASE("pipe_flow: a turbulent bend is refused, not solved low") {
+    // This solver reads bend and area-change losses low, so it gives none.
     const double D = 10.0, rb = 1.5 * D, l_in = 2.0 * D, l_out = 4.0 * D;
     const auto shell = bend_tube(l_in, rb, l_out, 0.5 * D, 48, 24);
-    const double re = 5.0e4, rho = 998.21, mu = 1.0016e-3;
-    const double U = re * mu / (rho * D * 1e-3);
     nlohmann::json p = {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
                         {"outlet", {{"point", {l_in + rb, rb + l_out, 0.0}}, {"normal", {0, -1, 0}}}},
-                        {"fluid", "water"},
-                        {"density_kgm3", rho},
-                        {"viscosity_pas", mu},
-                        {"mean_velocity_ms", U},
-                        {"cells_across", 14}};
+                        {"density_kgm3", 998.21},
+                        {"viscosity_pas", 1.0016e-3},
+                        {"mean_velocity_ms", 5.0e4 * 1.0016e-3 / (998.21 * D * 1e-3)},
+                        {"cells_across", 10}};
+    const auto refused = chudware::sim::run_pipe_flow({shell}, p);
+    CHECK_FALSE(refused.value("ok", true));
+    CHECK(refused["reason"] == "openfoam_required");
+    CHECK_FALSE(refused.contains("dp_pa"));
+    p["survey"] = true;  // the measurements an OpenFOAM solve starts from
     const auto r = chudware::sim::run_pipe_flow({shell}, p);
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
-    CHECK(r["regime"] == "turbulent");
     CHECK(r["bends_detected"].get<bool>());  // from the geometry alone (no piping given)
-    CHECK(r["bend_loss_band"]["k_ratio_min"].get<double>() == 1.65);  // 14 cells across
-    CHECK(r["mass_imbalance"].get<double>() < 0.01);
-    const double q = 0.5 * rho * U * U;
-    const double f = chudware::sim::darcy_friction_factor(re, 0.0);
-    // Bend K: total loss minus Darcy friction of the two straight legs (the arc's own
-    // friction stays in K, as in Rennels' definition).
-    const double k_bend = r["dp_pa"].get<double>() / q - f * (l_in + l_out) / D;
-    // Rennels (Pipe Flow, 2012) 90-degree smooth bend, r/D = 1.5:
-    // K = f (pi/2) r/D + (0.10 + 2.4 f) sin(45) + 6.6 f (sqrt(sin 45) + sin 45) / (r/D)^2
-    //   = 0.250 at Re 5e4 (f = 0.0209).
-    const double s45 = std::sin(0.25 * 3.14159265358979323846);
-    const double k_rennels = f * 0.5 * 3.14159265358979323846 * 1.5 + (0.10 + 2.4 * f) * s45 +
-                             6.6 * f * (std::sqrt(s45) + s45) / (1.5 * 1.5);
-    CHECK(k_rennels == doctest::Approx(0.250).epsilon(0.02).scale(0));
-    MESSAGE("bend K=", k_bend, " vs Rennels K=", k_rennels, " (ratio ", k_bend / k_rennels,
-            "), dp=", r["dp_pa"].get<double>(), " Pa, steps=", r["steps"].get<int>());
-    CHECK(k_bend > 0.5 * k_rennels);
-    CHECK(k_bend < 2.0 * k_rennels);
+    CHECK(r["accuracy"]["rating"] == "not_converged");
+    CHECK(r["steps"].get<int>() == 1);
+    // The flow path of the arc is its centreline.
+    CHECK(r["path_length_mm"].get<double>() ==
+          doctest::Approx(l_in + l_out + 0.5 * 3.14159265358979323846 * rb).epsilon(0.01).scale(0));
+}
+
+TEST_CASE("pipe_flow: a laminar fitting quotes an error only where a reference was compared") {
+    const double D = 10.0;
+    auto rating = [&](const chudware::sim::PipeFlowShell& s, nlohmann::json outlet, double re) {
+        const auto r = chudware::sim::run_pipe_flow(
+            {s}, {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+                  {"outlet", outlet}, {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3},
+                  {"mean_velocity_ms", re * 1e-4}, {"cells_across", 10}});
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        CHECK(r["accuracy"]["dp_error_pct"].is_null() == (r["accuracy"]["rating"] == "unchecked"));
+        const auto& section = r["section_area_mm2"];  // a bend alone does not change it
+        if (outlet["normal"][0] == 0)
+            CHECK(section["max"].get<double>() < 1.03 * section["min"].get<double>());
+        return r["accuracy"]["rating"].get<std::string>();
+    };
+    auto bend = [&](double radius, double re) {
+        const double end = 2.0 * D + radius;
+        return rating(bend_tube(2.0 * D, radius, 2.0 * D, 0.5 * D, 48, 48),
+                      {{"point", {end, end, 0.0}}, {"normal", {0, -1, 0}}}, re);
+    };
+    CHECK(bend(5.0 * D, 200.0) == "unchecked");
+    CHECK(bend(1.5 * D, 200.0) == "unchecked");
+    auto widen = [&](double from, double to, double r2, double re) {  // from < to is a cone
+        return rating(stepped_duct({{0.0, from, 5.0}, {to, 60.0, r2}}, 0.0, 0.0, 64),
+                      {{"point", {60.0, 0.0, 0.0}}, {"normal", {-1, 0, 0}}}, re);
+    };
+    CHECK(widen(20.0, 20.0, 13.0, 60.0) == "approximate");
+    CHECK(widen(20.0, 20.0, 10.0, 60.0) == "unchecked");
+    CHECK(widen(20.0, 32.0, 13.0, 60.0) == "unchecked");
+}
+
+TEST_CASE("pipe_flow: a laminar bend's loss counts the whole wake, however short its outlet") {
+    // At Re 200 the wake fades over 17 D; with 5 D of pipe after the bend K read a third low.
+    const double D = 10.0, re = 200.0, radius = 1.5 * D, in = 2.0 * D;
+    auto run = [&](double out, int sides) {
+        const double x = in + radius;
+        const auto r = chudware::sim::run_pipe_flow(
+            {bend_tube(in, radius, out, 0.5 * D, sides, 48)},
+            {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+             {"outlet", {{"point", {x, radius + out, 0.0}}, {"normal", {0, -1, 0}}}},
+             {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3}, {"mean_velocity_ms", re * 1e-4},
+             {"cells_across", 10}});
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        CHECK(r["converged"] == true);
+        return r;
+    };
+    auto low = [](const nlohmann::json& r) {
+        const auto& w = r["warnings"];
+        return std::find(w.begin(), w.end(), "may_read_low") != w.end();
+    };
+    auto solve = [&](double out) {
+        const auto r = run(out, 48);
+        CHECK_FALSE(low(r));
+        const double q = 0.5 * 1000.0 * std::pow(re * 1e-4, 2);
+        const double friction = 64.0 / re * (in + 0.5 * std::acos(-1.0) * radius + out) / D;
+        return std::pair<double, double>{r["total_loss_pa"].get<double>() / q - friction,
+                                         r["dp_run_ends_pa"].get<double>() / q - friction};
+    };
+    const auto [k_short, ends_short] = solve(1.0 * D);
+    const auto [k_long, ends_long] = solve(20.0 * D);
+    MESSAGE("K ", k_short, " with 1 D of outlet, ", k_long, " with 20 D; between the ends ", ends_short);
+    // 1 % of friction over the 19 D between the two is 0.06, on K 1.3.
+    CHECK(k_short == doctest::Approx(k_long).epsilon(0.05).scale(0));
+    CHECK(ends_short < 0.85 * k_short);   // the rest arises beyond the outlet plane
+    CHECK(ends_long == doctest::Approx(k_long).epsilon(0.05).scale(0));
+    // A square bore has no such correction: the result has to say that it may read low.
+    const auto near_end = run(1.0 * D, 4), far_end = run(20.0 * D, 4);
+    CHECK(low(near_end));
+    const double side = D / std::sqrt(2.0), q = 0.5 * 1000.0 * std::pow(re * 1e-4, 2);
+    const double re_side = re * side / D;
+    MESSAGE("square bore: loss ", near_end["total_loss_pa"].get<double>() / q, " with 1 D of outlet, ",
+            far_end["total_loss_pa"].get<double>() / q - 56.91 / re_side * 19.0 * D / side,
+            " with 20 D less the friction between, Re ", near_end["reynolds"].get<double>());
+}
+
+TEST_CASE("pipe_flow: a solve that has not settled gives no pressure drop") {
+    const double D = 10.0, radius = 1.5 * D;
+    nlohmann::json p = {{"inlet", {{"point", {0.0, 0.0, 0.0}}, {"normal", {1, 0, 0}}}},
+                        {"outlet", {{"point", {35.0, 35.0, 0.0}}, {"normal", {0, -1, 0}}}},
+                        {"density_kgm3", 1000.0}, {"viscosity_pas", 1e-3},
+                        {"mean_velocity_ms", 0.02}, {"cells_across", 8}, {"max_steps", 20}};
+    const auto r = chudware::sim::run_pipe_flow({bend_tube(20.0, radius, 20.0, 0.5 * D, 48, 48)}, p);
+    CHECK_FALSE(r.value("ok", true));
+    CHECK(r["reason"] == "not_converged");
+    CHECK(r["steps"] == 20);
+    for (const char* key : {"dp_pa", "total_loss_pa", "dp_run_ends_pa", "pressure_profile"})
+        CHECK_FALSE(r.contains(key));
 }
 
 TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
     // One aicad.piping/1 run: 10 mm bore, 2 D inlet leg, 90-degree LR elbow (bend radius
-    // 1.5 D), 3 D outlet leg, Re 5e4. No cells_across: the run's elbow selects the 16-cell
-    // bend default, and both end legs are extended to 5 D straight (+30 / +20 mm) with dp read
-    // between the run's own end planes.
+    // 1.5 D), 3 D outlet leg, Re 300. The inlet leg is extended to 5 D straight, the outlet leg to the
+    // 24 D the laminar wake takes.
     const double D = 10.0, rb = 1.5 * D, l_in = 2.0 * D, l_out = 3.0 * D;
     const auto shell = bend_tube(l_in, rb, l_out, 0.5 * D, 48, 24);
-    const double re = 5.0e4, rho = 998.21, mu = 1.0016e-3, pi = 3.14159265358979323846;
+    const double re = 300.0, rho = 998.21, mu = 1.0016e-3, pi = 3.14159265358979323846;
     const double U = re * mu / (rho * D * 1e-3);
     const double xc = l_in + rb;  // the polyline corner the arc rounds
     nlohmann::json piping = {
@@ -1681,36 +1874,30 @@ TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
                         {"density_kgm3", rho},
                         {"viscosity_pas", mu},
                         {"mean_velocity_ms", U},
+                        {"cells_across", 10},
                         {"piping", piping},
                         {"run_id", "r1"}};
     const auto r = chudware::sim::run_pipe_flow({shell}, p, &chudware::piping::run_loss_1d);
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
-    CHECK(r["regime"] == "turbulent");
-    CHECK(r["provenance"]["cells_across_default"] == "bend");
-    CHECK(r["bend_loss_band"]["k_ratio_min"].get<double>() == 1.47);  // 16 cells across
-    // Straight legs: inlet 2 D -> 5 D, outlet 3 D (polyline leg minus the arc take-out) -> 5 D.
+    CHECK(r["regime"] == "laminar");
+    // Straight legs: inlet 2 D -> 5 D, outlet 3 D (polyline leg minus the arc take-out) -> 24 D.
     REQUIRE(r.contains("extended_legs"));
     CHECK(r["extended_legs"]["inlet_mm"].get<double>() == doctest::Approx(3.0 * D).epsilon(0.01));
-    CHECK(r["extended_legs"]["outlet_mm"].get<double>() == doctest::Approx(2.0 * D).epsilon(0.01));
+    CHECK(r["extended_legs"]["outlet_mm"].get<double>() == doctest::Approx(21.0 * D).epsilon(0.01));
     CHECK(r["path_length_mm"].get<double>() <
           r["extended_legs"]["domain_path_length_mm"].get<double>() - 4.0 * D);
     CHECK(r["dp_domain_pa"].get<double>() > r["dp_pa"].get<double>());
 
-    // Hand value at the flow the lattice carried, on the run's nominal 10 mm bore (piping_solve
+    // Hand value at the flow that was solved, on the run's nominal 10 mm bore (piping_solve
     // convention: friction over the corner-to-corner centreline L = l_in + 2 rb + l_out = 80 mm,
-    // plus the elbow's Rennels K):
-    //   v = Q / (pi D^2 / 4), Re = rho v D / mu, f = Clamond(Re, smooth) ~= 0.0209,
-    //   K = f (pi/2)(1.5) + (0.10 + 2.4 f) sin 45 + 6.6 f (sqrt(sin 45) + sin 45) / 1.5^2
-    //     ~= 0.250, total = (f L / D + K) q ~= (0.167 + 0.250) q.
+    // plus the elbow's laminar K after Hooper 1981, 800/Re + 0.20 (1 + 1/D_inch)).
     const double Q = r["flow_m3s"].get<double>();
     const double v = Q / (0.25 * pi * D * D * 1e-6);
     const double f = chudware::sim::darcy_friction_factor(rho * v * D * 1e-3 / mu, 0.0);
     const double q = 0.5 * rho * v * v;
-    const double s45 = std::sin(0.25 * pi);
-    const double k_rennels = f * 0.5 * pi * 1.5 + (0.10 + 2.4 * f) * s45 +
-                             6.6 * f * (std::sqrt(s45) + s45) / (1.5 * 1.5);
+    const double k_elbow = 800.0 * mu / (rho * v * D * 1e-3) + 0.20 * (1.0 + 25.4 / D);
     const double L = l_in + 2.0 * rb + l_out;
-    const double hand = (f * L / D + k_rennels) * q;
+    const double hand = (f * L / D + k_elbow) * q;
     REQUIRE(r.contains("one_d_estimate_pa"));
     const double est = r["one_d_estimate_pa"].get<double>();
     CHECK(est == doctest::Approx(hand).epsilon(0.01).scale(0));
@@ -1719,23 +1906,14 @@ TEST_CASE("pipe_flow: piping + run_id adds the fittings-aware 1-D estimate") {
           doctest::Approx(f * L / D * q).epsilon(0.01).scale(0));
     REQUIRE(bd["fittings"].size() == 1);
     CHECK(bd["fittings"][0]["id"] == "e1");
-    CHECK(bd["fittings"][0]["K"].get<double>() == doctest::Approx(k_rennels).epsilon(0.01).scale(0));
+    CHECK(bd["fittings"][0]["K"].get<double>() == doctest::Approx(k_elbow).epsilon(0.01).scale(0));
     const double ratio = r["cfd_over_one_d"].get<double>();
     MESSAGE("1-D estimate ", est, " Pa (hand ", hand, "), CFD dp ", r["dp_pa"].get<double>(),
             " Pa, CFD/1-D ", ratio, ", steps ", r["steps"].get<int>());
-    CHECK(ratio == doctest::Approx(r["dp_pa"].get<double>() / est).epsilon(1e-9).scale(0));
-    // Within the measured bend over-prediction band at this resolution: friction as 1-D, the
-    // bend's K over-predicted by k_ratio_min..k_ratio_max (10% slack for the model's straight
-    // friction, ~0.93x Colebrook, and the window-averaged dp).
-    const double fr = bd["friction_pa"].get<double>(), kp = bd["fittings_pa"].get<double>();
-    const double lo = (fr + kp * r["bend_loss_band"]["k_ratio_min"].get<double>()) / est;
-    const double hi = (fr + kp * r["bend_loss_band"]["k_ratio_max"].get<double>()) / est;
-    MESSAGE("expected CFD/1-D band ", lo, "..", hi);
-    CHECK(ratio >= 0.9 * lo);
-    CHECK(ratio <= 1.1 * hi);
+    CHECK(ratio == doctest::Approx(r["total_loss_pa"].get<double>() / est).epsilon(1e-9).scale(0));
     CHECK(r["hint"].get<std::string>().find("1-D estimate for run r1") != std::string::npos);
 
-    // An unknown run refuses before any lattice work.
+    // An unknown run refuses before any solving.
     auto bad = p;
     bad["run_id"] = "r9";
     CHECK(chudware::sim::run_pipe_flow({shell}, bad, &chudware::piping::run_loss_1d)["reason"] ==
@@ -1849,12 +2027,12 @@ TEST_CASE("LBM CUDA low-memory checkpoint is terminal and records actual steps")
     }
 }
 
-TEST_CASE("pipe_flow pull-collision and window reuse preserve results across thread caps") {
+TEST_CASE("pipe_flow: results do not depend on the thread count") {
     SimThreadEnv environment;
     const auto shell = stepped_duct({{0.0, 60.0, 5.0}}, 0.37, -0.21, 48);
     auto p = pipe_params(0.0, 60.0, 0.37, -0.21);
     p["mean_velocity_ms"] = 0.003;
-    p["cells_across"] = 12;  // >8k active nodes, unlike a tiny diagnostic duct
+    p["cells_across"] = 18;  // above the size at which the loops split
     SimThreadEnv::set("CHUDWARE_SIM_THREADS", "1");
     const auto serial = chudware::sim::run_pipe_flow({shell}, p);
     SimThreadEnv::set("CHUDWARE_SIM_THREADS", "4");
@@ -1862,45 +2040,10 @@ TEST_CASE("pipe_flow pull-collision and window reuse preserve results across thr
     REQUIRE_MESSAGE(serial.value("ok", false), serial.dump());
     REQUIRE_MESSAGE(parallel.value("ok", false), parallel.dump());
     for (const char* key : {"dp_pa", "steps", "converged", "mass_imbalance",
-                            "simulated_reynolds", "pressure_profile"}) {
+                            "pressure_profile"}) {
         REQUIRE(serial.contains(key));
         REQUIRE(parallel.contains(key));
         CHECK(serial[key] == parallel[key]);
-    }
-}
-
-TEST_CASE("pipe_flow: alternating slots preserve boundary flux on odd and even steps") {
-    SimThreadEnv environment;
-    for (bool turbulent : {false, true}) {
-        CAPTURE(turbulent);
-        auto p = pipe_params(0.0, 60.0, 0.37, -0.21);
-        const auto shell = turbulent
-            ? bend_tube(20.0, 15.0, 40.0, 5.0, 48, 24)
-            : stepped_duct({{0.0, 30.0, 5.0}, {30.0, 60.0, 4.0}}, 0.37, -0.21, 48);
-        if (turbulent) {
-            p["inlet"] = {{"point", {0., 0., 0.}}, {"normal", {1, 0, 0}}};
-            p["outlet"] = {{"point", {35., 55., 0.}}, {"normal", {0, -1, 0}}};
-        }
-        const int steps = turbulent ? 282 : 187;
-        const double re = turbulent ? 50000.0 : 650.0;
-        p["mean_velocity_ms"] = re * 1.0016e-3 / (998.21 * 10.0 * 1e-3);
-        p["cells_across"] = 12;
-        p["max_steps"] = steps;
-        auto run = [&](const char* cap) {
-            SimThreadEnv::set("CHUDWARE_SIM_THREADS", cap);
-            auto result = chudware::sim::run_pipe_flow({shell}, p);
-            REQUIRE_MESSAGE(result.value("ok", false), result.dump());
-            CHECK(result["steps"] == steps);
-            result.at("provenance").erase("threads");
-            return result;
-        };
-        const auto serial = run("1");
-        const auto parallel = run("4");
-        // Fixed-step reference from the two-buffer implementation. These
-        // transient values catch a reversed link even in a single-thread build.
-        const double expected = turbulent ? 20568.79864333 : 5057.84766722;
-        CHECK(serial.at("dp_pa").get<double>() == doctest::Approx(expected).epsilon(1e-6));
-        CHECK(serial == parallel);
     }
 }
 
