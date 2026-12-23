@@ -742,6 +742,42 @@ TEST_CASE("a round outline is measured to where it really ends") {
     }
 }
 
+TEST_CASE("bolted plates count each place once at every scale") {
+    json ops = json::array();
+    // Two plates, one behind the other, whose four holes miss each other by 0.0006 mm.
+    for (const double miss : {0.0, 0.0006}) {
+        const double y = miss == 0.0 ? 0.0 : 20.0;
+        ops.push_back({{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"}, {"params",
+            {{"length", dimv(100)}, {"width", dimv(10)}, {"height", dimv(40)}, {"at", {0, y, 0}},
+             {"mode", "new"}}}}}});
+        for (const double x : kHoleX)
+            ops.push_back({{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Hole"},
+                {"params", {{"radius", dimv(3)}, {"height", dimv(12)}, {"at", {x + miss, y, 0}},
+                            {"axis", {0, 1, 0}}, {"mode", "cut"}}}}}});
+    }
+    const std::string part = doc::doc_new("part", "Bolted").at("doc_id");
+    doc::doc_apply_ops(part, -1, ops, false);
+    const std::string did = doc::drawing_new(json::object(), json::object(), "", part).at("doc_id");
+    for (const double scale : {5.0, 1.0, 0.2, 0.1}) {
+        CAPTURE(scale);
+        const std::string vid = doc::drawing_add_view(did, "base", "front", "s1", scale,
+                                                      json::array({150.0, 150.0}), true).at("view_id");
+        doc::drawing_model_items(did, vid);
+        const std::string callout = doc::drawing_add_callout(did, vid, "hole",
+            json::array({150.0 + 39.0 * scale, 150.0}), json::object()).at("annotation").at("id");
+        const json full = doc::drawing_get(did);
+        int counts = 0;
+        for (const json& ann : find_view(full, vid)->at("annotations"))
+            if (ann.value("kind", "") == "diameter_dim" || ann.at("id") == callout) {
+                CHECK(ann.at("count") == 4);
+                ++counts;
+            }
+        CHECK(counts == 2);
+    }
+    CHECK(doc::drawing_close(did));
+    CHECK(doc::doc_close(part));
+}
+
 TEST_CASE("a hole callout keeps its count when something covers a hole") {
     CoveredPlate p;
     const std::string callout = doc::drawing_add_callout(
