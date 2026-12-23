@@ -1089,24 +1089,71 @@ class _LiveChild:
         return None
 
 
-def _alive_but_unbound(monkeypatch, tmp_path, platform):
-    """A spawned hostd that stays alive and never opens its endpoint."""
+def _spawns(monkeypatch, tmp_path, spawn):
+    """Route the bridge to a private endpoint and to ``spawn`` instead of a real hostd."""
     hostd = tmp_path / "chudware-hostd"
     hostd.write_text("")
     hostd.chmod(0o755)
     monkeypatch.setenv("CHUDWARE_HOSTD_BIN", str(hostd))
     monkeypatch.setattr(daemon_bridge, "socket_path", lambda _bin: str(tmp_path / "absent"))
-    monkeypatch.setattr(daemon_bridge, "_spawn_hostd_detached", lambda _path: _LiveChild())
+    monkeypatch.setattr(daemon_bridge, "_spawn_hostd_detached", spawn)
+    monkeypatch.setattr(daemon_bridge, "_SPAWNED_AT", {})
+
+
+def test_an_engine_that_is_still_alive_is_reported_as_starting(monkeypatch, tmp_path):
+    _spawns(monkeypatch, tmp_path, lambda _path: _LiveChild())
     monkeypatch.setattr(DaemonClient, "SPAWN_BIND_GRACE_S", 0.2)
-    if sys.platform != platform:
-        pytest.skip(f"{platform} startup behaviour")
-
-
-def test_a_windows_engine_that_is_still_alive_is_reported_as_starting(monkeypatch, tmp_path):
-    _alive_but_unbound(monkeypatch, tmp_path, "win32")
     with pytest.raises(DaemonError, match="still starting") as error:
         DaemonClient().connect(budget_s=10)
     assert "wedged" not in str(error.value) and "restart_engine" not in str(error.value)
+
+
+def test_no_second_engine_is_started_while_the_first_one_is_starting(monkeypatch, tmp_path):
+    children = []
+
+    def spawn(_path):
+        children.append(_LiveChild())
+        return children[-1]
+
+    def connect_too_early():
+        daemon_bridge._SPAWN_GATE.clear()  # only the live child may prevent a spawn here
+        with pytest.raises(DaemonError, match="still starting"):
+            DaemonClient().connect(budget_s=10)
+
+    _spawns(monkeypatch, tmp_path, spawn)
+    monkeypatch.setattr(DaemonClient, "SPAWN_BIND_GRACE_S", 0.2)
+    for _ in range(3):
+        connect_too_early()
+    assert len(children) == 1
+    children[0].poll = lambda: 0  # it ended, so the next connect starts another
+    connect_too_early()
+    assert len(children) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in listens on a unix socket")
+def test_an_engine_that_binds_late_is_waited_for(monkeypatch, tmp_path):
+    def serve():
+        time.sleep(6)  # longer than the 5 s that used to count as broken
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(tmp_path / "absent"))
+            listener.listen()
+            conn, _ = listener.accept()
+            with conn, conn.makefile("rw") as stream:
+                request = json.loads(stream.readline())
+                answer = {"id": request["id"], "result": {"state": "ready"}}
+                stream.write(json.dumps(answer) + "\n")
+                stream.flush()
+                stream.readline()
+
+    def spawn(_path):
+        threading.Thread(target=serve, daemon=True).start()
+        return _LiveChild()
+
+    _spawns(monkeypatch, tmp_path, spawn)
+    client = DaemonClient()
+    client.connect()
+    assert client.server_info["state"] == "ready"
+    client.close()
 
 
 def test_restart_engine_is_never_suggested_to_the_in_app_agent(monkeypatch):

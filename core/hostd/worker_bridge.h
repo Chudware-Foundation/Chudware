@@ -152,6 +152,7 @@ private:
     bool spawn(std::string& err);
     void reap();  // close fds, waitpid; leaves running_=false
     bool childAlive();  // caller holds mtx_; does not discard buffered stdout
+    bool childGone();  // caller holds mtx_, no call pending: ended, or its stdout is closed; never waits
     // Restart back-off; the caller holds mtx_. A lane whose child keeps ending soon after its
     // start is restarted after a growing delay, not on every call (see startAllowed).
     bool startAllowed(bool userAction, nlohmann::json& result, std::string& err);

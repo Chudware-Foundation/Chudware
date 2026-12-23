@@ -111,7 +111,7 @@ openfoam)
     set -eu
     export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
     for app in snappyHexMesh surfaceFeatureExtract splitMeshRegions buoyantSimpleFoam \
-        chtMultiRegionFoam; do
+        chtMultiRegionFoam chtMultiRegionSimpleFoam; do
         "$app" -help > /dev/null
     done
     cp -r "$foam/tutorials/incompressible/simpleFoam/pitzDaily" case

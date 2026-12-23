@@ -653,7 +653,7 @@ struct ActivityItem {
     // ---- typed transparency rows (M12-M14, aicad.agent_events/2 + exec-mode cards) ----
     // 0 = orchestrator stage row (everything above, unchanged default);
     // 1 = context injection chip (agent.context_injected): title=label, reason=source,
-    //     ctxTokens=token_est (M12);
+    //     ctxTokens=token_est (M12); stage "notice:<n>" is a lasting status notice, title=text;
     // 2 = model thought box (agent.thought / agent.thought.delta): detail=text, streaming while
     //     deltas arrive, collapsed-by-default once complete (M13);
     // 3 = tool call row (agent.tool_call): title=tool_name, reason=target ("what it acts on"),
@@ -1558,6 +1558,10 @@ struct AppState {
     // includes both deferred launch and an in-flight boot; completion is applied
     // by pollWorkerStartup() on the GUI thread.
     bool workerBootPending = false;
+    // The hostd this launch started has been checking its program files for a while (app.cpp).
+    bool checkingFiles = false;
+    static constexpr const char* kCheckingFiles =
+        "Checking Chudware's files. On a hard disk, the first start can take over a minute.";
 #ifndef __EMSCRIPTEN__
     struct WorkerBootResult {
         bool started = false, daemonBackend = false, coreLoaded = false;

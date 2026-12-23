@@ -106,7 +106,8 @@
       "piping",
       "sim",
       "sim_cache",
-      "studies"
+      "studies",
+      "wind_tunnel"
     ],
     "topopt": [
       "topopt_cht",
@@ -200,6 +201,7 @@
       "hostd_cell_ownership",
       "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
+      "hostd_slow_start",
       "hostd_turn_streams",
       "hostd_worker_bridge_posix",
       "hostd_worker_bridge_windows",
@@ -253,7 +255,8 @@
       "test_sim_topology"
     ],
     "mesh_fea": [
-      "test_loose_note"
+      "test_loose_note",
+      "test_saved_result"
     ],
     "cam_mfg": [
       "test_cam_mirror"
@@ -297,6 +300,7 @@
     "platform": [
       "test_async_rpc",
       "test_camera_backend",
+      "test_cef_blocked",
       "test_cef_sandbox",
       "test_cef_spool_reaper",
       "test_cef_trace_bounds",
@@ -304,6 +308,7 @@
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
       "test_file_portal",
+      "test_payload_refusal",
       "test_mcp_clients",
       "test_runtime_data",
       "test_security",
@@ -331,6 +336,9 @@
     ]
   },
   "host_targets": {
+    "test_cef_blocked": [
+      "test_cef_sandbox"
+    ],
     "test_cef_trace_disabled": [
       "test_cef_trace_bounds"
     ],
@@ -442,6 +450,7 @@
       "services/structural"
     ],
     "sim": [
+      "scripts/test_cpu_flag_objects.py",
       "services/civil",
       "services/mcp/test_cfd_lbm_live.py",
       "services/mcp/test_civil_hydro_tools.py",

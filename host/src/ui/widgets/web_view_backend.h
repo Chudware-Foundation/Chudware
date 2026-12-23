@@ -84,6 +84,9 @@ public:
     // Why not, in words for the user; empty when the backend has nothing specific to say.
     virtual std::string unavailableReason() const { return {}; }
 
+    // False when an open page runs without the browser's sandbox; the Web tab says so.
+    virtual bool sandboxed() const { return true; }
+
     // Wipe cookies / session storage so the next OAuth login is not auto-signed
     // into the previous account (multi-account add). CEF deletes the request-
     // context cookie jar; default is a no-op. `done` fires on the GL/UI thread

@@ -279,6 +279,15 @@ def _release_freed_memory() -> None:
         log.debug("heap trim skipped: %s", exc)
 
 
+def _loaded(module: str) -> bool:
+    """Whether a stop has anything to do in ``module``.
+
+    A module that was never loaded owns no process and no unfinished work. Loading it only to
+    stop it took over a second on a busy PC, and hostd ends the worker 2 s after its input closes.
+    """
+    return module in sys.modules
+
+
 def _drain_box_mirror_on_exit() -> None:
     """Flush whatever the background Box drain has not finished, briefly.
 
@@ -286,6 +295,8 @@ def _drain_box_mirror_on_exit() -> None:
     where an in-flight mirror gets a last bounded window. The spool is durable: work
     that does not fit stays queued for the next drain.
     """
+    if not _loaded("services.plm.box_mirror"):
+        return
     try:
         from services.plm import box_mirror
 
@@ -318,6 +329,8 @@ def dispatch_request(req: dict, emit_event: EmitFn) -> object:
 
 
 def _shutdown_omp() -> None:
+    if not _loaded("services.agent.worker_rpc"):
+        return
     try:
         from services.agent.worker_rpc import omp_shutdown
 
@@ -327,6 +340,8 @@ def _shutdown_omp() -> None:
 
 
 def _shutdown_bench() -> None:
+    if not _loaded("services.agent.worker_rpc"):
+        return
     try:
         from services.agent.worker_rpc import _shutdown_bench as stop_bench
 
@@ -385,8 +400,9 @@ def serve() -> None:
             if bench_services:
                 _shutdown_bench()
             try:
-                from services.reveng.gaussian_jobs import shutdown as shutdown_gaussian_jobs
-                shutdown_gaussian_jobs()
+                if _loaded("services.reveng.gaussian_jobs"):
+                    from services.reveng.gaussian_jobs import shutdown as shutdown_gaussian_jobs
+                    shutdown_gaussian_jobs()
             except Exception as exc:
                 log.error("Gaussian shutdown failed: %s", type(exc).__name__)
             finally:
@@ -420,6 +436,10 @@ def serve() -> None:
                 _reconcile_bench()
             if lane != "service":
                 _warm_prompt_cache()
+                if not in_cell():
+                    from services.agent.project_memory import watch_unsaved
+
+                    watch_unsaved()
             # Only the process that answers the OMP auth/catalog calls needs the shared service
             # process: hostd sends those to "service", so turn workers never touch it. Nor
             # does the GUI's own worker when the GUI runs on hostd (it pins

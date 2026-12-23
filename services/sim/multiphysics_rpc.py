@@ -12,6 +12,8 @@ Endpoints:
                       and which cross-sim handoff endpoints are actually servable —
                       including a forward probe for the heatsink picker so the
                       GUI button lights up the moment that tool lands.
+  sim_openfoam_start/status/cancel  airflow study of the Simulate panel on OpenFOAM, as a
+                      sim.jobs background job (the job run_cfd_accurate starts).
   sim_run_contact     CalculiX nonlinear contact two-block proxy (run_fea_contact).
   sim_freq_response   modal-superposition harmonic + Miles random post-processing over
                       a C++ core sim_run_modal result (run_fea_frequency_response's
@@ -137,6 +139,11 @@ def _sim_caps(params: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         caps["freq_response"] = {"available": False,
                                  "hint": f"vibration post-processing unavailable: {e}"}
+    from services.sim.foam_runner import capabilities
+    foam = capabilities()
+    caps["openfoam"] = {"available": bool(foam["openfoam"]),
+                        "version": foam["openfoam_version"] or "",
+                        "hint": "" if foam["openfoam"] else _openfoam_missing()}
     # Handoff seam availability (aicad.simhandoff/1 producers/consumers).
     ecad_hint = ""
     try:
@@ -163,6 +170,62 @@ def _sim_caps(params: dict) -> dict:
         "piping_verify_cfd": {"available": piping_ok, "hint": piping_hint},
     }
     return caps
+
+
+# ------------------------------------------------------------- airflow on OpenFOAM (panel)
+
+def _openfoam_missing() -> str:
+    from services.installer.tool_setup import not_ready
+    return not_ready("OpenFOAM", "OpenFOAM is not available on this machine. Install the "
+                                 "official v2412 package from openfoam.com.")
+
+
+def _sim_openfoam_start(params: dict) -> dict:
+    """Start the panel's airflow study: the setup sim_run_flow takes, solved by OpenFOAM."""
+    from services.sim import jobs
+    from services.sim.foam_runner import capabilities
+
+    if not capabilities()["openfoam"]:
+        return {"ok": False, "code": "openfoam_not_installed", "error": _openfoam_missing()}
+    if params.get("thermal"):
+        return {"ok": False, "code": "unsupported",
+                "error": "This panel runs OpenFOAM for airflow only. Turn heat transfer off."}
+    fluid = params["fluid"]
+    job = jobs.start("cfd_openfoam_panel", "openfoam_tunnel", {
+        "stl_path": params["stl_path"],
+        "direction": params["direction"],
+        "speed_mps": params["speed_mps"],
+        "aoa_deg": params.get("aoa_deg", 0.0),
+        "sideslip_deg": params.get("sideslip_deg", 0.0),
+        "ref_area_mm2": params.get("ref_area_mm2", 0.0),
+        "preset": params["preset"],
+        "fluid": {"nu": fluid["kinematic_visc_m2s"], "rho": fluid["density_kgm3"]},
+        "overlay": True,
+    })
+    return {"ok": True, "job_id": job["job_id"]}
+
+
+def _sim_openfoam_status(params: dict) -> dict:
+    """{ok, state, stage, pct, text}, plus result when done or error when failed."""
+    from services.sim import jobs
+
+    job_id = str(params.get("job_id", ""))
+    st = jobs.status(job_id)
+    progress = st.get("progress") or {}
+    out = {"ok": True, "job_id": job_id, "state": st.get("state", jobs.FAILED),
+           **{key: progress.get(key, default)
+              for key, default in (("stage", ""), ("pct", 0), ("text", ""))}}
+    if out["state"] == jobs.DONE:
+        out["result"] = jobs.raw_result(job_id)
+    if out["state"] == jobs.FAILED or (out["state"] == jobs.DONE and out["result"] is None):
+        out.update(state=jobs.FAILED,
+                   error=str(st.get("error") or "the OpenFOAM run left no result"))
+    return out
+
+
+def _sim_openfoam_cancel(params: dict) -> dict:
+    from services.sim import jobs
+    return jobs.cancel(str(params.get("job_id", "")))
 
 
 # --------------------------------------------------------------------------- ccx proxies
@@ -359,6 +422,9 @@ def _piping_verify_cfd(params: dict) -> dict:
 
 WORKER_METHODS: dict[str, Callable] = {
     "sim_caps": _wrap(_sim_caps),
+    "sim_openfoam_start": _wrap(_sim_openfoam_start),
+    "sim_openfoam_status": _wrap(_sim_openfoam_status),
+    "sim_openfoam_cancel": _wrap(_sim_openfoam_cancel),
     "sim_run_contact": _wrap(_sim_run_contact),
     "sim_freq_response": _wrap(_sim_freq_response),
     "ecad_thermal_handoff": _wrap(_ecad_thermal_handoff),

@@ -2046,6 +2046,13 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
         }
       } else {
         kit::inlineStatus(s.summary.c_str(), kit::Tone::Warn);
+        if (openfoamOffered()) {
+          const std::string missing = openfoamBlocker();
+          if (!missing.empty())
+            kit::dimText(missing.c_str());
+          else if (kit::secondaryButton("Run with OpenFOAM###run_openfoam"))
+            takeOpenfoamOffer(st);
+        }
       }
     }
     kit::cardEnd();

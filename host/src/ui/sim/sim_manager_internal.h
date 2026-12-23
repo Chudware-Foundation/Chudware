@@ -26,6 +26,7 @@
 #include "../icons.h"
 #include "../metrics.h"
 #include "../sim_manager.h"
+#include "saved_result.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
 #include "materials/isotropic_refusal.h"
 
@@ -219,6 +220,7 @@ inline void clearTransientResult(Study &s) {
   s.advisor = SimAdvisor{};
   s.dragN = s.liftN = s.sideN = 0.0;
   s.cd = s.cl = s.ld = s.reynolds = 0.0;
+  s.dragError.clear();
   s.frontalMm2 = s.refAreaMm2 = 0.0;
   s.cpMin = s.cpMax = s.vmaxMps = 0.0;
   s.flowFields.clear();

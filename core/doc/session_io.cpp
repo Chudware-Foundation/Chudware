@@ -1576,6 +1576,20 @@ bool saved_mesh_complete(const json& header, const std::string& aicm) {
 }
 }  // namespace
 
+// What an assembly's geometry.step is made of: each body's content identity and placement.
+// Empty when a body has no trustworthy identity.
+static std::string assembly_step_bodies(const AssemblyResult& ar) {
+    std::string out;
+    for (const AsmBodyOut& body : ar.bodies) {
+        if (body.mesh_key.empty()) return {};
+        out += body.mesh_key;
+        out += '\0';
+        out.append(reinterpret_cast<const char*>(body.transform.data()),
+                   body.transform.size() * sizeof(double));
+    }
+    return out;
+}
+
 // Regenerate derived build state only for a complete solve. A failed part is
 // rejected before touching the prior entries; neither an explicit save nor an
 // open-time writeback may replace the last recoverable full state with a prefix.
@@ -1586,7 +1600,8 @@ bool saved_mesh_complete(const json& header, const std::string& aicm) {
 static json persist_build_state(Session& s, const std::string& target, const json& saved_doc,
                                 const std::string* persisted_doc_hash,
                                 bool refresh_assembly = true, bool recovery_sources = false,
-                                const std::string& requested_cache = {}) {
+                                const std::string& requested_cache = {},
+                                std::string* step_bodies = nullptr) {
     const std::string cache_policy = requested_cache.empty() ? s.save_cache_policy : requested_cache;
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     const bool is_part =
@@ -1765,8 +1780,16 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 // world coordinates, exactly as gather_export_shapes feeds every other
                 // writer (an assembly doc has no features of its own). A body placed more
                 // than once is written once and placed per occurrence.
-                std::string geometry_step = stepplus_geometry_step_bytes(
-                    gather_export_shapes(s, nullptr, refresh_assembly), /*share_placed=*/true);
+                // The key and the bytes describe this one solve: nothing refreshes it here.
+                std::string geometry_step, bodies_key = assembly_step_bodies(ar);
+                if (!s.saved_step_bodies.empty() && s.file_stamp.valid && !s.path.empty() &&
+                    s.saved_step_bodies == bodies_key &&
+                    s.file_stamp == stepplus_file_stamp(s.path))
+                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
+                if (geometry_step.empty())
+                    geometry_step = stepplus_geometry_step_bytes(
+                        gather_export_shapes(s, nullptr, /*refresh=*/false), /*share_placed=*/true);
+                if (step_bodies) *step_bodies = std::move(bodies_key);
                 if (!geometry_step.empty())
                     s.extra_entries["geometry.step"] = std::move(geometry_step);
                 std::string blob;
@@ -1988,6 +2011,7 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
         snapshot.saved_shapes_source = live.saved_shapes_source;
         snapshot.saved_step = live.saved_step;
         snapshot.saved_brep = live.saved_brep;
+        snapshot.saved_step_bodies = live.saved_step_bodies;
         snapshot.metadata_revision = live.metadata_revision;
         snapshot.asm_result = live.asm_result;
         snapshot.asm_sources = live.asm_sources;
@@ -2300,8 +2324,10 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         Session& session;
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
+    std::string step_bodies;
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
-                                          s.is_assembly() && bool(s.recovery_sources), cache);
+                                          s.is_assembly() && bool(s.recovery_sources), cache,
+                                          &step_bodies);
     if (!cache.empty()) s.save_cache_policy = cache;
     if (!s.is_assembly() &&
         (cache_diag.value("skipped_reason", std::string()) == "feature_failed" ||
@@ -2311,12 +2337,10 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
                       {{"cache", cache_diag}});
 
     SavedBuildMember saved_step, saved_brep;
-    if (!s.is_assembly()) {
-        const auto step = s.extra_entries.find("geometry.step");
-        if (step != s.extra_entries.end()) saved_step.remember(step->second);
-        const auto brep = s.extra_entries.find("cache.brep");
-        if (brep != s.extra_entries.end()) saved_brep.remember(brep->second);
-    }
+    const auto step = s.extra_entries.find("geometry.step");
+    if (step != s.extra_entries.end()) saved_step.remember(step->second);
+    const auto brep = s.extra_entries.find("cache.brep");
+    if (brep != s.extra_entries.end()) saved_brep.remember(brep->second);
     std::vector<std::string> dropped;
     NativeFileStamp published_stamp;
     std::string out;
@@ -2334,6 +2358,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
     s.saved_shapes_source = s.compiled;
     s.saved_step = std::move(saved_step);
     s.saved_brep = std::move(saved_brep);
+    s.saved_step_bodies = std::move(step_bodies);
     for (const std::string& name : dropped) {
         s.extra_entries.erase(name);
         if (!cache_diag.contains("dropped")) cache_diag["dropped"] = json::array();

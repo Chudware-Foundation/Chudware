@@ -135,6 +135,7 @@ inline void wasmBootReady() {
 #endif
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
 #include "ipc_discovery.h" // H2 shot: spawnDetached/resolveHostdBin for hostd bounce
+#include "util/platform_paths.h" // packagedApp
 
 #ifdef CHUDWARE_ENABLE_CEF
 #include "ui/widgets/cef/cef_app.h" // CEF process lifecycle (init/pump/shutdown)
@@ -2557,7 +2558,6 @@ struct NativeStartup {
   bool starterPresented = false;
   bool interactiveMarked = false;
   bool payloadCheckStarted = false;
-  std::chrono::steady_clock::time_point payloadCheckDeadline{};
 };
 static NativeStartup s_nativeStartup;
 #endif
@@ -5766,6 +5766,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #ifdef __EMSCRIPTEN__
     const bool engineTickAllowed = true;
 #else
+    core::payload_gate::showRefusal();
     // Connection startup is asynchronous. Bootstrap and the legacy handoff
     // check still wait until the interactive native shell has been swapped.
     const bool engineTickAllowed = shot || s_nativeStartup.firstFramePresented;
@@ -6000,20 +6001,29 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // The installed-payload check waits for the daemon connection to settle. A daemon this
     // launch started hashed the same Startup rows before it listened, seconds ago, so its
     // verdict stands for this launch too and the files are not read twice. Otherwise (an
-    // already-running daemon, or the in-process engine) the GUI hashes them itself; a
-    // connection still unsettled after 20 s does not hold that back any longer. Anything
+    // already-running daemon, or the in-process engine) the GUI hashes them itself, never
+    // while a daemon may still be reading the same files from the same disk. The connection
+    // settles within 160 s (engine_backend.cpp kStartBudget) or fails for good. Anything
     // that needs the verdict earlier calls payload_gate::require(), which starts it.
     if (!s_nativeStartup.payloadCheckStarted &&
         (shot || s_nativeStartup.firstFramePresented)) {
-      const auto now = std::chrono::steady_clock::now();
-      if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
-        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(20);
-      const bool settled = !engine::connectionPending();
-      if (settled || now >= s_nativeStartup.payloadCheckDeadline) {
+      if (!engine::connectionPending()) {
         s_nativeStartup.payloadCheckStarted = true;
-        if (settled && engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
+        if (engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
         else core::payload_gate::start();
       }
+    }
+#endif
+
+#if !defined(__EMSCRIPTEN__) && !defined(CHUDWARE_DEVELOPER_BUILD)
+    // An installed hostd checks its program files before it connects, which a hard disk makes
+    // slow. In the Store package Windows checks them instead (core/security/integrity.cpp).
+    if (!shot) {
+      static const auto launched = std::chrono::steady_clock::now();
+      static const bool checks = !chudware::platform::packagedApp();
+      st.checkingFiles = checks && engine::connectionPending() &&
+                         std::chrono::steady_clock::now() - launched > std::chrono::seconds(5) &&
+                         chudware_ipc::spawnedDaemonRunning();
     }
 #endif
 

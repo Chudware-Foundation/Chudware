@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.request
 import zipfile
@@ -43,6 +44,7 @@ OPENFOAM_APPS = (
     "utilities/postProcessing/dataConversion/foamToVTK",
     "solvers/basic/potentialFoam", "solvers/incompressible/simpleFoam",
     "solvers/heatTransfer/buoyantSimpleFoam", "solvers/heatTransfer/chtMultiRegionFoam",
+    "solvers/heatTransfer/chtMultiRegionFoam/chtMultiRegionSimpleFoam",
 )
 
 
@@ -594,6 +596,28 @@ def test_command(engine: str, image: str, setup: str, tool: str, folder: Path) -
                           f"bash /check.sh {tool} /tool"]
 
 
+def flow_error(engine: str, image: str, folder: Path) -> str:
+    """What the app's own check has against this OpenFOAM: exact channel flow, all directions."""
+    sys.path.insert(0, str(HERE.parents[1]))
+    from services.sim.foam_check import check_build
+    from services.sim.foam_runner import FoamError
+
+    def run(case: str, app: str, _args: list[str]) -> None:
+        done = subprocess.run(
+            [engine, "run", "--rm", "--memory=8g", "--cpus=3", "--security-opt", "label=disable",
+             "-v", f"{folder}:/tool:ro", "-v", f"{case}:/case", "-w", "/case", image, "bash", "-c",
+             f". /tool/OpenFOAM-*/etc/bashrc; {app}"],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if done.returncode:
+            raise FoamError(app, done.returncode, (done.stdout + done.stderr)[-2000:])
+
+    try:
+        check_build(run)
+    except FoamError as error:
+        return str(error)
+    return ""
+
+
 def test(tool: str, work: Path, out: Path, engine: str) -> bool:
     """Give the finished package a real job in a clean container of each supported system."""
     folder = work / f"{tool}-test"
@@ -602,9 +626,13 @@ def test(tool: str, work: Path, out: Path, engine: str) -> bool:
     for image, setup in PINS["systems"].items():
         done = subprocess.run(test_command(engine, image, setup, tool, folder),
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        print(f"{image}: {'OK' if done.returncode == 0 else 'FAILED'}", flush=True)
-        if done.returncode:
-            print("\n".join((done.stdout + done.stderr).splitlines()[-30:]))
+        problem = (f"{done.stdout}{done.stderr}\nexit code {done.returncode}" if done.returncode
+                   else "")
+        if tool == "openfoam" and not problem:
+            problem = flow_error(engine, image, folder)
+        print(f"{image}: {'FAILED' if problem else 'OK'}", flush=True)
+        if problem:
+            print("\n".join(problem.splitlines()[-30:]))
             good = False
     shutil.rmtree(folder)
     return good

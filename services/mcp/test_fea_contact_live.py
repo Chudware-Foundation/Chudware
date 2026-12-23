@@ -136,7 +136,6 @@ def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
         doc_id=doc,
         vtu_path=vtu,
         plasticity=plasticity,
-        closed_fit=False,  # This scenario measures the travel closing a real gap.
     ))
 
 
@@ -303,6 +302,105 @@ def test_bonded_plate_bushing_and_contact_pin_transmit_bearing_load(tools, tmp_p
     assert material["per_body"]["2"]["yield_mpa"] == bronze["yield_mpa"], material
     assert material["per_body"]["1"]["material_id"] != material["per_body"]["2"]["material_id"]
     assert material["per_body"]["3"]["material_id"] != material["per_body"]["1"]["material_id"]
+
+
+@pytest.mark.parametrize("sizes", [
+    {"mesh_size_mm": 10.0},  # far coarser than advised
+    {"mesh_size_mm": 4.0, "interface_size_mm": 1.0, "min_size_mm": 0.5},
+], ids=["coarse", "fine"])
+def test_a_pin_levered_in_its_bushing_is_not_called_loose(tools, sizes):
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"],
+        load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+        interfaces={"bonded": [[1, 2]], "contact": [[2, 3]], "default": "free"},
+        bond_gap_mm=0.05, max_gap_mm=0.4, max_iterations=100,
+        doc_id=_plate_bushing_pin(tools, "contact_live_levered_pin"), **sizes)))
+    assert out.get("ok"), json.dumps(out)
+    path = out["contact"]["load_path"]
+    # The facets of the bore push the pin along its axis, never along the load.
+    assert path["unsupported_along_load"] < 0.005, path
+    assert out["plausibility"]["flag"] == "ok", out["plausibility"]
+    assert "contact_unheld" not in json.dumps(out.get("warnings") or []), out["warnings"]
+
+
+def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
+    """A 0.2 mm clearance used to be closed on a coarse mesh and open on a finer one."""
+    doc = json.loads(tools["new_part"](name="contact_live_loose_pin"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Block", "centered": True,
+            "params": {"length": 30, "width": 30, "height": 20}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut", "centered": True,
+            "params": {"radius": 5.2, "height": 40}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "centered": False,
+            "at": [0, 0, -5], "params": {"radius": 5, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+
+    def run(interface_size_mm, **fit):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+            max_gap_mm=0.4, max_iterations=100, mesh_size_mm=4.0, min_size_mm=0.5,
+            interface_size_mm=interface_size_mm, doc_id=doc, **fit)))
+        assert out.get("ok"), json.dumps(out)
+        return out
+
+    coarse, middle, fine = run(3.0), run(2.0), run(1.5)
+    for out in (coarse, middle, fine):
+        assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
+        assert "contact_resolution_note" not in out["summary"], out["summary"]
+        assert out["contact"]["edge_force_fraction"] > 0.75, out["contact"]
+        assert any("contact_edge_peak" in text for text in out["warnings"]), out["warnings"]
+        assert out["summary"]["peak_stress_converges"] is False, out["summary"]
+    moved = [out["summary"]["max_disp_mm"] for out in (coarse, middle, fine)]
+    # The pin crosses the clearance and tilts until its two ends bite: 0.333 mm at the
+    # loaded end by geometry alone, plus the bending of the parts.
+    assert min(moved) > 0.33, moved
+    # Two ends biting on a few points settle deeper the coarser the mesh: 27 % at 3 mm.
+    assert moved[1] < 1.2 * moved[2], moved
+    assert moved[0] < 1.4 * moved[2], moved
+    closed = run(3.0, closed_fit=True)
+    assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
+    assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
+
+
+@pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
+def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance_mm):
+    """The two meshes leave small gaps and overlaps there; the fit must still hold the pin."""
+    doc = json.loads(tools["new_part"](name=f"contact_live_full_{clearance_mm}"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Block", "centered": True,
+            "params": {"length": 30, "width": 30, "height": 20}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Bore", "mode": "cut", "centered": True,
+            "params": {"radius": 5 + clearance_mm, "height": 40}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Pin", "mode": "new", "centered": False,
+            "at": [0, 0, -5], "params": {"radius": 5, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+
+    def run(**mesh):
+        result = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
+            max_gap_mm=0.4, max_iterations=100, doc_id=doc, **mesh)))
+        assert result.get("ok"), json.dumps(result)
+        return result
+
+    out = run(mesh_size_mm=4.0, min_size_mm=0.5, interface_size_mm=2.0)
+    assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
+    # A 0.02 mm clearance measured 0.10 mm; a pin that started loose would move further.
+    assert out["summary"]["max_disp_mm"] < 0.13, out["summary"]
+    assert not any("contact_coarse" in text for text in out.get("warnings") or []), out["warnings"]
+    # A 6 mm mesh reads about a third low on the same parts, and says so.
+    coarse = run(mesh_size_mm=6.0)
+    for result in (out, coarse):  # the bore holds the pin; it is not free to slide
+        assert "contact_unheld" not in json.dumps(result.get("warnings") or []), result["warnings"]
+    assert coarse["summary"]["max_disp_mm"] < 0.8 * out["summary"]["max_disp_mm"], coarse["summary"]
+    assert any("contact_coarse" in text for text in coarse.get("warnings") or []), coarse
 
 
 def test_deferred_unmatched_interface_refusal_keeps_diagnostics(tools):
