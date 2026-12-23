@@ -138,7 +138,8 @@ and hostd at every Store launch. A `Full` check, and any copy outside the packag
 hashes every file.
 
 The runtime's Python bytecode is one file, `sidecars\python\code.bin`, that
-`packaging/launcher/chudware_code.py` imports from (Linux releases use it too). Windows checks
+`packaging/launcher/chudware_code.py` imports from (Linux releases use it too). The payload
+manifest lists it as a `library`, so it is part of the start check. Windows checks
 every file of the package when it is first opened, so a worker that opened more than a
 thousand `.pyc` files could take tens of seconds to start after an install. Add no step that
 puts loose `.pyc` files back. Fewer files also make the package quicker to build, install and

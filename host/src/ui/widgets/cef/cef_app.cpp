@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 
 #include "include/cef_app.h"
 #include "include/cef_command_line.h"
@@ -24,6 +25,7 @@ namespace {
 
 bool g_initialized = false;
 bool g_headless_daemon = false;
+bool g_sandboxed = false;
 // Once CefInitialize has been attempted (success or fail), never call it again
 // in this process. A second CefInitialize after FAILED is a hard crash under
 // CEF 149 (SetSamplingProfiler SIGTRAP — vendor wizard coredumps 2026-07-10)
@@ -61,6 +63,14 @@ long long g_view_drawn = -1;                       // when a CefWebView last dre
 long long g_last_pump  = -1;
 constexpr long long kMaxPumpDelayMs = 1000 / 30;   // cefclient's kMaxTimerDelay
 constexpr long long kViewVisibleMs  = 250;         // a view counts as shown this long
+
+// Chromium starts its graphics process again whenever it ends. Several starts within a few
+// seconds mean that something, such as security software, ends or blocks it every time.
+std::mutex g_graphics_mtx;
+long long g_graphics_since = -1;   // first start of the current series
+int g_graphics_starts = 0;
+constexpr int kBlockedStarts = 4;
+constexpr long long kBlockedWindowMs = 10000;
 
 long long now_ms() {
     using namespace std::chrono;
@@ -127,6 +137,11 @@ public:
         // GPU-process surface CEF can't present in windowless mode).
         cmd->AppendSwitch("disable-gpu-compositing");
         cmd->AppendSwitch("disable-vulkan");
+        // Chromium ends the whole program, here Chudware with the user's open documents, when
+        // its graphics process fails to start several times in a row, for example because
+        // security software blocks it. Pages do not need that process: they paint without it.
+        // The daemon holds no documents and is better off ending.
+        if (!g_headless_daemon) cmd->AppendSwitch("disable-gpu-process-crash-limit");
         // CRASH FIX (coredump-confirmed, SIGTRAP in gl::init::CreateGLContext):
         // --disable-gpu-compositing does NOT stop the GPU service from trying a
         // REAL context for shared-image/canvas work (SharedImageStub::Initialize
@@ -221,6 +236,18 @@ public:
 
     void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> cmd) override {
         cef_platform::prepare_child(cmd);
+        if (cmd->GetSwitchValue("type") != "gpu-process") return;
+        {
+            std::lock_guard<std::mutex> lk(g_graphics_mtx);
+            const long long now = now_ms();
+            if (g_graphics_starts < kBlockedStarts &&
+                (g_graphics_since < 0 || now - g_graphics_since > kBlockedWindowMs)) {
+                g_graphics_since = now;
+                g_graphics_starts = 0;
+            }
+            if (++g_graphics_starts != kBlockedStarts) return;
+        }
+        if (auto wake = g_wake_loop.load(std::memory_order_acquire)) wake();
     }
 
     void OnScheduleMessagePumpWork(int64_t delay_ms) override {
@@ -342,6 +369,7 @@ bool initialize(bool persistent_global) {
     std::fprintf(stderr, "[cef] calling CefInitialize (subproc=%s, sandbox=%s)\n",
                  helper.empty() ? "same program" : helper.c_str(),
                  settings.no_sandbox ? "off" : "on");
+    g_sandboxed = !settings.no_sandbox;
     g_initialized = CefInitialize(args, settings, g_app.get(), cef_platform::sandbox_info());
     std::fprintf(stderr, "[cef] CefInitialize %s (cache=%s)\n",
                  g_initialized ? "OK" : "FAILED", cache_root.c_str());
@@ -349,6 +377,21 @@ bool initialize(bool persistent_global) {
 }
 
 bool initialized() { return g_initialized; }
+
+bool sandboxed() { return g_sandboxed; }
+
+bool children_blocked() {
+    std::lock_guard<std::mutex> lk(g_graphics_mtx);
+    return g_graphics_starts >= kBlockedStarts;
+}
+
+void shutdown_when_closed() {
+    if (g_live_browsers.load(std::memory_order_relaxed) > 0 ||
+        g_creating.load(std::memory_order_relaxed) > 0)
+        return;
+    if (g_initialized) std::fprintf(stderr, "[cef] child processes are blocked; browser stopped\n");
+    shutdown();
+}
 
 bool init_failed() { return g_init_attempted && !g_initialized; }
 

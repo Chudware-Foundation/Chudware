@@ -8,7 +8,8 @@
 namespace core::payload_gate {
 
 // Names the install to verify. Nothing is hashed until start() or require(). `tellUser`:
-// a failure also explains itself in a dialog (Windows), for a launch a person is watching.
+// a failure also explains itself in a window (Windows, Linux), for a launch a person is
+// watching. Call it on the main thread: only that one can open the window on Linux.
 void arm(const std::filesystem::path& executable, bool tellUser);
 
 // Starts the Startup-mode verification on its own thread, once. A failure prints the
@@ -26,5 +27,9 @@ void passVerifiedByDaemon();
 // verifying that file itself calls this first, and so does every exit path, so a launch
 // reports no status before its verdict. Returns at once when arm() was never called.
 void require();
+
+// The frame loop calls this every frame. After a failure of a `tellUser` launch it shows the
+// reason on Linux and ends the process; otherwise it returns at once.
+void showRefusal();
 
 }  // namespace core::payload_gate

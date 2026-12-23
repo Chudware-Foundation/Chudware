@@ -692,6 +692,7 @@ else()
     else()
       find_package(X11 REQUIRED)
       target_link_libraries(Chudware PRIVATE rt X11::X11)  # shm_open + native EWMH window move/resize
+      target_sources(Chudware PRIVATE src/platform/message_window.cpp)  # why a damaged install closes
     endif()
   endif()
 endif()
@@ -1354,7 +1355,9 @@ if(CHUDWARE_ENABLE_CEF)
   add_dependencies(test_cef_sandbox chudware_cef_helper)
   add_test(NAME test_cef_sandbox COMMAND "${CMAKE_BINARY_DIR}/bin/cef_sandbox_test${CMAKE_EXECUTABLE_SUFFIX}"
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
-  set_tests_properties(test_cef_sandbox PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+  add_test(NAME test_cef_blocked COMMAND "${CMAKE_BINARY_DIR}/bin/cef_sandbox_test${CMAKE_EXECUTABLE_SUFFIX}" --blocked
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+  set_tests_properties(test_cef_sandbox test_cef_blocked PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
 # --- end browser sandbox ---
 
@@ -1397,6 +1400,40 @@ set_target_properties(test_external_open PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_external_open COMMAND test_external_open)
 set_tests_properties(test_external_open PROPERTIES SKIP_RETURN_CODE 77)
+
+# Why a damaged install closes, in a window that needs no installed file and no dialog program.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(test_payload_refusal
+    tests/test_payload_refusal.cpp
+    src/core/payload_gate.cpp
+    src/platform/message_window.cpp
+    ../core/security/integrity.cpp
+    ../core/util/randombytes.cpp
+    ../core/util/tweetnacl.c
+    ../extern/glad/src/gl.c
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+  target_include_directories(test_payload_refusal PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core
+    ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+  # A developer build passes the check without looking.
+  target_compile_options(test_payload_refusal PRIVATE -UCHUDWARE_DEVELOPER_BUILD)
+  target_link_libraries(test_payload_refusal PRIVATE
+    glfw X11::X11 nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
+  set_target_properties(test_payload_refusal PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  find_program(CHUDWARE_XVFB_RUN xvfb-run)
+  if(CHUDWARE_XVFB_RUN)
+    add_test(NAME test_payload_refusal COMMAND "${CHUDWARE_XVFB_RUN}" -a $<TARGET_FILE:test_payload_refusal>)
+  else()
+    add_test(NAME test_payload_refusal COMMAND test_payload_refusal)
+  endif()
+  set_tests_properties(test_payload_refusal PROPERTIES TIMEOUT 120)
+endif()
 
 # Dialog helpers are optional on portal-based Linux desktops. Use the system
 # GIO library for the session bus without pulling GTK into the renderer.

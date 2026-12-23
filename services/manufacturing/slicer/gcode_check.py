@@ -34,6 +34,9 @@ _FLOATING_CLASSES = {
 _RES = 0.2
 # Deepest gap a support-base line may hang over and still be backed (organic branch splits).
 _SUPPORT_DROP_MM = 1.5
+# Arc moves are followed with lines this close to the arc; its centre may be off by the second.
+_ARC_CHORD_MM = 0.02
+_ARC_END_MM = 0.05
 _MAX_WIDTH_MM = 10.0
 _MAX_KERNEL_SAMPLES = 4_096
 _MAX_PATH_SAMPLES = 4_000_000
@@ -47,6 +50,38 @@ def _valid_width(width):
     if not math.isfinite(width) or not 0 < width <= _MAX_WIDTH_MM:
         raise _AnalysisRefused(f'Extrusion WIDTH must be finite and in (0, {_MAX_WIDTH_MM:g}] mm.')
     return width
+
+
+def _arc_points(start, target, params, clockwise):
+    """End points of the short lines that follow a G2/G3 arc, or None when its centre is unusable.
+
+    I/J are relative to the start in every firmware PrusaSlicer writes arcs for.
+    """
+    dx, dy = target[0] - start[0], target[1] - start[1]
+    if 'I' in params or 'J' in params:
+        cx, cy = start[0] + params.get('I', 0.0), start[1] + params.get('J', 0.0)
+    elif params.get('R') and (dx or dy):
+        r = params['R']
+        half = math.hypot(dx, dy) / 2
+        if abs(r) < half - _ARC_END_MM: return None
+        rise = math.sqrt(max(0.0, r*r - half*half)) / (2 * half)
+        if clockwise == (r > 0): rise = -rise
+        cx, cy = start[0] + dx/2 - dy*rise, start[1] + dy/2 + dx*rise
+    else:
+        return None
+    radius = math.hypot(start[0] - cx, start[1] - cy)
+    if not radius > 1e-6 or abs(math.hypot(target[0] - cx, target[1] - cy) - radius) > _ARC_END_MM:
+        return None
+    begin = math.atan2(start[1] - cy, start[0] - cx)
+    sweep = (math.atan2(target[1] - cy, target[0] - cx) - begin) % (2 * math.pi)
+    if clockwise: sweep -= 2 * math.pi
+    if math.hypot(dx, dy) < 1e-6 or abs(sweep) < 1e-9:
+        sweep = -2 * math.pi if clockwise else 2 * math.pi
+    step = 2 * math.acos(max(0.5, 1 - _ARC_CHORD_MM / radius))
+    count = min(720, max(1, math.ceil(abs(sweep) / step)))
+    points = [[cx + radius * math.cos(begin + sweep*i/count), cy + radius * math.sin(begin + sweep*i/count),
+               start[2] + (target[2] - start[2]) * i/count] for i in range(1, count)]
+    return points + [target]
 
 
 def _disk(radius_squared):
@@ -258,6 +293,11 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
                 if de < -1e-7:
                     model.retract_mm.append(-de)
                     debt += -de
+                path = [target]
+                if code in ('G2', 'G3'):
+                    arc = _arc_points(xyz, target, params, clockwise=code == 'G2')
+                    if arc: path = arc
+                    elif de > 0: model.unknown_motion += 1
                 deposited = max(0.0, de - debt)
                 if de > 0: debt = max(0.0, debt - de)
                 if deposited > 1e-7:
@@ -272,30 +312,34 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
                     model.filament_mm += deposited
                     if model.first_extrusion_z is None and role != 'Custom':
                         model.first_extrusion_z = target[2]
-                    length = math.hypot(target[0] - xyz[0], target[1] - xyz[1])
-                    if code in ('G2', 'G3'):
-                        model.unknown_motion += 1
+                    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip([xyz, *path], path)]
+                    length = sum(lengths)
                     if length > 1e-7:
                         type_id = type_ids.setdefault(role, len(type_ids))
                         model.by_type_mm[role] = model.by_type_mm.get(role, 0.0) + length
                         # Unannotated files are grouped by extrusion Z, ignoring Z-hop travels.
                         z = layer_z if layer_z is not None and role != 'Custom' else round(target[2], 5)
                         if role != 'Custom':
-                            buffers.setdefault(z, array('f')).extend((*xyz[:2], *target[:2], width, deposited, length, type_id))
+                            buffer = buffers.setdefault(z, array('f'))
+                            for a, b, part in zip([xyz, *path], path, lengths):
+                                if part > 1e-7:
+                                    buffer.extend((*a[:2], *b[:2], width, deposited * part / length, part, type_id))
                             heights.setdefault(z, layer_height)
                             extrusion_heights[z] = max(extrusion_heights.get(z,0.0),extrusion_height)
-                if track_objects and target != xyz:
-                    moves.extend((xyz[0], xyz[1], target[0], target[1], min(xyz[2], target[2])))
-                    move_count += 1
+                if track_objects and (target != xyz or len(path) > 1):
+                    first_move = move_count
+                    for a, b in zip([xyz, *path], path):
+                        moves.extend((a[0], a[1], b[0], b[1], min(a[2], b[2])))
+                    move_count += len(path)
                     if deposited > 1e-7 and not role.startswith(untracked_roles):
                         key = object_label or f'object {auto_object + 1}'
                         index = object_ids.get(key)
                         if index is None:
                             index = object_ids[key] = len(model.objects)
                             model.objects.append({'key': key, 'points': array('f'), 'z_max': 0.0,
-                                                  'first': move_count - 1, 'last': move_count - 1})
+                                                  'first': first_move, 'last': move_count - 1})
                         record = model.objects[index]
-                        record['points'].extend((*xyz[:2], *target[:2]))
+                        for point in (xyz, *path): record['points'].extend(point[:2])
                         record['z_max'] = max(record['z_max'], target[2])
                         record['last'] = move_count - 1
                 xyz = target

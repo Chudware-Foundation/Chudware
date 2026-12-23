@@ -1034,6 +1034,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         }
         sx = normalize(sx);
         Vec3 sy = normalize(cross(sx, view_dir));
+        base["sheet_axes"] = {sx, sy};
 
         std::vector<TopoDS_Shape> cut_shapes;
         std::vector<BodyTrace> traces(shapes.size());
@@ -1249,6 +1250,11 @@ json project_detail(const json& parent_geom, std::array<double, 2> center,
     if (parent_scale == 0.0) parent_scale = 1.0;
     double mag = scale / parent_scale;
     double px = position[0], py = position[1];
+    if (parent_geom.contains("sheet_axes") && is_xy_pair(parent_geom.value("sheet_origin", json()))) {
+        base["sheet_axes"] = parent_geom["sheet_axes"];
+        base["sheet_origin"] = {(parent_geom["sheet_origin"][0].get<double>() - cx) * mag + px,
+                                (parent_geom["sheet_origin"][1].get<double>() - cy) * mag + py};
+    }
 
     try {
         std::vector<std::vector<std::array<double, 2>>> vis_out, hid_out;
