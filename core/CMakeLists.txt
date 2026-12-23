@@ -1476,6 +1476,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/thread.cpp
     geom/text.cpp
     doc/drawing.cpp
+    doc/drawing_hide.cpp
     sim/overlay.cpp
     geom/aicm.cpp)
   target_include_directories(chudware_geom_occt PUBLIC
