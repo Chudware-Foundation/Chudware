@@ -6119,8 +6119,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
         not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        requires OpenFOAM — installed by Chudware's setup, or on Linux the user's own (sourced env /
+        system install / user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)

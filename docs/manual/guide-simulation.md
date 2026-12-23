@@ -223,9 +223,8 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
   LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
   12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
-  If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `micromamba create -n openfoam -c conda-forge openfoam`, user-space, no sudo). Runs for
+  Windows and Linux; on Linux a copy the user already has is used first (sourced env / system /
+  user-space conda env). If absent the tool returns an honest {ok:false} with what to do. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.

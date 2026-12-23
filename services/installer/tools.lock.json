@@ -1640,6 +1640,59 @@
         "qemu-system-arm"
       ],
       "feature": "Runs Arm firmware on a simulated board."
+    },
+    {
+      "name": "openfoam",
+      "title": "OpenFOAM",
+      "platform": "linux-x86_64",
+      "version": "v2412",
+      "license": "GPL-3.0-or-later AND Zlib AND CECILL-C AND BSD-3-Clause",
+      "homepage": "https://www.openfoam.com/",
+      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/openfoam-v2412-source.tar",
+      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/openfoam-v2412-linux-x86_64.tar.xz",
+      "sha256": "b5f3dc8a1e6781ac477404336b3da124aa67df2eb4b985166222bca523647e84",
+      "size": 53626152,
+      "unpacked": 304325349,
+      "archive": "tar.xz",
+      "bin": [
+        "OpenFOAM-v2412/etc"
+      ],
+      "check": [
+        "OpenFOAM-v2412/etc/openfoam",
+        "simpleFoam",
+        "-help"
+      ],
+      "check_ok": "OpenFOAM-v2412",
+      "commands": [
+        "simpleFoam"
+      ],
+      "feature": "Accurate air and water flow simulation, and cooling of electronics."
+    },
+    {
+      "name": "prusaslicer",
+      "title": "PrusaSlicer",
+      "platform": "linux-x86_64",
+      "version": "2.9.6",
+      "license": "AGPL-3.0-only",
+      "homepage": "https://www.prusa3d.com/prusaslicer/",
+      "source": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/prusa-slicer-2.9.6-source.tar",
+      "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/linux-tools-2/prusa-slicer-2.9.6-linux-x86_64.tar.xz",
+      "sha256": "1afb89d32ec2a00cfc81a7f8d016d25d77017fc5be2b8573c67d6991e07a2e61",
+      "size": 47234404,
+      "unpacked": 149963434,
+      "archive": "tar.xz",
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/prusa-slicer",
+        "--help"
+      ],
+      "check_ok": "PrusaSlicer-2.9.6",
+      "commands": [
+        "prusa-slicer"
+      ],
+      "feature": "Prepares parts for 3D printing (makes the printer file)."
     }
   ]
 }

@@ -19,7 +19,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | system library | Provided by the operating system or package manager. The Linux AppImage may carry it in its bundled dependency closure. |
 | Python runtime package | Wheel installed into the Chudware Python runtime from `requirements.txt`; release builds compile these into the Python sidecars. |
 | downloaded at runtime | Fetched from upstream only when the user requests the feature. |
-| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. Six of the Linux programs are builds that Chudware makes and publishes separately ([section 7](#7-subprocess-only-tools)). |
+| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. Eight of the Linux programs are builds that Chudware makes and publishes separately ([section 7](#7-subprocess-only-tools)). |
 | model weights downloaded on demand | Fetched only on explicit user request, or supplied by the user. Never bundled. |
 
 ## License files in this repository
@@ -228,19 +228,21 @@ binary. Each program retains its own license; copyleft obligations (GPL source o
 the AGPL network clause) apply to whoever distributes or hosts that program. Licenses
 below are as published upstream.
 
-On Linux, CalculiX, Git, LibreDWG, ngspice, OpenOCD and QEMU have no official build that setup can
-install, so Chudware compiles them from the projects' own sources and publishes them in its
-[`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1)
-release. They are unofficial builds, not made or endorsed by the original projects. Each one's
+On Linux, CalculiX, Git, LibreDWG, ngspice, OpenFOAM, OpenOCD, PrusaSlicer and QEMU have no
+official build that setup can install, so Chudware compiles them from the projects' own sources and
+publishes them in its
+[`linux-tools-1`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-1) and
+[`linux-tools-2`](https://github.com/Chudware-Foundation/Chudware/releases/tag/linux-tools-2)
+releases. They are unofficial builds, not made or endorsed by the original projects. Each one's
 complete source and build scripts are on the same page as its `-source.tar`, and its license texts
 are in its `licenses` folder.
 
 | Tool | License (SPDX) | How it is obtained |
 |---|---|---|
-| PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows, else user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
+| PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows and Linux, else user install; vendor profiles are read from the installed copy |
 | OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
 | CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows and Linux, else user install, `PATH` or `CHUDWARE_CCX` |
-| OpenFOAM | GPL-3.0-or-later | setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
+| OpenFOAM | GPL-3.0-or-later | setup on Windows and Linux, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
 | LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows and Linux; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
 | ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows and Linux; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |

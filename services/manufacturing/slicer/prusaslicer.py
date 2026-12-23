@@ -98,10 +98,6 @@ def _version(prefix, environ):
 
 
 def install_hint() -> str:
-    if platform.system() == 'Linux':
-        return ('Install stock PrusaSlicer: flatpak remote-add --user --if-not-exists flathub '
-                'https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install --user '
-                '--noninteractive -y flathub com.prusa3d.PrusaSlicer')
     expected = ('/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer' if platform.system() == 'Darwin' else
                 r'%ProgramFiles%\Prusa3D\PrusaSlicer\prusa-slicer-console.exe')
     return not_ready('PrusaSlicer', f'Install PrusaSlicer 2.9.6 from {_DOWNLOAD} at {expected}.')
@@ -159,7 +155,9 @@ def discover(environ=None) -> SlicerInstall | SliceRefusal:
         managed = tools_root() / 'prusaslicer'
         paths.append((managed / 'prusa-slicer-console.exe', managed / 'resources/profiles'))
     else:
-        paths = [(Path('/usr/bin/prusa-slicer'), Path('/usr/share/PrusaSlicer/profiles'))]
+        managed = tools_root() / 'prusaslicer'
+        paths = [(Path('/usr/bin/prusa-slicer'), Path('/usr/share/PrusaSlicer/profiles')),
+                 (managed / 'bin/prusa-slicer', managed / 'resources/profiles')]
     for path, profile_path in paths:
         found = binary(path, profile_path, 'system_path')
         if found:

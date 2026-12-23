@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from . import prusaslicer
 from ..print_safety import UnsafePrintFile, atomic_print_output, validate_output_path
 from .contract import SliceRefusal
 from .prusaslicer import SlicerInstall, discover, run_cli, slice_mesh, validate_overrides
@@ -37,6 +38,21 @@ def test_explicit_binary_identity_changes_with_content(tmp_path):
     assert first.identity != second.identity
     assert first.profiles_dir==profiles
     assert second.source=='env'
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux folder layout')
+def test_the_copy_setup_installs_is_found_with_its_profiles(tmp_path, monkeypatch):
+    monkeypatch.setattr(prusaslicer, 'tools_root', lambda: tmp_path)
+    executable = tmp_path/'prusaslicer/bin/prusa-slicer'
+    executable.parent.mkdir(parents=True)
+    executable.write_text(f'#!{sys.executable}\nprint("PrusaSlicer-2.9.6 based on Slic3r")\n')
+    executable.chmod(0o755)
+    (tmp_path/'prusaslicer/resources/profiles').mkdir(parents=True)
+    if Path('/usr/bin/prusa-slicer').is_file():
+        pytest.skip('the system copy comes first')
+    found = discover({'PATH':str(tmp_path)})
+    assert found.argv_prefix==(str(executable.resolve()),)
+    assert found.profiles_dir==tmp_path/'prusaslicer/resources/profiles'
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX executable script fixture')

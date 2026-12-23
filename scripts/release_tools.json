@@ -64,12 +64,6 @@
     "idf.py": "ESP32 firmware builds. ESP-IDF has no portable archive: its own installer downloads several GB. Needs a setup step that drives it.",
     "simavr": "AVR emulation and debugging. Upstream publishes no Windows or Linux build; needs one of our own.",
     "avr-gdb": "AVR debugging; useful only once simavr is installed.",
-    "openEMS": "Open-region EM simulation. It is GPL and loaded as a Python module, so it must first move to a process of its own.",
-    "simpleFoam": {
-      "linux-x86_64": "Accurate CFD. OpenFOAM's Linux builds are distribution packages that need root and the distribution's MPI and maths libraries; needs a self-contained build."
-    },
-    "prusa-slicer": {
-      "linux-x86_64": "3D print slicing. Upstream publishes its Linux build on Flathub only, which needs Flatpak and its runtime. Needs a self-contained build."
-    }
+    "openEMS": "Open-region EM simulation. It is GPL and loaded as a Python module, so it must first move to a process of its own."
   }
 }
