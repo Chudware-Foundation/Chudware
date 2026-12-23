@@ -1400,10 +1400,11 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.cpMax = p.cpMax;
           s.vmaxMps = p.vmaxMps;
           s.flowFields = p.flowFields;
-          s.warnings = p.warnings;
-          s.solverNotes = p.solverNotes;
-          if (!p.summary.empty())
+          if (savedresult::keepsOwn(p.hasResult, p.summary)) {
             s.summary = p.summary;
+            s.warnings = p.warnings;
+            s.solverNotes = p.solverNotes;
+          }
           if (s.type == StudyType::Topology && p.type == StudyType::Topology) {
             // Runs come from the document; the overlay/status/artifact checks are local.
             s.hasResult = p.hasResult || (s.topo.contains("runs") && s.topo["runs"].is_array() &&

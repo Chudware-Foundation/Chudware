@@ -24,12 +24,27 @@ inline void erase(nlohmann::json &record) {
     record.erase(key);
 }
 
+// What the user set up: a record without its name and without anything a run wrote. A run is only
+// valid for this setup, so a second run must not mistake the first one's result for a change.
+inline nlohmann::json setup(nlohmann::json record) {
+  for (const char *key : {"id", "name", "runs", "last_job", "last_run"})
+    record.erase(key);
+  erase(record);
+  return record;
+}
+
 // A run that gave no result: its headline says why, and an older result's warnings do not apply.
 inline bool noResult(const std::string &headline) {
   for (const char *word : {"failed", "cancelled", "discarded"})
     if (headline.find(word) != std::string::npos)
       return true;
   return headline.rfind("Contact:", 0) == 0;
+}
+
+// Whether a study list read from the document leaves the open study's headline and warnings as they
+// are. One without a result here takes both from the record, which another program may have solved.
+inline bool keepsOwn(bool solvedHere, const std::string &headline) {
+  return solvedHere || !headline.empty();
 }
 
 // The warnings of a record or solver reply. Copilot tools keep some inside `results`; the flow

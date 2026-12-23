@@ -44,6 +44,22 @@ int main() {
     json flow = {{"type", "flow"}};
     sr::setWarnings(flow, "Drag 0.3 N", coarse, notes);
     CHECK(sr::notes(flow) == std::vector<std::string>{notes[0]});
+    // A run compares the setup with the one it started from: everything the first run wrote is no
+    // change, a real edit is. A mismatch discards the new result.
+    const json before = {{"id", "s1"}, {"type", "flow"}, {"speed_mps", 5.0}, {"mesh_fineness", 0.5}};
+    json after = before;
+    after["result_summary"] = "Drag 0.3 N";
+    sr::setWarnings(after, "Drag 0.3 N", coarse, notes);
+    CHECK(after.contains("warnings") && after.contains("solver_notes"));
+    CHECK(sr::setup(after) == sr::setup(before));
+    for (const char* key : sr::kKeys) after[key] = 1;
+    CHECK(sr::setup(after) == sr::setup(before));
+    after["speed_mps"] = 6.0;
+    CHECK(sr::setup(after) != sr::setup(before));
+    // A study solved elsewhere while it is open here brings its own headline and warnings.
+    CHECK(!sr::keepsOwn(false, ""));
+    CHECK(sr::keepsOwn(true, "Drag 0.3 N"));
+    CHECK(sr::keepsOwn(false, "Run failed: no answer"));
     sr::setWarnings(flow, "Run failed: no answer", coarse, notes);
     CHECK(flow == json({{"type", "flow"}}));
     // Only a result that says it is a guide is marked as one: a stated error and neutral notes

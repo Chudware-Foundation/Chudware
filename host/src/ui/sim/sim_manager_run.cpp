@@ -103,14 +103,6 @@ void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
       to[key] = from[key];
 }
 
-nlohmann::json nativeSetup(nlohmann::json record) {
-  for (const char *key : {"id", "name", "result_summary", "results", "result", "runs",
-                          "last_job", "last_run", "summary", "warnings", "provenance", "mesh_quality",
-                          "reactions", "advisor"})
-    record.erase(key);
-  return record;
-}
-
 bool nativeSourceCurrent(const AppState &st, const std::string &docId,
                          const std::string &geometryKey, std::uint64_t mutationGen) {
   if (st.docMirror.hasDoc() && st.docMirror.docId() == docId)
@@ -1549,7 +1541,7 @@ void SimManager::drainSimClientJob(AppState &st) {
         staticModalPrep_.reset();
       if (!nativeSourceCurrent(st, ownerDocId, completedPrep->sourceGeometryKey,
                                completedPrep->sourceMutationGen) ||
-          nativeSetup(studyToJson(s)) != nativeSetup(completedPrep->canonical)) {
+          savedresult::setup(studyToJson(s)) != savedresult::setup(completedPrep->canonical)) {
         staticModalPrep_.reset();
         clearTransientResult(s);
         s.summary = "Run discarded: the part or study setup changed. Run again.";
@@ -2092,7 +2084,7 @@ void SimManager::runContact(AppState &st, Study &s) {
             }
           };
           if (!nativeSourceCurrent(st, docId, sourceGeometryKey, sourceMutationGen) ||
-              nativeSetup(studyToJson(stu)) != nativeSetup(canonical)) {
+              savedresult::setup(studyToJson(stu)) != savedresult::setup(canonical)) {
             fail("Contact result discarded: the part or study setup changed. Run again.");
             return;
           }
@@ -2163,7 +2155,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   };
   if (!prep || prep->docId != docId || prep->studyId != s.id ||
       !nativeSourceCurrent(st, docId, prep->sourceGeometryKey, prep->sourceMutationGen) ||
-      nativeSetup(studyToJson(s)) != nativeSetup(prep->canonical)) {
+      savedresult::setup(studyToJson(s)) != savedresult::setup(prep->canonical)) {
     failNow("Vibration result discarded: the part or study setup changed. Run again.");
     return;
   }
@@ -2247,7 +2239,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
             }
           };
           if (!nativeSourceCurrent(st, docId, prep->sourceGeometryKey, prep->sourceMutationGen) ||
-              nativeSetup(studyToJson(stu)) != nativeSetup(prep->canonical)) {
+              savedresult::setup(studyToJson(stu)) != savedresult::setup(prep->canonical)) {
             fail("Vibration result discarded: the part or study setup changed. Run again.");
             return;
           }

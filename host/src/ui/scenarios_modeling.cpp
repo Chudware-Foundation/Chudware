@@ -905,9 +905,11 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // CHUDWARE_SHOT_RESULTS=<field,field,...> also runs it and writes one capture per result field
 // (a chunk name such as von_mises, "" = the default view) beside --ui-screenshot as
 // <stem>_<field>.png. A field may end in @<scale>, the drawn deformation. CHUDWARE_SHOT_REOPEN=1
-// then saves the solved document beside the original, opens that file and captures the study's
-// Results page as <stem>_reopened.png; losing a warning on the way is a failure. Fails by name,
-// exiting non-zero, when the document never loads or a hidden component does not exist.
+// then solves again, saves the document beside the original, opens that file, captures the
+// study's Results page as <stem>_reopened.png and solves once more; a lost warning or a changed
+// number on the way is a failure. CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run
+// instead: its result must be discarded. Fails by name, exiting non-zero, when the document never
+// loads or a hidden component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
     int step = 0, settle = 0;
@@ -919,6 +921,9 @@ struct DocShot {
     std::string mismatch;              // captures whose colours disagree with the numbers
     bool reopened = false;             // CHUDWARE_SHOT_REOPEN: the saved copy is the document now
     nlohmann::json warnings;           // what the live result warned about
+    std::string headline;              // and its numbers, which every later solve must repeat
+    int reruns = 0;                    // solved again: at once, then after reopening
+    bool edited = false;               // CHUDWARE_SHOT_EDIT_RUNNING: the setup changed during the run
 };
 static DocShot g_docshot;
 
@@ -1108,9 +1113,58 @@ void docShotTick(AppState& st) {
         return;
     case 5: {  // solved: show each result field in turn
         const auto run = st.simManager->runUi();
+        if (std::getenv("CHUDWARE_SHOT_EDIT_RUNNING")) {  // a run whose setup really changed is no result
+            auto study = st.simManager->activeStudyDefinition();
+            if (run.running && !D.edited) {
+                study["mesh_fineness"] = study.value("mesh_fineness", 0.5) * 0.8;
+                nlohmann::json reply;
+                std::string err;
+                if (!st.worker.call("sim_study_edit", {{"doc_id", st.docMirror.docId()}, {"study_id", study["id"]},
+                                                       {"study", study}}, reply, err)) {
+                    docShotFail("edit_failed", err + reply.dump());
+                    return;
+                }
+                st.simManager->refresh(st);
+                D.edited = true;
+                return;
+            }
+            if (run.running || !idle()) return;
+            const std::string headline = study.value("result_summary", std::string());
+            if (!D.edited || st.simManager->activeStudySolved() || headline.find("discarded") == std::string::npos)
+                docShotFail("changed_setup_kept", headline);
+            std::printf("docshot: setup changed during the run: %s\n", headline.c_str());
+            D.done = true;
+            return;
+        }
         if (run.running || !idle()) return;
-        if (D.reopened) { D.done = true; return; }
-        if (!st.simManager->activeStudySolved()) { docShotFail("solve_failed", saRunRefusal(st)); return; }
+        // Solve once more at once and once after reopening: the old result must not be mistaken
+        // for a changed setup.
+        if (D.headline.empty())
+            D.headline = st.simManager->activeStudyDefinition().value("result_summary", std::string());
+        if (std::getenv("CHUDWARE_SHOT_REOPEN") && D.results.empty() &&
+            (D.reopened ? D.reruns < 2 : D.reruns < 1 && st.simManager->activeStudySolved())) {
+            ++D.reruns;
+            D.settle = 10;
+            st.simManager->handleCommand(st, "sim_run");
+            return;
+        }
+        if (!st.simManager->activeStudySolved()) {
+            docShotFail(D.reopened ? "solve_after_reopen_failed" : D.reruns ? "second_solve_failed" : "solve_failed",
+                        saRunRefusal(st) + " " +
+                            st.simManager->activeStudyDefinition().value("result_summary", std::string()));
+            return;
+        }
+        if (D.reopened) {
+            const auto study = st.simManager->activeStudyDefinition();
+            const auto now = study.value("warnings", nlohmann::json());
+            const std::string headline = study.value("result_summary", std::string());
+            std::printf("docshot: solved %d times, the last time after reopening: %s\n", D.reruns + 1,
+                        headline.c_str());
+            if (now != D.warnings) docShotFail("warnings_differ", now.dump());
+            if (headline != D.headline) docShotFail("numbers_differ", D.headline);
+            D.done = true;
+            return;
+        }
         if (D.results.empty()) {
             if (!D.mismatch.empty()) docShotFail("result_plot", D.mismatch);
             if (!D.done && std::getenv("CHUDWARE_SHOT_REOPEN")) {
