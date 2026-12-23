@@ -527,7 +527,7 @@ radius. Peak pressure error, with the contact force balancing the load:
 re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
 part for CalculiX), circuits in [`test_spice_netlist.cpp`](../../core/tests/test_spice_netlist.cpp),
 fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibration in
-[`test_vibration.py`](../../services/sim/test_vibration.py). The composite strip was measured once.
+[`test_vibration.py`](../../services/sim/test_vibration.py).
 
 | Solver | Reference | Largest difference |
 |---|---|---|
@@ -541,7 +541,10 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 | Waveguide cutoffs, 160 cells | Analytic, first 8 modes | rectangular 0.014 %, circular 0.36 % |
 | Looped pipe network | Separate solution of the same equations | 0.005 m³/h, 0.02 kPa |
 | Laminate stiffness and strain | Separate derivation, unsymmetric four-ply | none to 12 digits |
-| 3-D composite strip | Beam theory with layered shear | 16, 5 and 1.4 % on three finer meshes |
+| Ply failure factor, maximum stress, Tsai-Hill and Tsai-Wu | Separate derivation, 200 random stacks and loads | none to 14 digits |
+| 3-D composite strips [0/90/0], [90/0/90] and 30°, five to six meshes each | Laminate beam theory | every accepted mesh within 5 % in deflection; the coarsest are refused |
+| 3-D composite plate [0/90/0], length 4, 10 and 50 thicknesses | Exact elasticity (own derivation) | 0.8 to 1 % |
+| "Quasi-isotropic carbon epoxy" limit, 75 MPa | Separate search over every load direction, in plane and bending | lowest first-ply failure 75.2 MPa |
 | OpenFOAM drag, sphere at Re 10 000 | Experiment, about 0.47 | 0.33, 0.38, 0.53 on three finer meshes: 30 % low to 12 % high, not settled |
 | OpenFOAM drag, cube at Re 10 000 | Experiment, about 1.05 | 1.70, 1.74, 1.71: 61 to 66 % high, and refining does not help |
 
@@ -850,8 +853,9 @@ How far each solver can be relied on today:
 | Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
 | Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
 | Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
-| Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
-| 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
+| Composite layup | Separate derivation | Stiffness, ply stress and first-ply failure, design work with your own material data. The built-in cards are illustrative. Delamination, holes, joints, buckling, impact and fatigue are listed as not checked |
+| 3-D composites | Laminate beam theory and exact plates, section 4; delamination by exact cases in its own tests | Design work with a finer mesh as a check. It refuses a mesh whose estimated stress error is over 15 %, but that estimate covers the whole part, so refine at local peaks yourself |
+| "Carbon fiber" with no layup given | Not possible | Refused by FEA: strength is about 1800 MPa along the fibers and 40 MPa across them. The quasi-isotropic entry is for in-plane loads; in bending the plate can be 2.4 times softer |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
 
 ## 6. Using the solvers for real work

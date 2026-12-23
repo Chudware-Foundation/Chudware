@@ -226,6 +226,7 @@ TEST_CASE("Nonuniform opening advances the separation front and unloading keeps 
         {{"box_mm", {{1, 0, 1}, {1, 1, 2}}}, {"ply", 2}, {"displacement_mm", {0, 0, .06}}});
     s["load_factors"] = {.5, 1., 2., .1};
     s["mesh"]["refinements"] = 2;
+    s["mesh"]["layers_per_ply"] = 2;
     auto r = run(s);
     auto& h = r.at("history");
     CHECK(h[0]["separated_area_mm2"] == 0);
