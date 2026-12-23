@@ -1409,7 +1409,7 @@ def test_supplier_quote_handoff_does_not_submit(tmp_path, monkeypatch):
     from services.mcp import cost_tools as cost
     import zipfile
     calls = []
-    monkeypatch.setattr(cost.webbrowser, "open_new_tab", lambda url: calls.append(url) or True)
+    monkeypatch.setattr(cost, "open_url", lambda url: calls.append(url) or True)
     monkeypatch.setattr(cost.cb, "call", lambda *a: pytest.fail("unexpected RPC"))
     model = tmp_path / "housing.step"
     model.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")

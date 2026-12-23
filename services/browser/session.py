@@ -33,6 +33,7 @@ from typing import Any, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 
+from services.outside_env import outside_env
 from services.research.common import fail, now_ts
 
 from . import challenge, profiles, ratelimit, stealth
@@ -638,6 +639,7 @@ def _browser_login_native_chrome(site: str, *, timeout: float) -> dict:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=outside_env(),
         )
     except Exception as exc:  # noqa: BLE001
         return fail("browser_login_failed", f"failed to launch Chrome: {exc}")

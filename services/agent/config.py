@@ -1097,6 +1097,22 @@ DEFAULT_AUTOLEARN_AUTO_CONTINUE: bool = False
 DEFAULT_AUTOLEARN_MIN_TOOL_CALLS: int = 5
 
 
+def project_notes_on(project_dir: "str | Path", cfg: dict | None = None) -> bool:
+    """Whether the Copilot follows the instructions, rules and skills in *project_dir*.
+
+    ``agent.project_notes_off`` lists the folders where the user turned that off. It is kept in
+    the user's own settings, so a project cannot turn itself on.
+    """
+    off = _agent_block(load_config_readonly() if cfg is None else cfg).get("project_notes_off")
+    if not isinstance(off, list):
+        return True
+
+    def key(folder: "str | Path") -> str:
+        return os.path.normcase(os.path.realpath(os.path.expanduser(str(folder))))
+
+    return key(project_dir) not in {key(folder) for folder in off if isinstance(folder, str) and folder}
+
+
 def memory_learn_enabled(cfg: dict | None = None) -> bool:
     """Return ``agent.memory_learn`` (bool, default True).
 

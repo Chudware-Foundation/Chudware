@@ -376,7 +376,6 @@ CEF_SRC="$(dirname "$BIN")"
 CEF_REQUIRED=(
     libcef.so chudware_cef_helper chrome-sandbox icudtl.dat v8_context_snapshot.bin
     chrome_100_percent.pak chrome_200_percent.pak resources.pak
-    libEGL.so libGLESv2.so
 )
 for f in "${CEF_REQUIRED[@]}"; do
     [ -f "$CEF_SRC/$f" ] || {

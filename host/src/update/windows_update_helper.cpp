@@ -83,6 +83,45 @@ std::string hexDigest(const unsigned char* bytes, std::size_t count) {
     return result;
 }
 
+bool sha256Held(HANDLE file, std::string& digest) {
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN)) return false;
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::array<unsigned char, 32> output{};
+    std::vector<unsigned char> buffer(1024 * 1024);
+    bool ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+              BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0;
+    for (DWORD count = 1; ok && count;) {
+        ok = ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) &&
+             BCryptHashData(hash, buffer.data(), count, 0) == 0;
+    }
+    ok = ok && BCryptFinishHash(hash, output.data(), static_cast<ULONG>(output.size()), 0) == 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (ok) digest = hexDigest(output.data(), output.size());
+    return ok;
+}
+
+// Opens the installer and checks that it is the file the app verified. While the handle is open
+// nobody can change, move or replace the file. `held` is its path without links, which cannot
+// change either.
+UniqueHandle holdInstaller(const fs::path& installer, const std::string& sha256, fs::path& held) {
+    auto handle = openPlain(installer, GENERIC_READ, FILE_SHARE_READ, false);
+    std::string digest;
+    if (!handle || !sha256Held(handle.get(), digest) || digest != sha256) return {};
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(handle.get(), path.data(),
+                                                   static_cast<DWORD>(path.size()), VOLUME_NAME_DOS);
+    if (!length || length >= path.size()) return {};
+    path.resize(length);
+    // ShellExecute does not take the \\?\ form.
+    if (path.rfind(LR"(\\?\UNC\)", 0) == 0) path.replace(0, 8, LR"(\\)");
+    else if (path.rfind(LR"(\\?\)", 0) == 0) path.erase(0, 4);
+    held = path;
+    return handle;
+}
+
 bool hmacSha256(std::string_view key, std::string_view message, std::string& digest) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
@@ -421,8 +460,11 @@ bool recoverPendingWindowsUpdate(const fs::path& executable, std::string* error)
 namespace {
 // Installs into `install` and verifies the result. Anything short of that puts the old
 // version back.
-int installUpdate(const fs::path& installer, const fs::path& executable, const fs::path& install,
-                  const std::wstring& sessionId, const fs::path& session) {
+int installUpdate(const fs::path& installer, const std::string& sha256, const fs::path& executable,
+                  const fs::path& install, const std::wstring& sessionId, const fs::path& session) {
+    fs::path heldInstaller;
+    const UniqueHandle hold = holdInstaller(installer, sha256, heldInstaller);  // until Setup is done
+    if (!hold) return 10;
     std::string manifestBytes, signatureBytes;
     std::vector<fs::path> owned; std::string error;
     if (!loadInstalledTrust(install, manifestBytes, signatureBytes, owned, &error)) return 4;
@@ -444,7 +486,7 @@ int installUpdate(const fs::path& installer, const fs::path& executable, const f
         return code;
     };
     // /VERYSILENT: /SILENT still shows Setup's own progress window.
-    const DWORD installCode = run(installer, L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=" + quote(install),
+    const DWORD installCode = run(heldInstaller, L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=" + quote(install),
                                   !writableDirectory(install), &error);
     if (installCode != 0) return rollBack(7);
     if (run(executable, L"--verify-payload-manifest " + quote(install / kManifest) + L" " + quote(install / kSignature), false, &error) != 0)
@@ -534,9 +576,9 @@ int reopenStoreApp(int argc, wchar_t** argv) {
 
 int runWindowsUpdateHelper(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring(argv[1]) == L"--reopen-store") return reopenStoreApp(argc, argv);
-    if (argc != 7 && argc != 8) return 2;
+    if (argc != 8 && argc != 9) return 2;
     const fs::path installer = argv[1], executable = argv[2], claimedRoot = argv[3];
-    const std::wstring sessionId = argv[4];
+    const std::wstring sessionId = argv[4], digest = argv[7];
     if (sessionId.empty() || sessionId.find_first_not_of(L"0123456789abcdefABCDEF-") != std::wstring::npos || !realFile(installer)) return 2;
     fs::path install; if (!canonicalRoot(executable, claimedRoot, install)) return 2;
     int result = 3;
@@ -553,14 +595,15 @@ int runWindowsUpdateHelper(int argc, wchar_t** argv) {
             if (UniqueHandle app{OpenProcess(SYNCHRONIZE, FALSE, wcstoul(argv[6], nullptr, 10))})
                 WaitForSingleObject(app.get(), 60 * 1000);
             try {
-                result = installUpdate(installer, executable, install, sessionId, session);
+                result = installUpdate(installer, std::string(digest.begin(), digest.end()), executable,
+                                       install, sessionId, session);
             } catch (const std::exception&) {
                 result = 9;  // pending.json, if it was written, restores the old version at launch
             }
         }
     }
     // Always bring the app back: the new version, or the old one, which reports the failure.
-    const std::wstring document = argc == 8 ? quote(argv[7]) : std::wstring();
+    const std::wstring document = argc == 9 ? quote(argv[8]) : std::wstring();
     ShellExecuteW(nullptr, L"open", executable.c_str(), document.empty() ? nullptr : document.c_str(),
                   install.c_str(), SW_SHOWNORMAL);
     return result;
@@ -578,6 +621,11 @@ bool restoreWindowsSnapshotForTest(const fs::path& installRoot,
         if (error) *error = e.what();
         return false;
     }
+}
+
+std::shared_ptr<void> holdInstallerForTest(const fs::path& installer, const std::string& sha256,
+                                           fs::path& held) {
+    return holdInstaller(installer, sha256, held);
 }
 }  // namespace testing
 

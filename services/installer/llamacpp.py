@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from services import paths
+from services.outside_env import outside_env
 
 #: The server log is rotated at launch once it is larger than this.
 LOG_MAX_BYTES = 10 * 1024 * 1024
@@ -68,6 +69,7 @@ def cuda_available() -> bool:
     try:
         out = subprocess.run(
             ["nvidia-smi", "-L"], capture_output=True, encoding="utf-8", errors="replace", timeout=5,
+            env=outside_env(),
         )
         return out.returncode == 0 and "GPU" in (out.stdout or "")
     except Exception:  # noqa: BLE001 - no nvidia-smi / sandbox / timeout
@@ -271,7 +273,7 @@ def ensure_server_running(cfg: dict | None = None) -> dict:
              f"server={server}\n").encode()
         )
         log.flush()
-        subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=str(server.parent),
+        subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=str(server.parent), env=outside_env(),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     deadline = time.time() + float(cfg.get("startup_timeout_sec", 20))

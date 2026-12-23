@@ -124,10 +124,10 @@ private:
 Updater& globalUpdater();
 
 // Implemented once by the current platform TU. The caller invokes this only for
-// an artifact that has just passed all three verification checks.
+// an artifact that has just passed all three verification checks against `manifest`.
 ApplyResult applyPlatformArtifact(const std::filesystem::path& verifiedArtifact,
                                   const std::filesystem::path& executablePath,
-                                  const std::string& version,
+                                  const Manifest& manifest,
                                   const std::filesystem::path& document,
                                   std::string* error);
 // Starts the installed app again when a requested update could not be handed over, so

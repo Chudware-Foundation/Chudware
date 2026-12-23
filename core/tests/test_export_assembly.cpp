@@ -22,17 +22,22 @@
 
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 #ifdef _WIN32
-#include <thread>
 #include <winerror.h>
 #endif
 
@@ -187,6 +192,162 @@ std::pair<std::string, json> insert_native_source(const fs::path& path) {
     return {id, std::move(response)};
 }
 }  // namespace
+
+TEST_CASE("saving an assembly keeps its STEP geometry until a body changes or moves") {
+    using namespace chudware::doc;
+    const fs::path part = tmp("kept_step_part.step+"), file = tmp("kept_step_asm.step+");
+    save_box_part(part);
+    const std::string id = insert_native_source(part).first;
+    const auto edit = [&](json change) {
+        change["op"] = "asm_edit_component";
+        change["id"] = "k1";
+        doc_apply_ops(id, -1, json::array({std::move(change)}), false);
+        // The STEP header records the second it was written.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        const json saved = doc_save(id, native_policy::path_utf8(file));
+        REQUIRE_MESSAGE(saved.value("cache", json::object()).value("skipped_reason", "") == "",
+                        saved.dump());
+        return geometry_step_of(file);
+    };
+    const std::string first = edit({{"name", "first"}});
+    REQUIRE_FALSE(first.empty());
+    CHECK(edit({{"name", "second"}}) == first);
+    const std::string moved = edit({{"transform",
+        {1.0, 0.0, 0.0, 30.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}});
+    const auto solids = reimport_geometry_step(moved, tmp("kept_step_moved.step"));
+    REQUIRE(solids.size() == 1);
+    GProp_GProps volume;
+    BRepGProp::VolumeProperties(solids[0], volume);
+    GProp_GProps before;
+    BRepGProp::VolumeProperties(
+        reimport_geometry_step(first, tmp("kept_step_first.step")).at(0), before);
+    CHECK(volume.CentreOfMass().X() - before.CentreOfMass().X() == doctest::Approx(30.0));
+
+    const std::string source = doc_open(native_policy::path_utf8(part), false).at("doc_id");
+    doc_apply_ops(source, -1, json::array({
+        {{"op", "edit_feature"}, {"id", "f1"}, {"params", {{"height", 25.0}}}}
+    }), false);
+    doc_save(source, native_policy::path_utf8(part));
+    const std::string taller = edit({{"name", "third"}});
+    CHECK(total_volume(reimport_geometry_step(taller, tmp("kept_step_taller.step"))) ==
+          doctest::Approx(2500.0));
+}
+
+TEST_CASE("kept STEP geometry carries nothing but shapes and places") {
+    using namespace chudware::doc;
+    const fs::path part = tmp("bare_step_part.step+"), file = tmp("bare_step_asm.step+"),
+                   fresh = tmp("bare_step_fresh.step+");
+    save_box_part(part);
+    const std::string id = insert_native_source(part).first;
+    // The header has the time; the writer numbers its products across the whole process.
+    const auto data = [](const std::string& step) {
+        return std::regex_replace(step.substr(step.find("DATA;")), std::regex("Product [0-9]+"),
+                                  "Product");
+    };
+    doc_save(id, native_policy::path_utf8(file));
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", "k1"}, {"name", "renamed_component"}},
+        {{"op", "set_appearance"}, {"id", "k1"}, {"color", {1.0, 0.0, 0.0}}}
+    }), false);
+    doc_save(id, native_policy::path_utf8(file));
+    const std::string kept = geometry_step_of(file);
+    REQUIRE_FALSE(kept.empty());
+
+    // Another session has nothing to keep and writes all of it.
+    const std::string other =
+        doc_open(native_policy::path_utf8(file), false).at("doc_id").get<std::string>();
+    doc_save(other, native_policy::path_utf8(fresh));
+    CHECK(data(kept) == data(geometry_step_of(fresh)));
+}
+
+TEST_CASE("moving a component while its assembly is saved never keeps the old place") {
+    using namespace chudware::doc;
+    const fs::path part = tmp("racing_part.step+"), file = tmp("racing_asm.step+");
+    save_box_part(part);
+    const std::string id = insert_native_source(part).first;
+    const auto move = [&](double x) {
+        json op = {{"op", "asm_edit_component"}, {"id", "k1"},
+                   {"transform", {1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0,
+                                  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}};
+        doc_apply_ops(id, -1, json::array({std::move(op)}), false);
+    };
+    const auto saved_x = [&] {
+        const auto solids = reimport_geometry_step(geometry_step_of(file), tmp("racing.step"));
+        REQUIRE(solids.size() == 1);
+        GProp_GProps volume;
+        BRepGProp::VolumeProperties(solids[0], volume);
+        return volume.CentreOfMass().X();
+    };
+    move(0.0);
+    doc_save(id, native_policy::path_utf8(file));
+    const double home = saved_x();
+    for (int i = 1; i <= 20; ++i) {
+        std::thread saving([&] { doc_save(id, native_policy::path_utf8(file)); });
+        std::this_thread::sleep_for(std::chrono::microseconds(500 * i));
+        move(10.0 * i);
+        saving.join();
+        doc_save(id, native_policy::path_utf8(file));
+        CHECK(saved_x() - home == doctest::Approx(10.0 * i));
+    }
+}
+
+TEST_CASE("a large document is stored as one ordinary compressed member") {
+    json doc = chudware::doc::doc_new("part", "large_member").at("tree");
+    std::string text;
+    for (int i = 0; text.size() < 3'500'000; ++i) text += std::to_string(i * 7919LL % 1000003) + " ";
+    doc["note"] = text;
+    const fs::path file = tmp("large_member.step+");
+    chudware::doc::stepplus_save(doc, file.string(), {});
+    bool found = false;
+    for (const ZipEntry& entry : container_entries(file)) {
+        if (entry.name != "document.json") continue;
+        found = true;
+        CHECK_FALSE(entry.stored);
+        CHECK(json::parse(entry.data).at("note") == text);
+    }
+    CHECK(found);
+    CHECK(fs::file_size(file) < text.size() / 2);
+    CHECK(chudware::doc::stepplus_open(file.string()).doc.at("note") == text);
+}
+
+#ifndef _WIN32
+TEST_CASE("a save that runs out of space leaves the saved file as it was") {
+    using namespace chudware::doc;
+    const fs::path file = tmp("no_space.step+");
+    json doc = doc_new("part", "no_space").at("tree");
+    stepplus_save(doc, file.string(), {});
+    const auto bytes = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::string before = bytes();
+    std::mt19937 random(1);
+    std::string text;
+    while (text.size() < 6'000'000) text += std::to_string(random());
+    doc["note"] = text;
+
+    // A file size limit fails the writes just as a full disk does.
+    rlimit unlimited{};
+    REQUIRE(::getrlimit(RLIMIT_FSIZE, &unlimited) == 0);
+    rlimit limited = unlimited;
+    limited.rlim_cur = 1'000'000;
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &limited) == 0);
+    bool refused = false;
+    try {
+        stepplus_save(doc, file.string(), {});
+    } catch (const OpError&) {
+        refused = true;
+    }
+    ::setrlimit(RLIMIT_FSIZE, &unlimited);
+    std::signal(SIGXFSZ, handler);
+    CHECK(refused);
+    CHECK(bytes() == before);
+
+    stepplus_save(doc, file.string(), {});
+    CHECK(stepplus_open(file.string()).doc.at("note") == text);
+}
+#endif
 
 // --- STEP interchange export of an assembly recovers BOTH component solids. -------------
 TEST_CASE("assembly exports to STEP with all component solids (was: empty)") {

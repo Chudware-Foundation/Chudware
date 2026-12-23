@@ -4456,6 +4456,40 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
 
+## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
+
+`sim_run_flow` (both forms) solves Reynolds numbers from 0.5 to 1000 on the part's width
+(`width_mm`: the smaller of the root of the frontal area and the frontal area over the longest
+span across the stream). Above that, or when the machine cannot run the cells the flow needs, it
+returns `{ok:false, code:"outside_proven_range", error}` and no force.
+
+- Added: `drag_error_pct`, `sampling_error_pct`, `grid_change_pct`, `reynolds_width`, `width_mm`,
+  `cells_across`, `averaged_widths`, `drag_pressure_n`, `moment_nm:[x,y,z]` (about the document
+  origin, on the axes downstream, side, lift), `drag_rms_n`, `lift_rms_n`, `backend`. The document
+  form also returns `side_n`.
+- Removed: `mass_imbalance` (forces come from the momentum the fluid loses, not from a flow balance).
+- `cells` is five times the cells across `width_mm`, raised when the Reynolds number needs more.
+  `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
+- `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
+- A positive `aoa` in the document form pitches the nose up (it used to pitch it down).
+- `cp_min`, `cp_max` and the plot's `pressure_cp` field hold the real pressure coefficients on the
+  surface. They used to be cut off at -3 and 1.5.
+
+## Airflow on OpenFOAM from the Simulate panel (append-only, 2026-12-22)
+
+Three services-worker methods run the panel's airflow study on OpenFOAM as a background job. Tenant
+cells refuse them.
+
+- `sim_openfoam_start`: the STL form of `sim_run_flow` (`stl_path`, `direction`, `speed_mps`, `preset`,
+  `aoa_deg?`, `sideslip_deg?`, `ref_area_mm2?`, `fluid:{density_kgm3, kinematic_visc_m2s}`) ->
+  `{ok, job_id}`, or `{ok:false, code:"openfoam_not_installed"|"unsupported", error}`. A `thermal`
+  setup is refused.
+- `sim_openfoam_status` `{job_id}` -> `{ok, job_id, state, stage, pct, text}` with `state` one of
+  `queued`, `running`, `done`, `failed`, `cancelled`; `result` when done (the force, coefficient and
+  overlay fields of `sim_run_flow`), `error` when failed.
+- `sim_openfoam_cancel` `{job_id}` ends the solver processes.
+- `sim_caps` adds `openfoam:{available, version, hint}`.
+
 ## Contact unheld-body refusal (2026-12-22)
 
 Contact is frictionless, so on a body it alone holds the contact pushes must balance the
@@ -4509,3 +4543,11 @@ starting with `contact_coarse:` that names an `interface_size_mm`.
 more). Above 0.75 the result adds a warning starting with `contact_edge_peak:`,
 `summary.peak_stress_converges:false` and `summary.max_von_mises_away_from_contact_edges_mpa`,
 the peak outside a tenth of the square root of the candidate contact area from those edges.
+
+## A project's own instructions (additive)
+
+`agent.project_notes_off` in the user's config.json lists the project folders whose instructions,
+rules and skills the Copilot leaves out. It is never read from the project. A run whose runtime
+cannot leave them out is refused. Where they are on, the first run that finds them, and a run that
+finds new ones, gets one event `{kind: "status", phase: "notice", text, lasting: true}` naming the
+files. `lasting: true` (optional on any `notice`) asks the client to keep the text in the transcript.

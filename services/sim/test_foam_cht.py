@@ -6,6 +6,7 @@ multi-solid seam (board + component volumetric heat sources).
 
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -73,11 +74,11 @@ def test_multi_solid_seam():
         assert f"cellZone {n};" in snappy
     assert snappy.count("insidePoint (") == 3
     assert "multiRegionFeatureSnap true;" in snappy
-    # fluid fields carry a coupled/wall entry per interface patch
+    # every interface patch splitMeshRegions will create has a wall condition in every field
     for f in ("U", "T", "k", "omega", "nut", "alphat", "p", "p_rgh"):
-        txt = (c / "0/fluid" / f).read_text()
+        patterns = re.findall(r'^\s+"([^"]+)"\s*\{', (c / "0/fluid" / f).read_text(), re.M)
         for n in ("board", "u1", "u2"):
-            assert f"fluid_to_{n}" in txt, f"0/fluid/{f} missing fluid_to_{n}"
+            assert any(re.fullmatch(p, f"fluid_to_{n}") for p in patterns), (f, n)
     # per-solid kappa landed
     assert "kappa 8" in (c / "constant/board/thermophysicalProperties").read_text()
     assert "kappa 60" in (c / "constant/u1/thermophysicalProperties").read_text()
@@ -85,6 +86,47 @@ def test_multi_solid_seam():
     thermo = (c / "constant/u1/thermophysicalProperties").read_text()
     assert "rho 2700" in thermo
     assert "Cp 900" in thermo
+
+
+def test_gravity_follows_the_flow_alignment():
+    """Air blown straight up past the part: in case axes the flow is +X, so gravity is -X.
+    It used to stay at -Z, which turned a chimney flow into a cross flow."""
+    case = Path(tempfile.mkdtemp())
+    foam_cht.build_cht_case(str(case), _box_stl((40, 40, 10), (0, 0, 0), "part"),
+                            direction=(0, 0, 1), speed_mps=1.0, power_w=1.0)
+    text = next(p for p in (case / "constant/g", case / "constant/fluid/g") if p.exists())
+    vector = text.read_text().split("value")[1].split("(")[1].split(")")[0].split()
+    assert [float(v) for v in vector] == pytest.approx([-9.81, 0.0, 0.0], abs=1e-6)
+
+
+def test_thin_board_gets_cells_across_its_thickness():
+    """A 1.6 mm board needs at least two cells of its own thickness; the old grid used the
+    same ~7 mm cells everywhere, so the board vanished or became one cell of the wrong size."""
+    board = _box_stl((80, 60, 1.6), (0, 0, 0), "board")
+    case = Path(tempfile.mkdtemp())
+    info = foam_cht.build_cht_case(
+        str(case), speed_mps=2.0, preset="coarse",
+        solids=[{"name": "board", "stl_path": board, "kappa_w_mk": 18.0, "power_w": 2.0}])
+    snappy = (case / "system/snappyHexMeshDict").read_text()
+    block = snappy.split("refinementSurfaces")[1]
+    level = int(re.search(r"level \((\d+) \d+\)", block).group(1))
+    cell = info.mesh.h_surf * 2.0 ** (info.mesh.level - level)
+    assert 1.6e-3 / cell >= 2.0, cell
+
+
+def test_boundary_layers_grow_only_in_the_fluid():
+    """Layers on the solid side of an interface leave the air with none. They read the film
+    coefficient of a sphere 20 % high, and slivers between touching solids stalled the heat."""
+    case = Path(tempfile.mkdtemp())
+    info = foam_cht.build_cht_case(str(case), _box_stl((40, 40, 10), (0, 0, 0), "part"),
+                                   speed_mps=3.0, power_w=5.0)
+    assert "addLayers false;" in (case / "system/snappyHexMeshDict").read_text()
+    fluid = (case / "system/fluid/snappyHexMeshDict").read_text()
+    assert "addLayers true;" in fluid and "castellatedMesh false;" in fluid
+    patch, layers = re.search(r'"([^"]+)" \{ nSurfaceLayers (\d+); \}', fluid).groups()
+    assert re.fullmatch(patch, info.interface_fluid) and int(layers) >= 3
+    quality = re.search(r'#include "([^"]+)"', fluid).group(1)
+    assert (case / "system/fluid" / quality).resolve().is_file()
 
 
 def test_solid_validation_errors():

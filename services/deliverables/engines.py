@@ -16,6 +16,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from services.outside_env import outside_env
+
 from .errors import DeliverableError
 
 # Preview caps (contract §5.4): ≤ 1024 px long edge, < 1 MB.
@@ -56,7 +58,7 @@ def office_to_pdf(src: Path, outdir: Path) -> Path:
     outdir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [binary, "--headless", "--convert-to", "pdf", "--outdir", str(outdir), str(src)],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=outside_env(),
     )
     pdf = outdir / (src.stem + ".pdf")
     if proc.returncode != 0 or not pdf.exists():

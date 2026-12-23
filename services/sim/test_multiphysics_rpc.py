@@ -76,3 +76,65 @@ def test_heatsink_dispatch_rejects_non_object_result(monkeypatch):
     result = mp._heatsink_select({})
     assert result["ok"] is False
     assert "non-object" in result["error"]
+
+
+# ------------------------------------------------------------- airflow on OpenFOAM (panel)
+
+_PANEL_FLOW = {"direction": [0, 1, 0], "speed_mps": 10.0, "preset": "medium", "aoa_deg": 4.0,
+               "sideslip_deg": 2.0, "ref_area_mm2": 50.0, "solver": "openfoam",
+               "fluid": {"name": "water", "density_kgm3": 998.0, "kinematic_visc_m2s": 1e-6}}
+
+
+def _patch_foam(monkeypatch, installed=True):
+    from services.sim import foam_runner
+    monkeypatch.setattr(foam_runner, "capabilities", lambda: {
+        "lbm": True, "openfoam": installed, "openfoam_kind": "native", "openfoam_version": "v2412"})
+
+
+def test_panel_flow_runs_as_a_job_with_the_whole_setup(monkeypatch, tmp_path):
+    from services.sim import jobs
+
+    _patch_foam(monkeypatch)
+    started = {}
+
+    def start(kind, stage, payload, meta=None):
+        started.update(stage=stage, payload=payload)
+        return {"job_id": "sim-1"}
+
+    monkeypatch.setattr(jobs, "start", start)
+    out = mp.WORKER_METHODS["sim_openfoam_start"]({**_PANEL_FLOW, "stl_path": "/p.stl"}, None)
+    assert out == {"ok": True, "job_id": "sim-1"}
+    sent = started["payload"]
+    assert started["stage"] == "openfoam_tunnel" and sent["overlay"] is True
+    assert sent["fluid"] == {"nu": 1e-6, "rho": 998.0}
+    for key in ("direction", "speed_mps", "preset", "aoa_deg", "sideslip_deg", "ref_area_mm2"):
+        assert sent[key] == _PANEL_FLOW[key]
+
+
+@pytest.mark.parametrize("installed, extra, code", [
+    (False, {}, "openfoam_not_installed"),
+    (True, {"thermal": {"enabled": True}}, "unsupported"),
+])
+def test_panel_flow_says_why_it_cannot_run(monkeypatch, installed, extra, code):
+    from services.sim import jobs
+
+    _patch_foam(monkeypatch, installed)
+    monkeypatch.setattr(jobs, "start", lambda *_a, **_k: pytest.fail("a job was started"))
+    out = mp.WORKER_METHODS["sim_openfoam_start"]({**_PANEL_FLOW, "stl_path": "/p.stl", **extra}, None)
+    assert out["ok"] is False and out["code"] == code and out["error"]
+
+
+def test_panel_flow_status_never_reports_done_without_a_result(monkeypatch):
+    from services.sim import jobs
+
+    status = mp.WORKER_METHODS["sim_openfoam_status"]
+    monkeypatch.setattr(jobs, "status", lambda _id: {
+        "state": "running", "progress": {"stage": "mesh", "pct": 12, "text": "snappy"}})
+    out = status({"job_id": "sim-1"}, None)
+    assert (out["state"], out["stage"], out["pct"], out["text"]) == ("running", "mesh", 12, "snappy")
+    monkeypatch.setattr(jobs, "status", lambda _id: {"state": "done"})
+    monkeypatch.setattr(jobs, "raw_result", lambda _id: {"ok": True, "cd": 1.0})
+    assert status({"job_id": "sim-1"}, None)["result"]["cd"] == 1.0
+    monkeypatch.setattr(jobs, "raw_result", lambda _id: None)
+    out = status({"job_id": "sim-1"}, None)
+    assert out["state"] == "failed" and out["error"]

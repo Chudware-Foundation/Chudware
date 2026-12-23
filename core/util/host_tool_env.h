@@ -1,14 +1,18 @@
-// Environment for launching the host's own programs (file dialogs, browser, KiCad) on
-// Linux/macOS. POSIX only.
+// Environment for launching programs that are not part of Chudware (file dialogs, browser,
+// KiCad, firmware tools) on Linux/macOS. POSIX only. services/outside_env.py is the Python side.
 #pragma once
 
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
 extern char** environ;
+#endif
 
-namespace platform {
+namespace chudware::util {
 
 // The packaged launcher puts our bundled libraries first on LD_LIBRARY_PATH. The host's
 // own programs must not load them: kdialog, zenity or a browser built against other
@@ -16,7 +20,12 @@ namespace platform {
 class HostToolEnv {
 public:
     HostToolEnv() {
-        for (char** entry = environ; entry && *entry; ++entry) {
+#ifdef __APPLE__
+        char** const inherited = *_NSGetEnviron();
+#else
+        char** const inherited = environ;
+#endif
+        for (char** entry = inherited; entry && *entry; ++entry) {
             std::string value(*entry);
             if (keep(value)) entries_.push_back(std::move(value));
         }
@@ -37,6 +46,8 @@ private:
         const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
         if (ec) return true;
         const std::string ours = (exe.parent_path().parent_path() / "lib").string();
+        // Run from source inside the system's Python: that is not our folder.
+        if (ours == "/usr/lib" || ours == "/usr/local/lib") return true;
         std::string kept;
         for (size_t start = key.size(); start <= entry.size();) {
             size_t end = entry.find(':', start);
@@ -58,4 +69,4 @@ private:
     std::vector<char*> pointers_;
 };
 
-}  // namespace platform
+}  // namespace chudware::util

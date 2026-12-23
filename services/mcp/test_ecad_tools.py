@@ -2705,6 +2705,7 @@ def test_airflow_live_cht_smoke(tmp_path) -> None:
         print("  AIRFLOW: OpenFOAM not available — live CHT smoke SKIPPED")
         return
     from services.mcp.ecad_thermal import build_airflow_solids, parse_region_temps
+    from services.sim.foam_runner import MissingSolver
     from services.sim.openfoam import run_openfoam_tunnel
     board = {"bbox_mm": [0.0, 0.0, 20.0, 20.0], "z_top_mm": 1.6, "z_bot_mm": 0.0,
              "thickness_mm": 1.6, "outline_area_mm2": 400.0}
@@ -2718,10 +2719,13 @@ def test_airflow_live_cht_smoke(tmp_path) -> None:
     for solid in case["solids"]:
         solid["density_kgm3"] = 100.0
         solid["specific_heat_j_kgk"] = 25.0
-    res = run_openfoam_tunnel(
-        None, direction=(1.0, 0.0, 0.0), speed_mps=2.0, preset="coarse",
-        thermal={"enabled": True, "mode": "conjugate", "inlet_temp_c": 25.0,
-                 "solids": case["solids"]})
+    try:
+        res = run_openfoam_tunnel(
+            None, direction=(1.0, 0.0, 0.0), speed_mps=2.0, preset="coarse",
+            thermal={"enabled": True, "mode": "conjugate", "inlet_temp_c": 25.0,
+                     "solids": case["solids"]})
+    except MissingSolver as exc:
+        pytest.skip(str(exc))
     temps = parse_region_temps(list(res.solver_notes or []))
     assert "board" in temps and "c_U1" in temps, res.solver_notes
     assert temps["c_U1"]["peak_c"] > 25.0 + 2.0, \

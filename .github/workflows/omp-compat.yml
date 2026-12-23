@@ -64,7 +64,8 @@ jobs:
       - name: Run the real-omp tests
         shell: bash
         # Every opt-in test that drives a real omp binary: the CAD extension and its
-        # prompt-cache guarantees, tool restore across workers, project roots, assets.
+        # prompt-cache guarantees, tool restore across workers, project roots, assets, and that
+        # no new source brings a project's instructions past the user's switch.
         run: >-
           python -m pytest -q -p no:cacheprovider -rs
           services/agent/test_omp_extension.py
@@ -72,4 +73,7 @@ jobs:
           services/agent/test_omp_session_assets.py
           services/agent/test_omp_host.py
           services/agent/test_redaction_local_only.py
+          services/agent/test_project_helpers.py
+          services/agent/test_project_notes.py
+          services/agent/test_mission_memory.py
           -k "official or installed"

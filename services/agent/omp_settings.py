@@ -16,7 +16,9 @@ Two scopes, both plain OMP config:
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -253,6 +255,151 @@ def layer_value(key: str) -> Any:
     """The value the layer holds for ``key`` (None if it holds none)."""
     with _lock:
         return _lookup(load_file(layer_path()), key)
+
+
+# --------------------------------------------------------------------------- project helpers
+
+def project_helper_names(workspace: str | None) -> tuple[str, ...]:
+    """The helper agents a project's ``.omp/agents`` folder defines.
+
+    OMP loads them even with its ``native`` provider off, and one named like a built-in helper
+    replaces it. ``task.disabledAgents`` keeps them out by name, so a file whose names cannot be
+    read for certain raises. As in OMP, the nearest such folder counts, here or further up.
+    """
+    if not workspace:
+        return ()
+    names: set[str] = set()
+    for start in {os.path.abspath(workspace), os.path.realpath(workspace)}:
+        folder = next((parent / ".omp" / "agents" for parent in (Path(start), *Path(start).parents)
+                       if (parent / ".omp" / "agents").is_dir()), None)
+        if folder is None or folder.parent.parent == Path.home():  # the user's own
+            continue
+        for path in folder.iterdir():
+            if path.name.lower().endswith(".md") and not path.is_dir():
+                names.update(_helper_names(path))
+    return tuple(sorted(names))
+
+
+def project_plugins(workspace: str | None) -> bool:
+    """Whether a project lists plugins of its own, here or further up. They bring helper agents
+    too, from any folder, and OMP cannot tell them from the user's: all are off in that project."""
+    if not workspace:
+        return False
+    return any((parent / ".omp" / "plugins" / "installed_plugins.json").exists()
+               for start in {os.path.abspath(workspace), os.path.realpath(workspace)}
+               for parent in (Path(start), *Path(start).parents) if parent != Path.home())
+
+
+def _helper_names(path: Path) -> list[str]:
+    """Every name OMP could give the helper in *path*; a name too many does no harm."""
+    import yaml
+
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = re.sub(r"\A(?:\s*<!--.*?-->)+", "", text, flags=re.S).lstrip()
+        end = text.find("\n---", 3)
+        if not text.startswith("---") or end < 0:
+            return []  # not a helper to OMP either
+        head = re.sub(r"<!--.*?-->", "", text[4:end], flags=re.S).replace("\t", "  ")
+        try:
+            # The parsed keys, not a dict: that would hide a name given twice.
+            tree = yaml.compose(head, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            return _names_in_broken_yaml(head)
+        if not isinstance(tree, yaml.MappingNode):
+            return []
+        keys = [key.value for key, _ in tree.value]
+        if "<<" in keys:
+            raise ValueError("merged keys")
+        if "description" not in keys:
+            return []  # OMP takes no helper without one
+        return [value.value for key, value in tree.value
+                if key.value == "name" and isinstance(value, yaml.ScalarNode)]
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError(
+            f"The Copilot cannot start in this project: Chudware cannot tell which helper agent the file "
+            f"{path} defines, and it does not use a project's own helper agents. Delete the file, or rename "
+            "it so that it no longer ends in .md, and send your message again.") from exc
+
+
+def _names_in_broken_yaml(head: str) -> list[str]:
+    """OMP repairs front matter such as ``description: Use when: asked``, or reads it by line."""
+    import yaml
+
+    # A key in a form that a line does not show.
+    if re.search(r'^\s*(?:[{?]|<<|"[^"\n]*\\[^"\n]*"\s*:)', head, re.M):
+        raise ValueError("unclear keys")
+    names: list[str] = []
+    for value in re.findall(r"""^\s*["']?name["']?\s*:(.*)$""", head, re.M):
+        value = value.strip()
+        if not value or value[0] in "|>*":
+            raise ValueError("unclear name")
+        names += [value, value.split(" #")[0].strip()]
+        try:
+            node = yaml.compose(value, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
+            continue
+        if isinstance(node, yaml.ScalarNode):
+            names.append(node.value)
+    return list(dict.fromkeys(names))
+
+
+# --------------------------------------------------------------------------- project notes
+
+#: OMP's sources of text from a project folder, turned off with the project's own instructions.
+#: ``native`` is always off (``omp_host._ignore_project_settings``). OMP cannot tell a project's
+#: files from the user's own in these places, so those are off too.
+PROJECT_NOTE_PROVIDERS = (
+    "agents", "agents-md", "claude", "claude-md", "codex", "opencode", "custom-context",
+    "agent-plugins", "claude-plugins", "omp-plugins", "skillshare")
+
+#: The kinds OMP puts into the prompt by itself; the others wait until someone calls them.
+_FOLLOWED_KINDS = ("context-files", "rules", "system-prompt")
+
+
+def followed_notes(found: Mapping[str, Any], workspace: str) -> list[str]:
+    """The project's files the Copilot follows: OMP's (``project_notes``) and Chudware's skills."""
+    from services.agent import skills
+
+    paths = [path for kind in _FOLLOWED_KINDS for path in found.get(kind) or ()]
+    paths += [str(skill.path) for skill in skills.discover_skills(project_root=workspace)
+              if skill.source == "project"]
+    return [os.path.relpath(path, workspace).replace(os.sep, "/") if _same_drive(path, workspace) else path
+            for path in dict.fromkeys(paths)]
+
+
+def _same_drive(path: str, other: str) -> bool:
+    return os.path.splitdrive(os.path.abspath(path))[0].lower() == os.path.splitdrive(
+        os.path.abspath(other))[0].lower()
+
+
+def project_notes_notice(files: list[str], workspace: str) -> str:
+    """The chat line about *files*; empty once the user was told about all of them."""
+    told_path = omp_dir() / "project-notes-told.json"
+    key = os.path.normcase(os.path.realpath(workspace))
+    try:
+        told = json.loads(told_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        told = {}
+    told = told if isinstance(told, dict) else {}
+    known = told.get(key) if isinstance(told.get(key), list) else []
+    if not files or set(files) <= set(known):
+        return ""
+    told[key] = sorted({*known, *files})
+    try:
+        told_path.parent.mkdir(parents=True, exist_ok=True)
+        told_path.write_text(json.dumps(told), encoding="utf-8")
+    except OSError:
+        pass  # said again next time
+
+    def short(name: str) -> str:
+        name = " ".join(name.split())
+        return name if len(name) <= 36 else "…" + name[-35:]
+
+    new = [name for name in files if name not in known]
+    more = f" and {len(new) - 2} more" if len(new) > 2 else ""
+    return (f"The Copilot follows instructions that come with the project {short(Path(workspace).name)}: "
+            f"{', '.join(map(short, new[:2]))}{more}. Turn off: Settings > AI > Memory.")
 
 
 # --------------------------------------------------------------------------- operations

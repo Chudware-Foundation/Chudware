@@ -53,8 +53,12 @@ def looked_up(root: Path = REPO) -> dict[str, str]:
 
 def lock_errors(tools: list[dict]) -> list[str]:
     errors = []
+    listed = set()
     for tool in tools:
         name = tool.get("name", "?")
+        if (name, tool.get("platform")) in listed:
+            errors.append(f"tools.lock.json: {name} is listed twice for {tool.get('platform')}")
+        listed.add((name, tool.get("platform")))
         # No commands: setup's own unpacker, or a source tree (data) such as an SDK, which no
         # code looks up on PATH. A source tree has no folder for PATH either.
         may_be_empty = {"commands", "bin"} if tool.get("data") else {"commands"}

@@ -16,8 +16,8 @@ interactive in-app turn the tool shows a question card naming the public repo
 and the GitHub account (Always / Not now / Never); Always and Never are saved
 to config.json, Not now keeps reports local for the rest of the session.
 Without a question card (MCP clients, headless runs) nothing is posted: the
-result is ``reason: "needs_consent"`` and the agent asks the user, then calls
-again with ``github="always" | "once" | "never"``.
+result is ``reason: "needs_consent"`` until the user chooses Always in the app's
+Settings. A caller cannot answer for the user.
 
 Skipped (local only) as well in offline / compliance modes (no technical data
 leaves the machine there) and in the hosted web demo (``CHUDWARE_WEB_DEMO=1`` or
@@ -46,6 +46,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from services.outside_env import outside_env
+
 REPO = "Chudware-Foundation/Chudware"
 LABEL = "agent-report"
 MAX_PER_SESSION = 5
@@ -58,9 +60,6 @@ _WRITES: dict[str, int] = {}             # session key -> GitHub writes made
 _KNOWN: dict[str, tuple[int, str]] = {}  # fingerprint -> (issue number, url)
 _NOT_NOW: set[str] = set()               # sessions whose user answered "Not now"
 _LOGINS: dict[str, str] = {}             # backend token -> GitHub login ("" = unknown)
-
-#: Answers of the consent question, and the ``github`` argument of the tool.
-CONSENT_CHOICES = ("always", "once", "never")
 
 
 def clear() -> None:
@@ -134,7 +133,7 @@ def _version() -> str:
         try:
             res = subprocess.run([git, "-C", str(repo), "describe", "--always", "--tags", "--dirty"],
                                  capture_output=True,
-                                 encoding="utf-8", errors="replace", timeout=3, **_no_window())
+                                 encoding="utf-8", errors="replace", timeout=3, env=outside_env(), **_no_window())
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -261,7 +260,7 @@ def _gh_login_token() -> str:
             res = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
                                  capture_output=True,
                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                                 timeout=GH_TIMEOUT_S, **_no_window())
+                                 timeout=GH_TIMEOUT_S, env=outside_env(), **_no_window())
             if res.returncode == 0:
                 token = res.stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -368,7 +367,7 @@ def _ask_consent(ask: Callable[[dict], Any], login: str) -> tuple[str, str | Non
     return "not_now", None  # dismissed, or the run was stopped
 
 
-def _consent(consent: str, ask: Callable[[dict], Any] | None, backend: Backend,
+def _consent(ask: Callable[[dict], Any] | None, backend: Backend,
              session: str) -> dict | None:
     """Resolve an unset setting; None = go ahead and file, else the local-only result."""
     login = ""
@@ -392,22 +391,12 @@ def _consent(consent: str, ask: Callable[[dict], Any] | None, backend: Backend,
             return {"ok": False, "reason": "not_now", **extra}
         _persist(True)
         return None
-    consent = (consent or "").strip().lower()
-    if consent == "always":
-        _persist(True)
-        return None
-    if consent == "once":
-        return None
-    if consent == "never":
-        _persist(False)
-        return {"ok": False, "reason": "declined", "saved": "never"}
     return {"ok": False, "reason": "needs_consent", "repo": REPO, **account,
-            "ask_user": (f"Ask the user whether to file bug reports publicly on "
+            "ask_user": ("Only the user can allow this, in the Chudware app: Settings > AI > "
+                         "Tools > Bug reports > Always files reports publicly on "
                          f"github.com/{REPO}" + (f" as @{login}" if login else "")
-                         + " (always / just this one / never), then call "
-                         "submit_bug_report again with the same title and "
-                         "github=\"always\", \"once\" or \"never\". Do not choose "
-                         "for them.")}
+                         + ". Tell them once. If they turn it on, call "
+                         "submit_bug_report again with the same title.")}
 
 
 def _persist(always: bool) -> None:
@@ -415,14 +404,12 @@ def _persist(always: bool) -> None:
     cfg_mod.set_bug_reports_github(always)
 
 
-def publish(title: str, report_md: str, failures: list[dict], *, consent: str = "",
+def publish(title: str, report_md: str, failures: list[dict], *,
             ask: Callable[[dict], Any] | None = None) -> dict:
     """File (or comment on) the GitHub issue for one report. Never raises.
 
     With ``agent.bug_reports_github`` unset, *ask* (the in-app question card,
-    ``ask_human``) asks the user; without it *consent* (``always`` / ``once`` /
-    ``never``, the tool's ``github`` argument) decides, and with neither nothing
-    is posted (``needs_consent``).
+    ``ask_human``) asks the user; without it nothing is posted (``needs_consent``).
     """
     try:
         reason = _skip_reason()
@@ -438,7 +425,7 @@ def publish(title: str, report_md: str, failures: list[dict], *, consent: str = 
             return {"ok": False, "reason": "no_credentials"}
         from services.agent import config as cfg_mod  # noqa: PLC0415
         if cfg_mod.bug_reports_github_mode(cfg_mod.load_config()) == "ask":
-            refused = _consent(consent, ask, backend, session)
+            refused = _consent(ask, backend, session)
             if refused is not None:
                 return refused
         with _LOCK:

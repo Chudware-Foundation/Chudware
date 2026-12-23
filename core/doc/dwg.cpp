@@ -23,6 +23,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "util/host_tool_env.h"
 #endif
 
 #include "doc/dwg_write.h"  // build_dwg: the native R2000 encoder
@@ -167,6 +169,7 @@ bool run_libredwg(const std::string& name, const std::vector<std::string>& args,
     argv.push_back(exe.c_str());
     for (const std::string& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
+    const util::HostToolEnv env;
     const pid_t pid = ::fork();
     if (pid < 0) return false;
     if (pid == 0) {
@@ -177,7 +180,7 @@ bool run_libredwg(const std::string& name, const std::vector<std::string>& args,
             (void)::dup2(null_fd, STDERR_FILENO);
             ::close(null_fd);
         }
-        ::execv(argv[0], const_cast<char* const*>(argv.data()));
+        ::execve(argv[0], const_cast<char* const*>(argv.data()), env.data());
         ::_exit(127);
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
