@@ -1839,17 +1839,17 @@ namespace {
 
 // ── The CAD-face gap oracle (fea_run.h make_cad_gap_probe) ────────────────────
 // One solid per body, each with its faces and their bounding boxes. A query is
-//   1. which solid does this node belong to?  -> the one whose boundary is
-//      nearest it (a boundary node lies ON its own body's surface to within the
-//      mesher's snap residual, and a clearance fit puts the other body a whole
-//      clearance away, so the argmin is not close),
+//   1. which solid does this node belong to?  -> the one the mesh names. Where it
+//      names none, the one whose boundary is nearest: a midside node on a chord can
+//      be nearer to the other body than to its own when the clearance is small,
 //   2. how far is the node from the OTHER solid's boundary, signed?
 // Both are the same primitive, so one memo table serves both: a node takes part
 // in one or two pairs and each pair asks about two solids.
 class CadGapProbe final : public ContactGapProbe {
 public:
-    CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm)
-        : reach_(reach_mm) {
+    CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm,
+                std::function<int(int)> solid_of_node)
+        : solid_of_node_(std::move(solid_of_node)), reach_(reach_mm) {
         bodies_.reserve(solids.size());
         for (TopoDS_Solid& solid : solids) {
             Body body;
@@ -1860,7 +1860,10 @@ public:
                 facet.box.SetGap(facet.box.GetGap() + reach_);
                 body.faces.push_back(std::move(facet));
             }
-            if (body.faces.empty()) continue;
+            if (body.faces.empty()) {
+                solid_of_node_ = nullptr;  // the numbers no longer match
+                continue;
+            }
             // BRepClass3d_SolidClassifier is neither copyable nor movable (its
             // solid explorer's copy ctor is private), so the body owns one.
             body.classifier =
@@ -1879,6 +1882,11 @@ public:
         double ga = 0.0, gb = 0.0;
         const bool ok_a = signed_gap(node_a, pa, own_b, ga);
         const bool ok_b = signed_gap(node_b, pb, own_a, gb);
+        // A midside node of a straight-edged element lies on the chord, up to several hundredths
+        // of a millimetre off its own round face. That is not part of the gap.
+        double off = 0.0;
+        if (ok_a && signed_gap(node_a, pa, own_a, off)) ga += off;
+        if (ok_b && signed_gap(node_b, pb, own_b, off)) gb += off;
         if (ok_a && ok_b) {
             // The CLOSEST of the two perpendicular measurements. Each is exact for
             // a concentric fit; where the clearance varies along the interface the
@@ -1922,7 +1930,7 @@ public:
         const int own_p = owner(node, p), own_q = owner(other, q);
         if (own_p < 0 || own_q < 0) return false;
         int body = std::min(own_p, own_q);
-        // Where the gap closes, both nodes can read as one body's. The other is just as near.
+        // Without a name from the mesh, both nodes can read as one body's where the gap closes.
         double gap = 0.0;
         for (int b = 0; own_p == own_q && b < body; ++b)
             if (signed_gap(node, p, b, gap) && signed_gap(other, q, b, gap)) body = b;
@@ -2014,6 +2022,8 @@ private:
     }
 
     int owner(int node, const double* p) const {
+        const int solid = solid_of_node_ ? solid_of_node_(node) : 0;
+        if (solid >= 1 && solid <= static_cast<int>(bodies_.size())) return solid - 1;
         int best = -1;
         double best_d = std::numeric_limits<double>::infinity();
         for (std::size_t b = 0; b < bodies_.size(); ++b) {
@@ -2028,6 +2038,7 @@ private:
     }
 
     std::vector<Body> bodies_;
+    std::function<int(int)> solid_of_node_;  // counted from 1; 0 where the mesh does not say
     double reach_ = 0.0;
     mutable std::mutex mu_;
     mutable std::unordered_map<long long, Measurement> memo_;
@@ -2036,7 +2047,8 @@ private:
 }  // namespace
 
 std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_path,
-                                                    double reach_mm, std::string& note) {
+                                                    double reach_mm, std::string& note,
+                                                    std::function<int(int)> solid_of_node) {
     note.clear();
     if (geometry_path.empty() || !(reach_mm > 0.0)) {
         note = "no geometry file to measure contact gaps against";
@@ -2082,7 +2094,8 @@ std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_
                " solid(s), so there is no second body's face to measure against";
         return nullptr;
     }
-    auto probe = std::make_unique<CadGapProbe>(std::move(solids), reach_mm);
+    auto probe = std::make_unique<CadGapProbe>(std::move(solids), reach_mm,
+                                               std::move(solid_of_node));
     if (probe->bodies() < 2) {
         note = "contact gaps stayed on the mesh facets: fewer than two of the study "
                "geometry's solids carry faces";
@@ -4314,7 +4327,12 @@ static nlohmann::json fea_run_static_impl(
                 const double h_mesh = (h_n > 0 && h_sum > 0.0) ? h_sum / h_n : 1.0;
                 std::string probe_note;
                 gap_probe = detail::make_cad_gap_probe(
-                    geometry, 2.0 * contact_opts.max_gap_mm + h_mesh, probe_note);
+                    geometry, 2.0 * contact_opts.max_gap_mm + h_mesh, probe_note, [&](int node) {
+                        const auto index = node_body_index(node);
+                        return index < mesh_quality.bodies.size() &&
+                                       mesh_quality.bodies[index].source_ordinals.size() == 1
+                                   ? mesh_quality.bodies[index].source_ordinals.front() : 0;
+                    });
                 if (!probe_note.empty()) notes.push_back("contact: " + probe_note);
                 contact_opts.gap_probe = gap_probe.get();
             }

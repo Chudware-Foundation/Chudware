@@ -40,6 +40,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom_Curve.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -845,6 +846,44 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("load_path").at("carried_n").get<double>() ==
           doctest::Approx(force).epsilon(0.01));
     CHECK(r.at("summary").at("max_disp_mm").get<double>() < 0.1);
+}
+
+TEST_CASE("contact: a node off its own round face still reads the true gap") {
+    // Seats of radius 6.35 with a part 0.05 mm smaller in the middle. The nodes of a curved
+    // face may lie on the chord between two others, 0.06 mm inside it: more than the gap.
+    const double seat = 6.35, gap = 0.05;
+    TopoDS_Shape inner, outer = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, -10), 20, 20, 20).Shape();
+    SUBCASE("cylinder") {
+        const gp_Ax2 low(gp_Pnt(0, 0, -11), gp_Dir(0, 0, 1));
+        inner = BRepPrimAPI_MakeCylinder(low, seat - gap, 22).Shape();
+        outer = BRepAlgoAPI_Cut(outer, BRepPrimAPI_MakeCylinder(low, seat, 22).Shape()).Shape();
+    }
+    SUBCASE("sphere") {
+        inner = BRepPrimAPI_MakeSphere(seat - gap).Shape();
+        outer = BRepAlgoAPI_Cut(outer, BRepPrimAPI_MakeSphere(seat).Shape()).Shape();
+    }
+    TopoDS_Compound assembly;
+    BRep_Builder builder;
+    builder.MakeCompound(assembly);
+    builder.Add(assembly, outer);
+    builder.Add(assembly, inner);
+    const std::string step = write_step(assembly, "round_gap");
+    std::string note;
+    const auto probe = detail::make_cad_gap_probe(step, 1.0, note,
+                                                  [](int node) { return node < 100 ? 1 : 2; });
+    REQUIRE_MESSAGE(probe, note);
+    int node = 0;
+    for (const double seat_off : {0.0, -0.06})
+        for (const double inner_off : {0.0, -0.06, 0.04}) {
+            CAPTURE(seat_off);
+            CAPTURE(inner_off);
+            const double on_seat[3] = {seat + seat_off, 0.0, 0.0};
+            const double on_inner[3] = {seat - gap + inner_off, 0.0, 0.0};
+            double read = -1.0;
+            REQUIRE(probe->pair_gap_mm(node, on_seat, 100 + node, on_inner, read));
+            CHECK(read == doctest::Approx(gap).epsilon(0.001));
+            ++node;
+        }
 }
 
 TEST_CASE("thin fins retain the full base and cooling faces at default fineness") {
