@@ -12,6 +12,7 @@
 #include <HLRBRep_EdgeData.hxx>
 #include <HLRBRep_ShapeBounds.hxx>
 #include <HLRTopoBRep_OutLiner.hxx>
+#include <IntCurvesFace_Intersector.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Standard_Failure.hxx>
@@ -21,12 +22,15 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <gp_Lin.hxx>
 
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include "util/thread_pool.h"
@@ -35,6 +39,7 @@ namespace chudware::doc {
 namespace {
 
 constexpr int kSamplesAcross = 3000;   // samples of a line as long as the view
+constexpr double kNearby = 10.0;       // how steep a groove's wall can rise beside a line in it
 
 // The triangles seen along the view direction. Every ray runs that way, so a ray only
 // concerns the triangles that cover its point of the view plane.
@@ -47,6 +52,7 @@ public:
         for (const HidingMesh::Triangle& t : mesh.triangles) {
             Flat flat;
             flat.piece = t.piece;
+            flat.face = t.face;
             flat.overlap = 2.0 * mesh.pieces[static_cast<std::size_t>(t.piece)].deflection;
             flat.top = -1e300;
             for (int k = 0; k < 3; ++k) {
@@ -113,13 +119,47 @@ public:
         return false;
     }
 
+    // Whether nothing well above `point` hides it, and the view is open within `reach` beside it.
+    bool opens_beside(const gp_Pnt& point, int piece, double reach) const {
+        if (hides(point.Translated(gp_Vec(z_) * (kNearby * reach)), piece)) return false;
+        for (int k = 0; k < 8; ++k) {
+            const double angle = k * M_PI / 4.0;
+            if (!hides(point.Translated((gp_Vec(x_) * std::cos(angle) + gp_Vec(y_) * std::sin(angle)) *
+                                        reach), piece))
+                return true;
+        }
+        return false;
+    }
+
+    // The faces with a triangle above `point` or within `reach` of being above it.
+    std::vector<int> faces_above(const gp_Pnt& point, double reach) const {
+        std::vector<int> faces;
+        if (flat_.empty()) return faces;
+        const std::array<double, 3> q = to_view(point);
+        for (int y = cell(1, q[1] - reach); y <= cell(1, q[1] + reach); ++y)
+            for (int x = cell(0, q[0] - reach); x <= cell(0, q[0] + reach); ++x)
+                for (const int i : grid_[static_cast<std::size_t>(y) * cells_ + x]) {
+                    const Flat& t = flat_[static_cast<std::size_t>(i)];
+                    if (t.top <= q[2] - reach) break;
+                    bool beside = std::min({t.p[0][2], t.p[1][2], t.p[2][2]}) >
+                                  q[2] + 2.0 * kNearby * reach;
+                    for (int a = 0; a < 2 && !beside; ++a)
+                        beside = std::min({t.p[0][a], t.p[1][a], t.p[2][a]}) > q[a] + reach ||
+                                 std::max({t.p[0][a], t.p[1][a], t.p[2][a]}) < q[a] - reach;
+                    if (!beside) faces.push_back(t.face);
+                }
+        std::sort(faces.begin(), faces.end());
+        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+        return faces;
+    }
+
 private:
     struct Flat {
         std::array<std::array<double, 3>, 3> p;  // across, up, toward the viewer
         double area;                             // doubled; positive seen from the front
         double top;
         double overlap;                          // of its mesh with that of a solid it touches
-        int piece;
+        int piece, face;
     };
     std::array<double, 3> to_view(const gp_Pnt& p) const {
         const gp_Vec v(origin_, p);
@@ -137,6 +177,47 @@ private:
     int cells_ = 1;
 };
 
+// The exact faces, for the few points where the facets are too coarse to tell.
+class ExactFaces {
+public:
+    explicit ExactFaces(const std::vector<TopoDS_Face>& faces) : faces_(faces), rays_(faces.size()) {}
+
+    // Whether one of `candidates` lies between the viewer and `point`.
+    bool hide(const gp_Pnt& point, const gp_Dir& toward_viewer, const std::vector<int>& candidates,
+              double from, double up_to) const {
+        for (const int i : candidates) {
+            Rays& rays = rays_[static_cast<std::size_t>(i)];
+            std::unique_ptr<IntCurvesFace_Intersector> ray;
+            {
+                const std::lock_guard<std::mutex> lock(rays.mutex);
+                if (!rays.idle.empty()) {
+                    ray = std::move(rays.idle.back());
+                    rays.idle.pop_back();
+                }
+            }
+            if (!ray)
+                ray = std::make_unique<IntCurvesFace_Intersector>(
+                    faces_[static_cast<std::size_t>(i)], 1e-7);
+            ray->Perform(gp_Lin(point, toward_viewer), from, up_to);
+            const bool hit = ray->IsDone() && ray->NbPnt() > 0;
+            {
+                const std::lock_guard<std::mutex> lock(rays.mutex);
+                rays.idle.push_back(std::move(ray));
+            }
+            if (hit) return true;
+        }
+        return false;
+    }
+
+private:
+    struct Rays {  // an intersector keeps its last result, so each thread takes its own
+        std::mutex mutex;
+        std::vector<std::unique_ptr<IntCurvesFace_Intersector>> idle;
+    };
+    const std::vector<TopoDS_Face>& faces_;
+    mutable std::vector<Rays> rays_;
+};
+
 // A line of the view on one of the faces it belongs to.
 struct LineOnFace {
     TopoDS_Edge edge;  // as the face, taken forward, uses it
@@ -148,8 +229,9 @@ struct LineOnFace {
 class LineSight {
 public:
     LineSight(const TopoDS_Edge& edge, const std::vector<LineOnFace>& uses,
-              const std::vector<HidingMesh::Piece>& pieces, const Occluders& occluders)
-        : curve_(edge), occluders_(occluders) {
+              const std::vector<HidingMesh::Piece>& pieces, const Occluders& occluders,
+              const ExactFaces& exact)
+        : curve_(edge), occluders_(occluders), exact_(exact) {
         for (const LineOnFace& use : uses) {
             Side side{BRepAdaptor_Surface(use.face, Standard_False), nullptr, use.edge.Orientation() == TopAbs_INTERNAL,
                       use.face.Orientation() == TopAbs_REVERSED,
@@ -164,10 +246,42 @@ public:
 
     const BRepAdaptor_Curve& curve() const { return curve_; }
 
+    // The facets are asked from a small distance off the line, clear of its own ones. Where
+    // that alone may hide it, as in a groove that narrows to nothing, the exact faces decide
+    // from much nearer.
+    bool visible(double u) const {
+        if (seen_from(u, 1.0)) return true;
+        if (sides_.empty()) return false;
+        const Side& side = sides_.front();
+        return occluders_.opens_beside(curve_.Value(u), side.piece, 1.5 * side.clear) &&
+               seen_from(u, kNear);
+    }
+
+private:
+    static constexpr double kNear = 0.05;
+
+    struct Side {
+        BRepAdaptor_Surface surface;
+        Handle(Geom2d_Curve) pcurve;
+        bool inside;  // a silhouette: the line runs inside the face, not along its border
+        bool reversed, edge_reversed;
+        int piece;
+        bool solid;
+        double clear;  // how far to keep from the surface, whose facets stand off it
+    };
+
+    // Whether something hides `point`, which is `near_by` times the clear distance off the line.
+    bool hides(const gp_Pnt& point, const Side& side, double near_by) const {
+        if (near_by == 1.0) return occluders_.hides(point, side.piece);
+        return exact_.hide(point, occluders_.toward_viewer(),
+                           occluders_.faces_above(point, side.clear), near_by * side.clear,
+                           2.0 * kNearby * side.clear);
+    }
+
     // An edge is seen where a face beside it that is turned to the viewer is seen; a
     // silhouette where the space just outside its surface is. The foot of a wall seen
     // edge-on falls on the top of that wall, which is drawn instead.
-    bool visible(double u) const {
+    bool seen_from(double u, double near_by) const {
         gp_Pnt point;
         gp_Vec tangent;
         curve_.D1(u, point, tangent);
@@ -185,14 +299,16 @@ public:
             gp_Vec normal = surface_normal(side, uv);
             if (normal.SquareMagnitude() == 0) continue;
             if (side.inside) {
-                const gp_Pnt out = point.Translated((side.reversed ? -normal : normal) * side.clear);
-                seen = seen || !occluders_.hides(out, side.piece);
+                const gp_Pnt out = point.Translated((side.reversed ? -normal : normal) *
+                                                     (near_by * side.clear));
+                seen = seen || !hides(out, side, near_by);
                 continue;
             }
             // Into the face, which lies left of its edges.
             gp_Vec into = normal.Crossed(side.edge_reversed ? -tangent : tangent);
             if (into.SquareMagnitude() < 1e-24) continue;
-            into = into.Normalized() * side.clear;
+            const double clear = near_by * side.clear;
+            into = into.Normalized() * clear;
             gp_Pnt p;
             gp_Vec du, dv;
             side.surface.D1(uv.X(), uv.Y(), p, du, dv);
@@ -205,8 +321,8 @@ public:
             normal = surface_normal(side, beside);
             if (side.reversed) normal.Reverse();
             const double facing = normal.Dot(toward);
-            if (std::abs(facing) < 1e-6 && into.Dot(toward) > 1e-3 * side.clear) return false;
-            besides.push_back({&side, into / side.clear, normal,
+            if (std::abs(facing) < 1e-6 && into.Dot(toward) > 1e-3 * clear) return false;
+            besides.push_back({&side, into / clear, normal,
                                side.surface.Value(beside.X(), beside.Y())});
         }
         // Off either face of an inner corner sharper than a right angle lies the other one:
@@ -219,29 +335,18 @@ public:
             const gp_Vec middle = besides[0].into + besides[1].into;
             const double half = std::sqrt(0.5 * (1.0 - besides[0].into.Dot(besides[1].into)));
             if (middle.Magnitude() > 1e-3)
-                seen = !occluders_.hides(
-                    point.Translated(middle.Normalized() * (side.clear / std::max(half, 0.1))),
-                    side.piece);
+                seen = !hides(point.Translated(middle.Normalized() *
+                                               (near_by * side.clear / std::max(half, 0.1))),
+                              side, near_by);
         }
         for (const Beside& at : besides) {
             const double facing = at.normal.Dot(toward);
             if (at.side->solid ? facing < 1e-6 : std::abs(facing) < 1e-6) continue;
-            seen = seen || !occluders_.hides(at.point.Translated(at.normal * at.side->clear),
-                                             at.side->piece);
+            seen = seen || !hides(at.point.Translated(at.normal * (near_by * at.side->clear)),
+                                  *at.side, near_by);
         }
         return seen;
     }
-
-private:
-    struct Side {
-        BRepAdaptor_Surface surface;
-        Handle(Geom2d_Curve) pcurve;
-        bool inside;  // a silhouette: the line runs inside the face, not along its border
-        bool reversed, edge_reversed;
-        int piece;
-        bool solid;
-        double clear;  // how far to keep from the surface, whose facets stand off it
-    };
 
     static gp_Vec surface_normal(const Side& side, const gp_Pnt2d& uv) {
         gp_Pnt p;
@@ -254,6 +359,7 @@ private:
     BRepAdaptor_Curve curve_;
     std::vector<Side> sides_;
     const Occluders& occluders_;
+    const ExactFaces& exact_;
 };
 
 void hide_line(const LineSight& sight, HLRAlgo_EdgeStatus& status, const Occluders& occluders) {
@@ -409,6 +515,8 @@ HidingMesh hiding_mesh(const std::vector<TopoDS_Shape>& shapes) {
             const std::size_t before = mesh.triangles.size();
             for (; original.More() && meshed_face.More(); original.Next(), meshed_face.Next()) {
                 face_piece.Bind(original.Current(), piece);
+                const int face = static_cast<int>(mesh.faces.size());
+                mesh.faces.push_back(TopoDS::Face(original.Current()));
                 TopLoc_Location location;
                 const Handle(Poly_Triangulation) faceted =
                     facets(TopoDS::Face(meshed_face.Current()), off, location);
@@ -422,7 +530,7 @@ HidingMesh hiding_mesh(const std::vector<TopoDS_Shape>& shapes) {
                     if (flip) std::swap(b, c);
                     mesh.triangles.push_back({{faceted->Node(a).Transformed(place),
                                                faceted->Node(b).Transformed(place),
-                                               faceted->Node(c).Transformed(place)}, piece});
+                                               faceted->Node(c).Transformed(place)}, piece, face});
                 }
             }
             if (mesh.triangles.size() == before) mesh.complete = false;
@@ -441,6 +549,7 @@ void hide_by_mesh(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, cons
     const Handle(HLRBRep_Data) data = algo->DataStructure();
     if (data.IsNull()) return;
     const Occluders occluders(mesh, view);
+    const ExactFaces exact(mesh.faces);
     struct Line {
         int index;
         TopoDS_Edge edge;
@@ -479,7 +588,7 @@ void hide_by_mesh(const Handle(HLRBRep_Algo)& algo, const HidingMesh& mesh, cons
         HLRBRep_EdgeData& edge = data->EDataArray().ChangeValue(line.index);
         if (edge.Vertical() || BRep_Tool::Degenerated(line.edge)) return;
         try {
-            hide_line(LineSight(line.edge, line.uses, mesh.pieces, occluders),
+            hide_line(LineSight(line.edge, line.uses, mesh.pieces, occluders, exact),
                       edge.Status(), occluders);
         } catch (const Standard_Failure&) {
             // Its geometry could not be evaluated; the line stays drawn as visible.

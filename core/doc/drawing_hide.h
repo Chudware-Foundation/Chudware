@@ -9,6 +9,7 @@
 #include <HLRBRep_Algo.hxx>
 #include <NCollection_DataMap.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
@@ -23,8 +24,10 @@ struct HidingMesh {
     struct Triangle {
         std::array<gp_Pnt, 3> corners;  // counter-clockwise seen from outside the solid
         int piece;
+        int face;  // in `faces`
     };
     std::vector<Triangle> triangles;
+    std::vector<TopoDS_Face> faces;  // the exact ones
     // Each solid of each body is a piece; faces of a body outside any solid form another.
     struct Piece {
         bool solid;         // it encloses a volume

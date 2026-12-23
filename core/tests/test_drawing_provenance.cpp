@@ -26,8 +26,11 @@
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 
 #include "doc/annot_draw.h"
@@ -233,6 +236,26 @@ TEST_CASE("the groove between two merged tubes is drawn") {
         if (std::abs(ax) < 0.01 && std::abs(bx) < 0.01) groove += std::abs(by - ay);
     }
     CHECK(groove >= 49.8);
+}
+
+TEST_CASE("the floor of a groove finer than the hiding mesh is drawn") {
+    // A bar 200 long, with a groove along its front whose floor is 0.03 wide.
+    BRepBuilderAPI_MakePolygon profile;
+    for (const auto& [y, z] : {std::pair{0.0, 0.0}, {20.0, 0.0}, {20.0, 20.0}, {0.0, 20.0},
+                               {0.0, 10.4}, {5.0, 10.015}, {5.0, 9.985}, {0.0, 9.6}})
+        profile.Add(gp_Pnt(-100.0, y, z));
+    profile.Close();
+    const TopoDS_Shape bar =
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(profile.Wire()).Face(), gp_Vec(200, 0, 0)).Shape();
+    const json front = doc::project_view({bar}, "front", 1.0, {0.0, 0.0}, true, "v1");
+    REQUIRE(front["error"].is_null());
+    double floor = 0.0;
+    for (const json& line : front["visible"]) {
+        const double ay = line.front()[1], by = line.back()[1];
+        if (std::abs(ay - 10.0) < 0.02 && std::abs(by - 10.0) < 0.02)
+            floor += std::abs(line.back()[0].get<double>() - line.front()[0].get<double>());
+    }
+    CHECK(floor >= 399.0);
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {
