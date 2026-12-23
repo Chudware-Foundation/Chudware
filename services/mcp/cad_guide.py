@@ -154,6 +154,7 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
 run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
+  A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
   An assembly or mixed part: omit material and each body uses the one applied to it (name one

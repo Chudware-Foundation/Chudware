@@ -929,6 +929,30 @@ Found and fixed. Each could make a part look safer than it is:
 tooth, and overload. The gear results say so. Some textbook tables were typed from memory and not compared with
 the printed page; the interference table and the gear notch factor are two of them.
 
+### Result pictures
+
+The coloured part in the app is a second place where a correct answer could be shown wrongly, so it has its
+own check: the colour on the screen is read back and compared with the legend colour of the value the solver
+gave there. This tests the drawing. It says nothing about whether the solver itself is right.
+
+| What | Compared with | Result |
+|---|---|---|
+| Colour of the part, 14 pictures of static, fatigue, modal, buckling and thermal results | Legend colour for the solver's own value | No checked point off; largest difference in one colour channel 0.008 of full scale |
+| Legend titles in a small window (1000 x 640), light and dark, 38 pictures | Title text | None cut off |
+| Largest amplitude of a vibration or buckling shape | 1, by definition | 1; it could be up to 1.74 before |
+
+How to read them:
+
+- **Safety factor:** dark red is below 1, with a hard edge at 1: yielding in a static study, limited life in a
+  fatigue study. Everything above 5 has the same blue; read exact values in the panel.
+- **Vibration and buckling shapes** have no unit. Only the shape and the frequency or load factor mean something.
+- **Deformed shapes** are enlarged by the factor in the legend. The grey outline is the unloaded part.
+- **Ragged edges** come from the mesh, not from the drawing. The study says how far the mesh is from the part.
+
+Not checked: board thermal and topology results on screen, and the colours of flow pictures. A static or buckling study
+that is saved and opened again does not show its solver warnings; run it again to see them. There is no colour scale
+for colour-blind users yet.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in

@@ -1183,10 +1183,13 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         spots = results.get("hot_spots") or []
         if spots:
             peak = spots[0]
+            peak_fos = peak.get("factor_of_safety")
+            if peak_fos == 15:
+                peak_fos = "15 or more"
             lines.append(f'  Unmasked peak node: {peak.get("location_mm")} mm, '
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
-                         f'owner {peak.get("owner_feature")}, FoS {peak.get("factor_of_safety")}. '
-                         'Face attribution is approximate; FoS may be capped at 15.')
+                         f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '
+                         'Face attribution is approximate.')
             if peak.get("sharp_edge_warning"):
                 lines.append(f'  Warning: {peak["sharp_edge_warning"]}')
         else:
@@ -1198,8 +1201,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             lines.append('  Max displacement: not available')
 
         if fos is not None:
-            cap = " (solver cap; actual value may be higher)" if fos >= 15 else ""
-            lines.append(f'  Min factor of safety: {fos:.2f}{cap}; '
+            shown = "15 or more (solver cap)" if fos == 15 else f"{fos:.2f}"
+            lines.append(f'  Min factor of safety: {shown}; '
                          'a single-mesh yield ratio is not a strength verdict.')
             if yield_mpa is not None and vm is not None:
                 margin = yield_mpa - vm

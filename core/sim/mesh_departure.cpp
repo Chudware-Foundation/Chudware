@@ -161,17 +161,16 @@ nlohmann::json cad_departure_json(const CadDeparture &d) {
   return out;
 }
 
-std::string cad_departure_warning(const CadDeparture &d) {
+std::string cad_departure_warning(const CadDeparture &d, const char *belongs) {
   if (!d.reportable())
     return {};
   char text[384];
   std::snprintf(text, sizeof(text),
                 "mesh_shape: the mesh does not follow the CAD part everywhere. It is %.3g mm away "
-                "from %s %s of the part near [%.4g, %.4g, %.4g] mm, so stiffness, frequencies and "
-                "stress there belong to a slightly different shape. Solve again with a smaller "
-                "element size and compare.",
+                "from %s %s of the part near [%.4g, %.4g, %.4g] mm, so %s to a slightly "
+                "different shape. Solve again with a smaller element size and compare.",
                 d.max_mm, d.what == "edge" ? "an" : "a", d.what.c_str(), d.point[0], d.point[1],
-                d.point[2]);
+                d.point[2], belongs);
   return text;
 }
 

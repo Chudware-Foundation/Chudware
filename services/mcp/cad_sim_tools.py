@@ -2485,8 +2485,8 @@ def _collect_static(
     # is read as a computed margin.
     if values["min_fos"] >= _FOS_CAP:
         out["fos_note"] = (
-            f"min_fos is reported at the solver's saturation cap ({_FOS_CAP}); "
-            "the true margin is at least that, not exactly that."
+            f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
+            '"15 or more", never as exactly 15.'
         )
     if not sid:
         # _persist_study is best-effort and swallows its own errors; reporting a flat True

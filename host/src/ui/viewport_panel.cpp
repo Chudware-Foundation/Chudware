@@ -3629,6 +3629,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (flowSetup)
                 st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, &arrowTris);
             if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
+            // The lines show speed with the same colours as the surface field, so say so.
+            st.legendLineNote = flowBatches.empty() ? std::string()
+                : "Lines: speed, blue 0\nto red " +
+                  kit::fmtQuantity(st.simManager->flowLinesMaxSpeed(), "m/s", 3) + " or more";
 
             const bool hasSimulationFrame = simPreview || flowSetup || flowResult || sceneActive;
             uint64_t simulationGeneration = 0;
@@ -6898,7 +6902,16 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             }
         }
 
-        // ---- C19: result colormap legend (bottom-right) ----
+        // ---- C19: result colormap legend (bottom-right) and the marked critical point ----
+        if (st.simManager) {
+            ui::simscene::ViewportCtx resultView;
+            resultView.cam = renderer.camera();
+            resultView.imgMin = vr0;
+            resultView.imgMax = vr1;
+            resultView.vw = vw;
+            resultView.vh = vh;
+            st.simManager->drawResultExtreme(st, resultView, vdl);
+        }
         ui::drawLegend(st, vdl, cr0, cr1);
         }  // end overlay colors scope
     } else {

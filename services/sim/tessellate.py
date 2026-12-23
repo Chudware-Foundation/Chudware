@@ -395,6 +395,25 @@ def tessellate_body(
 # mesh fallbacks). A MeshBody has no OCCT topology, so there are no per-face/edge B-rep records:
 # one FaceRec spans all triangles, and the wireframe is the mesh's naked + sharp-dihedral edges.
 # ---------------------------------------------------------------------------
+def _coincident_ids(verts: np.ndarray) -> np.ndarray:
+    """One id per vertex, equal for vertices at the same place.
+
+    A result read from a parallel run comes in one piece per process: the pieces repeat the points
+    along their border, equal up to the rounding of the files they were written to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    points, ids = np.unique(np.asarray(verts, dtype=np.float64), axis=0, return_inverse=True)
+    ids = ids.reshape(-1)
+    reach = 2e-6 * float(np.linalg.norm(np.ptp(points, axis=0)))
+    pairs = cKDTree(points).query_pairs(reach, output_type="ndarray")
+    if len(pairs):
+        links = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(points),) * 2)
+        ids = connected_components(links, directed=False)[1][ids]
+    return ids
+
+
 def _mesh_wire_edges(
     verts: np.ndarray,
     tris: np.ndarray,
@@ -405,7 +424,8 @@ def _mesh_wire_edges(
     """Extract the drawn wireframe of a triangle mesh: every *naked* edge (used by one triangle)
     plus every *sharp* edge (shared by two triangles whose dihedral angle exceeds ``angle_deg``).
 
-    Each drawn edge becomes a 2-point polyline. Returns ``(edge_pts (2K,3) float32, [EdgeRec]*K)``.
+    Vertices at the same place count as one, so the seam between two pieces of a surface is not an
+    edge. Each drawn edge becomes a 2-point polyline. Returns ``(edge_pts (2K,3) float32, [EdgeRec]*K)``.
     Skips extraction (shaded-only, no wireframe) above ``max_tris`` / ``max_edges`` so a huge import
     stays responsive."""
     from services.formats.mesh_body import face_normals
@@ -414,9 +434,13 @@ def _mesh_wire_edges(
         return np.zeros((0, 3), dtype=np.float32), []
 
     # All 3 undirected edges of every triangle, sorted per-row so (a,b)==(b,a) collide.
-    e = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0).astype(np.int64)
-    e.sort(axis=1)
+    raw = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0).astype(np.int64)
+    e = np.sort(_coincident_ids(verts)[raw], axis=1)
     tri_of = np.tile(np.arange(len(tris), dtype=np.int64), 3)
+    real = e[:, 0] != e[:, 1]
+    raw, e, tri_of = raw[real], e[real], tri_of[real]
+    if len(e) == 0:
+        return np.zeros((0, 3), dtype=np.float32), []
 
     order = np.lexsort((e[:, 1], e[:, 0]))
     ek = e[order]
@@ -427,7 +451,7 @@ def _mesh_wire_edges(
     ends = np.concatenate([starts[1:], [len(ek)]])
     counts = ends - starts
 
-    keys = ek[starts]  # one (a,b) per unique edge
+    keys = raw[order][starts]  # one (a,b) per unique edge
 
     naked = counts == 1
     shared = counts == 2

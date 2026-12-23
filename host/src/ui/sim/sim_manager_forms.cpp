@@ -1547,6 +1547,8 @@ void SimManager::drawFatigueForm(AppState &st, Study &s) {
                                       "thickness or diameter). The correlation holds for "
                                       "about 2-250 mm.")))
       persist(st, s);
+    kit::dimText(("Not measured from the part: " + kit::fmtQuantity(25.0 * u.lenFromMm, kit::unitText(u.len)) +
+                  " is only the starting value. Enter the section where the part would crack.").c_str());
     if (kit::fieldNumber("temp", "Temperature", &s.fatigueTempC,
                          kit::FieldOpts()
                              .withUnit(kit::Unit::DegC)
@@ -1817,6 +1819,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                             "How many natural frequencies and mode shapes to compute.")))
         persist(st, s);
     }
+    kit::dimText("Loads and preload do not change the frequencies here.");
     kit::cardEnd();
     return;
   case StudyType::Buckling:
@@ -1912,6 +1915,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
   case StudyType::FreqResponse:
     (void)takeFocus("excitation");
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
+      kit::dimText("Loads and preload do not change the frequencies here.");
       kit::FieldGroup g("fr", "Damping ratio");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
       int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;

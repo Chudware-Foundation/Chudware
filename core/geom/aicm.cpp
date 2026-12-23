@@ -191,6 +191,19 @@ std::vector<uint8_t> disp_chunk(uint32_t body_id, float scale_hint,
     return p;
 }
 
+std::vector<uint8_t> segments_chunk(uint32_t body_id, const std::string& name,
+                                    const std::vector<uint32_t>& pairs) {
+    std::vector<uint8_t> p;
+    const size_t n2 = pairs.size() / 2 * 2, size = 10 + text_length(name) + 4 * n2;
+    p.reserve(12 + size);
+    chunk_header(p, "SEGS", size);
+    put_u32(p, body_id);
+    put_str(p, name);
+    put_u32(p, static_cast<uint32_t>(n2 / 2));
+    put_words(p, pairs.data(), n2);
+    return p;
+}
+
 std::vector<uint8_t> lines_chunk(const std::string& name,
                                  const std::vector<std::vector<float>>& polylines,
                                  const std::vector<std::vector<float>>* scalars) {
