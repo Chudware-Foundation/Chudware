@@ -322,7 +322,7 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
-      return "Chudware could not check its simulation parts. It tries again by itself.";
+      return "Solver check failed; restart the worker.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
     const auto it = caps_.find(leg);
@@ -1628,7 +1628,10 @@ void SimManager::drainSimClientJob(AppState &st) {
         rejectResult(diverged
                          ? "flow solver reported divergence"
                          : (!converged
-                                ? "flow solver did not converge"
+                                ? (res.contains("settled") && res["settled"] == false
+                                       ? "OpenFOAM found no settled answer, so no drag is shown. "
+                                         "This is common for long blunt shapes across the flow."
+                                       : "flow solver did not converge")
                                 : "flow solver returned incomplete/non-finite fields"));
         return;
       }
@@ -1638,6 +1641,18 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.cd = cd;
       s.cl = cl;
       s.ld = (std::fabs(cd) > 1e-12) ? cl / cd : 0.0;
+      // The fast solver states a percentage, OpenFOAM a coefficient (-1 = never compared).
+      double error = 0.0, meshError = 0.0;
+      s.dragError.clear();
+      if (finiteNumber(res, "drag_error_pct", error))
+        s.dragError = "\xc2\xb1" + kit::fmtValue(error, 2) + "%";
+      else if (!isThermal && finiteNumber(res, "cd_error", error)) {
+        s.dragError = error < 0.0 || std::fabs(cd) < 1e-12
+                          ? std::string("Unchecked")
+                          : "\xc2\xb1" + kit::fmtValue(100.0 * error / std::fabs(cd), 2) + "%";
+        if (error >= 0.0 && finiteNumber(res, "cd_mesh_error", meshError) && meshError < 0.0)
+          s.dragError += " + mesh error";
+      }
       s.reynolds = re;
       s.frontalMm2 = area;
       s.refAreaMm2 = area;

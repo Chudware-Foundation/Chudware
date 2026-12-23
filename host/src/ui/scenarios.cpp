@@ -333,6 +333,14 @@ struct StudyShot {
 };
 static StudyShot g_feaShot, g_flowShot;
 static SceneShotInput g_flowClick;
+static std::string flowShotRoute() {
+    const char* route = std::getenv("CHUDWARE_SHOT_FLOW");
+    return route ? route : "";
+}
+static float flowShotSpeed() {  // m/s; 10 is refused by the built-in solver
+    const char* speed = std::getenv("CHUDWARE_SHOT_FLOW_SPEED");
+    return speed ? (float)std::atof(speed) : 10.0f;
+}
 
 static void studyShotFail(StudyShot& S, const char* tag, const char* code, const std::string& detail) {
     std::printf("%s: FAILED [%s] %s\n", tag, code, detail.c_str());
@@ -1773,8 +1781,9 @@ void ScenarioRunner::tick(AppState& st) {
                     flowStep = 99; break;
                 }
                 sm.configureActiveFlow(st, /*fluid=water*/1, /*aoa*/10.0f, /*sideslip*/0.0f,
-                                       /*preset=coarse*/0, /*refAreaMm2*/500.0f);
-                std::printf("flow: study configured (water, AoA 10, coarse, reference area 500 mm2)\n");
+                                       /*preset=coarse*/0, /*refAreaMm2*/500.0f, flowShotSpeed());
+                std::printf("flow: study configured (water %g m/s, AoA 10, coarse, reference area 500 mm2)\n",
+                            flowShotSpeed());
                 std::fflush(stdout);
                 F.stepStart = pipingNow();
                 F.lastTry = 0.0;
@@ -1804,14 +1813,15 @@ void ScenarioRunner::tick(AppState& st) {
                     std::printf("flow: PASS numeric=1 colormap=%d legend=%d solve=%.1f s total=%.1f s\n",
                                 (int)st.colormapOn, (int)st.legendOn, now - F.stepStart, now - F.t0);
                     std::fflush(stdout);
+                    if (flowShotRoute() == "openfoam_page") sm->handleCommand(st, "sim_flow_res");
                     flowSettle = 8;  // let the Results pane settle before the capture
                     flowStep = 99; break;
                 }
                 // 10 m/s water is too fast for the built-in solver: it offers OpenFOAM instead.
-                // CHUDWARE_SHOT_FLOW=openfoam clicks the offer, otherwise the offer is the picture.
+                // CHUDWARE_SHOT_FLOW=openfoam clicks the offer, openfoam_page then opens the
+                // Resolution page, otherwise the offer is the picture.
                 if (sm && !sm->runUi().running && sm->openfoamOffered()) {
-                    const char* route = std::getenv("CHUDWARE_SHOT_FLOW");
-                    if (!route || std::string(route) != "openfoam") {
+                    if (flowShotRoute().rfind("openfoam", 0) != 0) {
                         std::printf("flow: PASS offered=1 (%s)\n", st.status.c_str());
                         std::fflush(stdout);
                         flowSettle = 8;

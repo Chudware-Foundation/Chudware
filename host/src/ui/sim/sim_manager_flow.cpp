@@ -51,7 +51,8 @@ FlowResolution flowResolution(const Study &s) {
 } // namespace
 
 void SimManager::configureActiveFlow(AppState &st, int fluid, float aoaDeg,
-                                     float sideslipDeg, int preset, float refAreaMm2) {
+                                     float sideslipDeg, int preset, float refAreaMm2,
+                                     float speedMps) {
   if (sel_ < 0 || sel_ >= (int)studies_.size())
     return;
   Study &s = studies_[sel_];
@@ -64,6 +65,7 @@ void SimManager::configureActiveFlow(AppState &st, int fluid, float aoaDeg,
   s.flowSideslip = sideslipDeg;
   s.flowPreset = preset;
   s.flowRefAreaMm2 = refAreaMm2;
+  s.flowSpeed = speedMps;
   persist(st, s);
 }
 
