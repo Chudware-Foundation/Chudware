@@ -5110,6 +5110,13 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
         ImGui::Dummy(ImVec2(0, 2.0f * sc));
     }
 
+    if (st.checkingFiles) {
+        ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textSecondary);
+        ImGui::TextWrapped("%s", AppState::kCheckingFiles);
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(0, 2.0f * ui::uiScale));
+    }
+
     // ---- composer: prelude row -> transparent input -> toolbar row ----
     // The slash drop-up anchors ABOVE the prelude (mode chip + gauges): anchored to the input it
     // covered that row, and the chip and meter showed through the menu's glass.
