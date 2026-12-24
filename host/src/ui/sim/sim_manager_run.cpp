@@ -1,5 +1,6 @@
 // SimManager run pipeline: solve dispatch, static/modal/thermal/contact/FRF prep, tick, job draining.
 #include "sim_manager_internal.h"
+#include "loose_note.h"
 
 #include <algorithm>
 #include <cctype>
@@ -201,6 +202,7 @@ std::string simStageLabel(const std::string &stage, const std::string &detail) {
       {"cache.hit", "Loading the cached result"},
       {"assemble", "Assembling"},
       {"solve", "Solving"},
+      {"solve.contact", "Solving \xc2\xb7 contact"},
       {"solve.transient", "Solving \xc2\xb7 time steps"},
       {"solve.complete", "Finishing the solve"},
       {"stream", "Streaming results"},
@@ -260,6 +262,8 @@ static const char *const kSimPreparingStatus = "Preparing model\xe2\x80\xa6";
 // Footer stage line of one progress event: the iteration counter while iterating, else the
 // shared stage label (legacy free text when the event names no stage).
 static std::string stageDisplay(const core::SimProgress &ev) {
+  if (ev.hasIteration && ev.stage == "solve.contact")
+    return "Solving \xc2\xb7 contact step " + std::to_string(ev.iteration.index);
   if (ev.hasIteration) {
     std::string s = "Iteration " + std::to_string(ev.iteration.index);
     if (ev.iteration.maxIterations > 0)
@@ -1730,7 +1734,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult = nlohmann::json::object();
       for (const char *key : {"modes", "critical_load_factor", "critical_load_n",
                               "reference_load_n", "mesh_quality", "provenance",
-                              "vtu_path"})
+                              "fos_note", "vtu_path"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3) + " \xc2\xb7 critical load " +
@@ -1832,6 +1836,7 @@ void SimManager::drainSimClientJob(AppState &st) {
             row.globalEta = p.value("global_eta", 0.0);
             row.maxVonMisesMpa = p.value("max_von_mises_mpa", 0.0);
             row.maxDispMm = p.value("max_disp_mm", 0.0);
+            row.note = simJsonText(p, "note", "note", "");
             s.adaptPasses.push_back(row);
           }
         }
@@ -1895,7 +1900,7 @@ void SimManager::drainSimClientJob(AppState &st) {
             vm <= 0.0 ||
             !finiteNumber(s.resultSummary, "max_disp_mm", disp) ||
             disp <= 0.0 ||
-            (draftNote(s).empty() &&
+            (draftNote(s).empty() && loosenote::noSafetyFactor(s.resultSummary).empty() &&
              (!finiteNumber(s.resultSummary, "min_fos", fos) || fos <= 0.0))) {
           rejectResult(
               "static solver returned zero or non-finite response fields");
@@ -1934,23 +1939,44 @@ void SimManager::drainSimClientJob(AppState &st) {
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
+        if (const std::string noLife = loosenote::noSafetyFactor(sm); !noLife.empty()) {
+          s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 " + noLife;
+        } else if (loosenote::affected(sm, "crit_sigma_a")) {
+          const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]);
+          s.summary += " (on a loose mesh element" +
+                       (rest && *rest > 1e-9 ? ", elsewhere FoS " + kit::fmtValue(SeD / *rest, 3)
+                                             : std::string()) + ")";
+        }
       } else if (!s.resultSummary.empty()) {
         const auto &sm = s.resultSummary;
-        s.summary = "Max von Mises " +
-                    kit::fmtQuantity(sm.value("max_von_mises_mpa", 0.0), "MPa", 3) +
-                    " \xc2\xb7 max displacement " +
-                    kit::fmtQuantity(sm.value("max_disp_mm", 0.0), "mm", 3) +
-                    (!draftNote(s).empty() ? std::string(" \xc2\xb7 coarse mesh, no safety factor")
-                     : " \xc2\xb7 min FoS " +
-                    (sm.value("min_fos", 0.0) >= 15.0 - 1e-6
-                         ? std::string("15 or more")
-                         : kit::fmtValue(sm.value("min_fos", 0.0), 3)));
+        const auto fosText = [](double fos) {
+          return fos >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(fos, 3);
+        };
+        // A value on a loose mesh element carries the value elsewhere with it.
+        const auto rest = [&](const char *key, const auto &text) {
+          if (!loosenote::affected(sm, key)) return std::string();
+          const auto value = loosenote::elsewhere(sm, key);
+          return " (on a loose mesh element" + (value ? ", elsewhere " + text(*value) : std::string()) + ")";
+        };
+        const auto mpa = [](double v) { return kit::fmtQuantity(v, "MPa", 3); };
+        const auto mm = [](double v) { return kit::fmtQuantity(v, "mm", 3); };
+        s.summary = "Max von Mises " + mpa(sm.value("max_von_mises_mpa", 0.0)) +
+                    rest("max_von_mises_mpa", mpa) + " \xc2\xb7 max displacement " +
+                    mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
+                    " \xc2\xb7 ";
+        const std::string noFos = loosenote::noSafetyFactor(sm);
+        s.summary += !noFos.empty()          ? "min FoS " + noFos
+                     : !draftNote(s).empty() ? std::string("coarse mesh, no safety factor")
+                                             : "min FoS " + fosText(sm.value("min_fos", 0.0)) +
+                                                   rest("min_fos", fosText);
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
       showSolvedField(st, s, res,
                       s.type == StudyType::Modal     ? "mode_amplitude"
-                      : s.type == StudyType::Fatigue ? "fatigue_fos"
+                      : s.type == StudyType::Fatigue &&
+                              loosenote::noSafetyFactor(s.resultSummary).empty()
+                          ? "fatigue_fos"
                                                      : "von_mises",
                       uiActive);
     }

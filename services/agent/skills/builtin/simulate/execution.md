@@ -64,9 +64,10 @@ closes a requirement:
    low equilibrium error alone cannot prove connectivity or exclude a mechanism.
    `thin_wall_ratio` under 1 warns that the wall is under-resolved; refine to
    h <= wall thickness before relying on a bending result.
-   `plausibility.flag == "implausible"` means the peak displacement exceeded the part's
-   own bounding-box diagonal, so the small-strain assumption is gone, `warnings` says so,
-   and a convergence leg in that state is marked `implausible` and cannot converge.
+   A movement above ten times the part's own size is refused (`part_not_held`: fix the body at
+   the place it names). Between one and ten times, `plausibility.flag == "implausible"`, every
+   `min_fos` is null and `fos_note` says why: give no margin, verdict or life, and find out why
+   the part moves so far. Such a convergence leg is marked `implausible` and cannot converge.
 3. **Keep the field.** `vtu_dir` on the ladder, or `vtu_path=<absolute .vtu>` on a single
    solve, so displacement/von Mises are inspectable outside the tool; `provenance`
    records engine build, polymesh commit, solver, mesher and timestamp. To re-solve ONE
@@ -108,8 +109,11 @@ closes a requirement:
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
   `contact.tangential_force_fraction` and `resolution.mode`; clearances
   stay open unless `closed_fit=True`, which leaves out the clearance and any tilt within it. No large sliding/deflection;
-  an unsettled active set is a refusal, not a result. Linear elements (`mesh_order=1`, the default)
-  give `summary.draft` and no safety factor: solve with `mesh_order=2` before judging a part.
+  an unsettled active set is a refusal, not a result. A `free_motion` warning means a part can
+  still slide or turn where it touches: report its size and fix or bolt the part if it matters.
+  Keep the default quadratic elements (`mesh_order=2`): linear ones read stress far too low and
+  give `summary.draft` and no safety factor. A quadratic contact solve takes minutes; keep
+  waiting for it.
 - **Bolted joints:** size them first with `bolt_select` (which bolts, how many, torque),
   then pass `bolts=[{head, nut, size, grade}]` to `run_fea_contact` for the real parts.
   Model the holes, not the bolts. Report `bolts.verdict`, the clamp left and the slip factor.

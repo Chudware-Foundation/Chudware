@@ -1,0 +1,64 @@
+// Loose elements: groups of mesh elements that share no face with the rest of their body and
+// hang on it by their corners only. Three shared corners hold a group in place, so the mesh is
+// not a mechanism (that case is repaired or refused, see detail::repair_lonely_nodes), but a
+// force or support on such a group acts on a few points instead of on the part. Measured on a
+// turned L with 100 N on one such group of two elements: 7193 MPa and 0.615 mm, where an
+// independent solve gives 4.5 MPa and 0.0099 mm. The reaction still equals the load.
+//
+// What counts as loose follows from how the elements are held, never from the size of a stress:
+// a real peak in a sharp corner is not loose.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace chudware::sim {
+
+// Corner nodes of each loose element (MeshOut::loose_tets).
+using LooseTets = std::vector<std::array<int, 4>>;
+
+// {"elements", "groups", "places_mm": up to ten group middles}; null when there are none.
+nlohmann::json loose_elements_json(const LooseTets& loose, const std::vector<double>& points);
+
+// 1 for every node on a loose element or on an element that touches one: averaging to the
+// nodes spreads a false stress that far. Empty when there are no loose elements.
+std::vector<std::uint8_t> loose_zone(const LooseTets& loose, const std::vector<int>& tets,
+                                     int nodes_per_elem, std::size_t n_nodes);
+
+// Where the fixtures, loads and attached masses of a study land. `refusal`: all fixtures together,
+// or everything picked for one load, rest on loose elements only. `no_verdict`: one of several
+// faces does, so the solve goes ahead but its result gives no safety factor and no verdict; the
+// text names the face and the place. `warnings` holds that and the faces that rest on them in
+// part. `nodes_of` resolves one face selection to mesh nodes, as the study itself does.
+struct LooseSelections {
+    std::string refusal;
+    std::string no_verdict;
+    std::vector<std::string> warnings;
+};
+LooseSelections check_loose_selections(const nlohmann::json& study, const LooseTets& loose,
+                                       const std::vector<double>& points,
+                                       const std::vector<int>& tets, int nodes_per_elem,
+                                       const std::function<std::vector<int>(const nlohmann::json&)>& nodes_of);
+
+// One scalar of a result summary and the nodal field it is the extreme of.
+struct SummaryExtreme {
+    const char* key;
+    const std::vector<double>* field;
+    bool largest = true;                              // false: the smallest value counts
+    const std::vector<std::uint8_t>* only = nullptr;  // nodes the scalar was taken over
+};
+
+// Marks the scalars of `summary` whose extreme lies in the zone. Nothing is replaced: the
+// scalar stays, "<key>_note" says beside it that it lies on a loose element, and
+// summary["loose_elements"] carries the same scalar over the rest of the part with its place.
+// Returns the sentence for the result's warnings, empty when no scalar is touched.
+std::string mark_loose_extremes(nlohmann::json& summary, const std::vector<std::uint8_t>& zone,
+                                const std::vector<double>& points,
+                                const std::vector<SummaryExtreme>& extremes);
+
+}  // namespace chudware::sim

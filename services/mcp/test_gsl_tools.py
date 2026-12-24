@@ -412,7 +412,7 @@ def _seed_static_study(doc: str) -> None:
         "type": "fea_static", "name": "Static stress (steel)", "engine": "cpp",
         "material": {"name": "steel", "yield_mpa": 250.0, "E_mpa": 200000.0},
         "fixtures": ["bottom"], "loads": [{"face": "top", "force": [0, 0, -100]}],
-        "mesh_fineness": 0.3,
+        "mesh_fineness": 0.3, "mesh": "tet10",
         "results": {"max_von_mises_mpa": 12.34567, "max_disp_mm": 0.004321,
                     "min_fos": 15.0},
         "n_dof": 3456,
@@ -472,6 +472,20 @@ def test_describe_results_states_the_saved_warnings(monkeypatch):
         assert f"  - {said}" in text, text
     assert "Last run in the app: Max von Mises 12 MPa" in text, text
     assert "Material: steel_1018" in text, text
+
+
+def test_describe_results_gives_a_coarse_mesh_no_safety_factor(monkeypatch):
+    """Linear elements read stress too low: say so, and give no factor, margin or pass."""
+    from services.mcp import gsl_tools
+    study = {"type": "fea_static", "name": "a", "mesh": "tet4", "n_dof": 300,
+             "material": {"name": "steel", "yield_mpa": 250.0},
+             "results": {"max_von_mises_mpa": 12.0, "max_disp_mm": 0.1,
+                         "draft": "Coarse mesh: not for a safety factor."}}
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [study]})
+    text = json.loads(gsl_tools._describe_results_text("doc", "a"))["text"]
+    assert "Coarse mesh: not for a safety factor." in text and "tet4 elements" in text, text
+    assert "Min factor of safety: not available" in text, text
+    assert "above yield" not in text, text
 
 
 def test_an_old_result_is_never_narrated_as_a_current_one(monkeypatch):

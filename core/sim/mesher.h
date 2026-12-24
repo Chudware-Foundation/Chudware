@@ -139,6 +139,9 @@ struct MeshOut {
   // element — so this is informational only, NOT a defect count. It is what
   // localizes a mechanism when one exists.
   int single_element_nodes = 0;
+  // Corners of the elements that share no face with their body but hang on it by three or
+  // more corners: held, yet nothing should be loaded or fixed there (sim/loose_elements.h).
+  std::vector<std::array<int, 4>> loose_tets;
   double dropped_volume_mm3 = 0.0;
 
   // Node-adjacency connected components over the elements (union-find over

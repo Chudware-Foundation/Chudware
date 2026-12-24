@@ -8,6 +8,7 @@ namespace chudware::sim {
 struct FeaBucklingResult {
     std::vector<double> load_factors;
     std::vector<double> mode_shapes;
+    std::vector<double> reference_displacement;  // at the reference load, three per node
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;

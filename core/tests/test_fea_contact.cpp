@@ -1884,16 +1884,33 @@ struct ContactTrial {
 };
 
 ContactTrial push_on(const Mesh& m, const std::vector<int>& fixed,
-                     const std::vector<double>& forces, const ContactCandidateOptions& options) {
-    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+                     const std::vector<double>& forces, const ContactCandidateOptions& options,
+                     int max_iterations = 100, int nodes_per_elem = 4,
+                     double sideways = FeaContactOptions{}.tangential_stabilization) {
+    const auto found = fea_contact_candidates(m.points, m.tets, nodes_per_elem, kE, options);
     REQUIRE(found.error.empty());
     REQUIRE_FALSE(found.springs.empty());
     FeaContactOptions solver;
-    solver.max_iterations = 100;
+    solver.max_iterations = max_iterations;
     solver.interface_h_mm = found.interface_h_mm;
+    solver.tangential_stabilization = sideways;
     ContactTrial t;
-    t.result = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed, forces, 4, {},
+    t.result = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed, forces, nodes_per_elem, {},
                                         found.springs, solver, t.report);
+    if (t.result.ok && t.report.converged) {
+        // Every pair that overlaps must push: a pair left out makes the others carry its share.
+        std::array<double, 3> pushes{};
+        double scale = 0.0;
+        for (const auto& s : found.springs) {
+            const double push = -s.k * (s.gap0_mm + opening_along_normal(s, t.result.displacement));
+            if (push <= 0.0) continue;
+            scale += push;
+            for (std::size_t c = 0; c < 3; ++c) pushes[c] += push * s.normal[c];
+        }
+        for (const auto& g : t.report.groups)
+            for (std::size_t c = 0; c < 3; ++c) pushes[c] -= g.force_n[c];
+        CHECK(std::hypot(pushes[0], pushes[1], pushes[2]) <= 1e-3 * scale);
+    }
     return t;
 }
 
@@ -1910,6 +1927,49 @@ void pull(const Mesh& m, std::vector<double>& forces, const std::array<double, 3
     REQUIRE_FALSE(nodes.empty());
     for (std::size_t n : nodes)
         for (std::size_t c = 0; c < 3; ++c) forces[n * 3 + c] += force[c] / nodes.size();
+}
+
+// The round surfaces themselves: the facets' own normals miss the axis.
+struct RoundPinProbe : chudware::sim::ContactGapProbe {
+    double r_pin, r_bore;
+    RoundPinProbe(double pin, double bore) : r_pin(pin), r_bore(bore) {}
+    bool pair_gap_mm(int, const double*, int, const double*, double& gap) const override {
+        gap = r_bore - r_pin;
+        return true;
+    }
+    bool push_line(int, const double* p, int, const double*, const double* toward,
+                   std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+        const double r = std::hypot(p[0], p[1]);
+        const double way = p[0] * toward[0] + p[1] * toward[1] > 0.0 ? 1.0 : -1.0;
+        at = {p[0] / r * r_pin, p[1] / r * r_pin, p[2]};
+        direction = {way * p[0] / r, way * p[1] / r, 0.0};
+        return true;
+    }
+};
+
+// The same tubes around z with nodes in the middle of every edge, on the round surfaces.
+Mesh quadratic_tubes(const Mesh& m) {
+    Mesh out;
+    out.points = m.points;
+    std::map<std::pair<int, int>, int> middles;
+    constexpr int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    for (std::size_t e = 0; e < m.tets.size(); e += 4) {
+        for (int v = 0; v < 4; ++v) out.tets.push_back(m.tets[e + v]);
+        for (const auto& edge : edges) {
+            const int a = m.tets[e + edge[0]], b = m.tets[e + edge[1]];
+            const auto [at, added] = middles.try_emplace(
+                std::minmax(a, b), static_cast<int>(out.points.size() / 3));
+            if (added) {
+                const double *p = &m.points[a * 3], *q = &m.points[b * 3];
+                const double x = p[0] + q[0], y = p[1] + q[1];
+                const double r = 0.5 * (std::hypot(p[0], p[1]) + std::hypot(q[0], q[1]));
+                for (double c : {x / std::hypot(x, y) * r, y / std::hypot(x, y) * r, 0.5 * (p[2] + q[2])})
+                    out.points.push_back(c);
+            }
+            out.tets.push_back(at->second);
+        }
+    }
+    return out;
 }
 
 constexpr const char* kTipsWords = "tips over or slides away";
@@ -1962,27 +2022,13 @@ TEST_CASE("contact: a ring turns on its pin unless the load passes through the p
     std::vector<int> fixed;
     for (int i = 0; i < pin; ++i)
         if (std::hypot(m.points[i * 3], m.points[i * 3 + 1]) < 3.01) fixed.push_back(i);
-    // The round surfaces themselves: the facets' own normals miss the axis.
-    struct Probe : chudware::sim::ContactGapProbe {
-        bool pair_gap_mm(int, const double*, int, const double*, double& gap) const override {
-            gap = r_bore - r_pin;
-            return true;
-        }
-        bool push_line(int, const double* p, int, const double*, const double* toward,
-                       std::array<double, 3>& at, std::array<double, 3>& direction) const override {
-            const double r = std::hypot(p[0], p[1]);
-            const double way = p[0] * toward[0] + p[1] * toward[1] > 0.0 ? 1.0 : -1.0;
-            at = {p[0] / r * r_pin, p[1] / r * r_pin, p[2]};
-            direction = {way * p[0] / r, way * p[1] / r, 0.0};
-            return true;
-        }
-    } probe;
+    const RoundPinProbe probe{r_pin, r_bore};
     ContactCandidateOptions options;
     options.max_gap_mm = 0.3;
     options.gap_probe = &probe;
     options.closed_fit = true;
     // 1000 N along +y on the whole ring, moved sideways by a couple.
-    const auto run = [&](double lever) {
+    const auto run = [&](double lever, double along = 0.0, int max_iterations = 100) {
         std::vector<double> forces(m.points.size(), 0.0);
         double square = 0.0;
         const int count = static_cast<int>(m.points.size() / 3) - pin;
@@ -1991,12 +2037,86 @@ TEST_CASE("contact: a ring turns on its pin unless the load passes through the p
         for (int i = pin; i < pin + count; ++i) {
             forces[i * 3] = -1000.0 * lever * m.points[i * 3 + 1] / square;
             forces[i * 3 + 1] = 1000.0 / count + 1000.0 * lever * m.points[i * 3] / square;
+            forces[i * 3 + 2] = along / count;
         }
-        return push_on(m, fixed, forces, options);
+        return push_on(m, fixed, forces, options, max_iterations);
     };
     const auto held = run(0.0);
     CHECK_MESSAGE(held.result.ok, held.result.error);
     for (double lever : {1.0, 9.0}) CHECK(run(lever).refused(kTipsWords));
+
+    // The ring crosses the open clearance and stops. A trace of turning or sliding load, which
+    // nothing resists, must not show as movement, only as free motion.
+    options.closed_fit = false;
+    const auto moved = [](const ContactTrial& t) {
+        return *std::max_element(t.result.disp_magnitude.begin(), t.result.disp_magnitude.end());
+    };
+    const auto seated = run(0.0);
+    REQUIRE_MESSAGE(seated.result.ok, seated.result.error);
+    CHECK(moved(seated) == doctest::Approx(r_bore - r_pin).epsilon(0.25));
+    for (const auto& t : {run(0.05), run(0.0, 2.0)}) {
+        REQUIRE_MESSAGE(t.result.ok, t.result.error);
+        CHECK(moved(t) == doctest::Approx(moved(seated)).epsilon(0.02));
+        CHECK(t.report.free_motion_mm > 0.2 * moved(seated));
+    }
+    // Cut the first search short: the second method must find the same state.
+    const auto second = run(0.0, 0.0, 1);
+    REQUIRE_MESSAGE(second.report.converged, second.result.error);
+    CHECK(second.report.second_method);
+    CHECK(moved(second) == doctest::Approx(moved(seated)).epsilon(1e-3));
+    REQUIRE(second.report.groups.size() == 1);
+    // A pair that only just touches may count as open or closed.
+    CHECK(std::abs(second.report.active_pairs - seated.report.active_pairs) <= 1);
+    CHECK(second.report.groups[0].contact_force_n ==
+          doctest::Approx(seated.report.groups[0].contact_force_n).epsilon(1e-3));
+}
+
+TEST_CASE("contact: the made-up sideways stiffness does not move the stress of a quadratic pin") {
+    constexpr double r_pin = 6.35, r_bore = 6.4;
+    Mesh linear;
+    add_tube(linear, 2, 24, 3, 3.0, r_pin, 0, 9, 0, 0);
+    const int linear_pin = static_cast<int>(linear.points.size() / 3);
+    add_tube(linear, 3, 31, 4, r_bore, 16.0, 0, 9, 0, 0);
+    const Mesh m = quadratic_tubes(linear);
+    const int nodes = static_cast<int>(m.points.size() / 3);
+    std::vector<int> fixed;
+    std::vector<char> on_ring(static_cast<std::size_t>(nodes), 0);
+    for (std::size_t e = 0; e < m.tets.size(); e += 10)
+        if (m.tets[e] >= linear_pin)
+            for (std::size_t v = 0; v < 10; ++v) on_ring[static_cast<std::size_t>(m.tets[e + v])] = 1;
+    for (int i = 0; i < nodes; ++i)
+        if (!on_ring[i] && std::hypot(m.points[i * 3], m.points[i * 3 + 1]) < 3.01) fixed.push_back(i);
+    const RoundPinProbe probe{r_pin, r_bore};
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.3;
+    options.gap_probe = &probe;
+    // Pulled through the axis at 7 degrees, between the nodes of both surfaces.
+    std::vector<double> forces(m.points.size(), 0.0);
+    const double ring_nodes = static_cast<double>(std::count(on_ring.begin(), on_ring.end(), char{1}));
+    double x_mean = 0.0, y_mean = 0.0;
+    for (int i = 0; i < nodes; ++i)
+        if (on_ring[i]) {
+            x_mean += m.points[i * 3] / ring_nodes;
+            y_mean += m.points[i * 3 + 1] / ring_nodes;
+        }
+    REQUIRE(std::hypot(x_mean, y_mean) < 1e-9);
+    for (int i = 0; i < nodes; ++i)
+        if (on_ring[i]) {
+            forces[i * 3] = 1000.0 * std::cos(0.122) / ring_nodes;
+            forces[i * 3 + 1] = 1000.0 * std::sin(0.122) / ring_nodes;
+        }
+    std::vector<double> peak, moved;
+    for (double sideways : {1e-4, 1e-5, 1e-6}) {
+        const auto t = push_on(m, fixed, forces, options, 100, 10, sideways);
+        REQUIRE_MESSAGE(t.result.ok, sideways << ": " << t.result.error);
+        peak.push_back(t.result.max_von_mises_raw_mpa);
+        moved.push_back(*std::max_element(t.result.disp_magnitude.begin(), t.result.disp_magnitude.end()));
+    }
+    INFO("peaks " << peak[0] << " " << peak[1] << " " << peak[2] << ", movements " << moved[0] << " "
+                  << moved[1] << " " << moved[2]);
+    CHECK(peak[0] == doctest::Approx(peak[2]).epsilon(0.01));
+    CHECK(peak[1] == doctest::Approx(peak[2]).epsilon(0.002));
+    CHECK(moved[1] == doctest::Approx(moved[2]).epsilon(0.002));
 }
 
 TEST_CASE("contact: a shallow slot holds a lever until it must squeeze too hard") {

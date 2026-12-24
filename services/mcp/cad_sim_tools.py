@@ -14,6 +14,7 @@ import signal
 import time
 
 from . import sim_setup as _setup
+from services.sim import loose_elements, part_movement
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -2373,8 +2374,10 @@ def _collect_static(
             "doc_id": d,
             "error": "static solver reported success without a result summary.",
         }
-    # Contact on linear elements: summary.draft instead of a safety factor.
-    needed = ("max_von_mises_mpa", "max_disp_mm") + (() if summary.get("draft") else ("min_fos",))
+    # No safety factor: summary.fos_note says why, or summary.draft for linear elements.
+    not_valid = part_movement.not_valid(summary)
+    needed = ("max_von_mises_mpa", "max_disp_mm") + (
+        () if not_valid or summary.get("draft") else ("min_fos",))
     try:
         values = {k: _finite_float(summary.get(k), f"summary.{k}") for k in needed}
         counts = {
@@ -2501,7 +2504,9 @@ def _collect_static(
         out.update(advisor_record)
     # min_fos saturates at 15 (core/sim/fea_static.cpp clamp_fos) — say so, otherwise a cap
     # is read as a computed margin.
-    if values.get("min_fos", 0.0) >= _FOS_CAP:
+    if not_valid:
+        out["fos_note"] = not_valid
+    elif values.get("min_fos", 0.0) >= _FOS_CAP:
         out["fos_note"] = (
             f"min_fos is 15 or more: the solver's saturation cap is {_FOS_CAP:g}, so quote it as "
             '"15 or more", never as exactly 15.'
@@ -2827,12 +2832,25 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         if kf < 1.0:
             raise ValueError("kf must be >= 1")
         life = fa.fatigue_summarize(theories, se, sut, theory=theory, kf=kf)
+        if loose_elements.affected(raw["summary"], "theories"):
+            rest = raw["summary"]["loose_elements"]["elsewhere"]["theories"]
+            life["loose_elements"] = {
+                "note": "The stress behind this life and safety factor lies on or beside a loose "
+                "element of the mesh and may be false. `elsewhere` is the same for the rest of "
+                "the part.",
+                "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
+            }
     except ValueError as exc:
         return {
             "ok": False,
             "doc_id": d,
             "error": f"fatigue setup or post-processing failed: {exc}",
         }
+    if no_fos := part_movement.no_safety_factor(raw["summary"]):
+        for row in (life, *life["theories"].values()):
+            row.update(cycles=None, regime="not_valid", fos_endurance=None)
+        life.pop("loose_elements", None)
+        life["fos_note"] = no_fos
     life.update(
         {
             "ok": True,
@@ -2861,6 +2879,8 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "regime": life["regime"],
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
+                **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
+                **({"loose_elements": life["loose_elements"]} if "loose_elements" in life else {}),
             },
             **_solver_warnings(raw),
         },
@@ -3990,6 +4010,10 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
     row["max_von_mises_mpa"] = summary.get("max_von_mises_mpa")
     row["max_disp_mm"] = summary.get("max_disp_mm")
     row["min_fos"] = summary.get("min_fos")
+    if no_fos := part_movement.no_safety_factor(summary):
+        row["fos_note"] = no_fos
+    if summary.get("draft"):
+        row["draft"] = summary["draft"]
     if out.get("study_id"):
         row["study_id"] = out["study_id"]
     # The ladder row is what a released packet quotes, and max_von_mises_mpa is a
@@ -4001,6 +4025,7 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
                 "underresolved_wall", "resolution_caveat"):
         if key in summary:
             row[key] = summary.get(key)
+    row.update(loose_elements.marks(summary))
     if isinstance(out.get("mesh_quality"), dict):
         row["mesh_quality"] = out["mesh_quality"]
         delivered = out["mesh_quality"].get("char_len_mm")
@@ -4168,9 +4193,12 @@ def _convergence_envelope(
         None if failed or skipped or degenerate or implausible
         else _discretization_uncertainty(rows, monitor)
     )
+    # A value on a loose element belongs to that mesh, not to the part: it cannot settle.
+    loose_rows = [i for i, r in enumerate(rows) if loose_elements.affected(r, monitor)]
     converged = (
         not failed
         and not skipped
+        and not loose_rows
         and not degenerate
         and not implausible
         and len(rows) >= 2
@@ -4184,6 +4212,7 @@ def _convergence_envelope(
         trend = "stable_at_tolerance"
     elif (monitor in ("local_von_mises_mpa", "max_von_mises_mpa")
           and not failed and not skipped and not degenerate and not implausible
+          and not loose_rows
           and len(values) >= 3 and all(isinstance(v, (int, float)) for v in values)
           and all(b > a for a, b in zip(values, values[1:]))
           and isinstance(last_delta, (int, float)) and last_delta >= tol_pct):
@@ -4299,6 +4328,11 @@ def _convergence_envelope(
             f"{len(skipped)} of {len(rows)} convergence legs were skipped (rows "
             f"{skipped}); a partial ladder is NOT a convergence statement."
         )
+    if loose_rows:
+        out["loose_elements_note"] = (
+            f"{monitor} lies on loose elements of the mesh in rows {loose_rows}, so the ladder "
+            "says nothing about the part: compare loose_elements.elsewhere in each row, or use "
+            "sizes whose mesh has none.")
     if rows and rows[-1].get("study_id"):
         try:
             studies = cb.call("sim_study_list", {"doc_id": doc_id}).get("studies", [])
@@ -4971,6 +5005,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         15.0 cap, reported in "fos_note" — a capped value means "at least this", not
         "exactly this".
 
+        summary.loose_elements appears when a scalar lies on or beside mesh elements that
+        hang on the part by their corners only, where stress and movement can be false.
+        The scalar keeps its value and gets "<key>_note" beside it; loose_elements.elsewhere
+        has the same scalar for the rest of the part and elsewhere_at_mm its place. Quote
+        both, or solve with a smaller mesh_size_mm; never sign off a marked scalar alone.
+        A study whose fixtures all rest only on such elements, or a load that does, is refused.
+        When one of several picked faces does, the numbers stay but every min_fos is null, with the
+        face and the place in fos_note: give no safety factor and no verdict.
+
         summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress at an ideal fully
         fixed constraint is a discretization singularity, so the summary reduction
         skips every node within two element rings of a fixed node; the same mask sets
@@ -5011,7 +5054,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         A mesh whose components do not ALL reach a fixture is REFUSED, not solved: an
         island free to translate and rotate has no unique answer, and the equilibrium
         residual cannot see it (a mechanism carries no load, so the residual is tiny
-        BECAUSE the model is broken). When plausibility.flag is "implausible" the peak
+        BECAUSE the model is broken). A movement above ten times the part's own size is
+        refused (code part_not_held: no stress, with the place that moves most). Between one
+        and ten times, min_fos and its variants are null with the reason in fos_note: give no
+        margin, verdict or life from such a result. When plausibility.flag is "implausible" the peak
         displacement exceeded the part's own bounding-box diagonal — the small-strain
         assumption is broken, "warnings" says so at the top level, and the numbers are
         diagnostics rather than a deflection.
@@ -5330,6 +5376,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 )
             if isinstance(mesh_order, bool) or mesh_order not in (1, 2):
                 raise ValueError("mesh_order must be 1 (tet4) or 2 (tet10).")
+            if mesh_order == 1 and str(monitor).startswith("min_fos"):
+                raise ValueError("Linear elements (mesh_order 1) give no safety factor to "
+                                 "monitor. Use mesh_order 2.")
             key, ladder = _convergence_ladder(sizes_mm, fineness)
             # The floor is shared by the whole ladder, so it is checked against the
             # FINEST stated leg: a floor above any leg's own size would coarsen that leg.
@@ -7144,7 +7193,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interface_size_mm: Optional[float] = None,
         min_size_mm: Optional[float] = None,
         plasticity: Optional[dict] = None,
-        mesh_order: int = 1,
+        mesh_order: int = 2,
         doc_id: Optional[str] = None,
         vtu_path: Optional[str] = None,
         interfaces: Optional[dict] = None,
@@ -7288,10 +7337,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    peak plastic strain over 5 % raises a "warnings" entry: the mesh is
                    never updated, so past that the patch the solve spread the load over
                    is not the patch the part has.
-        mesh_order : 1 = linear elements (default, fast): for trying out the setup only. They
-                   read contact stress far too low (about half beside a 24 mm pin), so the
-                   reply has summary.draft and no safety factor. 2 = quadratic elements: use
-                   these before judging a part. They take minutes; keep calling wait_job.
+        mesh_order : 2 = quadratic elements (default). 1 = linear elements, fast: for trying
+                   out the setup only. They read stress far too low (about half beside a
+                   24 mm pin), so the reply has summary.draft and no safety factor.
+                   Quadratic contact takes minutes, on a slow computer 10 to 20. Tell the
+                   user, then keep calling wait_job: progress counts the contact steps
+                   (phase solve.contact). Do not cancel it to try linear elements instead.
         vtu_path : optional .vtu path for the solved fields, as for
                    run_fea_static (displacement, von_mises and the summary_node mask).
 
@@ -7369,12 +7420,19 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            interface_size_mm, penalty_scale, penalty_stiffness_n_per_mm, max_iterations,
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
+           second_method, free_motion_mm,
            resolution:{...}, held_by_contact_only:[component ids held ONLY by contact],
            contact_carries_load, load_path:{applied_n, carried_n, fraction,
            unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
               max_contact_pressure_mpa, max_penetration_mm}]}
+        contact.free_motion_mm is how far a part can still slide or turn without straining
+        anything (a pin spinning in its bore, a plate swinging on its pin). It is left out of
+        the movement shown, and a free_motion warning gives its size when it matters: fix or
+        bolt the part if it must not move. contact.second_method is true when the usual search
+        for the touching points circled or left some out, and an energy method found them;
+        the result is as good as any other.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
         0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
         its hole), a contact_edge_peak warning says the peak

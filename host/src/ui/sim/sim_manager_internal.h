@@ -87,6 +87,14 @@ inline bool isFlowFamily(StudyType t) {
   return t == StudyType::Flow || t == StudyType::Thermal;
 }
 
+// A fatigue life and a buckling load are verdicts, and linear elements put both on the unsafe side:
+// the solver refuses them.
+inline bool needsQuadratic(StudyType t) {
+  return t == StudyType::Fatigue || t == StudyType::Buckling;
+}
+inline constexpr const char *kNeedsQuadratic =
+    "This study is set to linear elements, which are too inaccurate for it. Switch to quadratic "
+    "elements.";
 inline bool supportsLearnedAdvisor(StudyType t) {
   return t == StudyType::Static || t == StudyType::Modal ||
          t == StudyType::ThermalFea || t == StudyType::Buckling;
@@ -407,7 +415,7 @@ inline bool applyPartMaterial(AppState &st, Study &s, const std::string &key) {
 // ---------------------------------------------------------------- result
 // fields
 
-// Why the result of a static study carries no safety factor (contact on linear elements), or "".
+// Why the result of a static study carries no safety factor (linear elements), or "".
 inline std::string draftNote(const Study &s) {
   if (s.type != StudyType::Static || !s.resultSummary.is_object()) return {};
   const auto it = s.resultSummary.find("draft");
@@ -1496,6 +1504,10 @@ inline bool studyReady(const Study &s, std::string &blocker) {
         (s.meshTargetMm > 0.0f && s.meshMinMm > s.meshTargetMm) ||
         (s.meshOrder != 1 && s.meshOrder != 2)) {
       blocker = "Fix the mesh sizes: minimum exceeds target.";
+      return false;
+    }
+    if (needsQuadratic(s.type) && s.meshOrder == 1) {
+      blocker = kNeedsQuadratic;
       return false;
     }
   }

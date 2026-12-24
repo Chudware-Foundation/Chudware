@@ -447,6 +447,9 @@ def _write_evidence(st: dict, raw: Optional[dict], state: str) -> dict:
     return evidence
 
 
+_NO_STRESS = ("thermal", "flow", "cht")
+
+
 def _collect(st: dict, raw: Optional[dict], state: str) -> dict:
     meta = st.get("meta") or {}
     job_id = st.get("job_id")
@@ -470,6 +473,9 @@ def _collect(st: dict, raw: Optional[dict], state: str) -> dict:
            "artifact_dir": run_dir, "paths": list(evidence["paths"]), "result": compact}
     if compact.get("simulations"):
         out["simulations"] = topo.simulations_digest(compact)
+    if state == simjobs.DONE and (meta.get("settings") or {}).get("physics") not in _NO_STRESS:
+        notes.append("Check the final part with run_fea_static: topology optimization uses linear "
+                     "elements, which read stress and movement too low.")
     if state == simjobs.DONE and "print_handoff" in compact:
         out["print_handoff"] = compact["print_handoff"]
     if state != simjobs.DONE:

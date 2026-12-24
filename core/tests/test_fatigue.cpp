@@ -95,27 +95,31 @@ Tet10Box make_tet10_box(int nx, int ny, int nz,
     }
     return mesh;
 }
-// 1x1x1 cube as 8 corner nodes + 6 tets (standard decomposition), fixed face z=0,
+// 1x1x1 cube of 6 quadratic tets, fixed face z=0,
 // a +z force on the top face. Inline mesh => no STEP path => no overlay packaging.
+// Every node of the cube's face at height z, mid-side nodes included.
+json cube_face(double z) {
+    json points = json::array();
+    for (double x : {0.0, 0.5, 1.0})
+        for (double y : {0.0, 0.5, 1.0}) points.push_back({x, y, z});
+    return {{"points", points}, {"tol_mm", 0.01}};
+}
 json cube_study(const json& fatigue) {
     json study;
     // Inline mesh: fea_run_static's resolve_mesh expects FLAT points (n*3) and FLAT
     // tets (m*4), not nested per-node/per-elem arrays.
-    study["points"] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
-                       0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
-    // Freudenthal 6-tet subdivision about the 0-6 body diagonal (gap/overlap-free).
-    study["tets"] = {0, 1, 2, 6, 0, 2, 3, 6, 0, 3, 7, 6,
-                     0, 7, 4, 6, 0, 4, 5, 6, 0, 5, 1, 6};
+    const Tet10Box cube = make_tet10_box(1, 1, 1, 1.0, 1.0, 1.0);
+    study["points"] = cube.points;
+    study["tets"] = cube.tets;
+    study["nodes_per_elem"] = 10;
     study["material"] = {
         {"E_mpa", 200000.0}, {"nu", 0.29}, {"yield_mpa", 370.0},
         {"ultimate_mpa", 440.0}, {"endurance_mpa", 220.0}};
-    // Fix the four bottom (z=0) nodes; pull the four top (z=1) nodes in +z.
-    study["fixtures"] = {{{"points", {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}}},
-                          {"tol_mm", 0.01}}};
+    // Fix the bottom face (z=0); pull the top face (z=1) in +z.
+    study["fixtures"] = json::array({cube_face(0.0)});
     study["loads"] = {{{"type", "force"},
                        {"vector", {0.0, 0.0, 50000.0}},
-                       {"faces", {{"points", {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
-                                  {"tol_mm", 0.01}}}}};
+                       {"faces", cube_face(1.0)}}};
     if (!fatigue.is_null()) study["fatigue"] = fatigue;
     return study;
 }
@@ -342,7 +346,8 @@ TEST_CASE("static pressure reports the actual loaded patch independently of equi
     auto& faces = study["loads"][1]["faces"];
 
     SUBCASE("one of two triangles is missed but the solver still balances") {
-        faces["points"].erase(3);
+        // The corner (0, 1) and the middles of its two edges.
+        for (int i : {5, 2, 1}) faces["points"].erase(i);
         const auto out = fea_run_static(study);
         REQUIRE_MESSAGE(out.value("ok", false), out.dump());
         const auto& checks = out.at("mesh_quality").at("pressure_area");
@@ -537,8 +542,7 @@ TEST_CASE("the same cycle scores the same whichever way the load is written") {
         study["material"]["nu"] = 0.0;
         study["loads"] = {{{"type", "pressure"},
                            {"magnitude", -force},
-                           {"faces", {{"points", {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
-                                      {"tol_mm", 0.01}}}}};
+                           {"faces", cube_face(1.0)}}};
         const json out = fea_run_fatigue(study);
         REQUIRE_MESSAGE(out.value("ok", false), out.dump());
         return out;

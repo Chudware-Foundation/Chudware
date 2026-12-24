@@ -78,6 +78,8 @@
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
+#include "sim/loose_elements.h"
+#include "sim/part_movement.h"
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
 #include "sim/sim_cache.h"
@@ -200,6 +202,7 @@ struct MeshQualityFacts {
     // the counts ride with every mesh: repaired is what the mesher dissolved,
     // remaining is what it could not, and remaining > 0 is a refusal.
     int lonely_nodes_repaired = 0;
+    chudware::sim::LooseTets loose_tets;
     int lonely_nodes_remaining = 0;
     int hanging_elems_dropped = 0;
     // Thinnest wall in element sizes (mesher.h MeshOut). 0 = unavailable.
@@ -391,6 +394,29 @@ void warn_mesh_shape(json& out, const MeshQualityFacts& quality, bool thermal = 
         out["mesh_quality"]["shape"]["warning"] = text;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
     out["warnings"].push_back(text);
+}
+
+// What the loose elements of the mesh (sim/loose_elements.h) mean for this study: what is
+// fixed or loaded there, and which headline values of `out["summary"]` come from there.
+void warn_loose_elements(json& out, const MeshQualityFacts& quality,
+                         const std::vector<double>& points, const std::vector<int>& tets,
+                         int nodes_per_elem, const std::vector<std::string>& selections,
+                         const std::vector<chudware::sim::SummaryExtreme>& extremes = {}) {
+    if (quality.loose_tets.empty()) return;
+    if (out.contains("mesh_quality"))
+        out["mesh_quality"]["loose_elements"] =
+            chudware::sim::loose_elements_json(quality.loose_tets, points);
+    std::vector<std::string> texts = selections;
+    if (!extremes.empty() && out.contains("summary")) {
+        const std::string text = chudware::sim::mark_loose_extremes(
+            out["summary"],
+            chudware::sim::loose_zone(quality.loose_tets, tets, nodes_per_elem, points.size() / 3),
+            points, extremes);
+        if (!text.empty()) texts.insert(texts.begin(), text);
+    }
+    if (texts.empty()) return;
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    for (const std::string& text : texts) out["warnings"].push_back(text);
 }
 
 std::string utc_now_iso8601() {
@@ -1044,6 +1070,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
         // repaired, so a hanging fragment becomes a refusal naming it rather than
         // an edit to a mesh someone else owns.
         quality.lonely_nodes_remaining = detail::count_lonely_nodes(probe);
+        quality.loose_tets = std::move(probe.loose_tets);
         if (quality.lonely_nodes_remaining < 0) {
           err = probe.error;
           return false;
@@ -1258,6 +1285,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.governor = mesh_governor_json(*mesh);
     quality.lonely_nodes_repaired = mesh->lonely_nodes_repaired;
     quality.lonely_nodes_remaining = mesh->lonely_nodes_remaining;
+    quality.loose_tets = mesh->loose_tets;
     quality.hanging_elems_dropped = mesh->hanging_elems_dropped;
     quality.bodies = mesh->bodies;
     quality.fused_groups = mesh->fused_groups;
@@ -1801,10 +1829,14 @@ void add_midside_face_nodes(const std::vector<int>& tets, int nodes_per_elem,
 
 }  // namespace
 
+int mesh_order_of(const json& study) {
+    return study.value("mesh_order", study.value("order", 2));
+}
+
 MeshOptions mesh_options_from_study(const json& study) {
     MeshOptions options;
     options.fineness = study.value("fineness", 0.5);
-    options.order = study.value("mesh_order", study.value("order", 1));
+    options.order = mesh_order_of(study);
     options.target_size_mm = study.value("target_size_mm", 0.0);
     options.min_size_mm = study.value("min_size_mm", 0.0);
     options.max_size_mm = study.value("max_size_mm", 0.0);
@@ -2888,6 +2920,43 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
     return nullptr;
 }
 
+constexpr const char* kSafetyFactorKeys[] = {"min_fos", "min_fos_raw", "min_fos_tresca",
+                                             "min_fos_rankine"};
+
+// The stress says nothing about strength, for the given reason.
+void withhold_safety_factor(json& out, const std::string& why) {
+    json& summary = out["summary"];
+    for (const char* key : kSafetyFactorKeys)
+        if (summary.contains(key)) summary[key] = nullptr;
+    summary["fos_note"] = why;
+    for (const char* key : {"factor_of_safety", "element_factor_of_safety", "low_fos_regions"})
+        out.erase(key);
+    if (out.contains("hot_spots"))
+        for (json& spot : out["hot_spots"]) spot.erase("factor_of_safety");
+    if (out["material"].contains("body_summary"))
+        for (json& body : out["material"]["body_summary"])
+            if (body.contains("min_fos")) body["min_fos"] = nullptr;
+    if (out.contains("bolts") && out["bolts"].is_object() && out["bolts"].value("verdict", "") != "fail") {
+        out["bolts"]["verdict"] = "not_valid";
+        out["bolts"]["headline"] = why + ".";
+    }
+}
+
+chudware::sim::LooseSelections loose_selections(const json& study,
+                                                const chudware::sim::LooseTets& loose,
+                                                const std::vector<double>& points,
+                                                const std::vector<int>& tets,
+                                                int nodes_per_elem) {
+    return chudware::sim::check_loose_selections(
+        study, loose, points, tets, nodes_per_elem, [&](const json& faces) -> std::vector<int> {
+            try {
+                return boundary_faceset_membership(faces, points, tets, nodes_per_elem);
+            } catch (const std::exception&) {
+                return {};  // a malformed selection is named by the study's own check
+            }
+        });
+}
+
 json validate_mechanical_boundary_conditions(const json& study) {
     static const std::string kContext = "fea_static";
     static const json kAbsent;
@@ -3284,7 +3353,7 @@ json cad_contact_preflight(const json& study) {
         packet["n_elems"] = 0;
         packet["n_nodes"] = 0;
         packet["mesh_quality"] = detail::mesh_quality_json({}, 0, 0,
-            study.value("mesh_order", study.value("order", 1)) == 2 ? 10 : 4);
+            mesh_order_of(study) == 2 ? 10 : 4);
         packet["provenance"] = detail::provenance_json("chudware/fea_contact_preflight");
         packet["provenance"]["governor"] = {
             {"mode", "not_started"}, {"estimated_elems", 0}, {"estimate_gb", 0},
@@ -3717,18 +3786,18 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
 
 }  // namespace
 
-// Linear tetrahedra read contact stress far too low (half, beside a 12 mm radius pin), so such a
-// result carries no safety factor. docs/simulation/SOLVER_VERIFICATION.md has the cases.
-constexpr const char* kLinearContactDraft =
+// Linear tetrahedra read stress far too low (by a third in a bent square bar, by half beside a
+// 12 mm radius pin), so such a result carries no safety factor.
+// docs/simulation/SOLVER_VERIFICATION.md has the cases.
+constexpr const char* kLinearDraft =
     "Coarse mesh: use it to try out the setup, not for a safety factor. Linear elements read "
-    "contact stress far too low. Set Element order to Quadratic and solve again.";
+    "stress far too low. Set Element order to Quadratic and solve again.";
 
-static void mark_linear_contact(nlohmann::json& out) {
+static void mark_linear_draft(nlohmann::json& out) {
     using nlohmann::json;
     json& summary = out["summary"];
-    summary["draft"] = kLinearContactDraft;
-    for (const char* key : {"min_fos", "min_fos_raw", "min_fos_tresca", "min_fos_rankine"})
-        summary.erase(key);
+    summary["draft"] = kLinearDraft;
+    for (const char* key : kSafetyFactorKeys) summary.erase(key);
     for (const char* list : {"reduction_masked_keys", "reduction_unmasked_keys"}) {
         if (!summary.contains(list)) continue;
         json kept = json::array();
@@ -3744,10 +3813,10 @@ static void mark_linear_contact(nlohmann::json& out) {
         for (auto& body : out["material"]["body_summary"]) body.erase("min_fos");
     if (out.contains("bolts") && out["bolts"].is_object() && out["bolts"]["verdict"] == "pass") {
         out["bolts"]["verdict"] = "draft";
-        out["bolts"]["headline"] = kLinearContactDraft;
+        out["bolts"]["headline"] = kLinearDraft;
     }
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
-    out["warnings"].insert(out["warnings"].begin(), kLinearContactDraft);
+    out["warnings"].insert(out["warnings"].begin(), kLinearDraft);
 }
 
 static nlohmann::json fea_run_static_impl(
@@ -4027,6 +4096,11 @@ static nlohmann::json fea_run_static_impl(
     // Label + resolved nodes per load selector, in study order. Only populated
     // while `contact_declared`.
     std::vector<std::pair<std::string, std::vector<int>>> load_selections;
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_static: " + loose_at.refusal}};
+
     // ── Force vector (replicate run_static's load loop EXACTLY) ──────────────
     std::vector<double> nodal_forces;
     PressureReport pressure_report;
@@ -5349,6 +5423,8 @@ static nlohmann::json fea_run_static_impl(
                      {"contact_pressure_reliable", contact_resolution.pressure_reliable},
                      {"resolution", contact_resolution_json(contact_resolution)},
                      {"held_by_contact_only", held_by_contact_only},
+                     {"free_motion_mm", round_nd(contact_report.free_motion_mm, 6)},
+                     {"second_method", contact_report.second_method},
                      {"contact_carries_load", contact_resolution.contact_carries_load},
                      // The load path, as three numbers a reader can check: what was
                      // applied to the bodies this interface is the only support for,
@@ -5499,6 +5575,9 @@ static nlohmann::json fea_run_static_impl(
         if (!contact_resolution.load_path_note.empty())
             notes.push_back("contact load path: " + contact_resolution.load_path_note);
     }
+    if (contact_report.second_method)
+        notes.push_back("contact: the usual search for the touching points did not find them all, so a "
+                        "second method that steps down the energy found the answer");
     // The plastic block is EVIDENCE on the same terms the contact block is: a
     // collapse refusal is only actionable WITH the load fraction it reached and how
     // far the material got, so it rides on the refusal too.
@@ -5597,10 +5676,8 @@ static nlohmann::json fea_run_static_impl(
     if (nodes_per_elem == 10) notes.push_back("second-order (tet10) elements");
     if (nodes_per_elem == 4)
         notes.push_back(
-            "Linear tetrahedra (tet4) have constant element stress. Nodal averaging "
-            "can understate peaks at holes, fillets and notches even when displacement "
-            "has converged. Check local stress across mesh refinements and compare "
-            "with quadratic elements (tet10) before using the peak or safety factor.");
+            "Linear tetrahedra (tet4) have constant element stress and bend too stiffly. "
+            "Refining helps slowly; solve with quadratic elements (tet10) instead.");
     if (nodes_per_elem == 4 && nu >= 0.45)
         notes.push_back(
             "Linear tetrahedra lock in nearly incompressible material (Poisson ratio 0.45 "
@@ -5632,6 +5709,15 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(r.max_von_mises_raw_mpa) +
             " MPa (summary.max_von_mises_raw_mpa). The full nodal field and the "
             "summary_node mask that selects it ride in the result and in any .vtu");
+    const PartMovement movement = part_movement(points, r.displacement);
+    if (movement.not_held()) {
+        json refused = movement.refusal("fea_static");
+        refused["provenance"] = detail::provenance_json("chudware/fea_static");
+        if (contact_enabled || interfaces_enabled) refused["contact"] = contact_json();
+        return refused;
+    }
+    const bool gives_factor = !movement.no_margin() && loose_at.no_verdict.empty() &&
+                              nodes_per_elem != 4;
     // A ratio this large is no longer a boundary-layer detail: the number the packet
     // reports and the number the field shows are different design conclusions, so it
     // gets plain words, a location, and the fixture's own name. The threshold is a
@@ -5679,9 +5765,10 @@ static nlohmann::json fea_run_static_impl(
             "fixture face IS the feature you are designing — a bolt hole, a bearing seat, "
             "a keyway — then the peak you care about is the excluded one: use "
             "summary.max_von_mises_raw_mpa (" +
-            std::to_string(r.max_von_mises_raw_mpa) + " MPa) and summary.min_fos_raw (" +
-            std::to_string(r.min_fos_raw) +
-            "), state that it is mesh-sensitive, and do not quote summary.min_fos as the "
+            std::to_string(r.max_von_mises_raw_mpa) + " MPa)" +
+            (gives_factor ? " and summary.min_fos_raw (" + std::to_string(r.min_fos_raw) + ")"
+                          : std::string()) +
+            ", state that it is mesh-sensitive, and do not quote summary.min_fos as the "
             "margin at the fixture.";
         notes.push_back(excluded_peak_warning);
     }
@@ -5906,6 +5993,18 @@ static nlohmann::json fea_run_static_impl(
                 "tipping_unchecked: the contact is too large for the check that its pushes can "
                 "balance the load. Check by hand that no part tips over or slides away");
         }
+        const double shown = out["summary"].value("max_disp_mm", 0.0);
+        if (contact_report.free_motion_mm > 0.05 * shown && contact_report.free_motion_mm > 1e-4) {
+            char text[400];
+            std::snprintf(text, sizeof(text),
+                "free_motion: a part can still slide or turn where it touches, and nothing in this "
+                "study says how far. %.3g mm of such motion was left out of the movement shown. The "
+                "stresses don't depend on it. Fix or bolt the part if it must not move",
+                contact_report.free_motion_mm);
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(text);
+        }
         // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
         // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
         // from 435 up both agreed with finer meshes within 4 %.
@@ -5966,6 +6065,50 @@ static nlohmann::json fea_run_static_impl(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
+    if (!mesh_quality.loose_tets.empty()) {
+        const auto n = static_cast<std::size_t>(r.n_nodes);
+        std::vector<double> tresca(n), rankine(n), fos(n, 15.0), fos_tresca(n), fos_rankine(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double own_yield =
+                per_body_material
+                    ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa
+                    : yield_mpa;
+            tresca[i] = r.principal1[i] - r.principal3[i];
+            rankine[i] = std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]));
+            fos_tresca[i] = clamp_fos(own_yield, tresca[i]);
+            fos_rankine[i] = clamp_fos(own_yield, rankine[i]);
+        }
+        if (r.factor_of_safety.size() == n) {
+            fos = r.factor_of_safety;
+        } else {
+            for (std::size_t k = 0; k < tets.size(); ++k) {
+                double& at = fos[static_cast<std::size_t>(tets[k])];
+                at = std::min(at, r.element_factor_of_safety[k / static_cast<std::size_t>(nodes_per_elem)]);
+            }
+        }
+        const auto zone = chudware::sim::loose_zone(mesh_quality.loose_tets, tets, nodes_per_elem, n);
+        for (const char* list : {"hot_spots", "low_fos_regions"})
+            if (out.contains(list))
+                for (json& spot : out[list])
+                    if (zone[spot["node"].get<std::size_t>()]) spot["on_loose_element"] = true;
+        const auto* counted = &r.summary_node;
+        std::vector<chudware::sim::SummaryExtreme> extremes = {
+            {"max_von_mises_mpa", &r.von_mises, true, counted},
+            {"max_disp_mm", &r.disp_magnitude},
+            {"max_principal_mpa", &r.principal1, true, counted},
+            {"min_principal_mpa", &r.principal3, false, counted},
+            {"max_shear_mpa", &r.max_shear, true, counted},
+            {"max_von_mises_raw_mpa", &r.von_mises},
+            {"max_tresca_mpa", &tresca},
+            {"max_abs_principal_mpa", &rankine}};
+        if (gives_factor)
+            extremes.insert(extremes.end(), {{"min_fos", &fos, false, counted},
+                                             {"min_fos_raw", &fos, false},
+                                             {"min_fos_tresca", &fos_tresca, false},
+                                             {"min_fos_rankine", &fos_rankine, false}});
+        detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                    loose_at.warnings, extremes);
+    }
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
         out["summary"]["resolution_caveat"] =
@@ -6018,80 +6161,70 @@ static nlohmann::json fea_run_static_impl(
             json summaries = json::object();
             std::vector<double> peaks(mesh_quality.bodies.size(), 0.0);
             std::vector<double> safety(mesh_quality.bodies.size(), 15.0);
+            std::vector<size_t> peak_element(mesh_quality.bodies.size(), 0);
             for (size_t e = 0; e < r.element_von_mises.size(); ++e) {
                 bool selected = false;
                 for (int j = 0; j < nodes_per_elem; ++j)
                     if (r.summary_node[tets[e * nodes_per_elem + j]] > 0) { selected = true; break; }
                 if (!selected) continue;
                 const size_t b = node_body_index(tets[e * nodes_per_elem]);
+                if (r.element_von_mises[e] > peaks[b]) peak_element[b] = e;
                 peaks[b] = std::max(peaks[b], r.element_von_mises[e]);
                 safety[b] = std::min(safety[b], r.element_factor_of_safety[e]);
             }
             for (size_t b = 0; b < mesh_quality.bodies.size(); ++b)
                 for (int ordinal : mesh_quality.bodies[b].source_ordinals)
                     summaries[std::to_string(ordinal)] = {{"max_von_mises_mpa", peaks[b]}, {"min_fos", safety[b]}};
+            const auto zone = chudware::sim::loose_zone(
+                mesh_quality.loose_tets, tets, nodes_per_elem, static_cast<size_t>(r.n_nodes));
+            for (size_t b = 0; b < mesh_quality.bodies.size() && !zone.empty(); ++b) {
+                const int* corner = &tets[peak_element[b] * nodes_per_elem];
+                if (std::all_of(corner, corner + 4, [&](int n) { return zone[n] != 0; }))
+                    for (int ordinal : mesh_quality.bodies[b].source_ordinals)
+                        summaries[std::to_string(ordinal)]["note"] =
+                            "Lies on or beside a loose element of the mesh and may be false.";
+            }
             out["material"]["body_summary"] = std::move(summaries);
         }
     }
 
     // ── Result plausibility: is this displacement even a small strain? ───────
-    // Linear-elastic FEA assumes displacements small against the part. A peak
-    // displacement past the whole bounding-box diagonal has left that regime, so
-    // the stiffness matrix it was computed with no longer describes the deformed
-    // body — the number is not a conservative estimate, it is meaningless. This
-    // does NOT refuse (a real 1.2x-diagonal deflection is worth diagnosing, and
-    // the fields are wanted for it), but it is stated where a reader cannot miss
-    // it, and the convergence ladder refuses to count such a leg.
-    {
-        double lo[3] = {0.0, 0.0, 0.0}, hi[3] = {0.0, 0.0, 0.0};
-        bool seeded = false;
-        for (std::size_t i = 0; i + 2 < points.size(); i += 3) {
-            if (!std::isfinite(points[i]) || !std::isfinite(points[i + 1]) ||
-                !std::isfinite(points[i + 2]))
-                continue;
-            for (int c = 0; c < 3; ++c) {
-                const double v = points[i + static_cast<std::size_t>(c)];
-                lo[c] = seeded ? std::min(lo[c], v) : v;
-                hi[c] = seeded ? std::max(hi[c], v) : v;
-            }
-            seeded = true;
-        }
-        double diag2 = 0.0;
-        for (int c = 0; c < 3; ++c) diag2 += (hi[c] - lo[c]) * (hi[c] - lo[c]);
-        const double bbox_diag = seeded ? std::sqrt(diag2) : 0.0;
-        const bool measurable = bbox_diag > 0.0 && std::isfinite(r.max_disp_mm);
-        const double ratio = measurable ? r.max_disp_mm / bbox_diag : 0.0;
-        const bool implausible = measurable && ratio > 1.0;
-        const bool unheld =
-            contact_resolution.unsupported.total > kWarnUnsupported.total ||
-            contact_resolution.unsupported.along_load > kWarnUnsupported.along_load;
-        out["plausibility"] =
-            json{{"max_disp_over_bbox_diag",
-                  measurable ? json(round_nd(ratio, 6)) : json(nullptr)},
-                 {"bbox_diag_mm", measurable ? json(round_nd(bbox_diag, 6))
-                                             : json(nullptr)},
-                 {"flag", implausible ? "implausible" : unheld ? "suspect" : "ok"}};
-        if (unheld) {
-            if (!out.contains("warnings") || !out["warnings"].is_array())
-                out["warnings"] = json::array();
-            out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
-        }
-        if (implausible) {
-            if (!out.contains("warnings") || !out["warnings"].is_array())
-                out["warnings"] = json::array();
-            out["warnings"].push_back(
-                "displacement_implausible: max displacement " +
-                 std::to_string(r.max_disp_mm) + " mm is " +
-                 std::to_string(ratio) +
-                 "x the model bounding-box diagonal (" +
-                 std::to_string(bbox_diag) +
-                 " mm), so the linear-elastic small-strain assumption this solve "
-                 "is built on is broken and the result is not a deflection. The "
-                 "usual cause is a mechanism in the mesh — a thin wall meshed one "
-                 "element thick, or a region held by too few fixture nodes. Refine "
-                 "(h <= wall thickness), check mesh_quality.thin_wall_ratio, and "
-                 "confirm the fixture faces resolved.");
-        }
+    // Between one and ten times the part's own size the fields stay, because a real large
+    // deflection is worth diagnosing, but no safety factor can be read from them
+    // (sim/part_movement.h). The convergence ladder does not count such a leg.
+    out["plausibility"] = movement.evidence();
+    if (contact_resolution.unsupported.total > kWarnUnsupported.total ||
+        contact_resolution.unsupported.along_load > kWarnUnsupported.along_load) {
+        if (!movement.no_margin()) out["plausibility"]["flag"] = "suspect";
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
+    }
+    if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
+    if (movement.no_margin()) {
+        withhold_safety_factor(out, "Not valid: the part moves more than its own size");
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back(
+            "displacement_implausible: max displacement " + std::to_string(r.max_disp_mm) +
+            " mm is " + std::to_string(movement.ratio) +
+            "x the model bounding-box diagonal (" + std::to_string(movement.diagonal_mm) +
+            " mm). The solve assumes small movements, so no safety factor is given and the "
+            "stress and movement are for finding the cause only. The usual causes are a load far "
+            "too large, wrong material units, a thin wall meshed one element thick, or a region "
+            "held by too few fixture nodes. Refine (h <= wall thickness), check "
+            "mesh_quality.thin_wall_ratio, and confirm the fixture faces resolved.");
+    } else if (movement.large()) {
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        char text[400];
+        std::snprintf(text, sizeof text,
+                      "large_movement: the part moves %.0f %% of its own size. The solve balances the "
+                      "forces on the part before it moves, which reads a slender bar about 1 %% off at "
+                      "10 %% and 20 %% off at 50 %%. A part in compression can be weaker than shown. "
+                      "Use a stiffer part, or check it with a large-movement calculation",
+                      100.0 * movement.ratio);
+        out["warnings"].push_back(text);
     }
     if (!pressure_report.patches.empty()) {
         out["mesh_quality"]["pressure_area"] = std::move(pressure_report.patches);
@@ -6130,7 +6263,7 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(plastic_report.plastic_fraction) +
             ") says how much of the part is involved.");
     }
-    if (contact_enabled && nodes_per_elem == 4) mark_linear_contact(out);
+    if (nodes_per_elem == 4) mark_linear_draft(out);
     {
         std::string vtu_path, vtu_error;
         if (!detail::write_result_vtu(study, points, tets, nodes_per_elem, out,
@@ -6355,6 +6488,11 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + loose_at.refusal}};
+
     // Fixtures -> fixed nodes (union, sorted unique). Modal ignores loads.
     std::vector<int> fixed_nodes;
     if (study.contains("fixtures") && study["fixtures"].is_array()) {
@@ -6517,6 +6655,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         mesh_quality, points.size() / 3,
         tets.size() / static_cast<std::size_t>(nodes_per_elem), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
+    detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem, loose_at.warnings);
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {
         std::string vtu_path, vtu_error;
@@ -6623,8 +6762,10 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                               mesh_type_used, mesh_note, mesh_advisor, mesh_quality, error))
                 return fail(job.cancelled() ? "fea_buckling: cancelled" : error);
         }
-        if (nodes_per_elem != 4 && nodes_per_elem != 10)
-            return fail("fea_buckling: only tet4 and tet10 meshes are supported");
+        if (nodes_per_elem != 10)
+            return fail("fea_buckling: linear elements read far too stiff, so a buckling load "
+                        "from them is not safe to use. Solve with quadratic elements "
+                        "(mesh_order 2).");
         if (points.size() % 3 != 0 ||
             points.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             tets.size() % static_cast<std::size_t>(nodes_per_elem) != 0 ||
@@ -6650,6 +6791,12 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 2 * chudware::governor::fea_peak_bytes(n_elems, nodes_per_elem, 3),
                 "buckling FEA solve", error))
             return fail(error);
+
+        const auto loose_at =
+            loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+        if (!loose_at.refusal.empty()) return fail("fea_buckling: " + loose_at.refusal);
+        detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                    loose_at.warnings);
 
         std::vector<std::string> notes;
         if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
@@ -6701,6 +6848,24 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                                       max_load_factor, job.token());
         }();
         if (!result.ok) return fail(result.error);
+        // The reference load may be any size, so judge the movement at the critical load.
+        PartMovement movement = part_movement(points, result.reference_displacement);
+        movement.largest_mm *= result.load_factors.front();
+        movement.ratio *= result.load_factors.front();
+        if (movement.no_margin()) {
+            // The load factor is the only number of this study, so without it there is no result.
+            json refused = movement.refusal("fea_buckling");
+            if (!movement.not_held()) {
+                refused["code"] = "movement_too_large";
+                refused["error"] = "fea_buckling: no load factor can be given. At the critical load "
+                                   "the part would already move " + movement.times() +
+                                   " times its own size, and the method assumes small movements.";
+            }
+            refused["reason"] = refused["error"];
+            refused["provenance"] = out["provenance"];
+            return refused;
+        }
+        out["plausibility"] = movement.evidence();
 
         // A directional SHAPE measure, not modal effective mass: each axis gets
         // its share of sum_i ||phi_i||^2, independent of eigenvector sign/scale.
@@ -6725,6 +6890,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             return fail("fea_buckling: critical resultant magnitude overflows");
         out["modes"] = std::move(modes);
         out["critical_load_factor"] = result.load_factors.front();
+        if (!loose_at.no_verdict.empty()) out["fos_note"] = loose_at.no_verdict;
         out["critical_load_n"] = critical_load_n;
         out["load_factors"] = std::move(result.load_factors);
         out["mode_shapes"] = std::move(result.mode_shapes);
@@ -7312,6 +7478,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     const double k_w_mk = k_input;
     const double k_cond = k_w_mk / 1000.0;
 
+    const auto loose_at =
+        loose_selections(study, mesh_quality.loose_tets, points, tets, nodes_per_elem);
+    if (!loose_at.refusal.empty())
+        return json{{"ok", false}, {"error", "fea_thermal: " + loose_at.refusal}};
+
     // ── Dirichlet fixed-temperature faces ──────────────────────────────────
     std::vector<int> fixed_nodes;
     std::vector<double> fixed_temps;
@@ -7731,6 +7902,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
         detail::warn_mesh_shape(out, mesh_quality, true);
+        detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                    loose_at.warnings,
+                                    {{"max_temp_c", &r.envelope_max},
+                                     {"min_temp_c", &r.envelope_min, false},
+                                     {"final_max_temp_c", &r.frames.back().temperature}});
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7810,6 +7986,9 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality, true);
+    detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
+                                loose_at.warnings,
+                                {{"max_temp_c", &r.temperature}, {"min_temp_c", &r.temperature, false}});
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";

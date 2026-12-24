@@ -625,7 +625,7 @@ bool admit(uint64_t estimate_bytes, const char* what, std::string& why) {
     std::snprintf(buf, sizeof buf,
                   "%s needs an estimated %.1f GB but this machine's budget is %.1f GB "
                   "(%.0f GB RAM, %.1f GB available; %s) — use a coarser mesh / fewer "
-                  "cells / first-order elements, or change the binding limit",
+                  "cells, or change the binding limit",
                   what && what[0] ? what : "this study", gb(estimate_bytes), gb(budget),
                   gb(m.total), gb(m.avail), binding_text(compute_budget(m)).c_str());
     why = buf;

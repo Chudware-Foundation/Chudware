@@ -1,0 +1,238 @@
+"""The whole chain against theory: CAD model, meshing, face picking, units, solve, reported number.
+
+``test_fea_verification.cpp`` checks the solver on meshes the test makes itself. It cannot see a
+fault in front of the solver or behind it. Here every case starts from a CAD part, goes through the
+same tool a user or the Copilot calls, on the default mesh, and compares the number that is shown.
+
+Symmetry planes hold the parts instead of clamps wherever possible: the exact stress at a clamp is
+infinite, so a peak there compares with nothing. References are closed forms, cited at each case.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from services.mcp import core_bridge as cb  # noqa: E402
+from services.mcp.cad_tools import register_cad_tools  # noqa: E402
+from services.mcp.test_fea_contact_live import _CaptureMCP  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not cb.available(),
+    reason="libchudware not staged; engine-backed MCP tools unavailable",
+)
+
+E, NU, RHO, YIELD = 200000.0, 0.3, 7.85, 250.0
+STEEL = {"name": "steel", "E_mpa": E, "nu": NU, "density_g_cm3": RHO, "yield_mpa": YIELD}
+
+
+@pytest.fixture(scope="module")
+def tools() -> dict:
+    mcp = _CaptureMCP()
+    register_cad_tools(mcp)
+    return mcp.tools
+
+
+def _box(name, size, corner, mode="new"):
+    """A box from its lowest corner."""
+    return {"op": "add_feature", "feature": {
+        "type": "box", "name": name, "mode": mode,
+        "at": [c + s / 2 for c, s in zip(corner, size)],
+        "params": dict(zip(("length", "width", "height"), size))}}
+
+
+def _rod(name, radius, height, z=0.0, mode="new"):
+    return {"op": "add_feature", "feature": {
+        "type": "cylinder", "name": name, "mode": mode, "at": [0, 0, z + height / 2],
+        "params": {"radius": radius, "height": height}}}
+
+
+def _part(tools, name, *ops) -> str:
+    doc = json.loads(tools["new_part"](name=name))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=list(ops)))
+    assert built.get("ok"), built
+    return doc
+
+
+def _quarter_tube(tools, name, inner, outer, height) -> str:
+    big = 4 * outer
+    return _part(tools, name, _rod("Tube", outer, height),
+                 _rod("Bore", inner, height + 2, z=-1, mode="cut"),
+                 _box("CutX", (big, 2 * big, big), (-big, -big, -big / 2), "cut"),
+                 _box("CutY", (2 * big, big, big), (-big, -big, -big / 2), "cut"))
+
+
+def _round_face(doc, radius) -> str:
+    """The stable id of the only cylindrical face with this radius."""
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face"}})["matches"]
+    found = [f for f in faces if f.get("surf") == "cylinder"
+             and abs(f.get("radius", 0.0) - radius) < 1e-6]
+    assert len(found) == 1, faces
+    return found[0]
+
+
+def _run(tools, tool, **args) -> dict:
+    out = json.loads(tools[tool](**args))
+    assert out.get("ok"), out
+    return out
+
+
+def _field(path, name) -> tuple[np.ndarray, np.ndarray]:
+    root = ET.parse(path).getroot()
+    points = np.array(root.find(".//Points/DataArray").text.split(), float).reshape(-1, 3)
+    values = np.array(root.find(f".//PointData/DataArray[@Name='{name}']").text.split(), float)
+    return points, values
+
+
+def _roller(face, axis):
+    return {"face": face, "dofs": [axis]}
+
+
+# The mesh cuts corners where a curved face ends: at the rim of this bore it misses 5 % of the face.
+ROUGH_RIM = pytest.mark.xfail(strict=True, reason="known mesh fault at the rim of a bore")
+
+# Three planes that hold a part at the origin corner without straining it.
+CORNER = [_roller("-x", 0), _roller("-y", 1), _roller("-z", 2)]
+
+
+def test_pulled_bar_gives_force_over_area_and_the_right_safety_factor(tools):
+    """Uniform tension is exact on any mesh: sigma = F/A, u = F L / (E A), FoS = yield / sigma."""
+    doc = _part(tools, "e2e bar", _box("Bar", (100, 10, 20), (0, 0, 0)))
+    by_force = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER,
+                    loads=[{"face": "+x", "force": [10000, 0, 0]}])
+    by_pressure = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER,
+                       loads=[{"face": "+x", "pressure": -50}])
+    for out in (by_force, by_pressure):
+        summary = out["summary"]
+        assert summary["max_von_mises_mpa"] == pytest.approx(50.0, rel=1e-3)
+        assert summary["min_fos"] == pytest.approx(5.0, rel=2e-3)
+        stretch, thinning = 50 / E * 100, NU * 50 / E * math.hypot(10, 20)
+        assert summary["max_disp_mm"] == pytest.approx(math.hypot(stretch, thinning), rel=1e-3)
+
+
+def test_hole_in_a_pulled_plate(tools):
+    """Peak at the hole of a finite plate, d/W = 0.2: Heywood, Ktn = 2 + (1 - d/W)^3 on the net
+    section (Peterson's Stress Concentration Factors, chart 4.1)."""
+    width, length, hole, thick = 100.0, 200.0, 20.0, 5.0
+    doc = _part(tools, "e2e hole", _box("Plate", (length / 2, width / 2, thick), (0, 0, 0)),
+                _rod("Hole", hole / 2, thick + 2, z=-1, mode="cut"))
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER,
+               loads=[{"face": "+x", "pressure": -40}])
+    ratio = hole / width
+    peak = 40 / (1 - ratio) * (2 + (1 - ratio) ** 3)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(peak, rel=0.05)
+    assert out["summary"]["min_fos"] == pytest.approx(YIELD / peak, rel=0.05)
+
+
+@ROUGH_RIM
+def test_pressurised_tube(tools, tmp_path):
+    """Lame, open ends. The highest stress is at the bore, where a safety factor is decided."""
+    a, b, p = 20.0, 40.0, 50.0
+    doc = _quarter_tube(tools, "e2e tube", a, b, 30)
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER,
+               loads=[{"face": _round_face(doc, a), "pressure": p}], vtu_path=str(tmp_path / "t.vtu"))
+    ring = (b * b + a * a) / (b * b - a * a)
+    hoop = p * ring
+    exact = math.sqrt(hoop**2 + hoop * p + p**2)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(exact, rel=0.05)
+    assert out["summary"]["min_fos"] == pytest.approx(YIELD / exact, rel=0.05)
+    points, stress = _field(tmp_path / "t.vtu", "von_mises")
+    radius = np.hypot(points[:, 0], points[:, 1])
+    rate = p * a * a / (b * b - a * a)
+    radial, around = rate * (1 - (b / radius) ** 2), rate * (1 + (b / radius) ** 2)
+    theory = np.sqrt(radial**2 - radial * around + around**2)
+    # Everywhere through the wall, as a share of the peak.
+    assert np.abs(stress - theory).max() < 0.10 * exact
+    assert math.sqrt(np.mean((stress - theory) ** 2)) < 0.02 * exact
+
+
+def test_twisted_round_shaft(tools, tmp_path):
+    """tau = 16 T / (pi d^3); von Mises is sqrt(3) times that. Read away from the clamp."""
+    d, length, torque = 20.0, 120.0, 100000.0
+    doc = _part(tools, "e2e shaft", _rod("Shaft", d / 2, length))
+    _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["bottom"],
+         loads=[{"face": "top", "moment": [0, 0, torque]}], vtu_path=str(tmp_path / "s.vtu"))
+    points, stress = _field(tmp_path / "s.vtu", "von_mises")
+    middle = np.abs(points[:, 2] - length / 2) < length / 5
+    exact = math.sqrt(3) * 16 * torque / (math.pi * d**3)
+    assert stress[middle].max() == pytest.approx(exact, rel=0.05)
+
+
+def test_first_frequencies_of_a_clamped_bar(tools):
+    """Bending about both axes, Euler-Bernoulli: f = 1.8751^2 / (2 pi L^2) sqrt(E I / (rho A)).
+    Shear, which it leaves out, lowers these two by well under 2 %."""
+    length, wide, high = 200.0, 20.0, 10.0
+    doc = _part(tools, "e2e modal", _box("Bar", (length, wide, high), (0, 0, 0)))
+    out = _run(tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=2)
+    speed = math.sqrt(E / (RHO * 1e-9))  # mm/s
+    for got, depth in zip(_frequencies(out), (high, wide)):
+        turn = depth / math.sqrt(12)
+        thin = 1.8751**2 / (2 * math.pi * length**2) * speed * turn
+        assert got == pytest.approx(thin, rel=0.02)
+
+
+def _frequencies(out) -> list[float]:
+    found = out.get("freqs_hz") or out.get("frequencies_hz") or out.get("summary", {}).get("freqs_hz")
+    assert found, out
+    return found
+
+
+def test_buckling_load_of_a_clamped_column(tools):
+    """Euler, one end free: P = pi^2 E I / (4 L^2)."""
+    length, wide, high = 200.0, 20.0, 10.0
+    doc = _part(tools, "e2e column", _box("Column", (length, wide, high), (0, 0, 0)))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, material=STEEL, fixtures=["-x"],
+               load=[{"face": "+x", "force": [-1000, 0, 0]}], n_modes=1)
+    exact = math.pi**2 * E * wide * high**3 / 12 / (4 * length**2)
+    assert out["critical_load_n"] == pytest.approx(exact, rel=0.02)
+    assert out["critical_load_factor"] == pytest.approx(exact / 1000, rel=0.02)
+
+
+@ROUGH_RIM
+def test_heat_through_a_tube_wall(tools, tmp_path):
+    """T falls with the logarithm of the radius; the flux is highest at the bore, k dT / (a ln(b/a))."""
+    a, b, k = 20.0, 40.0, 50.0
+    doc = _quarter_tube(tools, "e2e heat", a, b, 30)
+    out = _run(tools, "run_fea_thermal", doc_id=doc, material={"name": "s", "conductivity_w_mk": k},
+               hot_faces=[{"face": _round_face(doc, a), "temperature": 100}],
+               cold_faces=[{"face": _round_face(doc, b), "temperature": 20}],
+               vtu_path=str(tmp_path / "h.vtu"))
+    assert out["flux_max_w_m2"] == pytest.approx(k * 80 / (a / 1000 * math.log(b / a)), rel=0.05)
+    points, heat = _field(tmp_path / "h.vtu", "temperature")
+    radius = np.hypot(points[:, 0], points[:, 1])
+    assert np.abs(heat - (100 - 80 * np.log(radius / a) / math.log(b / a))).max() < 0.8
+
+
+def test_fatigue_equivalent_stress(tools):
+    """Zero to full load: mean and amplitude are half the static stress each, and Goodman makes that
+    a / (1 - a / Su). Fatigue takes clamps only. With no sideways contraction a clamp disturbs nothing."""
+    doc = _part(tools, "e2e fatigue", _box("Bar", (100, 10, 20), (0, 0, 0)))
+    study = dict(doc_id=doc, material={**STEEL, "nu": 0.0, "ultimate_mpa": 500.0, "endurance_mpa": 250.0},
+                 fixtures=["-x"], loads=[{"face": "+x", "pressure": -100}])
+    out = _run(tools, "run_fea_fatigue", **study, load_type="zero_based",
+               load_case="axial", kf=1.0, stress_basis="resolved")
+    assert out["theories"]["goodman"]["sa_eq_mpa"] == pytest.approx(50 / (1 - 50 / 500), rel=5e-3)
+
+
+@pytest.mark.parametrize("units", ["aluminum", "scaled"])
+def test_stretch_follows_the_material_and_not_the_stress(tools, units):
+    """Same load on a softer metal: the same stress, more stretch. Ten times the size under the
+    same pressure: the same stress, ten times the stretch."""
+    scale = 10.0 if units == "scaled" else 1.0
+    material = STEEL if units == "scaled" else {**STEEL, "E_mpa": 70000.0}
+    doc = _part(tools, f"e2e {units}", _box("Bar", (100 * scale, 10 * scale, 20 * scale), (0, 0, 0)))
+    out = _run(tools, "run_fea_static", doc_id=doc, material=material, fixtures=CORNER,
+               loads=[{"face": "+x", "pressure": -50}])
+    strain = 50 / material["E_mpa"]
+    size = math.hypot(strain * 100, NU * strain * math.hypot(10, 20)) * scale
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(50, rel=1e-3)
+    assert out["summary"]["max_disp_mm"] == pytest.approx(size, rel=1e-3)

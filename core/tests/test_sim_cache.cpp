@@ -119,6 +119,37 @@ json beam_static_study(const std::string& vtu_path, double force_z = -1000.0) {
     return study;
 }
 
+// The same study with the mid-side nodes of quadratic elements, on its faces too.
+json quadratic(json study) {
+    static const int EDGE[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    auto pts = study.at("points").get<std::vector<double>>();
+    const auto linear = study.at("tets").get<std::vector<int>>();
+    std::map<std::pair<int, int>, int> mids;
+    std::vector<int> tets;
+    for (size_t e = 0; e < linear.size(); e += 4) {
+        tets.insert(tets.end(), linear.begin() + e, linear.begin() + e + 4);
+        for (const auto& edge : EDGE) {
+            const int a = linear[e + edge[0]], b = linear[e + edge[1]];
+            const auto [it, added] =
+                mids.emplace(std::minmax(a, b), static_cast<int>(pts.size() / 3));
+            if (added)
+                for (int c = 0; c < 3; ++c) pts.push_back(0.5 * (pts[a * 3 + c] + pts[b * 3 + c]));
+            tets.push_back(it->second);
+        }
+    }
+    json fixed = json::array(), loaded = json::array();
+    for (size_t i = 0; i < pts.size(); i += 3) {
+        if (pts[i] < 1e-9) fixed.push_back({pts[i], pts[i + 1], pts[i + 2]});
+        if (pts[i] > 100.0 - 1e-9) loaded.push_back({pts[i], pts[i + 1], pts[i + 2]});
+    }
+    study["points"] = pts;
+    study["tets"] = tets;
+    study["nodes_per_elem"] = 10;
+    study["fixtures"][0]["points"] = fixed;
+    study["loads"][0]["faces"]["points"] = loaded;
+    return study;
+}
+
 json simple_spice_circuit(double R = 1000.0, double V = 1.0) {
     return json{
         {"nodes", json::array({"0", "OUT", "SRC"})},
@@ -333,7 +364,7 @@ TEST_CASE("static evidence: the .vtu carries the mask that produced the reported
     fs::remove(vtu, ec);
 
     const auto requested = chudware::doc::native_policy::path_utf8(vtu);
-    const json study = beam_static_study(requested);
+    const json study = quadratic(beam_static_study(requested));
     const json result = chudware::sim::fea_run_static(study);
     REQUIRE_MESSAGE(result.value("ok", false), result.value("error", std::string()));
     REQUIRE(result.value("vtu_path", std::string()) == requested);

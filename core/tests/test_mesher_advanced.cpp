@@ -127,12 +127,16 @@ void check_static_ok(const json& r, const char* what) {
     const auto& s = r.at("summary");
     const double disp = s.at("max_disp_mm").get<double>();
     const double vm = s.at("max_von_mises_mpa").get<double>();
-    const double fos = s.at("min_fos").get<double>();
-    MESSAGE(what << ": max_disp_mm=" << disp << " max_vm_mpa=" << vm << " min_fos=" << fos);
+    MESSAGE(what << ": max_disp_mm=" << disp << " max_vm_mpa=" << vm);
     CHECK_MESSAGE(std::isfinite(disp), what);
     CHECK_MESSAGE(disp > 0.0, what);                        // load face moved => load bit
     CHECK_MESSAGE(std::isfinite(vm), what);
     CHECK_MESSAGE(vm > 0.0, what);                          // nonzero stress => BCs resolved
+    if (s.contains("draft")) {  // linear elements: no factor of safety
+        CHECK_MESSAGE(!s.contains("min_fos"), what);
+        return;
+    }
+    const double fos = s.at("min_fos").get<double>();
     CHECK_MESSAGE(std::isfinite(fos), what);
     CHECK_MESSAGE(fos > 0.0, what);                         // finite, positive factor of safety
 }

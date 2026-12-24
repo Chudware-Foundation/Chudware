@@ -139,6 +139,9 @@ json fea_run_adaptive(const json& study) {
                                   {"global_eta", global_eta},
                                   {"max_von_mises_mpa", summary.value("max_von_mises_mpa", 0.0)},
                                   {"max_disp_mm", summary.value("max_disp_mm", 0.0)}});
+            // The stress of this pass lies on a loose element of its mesh.
+            if (summary.contains("max_von_mises_mpa_note"))
+                passes.back()["note"] = summary["max_von_mises_mpa_note"];
 
             if (global_eta <= eta_target) {
                 target_met = true;

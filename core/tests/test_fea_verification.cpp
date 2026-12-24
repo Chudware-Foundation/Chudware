@@ -737,7 +737,7 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
     const double Es = c.E / (2 * (1 - c.nu * c.nu)), R = 100, a = 2, W = 12;
     const double force = 4 * Es * a * a * a / (3 * R), p0 = 3 * force / (2 * kPi * a * a);
     for (int npe : {4, 10})
-        for (const auto& [n, k] : npe == 4 ? std::vector<std::pair<int, int>>{{24, 24}, {24, 16}, {16, 24}}
+        for (const auto& [n, k] : npe == 4 ? std::vector<std::pair<int, int>>{{24, 24}, {24, 16}, {16, 24}, {32, 40}}
                                     : std::vector<std::pair<int, int>>{{12, 12}, {16, 12}, {12, 16}}) {
             // Square pads, graded toward the contact; z runs away from the interface.
             auto pad = [=](double side) {
@@ -778,7 +778,8 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
                         rep.groups[0].contact_area_mm2, kPi * a * a, rep.groups[0].max_penetration_mm, a * a / R,
                         rep.groups[0].contact_force_n / force);
             CHECK(rep.groups[0].contact_force_n == doctest::Approx(force).epsilon(1e-3));
-            // Elements are 0.4 to 0.85 of the contact radius here.
+            // Elements are 0.27 to 0.85 of the contact radius here. 32 on 40 read 56 % high while the
+            // whole of a push was booked on the nearest node instead of the nodes that carry it.
             CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (n == k ? 0.12 : 0.20));
             CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < 0.35);
         }

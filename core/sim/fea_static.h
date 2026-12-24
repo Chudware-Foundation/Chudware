@@ -317,8 +317,9 @@ struct FeaBolt {
 // While the pair is ACTIVE the penalty energy is 0.5·k·gap², whose stiffness is
 // k·(n nᵀ) on the (a,b) block and whose constant part k·gap0 enters the right-hand
 // side. The active-set loop releases tensile pairs and re-seats penetrating pairs
-// with mesh/load-scaled hysteresis (FeaContactReport): convergence requires normal
-// force >= -tol_f on active pairs and gap >= -tol_g on inactive pairs.
+// with mesh/load-scaled hysteresis (FeaContactReport). The result is accepted only when the
+// pull of the active pairs and the missing push of the overlapping inactive ones add up to
+// at most 0.01 % of the load, or of all pushes where those are larger.
 // Where that loop STARTS is FeaContactOptions::seat_tolerance_mm: only pairs the mesh
 // cannot tell from touching begin active, so the first iterate is the applied load
 // acting on the seated arc instead of thousands of open pairs being dragged shut.
@@ -341,6 +342,7 @@ struct ContactSpring {
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
+    std::vector<double> opening_area_mm2;  // surface area of each node in `opening`
     // Line of the push on the CAD face, for judging whether contact can hold the part.
     std::optional<std::array<double, 3>> support;     // empty: `normal`; zero: no push here
     std::optional<std::array<double, 3>> support_at;  // empty: node a
@@ -387,6 +389,12 @@ struct FeaContactReport {
     double tangential_force_fraction = 0.0;
     // The statics check for tipping was too large or did not settle, so it refused nothing.
     bool tipping_unchecked = false;
+    // The pair-by-pair loop did not settle, or stopped with pairs left out that should push, and
+    // the energy descent found the state.
+    bool second_method = false;
+    // Largest motion left out of `displacement` because no contact resists it: a pin that slides
+    // or spins in its bore, a plate that swings on its pin. It strains nothing.
+    double free_motion_mm = 0.0;
     std::vector<FeaContactGroup> groups;
 };
 

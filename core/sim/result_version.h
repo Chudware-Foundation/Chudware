@@ -10,8 +10,11 @@
 //
 // The app's version cannot serve: builds with the old and the new solvers share 0.3.x.
 // 1: 0.4.0. Results of 0.3.11 and older carry no number.
+// 2: after 0.4.0. A peak on a loose element, or a part that moved farther than its own size, no longer
+//    gives a safety factor; 0.4.0 saved one without a warning. Contact no longer settles with
+//    overlapping pairs left out, and linear elements give no safety factor in any study.
 #pragma once
 
 namespace chudware::sim {
-inline constexpr int kResultVersion = 1;
+inline constexpr int kResultVersion = 2;
 }

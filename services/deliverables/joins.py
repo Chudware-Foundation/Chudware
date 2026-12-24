@@ -21,6 +21,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from services.sim import loose_elements, part_movement
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -107,6 +109,12 @@ def fea_static(result: dict, result_id: str = "fea1", ts: str | None = None) -> 
         "draft": _first(r, "draft"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
+    payload.update(loose_elements.marks(r))
+    if part_movement.no_safety_factor(r):
+        payload.pop("margin", None)
+        payload["min_fos"] = None
+    if note := part_movement.not_valid(r):
+        payload["fos_note"] = note
     return attach(result_id, "run_fea_static", payload, ts)
 
 

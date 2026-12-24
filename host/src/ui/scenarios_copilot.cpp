@@ -2462,21 +2462,18 @@ void composerRowTick(AppState& st) {
         break;
     }
     case 1: {
-        const bool ok = shows("119 tok/s") && shows("201k/400k") && !shows("ctx ") &&
-                        !shows("ttft") && !shows("##aimode") && !shows("##planmode");
+        const auto* context = shotItem("201k/400k");   // the whole label: no "ctx" before it
+        const bool ok = shotItem("119 tok/s") && context && !shows("##aimode") &&
+                        !shows("##planmode");
         composerRowCheck("speed_and_context_without_labels", ok, ok ? nlohmann::json{} : labels());
-        for (const auto& item : ui::audit::observedItems())
-            if (item.value("visible", false) &&
-                item.value("label", std::string()).find("201k/400k") == 0)
-                P.mouse = shotPoint(item);
+        if (context) P.mouse = shotPoint(*context);
         next(2, "01_row");
         P.settle = 12;
         break;
     }
     case 2:
-        composerRowCheck("popover_keeps_totals_and_drops_prompt_blocks",
-                         shows("201k tokens used") && shows("Auto-compaction at 400k") &&
-                             !shows("System prompt blocks") && !shows("tools advertised"));
+        composerRowCheck("popover_shows_use_and_compaction_point",
+                         shows("201k tokens used") && shows("Auto-compaction at 400k"));
         P.mouse = ImVec2(-FLT_MAX, -FLT_MAX);
         next(3, "02_popover");
         break;

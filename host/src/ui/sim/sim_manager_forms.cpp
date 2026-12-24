@@ -3,6 +3,7 @@
 // forms (material, fixtures, loads, mesh, study options, fatigue setup + fatigue result graphs).
 // Every widget is ui::kit vocabulary (Simulation UI standard); ids are explicit and stable.
 #include "sim_manager_internal.h"
+#include "loose_note.h"
 #include "sim_interaction.h"
 
 #include "imgui_internal.h"
@@ -475,9 +476,11 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
                     s.meshMinMm >= 0.0f &&
                     !(s.meshTargetMm > 0.0f && s.meshMinMm > s.meshTargetMm) &&
                     (s.meshOrder == 1 || s.meshOrder == 2);
-    add("Mesh", "Mesh", SimNode::Mesh, ok ? kStepReady : kStepAttention,
-        ok ? std::string()
-           : std::string("Fix the mesh sizes: minimum exceeds target."));
+    const bool linear = needsQuadratic(s.type) && s.meshOrder == 1;
+    add("Mesh", "Mesh", SimNode::Mesh, ok && !linear ? kStepReady : kStepAttention,
+        !ok      ? std::string("Fix the mesh sizes: minimum exceeds target.")
+        : linear ? std::string(kNeedsQuadratic)
+                 : std::string());
   }
 
   // What each step is set to, so the checklist answers "with what?" and not only "is it ready?".
@@ -1162,6 +1165,13 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       "better but take longer.";
   (void)takeFocus("mesh");
   if (kit::cardBegin("mesh", "Mesh", "mesh")) {
+    // The footer names the problem; the way out comes first.
+    if (needsQuadratic(s.type) && s.meshOrder == 1 &&
+        kit::secondaryButton("Use quadratic elements###quadratic")) {
+      s.meshOrder = 2;
+      persist(st, s);
+      clearMeshPreview();
+    }
     kit::FieldGroup g("mesh", "Element order");
     if (kit::fieldSlider("fine", "Fineness", &s.meshFineness, 0.0f, 1.0f,
                          kit::FieldOpts()
@@ -1178,6 +1188,13 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       kit::fieldReadout("order", "Element order", "Linear tetrahedra",
                         kit::FieldOpts().withTip(why));
       kit::dimText(why);
+      kit::dimText("They read stress and movement too low. Check the final part with a static "
+                   "study.");
+    } else if (needsQuadratic(s.type)) {
+      kit::fieldReadout("order", "Element order",
+                        s.meshOrder == 2 ? "Quadratic tetrahedra" : "Linear tetrahedra",
+                        kit::FieldOpts().withTip("This study is always solved with quadratic "
+                                                 "elements: linear ones are too inaccurate."));
     } else {
       static const char *const kOrder[2] = {"Linear", "Quadratic"};
       static const char *const kOrderTips[2] = {
@@ -1190,6 +1207,10 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
         persist(st, s);
         clearMeshPreview();
       }
+      if (s.type == StudyType::Static && s.meshOrder == 1)
+        kit::inlineStatus("Linear elements are for trying out the setup: stress reads far too "
+                          "low, and there is no safety factor.",
+                          kit::Tone::Warn);
     }
     // The card's own action, right under its fields so it is never below the fold.
     kit::gapRow();
@@ -1609,6 +1630,13 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
     return sm["theories"].contains(key) ? sm["theories"][key].value("sa_eq_mpa", 0.0) : 0.0;
   };
   int m = (s.fatigueMethod < 0 || s.fatigueMethod > 4) ? 0 : s.fatigueMethod;
+  if (const std::string noLife = loosenote::noSafetyFactor(sm); !noLife.empty()) {
+    std::vector<kit::KeyValueItem> rows;
+    for (int t = 0; t < 5; ++t)
+      rows.push_back({kTheoryNames[t], kit::fmtQuantity(saEq(t) * k, su)});
+    kit::keyValueCard("ftheory", "Equivalent alternating stress", nullptr, rows);
+    return;
+  }
 
   // ---- confidence: re-bands life live with no re-solve ----
   if (kit::cardBegin("confidence", "Confidence", nullptr)) {
@@ -1655,14 +1683,27 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
         kit::tableRow();
         kit::tableCell(kTheoryNames[t], t == m ? kit::Tone::Accent : kit::Tone::Neutral,
                        t == m ? "Headline theory" : nullptr);
+        const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[t]);
         kit::tableCell(kit::fmtValue(se * k, 3).c_str());
-        kit::tableCell(kit::fmtValue(fos, 3).c_str(), fos < 1.0 ? kit::Tone::Err : kit::Tone::Neutral);
+        kit::tableCell(kit::fmtValue(fos, 3).c_str(),
+                       rest ? kit::Tone::Warn : fos < 1.0 ? kit::Tone::Err : kit::Tone::Neutral);
         kit::tableCell(life >= 1e6 ? "inf" : kit::fmtValue(life, 3).c_str(),
                        life >= 1e6 ? kit::Tone::Ok : kit::Tone::Neutral,
                        life >= 1e6 ? "Runout: below the endurance limit." : nullptr);
+        if (!rest) continue;
+        const double restLife = sn_life(*rest, SeD, Sut);
+        kit::tableRow();
+        kit::tableCell("elsewhere", kit::Tone::Neutral, "The same theory, leaving out the loose elements.");
+        kit::tableCell(kit::fmtValue(*rest * k, 3).c_str());
+        kit::tableCell(kit::fmtValue(*rest > 1e-9 ? SeD / *rest : 15.0, 3).c_str());
+        kit::tableCell(restLife >= 1e6 ? "inf" : kit::fmtValue(restLife, 3).c_str());
       }
     }
     kit::tableEnd();
+    if (loosenote::affected(sm, "crit_sigma_a"))
+      kit::inlineStatus("The highest stress lies on a loose element of the mesh and may be false. "
+                        "The table gives the rest of the part below each theory; the graphs show "
+                        "the highest stress.", kit::Tone::Warn);
   }
 
   // ---- life band per theory (99.9 % .. 50 %, dot = design reliability) ----

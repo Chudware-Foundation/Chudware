@@ -49,6 +49,7 @@
 #include <omp.h>
 #endif
 
+#include "sim/progress.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
 
@@ -1400,6 +1401,7 @@ struct ContactPair {
     double n[3] = {0.0, 0.0, 1.0};
     Eigen::Vector3d support, support_at;  // ContactSpring's; support is a unit vector or zero
     std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
+    std::vector<double> opening_area;
 };
 
 // What is left of `load` after the best pushes x >= 0 in A x = load (Lawson-Hanson; the
@@ -1976,6 +1978,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.support_at = Eigen::Vector3d::Map(
                 s.support_at ? s.support_at->data() : &points[static_cast<std::size_t>(s.a) * 3]);
             p.opening = s.opening;
+            p.opening_area = s.opening_area_mm2;
             if (p.opening.empty()) p.opening = {{s.a, -1.0}, {s.b, 1.0}};
             for (const auto& [node, weight] : p.opening)
                 if (node < 0 || node >= n_nodes || !std::isfinite(weight)) {
@@ -3518,11 +3521,31 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (const FeaBolt& b : bolts) clamp += std::abs(b.force_n);
             const double force_band = 1e-4 * (applied.norm() + clamp);
             if (contact_report) contact_report->hysteresis_tol_g_mm = tol_g;
+            // A pair that is left out pushes nothing, however far it overlaps, and a pair that is
+            // kept may pull. The state is right when both together are at most 0.01% of the load, or
+            // of the pushes where those are larger (a squeeze has no resultant). A band on the
+            // overlap alone would not do: 0.1% of an element at the push stiffness is often more
+            // than the whole load.
+            struct Pushes {
+                double wrong = 0.0, right = 0.0;
+                void add(double push, bool touching) {
+                    (touching == (push > 0.0) ? right : wrong) += std::abs(push);
+                }
+            };
+            const auto allowed = [&](const Pushes& all) {
+                return std::isfinite(all.right) ? std::max(force_band, 1e-4 * all.right) : -1.0;
+            };
             bool set_stable = false;
             const int max_it = contact_options.max_iterations;
+            int solves = 0;
             for (int iter = 1; iter <= max_it; ++iter) {
                 if (cancelled()) return cancel_result();
+                solves = iter;
                 if (contact_report) contact_report->contact_iterations = iter;
+                // No maximum: it is a limit, and most studies settle in a fraction of it.
+                IterationProgress progress;
+                progress.index = iter;
+                report_iteration_progress("solve.contact", progress);
                 const int n_active = static_cast<int>(
                     std::count(contact_active.begin(), contact_active.end(), char{1}));
                 const double tol_f = force_band / std::max(1, n_active);
@@ -3574,13 +3597,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 // (3) Compression-positive normal force is -k*g. Release only
                 // below -tol_f; a released pair re-enters only past tol_g of
                 // penetration. A union recovery solve only releases tensile pairs.
-                // Check complementarity independently: retaining travel supports
+                // Sum the wrong pushes independently: retaining travel supports
                 // or suppressing an update must never manufacture convergence.
                 for (int d = 0; d < n_dof; ++d)
                     u_iter[static_cast<std::size_t>(d)] =
                         reduced[d] >= 0 ? uf(reduced[d]) : 0.0;
                 int n_changed = 0;
-                bool complementary = true;
+                Pushes all;
+                std::vector<int> left_out;  // released, yet overlapping again
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                     const double rel = along_normal(cp, pair_opening(cp, u_iter));
@@ -3588,8 +3612,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     const double gap = cp.gap0 + rel;
                     const double normal_force = -cp.k * gap;
                     const bool was_active = contact_active[at] != 0;
-                    complementary = complementary && std::isfinite(gap) &&
-                        (was_active ? normal_force >= -tol_f : gap >= -tol_g);
+                    if (was_active || !(gap >= 0.0)) all.add(normal_force, was_active);
+                    if (!was_active && gap < 0.0) left_out.push_back(p);
                     const char now = was_active ? normal_force >= -tol_f :
                         (!union_iteration && gap < -(released[at] ? tol_g : 0.0));
                     next_active[at] = now;
@@ -3604,9 +3628,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 prof.note("contact iteration %d: %d pair(s) changed state", iter, n_changed);
                 solved = true;  // uf holds this iterate's solution
-                if (n_changed == 0 && !travel_retained && complementary) {
-                    set_stable = true;
-                    break;
+                if (n_changed == 0 && !travel_retained) {
+                    set_stable = all.wrong <= allowed(all);
+                    if (set_stable) break;
+                    // The search has stopped with pairs left out that should push. The second
+                    // method goes on from here. Bolted faces grip, which it does not model, so
+                    // there those pairs are let back in and the search goes on.
+                    if (bolts.empty() && !union_iteration) break;
+                    for (int p : left_out) released[static_cast<std::size_t>(p)] = 0;
                 }
                 // Exhaustion is still a refusal, not an acceptance of the last
                 // iterate. Keep its solved set for consistent reaction reporting.
@@ -3630,6 +3659,122 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 contact_active.swap(next_active);
             }
+            // The loop above swaps whole sets of pairs and can circle for ever. The state it looks
+            // for is the lowest energy of a convex function, so Newton steps cut back to the
+            // lowest point along each step always get there. A weak spring on every candidate
+            // ties each step to the state before it. It keeps a part that touches nothing yet
+            // from flying off and carries no force once the steps die out. Not for bolted faces:
+            // their grip acts only while they touch, so it has no energy to step down.
+            if (!set_stable && bolts.empty()) {
+                const auto add_pair = [&](const ContactPair& cp, double normal, double all_ways) {
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) {
+                            const double kij = normal * cp.n[i] * cp.n[j] + (i == j ? all_ways : 0.0);
+                            for (const auto& [row, wr] : cp.opening)
+                                for (const auto& [col, wc] : cp.opening)
+                                    add_entry(bp, kval, row, col, i, j, wr * wc * kij);
+                        }
+                };
+                const auto pull = [&](Eigen::VectorXd& to, const ContactPair& cp,
+                                      const std::array<double, 3>& force) {
+                    for (const auto& [node, weight] : cp.opening)
+                        for (int i = 0; i < 3; ++i) {
+                            const int row = reduced[node * 3 + i];
+                            if (row >= 0) to(row) += weight * force[static_cast<std::size_t>(i)];
+                        }
+                };
+                const auto spread = [&](const Eigen::VectorXd& x) {
+                    for (int d = 0; d < n_dof; ++d)
+                        u_iter[static_cast<std::size_t>(d)] = reduced[d] >= 0 ? x(reduced[d]) : 0.0;
+                };
+                const auto openings = [&](const Eigen::VectorXd& x) {
+                    spread(x);
+                    Eigen::VectorXd out(n_pairs);
+                    for (int p = 0; p < n_pairs; ++p) {
+                        const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                        out(p) = along_normal(cp, pair_opening(cp, u_iter));
+                    }
+                    return out;
+                };
+                std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                Eigen::VectorXd gap0(n_pairs), k(n_pairs), tie(n_pairs);
+                for (int p = 0; p < n_pairs; ++p) {
+                    const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                    gap0(p) = cp.gap0;
+                    k(p) = cp.k;
+                    tie(p) = std::max(cp.kt, 1e-6 * cp.k);
+                    add_pair(cp, 0.0, tie(p));
+                }
+                base_values.assign(kval, kval + knnz);
+                Eigen::VectorXd at = uf, gap = gap0 + openings(at);
+                const int first = solves + 1, last = solves + std::max(50, max_it);
+                for (int iter = first; iter <= last && !set_stable; ++iter) {
+                    if (cancelled()) return cancel_result();
+                    if (contact_report) contact_report->contact_iterations = iter;
+                    std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                    spread(at);
+                    Eigen::VectorXd tied = ff;
+                    for (int p = 0; p < n_pairs; ++p) {
+                        const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                        std::array<double, 3> force = pair_opening(cp, u_iter);
+                        for (double& f : force) f *= tie(p);
+                        pull(tied, cp, force);
+                    }
+                    Eigen::VectorXd ffc = tied;
+                    int n_active = 0;
+                    for (int p = 0; p < n_pairs; ++p) {
+                        const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                        contact_active[static_cast<std::size_t>(p)] = gap(p) < 0.0;
+                        if (!(gap(p) < 0.0)) continue;
+                        ++n_active;
+                        add_pair(cp, cp.k, 0.0);
+                        const double f = -cp.k * cp.gap0;
+                        pull(ffc, cp, {f * cp.n[0], f * cp.n[1], f * cp.n[2]});
+                    }
+                    if (!solve_iteration(ffc, uf)) {
+                        if (iterative) return res;
+                        break;
+                    }
+                    const Eigen::VectorXd step = uf - at;
+                    const Eigen::VectorXd travel = gap0 + openings(uf) - gap;
+                    Pushes all;
+                    for (int p = 0; p < n_pairs; ++p) {
+                        const double g = gap(p) + travel(p);
+                        if (gap(p) < 0.0 || !(g >= 0.0)) all.add(-k(p) * g, gap(p) < 0.0);
+                    }
+                    // The weak ties still pull in proportion to the step.
+                    set_stable = travel.lpNorm<Eigen::Infinity>() <= tol_g &&
+                        all.wrong <= allowed(all) && tie.dot(travel.cwiseAbs()) <= allowed(all);
+                    prof.note("contact descent %d: %d pair(s) touch, gaps move %g mm, %g N wrong", iter,
+                              n_active, travel.lpNorm<Eigen::Infinity>(), all.wrong);
+                    if (set_stable) {
+                        const std::string mech = contact_mechanism_error(iter);
+                        if (mech.empty()) break;
+                        res.error = mech;
+                        return res;
+                    }
+                    // d(energy)/ds along the step rises with s; the pairs add their own push.
+                    double slope = step.dot(Kff * at - tied), curve = step.dot(Kff * step);
+                    for (int p = 0; p < n_pairs; ++p)
+                        if (gap(p) < 0.0) {
+                            slope -= k(p) * travel(p) * (gap(p) - gap0(p));
+                            curve -= k(p) * travel(p) * travel(p);
+                        }
+                    const auto rises = [&](double s) {
+                        double value = slope + s * curve;
+                        for (int p = 0; p < n_pairs; ++p)
+                            value += k(p) * travel(p) * std::min(0.0, gap(p) + s * travel(p));
+                        return value > 0.0;
+                    };
+                    double low = 0.0, high = 1.0;
+                    if (!rises(1.0)) low = 1.0;
+                    for (int i = 0; i < 60 && low < 1.0; ++i)
+                        (rises(0.5 * (low + high)) ? high : low) = 0.5 * (low + high);
+                    at += low * step;
+                    gap += low * travel;
+                }
+                if (contact_report) contact_report->second_method = set_stable;
+            }
             if (contact_report) contact_report->converged = set_stable;
             Eigen::Vector3d low = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
             Eigen::Vector3d high = -low;
@@ -3641,6 +3786,91 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (!(uf.lpNorm<Eigen::Infinity>() <= (high - low).norm())) {
                 res.error = kTipsOver;
                 return res;
+            }
+            // A pin can slide and spin in its bore and a plate can swing on its pin. Only the
+            // stabilizing stiffness limits that motion, so its size means nothing. The motions no
+            // touching pair resists are taken out. They are rigid, so no stress changes.
+            if (set_stable && bolts.empty()) {
+                struct Part { int row; Eigen::Vector3d low, high; std::vector<int> nodes; };
+                std::map<int, Part> parts;
+                std::set<int> held;
+                for (int nid : fixed_nodes) held.insert(uf_find(base_parent, nid));
+                for (int d : roller_dofs) held.insert(uf_find(base_parent, d / 3));
+                for (int i = 0; i < n_nodes; ++i) {
+                    if (!meshed[static_cast<std::size_t>(i)]) continue;
+                    const int root = uf_find(base_parent, i);
+                    if (held.count(root)) continue;
+                    const Eigen::Vector3d x = node_pt(i);
+                    Part& part = parts.try_emplace(root,
+                        Part{static_cast<int>(parts.size()) * 6, x, x, {}}).first->second;
+                    part.low = part.low.cwiseMin(x);
+                    part.high = part.high.cwiseMax(x);
+                    part.nodes.push_back(i);
+                }
+                // Turning is counted as the travel at half the part's size, moments to match.
+                const auto arm = [](const Part& part, const Eigen::Vector3d& x) {
+                    return Eigen::Vector3d((x - 0.5 * (part.low + part.high)) /
+                                           std::max(0.5 * (part.high - part.low).norm(), 1e-9));
+                };
+                const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
+                if (rows > 0 && rows <= 600) {
+                    Eigen::MatrixXd hold = Eigen::MatrixXd::Zero(rows, rows);
+                    for (int p = 0; p < n_pairs; ++p) {
+                        if (!contact_active[static_cast<std::size_t>(p)]) continue;
+                        const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                        const Eigen::Vector3d n(cp.n[0], cp.n[1], cp.n[2]);
+                        Eigen::VectorXd push = Eigen::VectorXd::Zero(rows);
+                        for (const auto& [node, sign] : {std::pair{cp.a, -1.0}, {cp.b, 1.0}}) {
+                            const auto it = parts.find(uf_find(base_parent, node));
+                            if (it == parts.end()) continue;
+                            push.segment<3>(it->second.row) += sign * n;
+                            push.segment<3>(it->second.row + 3) +=
+                                sign * arm(it->second, cp.support_at).cross(n);
+                        }
+                        hold += push * push.transpose();
+                    }
+                    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> modes(hold);
+                    Eigen::Index n_free_modes = 0;
+                    while (n_free_modes < rows &&
+                           modes.eigenvalues()(n_free_modes) < 1e-8 * modes.eigenvalues()(rows - 1))
+                        ++n_free_modes;
+                    if (modes.info() == Eigen::Success && n_free_modes > 0 && n_free_modes < rows) {
+                        Eigen::VectorXd motion = Eigen::VectorXd::Zero(rows);
+                        for (const auto& [root, part] : parts) {
+                            Eigen::Matrix<double, 6, 6> square = Eigen::Matrix<double, 6, 6>::Zero();
+                            Eigen::Matrix<double, 6, 1> right = Eigen::Matrix<double, 6, 1>::Zero();
+                            for (int node : part.nodes) {
+                                const Eigen::Vector3d r = arm(part, node_pt(node));
+                                Eigen::Matrix<double, 3, 6> rigid;
+                                rigid << 1, 0, 0, 0, r.z(), -r.y(), 0, 1, 0, -r.z(), 0, r.x(),
+                                         0, 0, 1, r.y(), -r.x(), 0;
+                                Eigen::Vector3d u;
+                                for (int d = 0; d < 3; ++d) u(d) = uf(reduced[node * 3 + d]);
+                                square += rigid.transpose() * rigid;
+                                right += rigid.transpose() * u;
+                            }
+                            motion.segment<6>(part.row) = square.ldlt().solve(right);
+                        }
+                        // Undo the turning first: a swing about a pin also carries the part's
+                        // middle along, while the travel into the seat is real.
+                        const Eigen::MatrixXd loose = modes.eigenvectors().leftCols(n_free_modes);
+                        Eigen::VectorXd weight = Eigen::VectorXd::Constant(rows, 1e-3);
+                        for (Eigen::Index r = 0; r < rows; r += 6) weight.segment<3>(r + 3).setOnes();
+                        const Eigen::VectorXd free = loose *
+                            (weight.asDiagonal() * loose).colPivHouseholderQr().solve(
+                                weight.cwiseProduct(motion));
+                        double largest = 0.0;
+                        for (const auto& [root, part] : parts)
+                            for (int node : part.nodes) {
+                                const Eigen::Vector3d moved = free.segment<3>(part.row) +
+                                    free.segment<3>(part.row + 3).cross(arm(part, node_pt(node)));
+                                largest = std::max(largest, moved.norm());
+                                for (int d = 0; d < 3; ++d) uf(reduced[node * 3 + d]) -= moved(d);
+                            }
+                        if (contact_report && std::isfinite(largest))
+                            contact_report->free_motion_mm = largest;
+                    }
+                }
             }
             res.solver = solver_label;
         } else {
@@ -4024,9 +4254,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             sum_normal += std::abs(compression);
             sum_tangential += std::sqrt(t2);
-            for (NodeLoad* side : sides) {
-                side->force += compression;
-                side->active = true;
+            for (NodeLoad* side : sides) side->active = true;
+            // The push as the solve applied it: one node (the last entry) against a point between
+            // the nodes of the other body, by their weights. Booking all of it on the nearest node
+            // counted some nodes twice, and the peak rose without limit on a finer unmatched mesh.
+            const auto& [pusher, sign] = cp.opening.back();
+            const int own = pusher == cp.a ? 0 : 1;
+            sides[own]->force += compression;
+            for (std::size_t n = 0; n + 1 < cp.opening.size(); ++n) {
+                NodeLoad& at = node_load[cp.group][1 - own][cp.opening[n].first];
+                at.force += std::copysign(1.0, -sign) * cp.opening[n].second * compression;
+                if (n < cp.opening_area.size()) at.area = cp.opening_area[n];
             }
             g.max_penetration_mm = std::max(g.max_penetration_mm, -gap);
         }
@@ -4035,7 +4273,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             FeaContactGroup& g = by_group[group];
             double patch = 0.0, pressed = 0.0;
             for (const auto& [node, load] : loads)
-                if (load.active) patch += load.area, pressed += load.force;
+                pressed += load.force, patch += load.active ? load.area : 0.0;
             // Hand-built springs may give no area for node b.
             if (patch > 0.0 && (g.contact_area_mm2 == 0.0 || patch < g.contact_area_mm2))
                 g.contact_area_mm2 = patch;
@@ -4046,7 +4284,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             double& peak = g.max_contact_pressure_mpa;
             if (patch > 0.0) peak = std::max(peak, pressed / patch);
             for (const auto& [x, at] : by_x) {
-                if (at->second.force == 0.0) continue;
+                if (!at->second.active) continue;
                 const double* pi = &points[static_cast<std::size_t>(at->first) * 3];
                 const double radius = 1.5 * at->second.h;
                 double force = 0.0, area = 0.0;
@@ -4133,6 +4371,27 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                            6.0 * (txy * txy + tyz * tyz + txz * txz)));
         return NodeStress{vm, sx, sy, sz, txy, tyz, txz};
     };
+    // Yield limit at a Gauss point, and the stress an extrapolated state may have under it. The solve
+    // keeps the yield law at the Gauss points only: carried outward from there, a bent bar with a
+    // 250 MPa limit read 318 at its surface. Mean stress is not limited by yielding and is kept.
+    auto flow_limit = [&](int e, int g) {
+        return eq_plastic.empty()
+                   ? 0.0
+                   : element_material(e).yield_mpa +
+                         plastic_hardening *
+                             eq_plastic[static_cast<std::size_t>(e) * plastic_ngp + g];
+    };
+    auto within_yield = [&](int e, Eigen::Matrix<double, 6, 1> s, double limit) {
+        if (eq_plastic.empty()) return s;
+        limit = std::max(limit, element_material(e).yield_mpa);
+        const double vm = node_state(s).vm;
+        if (vm <= limit) return s;
+        const double mean = s.head<3>().sum() / 3.0;
+        s.head<3>().array() -= mean;
+        s *= limit / vm;
+        s.head<3>().array() += mean;
+        return s;
+    };
     // One element's recovered stress AT EACH OF ITS NODES, for whichever order this
     // mesh carries.
     auto elem_stress = [&](int e) -> ElemStress {
@@ -4157,13 +4416,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // sqrt(3) in the coordinates where those points are at +-1.
             for (int j = 0; j < 8; ++j) {
                 Eigen::Matrix<double, 6, 1> corner = Eigen::Matrix<double, 6, 1>::Zero();
+                double limit = 0.0;
                 for (int g = 0; g < 8; ++g) {
                     double w = 1.0;
                     for (int k = 0; k < 3; ++k)
                         w *= 0.5 * (1.0 + std::sqrt(3.0) * HEX_NAT[j][k] * HEX_NAT[g][k]);
                     corner += w * gp.col(g);
+                    limit += w * flow_limit(e, g);
                 }
-                out.n[j] = node_state(corner);
+                out.n[j] = node_state(within_yield(e, corner, limit));
             }
         } else if (tet10) {
             std::array<Eigen::Vector3d, 10> ep;
@@ -4189,6 +4450,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int i = 0; i < 4; ++i)
                     cn.col(i) = TET10_EXTRAP_SCALE *
                                 (gp.col(TET10_GP_AT_CORNER[i]) - TET10_EXTRAP_B * gsum);
+                if (!eq_plastic.empty()) {
+                    const double sum =
+                        flow_limit(e, 0) + flow_limit(e, 1) + flow_limit(e, 2) + flow_limit(e, 3);
+                    for (int i = 0; i < 4; ++i)
+                        cn.col(i) = within_yield(
+                            e, cn.col(i),
+                            TET10_EXTRAP_SCALE *
+                                (flow_limit(e, TET10_GP_AT_CORNER[i]) - TET10_EXTRAP_B * sum));
+                }
                 for (int i = 0; i < 4; ++i) out.n[i] = node_state(cn.col(i));
                 for (int m = 0; m < 6; ++m)
                     out.n[4 + m] = node_state(

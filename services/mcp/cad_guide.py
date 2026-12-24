@@ -97,6 +97,15 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
   deflection and stress there belong to a different shape: re-solve finer and compare, and
   say so when you quote the result.
+  A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
+  hang on the part by their corners only; stress and movement there can be false. Read
+  <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
+  quote both, or re-solve finer. A real peak in a sharp corner is never marked this way.
+  When one of several picked faces lies wholly on such elements the numbers stay, but fos_note
+  names the face and there is no min_fos, life or verdict: re-solve finer before quoting any.
+  part_not_held refuses a movement above ten times the part's own size: fix the body it names.
+  Between one and ten times min_fos is null with fos_note, and fatigue gives no life: quote no
+  margin or verdict, and find out why the part moves so far.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -225,8 +234,12 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
-  mesh_order=1 (default) is for trying out the setup: summary.draft and no safety factor.
-  Solve with mesh_order=2 before judging a part.
+  A free_motion warning gives how far a part can still spin or swing where it touches; that
+  motion is left out of the movement shown (contact.free_motion_mm).
+  mesh_order defaults to 2 (quadratic elements), as in every other study. 1 (linear) is for
+  trying out the setup: stress reads far too low, so it gives summary.draft and no safety
+  factor. Fatigue and buckling refuse it. Quadratic contact takes minutes (10 to 20 on a slow
+  computer): say so and keep waiting, never retry it with linear elements.
   No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
   as a mechanism, and so is a part that can slide or turn: contact.load_path.
   unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
@@ -480,7 +493,8 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
   Units (converted once to SI inside the solver): geometry mm; force N; pressure and stress
     MPa; temperature C; heat W, W/m2, W/(m*K), W/(m2*K); flow m/s, Pa, Pa*s, kg/m3; material
     density g/cm3, alpha 1/K, cp J/(kg*K). Mesh is tet4 only (mesh_order 1; other orders are
-    refused, never silently changed). Material keys required: structural/buckling E_mpa, nu;
+    refused, never silently changed), which reads stress too low: check the final part with
+    run_fea_static. Material keys required: structural/buckling E_mpa, nu;
     modal + density_g_cm3; thermal/cht k_w_mk; thermomechanical E_mpa, nu, k_w_mk,
     alpha_per_k; flow none (fluid properties live in flow{}).
 
