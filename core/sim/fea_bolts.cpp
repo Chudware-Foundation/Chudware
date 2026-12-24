@@ -94,7 +94,8 @@ struct Contact {
 };
 
 Contact read_contact(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio,
-                     const std::vector<char>& slides) {
+                     const FeaContactReport& state) {
+    const std::vector<char>& slides = state.slides;
     Contact out;
     out.press.assign(springs.size(), 0.0);
     out.grip.assign(springs.size(), Eigen::Vector3d::Zero());
@@ -108,7 +109,10 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
         double& total = out.clamp[s.group];
         if (gap >= 0.0) continue;  // open here
         out.press[p] = -s.k * gap;
-        if (p >= slides.size() || !slides[p]) out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
+        if (!state.friction.empty())
+            out.grip[p] = -Eigen::Vector3d::Map(state.friction[p].force_n.data());
+        else if (p >= slides.size() || !slides[p])
+            out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
         total += out.press[p];
     }
     return out;
@@ -305,6 +309,9 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              FeaContactReport& tightened, FeaContactReport& loaded, json& report,
                              const SimCancelToken& cancel_token, const FeaMaterials& materials) {
     options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
+    // With contact.friction they stick and slide as the friction law says instead.
+    const bool solved_friction = std::any_of(contact_springs.begin(), contact_springs.end(),
+                                             [](const ContactSpring& s) { return s.friction > 0.0; });
     std::vector<double> part_yield;  // of the softest part under each bolt
     if (materials.materials.empty()) {
         part_yield.assign(bolts.size(), yield_mpa);
@@ -338,6 +345,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         bolts[i].k_axial = specs[i].k_axial;
         bolts[i].force_n = -specs[i].k_axial * e;
     }
+    if (solved_friction) options.friction_start = {first.displacement, tightened.friction};
     const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
     FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
     if (!last.ok) {
@@ -346,8 +354,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         return last;
     }
 
-    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened.slides);
-    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded.slides);
+    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
+    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
     const auto needed = friction_needed(points, contact_springs, specs, tight, service);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();
@@ -398,7 +406,14 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             other_contact = true;
             continue;
         }
-        const double need = needed.at(group), have = friction * after;
+        double need = needed.at(group), have = friction * after;
+        if (solved_friction)
+            for (const FeaContactGroup& g : loaded.groups)
+                if (g.group == group) {
+                    have = g.friction_limit_n;
+                    // Sliding as one uses it all up; the numbers meet only to within the solve.
+                    need = g.sliding_share >= 0.999 ? have : std::max(0.0, g.sliding_share) * have;
+                }
         const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
         faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},
                          {"clamp_kept", before > 0.0 ? json(after / before) : json(nullptr)}, {"friction_needed_n", need}, {"friction_available_n", have},
@@ -413,7 +428,11 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         lower("marginal");
         warnings.push_back("Less than a quarter of the clamp is left under load. Preload scatter could open this joint.");
     }
-    if (least_slip < 1.0) {
+    if (solved_friction && least_slip <= 1.0) {
+        lower("fail");
+        warnings.push_back("The parts slide: this sideways load uses up the friction, and the bolts carry the rest in "
+                           "shear. Raise the preload, add bolts, or add dowel pins.");
+    } else if (least_slip < 1.0) {
         lower("fail");
         warnings.push_back("The parts would slide: friction cannot hold this sideways load, so the stresses here, which assume "
                            "they grip, do not apply. Raise the preload, add bolts, or add dowel pins sized by hand for the "
@@ -426,7 +445,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     line += " The hardest-worked bolt uses " + num(100.0 * worst_proof) + " % of its proof load, " +
             num(100.0 * std::max(0.0, least_kept)) + " % of the clamp is left";
     if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
-    report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", friction}, {"bolts", rows},
+    report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", solved_friction ? json(nullptr) : json(friction)}, {"bolts", rows},
               {"clamped_faces", faces}, {"warnings", warnings},
               {"not_checked", {"bending and side shear in the bolt itself", "stripping of the threads",
                                "repeated loads", "bolts working loose", "tearing at the edge of a hole"}},
@@ -437,7 +456,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                 "The pressure under a head or nut is even over the ring it covers.",
                 "With bolts, this study does not check whether a part tips over: check tipping by hand. Use at "
                 "least 4 elements across a part that bends."}}};
-    if (other_contact)
+    if (other_contact && !solved_friction)
         report["not_checked"].push_back("sliding between parts that no bolt clamps, like a pin along its hole");
     return last;
 }

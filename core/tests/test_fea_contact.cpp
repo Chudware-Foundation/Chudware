@@ -27,6 +27,7 @@
 
 #include "sim/fea_contact.h"
 #ifdef CHUDWARE_WITH_POLYMESH
+#include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
 #include "sim/fea_welds.h"
 #endif
@@ -453,7 +454,7 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
         {"loads", json::array({json{{"faces", faces(30.05)}, {"type", "force"},
                                     {"vector", {0, 0, -4000}}}})},
         {"contact", {{"max_gap_mm", 0.1}, {"penalty_scale", 0.5}, {"max_iterations", 50},
-                     {"friction", 0.3}}},
+                     {"mu", 0.3}}},
         {"interfaces", {{"bonded", {{1, 2}}}, {"contact", {{2, 3}}}, {"default", "free"}}}};
     auto packet = chudware::sim::fea_run_static(study);
     INFO(packet.dump());
@@ -463,8 +464,9 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["a"] == 1);
     CHECK(packet["contact"]["interfaces"]["contact"][0]["b"] == 3);
     CHECK(packet["contact"]["penalty_scale"] == 0.5);
-    // The solve has no friction, so a friction value is reported as not used.
-    CHECK(packet["solver_notes"].dump().find("study.contact.friction was NOT used") != std::string::npos);
+    // The setting is called friction, so this one is reported as not used.
+    CHECK(packet["solver_notes"].dump().find("study.contact.mu was NOT used") != std::string::npos);
+    CHECK_FALSE(packet["contact"].contains("friction"));
     CHECK(packet["contact"]["load_path"]["fraction"].get<double>() > 0.95);
     CHECK(packet["contact"]["edge_force_fraction"].get<double>() < 0.75);  // a flat seat
     CHECK_FALSE(packet["summary"].contains("peak_stress_converges"));
@@ -2936,14 +2938,14 @@ TEST_CASE("welds: a welded assembly that only rests on something still has to be
     const auto weld = [](double x) {
         return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
     };
-    const auto run = [&](double sideways, double down) {
+    const auto run = [&](double sideways, double down, double friction = 0.0) {
         return chudware::sim::fea_run_static(
             {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", kMildSteel},
              {"fixtures", nlohmann::json::array({at(-10, -100)})},
              {"loads", nlohmann::json::array(
                  {{{"faces", at(40, -100)}, {"type", "force"}, {"vector", {0, 0, -down}}},
                   {{"faces", at(10, 29.9)}, {"type", "force"}, {"vector", {sideways, 0, 0}}}})},
-             {"contact", {{"max_gap_mm", 0.05}}},
+             {"contact", {{"max_gap_mm", 0.05}, {"friction", friction}}},
              {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
     };
     const auto pressed = run(1, 8000);
@@ -2951,11 +2953,27 @@ TEST_CASE("welds: a welded assembly that only rests on something still has to be
     REQUIRE(pressed["ok"] == true);
     CHECK(pressed["contact"]["contact_carries_load"] == true);
     CHECK(pressed["contact"]["load_path"]["fraction"].get<double>() == doctest::Approx(1.0).epsilon(0.02));
-    // Nothing but friction, which is not modelled, would stop this one from sliding away.
+    // Nothing but friction, which is not given, would stop this one from sliding away.
     const auto sliding = run(4000, 1700);
     CHECK(sliding["ok"] == false);
     INFO(sliding.value("error", std::string()));
     CHECK(sliding.value("error", std::string()).find("not held against this load") != std::string::npos);
+    // With friction the welded parts hold or slide as one: 1500 N against 0.3 or 0.1 x 8000 N.
+    const auto held = run(1500, 8000, 0.3);
+    INFO(held.value("error", std::string()));
+    REQUIRE(held["ok"] == true);
+    CHECK(held["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
+    double least = 1e9;
+    for (const auto& pair : held["contact"]["pairs"])
+        if (const auto& f = pair["friction"]; f["bodies"] == nlohmann::json({1, 2})) {
+            CHECK(f["force_n"].get<double>() == doctest::Approx(1500).epsilon(1e-3));
+            least = f["slip_safety_factor"].get<double>();
+        }
+    CHECK(least == doctest::Approx(1.6).epsilon(0.02));
+    const auto slid = run(1500, 8000, 0.1);
+    CHECK(slid["ok"] == false);
+    CHECK_MESSAGE(slid.value("error", std::string()).find("Not held: bodies 2, 3 ") != std::string::npos,
+                  slid.value("error", std::string()));
 }
 
 TEST_CASE("welds: parts with different meshes pass on force and moment") {
@@ -3013,5 +3031,227 @@ TEST_CASE("welds: a weld that joins nothing is refused in words") {
     study = {{"path", {{0, 0, 0}, {10, 0, 0}}}, {"type", "butt"}};
     CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
     CHECK(error.find("depth_mm") != std::string::npos);
+}
+
+// ── Friction in a study. The kernel is held to exact answers in test_fea_verification.cpp ──
+namespace {
+
+// Equal blocks of 12 x 12 x 6 mm on top of each other, the lowest one held at its foot.
+struct BlockStack {
+    Mesh m;
+    nlohmann::json study;
+    int blocks = 0;
+
+    explicit BlockStack(int n) : blocks(n) {
+        for (int i = 0; i < n; ++i) add_box(m, 4 + i % 2, 4 + i % 2, 2, 0.0, 0.0, 6.0 * i, 12.0, 12.0, 6.0);
+        study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+                 {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+                 {"fixtures", nlohmann::json::array({level(0.0)})},
+                 {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 50}}}};
+    }
+    nlohmann::json level(double z) const {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return {{"points", samples}, {"tol_mm", 0.001}};
+    }
+    // On the top face: `down` presses, `side` pushes along x.
+    nlohmann::json run(double side, double down, double friction = -1.0) {
+        study["loads"] = nlohmann::json::array({nlohmann::json{
+            {"faces", level(6.0 * blocks)}, {"type", "force"}, {"vector", {side, 0, -down}}}});
+        if (friction >= 0.0) study["contact"]["friction"] = friction;
+        return chudware::sim::fea_run_static(study);
+    }
+};
+
+std::string error_of(const nlohmann::json& out) { return out.value("error", std::string()); }
+bool says(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+
+}  // namespace
+
+TEST_CASE("friction: a block stays on a slope until the slope reaches the friction coefficient") {
+    // Statics: a weight W on a slope pushes with W cos and pulls with W sin, so it slides at
+    // tan(slope) = friction whatever W is.
+    const double W = 4000.0, mu = 0.2;
+    for (const double share : {0.3, 0.7, 0.95, 1.05, 1.5}) {
+        const double slope = std::atan(share * mu);
+        const auto out = BlockStack(2).run(W * std::sin(slope), W * std::cos(slope), mu);
+        CAPTURE(share);
+        INFO(error_of(out));
+        if (share > 1.0) {
+            REQUIRE(out["ok"] == false);
+            CHECK(says(error_of(out), "slides away"));
+            CHECK(says(error_of(out), "Not held: body 2 "));
+            CHECK_FALSE(out.contains("displacement"));
+            continue;
+        }
+        REQUIRE(out["ok"] == true);
+        const auto& f = out["contact"]["pairs"][0]["friction"];
+        CHECK(f["bodies"] == nlohmann::json({1, 2}));
+        CHECK(f["force_n"].get<double>() == doctest::Approx(W * std::sin(slope)).epsilon(1e-3));
+        CHECK(f["force_vector_n"][0].get<double>() == doctest::Approx(-W * std::sin(slope)).epsilon(1e-3));
+        CHECK(f["limit_n"].get<double>() == doctest::Approx(mu * W * std::cos(slope)).epsilon(1e-3));
+        CHECK(f["slip_safety_factor"].get<double>() == doctest::Approx(1.0 / share).epsilon(5e-3));
+        CHECK((f["state"] == "sticks" || f["state"] == "partly slides"));
+        CHECK(out["contact"]["load_path"]["unsupported_fraction"].get<double>() < 1e-3);
+        CHECK(out["plausibility"]["flag"] == "ok");
+        CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.05);
+        CHECK(out["reactions"]["moment_error_pct"].get<double>() < 0.05);
+        CHECK(says(out.value("warnings", nlohmann::json::array()).dump(), "contact_near_sliding") == (share > 0.8));
+    }
+}
+
+TEST_CASE("friction: a block whose points all creep still holds") {
+    // The blocks spread a little differently under the push. With so little friction every point of
+    // the face slips, each its own way, while friction still holds the block as a whole.
+    const double down = 4000.0, mu = 0.002;
+    for (const double share : {0.5, 0.9}) {
+        const auto out = BlockStack(2).run(share * mu * down, down, mu);
+        CAPTURE(share);
+        INFO(error_of(out));
+        REQUIRE(out["ok"] == true);
+        const auto& f = out["contact"]["pairs"][0]["friction"];
+        CAPTURE(f.dump());
+        CHECK(f["sticking_pairs"] == 0);
+        CHECK(f["state"] == "partly slides");
+        CHECK(f["slip_safety_factor"].get<double>() == doctest::Approx(1.0 / share).epsilon(0.02));
+        const std::string warnings = out.value("warnings", nlohmann::json::array()).dump();
+        CHECK_FALSE_MESSAGE(says(warnings, "contact_slides"), warnings);
+        CHECK(says(warnings, "contact_near_sliding") == (share > 0.8));
+    }
+}
+
+TEST_CASE("friction: zero and absent are the frictionless solve, bit for bit") {
+    const auto numbers = [](nlohmann::json out) {
+        REQUIRE(out["ok"] == true);
+        nlohmann::json kept;
+        for (const char* key : {"displacement", "von_mises", "stress_xx", "stress_xz", "summary", "reactions"})
+            kept[key] = out[key];
+        kept["pairs"] = out["contact"]["pairs"];
+        CHECK_FALSE(out["contact"].contains("friction"));
+        return kept.dump();
+    };
+    const std::string absent = numbers(BlockStack(2).run(0, 4000));
+    CHECK(numbers(BlockStack(2).run(0, 4000, 0.0)) == absent);
+    BlockStack by_pair(2);
+    by_pair.study["contact"]["friction_pairs"] = nlohmann::json::array({{1, 2, 0.0}});
+    CHECK(numbers(by_pair.run(0, 4000)) == absent);
+}
+
+TEST_CASE("friction: a pair of bodies can have its own coefficient") {
+    // The side load on the top block crosses both faces with the same push.
+    const double down = 4000.0, side = 0.2 * down;
+    BlockStack stack(3);
+    auto out = stack.run(side, down, 0.4);
+    INFO(error_of(out));
+    REQUIRE(out["ok"] == true);
+    for (const auto& pair : out["contact"]["pairs"]) {
+        CHECK(pair["friction"]["force_n"].get<double>() == doctest::Approx(side).epsilon(1e-3));
+        CHECK(pair["friction"]["slip_safety_factor"].get<double>() == doctest::Approx(2.0).epsilon(5e-3));
+    }
+    stack.study["contact"]["friction_pairs"] = nlohmann::json::array({{3, 2, 0.25}});
+    out = stack.run(side, down);
+    INFO(error_of(out));
+    REQUIRE(out["ok"] == true);
+    for (const auto& pair : out["contact"]["pairs"]) {
+        const bool upper = pair["friction"]["bodies"] == nlohmann::json({2, 3});
+        CHECK(pair["friction"]["coefficient"].get<double>() == (upper ? 0.25 : 0.4));
+        CHECK(pair["friction"]["slip_safety_factor"].get<double>() ==
+              doctest::Approx(upper ? 1.25 : 2.0).epsilon(5e-3));
+    }
+    stack.study["contact"]["friction_pairs"] = nlohmann::json::array({{2, 3, 0.1}});
+    out = stack.run(side, down);
+    REQUIRE(out["ok"] == false);
+    CHECK_MESSAGE(says(error_of(out), "Not held: body 3 "), error_of(out));
+    // Slippery below: the two upper blocks go together.
+    stack.study["contact"]["friction_pairs"] = nlohmann::json::array({{1, 2, 0.1}});
+    out = stack.run(side, down);
+    REQUIRE(out["ok"] == false);
+    CHECK_MESSAGE(says(error_of(out), "Not held: bodies 2, 3 "), error_of(out));
+}
+
+TEST_CASE("friction: a setting that cannot be used is refused in words") {
+    const auto refused = [](const nlohmann::json& contact, const char* part, const nlohmann::json& more = {}) {
+        BlockStack stack(2);
+        stack.study["contact"].update(contact);
+        if (more.is_object()) stack.study.update(more, true);
+        const auto out = stack.run(0, 4000);
+        CHECK(out["ok"] == false);
+        CHECK_MESSAGE(says(error_of(out), part), error_of(out));
+    };
+    refused({{"friction", -0.1}}, "from 0 to 2");
+    refused({{"friction", "dry"}}, "from 0 to 2");
+    refused({{"friction_pairs", {{1, 2}}}}, "friction_pairs");
+    refused({{"friction_pairs", {{1, 1, 0.2}}}}, "friction_pairs");
+    refused({{"friction_pairs", {{1, 2, 0.2}, {2, 1, 0.3}}}}, "once");
+    refused({{"friction_pairs", {{1, 3, 0.2}}}}, "names bodies 1 and 3");
+    refused({{"friction", 0.2}}, "plasticity",
+            {{"material", {{"plasticity", {{"yield_mpa", kYield}, {"hardening_mpa", 1000.0}}}}}});
+    // A repeated load has a history, and this friction is for a load applied once.
+    BlockStack cycled(2);
+    cycled.study["contact"]["friction"] = 0.2;
+    cycled.study["material"]["ultimate_mpa"] = 600.0;
+    cycled.study["loads"] = nlohmann::json::array();
+    const auto life = chudware::sim::fea_run_fatigue(cycled.study);
+    CHECK(life["ok"] == false);
+    CHECK_MESSAGE(says(error_of(life), "applied once"), error_of(life));
+}
+
+TEST_CASE("friction: the iterative solver finds the same sticking and sliding points") {
+    BlockStack a(2), b(2);
+    const auto direct = a.run(700, 4000, 0.2);
+    REQUIRE(direct["ok"] == true);
+    b.study["contact"]["friction"] = 0.2;
+    nlohmann::json iterative;
+    {
+        const chudware::sim::FeaIterativeSolverScope scope;
+        iterative = b.run(700, 4001);  // another load, so the saved answer is not returned
+    }
+    INFO(error_of(iterative));
+    REQUIRE(iterative["ok"] == true);
+    const auto &f = direct["contact"]["pairs"][0]["friction"], &g = iterative["contact"]["pairs"][0]["friction"];
+    CHECK(f["sticking_pairs"] == g["sticking_pairs"]);
+    CHECK(f["sliding_pairs"] == g["sliding_pairs"]);
+    CHECK(f["force_n"].get<double>() == doctest::Approx(g["force_n"].get<double>()).epsilon(1e-3));
+    CHECK(direct["summary"]["max_disp_mm"].get<double>() ==
+          doctest::Approx(iterative["summary"]["max_disp_mm"].get<double>()).epsilon(2e-3));
+}
+
+TEST_CASE("friction: a bolted joint slides when friction is used up, and the bolt takes the rest") {
+    // Statics: friction and the bolt shank together hold the side load; friction alone stops at
+    // the coefficient times the clamp.
+    const double mu = 0.15;
+    const auto joint = [&](double side) {
+        BoltedRings rings;
+        rings.study["contact"]["friction"] = mu;
+        auto out = rings.run(side, 0);
+        INFO(error_of(out));
+        REQUIRE(out["ok"] == true);
+        const auto& f = out["contact"]["pairs"][0]["friction"];
+        const double held = -f["force_vector_n"][0].get<double>();
+        const double shank = out["bolts"]["bolts"][0]["side_force_n"];
+        const double clamp = out["bolts"]["clamped_faces"][0]["clamp_in_service_n"];
+        CAPTURE(side);
+        CHECK(held + shank == doctest::Approx(side).epsilon(5e-3));
+        CHECK(held <= mu * clamp * 1.0001);
+        CHECK(f["limit_n"].get<double>() == doctest::Approx(mu * clamp).epsilon(1e-3));
+        return out;
+    };
+    const auto held = joint(1500);
+    CHECK(held["contact"]["pairs"][0]["friction"]["state"] != "slides");
+    CHECK(held["bolts"]["clamped_faces"][0]["slip_safety_factor"].get<double>() > 1.5);
+    CHECK(held["bolts"]["verdict"] == "draft");
+    const auto slid = joint(6000);
+    CHECK(slid["contact"]["pairs"][0]["friction"]["state"] == "slides");
+    CHECK(slid["bolts"]["clamped_faces"][0]["slip_safety_factor"].get<double>() == doctest::Approx(1.0));
+    CHECK(slid["bolts"]["bolts"][0]["side_force_n"].get<double>() > 2500.0);
+    CHECK(slid["bolts"]["verdict"] == "fail");
+
+    BoltedRings twice;
+    twice.study["contact"]["friction"] = mu;
+    twice.study["bolt_friction"] = mu;
+    const auto refused = twice.run(1500, 0);
+    CHECK(refused["ok"] == false);
+    CHECK_MESSAGE(says(error_of(refused), "not both"), error_of(refused));
 }
 #endif

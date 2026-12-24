@@ -136,3 +136,11 @@ the library, and the yield strength otherwise. Above it `verdict` is `marginal` 
   tooth, Shigley Ex. 14-2) beside `pinion_bending` and `gear_bending`, which compare with yield strength; the
   results `contact_ratio` and `fewest_pinion_teeth`; and the failing check `interference` when standard 20 degree
   teeth dig into each other. `gear_check` takes `mate_teeth` and returns `contact_ratio` and `min_pinion_teeth`.
+
+## Amendment 2026-12-24
+
+- A study with `bolts` may give `contact.friction` ([worker_rpc.md](worker_rpc.md), "Friction between
+  touching bodies") instead of `bolt_friction`, not both. The clamped faces then stick or slide as the
+  friction law says, and the bolts carry in shear what friction does not. `bolts.friction` is `null`,
+  `friction_available_n` is the friction limit solved, `friction_needed_n` the part of it in use
+  against sliding, and a joint that slides fails with `slip_safety_factor` 1.

@@ -948,6 +948,52 @@ bool contact_interface_policy(const json& study, bool contact_enabled,
     return true;
 }
 
+// study.contact.friction is the coefficient for every pair of touching bodies;
+// study.contact.friction_pairs [[1, 2, 0.3], ...] sets another one for a pair, by STEP solid
+// ordinals as in study.interfaces.
+struct ContactFrictionInput {
+    double all = 0.0;
+    std::map<std::array<int, 2>, double> pairs;  // the lower ordinal first
+    double between(int a, int b) const {
+        const auto it = pairs.find({std::min(a, b), std::max(a, b)});
+        return it != pairs.end() ? it->second : all;
+    }
+    bool any() const {
+        return all > 0.0 || std::any_of(pairs.begin(), pairs.end(), [](const auto& p) { return p.second > 0.0; });
+    }
+};
+
+bool contact_friction_input(const json& study, ContactFrictionInput& out, std::string& error) {
+    if (!study.contains("contact") || !study["contact"].is_object()) return true;
+    const json& contact = study["contact"];
+    const auto coefficient = [&](const json& value, double& into) {
+        into = value.is_number() ? value.get<double>() : -1.0;
+        return into >= 0.0 && into <= 2.0;
+    };
+    if (contact.contains("friction") && !contact["friction"].is_null() &&
+        !coefficient(contact["friction"], out.all)) {
+        error = "fea_static: contact.friction must be a friction coefficient from 0 to 2";
+        return false;
+    }
+    if (!contact.contains("friction_pairs") || contact["friction_pairs"].is_null()) return true;
+    bool good = contact["friction_pairs"].is_array();
+    if (good)
+        for (const json& row : contact["friction_pairs"]) {
+            double value = 0.0;
+            good = row.is_array() && row.size() == 3 && row[0].is_number_integer() &&
+                   row[1].is_number_integer() && row[0] != row[1] && coefficient(row[2], value);
+            if (!good) break;
+            const int a = row[0].get<int>(), b = row[1].get<int>();
+            good = out.pairs.emplace(std::array<int, 2>{std::min(a, b), std::max(a, b)}, value).second;
+            if (!good) break;
+        }
+    if (!good)
+        error = "fea_static: contact.friction_pairs must list each pair of bodies once, as [first "
+                "body, second body, friction coefficient from 0 to 2] with STEP solid ordinals, "
+                "for example [[1, 2, 0.3]]";
+    return good;
+}
+
 // Has the study DECLARED how the interfaces between its bodies are treated? A
 // `contact` block (enabled) or a positive `bond_gap_mm` says the bodies are
 // meant to stay separate and to interact through their surfaces, so the mesher
@@ -3445,6 +3491,11 @@ json cad_contact_preflight(const json& study) {
     if (!enabled && !study.contains("interfaces")) return nullptr;
     // Bolts and welds hold what contact alone cannot.
     if (study.contains("bolts") || study.contains("welds")) return nullptr;
+    ContactFrictionInput friction;
+    std::string friction_error;
+    if (enabled && !contact_friction_input(study, friction, friction_error))
+        return json{{"ok", false}, {"error", friction_error}};
+    if (enabled && friction.any()) return nullptr;  // so does friction; the solve checks it
     ContactCandidateOptions options;
     std::string error;
     if (!contact_interface_policy(study, enabled, options, error))
@@ -4397,9 +4448,9 @@ static nlohmann::json fea_run_static_impl(
     // mechanism carries no load, so equilibrium can never catch this. Only
     // connectivity can, and it is checked before the solve rather than explained
     // afterwards.
-    // ── study.contact: real unilateral (frictionless) contact ────────────────
+    // ── study.contact: real unilateral contact, with or without friction ─────
     // {"enabled":true, "max_gap_mm":0.5, "max_iterations":25, "penalty_scale":1.0,
-    //  "interface_size_mm":0.35}
+    //  "interface_size_mm":0.35, "friction":0.15, "friction_pairs":[[1,2,0.3]]}
     // A global bond gap conflicts with global contact; explicit body interfaces
     // instead choose the physical law independently for each body pair.
     bool contact_enabled = false;
@@ -4407,6 +4458,7 @@ static nlohmann::json fea_run_static_impl(
     ContactCandidateOptions contact_opts;
     FeaContactOptions contact_solver_opts;
     double contact_interface_size = 0.0;
+    ContactFrictionInput contact_friction;
     ContactResolution contact_resolution;
     if (study.contains("contact") && !study["contact"].is_null()) {
         const json& c = study["contact"];
@@ -4444,18 +4496,29 @@ static nlohmann::json fea_run_static_impl(
                     {"error", "fea_static: study.contact needs finite max_gap_mm > 0 "
                               "(mm), penalty_scale > 0, and max_iterations in 1..500"}};
             contact_solver_opts.max_iterations = static_cast<int>(iters);
-            // Contact here has no friction. A setting this solve does not read is named in the
-            // result, so nobody takes the answer for one that used it.
+            std::string friction_error;
+            if (!contact_friction_input(study, contact_friction, friction_error))
+                return json{{"ok", false}, {"error", friction_error}};
+            if (contact_friction.any() && plastic_enabled)
+                return json{{"ok", false},
+                            {"error", "fea_static: contact.friction cannot be combined with "
+                                      "material.plasticity yet. Remove one of them."}};
+            if (contact_friction.any() && study.contains("bolt_friction"))
+                return json{{"ok", false},
+                            {"error", "fea_static: give the friction of a bolted joint once: contact.friction "
+                                      "(solved, faces may slide) or bolt_friction (faces grip, checked "
+                                      "afterwards), not both"}};
+            // A setting this solve does not read is named in the result, so nobody takes the
+            // answer for one that used it.
             for (const auto& item : c.items()) {
                 static const std::set<std::string> kRead = {
                     "enabled", "max_gap_mm", "penalty_scale", "max_iterations", "closed_fit",
-                    "closed_fit_gap_mm", "interface_size_mm"};
+                    "closed_fit_gap_mm", "interface_size_mm", "friction", "friction_pairs"};
                 if (kRead.count(item.key()) || item.value().is_null()) continue;
                 const bool friction = item.key().find("friction") != std::string::npos ||
                                       item.key() == "mu";
                 notes.push_back("study.contact." + item.key() + " was NOT used" +
-                                (friction ? ": contact is solved without friction, so touching "
-                                            "faces slide freely"
+                                (friction ? ": the friction coefficient is contact.friction"
                                           : ": this solve has no such setting"));
             }
             if (c.contains("closed_fit") && !c["closed_fit"].is_boolean())
@@ -4665,6 +4728,23 @@ static nlohmann::json fea_run_static_impl(
             };
             describe_interfaces("bonded", contact_set.bonded, contact_opts.bonded_pairs);
             describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
+            for (ContactSpring& s : contact_set.springs)
+                s.friction = contact_friction.between(body_ordinal(s.a), body_ordinal(s.b));
+            for (const auto& [pair, coefficient] : contact_friction.pairs) {
+                const bool touches = std::any_of(
+                    contact_set.springs.begin(), contact_set.springs.end(), [&, p = pair](const ContactSpring& s) {
+                        const int a = body_ordinal(s.a), b = body_ordinal(s.b);
+                        return std::min(a, b) == p[0] && std::max(a, b) == p[1];
+                    });
+                if (!touches)
+                    return json{{"ok", false},
+                                {"error", "fea_static: contact.friction_pairs names bodies " +
+                                              std::to_string(pair[0]) + " and " + std::to_string(pair[1]) +
+                                              ", but no contact joins them. Check the body numbers and "
+                                              "contact.max_gap_mm."},
+                                {"contact", {{"enabled", true}, {"interfaces", interface_packet}}},
+                                {"notes", notes}};
+            }
             bond_ties = contact_set.bonded.size();
             bond_springs = contact_set.bond_springs;
             if (const std::string bad = welds.joined(contact_set, separate_parts); !bad.empty())
@@ -4818,7 +4898,8 @@ static nlohmann::json fea_run_static_impl(
                 " candidate pair(s) across " +
                 std::to_string(contact_set.group_components.size()) +
                 " body pair(s) (gap <= " + std::to_string(contact_opts.max_gap_mm) +
-                " mm), frictionless normal penalty, active set solved per iteration");
+                " mm), " + (contact_friction.any() ? "sticking and sliding points found with the friction law"
+                                                   : "frictionless normal penalty, active set solved per iteration"));
             if (std::getenv("CHUDWARE_FEA_BOND_GAP_MM"))
                 notes.push_back(
                     "CHUDWARE_FEA_BOND_GAP_MM is set but IGNORED: this study requested "
@@ -5168,7 +5249,7 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!weld_specs.empty())
         welds.soften(material_at, FeaMaterial{E_mpa, nu, yield_mpa, fea_density(scalar_material)}, element_materials);
-    if (contact_enabled && bolts.empty() && !held_by_contact_only.empty()) {
+    if (contact_enabled && bolts.empty() && !contact_friction.any() && !held_by_contact_only.empty()) {
         std::vector<std::array<double, 3>> component_loads(contact_set.n_components);
         std::vector<bool> bonded_component(contact_set.n_components, false);
         for (std::size_t node = 0; node < contact_set.component.size(); ++node) {
@@ -5612,6 +5693,35 @@ static nlohmann::json fea_run_static_impl(
             provenance["linear_solver"] = fea_iterative_report_json(r);
         return provenance;
     };
+    // How one interface stands against sliding.
+    struct FrictionState {
+        std::string state;
+        json safety_factor;  // null: no side load, or the shape of the faces stops it
+    };
+    const auto friction_state = [](const FeaContactGroup& g) {
+        FrictionState out;
+        // Every point can creep a little, each its own way, while the faces hold as a whole.
+        const bool as_one = g.sliding_share >= 0.999 || !(g.friction_limit_n > 0.0);
+        out.state = g.active_pairs == 0 ? "open" : as_one ? "slides"
+                  : g.sliding_pairs > 0 ? "partly slides" : "sticks";
+        if (g.active_pairs > 0 && g.sliding_share > 1e-3)
+            out.safety_factor = round_nd(1.0 / g.sliding_share, 4);
+        return out;
+    };
+    const auto contact_body = [&](int node) {
+        return contact_opts.node_body_ordinal ? contact_opts.node_body_ordinal(node)
+                                              : contact_set.component[static_cast<size_t>(node)] + 1;
+    };
+    const std::string friction_history =
+        bolts.empty() ? "The whole load goes on once, every part of it growing together from zero."
+                      : "The bolts are tightened first. The whole load then goes on once, every part "
+                        "of it growing together.";
+    // The bodies on both sides of a contact group, by STEP solid ordinal.
+    const auto group_bodies = [&](int group) {
+        for (const ContactSpring& s : contact_set.springs)
+            if (s.group == group) return std::array<int, 2>{contact_body(s.a), contact_body(s.b)};
+        return std::array<int, 2>{0, 0};
+    };
     // The contact block is EVIDENCE, so it rides on the refusal too: a reader has to be
     // able to see how many pairs there were and how far the active set got.
     //
@@ -5702,14 +5812,47 @@ static nlohmann::json fea_run_static_impl(
                                4)},
                      {"max_contact_pressure_mpa", round_nd(g.max_contact_pressure_mpa, 4)},
                      {"max_penetration_mm", round_nd(g.max_penetration_mm, 6)}});
+            if (contact_report.friction.empty()) continue;
+            const std::array<int, 2> bodies = group_bodies(g.group);
+            const FrictionState state = friction_state(g);
+            const auto& f = g.friction_force_n;
+            body["pairs"].back()["friction"] = {
+                {"bodies", bodies},
+                {"coefficient", contact_friction.between(bodies[0], bodies[1])},
+                {"state", state.state},
+                {"force_n", round_nd(std::hypot(f[0], f[1], f[2]), 4)},
+                {"force_vector_n", {round_nd(f[0], 4), round_nd(f[1], 4), round_nd(f[2], 4)}},
+                {"limit_n", round_nd(g.friction_limit_n, 4)},
+                {"used", g.sliding_share < 0.0 ? json(nullptr) : json(round_nd(g.sliding_share, 6))},
+                {"slip_safety_factor", state.safety_factor},
+                {"sticking_pairs", g.sticking_pairs},
+                {"sliding_pairs", g.sliding_pairs},
+                {"max_slip_mm", round_nd(g.max_slip_mm, 6)}};
+        }
+        if (contact_friction.any()) {
+            json pairs = json::array();
+            for (const auto& [pair, coefficient] : contact_friction.pairs)
+                pairs.push_back({pair[0], pair[1], coefficient});
+            body["friction"] = {
+                {"coefficient", contact_friction.all},
+                {"pairs", pairs},
+                {"unbalanced_n", contact_report.friction_unbalanced_n},
+                {"unbalanced_allowed_n", contact_report.friction_allowed_n},
+                {"load_history", friction_history}};
         }
         return body;
     };
     if (contact_enabled) {
-        double total_force = 0.0;
+        double total_force = 0.0, carried = 0.0;
         double total_area = 0.0;
+        // Push and friction together.
+        const auto crosses = [](const FeaContactGroup& g) {
+            const auto& f = g.friction_force_n;
+            return std::hypot(g.contact_force_n, std::hypot(f[0], f[1], f[2]));
+        };
         for (const FeaContactGroup& g : contact_report.groups) {
             total_force += g.contact_force_n;
+            carried += crosses(g);
             total_area += g.contact_area_mm2;
         }
         fea_contact_resolution_after_solve(contact_resolution,
@@ -5778,11 +5921,14 @@ static nlohmann::json fea_run_static_impl(
                 const auto& pair = contact_set.group_components.at(static_cast<size_t>(g.group));
                 const std::array<int, 2> sides{part_of(pair[0]), part_of(pair[1])};
                 if (sides[0] == sides[1]) continue;  // inside one part: no support
-                between_parts += g.contact_force_n;
+                between_parts += crosses(g);
                 for (size_t side = 0; side < 2; ++side) {
                     if (held.count(pair[side]) == 0) continue;
                     Forces& f = parts[sides[side]];
-                    for (size_t d = 0; d < 3; ++d) f.left[d] += side == 0 ? -g.force_n[d] : g.force_n[d];
+                    for (size_t d = 0; d < 3; ++d) {
+                        const double on_b = g.force_n[d] + g.friction_force_n[d];
+                        f.left[d] += side == 0 ? -on_b : on_b;
+                    }
                     f.pushes += g.contact_force_n;
                 }
             }
@@ -5807,11 +5953,48 @@ static nlohmann::json fea_run_static_impl(
                 unsupported);
         } else {  // bolts or welds share the load, so there is no fraction to judge
             contact_resolution.applied_load_n = applied_n;
-            contact_resolution.carried_load_n = total_force;
-            contact_resolution.contact_carries_load = total_force > 0.0;
+            contact_resolution.carried_load_n = carried;
+            contact_resolution.contact_carries_load = carried > 0.0;
         }
         if (!contact_resolution.load_path_note.empty())
             notes.push_back("contact load path: " + contact_resolution.load_path_note);
+    }
+    std::vector<std::string> friction_warnings;
+    if (r.ok && !contact_report.friction.empty()) {
+        notes.push_back("friction: " + friction_history);
+        for (const FeaContactGroup& g : contact_report.groups) {
+            if (g.active_pairs == 0) continue;
+            const std::array<int, 2> bodies = group_bodies(g.group);
+            const std::string faces = "the faces between body " + std::to_string(bodies[0]) + " and body " +
+                                      std::to_string(bodies[1]);
+            const FrictionState state = friction_state(g);
+            const double coefficient = contact_friction.between(bodies[0], bodies[1]);
+            if (coefficient > 0.0) {
+                const auto& f = g.friction_force_n;
+                char text[320], spare[48] = "";
+                if (!state.safety_factor.is_null())
+                    std::snprintf(spare, sizeof spare, ", slip safety factor %.3g", state.safety_factor.get<double>());
+                std::snprintf(text, sizeof text,
+                              "friction: %s (coefficient %.3g): %s, %.4g N of friction where %.4g N is the limit%s",
+                              faces.c_str(), coefficient, state.state.c_str(), std::hypot(f[0], f[1], f[2]),
+                              g.friction_limit_n, spare);
+                notes.push_back(text);
+            }
+            if (state.state == "slides" && coefficient > 0.0)
+                friction_warnings.push_back("contact_slides: " + faces + " slide. All their friction is used up "
+                                            "and other supports hold the rest of the load.");
+            else if (g.sliding_share > 0.8)
+                friction_warnings.push_back(
+                    "contact_near_sliding: " + faces + " use " +
+                    std::to_string(static_cast<int>(100.0 * g.sliding_share)) +
+                    " % of their friction. Real friction can differ from the coefficient given by more than "
+                    "what is left.");
+            if (g.max_slip_mm > contact_set.interface_h_mm)
+                friction_warnings.push_back(
+                    "contact_slip_large: " + faces + " slide " + std::to_string(g.max_slip_mm) +
+                    " mm, more than one element. This solve does not move the contact along with the parts, so "
+                    "treat its stresses there as rough.");
+        }
     }
     if (contact_report.second_method)
         notes.push_back("contact: the usual search for the touching points did not find them all, so a "
@@ -5850,6 +6033,20 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!r.ok) {
         std::string msg = r.error;
+        if (!contact_report.loose_parts.empty()) {
+            std::set<int> loose;
+            for (int node : contact_report.loose_parts) loose.insert(contact_body(node));
+            for (std::size_t named = 0; named != loose.size();) {  // and what is glued or welded to it
+                named = loose.size();
+                for (const BondSpring& s : bond_springs) {
+                    const int a = contact_body(s.a), b = contact_body(s.b);
+                    if (loose.count(a) || loose.count(b)) loose.insert({a, b});
+                }
+            }
+            msg += loose.size() == 1 ? " Not held: body" : " Not held: bodies";
+            for (int body : loose) msg += (body == *loose.begin() ? " " : ", ") + std::to_string(body);
+            msg += " (counted in the order of the model's solids).";
+        }
         if (iterative_fallback) msg += fallback_failure_advice;
         if (!bond_springs.empty() && msg.find("singular") != std::string::npos)
             msg += " — the assembly mesh has disconnected part clusters and " +
@@ -6473,6 +6670,11 @@ static nlohmann::json fea_run_static_impl(
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
+    }
+    for (const std::string& text : friction_warnings) {
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back(text);
     }
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
     if (movement.no_margin()) {

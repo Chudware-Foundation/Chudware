@@ -237,6 +237,19 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                                           "load_ratio < 1"}};
             }
         }
+        // With friction the stress at part of a cycle depends on the load before it, so it is no
+        // share of the stress at full load.
+        const auto grips = [](const json& mu) { return mu.is_number() && mu.get<double>() > 0.0; };
+        const json contact = study.value("contact", json());
+        bool friction = contact.is_object() && grips(contact.value("friction", json()));
+        if (contact.is_object())
+            for (const json& row : contact.value("friction_pairs", json::array()))
+                friction = friction || (row.is_array() && !row.empty() && grips(row.back()));
+        if (friction)
+            return json{{"ok", false},
+                        {"error", "fatigue: contact.friction gives the stress of a load applied once, not "
+                                  "the stress range of a repeated load. Leave friction out here and "
+                                  "check sliding with a static study."}};
         const bool from_step = study.contains("step_path") && study["step_path"].is_string() &&
                                !study["step_path"].get<std::string>().empty();
         if (from_step ? mesh_order_of(study) == 1 : study.value("nodes_per_elem", 4) == 4)

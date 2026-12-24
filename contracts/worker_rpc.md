@@ -4819,3 +4819,40 @@ Response `{ok, run_id, subagent_id, steered | stopped, active, reason?}`. When t
 finished, a message returns `ok:false, steered:false` with the runtime's `reason`, and a stop returns
 `ok:true, stopped:false`. A run that has ended returns `ok:true, active:false` and
 `reason:"no active agent run"`. Nothing is passed on to the main agent instead: the caller decides.
+
+## Friction between touching bodies (2026-12-24, additive)
+
+`sim_run_static` with `contact` enabled takes two more settings:
+
+```json
+{"contact": {"max_gap_mm": 0.1, "friction": 0.15, "friction_pairs": [[1, 2, 0.3]]}}
+```
+
+- `contact.friction` is the friction coefficient of every pair of touching bodies, 0 to 2.
+  `contact.friction_pairs` sets another one for single pairs, by 1-based STEP solid ordinals as in
+  `interfaces`. A pair listed twice, or one that no contact joins, is refused.
+- Absent, `null` or 0 for every pair is the frictionless study, unchanged. In that case none of the
+  fields below are there. Until this date `contact.friction` was ignored with a note.
+- With friction the whole load goes on once, every part of it growing together from zero. With
+  `bolts` they are tightened first and stay as they are while the load goes on.
+- `contact.friction`: `{coefficient, pairs, unbalanced_n, unbalanced_allowed_n, load_history}`.
+  The answer is given only when `unbalanced_n`, the forces that the friction law leaves out of
+  balance summed over all nodes, is at most `unbalanced_allowed_n`: 0.01 % of the load, or of all
+  pushes between the bodies where those are larger. Otherwise the study returns `ok:false`.
+- `contact.pairs[].friction`: `bodies` (solid ordinals; `pairs[].bodies` stays the mesh component
+  numbers), `coefficient`, `state` (`sticks`; `partly slides`: points slip, but the faces hold as a
+  whole; `slides`: all friction against sliding as one piece is in use; `open`), `force_n` and
+  `force_vector_n` (from the first body on the second, along the faces), `limit_n` (coefficient
+  times push, summed over the points), `used` (the share of that limit in use against sliding as
+  one piece; `null` when the shape of the faces allows no sliding), `slip_safety_factor` (1 / `used`,
+  `null` when nothing pushes the faces sideways), `sticking_pairs`, `sliding_pairs` and `max_slip_mm`.
+- A part that contact and friction cannot hold returns `ok:false`. The error says that it slides
+  away, tips over or lifts off, and names the bodies: `Not held: body 2`. This replaces the
+  frictionless check of the section "Contact support ends at the edge of a body".
+- `contact.load_path.unsupported_fraction` counts the friction forces. `carried_n` is the push and
+  the friction force together.
+- `warnings` entries: `contact_slides:` (an interface slides while other supports hold the part),
+  `contact_near_sliding:` (more than 80 % of the friction is used) and `contact_slip_large:` (the
+  slip is longer than one element, which this small-movement solve does not follow).
+- Friction with `material.plasticity`, or with `bolt_friction`, is refused. So is a fatigue study with
+  friction: this is the answer for a load that goes on once, not for one that repeats.
