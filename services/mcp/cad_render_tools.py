@@ -1812,7 +1812,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 if rd.get("ok") and os.path.exists(png):
                     return _with_save_note(_captioned_render(png, d, ["drawing"]),
                                            _render_save_note(png, save_to))
-                raise ValueError("Render failed: no bodies to render")
+                raise ValueError(f"Render failed: {render_failure_reason(d, {'reason': 'no bodies to render'})}")
         if view is None:
             view = "auto" if emp_spec is not None or sec is not None else "iso"
         if annotate is None:
@@ -2240,7 +2240,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             if target is not None:
                 part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
                 if not part_bb.get("size"):
-                    raise ValueError("render_views: the part has no geometry to frame yet")
+                    raise ValueError("render_views: " + render_failure_reason(
+                        d, {"reason": "no bodies to render"}))
                 resolved, target_bb, _point = _render_target(d, target, part_bb)
                 label = str(resolved.get("label") or "target")
                 plan_target = {"matches": resolved["matches"], "label": label,
@@ -2266,7 +2267,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 r = cb.call("doc_render_contact_sheet", params)
                 if not r.get("ok") or not os.path.exists(png):
                     raise ValueError(
-                        f"render_views failed: {r.get('reason', r.get('error', 'no bodies'))}")
+                        f"render_views failed: {render_failure_reason(d, r)}")
                 names = r.get("views") or [
                     (v if isinstance(v, str) else "custom") for v in view_list
                 ]

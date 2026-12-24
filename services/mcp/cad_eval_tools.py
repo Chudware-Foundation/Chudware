@@ -53,6 +53,7 @@ from .cad_common import (
     _tile_pngs_grid,
     _tmp,
     already_resolved_selector,
+    edit_job_note,
     is_geom_query,
     normalize_geom_query,
     note_interference_check,
@@ -854,8 +855,14 @@ def _teach_no_bodies(e: Exception, doc_id: Optional[str], retry: str) -> Excepti
     rows = _feature_rows(doc_id)
     rebuild_failed = (detail.get("reason") == "feature rebuild failed"
                       or "failed to rebuild" in msg)
+    edit = edit_job_note(doc_id)
 
-    if rebuild_failed:
+    # Features that did fail to rebuild explain themselves better than a later refused edit.
+    if edit and (edit["state"] == "running" or rows == []):
+        text = f"{who} has no bodies yet. {edit['text']} Then retry {retry}."
+        code = f"no_bodies_edit_{edit['state']}"
+        detail["job_id"] = edit["job_id"]
+    elif rebuild_failed:
         because = msg.split(" — ", 1)[1].strip() if " — " in msg else "see `detail`"
         text = (f"{who} resolved fine but has no bodies because its feature(s) FAILED TO "
                 f"REBUILD: {because}. Adding more geometry will not help — repair the broken "

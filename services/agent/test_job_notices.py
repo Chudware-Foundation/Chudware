@@ -72,3 +72,25 @@ def test_the_main_agents_jobs_are_watched_and_a_sub_agents_are_not():
     dispatch("j1", agent_id="Main", parent_agent_id=None)
     dispatch("j2", agent_id="Helper", parent_agent_id="Main")
     assert seen == [("run_probe", "j1")]
+
+
+def test_a_job_the_agent_stopped_itself_is_not_announced():
+    states = {}
+    sent, notices = _notices(states)
+    notices.observe("run_fea_static", {}, {"job_id": "j1", "status": "running"})
+    states["j1"] = "cancelled"
+    notices.observe("sim_cancel", {"job_id": "j1"}, {"ok": True, "job_id": "j1", "state": "cancelled"})
+    time.sleep(0.2)
+    notices.close()
+    assert sent == []
+
+
+def test_a_job_that_would_not_stop_is_still_announced():
+    states = {}
+    sent, notices = _notices(states)
+    notices.observe("run_fea_static", {}, {"job_id": "j1", "status": "running"})
+    notices.observe("sim_cancel", {"job_id": "j1"}, {"ok": False, "job_id": "j1", "state": "running"})
+    states["j1"] = "done"
+    assert _until(lambda: sent)
+    notices.close()
+    assert "j1" in sent[0]

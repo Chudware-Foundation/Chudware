@@ -321,6 +321,8 @@ and job_id. That reply is acceptance, not completed geometry: its ok is null, ne
 true nor false, and the edit must not be sent again. The edit-part checked
 helper returns it too: call wait_job as its own tool call and inspect the completed
 result before reading features, changes or id_map.
+A part that looks empty after an edit says why: the edit is still running (wait for its
+job_id) or was rejected as a whole (correct that batch). Do not build the part again first.
 Load _truncated.full_result before counting all features/frames
 or asserting that a requested collision/clearance pair is absent.
 

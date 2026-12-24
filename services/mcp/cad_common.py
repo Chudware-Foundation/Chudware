@@ -582,7 +582,9 @@ def render_failure_reason(doc_id: str, r: Optional[dict]) -> str:
     r = r if isinstance(r, dict) else {}
     reason = r.get("reason") or r.get("error")
     if reason:
-        return str(reason)
+        reason = str(reason)
+        note = edit_job_note(doc_id) if "no bodies" in reason else None
+        return f"{reason}. {note['text']}" if note else reason
     try:
         bb = cb.call("doc_bbox", {"doc_id": doc_id}) or {}
         empty = not bb.get("size")
@@ -595,7 +597,7 @@ def render_failure_reason(doc_id: str, r: Optional[dict]) -> str:
             raise
         return "the engine returned no mesh; run check_geometry_health (the body may be invalid or non-tessellatable)"
     if empty or count == 0:
-        return "no bodies to render"
+        return render_failure_reason(doc_id, {"reason": "no bodies to render"})
     has = f"the document has {count} bodies" if count is not None else "the document has bodies"
     return (f"the engine returned no mesh; {has}; run check_geometry_health "
             "(it may be invalid or non-tessellatable)")
@@ -3590,7 +3592,7 @@ def _start_job(kind: str, fn, progress: Optional[dict] = None, *,
             _DOC_JOB_TAILS[doc_id] = (jid, finished)
         _JOBS[jid] = {"status": "running", "kind": kind, "result": None, "error": None,
                       "progress": progress if progress is not None else {},
-                      "started_at": time.time(), "done_at": None,
+                      "started_at": time.time(), "done_at": None, "doc_id": doc_id,
                       "queued_behind": previous[0] if previous else None}
 
     def _retire_tail() -> None:
@@ -3637,6 +3639,43 @@ def _start_job(kind: str, fn, progress: Optional[dict] = None, *,
             _JOBS.pop(jid, None)
         raise
     return jid
+
+
+def edit_job_note(doc_id: Optional[str]) -> Optional[dict]:
+    """Why a document can look empty right after an edit was sent to it, else None.
+
+    {"state": "running" | "rejected", "job_id", "text"}: its edit is still being applied, or
+    the newest one was turned down as a whole and left nothing behind."""
+    with _JOB_LOCK:
+        jobs = [(jid, dict(job)) for jid, job in _JOBS.items()
+                if doc_id and job.get("doc_id") == doc_id]
+    if not jobs:
+        return None
+    now = time.time()
+    running = [row for row in jobs if row[1]["status"] == "running"]
+    if running:
+        jid, job = running[0]  # the oldest: later ones on this document queue behind it
+        return {"state": "running", "job_id": jid, "text": (
+            f"An edit on it is still being applied ({job['kind']} {jid}, "
+            f"{now - job['started_at']:.0f} s so far), so there is nothing to see yet. Wait for "
+            f"it with wait_job('{jid}'); do not build the part again.")}
+    jid, job = jobs[-1]
+    reason = _job_failure(job)
+    if reason is None:
+        return None
+    return {"state": "rejected", "job_id": jid, "text": (
+        f"Its last edit failed {now - job['done_at']:.0f} s ago ({job['kind']} {jid}): "
+        f"{reason[:600]}{'…' if len(reason) > 600 else ''} Correct that edit and send it again.")}
+
+
+def _job_failure(job: dict) -> Optional[str]:
+    """The reason a finished thread job did not do its work, None when it did."""
+    if job["status"] == "error":
+        return str(job.get("error") or "it failed")
+    result = job.get("result")
+    if isinstance(result, dict) and result.get("ok") is False:
+        return str(result.get("error") or result.get("reason") or "it was rejected")
+    return None
 
 
 # How long a "synchronous" heavy solve may block the MCP call before we hand it off to
@@ -3886,11 +3925,18 @@ def collect_durable_terminal(job_id: str, st: dict) -> Optional[dict]:
 def job_finished(job_id: str) -> Optional[str]:
     """"done", "failed" or "cancelled" once a background job has ended, else None.
 
-    Reads the state only: collecting the result stays with get_job."""
+    An edit that was turned down is "failed", with the start of its reason: "done" sent the
+    agent on to use a part that was never built. Reads the state only: collecting the result
+    stays with get_job."""
     with _JOB_LOCK:
         job = _JOBS.get(job_id)
         if job is not None:
-            return {"running": None, "error": "failed"}.get(job["status"], job["status"])
+            if job["status"] == "running":
+                return None
+            reason = _job_failure(job)
+            if reason is None:
+                return job["status"]
+            return f"failed ({reason[:200]}{'…' if len(reason) > 200 else ''})"
     try:
         state = _simjobs.status(job_id).get("state")
     except Exception:  # noqa: BLE001 — a registry read that fails is retried on the next look

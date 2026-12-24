@@ -39,6 +39,9 @@ class JobNotices:
                 if reply.get("status") != "running":
                     self._jobs.pop(str(args.get("job_id")), None)
                 return
+            if tool == "sim_cancel" and reply.get("ok"):  # the agent stopped it: no news
+                self._jobs.pop(str(reply.get("job_id")), None)
+                return
             job = reply.get("job_id")
             if not job or reply.get("status") != "running" or self._closed.is_set():
                 return

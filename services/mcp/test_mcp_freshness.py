@@ -146,3 +146,44 @@ def test_read_tools_answer_compactly_unless_detail_is_asked(monkeypatch):
         "severity": "hint", "check": "sketch_redundant", "finding": "constraint c9 is redundant",
         "fix": {"action": "delete_constraint", "params": {"id": "c9"}}, "more_fixes": 1}]
     assert _brief_advisory(None) is None
+
+
+def test_an_empty_part_names_the_edit_that_explains_it(monkeypatch):
+    import time
+
+    from services.mcp import cad_common
+    from services.mcp import cad_eval_tools as ev
+    from services.mcp import core_bridge as cb
+
+    jobs = cad_common._OwnedJobs()
+    monkeypatch.setattr(cad_common, "_JOBS", jobs)
+    monkeypatch.setattr(cb, "call", lambda m, p=None, *a, **k: {
+        "doc_list": {"docs": [{"doc_id": "d", "name": "Eye"}]},
+        "doc_tree": {"tree": {"features": []}}}.get(m, {}))
+    empty = ev.CoreError("document has no bodies to render", "invalid_op", {"doc_id": "d"})
+
+    def job(**fields):
+        return {"kind": "add_features", "status": "done", "result": {"ok": True}, "error": None,
+                "doc_id": "d", "started_at": time.time() - 90, "done_at": time.time() - 5, **fields}
+
+    jobs["job-other"] = job(doc_id="e", status="running")
+    assert cad_common.render_failure_reason("d", {"reason": "no bodies"}) == "no bodies"
+
+    jobs["job-1"] = job(result={"ok": False, "error": "batch rejected, nothing was kept: f12"})
+    for said in (cad_common.render_failure_reason("d", {"reason": "no bodies"}),
+                 str(ev._teach_no_bodies(empty, "d", "measure_part()"))):
+        assert "job-1" in said and "f12" in said and "Add geometry" not in said, said
+    assert cad_common.job_finished("job-1").startswith("failed (batch rejected")
+
+    jobs["job-2"] = job(status="running", result=None, done_at=None)
+    jobs["job-3"] = job(status="running", result=None, done_at=None)
+    taught = ev._teach_no_bodies(empty, "d", "measure_part()")
+    assert "wait_job('job-2')" in str(taught), taught
+    assert taught.detail["diagnosis"] == "no_bodies_edit_running"
+    assert "wait_job('job-2')" in cad_common.render_failure_reason("d", {})
+    assert cad_common.job_finished("job-2") is None
+
+    del jobs["job-2"], jobs["job-3"]
+    jobs["job-4"] = job()
+    assert cad_common.edit_job_note("d") is None
+    assert cad_common.job_finished("job-4") == "done"
