@@ -12,10 +12,22 @@
 #include <doctest/doctest.h>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
 #include <GProp_GProps.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Trsf.hxx>
 
 #include <cmath>
 #include <cstdint>
@@ -677,4 +689,39 @@ TEST_CASE("knit promotes all closed shells together and preserves every loose pa
         features[4]["profile"] = json{{"kind", "region"}, {"sketch", "s2"}, {"index", 0}};
         check_sheet_result(features, "surface", 4, 200 + 34 + 25);
     }
+}
+
+TEST_CASE("area and volume from the display mesh are what OCCT adds up") {
+    const TopoDS_Shape drilled = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(40, 30, 20).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 15, -1), gp::DZ()), 6, 30).Shape()).Shape();
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(gp_Pnt(100, 0, 0), 9).Shape();
+    gp_Trsf turn;
+    turn.SetRotation(gp_Ax1(gp_Pnt(3, 4, 5), gp_Dir(1, 2, 3)), 0.7);
+    TopoDS_Compound both;
+    BRep_Builder().MakeCompound(both);
+    BRep_Builder().Add(both, drilled.Moved(turn));
+    BRep_Builder().Add(both, ball);
+
+    const auto compare = [&] {
+        TopoDS_Compound open;  // without one of its faces
+        BRep_Builder().MakeCompound(open);
+        TopExp_Explorer face(drilled, TopAbs_FACE);
+        for (face.Next(); face.More(); face.Next()) BRep_Builder().Add(open, face.Current());
+        for (const TopoDS_Shape& shape : {drilled, drilled.Reversed(), TopoDS_Shape(both),
+                                          TopoDS_Shape(open)}) {
+            GProp_GProps surface, volume;
+            BRepGProp::SurfaceProperties(shape, surface, false, true);
+            BRepGProp::VolumeProperties(shape, volume, false, false, true);
+            CHECK(geom::shape_area(shape) == doctest::Approx(surface.Mass()).epsilon(1e-10));
+            CHECK(geom::shape_volume(shape) == doctest::Approx(volume.Mass()).epsilon(1e-10));
+        }
+    };
+    compare();  // no mesh yet: the exact values
+    CHECK(geom::shape_volume(ball) == doctest::Approx(4.0 / 3 * std::acos(-1.0) * 729));
+    BRepMesh_IncrementalMesh(drilled, 0.05);
+    compare();  // one of the two meshed
+    BRepMesh_IncrementalMesh(ball, 0.05);
+    compare();
+    CHECK(geom::shape_volume(ball) < 4.0 / 3 * std::acos(-1.0) * 729 - 1);
 }

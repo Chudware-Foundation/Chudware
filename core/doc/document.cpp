@@ -2487,25 +2487,15 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             if (bsit != body_stats_cache.end()) {
                 std::tie(vol, area, nf, ne) = bsit->second;  // shared geometry — reuse
             } else {
-                // Volume and area each walk every triangle of the body (about 0.7 s apiece
-                // on a 1,600-face filleted plate); they only read the shape, so they run
-                // side by side. Same calls as before, so the figures are unchanged.
+                // Both only read the shape, so they run side by side.
                 std::exception_ptr stat_error[2];
                 OSD_Parallel::For(0, 2, [&](int which) {
                     try {
                         if (which == 0) {
                             if (is_surface) return;
-                            GProp_GProps gp;
-                            // Prefer triangulation written by tessellate_body just above:
-                            // ~3× faster than exact Gauss VolumeProperties on meshed solids.
-                            // Falls back to exact geometry
-                            // when no triangulation is attached. Relative error ≪ 0.1% —
-                            // display/stats only; mass eval still uses exact VolumeProperties.
-                            BRepGProp::VolumeProperties(shape, gp,
-                                                        /*OnlyClosed=*/Standard_False,
-                                                        /*SkipShared=*/Standard_False,
-                                                        /*UseTriangulation=*/Standard_True);
-                            vol = gp.Mass();
+                            // From the mesh tessellate_body wrote just above. For display and
+                            // stats only; mass eval uses the exact VolumeProperties.
+                            vol = ::geom::shape_volume(shape);
                             // OCCT's mesher can leave nodes it never wrote in a face's
                             // triangulation (BRepMesh_BaseMeshAlgo::collectTriangles), and a
                             // finger-boss palm then reported -nan and 5.7e139 mm^3. A volume
@@ -3961,12 +3951,11 @@ void tessellate_solved_bodies(const json& doc, CompileResult& r, ::geom::Display
             bodies.push_back(std::move(b));
         }
         double vol = 0.0;
-        if (!is_surface) {
+        if (!is_surface && tessellate) {
+            vol = ::geom::shape_volume(shape);
+        } else if (!is_surface) {
             GProp_GProps gp;
-            BRepGProp::VolumeProperties(shape, gp, /*OnlyClosed=*/Standard_False,
-                                        /*SkipShared=*/Standard_False,
-                                        /*UseTriangulation=*/tessellate ? Standard_True
-                                                                        : Standard_False);
+            BRepGProp::VolumeProperties(shape, gp);
             vol = gp.Mass();
         }
         bi.volume = vol;

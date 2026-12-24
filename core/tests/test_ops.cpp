@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -65,6 +66,7 @@ extern char** environ;
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepTools.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -4240,4 +4242,87 @@ TEST_CASE("a hole through the wall of a plate with many holes is still found") {
           geom::SelfCheckStatus::interfering);
     CHECK(about([](const Bnd_Box& b) { return b.CornerMax().Z() < -11.9; }) ==
           geom::SelfCheckStatus::interfering);
+}
+
+TEST_CASE("bores, chamfered holes and rounded rims are meshed with OCCT's nodes and triangles") {
+    const auto rims = [](const TopoDS_Shape& body, const auto& wanted) {
+        std::vector<TopoDS_Edge> out;
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(body, TopAbs_EDGE, edges);
+        for (int i = 1; i <= edges.Extent(); ++i) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(i)));
+            if (curve.GetType() == GeomAbs_Circle && curve.Circle().Location().Z() > 9 &&
+                wanted(curve.Circle().Location().X()))
+                out.push_back(TopoDS::Edge(edges(i)));
+        }
+        return out;
+    };
+    // Two holes with rounded rims, two with chamfered ones and a slot that opens to the side.
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(80, 30, 10).Shape();
+    for (const double x : {10.0, 25.0, 45.0, 60.0})
+        body = geom::cut(body, BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(x, 15, -1), gp::DZ()), x < 20 ? 6 : 2.5, 12).Shape());
+    body = geom::cut(body, BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(76, -1, 5), gp::DY()), 6, 40).Shape());
+    BRepFilletAPI_MakeFillet rounds(body);
+    for (const TopoDS_Edge& e : rims(body, [](double x) { return x < 30; })) rounds.Add(0.8, e);
+    body = rounds.Shape();
+    BRepFilletAPI_MakeChamfer bevels(body);
+    for (const TopoDS_Edge& e : rims(body, [](double x) { return x > 40 && x < 70; }))
+        bevels.Add(0.8, e);
+    body = TopExp_Explorer(bevels.Shape(), TopAbs_SOLID).Current();
+    SUBCASE("as it is") {}
+    SUBCASE("moved and turned inside out") {
+        gp_Trsf turn;
+        turn.SetRotation(gp_Ax1(gp_Pnt(3, 4, 5), gp_Dir(1, 2, 3)), 0.7);
+        body = body.Moved(turn).Reversed();
+    }
+    REQUIRE(BRepCheck_Analyzer(body).IsValid());
+
+    const TopoDS_Shape other = BRepBuilderAPI_Copy(body).Shape();
+    const geom::DisplayDeflections used = geom::mesh_body(body);
+    IMeshTools_Parameters params;
+    params.Deflection = used.lin;
+    params.Angle = used.ang;
+    if (LDBL_MANT_DIG > DBL_MANT_DIG) params.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
+    const BRepMesh_IncrementalMesh theirs(other, params);
+
+    struct FaceMesh {
+        std::vector<std::array<long long, 3>> nodes;
+        int triangles = 0;
+        double volume = 0.0;
+    };
+    const auto read = [](const TopoDS_Face& face) {
+        FaceMesh out;
+        TopLoc_Location at;
+        const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, at);
+        REQUIRE_FALSE(mesh.IsNull());
+        const auto node = [&](int n) { return mesh->Node(n).Transformed(at.Transformation()); };
+        for (int n = 1; n <= mesh->NbNodes(); ++n)
+            out.nodes.push_back({std::llround(node(n).X() * 1e6), std::llround(node(n).Y() * 1e6),
+                                 std::llround(node(n).Z() * 1e6)});
+        std::sort(out.nodes.begin(), out.nodes.end());
+        out.triangles = mesh->NbTriangles();
+        for (int t = 1; t <= mesh->NbTriangles(); ++t) {
+            int a = 0, b = 0, c = 0;
+            mesh->Triangle(t).Get(a, b, c);
+            out.volume += node(a).XYZ().DotCross(node(b).XYZ(), node(c).XYZ()) / 6;
+        }
+        return out;
+    };
+    std::array<int, 3> kinds{};  // bores, cones, tori
+    TopExp_Explorer mine(body, TopAbs_FACE), stock(other, TopAbs_FACE);
+    for (; mine.More(); mine.Next(), stock.Next()) {
+        const auto type = BRepAdaptor_Surface(TopoDS::Face(mine.Current())).GetType();
+        if (type == GeomAbs_Plane) continue;
+        kinds[0] += type == GeomAbs_Cylinder;
+        kinds[1] += type == GeomAbs_Cone;
+        kinds[2] += type == GeomAbs_Torus;
+        const FaceMesh a = read(TopoDS::Face(mine.Current()));
+        const FaceMesh b = read(TopoDS::Face(stock.Current()));
+        CHECK(a.nodes == b.nodes);
+        CHECK(a.triangles == b.triangles);
+        CHECK(a.volume == doctest::Approx(b.volume).epsilon(1e-9));
+    }
+    CHECK(kinds == std::array<int, 3>{5, 2, 2});
 }

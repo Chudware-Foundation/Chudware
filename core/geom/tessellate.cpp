@@ -17,18 +17,23 @@
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_ConeRangeSplitter.hxx>
 #include <BRepMesh_Context.hxx>
 #include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
+#include <BRepMesh_CylinderRangeSplitter.hxx>
+#include <BRepMesh_DataStructureOfDelaun.hxx>
 #include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
 #include <BRepMesh_DelabellaMeshAlgoFactory.hxx>
 #include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
-#include <BRepMesh_ExtrusionRangeSplitter.hxx>
+#include <BRepMesh_DelaunayNodeInsertionMeshAlgo.hxx>
 #include <BRepMesh_EdgeDiscret.hxx>
+#include <BRepMesh_ExtrusionRangeSplitter.hxx>
 #include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepMesh_MeshAlgoFactory.hxx>
 #include <BRepMesh_NURBSRangeSplitter.hxx>
+#include <BRepMesh_TorusRangeSplitter.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -699,7 +704,125 @@ public:
     }
 };
 
-// OCCT's own factory, `Factory`, for every surface but splines and their extrusions.
+// Meshes faces whose outline is a rectangle in (u, v): bores, conical chamfers, the rounded rims
+// of holes. OCCT places the nodes as ever. When they form a full grid, its cells are cut in two
+// here, which takes a fraction of the time OCCT needs to find such triangles; else OCCT does it.
+template <class Splitter, class Mesher>
+class GridMeshAlgo : public BRepMesh_DelaunayNodeInsertionMeshAlgo<Splitter, Mesher> {
+    using Base = BRepMesh_DelaunayNodeInsertionMeshAlgo<Splitter, Mesher>;
+
+public:
+    // `nodes_first`: whether OCCT places the nodes inside the face before it makes triangles.
+    explicit GridMeshAlgo(bool nodes_first) : nodes_first_(nodes_first) {}
+
+protected:
+    void generateMesh(const Message_ProgressRange& range) override {
+        std::vector<gp_Pnt2d> inside;
+        const auto nodes = this->getRangeSplitter().GenerateSurfaceNodes(this->getParameters());
+        if (!nodes.IsNull()) inside.assign(nodes->begin(), nodes->end());
+        if (fill_grid(inside)) return;
+        if (nodes_first_) {
+            for (const gp_Pnt2d& at : inside)
+                if (this->getClassifier()->Perform(at) == TopAbs_IN) add_node(at);
+            this->SetPreProcessSurfaceNodes(Standard_True);
+        }
+        Base::generateMesh(range);
+    }
+
+private:
+    // The distinct values of a coordinate, in order.
+    struct Lines {
+        std::vector<double> at;
+        double same = 0.0;
+
+        explicit Lines(std::vector<double> all) {
+            std::sort(all.begin(), all.end());
+            same = 1e-9 * (all.back() - all.front());
+            for (const double x : all)
+                if (at.empty() || x - at.back() > same) at.push_back(x);
+        }
+        // The line `x` is on, or -1.
+        int find(double x) const {
+            const auto it = std::lower_bound(at.begin(), at.end(), x - same);
+            return it != at.end() && *it - x <= same ? static_cast<int>(it - at.begin()) : -1;
+        }
+    };
+
+    int add_node(const gp_Pnt2d& at) {
+        return this->registerNode(this->getRangeSplitter().Point(at), at, BRepMesh_Free,
+                                  Standard_False);
+    }
+
+    bool fill_grid(const std::vector<gp_Pnt2d>& inside) {
+        // So far the mesh has the nodes and links of the outline only.
+        const Handle(BRepMesh_DataStructureOfDelaun)& mesh = this->getStructure();
+        const int count = mesh->NbNodes();
+        if (count < 4 || mesh->NbLinks() != count) return false;
+        std::vector<double> all_u, all_v;
+        for (int n = 1; n <= count; ++n) {
+            all_u.push_back(mesh->GetNode(n).Coord().X());
+            all_v.push_back(mesh->GetNode(n).Coord().Y());
+        }
+        const Lines us(all_u), vs(all_v);
+        const int nu = static_cast<int>(us.at.size()), nv = static_cast<int>(vs.at.size());
+        if (nu < 2 || nv < 2 || count != 2 * (nu - 1 + nv - 1)) return false;
+        const auto on_border = [&](int u, int v) {
+            return u == 0 || v == 0 || u == nu - 1 || v == nv - 1;
+        };
+        std::vector<int> grid(static_cast<std::size_t>(nu) * nv, 0);
+        const auto node = [&](int u, int v) -> int& {
+            return grid[static_cast<std::size_t>(u) * nv + v];
+        };
+        std::vector<std::pair<int, int>> place;
+        for (int n = 1; n <= count; ++n) {
+            const auto [u, v] =
+                place.emplace_back(us.find(all_u[n - 1]), vs.find(all_v[n - 1]));
+            if (u < 0 || v < 0 || !on_border(u, v) || node(u, v)) return false;
+            node(u, v) = n;
+        }
+        for (int l = 1; l <= count; ++l) {
+            const auto [u0, v0] = place[mesh->GetLink(l).FirstNode() - 1];
+            const auto [u1, v1] = place[mesh->GetLink(l).LastNode() - 1];
+            const bool along_u = v0 == v1 && std::abs(u1 - u0) == 1 && (v0 == 0 || v0 == nv - 1);
+            const bool along_v = u0 == u1 && std::abs(v1 - v0) == 1 && (u0 == 0 || u0 == nu - 1);
+            if (!along_u && !along_v) return false;
+        }
+        std::vector<std::pair<const gp_Pnt2d*, int*>> added;
+        for (const gp_Pnt2d& at : inside) {
+            const gp_Pnt2d scaled = this->getRangeSplitter().Scale(at, Standard_True);
+            const int u = us.find(scaled.X()), v = vs.find(scaled.Y());
+            if (u < 0 || v < 0) return false;
+            if (on_border(u, v)) continue;
+            if (node(u, v)) return false;
+            node(u, v) = -1;
+            added.emplace_back(&at, &node(u, v));
+        }
+        if (static_cast<int>(added.size()) != (nu - 2) * (nv - 2)) return false;
+        for (const auto& [at, index] : added) *index = add_node(*at);
+
+        const auto triangle = [&](const std::array<int, 3>& nodes) {
+            int links[3];
+            Standard_Boolean forward[3];
+            for (int k = 0; k < 3; ++k) {
+                const int link =
+                    mesh->AddLink(BRepMesh_Edge(nodes[k], nodes[(k + 1) % 3], BRepMesh_Free));
+                links[k] = std::abs(link);
+                forward[k] = link > 0;
+            }
+            mesh->AddElement(BRepMesh_Triangle(links, forward, BRepMesh_Free));
+        };
+        for (int u = 0; u + 1 < nu; ++u)
+            for (int v = 0; v + 1 < nv; ++v) {
+                triangle({node(u, v), node(u + 1, v), node(u + 1, v + 1)});
+                triangle({node(u, v), node(u + 1, v + 1), node(u, v + 1)});
+            }
+        return true;
+    }
+
+    bool nodes_first_;
+};
+
+// OCCT's own factory, `Factory`, for every surface but the ones named here.
 template <class Factory, class Mesher>
 class DisplayMeshFactory : public Factory {
 public:
@@ -714,16 +837,24 @@ public:
             // leaves the face without a triangle: a hole in the picture.
             case GeomAbs_SurfaceOfExtrusion:
                 return algo<BRepMesh_ExtrusionRangeSplitter>();
+            case GeomAbs_Cylinder:
+                return new GridMeshAlgo<BRepMesh_CylinderRangeSplitter, Mesher>(kDelabella);
+            case GeomAbs_Cone:
+                return new GridMeshAlgo<BRepMesh_ConeRangeSplitter, Mesher>(kDelabella);
+            case GeomAbs_Torus:
+                return new GridMeshAlgo<BRepMesh_TorusRangeSplitter, Mesher>(kDelabella);
             default:
                 return Factory::GetAlgo(type, params);
         }
     }
 
 private:
+    static constexpr bool kDelabella = std::is_same_v<Factory, BRepMesh_DelabellaMeshAlgoFactory>;
+
     template <class Splitter>
     static Handle(IMeshTools_MeshAlgo) algo() {
         auto* made = new DirectionalMeshAlgo<Splitter, Mesher>;
-        if constexpr (std::is_same_v<Factory, BRepMesh_DelabellaMeshAlgoFactory>)
+        if constexpr (kDelabella)
             made->SetPreProcessSurfaceNodes(Standard_True);
         return made;
     }

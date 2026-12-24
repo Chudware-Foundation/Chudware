@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include <BRep_Builder.hxx>
@@ -37,12 +38,15 @@
 #include <Geom_Surface.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <GProp_GProps.hxx>
+#include <Poly_Triangle.hxx>
+#include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
@@ -57,6 +61,7 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <gp_XYZ.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 
 namespace geom {
@@ -96,17 +101,70 @@ GeomAbs_Shape continuity_from_int(int c) {
 
 // --------------------------------------------------------------------------- area/counts
 
+namespace {
+
+// Calls `triangle` with the corners of every triangle of the body's mesh, counter-clockwise seen
+// from outside. False when a face has no mesh that can be read so.
+template <class Triangle>
+bool visit_mesh(const TopoDS_Shape& shape, Triangle triangle) {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation)& mesh =
+            BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
+        const gp_Trsf& place = loc.Transformation();
+        const TopAbs_Orientation side = ex.Current().Orientation();
+        if (mesh.IsNull() || place.IsNegative() || place.ScaleFactor() != 1.0 ||
+            (side != TopAbs_FORWARD && side != TopAbs_REVERSED))
+            return false;
+        const bool moved = !loc.IsIdentity();
+        const auto corner = [&](int node) {
+            gp_XYZ at = mesh->Node(node).XYZ();
+            if (moved) place.Transforms(at);
+            return at;
+        };
+        for (int t = 1; t <= mesh->NbTriangles(); ++t) {
+            int a = 0, b = 0, c = 0;
+            mesh->Triangle(t).Get(a, b, c);
+            if (side == TopAbs_REVERSED) std::swap(b, c);
+            triangle(corner(a), corner(b), corner(c));
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+// Both give what BRepGProp gives with UseTriangulation, which integrates over each triangle and
+// takes far longer than adding them up.
 double shape_area(const TopoDS_Shape& shape) {
     if (shape.IsNull()) return 0.0;
+    double area = 0.0;
+    if (visit_mesh(shape, [&](const gp_XYZ& a, const gp_XYZ& b, const gp_XYZ& c) {
+            area += (b - a).CrossMagnitude(c - a) / 2;
+        }))
+        return area;
     GProp_GProps props;
-    // Prefer face triangulation when present (the post-tessellate body-stats path
-    // always has one): ~3× faster than exact Gauss SurfaceProperties on a meshed
-    // solid, with <0.02% area error on a 24-hole plate. When no triangulation is
-    // attached OCCT falls back to exact geometry automatically — same result as
-    // the pre-change default, so unmeshed callers are unaffected.
-    BRepGProp::SurfaceProperties(shape, props,
-                                 /*SkipShared=*/Standard_False,
+    BRepGProp::SurfaceProperties(shape, props, /*SkipShared=*/Standard_False,
                                  /*UseTriangulation=*/Standard_True);
+    return props.Mass();
+}
+
+double shape_volume(const TopoDS_Shape& shape) {
+    if (shape.IsNull()) return 0.0;
+    // Measured from the middle of the body, as OCCT does: a gap in the mesh then matters little.
+    gp_XYZ middle(0, 0, 0);
+    int corners = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_VERTEX); ex.More(); ex.Next(), ++corners)
+        middle += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
+    if (corners > 0) middle /= corners;
+    double volume = 0.0;
+    if (visit_mesh(shape, [&](const gp_XYZ& a, const gp_XYZ& b, const gp_XYZ& c) {
+            volume += (a - middle).DotCross(b - middle, c - middle) / 6;
+        }))
+        return volume;
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props, /*OnlyClosed=*/Standard_False,
+                                /*SkipShared=*/Standard_False, /*UseTriangulation=*/Standard_True);
     return props.Mass();
 }
 
