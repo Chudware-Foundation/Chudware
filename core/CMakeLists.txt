@@ -781,7 +781,9 @@ target_include_directories(test_fea_verification PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_fea_verification PRIVATE chudware_sim)
 set_target_properties(test_fea_verification PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME fea_verification COMMAND test_fea_verification)
+# The friction cases run beside the others: together they come near the release legs' time limit.
+add_test(NAME fea_verification COMMAND test_fea_verification "--test-case-exclude=friction:*")
+add_test(NAME fea_friction COMMAND test_fea_verification "--test-case=friction:*")
 
 # In-tree supernodal Cholesky (the FEA solver ladder's lead rung without SuiteSparse),
 # checked against Eigen's SimplicialLDLT on finite-element patterns.
@@ -3052,6 +3054,8 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_friction.cpp finds which touching pairs stick and which slide, when a study has friction.
+target_sources(chudware_sim PRIVATE sim/fea_friction.cpp)
 # sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
 # thread and grade tables so the two cannot disagree about a bolt.
 target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp sim/fea_welds.cpp)

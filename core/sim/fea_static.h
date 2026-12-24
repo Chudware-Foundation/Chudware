@@ -2,7 +2,7 @@
 //
 // The default sparse direct solver follows the supernodal-LLT/LDLT/LU ladder. Explicit
 // CHUDWARE_FEA_SOLVER=iccg selects bounded, incomplete-Cholesky preconditioned CG
-// for linear elasticity and frictionless unilateral penalty contact, with no
+// for linear elasticity and unilateral penalty contact, with no
 // direct fallback. Assembly, material laws and stress/reaction recovery are shared.
 //
 // Boundary conditions arrive ALREADY RESOLVED to mesh nodes: a list of fixed node
@@ -305,7 +305,7 @@ struct FeaBolt {
     }
 };
 
-// ── Unilateral (compression-only) frictionless contact ───────────────────────────
+// ── Unilateral (compression-only) contact ────────────────────────────────────────
 // A ContactSpring is a candidate contact pair between two SURFACE nodes on different
 // mesh components. Unlike BondSpring (which glues all 3 DOFs unconditionally, in
 // tension as well as compression) it acts along ONE direction and only while the pair
@@ -336,6 +336,11 @@ struct FeaBolt {
 // stabilizer, NOT friction: fea_static_solve_contact reports the fraction of the
 // contact resultant it carries so a run where it became load-bearing is visible
 // instead of silently reported as a frictionless answer.
+//
+// `friction` above zero replaces that stabilizer by Coulomb friction (fea_friction.h): the pair
+// resists sideways with the stiffness k until the force reaches friction times the push, then
+// slides at that force. With friction on any pair the whole study is solved that way, and pairs
+// without it slide freely. The load is taken to grow from zero in proportion, once.
 struct ContactSpring {
     int a = 0;                              // surface node on body A
     int b = 0;                              // surface node on body B
@@ -346,6 +351,7 @@ struct ContactSpring {
     double area_b_mm2 = 0.0;                // the same for node b
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
+    double friction = 0.0;                  // Coulomb coefficient, 0 = slides freely
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
     std::vector<double> opening_area_mm2;  // surface area of each node in `opening`
     // Line of the push on the CAD face, for judging whether contact can hold the part.
@@ -355,6 +361,20 @@ struct ContactSpring {
 
 // Appends every pair of nodes the spring couples.
 void append_couplings(const ContactSpring& spring, std::vector<std::array<int, 2>>& out);
+
+// What friction does at one contact spring.
+struct ContactFriction {
+    std::array<double, 3> force_n{0.0, 0.0, 0.0};  // sideways, from body A on body B
+    double push_n = 0.0;                           // 0: not touching, so no friction either
+    bool slides = false;                           // false while it touches: it sticks
+    double slip_mm = 0.0;                          // how far it has slid
+};
+
+// A solved frictional state another load moves on from (a bolted joint: tightened, then loaded).
+struct FeaFrictionStart {
+    std::vector<double> displacement;        // empty: from rest
+    std::vector<ContactFriction> friction;   // one per contact spring
+};
 
 // Per-body-pair contact aggregate. force_n is the resultant body A pushes onto body B
 // (compression only, so it always opposes penetration); contact_force_n is its
@@ -375,6 +395,16 @@ struct FeaContactGroup {
     double contact_area_mm2 = 0.0;
     double max_contact_pressure_mpa = 0.0;
     double max_penetration_mm = 0.0;
+    // Friction only (FeaContactReport::friction). `friction_force_n` is the resultant A puts on B,
+    // `friction_limit_n` the sum of friction x push over the touching pairs, and `sliding_share`
+    // how much of that limit is in use against sliding as one piece: 1 = the interface slides,
+    // -1 = the shape of the faces lets it slide nowhere (sliding_share in fea_friction.h).
+    std::array<double, 3> friction_force_n{0.0, 0.0, 0.0};
+    double friction_limit_n = 0.0;
+    double sliding_share = 0.0;
+    int sticking_pairs = 0;
+    int sliding_pairs = 0;
+    double max_slip_mm = 0.0;
 };
 
 struct FeaContactReport {
@@ -404,6 +434,12 @@ struct FeaContactReport {
     // or spins in its bore, a plate that swings on its pin. It strains nothing.
     double free_motion_mm = 0.0;
     std::vector<FeaContactGroup> groups;
+    // Friction only, one per spring; empty when no pair has friction.
+    std::vector<ContactFriction> friction;
+    double friction_unbalanced_n = 0.0;  // what the friction law leaves out of balance ...
+    double friction_allowed_n = 0.0;     // ... and the most that was accepted
+    // One node of every part that contact and friction cannot hold against the load.
+    std::vector<int> loose_parts;
 };
 
 struct FeaContactOptions {
@@ -432,6 +468,7 @@ struct FeaContactOptions {
     // Nodes under a weld bead, where the weld ties the parts. Like an ideal fixture the ties make a
     // peak that grows as the mesh gets finer, so the summary leaves these nodes out too.
     std::vector<int> weld_nodes;
+    FeaFrictionStart friction_start;
 };
 
 // ── Small-strain J2 (von Mises) plasticity with isotropic hardening ─────────────

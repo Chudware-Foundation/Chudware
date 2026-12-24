@@ -25,6 +25,7 @@
 
 #include "sim/fea_buckling.h"
 #include "sim/fea_contact.h"
+#include "sim/fea_friction.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
@@ -783,6 +784,325 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
             CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (n == k ? 0.12 : 0.20));
             CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < 0.35);
         }
+}
+
+// ── Friction ─────────────────────────────────────────────────────────────────
+// Two meshes put together, with every contact spring at one friction coefficient.
+struct Touching {
+    std::vector<double> points;
+    std::vector<int> elems;
+    int npe = 0, shift = 0;  // `shift`: nodes of the first mesh
+    ContactCandidateSet set;
+    FeaContactOptions opt;
+
+    Touching(const Mesh& first, const Mesh& second, double E, double friction, double max_gap = 0.05,
+             const ContactGapProbe* probe = nullptr)
+        : points(first.points), elems(first.elems), npe(first.npe), shift(first.nodes()) {
+        points.insert(points.end(), second.points.begin(), second.points.end());
+        for (int id : second.elems) elems.push_back(id + shift);
+        ContactCandidateOptions o;
+        o.max_gap_mm = max_gap;
+        o.gap_probe = probe;
+        set = fea_contact_candidates(points, elems, npe, E, o);
+        REQUIRE_MESSAGE(set.error.empty(), set.error);
+        for (ContactSpring& s : set.springs) s.friction = friction;
+        opt.interface_h_mm = set.interface_h_mm;
+        opt.seat_tolerance_mm = set.seat_limit_mm;
+    }
+    FeaStaticResult solve(const Material& c, const std::vector<int>& fixed, const std::vector<double>& F,
+                          FeaContactReport& rep) const {
+        return fea_static_solve_contact(points, elems, c.E, c.nu, 1e9, fixed, F, npe, {}, set.springs, opt, rep);
+    }
+    // The load on the second mesh, as a load on both.
+    std::vector<double> on_second(const std::vector<double>& F) const {
+        std::vector<double> out(static_cast<std::size_t>(shift) * 3, 0.0);
+        out.insert(out.end(), F.begin(), F.end());
+        return out;
+    }
+};
+
+Vector3d friction_force(const FeaContactReport& rep) {
+    Vector3d out = Vector3d::Zero();
+    for (const auto& g : rep.groups) out += Vector3d::Map(g.friction_force_n.data());
+    return out;
+}
+
+// One point on a floor, held by a soft spring all ways round: pushed down it presses with
+// N = down k / (k + soft), and pulled past mu N it slides until the soft spring takes the rest.
+// With too few passes there is no answer, whatever the state it stopped in looks like.
+TEST_CASE("friction: a solve that has not settled is no answer") {
+    const double k = 1000, soft = 10, mu = 0.3, down = 100, pull = 50;
+    for (int passes : {1, 200}) {
+        FrictionProblem problem;
+        problem.load = Vector3d(pull, 0, -down);
+        FrictionPair pair;
+        pair.opening = {{0, 1.0}};
+        pair.k = k;
+        pair.mu = mu;
+        problem.pairs = {pair};
+        problem.touching = {1};
+        problem.max_passes = passes;
+        problem.load_size = problem.load.norm();
+        problem.travel_tolerance = 1e-6;
+        problem.model_size = 100;
+        problem.elastic_force = [&](const Eigen::VectorXd& u) { return Eigen::VectorXd(soft * u); };
+        problem.solve = [&](const std::vector<Matrix3d>& blocks, const Eigen::VectorXd& rhs, Eigen::VectorXd& x) {
+            x = (blocks[0] + soft * Matrix3d::Identity()).ldlt().solve(rhs);
+            return true;
+        };
+        const FrictionSolution out = solve_friction(problem);
+        if (passes == 1) {
+            CHECK(out.end == FrictionSolution::End::NotSettled);
+            CHECK(out.travel > problem.travel_tolerance);
+            continue;
+        }
+        REQUIRE(out.end == FrictionSolution::End::Settled);
+        const double push = down * k / (k + soft);
+        CHECK(problem.pairs[0].push == doctest::Approx(push).epsilon(1e-4));
+        CHECK(problem.pairs[0].slides);
+        CHECK(out.u[0] == doctest::Approx((pull - mu * push) / soft).epsilon(1e-3));
+    }
+}
+
+// A block pressed on another with a constant pressure p and pulled sideways with a constant shear
+// stress t. With nu = 0 the exact answer is constant stress in both blocks while t < friction x p:
+// everything sticks and the top moves t 2H/G, as if the two were one piece. The contact springs
+// give force / stiffness on top (P16). Beyond the limit no answer exists.
+TEST_CASE("friction: a block carries a side load up to friction times the push, and not beyond") {
+    const Material c{200000.0, 0.0};
+    const double L = 20, H = 10, p = 10, mu = 0.3;
+    for (int npe : {4, 10}) {
+        const Mesh low = make_mesh(npe, 5, 5, 3, [=](const Vector3d& r) { return Vector3d(L * r[0], L * r[1], H * (r[2] - 1)); });
+        const Mesh top = make_mesh(npe, 4, 4, 3, [=](const Vector3d& r) { return Vector3d(L * r[0], L * r[1], H * r[2]); });
+        const Touching both(low, top, c.E, mu);
+        for (const double share : {0.5, 0.9, 0.99, 1.01, 1.5}) {
+            const double t = share * mu * p;
+            Matrix3d s = Matrix3d::Zero();
+            s(0, 2) = s(2, 0) = t;
+            s(2, 2) = -p;
+            const auto pull = [&](const Vector3d&, const Vector3d& n) -> Vector3d { return s * n; };
+            std::vector<double> F1(low.points.size(), 0.0), F2(top.points.size(), 0.0);
+            for (double side : {0.0, 1.0}) {
+                add_traction(low, 0, side, pull, F1);
+                add_traction(top, 0, side, pull, F2);
+            }
+            add_traction(top, 2, 1.0, pull, F2);
+            std::vector<double> F = F1;
+            F.insert(F.end(), F2.begin(), F2.end());
+            FeaContactReport rep;
+            const auto r = both.solve(c, low.on(2, 0.0), F, rep);
+            CAPTURE(name(npe));
+            CAPTURE(share);
+            if (share > 1.0) {
+                CHECK_FALSE(r.ok);
+                CHECK(r.displacement.empty());
+                CHECK_MESSAGE(r.error.find("slides away") != std::string::npos, r.error);
+                REQUIRE(rep.loose_parts.size() == 1);
+                CHECK(rep.loose_parts[0] >= both.shift);
+                continue;
+            }
+            REQUIRE_MESSAGE(r.ok, r.error);
+            const Vector3d across = friction_force(rep);
+            const FeaContactGroup& g = rep.groups[0];
+            double moved = 0.0, springs = 0.0;
+            const auto lid = top.on(2, 1.0);
+            for (int i : lid) moved += r.displacement[3 * (both.shift + i)] / static_cast<double>(lid.size());
+            for (const ContactSpring& s : both.set.springs) springs += s.k;
+            const double exact = 2 * H * t / c.mu(), give = t * L * L / springs;
+            std::printf("[friction] block %-5s side load %.2f of the limit: friction %.6f of the side load, in use %.4f, "
+                        "%d stick %d slide, top moves %+.2f%% off t 2H/G (contact springs alone %+.2f%%), "
+                        "balance %.1e%%, moments %.1e%%, passes %d\n",
+                        name(npe), share, across.x() / (t * L * L), g.sliding_share, g.sticking_pairs, g.sliding_pairs,
+                        100 * (moved / exact - 1), 100 * give / exact, r.equilibrium_error_pct, r.moment_error_pct,
+                        rep.contact_iterations);
+            CHECK(std::abs(moved / (exact + give) - 1) < 0.05);
+            CHECK(std::abs(across.x()) == doctest::Approx(t * L * L).epsilon(1e-3));
+            CHECK(std::abs(across.y()) < 1e-3 * t * L * L);
+            CHECK(g.contact_force_n == doctest::Approx(p * L * L).epsilon(1e-3));
+            CHECK(g.sliding_share == doctest::Approx(share).epsilon(2e-3));
+            CHECK(r.equilibrium_error_pct < 0.05);
+            CHECK(r.moment_error_pct < 0.05);
+        }
+    }
+}
+
+// The ball of the Hertz test: a pad W thick with a crown of radius R on a flat one. `load` gives
+// the push `down` and the pull `side` on the far face of the crowned pad, and the couple that makes
+// the pull act in the plane of the contact. Without it the pull tips the pad. The gaps come from the
+// shape itself, as a study takes them from the CAD faces.
+struct BallOnFlat : ContactGapProbe {
+    static constexpr double R = 100, a = 2, W = 12;
+    Mesh top, low;
+    BallOnFlat(int npe, int n, int k) : top(make_mesh(npe, n, n, 6, pad(1, n))), low(make_mesh(npe, k, k, 6, pad(-1, k))) {}
+    static double push(const Material& c) {  // Hertz: presses a contact of radius a
+        return 4 * (c.E / (2 * (1 - c.nu * c.nu))) * a * a * a / (3 * R);
+    }
+    std::vector<double> load(double side, double down) const {
+        std::vector<double> F(top.points.size(), 0.0);
+        add_traction(top, 2, 1.0, [&](const Vector3d& x, const Vector3d&) -> Vector3d {
+            return {side / (4 * W * W), 0, -down / (4 * W * W) + 0.75 * side * x[0] / (W * W * W)}; }, F);
+        return F;
+    }
+    bool pair_gap_mm(int, const double* at, int, const double*, double& gap) const override {
+        gap = (at[0] * at[0] + at[1] * at[1]) / (2 * R);
+        return true;
+    }
+
+private:
+    static Map3 pad(double side, int n) {
+        return [side, n](const Vector3d& r) {
+            // 60 % of the elements of a side lie across the contact, all much the same size. Their
+            // edges stay straight, so that tet10 gives the crown its exact height everywhere.
+            const auto g = [n](double t) {
+                const auto corner = [n](double i) { const double u = 2 * i / n - 1; return W * (0.25 * u + 0.75 * std::pow(u, 7)); };
+                const double i = std::min(std::floor(t * n + 1e-9), n - 1.0);
+                return corner(i) + (t * n - i) * (corner(i + 1) - corner(i));
+            };
+            const double x = g(r[0]), y = g(r[1]), s = r[2] * (0.15 + 0.85 * r[2]);
+            const double crown = side > 0 ? (x * x + y * y) / (2 * R) : 0;
+            return Vector3d(x, y, side * W * s + crown * (1 - s));
+        };
+    }
+};
+
+// The share of the push that sits on sliding points.
+double sliding_part(const FeaContactReport& rep) {
+    double ring = 0.0, all = 0.0;
+    for (const ContactFriction& f : rep.friction) {
+        all += f.push_n;
+        if (f.slides) ring += f.push_n;
+    }
+    return ring / all;
+}
+
+// Cattaneo (1938) and Mindlin (1949): a ball pressed on with the force P, then pulled sideways
+// with Q < mu P. A ring slides, a disc of radius c = a (1 - Q / mu P)^(1/3) in the middle sticks.
+// The ring carries mu P (1 - (c/a)^2)^(3/2). It gives more than a fully stuck contact by
+// 1/(4 G a) (2 - nu) [3/2 mu P (1 - (1 - Q / mu P)^(2/3)) - Q]. Exact for nu = 0, where a side
+// force moves no point across its own direction. The press comes first, so this also checks that a
+// load moves on from the state another one left.
+TEST_CASE("friction: partial slip under a pulled ball matches Cattaneo and Mindlin") {
+    const Material c{200000.0, 0.0};
+    const double G = c.mu(), a = BallOnFlat::a, mu = 0.3, P = BallOnFlat::push(c);
+    for (const auto& [npe, n, k] : std::vector<std::array<int, 3>>{{4, 24, 24}, {10, 14, 10}}) {
+        const BallOnFlat ball(npe, n, k);
+        Touching both(ball.low, ball.top, c.E, mu, 0.1, &ball);
+        const auto fixed = ball.low.on(2, 1.0), lid = ball.top.on(2, 1.0);
+        // How far the far face moves along the pull, and how much of that is the pad tipping.
+        const auto moved = [&](const FeaStaticResult& r) {
+            double sum = 0.0, tip = 0.0, square = 0.0;
+            for (int i : lid) {
+                const double x = ball.top.p(i)[0];
+                sum += r.displacement[3 * (both.shift + i)];
+                tip -= x * r.displacement[3 * (both.shift + i) + 2];
+                square += x * x;
+            }
+            return std::pair<double, double>(sum / static_cast<double>(lid.size()), BallOnFlat::W * tip / square);
+        };
+        FeaContactReport pressed;
+        const auto start = both.solve(c, fixed, both.on_second(ball.load(0, P)), pressed);
+        REQUIRE_MESSAGE(start.ok, start.error);
+        both.opt.friction_start = {start.displacement, pressed.friction};
+        Touching stuck = both;
+        for (ContactSpring& s : stuck.set.springs) s.friction = 100.0;
+        for (const double share : {0.6, 0.9}) {
+            const double Q = share * mu * P;
+            const auto F = both.on_second(ball.load(Q, P));
+            FeaContactReport rep, stuck_rep;
+            const auto r = both.solve(c, fixed, F, rep), r0 = stuck.solve(c, fixed, F, stuck_rep);
+            CAPTURE(name(npe));
+            CAPTURE(share);
+            REQUIRE_MESSAGE(r.ok, r.error);
+            REQUIRE_MESSAGE(r0.ok, r0.error);
+            const double ring = sliding_part(rep), exact_ring = std::pow(1 - std::pow(1 - share, 2.0 / 3), 1.5);
+            const auto slid = moved(r), held_fast = moved(r0);
+            const double tipped = slid.second - held_fast.second, give = slid.first - held_fast.first - tipped;
+            const double exact_give = 2.0 / (4 * G * a) * (1.5 * mu * P * (1 - std::pow(1 - share, 2.0 / 3)) - Q);
+            const FeaContactGroup& g = rep.groups[0];
+            const double held = std::abs(friction_force(rep).x());
+            std::printf("[friction] ball %-5s %2d on %-2d Q %.1f mu P: sliding ring carries %.3f of the push (exact %.3f), "
+                        "extra give %.3e mm (exact %.3e, %+.1f%%; tipping %.1e taken off, stuck %.3e), friction %.5f Q, "
+                        "in use %.4f, passes %d\n",
+                        name(npe), n, k, share, ring, exact_ring, give, exact_give, 100 * (give / exact_give - 1),
+                        tipped, held_fast.first - held_fast.second, held / Q, g.sliding_share, rep.contact_iterations);
+            CHECK(held == doctest::Approx(Q).epsilon(3e-3));
+            CHECK(std::abs(ring - exact_ring) < 0.10);
+            CHECK(std::abs(give / exact_give - 1) < 0.25);
+            CHECK(g.sliding_share == doctest::Approx(share).epsilon(5e-3));
+        }
+    }
+}
+
+// Mindlin and Deresiewicz (1953): press and side pull growing together, in proportion, with
+// Q < mu P. Then nothing slides at all, however large the contact grows. One solve must find this,
+// and so must several, each moving on from the one before with twice its load.
+TEST_CASE("friction: a slanted load that grows in proportion slides nowhere below the limit") {
+    const Material c{200000.0, 0.0};
+    const double mu = 0.3, P = BallOnFlat::push(c);
+    const BallOnFlat ball(10, 8, 8);
+    const Touching both(ball.low, ball.top, c.E, mu, 0.1, &ball);
+    for (const double share : {0.6, 0.9}) {
+        double once = 0.0;
+        for (int parts : {1, 3}) {
+            Touching grown = both;
+            FeaContactReport rep;
+            FeaStaticResult r;
+            for (int i = 1; i <= parts; ++i) {
+                const double part = std::pow(2.0, i - parts);
+                r = grown.solve(c, ball.low.on(2, 1.0), both.on_second(ball.load(part * share * mu * P, part * P)), rep);
+                REQUIRE_MESSAGE(r.ok, r.error);
+                grown.opt.friction_start = {r.displacement, rep.friction};
+            }
+            double off = 0.0;
+            for (const ContactFriction& f : rep.friction) off += std::abs(std::abs(f.force_n[0]) - share * mu * f.push_n);
+            std::printf("[friction] slanted load in %d part(s), Q %.1f mu P: sliding points carry %.3f of the push (exact 0), "
+                        "friction is off Q/P x push by %.3f of Q, moves %.4e mm, passes %d\n",
+                        parts, share, sliding_part(rep), off / (share * mu * P), r.max_disp_mm, rep.contact_iterations);
+            CHECK(sliding_part(rep) < 0.02);
+            CHECK(off / (share * mu * P) < 0.10);
+            if (parts == 1) once = r.max_disp_mm;
+            else CHECK(r.max_disp_mm == doctest::Approx(once).epsilon(0.01));
+        }
+    }
+}
+
+// Euler and Eytelwein: a belt held at one end and pulled at the other slides everywhere towards the
+// pull, so its tension falls as exp(-mu theta) round the drum. For a belt of thickness t whose
+// tension runs at its middle, moments about the drum's axis give exp(-mu theta R / (R + t/2)).
+TEST_CASE("friction: a belt round a drum holds back exp(mu theta)") {
+    const Material c{2000.0, 0.0};
+    const double R = 50, t = 1, B = 5, pull = 100;
+    for (const auto& wrap : std::vector<std::pair<double, double>>{{0.2, kPi / 2}, {0.3, kPi}, {0.5, kPi}}) {
+        const double mu = wrap.first, turn = wrap.second;
+        const int n = static_cast<int>(std::lround(turn / kPi * 80));
+        const auto arc = [=](double from, double thick) {
+            return [=](const Vector3d& r) {
+                const double at = turn * r[0], q = from + thick * r[2];
+                return Vector3d(q * std::cos(at), q * std::sin(at), B * r[1]);
+            };
+        };
+        const Mesh drum = make_mesh(10, n, 1, 1, arc(R - 5, 5)), belt = make_mesh(10, n, 1, 1, arc(R, t));
+        const Touching both(drum, belt, c.E, mu);
+        std::vector<double> F(belt.points.size(), 0.0);
+        add_traction(belt, 0, 1.0, [&](const Vector3d&, const Vector3d& out) -> Vector3d { return pull / (t * B) * out; }, F);
+        std::vector<int> fixed = drum.on(2, 0.0);
+        for (int i : belt.on(0, 0.0)) fixed.push_back(both.shift + i);
+        FeaContactReport rep;
+        const auto r = both.solve(c, fixed, both.on_second(F), rep);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        // What the held end carries, from the moment about the axis: the pull less the friction.
+        double turned = 0.0;
+        for (std::size_t i = 0; i < rep.friction.size(); ++i) {
+            const auto& s = both.set.springs[i];
+            const int node = s.opening.empty() ? s.b : s.opening.back().first;
+            turned += both.points[3 * node] * rep.friction[i].force_n[1] - both.points[3 * node + 1] * rep.friction[i].force_n[0];
+        }
+        const double held = pull - std::abs(turned) / (R + t / 2), exact = pull * std::exp(-mu * turn * R / (R + t / 2));
+        std::printf("[friction] belt mu %.1f over %.0f deg, %d elements: held end carries %.3f of %.0f (exact %.3f, %+.2f%%), "
+                    "%d stick %d slide, passes %d\n", mu, turn * 180 / kPi, n, held, pull, exact, 100 * (held / exact - 1),
+                    rep.groups[0].sticking_pairs, rep.groups[0].sliding_pairs, rep.contact_iterations);
+        CHECK(held == doctest::Approx(exact).epsilon(0.03));
+    }
 }
 
 TEST_CASE("plasticity: simple shear matches the exact J2 hardening solution") {

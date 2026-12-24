@@ -49,6 +49,7 @@
 #include <omp.h>
 #endif
 
+#include "sim/fea_friction.h"
 #include "sim/progress.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
@@ -1400,6 +1401,8 @@ struct ContactPair {
     int group = 0;
     double n[3] = {0.0, 0.0, 1.0};
     Eigen::Vector3d support, support_at;  // ContactSpring's; support is a unit vector or zero
+    double mu = 0.0;                      // friction coefficient
+    ContactFriction friction;             // what friction does here once solved
     std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
     std::vector<double> opening_area;
 };
@@ -1449,6 +1452,13 @@ constexpr const char* kTipsOver =
     "Contact can only push, and no pushes from the surfaces that touch it balance the load. "
     "Move the load over the seat, widen the seat, or model the bolts, fixture or bond that "
     "really hold the part.";
+
+constexpr const char* kSlidesAway =
+    "fea_static: this part is not held against this load: it slides away, tips over or lifts off. "
+    "Contact can only push, and friction holds no more than its coefficient times the push. No "
+    "pushes and friction forces from the surfaces that touch the part balance the load. Lower the "
+    "load, press the parts together harder, or model the bolts, fixture or bond that really hold "
+    "the part.";
 
 constexpr const char* kSqueezesTooHard =
     "fea_static: this part is held against this load only if the contact squeezes it with more "
@@ -1760,7 +1770,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             res.iterative.iteration_limit = static_cast<int>(limit);
         }
         if (plasticity && plasticity->enabled) {
-            res.error = "fea_static: ICCG supports linear elasticity and frictionless penalty contact only; plasticity is unsupported";
+            res.error = "fea_static: ICCG supports linear elasticity and penalty contact only; plasticity is unsupported";
             return res;
         }
         res.conditioning_warning =
@@ -1939,6 +1949,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // dropped contact (a missing pair is a missing load path, i.e. a wrong answer).
     std::vector<ContactPair> pairs;
     const bool contact_mode = !contact_springs.empty();
+    const bool frictional = std::any_of(contact_springs.begin(), contact_springs.end(),
+                                        [](const ContactSpring& s) { return s.friction != 0.0; });
     if (contact_report) *contact_report = FeaContactReport{};
     if (contact_mode) {
         if (contact_options.max_iterations < 1) {
@@ -1951,6 +1963,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             res.error = "fea_static: contact tangential_stabilization must be in [0, 1]";
             return res;
         }
+        if (frictional && plasticity && plasticity->enabled) {
+            res.error = "fea_static: friction between touching parts cannot be combined with "
+                        "plasticity yet. Solve without one of them.";
+            return res;
+        }
         pairs.reserve(contact_springs.size());
         for (const ContactSpring& s : contact_springs) {
             const double nx = s.normal[0], ny = s.normal[1], nz = s.normal[2];
@@ -1958,7 +1975,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b ||
                 !std::isfinite(s.k) || s.k <= 0.0 || !std::isfinite(s.gap0_mm) ||
                 !std::isfinite(s.area_mm2) || s.area_mm2 < 0.0 || !std::isfinite(len) ||
-                len <= 1e-12) {
+                len <= 1e-12 || !std::isfinite(s.friction) || s.friction < 0.0) {
                 res.error = "fea_static: invalid contact spring";
                 return res;
             }
@@ -1966,7 +1983,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.a = s.a;
             p.b = s.b;
             p.k = s.k;
-            p.kt = s.k * contact_options.tangential_stabilization;
+            // Friction, or the lack of it, is modelled then; nothing made up helps out.
+            p.kt = frictional ? 0.0 : s.k * contact_options.tangential_stabilization;
+            p.mu = s.friction;
             p.gap0 = s.gap0_mm;
             p.area = s.area_mm2;
             p.area_b = s.area_b_mm2;
@@ -1992,7 +2011,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         if (contact_report) {
             contact_report->candidate_pairs = static_cast<int>(pairs.size());
             contact_report->tangential_stabilization =
-                contact_options.tangential_stabilization;
+                frictional ? 0.0 : contact_options.tangential_stabilization;
         }
     }
     // Plasticity options: validated up front for the same reason the contact springs
@@ -2657,7 +2676,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             std::vector<int> group_parent = base_parent;
             std::set<int> held = fixed_roots;
             for (int d : roller_dofs) held.insert(uf_find(base_parent, d / 3));
-            const auto is_free = [&](int node) { return !held.count(uf_find(base_parent, node)); };
+            int alone = -1;  // when set, the one part that may move
+            const auto is_free = [&](int node) {
+                const int root = uf_find(base_parent, node);
+                return !held.count(root) && (alone < 0 || root == alone);
+            };
             for (const ContactPair& cp : pairs)
                 if (is_free(cp.a) && is_free(cp.b)) uf_unite(group_parent, cp.a, cp.b);
             std::map<int, std::vector<const ContactPair*>> groups;
@@ -2665,7 +2688,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (const ContactPair& cp : pairs)
                     if (is_free(cp.a) || is_free(cp.b))
                         groups[uf_find(group_parent, is_free(cp.a) ? cp.a : cp.b)].push_back(&cp);
-            for (const auto& [group, touching] : groups) {
+            // Fills res.error when the statics refuse the parts in `touching` that may move.
+            const auto check_statics = [&](int group, const std::vector<const ContactPair*>& touching) {
                 struct Part { int row; Eigen::Vector3d low, high; };
                 std::map<int, Part> parts;
                 for (const ContactPair* cp : touching)
@@ -2678,10 +2702,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         it->second.high = it->second.high.cwiseMax(x);
                     }
                 const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
-                const Eigen::Index cols = static_cast<Eigen::Index>(touching.size()) * 4;
+                // Friction leans a push by up to its coefficient, any way round. The ways
+                // tried lie just outside that cone, so a load it could hold is never refused.
+                const int ways_round = frictional ? 32 : 4;
+                const Eigen::Index cols = static_cast<Eigen::Index>(touching.size()) * ways_round;
                 if (rows * cols > 50000000) {
                     if (contact_report) contact_report->tipping_unchecked = true;
-                    continue;
+                    return;
                 }
                 // Force and moment about the middle of the seat, in units of its half size.
                 const auto add_force = [&](auto&& to, int node, const Eigen::Vector3d& at,
@@ -2705,11 +2732,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     add_force(load, i, node_pt(i), -f);
                     total += f.norm();
                 }
-                if (!(total > 0.0)) continue;
+                if (!(total > 0.0)) return;
                 load /= total;
                 double tipping = 0.0;
                 bool squeezed = false, settled = true;
-                for (const double lean : {0.0, 0.01, 0.02, 0.05, 0.1}) {
+                const std::vector<double> leans =
+                    frictional ? std::vector<double>{1.0 / std::cos(M_PI / ways_round)}
+                               : std::vector<double>{0.0, 0.01, 0.02, 0.05, 0.1};
+                for (const double lean : leans) {
                     Eigen::MatrixXd push = Eigen::MatrixXd::Zero(rows + 1, cols);
                     for (Eigen::Index p = 0; p < static_cast<Eigen::Index>(touching.size()); ++p) {
                         const ContactPair& cp = *touching[static_cast<std::size_t>(p)];
@@ -2717,12 +2747,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         if (n.isZero(0.0)) continue;
                         const Eigen::Vector3d side = lean * n.unitOrthogonal(), other = n.cross(side);
                         const Eigen::Vector3d ways[4] = {n + side, n - side, n + other, n - other};
-                        for (int w = 0; w < (lean > 0.0 ? 4 : 1); ++w) {
-                            add_force(push.col(p * 4 + w), cp.a, cp.support_at, -ways[w]);
-                            add_force(push.col(p * 4 + w), cp.b, cp.support_at, ways[w]);
-                            push(rows, p * 4 + w) = 1e-4 / load.norm();
-                            const double length = push.col(p * 4 + w).norm();
-                            if (length > 0.0) push.col(p * 4 + w) /= length;
+                        const int n_ways = frictional ? (cp.mu > 0.0 ? ways_round : 1) : (lean > 0.0 ? 4 : 1);
+                        for (int w = 0; w < n_ways; ++w) {
+                            Eigen::Vector3d way = frictional ? n : ways[w];
+                            if (frictional) {
+                                const double turn = 2.0 * M_PI * w / ways_round;
+                                way += cp.mu * (std::cos(turn) * side + std::sin(turn) * other);
+                            }
+                            const Eigen::Index at = p * ways_round + w;
+                            add_force(push.col(at), cp.a, cp.support_at, -way);
+                            add_force(push.col(at), cp.b, cp.support_at, way);
+                            push(rows, at) = 1e-4 / load.norm();
+                            const double length = push.col(at).norm();
+                            if (length > 0.0) push.col(at) /= length;
                         }
                     }
                     Eigen::MatrixXd forces(rows / 2, cols);
@@ -2732,8 +2769,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         force_load.segment<3>(r * 3) = load.segment<3>(r * 6);
                     }
                     // A load that pulls the parts apart has its own refusal below.
-                    if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load, settled) > 0.01)
+                    if (force_load.norm() > 1e-9 && unbalanced_by_pushes(forces, force_load, settled) > 0.01) {
+                        if (frictional) res.error = kSlidesAway;
                         continue;
+                    }
                     tipping = unbalanced_by_pushes(push.topRows(rows), load.head(rows), settled);
                     squeezed = tipping <= 0.01 &&
                         std::hypot(tipping, 0.01) < unbalanced_by_pushes(push, load, settled);
@@ -2742,8 +2781,34 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     break;
                 }
                 if (!settled && contact_report) contact_report->tipping_unchecked = true;
-                if (tipping <= 0.01 && !squeezed) continue;
-                res.error = squeezed ? kSqueezesTooHard : kTipsOver;
+                if (tipping <= 0.01 && !squeezed) return;
+                res.error = squeezed ? kSqueezesTooHard : frictional ? kSlidesAway : kTipsOver;
+            };
+            for (const auto& [group, touching] : groups) {
+                check_statics(group, touching);
+                if (res.error.empty()) continue;
+                // Which part is it? One that its neighbours could not hold even if they stood
+                // still. Without such a part they go together.
+                if (frictional && contact_report) {
+                    const std::string why = res.error;
+                    std::set<int> roots;
+                    for (const ContactPair* cp : touching)
+                        for (int node : {cp->a, cp->b})
+                            if (is_free(node)) roots.insert(uf_find(base_parent, node));
+                    for (int root : roots) {
+                        alone = root;
+                        std::vector<const ContactPair*> own;
+                        for (const ContactPair* cp : touching)
+                            if (is_free(cp->a) || is_free(cp->b)) own.push_back(cp);
+                        res.error.clear();
+                        check_statics(root, own);
+                        if (!res.error.empty()) contact_report->loose_parts.push_back(root);
+                    }
+                    alone = -1;
+                    if (contact_report->loose_parts.empty())
+                        contact_report->loose_parts.assign(roots.begin(), roots.end());
+                    res.error = why;
+                }
                 return res;
             }
         }
@@ -3414,7 +3479,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             solved = true;
             res.solver = solver_label;
         } else if (contact_mode) {
-            // ── Unilateral frictionless contact: active-set loop ──────────────
+            // ── Unilateral contact ───────────────────────────────────────────
             // Kff (elements + bond ties) is the CACHED part: an iteration only rebuilds
             // the spring block Ks from the current active set and factors Kff + Ks. The
             // element assembly above never runs twice.
@@ -3547,7 +3612,128 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             std::vector<char> slides(static_cast<std::size_t>(n_pairs), 0);
             const int max_it = contact_options.max_iterations;
             int solves = 0;
-            for (int iter = 1; iter <= max_it; ++iter) {
+            // With friction neither search below applies: which pairs touch, stick and slide is
+            // found together (fea_friction.h).
+            if (frictional) {
+                FrictionProblem problem;
+                problem.load = ff;
+                problem.touching = contact_active;
+                problem.max_passes = std::max(200, 8 * max_it);
+                problem.load_size = applied.norm() + clamp;
+                problem.travel_tolerance = tol_g;
+                Eigen::Vector3d low = node_pt(tets.front()), high = low;
+                for (int nid : tets) {
+                    low = low.cwiseMin(node_pt(nid));
+                    high = high.cwiseMax(node_pt(nid));
+                }
+                problem.model_size = (high - low).norm();
+                for (const ContactPair& cp : pairs) {
+                    FrictionPair fp;
+                    for (const auto& [node, weight] : cp.opening)
+                        fp.opening.emplace_back(reduced[static_cast<std::size_t>(node) * 3], weight);
+                    fp.normal = {cp.n[0], cp.n[1], cp.n[2]};
+                    fp.k = cp.k;
+                    fp.mu = cp.mu;
+                    fp.gap0 = fp.start_gap = cp.gap0;
+                    problem.pairs.push_back(std::move(fp));
+                }
+                const FeaFrictionStart& start = contact_options.friction_start;
+                if (!start.displacement.empty()) {
+                    if (start.displacement.size() != points.size() || start.friction.size() != pairs.size()) {
+                        res.error = "fea_static: the frictional state to start from belongs to another model";
+                        return res;
+                    }
+                    problem.start.resize(n_free);
+                    for (int d = 0; d < n_dof; ++d)
+                        if (reduced[d] >= 0) problem.start(reduced[d]) = start.displacement[static_cast<std::size_t>(d)];
+                    for (std::size_t p = 0; p < pairs.size(); ++p) {
+                        FrictionPair& fp = problem.pairs[p];
+                        const auto du = pair_opening(pairs[p], start.displacement);
+                        const double rel = along_normal(pairs[p], du);
+                        fp.start_gap = fp.gap0 + rel;
+                        fp.start_slide = Eigen::Vector3d(du[0], du[1], du[2]) - rel * fp.normal;
+                        fp.start_force = -Eigen::Vector3d::Map(start.friction[p].force_n.data());
+                        fp.slip = start.friction[p].slip_mm;
+                    }
+                }
+                problem.elastic_force = [&](const Eigen::VectorXd& u) {
+                    std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                    return Eigen::VectorXd(Kff * u);
+                };
+                problem.solve = [&](const std::vector<Eigen::Matrix3d>& blocks, const Eigen::VectorXd& rhs,
+                                    Eigen::VectorXd& out) {
+                    std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                    for (std::size_t p = 0; p < pairs.size(); ++p)
+                        for (const auto& [row, wr] : pairs[p].opening)
+                            for (const auto& [col, wc] : pairs[p].opening)
+                                for (int i = 0; i < 3; ++i)
+                                    for (int j = 0; j < 3; ++j)
+                                        add_entry(bp, kval, row, col, i, j, wr * wc * blocks[p](i, j));
+                    return solve_iteration(rhs, out) && out.allFinite();
+                };
+                problem.next_pass = [&](int pass) {
+                    if (cancelled()) return false;
+                    if (contact_report) contact_report->contact_iterations = pass;
+                    IterationProgress progress;
+                    progress.index = pass;
+                    report_iteration_progress("solve.contact", progress);
+                    return true;
+                };
+                FrictionSolution found = solve_friction(problem);
+                prof.mark("contact-friction");
+                prof.note("friction: %d pass(es), %g N out of balance of %g N allowed", found.passes,
+                          found.unbalanced, found.allowed);
+                if (contact_report) {
+                    contact_report->friction_unbalanced_n = found.unbalanced;
+                    contact_report->friction_allowed_n = found.allowed;
+                }
+                using End = FrictionSolution::End;
+                if (found.end == End::Cancelled) return cancel_result();
+                if (found.end == End::SolverFailed) {
+                    if (!iterative)
+                        res.error = "fea_static: the friction solve could not factor its equations: the "
+                                    "touching and sticking points do not hold every part.";
+                    return res;
+                }
+                if (found.end == End::SlidAway) {
+                    // The parts that went farthest are the ones nothing holds.
+                    std::map<int, double> moved;
+                    double farthest = 0.0;
+                    for (int i = 0; i < n_nodes; ++i) {
+                        const int at = reduced[static_cast<std::size_t>(i) * 3];
+                        if (at < 0) continue;
+                        const double size = found.u.segment<3>(at).norm();
+                        double& most = moved[uf_find(base_parent, i)];
+                        most = std::max(most, size);
+                        farthest = std::max(farthest, size);
+                    }
+                    if (contact_report)
+                        for (const auto& [root, size] : moved)
+                            if (size > 0.5 * farthest) contact_report->loose_parts.push_back(root);
+                    res.error = kSlidesAway;
+                    return res;
+                }
+                if (found.end == End::NotSettled) {
+                    char text[480];
+                    std::snprintf(text, sizeof(text),
+                                  "fea_static: the friction solve did not settle in %d passes, so there is no "
+                                  "answer to report. %.4g N of the forces are out of balance (at most %.4g N may "
+                                  "be), and the touching points still moved %.3g mm in the last pass (at most "
+                                  "%.3g mm). The parts may be on the point of sliding.",
+                                  found.passes, found.unbalanced, found.allowed, found.travel, tol_g);
+                    res.error = text;
+                    return res;
+                }
+                uf = std::move(found.u);
+                solved = set_stable = true;
+                for (std::size_t p = 0; p < pairs.size(); ++p) {
+                    const FrictionPair& fp = problem.pairs[p];
+                    contact_active[p] = fp.push > 0.0;
+                    const Eigen::Vector3d on_b = -fp.start_force;
+                    pairs[p].friction = {{on_b.x(), on_b.y(), on_b.z()}, fp.push, fp.slides, fp.slip};
+                }
+            }
+            for (int iter = 1; !frictional && iter <= max_it; ++iter) {
                 if (cancelled()) return cancel_result();
                 solves = iter;
                 if (contact_report) contact_report->contact_iterations = iter;
@@ -3682,7 +3868,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // ties each step to the state before it. It keeps a part that touches nothing yet
             // from flying off and carries no force once the steps die out. Not for bolted faces:
             // their grip acts only while they touch, so it has no energy to step down.
-            if (!set_stable && bolts.empty()) {
+            if (!frictional && !set_stable && bolts.empty()) {
                 const auto add_pair = [&](const ContactPair& cp, double normal, double all_ways) {
                     for (int i = 0; i < 3; ++i)
                         for (int j = 0; j < 3; ++j) {
@@ -3848,6 +4034,20 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                 sign * arm(it->second, cp.support_at).cross(n);
                         }
                         hold += push * push.transpose();
+                        if (!(cp.mu > 0.0)) continue;
+                        // Friction resists the two ways along the face.
+                        const Eigen::Vector3d side = n.unitOrthogonal();
+                        for (const Eigen::Vector3d& way : {side, Eigen::Vector3d(n.cross(side))}) {
+                            push.setZero();
+                            for (const auto& [node, sign] : {std::pair{cp.a, -1.0}, {cp.b, 1.0}}) {
+                                const auto it = parts.find(uf_find(base_parent, node));
+                                if (it == parts.end()) continue;
+                                push.segment<3>(it->second.row) += sign * way;
+                                push.segment<3>(it->second.row + 3) +=
+                                    sign * arm(it->second, cp.support_at).cross(way);
+                            }
+                            hold += push * push.transpose();
+                        }
                     }
                     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> modes(hold);
                     Eigen::Index n_free_modes = 0;
@@ -4161,7 +4361,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const double rel_n = along_normal(cp, du);
             const double gap = cp.gap0 + rel_n;
             for (int d = 0; d < 3; ++d) {
-                const double tangential = cp.kt * (du[d] - rel_n * cp.n[d]);
+                const double tangential = frictional ? -cp.friction.force_n[static_cast<std::size_t>(d)]
+                                                     : cp.kt * (du[d] - rel_n * cp.n[d]);
                 const double force = cp.k * gap * cp.n[d] + tangential;
                 for (const auto& [node, weight] : cp.opening) {
                     const std::size_t dof = static_cast<std::size_t>(node) * 3 + d;
@@ -4326,6 +4527,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 if (area > 0.0) peak = std::max(peak, force / area);
             }
+        }
+        if (frictional) {
+            std::map<int, std::vector<SlidePoint>> slide;
+            for (const ContactPair& cp : pairs) {
+                const ContactFriction& f = cp.friction;
+                contact_report->friction.push_back(f);
+                if (!(f.push_n > 0.0)) continue;
+                FeaContactGroup& g = by_group[cp.group];
+                for (std::size_t d = 0; d < 3; ++d) g.friction_force_n[d] += f.force_n[d];
+                g.friction_limit_n += cp.mu * f.push_n;
+                ++(f.slides || !(cp.mu > 0.0) ? g.sliding_pairs : g.sticking_pairs);
+                g.max_slip_mm = std::max(g.max_slip_mm, f.slip_mm);
+                slide[cp.group].push_back({node_pt(cp.opening.back().first), {cp.n[0], cp.n[1], cp.n[2]},
+                                           Eigen::Vector3d::Map(f.force_n.data()), f.push_n, cp.mu * f.push_n});
+            }
+            for (const auto& [group, at] : slide) by_group[group].sliding_share = chudware::sim::sliding_share(at);
         }
         contact_report->groups.clear();
         contact_report->groups.reserve(by_group.size());

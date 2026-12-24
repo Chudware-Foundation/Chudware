@@ -102,6 +102,7 @@
       "structural",
       "supernodal_llt",
       "tet10",
+      "fea_friction",
       "fea_verification",
       "tet10_thin_wall",
       "thermal"
@@ -227,6 +228,9 @@
     "infra": []
   },
   "core_targets": {
+    "fea_friction": [
+      "test_fea_verification"
+    ],
     "hostd_child_supervisor_windows": [
       "test_hostd_child_supervisor_win"
     ],
