@@ -2325,21 +2325,74 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
 
     // Resolve against final geometry, then apply finish changes in request order.
     // Record ids are opaque: distinct exact fingerprints may share a short SID.
-    std::map<std::string, FaceSidInventory> face_inventories;
-    if (std::any_of(face_changes.begin(), face_changes.end(),
-                    [](const auto& change) { return !change.appearance.is_null(); })) {
+    // query_geometry spells some faces differently (a cone carries no radius there, and so has
+    // another sid). Both spellings are persisted, so neither can change: accept both here.
+    struct FaceTargets {
+        TopoDS_Shape shape;
+        FaceSidInventory inventory;
+        json queried;  // query_geometry's selectors, face id i + 1 at index i; made when needed
+    };
+    std::map<std::string, FaceTargets> face_targets;
+    // The faces `face` names, as the selectors a finish is stored under.
+    auto stored_selectors = [](FaceTargets& target, const json& face) {
+        const auto sid = appearance_face_sid(face);
+        std::vector<json> found;
+        const auto bucket = target.inventory.find(sid);
+        if (bucket != target.inventory.end())
+            for (const auto& [face_id, selector] : bucket->second)
+                if (!face.is_object() || selector == face) found.push_back(selector);
+        if (!found.empty()) return found;
+        if (target.queried.is_null())
+            target.queried = resolve_geom_query(target.shape, {{"of", "face"}}).selectors;
+        for (size_t i = 0; i < target.queried.size(); ++i) {
+            const json& queried = target.queried[i];
+            if (queried.at("sid") != sid) continue;
+            if (face.is_object() && !std::all_of(face.items().begin(), face.items().end(),
+                    [&](const auto& field) { return queried.value(field.key(), json()) == field.value(); }))
+                continue;
+            for (const auto& [stored_sid, candidates] : target.inventory)
+                for (const auto& [face_id, selector] : candidates)
+                    if (face_id == i + 1) found.push_back(selector);
+        }
+        return found;
+    };
+    auto names_record = [](const json& face, const std::string& record_id, const json& record) {
+        const auto selector = record.find("selector");
+        const auto sid = appearance_face_sid(face);
+        const bool same = selector != record.end() && selector->is_object() &&
+            (face.is_object() ? *selector == face : selector->value("sid", std::string()) == sid);
+        return same || (!face.is_object() && record_id == sid);
+    };
+    // Setting a finish needs the final geometry; clearing one only when no record has that name.
+    auto needs_geometry = [&](const FaceAppearanceChange& change) {
+        if (!change.appearance.is_null()) return true;
+        if (!working.contains("face_appearances") ||
+            !working["face_appearances"].contains(change.body)) return false;
+        const auto& records = working["face_appearances"][change.body];
+        return std::any_of(change.faces.begin(), change.faces.end(), [&](const json& face) {
+            for (auto it = records.begin(); it != records.end(); ++it)
+                if (names_record(face, it.key(), it.value())) return false;
+            return true;
+        });
+    };
+    if (std::any_of(face_changes.begin(), face_changes.end(), needs_geometry)) {
         const auto candidate = compile_document(working, env_from_doc(working),
             inc_rebuild_enabled() ? s.compile_cache.get() : nullptr, s.display_quality);
-        if (!candidate.ok)
-            throw OpError("invalid_op", "set_appearance: final part geometry did not compile");
         for (const auto& change : face_changes) {
-            if (change.appearance.is_null() ||
-                face_inventories.find(change.body) != face_inventories.end()) continue;
+            const bool setting = !change.appearance.is_null();
+            if (!candidate.ok) {
+                if (!setting) continue;
+                throw OpError("invalid_op", "set_appearance: final part geometry did not compile");
+            }
+            if (face_targets.find(change.body) != face_targets.end()) continue;
             size_t ordinal = 0;
             try { ordinal = std::stoull(change.body.substr(1)); } catch (...) {}
-            if (ordinal == 0 || ordinal > candidate.shapes.size())
+            if (ordinal == 0 || ordinal > candidate.shapes.size()) {
+                if (!setting) continue;
                 throw OpError("invalid_op", "set_appearance: body '" + change.body + "' is not present");
-            face_inventories.emplace(change.body, face_sid_inventory(candidate.shapes[ordinal - 1]));
+            }
+            const TopoDS_Shape& shape = candidate.shapes[ordinal - 1];
+            face_targets.emplace(change.body, FaceTargets{shape, face_sid_inventory(shape), json()});
         }
     }
     for (const auto& change : face_changes) {
@@ -2350,43 +2403,41 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
                 if (!working.contains("face_appearances") ||
                     !working["face_appearances"].contains(change.body)) continue;
                 auto& records = working["face_appearances"][change.body];
-                for (auto it = records.begin(); it != records.end();) {
-                    const auto selector = it.value().find("selector");
-                    const bool same = selector != it.value().end() && selector->is_object() &&
-                        (exact ? *selector == face : selector->value("sid", std::string()) == sid);
-                    if (same || (!exact && it.key() == sid)) it = records.erase(it);
-                    else ++it;
-                }
+                auto erase_named = [&](const json& name) {
+                    bool erased = false;
+                    for (auto it = records.begin(); it != records.end();)
+                        if (names_record(name, it.key(), it.value())) { it = records.erase(it); erased = true; }
+                        else ++it;
+                    return erased;
+                };
+                const auto target = face_targets.find(change.body);
+                if (!erase_named(face) && target != face_targets.end())
+                    for (const auto& selector : stored_selectors(target->second, face)) erase_named(selector);
                 if (records.empty()) working["face_appearances"].erase(change.body);
                 if (working["face_appearances"].empty()) working.erase("face_appearances");
                 continue;
             }
-            const auto& inventory = face_inventories.at(change.body);
-            const auto bucket = inventory.find(sid);
-            const json* selected = nullptr;
-            size_t matches = 0;
-            if (bucket != inventory.end())
-                for (const auto& [face_id, selector] : bucket->second)
-                    if (!exact || selector == face) { selected = &selector; ++matches; }
-            if (matches != 1)
+            const auto selected = stored_selectors(face_targets.at(change.body), face);
+            if (selected.size() != 1)
                 throw OpError("invalid_op", "set_appearance: face " + sid +
-                    (matches == 0 ? " is unknown in " : " is ambiguous in ") + change.body,
+                    (selected.empty() ? " is unknown in " : " is ambiguous in ") + change.body,
                     {{"body", change.body}, {"sid", sid},
-                     {"reason", matches == 0 ? (exact ? "unknown_face_fingerprint" : "unknown_face_sid")
-                                             : "ambiguous_face_sid"}});
+                     {"reason", selected.empty() ? (exact ? "unknown_face_fingerprint" : "unknown_face_sid")
+                                                 : "ambiguous_face_sid"}});
+            const auto stored_sid = selected[0].at("sid").get<std::string>();
             auto& records = working["face_appearances"][change.body];
             std::string record_id;
             for (auto it = records.begin(); it != records.end(); ++it)
-                if (it.value().contains("selector") && it.value()["selector"] == *selected) {
+                if (it.value().contains("selector") && it.value()["selector"] == selected[0]) {
                     record_id = it.key();
                     break;
                 }
             if (record_id.empty()) {
-                record_id = sid;
+                record_id = stored_sid;
                 for (size_t suffix = 1; records.contains(record_id); ++suffix)
-                    record_id = sid + ":" + std::to_string(suffix);
+                    record_id = stored_sid + ":" + std::to_string(suffix);
             }
-            records[record_id] = {{"selector", *selected}, {"appearance", change.appearance}};
+            records[record_id] = {{"selector", selected[0]}, {"appearance", change.appearance}};
         }
     }
     if (!removed_history_tokens.empty()) {
