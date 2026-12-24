@@ -298,8 +298,9 @@ step and how many of the form clicks reached the form.
 `CHUDWARE_SHOT=simvisual` (`host/src/ui/simvisual_scenario.h`) checks what the simulation views show.
 It builds a bracket with sharp corners and holes, sets up every study type that takes conditions, runs the
 ones with a built-in solver, and captures each setup and result. For every result it compares the drawn
-surface with the CAD body along a grid of view rays, and the pixels with the legend colour of the solved
-value. `CHUDWARE_SIMVISUAL_ONLY` selects states, `CHUDWARE_SIMVISUAL_COLORBLIND=1` the colour-blind scale, `CHUDWARE_SIMVISUAL_OUT` the folder for the captures and
+surface with the CAD body along a grid of view rays, the pixels with the legend colour of the solved
+value, and the legend with the solved range. It does the same for streamlines, velocity slices, a heated
+circuit board and a pipe network, and reopens a saved study to see that its warnings are still shown. `CHUDWARE_SIMVISUAL_ONLY` selects states, `CHUDWARE_SIMVISUAL_COLORBLIND=1` the colour-blind scale, `CHUDWARE_SIMVISUAL_OUT` the folder for the captures and
 `report.json`. The conditions themselves come from one list, `SimManager::collectConditions`
 (`sim_manager_conditions.cpp`), which feeds the face tints, the signs (`host/src/render/bc_glyphs.h`) and the
 callouts; a new kind of condition is added there.

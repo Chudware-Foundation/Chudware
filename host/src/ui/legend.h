@@ -5,9 +5,12 @@
 // narrow view it is narrower and shorter. The user can drag it, and shrink it to one line.
 #pragma once
 
+#include <imgui.h>
+
+#include <string>
+#include <vector>
+
 struct AppState;
-struct ImDrawList;
-struct ImVec2;
 
 namespace ui {
 
@@ -30,5 +33,14 @@ float legendReserveWidth();
 
 // The legend is on screen with none of its text cut off (screenshot checks).
 bool legendWhole();
+
+// What the legend showed this or the previous frame, or null without a colour bar (screenshot checks).
+struct LegendShown {
+    std::string title, unit;           // as drawn: a very small or large scale carries a multiplier
+    double min = 0.0, max = 0.0;       // the ends of the bar, in `unit`
+    std::vector<std::string> notes;
+    ImVec2 barMin, barMax;             // the colour bar itself, max on top
+};
+const LegendShown* legendShown();
 
 }  // namespace ui

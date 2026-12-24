@@ -644,6 +644,21 @@ public:
         return sel_ >= 0 && sel_ < (int)studies_.size() && studies_[sel_].hasResult;
     }
     bool showResultField(AppState& st, const std::string& chunk);
+    // For the screenshot checks: the solved file behind the shown result ("" = none), and the last
+    // answer of the board heat study.
+    std::string activeOverlayPath() const {
+        return activeStudySolved() ? studies_[sel_].overlayPath : std::string();
+    }
+    const nlohmann::json& boardResult() const { return ho_.result; }
+    // The mark of the highest or lowest value, while it is on screen: its place, its solved value and
+    // whether it says that the part hides the point.
+    bool resultMark(float at[2], float& value, bool& farSide) const {
+        if (!(extreme_.box[2] > extreme_.box[0])) return false;
+        std::copy(extreme_.at.begin(), extreme_.at.end(), at);
+        value = extreme_.value;
+        farSide = extreme_.farSide;
+        return true;
+    }
 
     // Material lookup (singleton: built-in engine/sim/materials.json + user custom_materials.json).
     struct Material {

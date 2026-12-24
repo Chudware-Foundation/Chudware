@@ -47,6 +47,8 @@ ImVec2 s_dragFrom;             // top-left corner of the legend when the drag be
 bool   s_onToggle = false;     // the press began on the shrink button
 ImRect s_rect;
 int    s_rectFrame = -1;
+LegendShown s_shown;
+int    s_shownFrame = -1;
 
 // The colour at height t of the bar, 0 = bottom.
 ImU32 rampColor(float t, double min, double max, const result_ramp::Display& display) {
@@ -287,6 +289,10 @@ bool legendWhole() { return legendReserveWidth() > 0.0f && !s_textCut; }
 
 float legendReserveWidth() {
     return s_reserveFrame >= ImGui::GetFrameCount() - 1 ? s_reserveW : 0.0f;
+}
+
+const LegendShown* legendShown() {
+    return s_shownFrame >= ImGui::GetFrameCount() - 1 ? &s_shown : nullptr;
 }
 
 bool legendRect(ImVec2& min, ImVec2& max) {
@@ -532,6 +538,8 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
                                     ImVec2(barBR.x, barTL.y + segment.y1),
                                     segment.top, segment.top, segment.bottom, segment.bottom);
     dl->AddRect(barTL, barBR, ImGui::ColorConvertFloat4ToU32(surf.textTertiary));
+    s_shown = {label, scale.unit, vmin, vmax, notes, barTL, barBR};
+    s_shownFrame = ImGui::GetFrameCount();
 
     // Ticks: exact extremes + 1-2-5 interior values. Marks from the surface's secondary tone;
     // labels via glassText so they hold up when the pill sits over the extremes of the ramp.

@@ -1298,7 +1298,13 @@ gave there. This tests the drawing. It says nothing about whether the solver its
 
 | What | Compared with | Result |
 |---|---|---|
-| Colour of the part, 14 pictures of static, fatigue, modal, buckling and thermal results | Legend colour for the solver's own value | No checked point off; largest difference in one colour channel 0.008 of full scale |
+| Colour of the part, 16 pictures of static, contact, fatigue, modal, buckling, thermal, external flow and topology results and a heated circuit board; 36,265 points | Legend colour for the solver's own value | No checked point off; largest difference in one colour channel 0.013 of full scale |
+| Streamlines and velocity slices of an external flow, 1,627 points | Legend colour for the solved speed | No checked point off; largest difference 0.005 of full scale |
+| The same lines, all 5,303 points they are drawn through | The surface of the part | None inside the part |
+| Slope of the streamlines, on a block in a stream | The solved flow, followed in 100 small steps from each point to the next | Within 3% of the length of a step |
+| Pressure and speed along a pipe network, 728 points | Legend colour for the exact pressure (friction and the weight of the liquid) and speed | No checked point off; largest difference 0.009 of full scale |
+| Pressure fall along a pipe solved by the pipe CFD | Exact laminar solution, 32 μU/D² | 0.2% off |
+| Legends of 20 pictures: colours of the bar, title, unit and both ends | The legend's own scale and the solved range | All match |
 | Legend titles in a small window (1000 x 640), light and dark, 38 pictures | Title text | None cut off |
 | Largest amplitude of a vibration or buckling shape | 1, by definition | 1; it could be up to 1.74 before |
 
@@ -1310,14 +1316,30 @@ How to read them:
 - **Deformed shapes** are enlarged by the factor in the legend. The grey outline is the unloaded part.
 - **Ragged edges** come from the mesh, not from the drawing. The study says how far the mesh is from the part.
 
-Checked on the running app with `CHUDWARE_SHOT=simvisual`, on one bracket: static, fatigue, modal, buckling, steady and
-transient thermal, external flow and topology results. At every sampled point clear of drawn lines and signs the
-colour is the legend colour of the solved value (topology: density). Except for topology, whose shape is meant to
-differ, the drawn outline is that of the CAD part and the surface lies within 0.05 mm of it on a 100 mm part. The
-largest gap is at the 12 mm holes, where element sides cut across the arc.
+Checked on the running app with `CHUDWARE_SHOT=simvisual`, on one bracket: static, fatigue, modal, buckling, steady
+and transient thermal, external flow and topology results, and two blocks that touch it: one glued and one loose in
+a static study, one loose and one welded in a contact study. Also on a circuit board with two hot components and on
+a pipe network. The pointer rests on the part while its colours are read. At every sampled point clear of drawn
+lines and signs the colour is the legend colour of the solved value (topology: density). Except for topology, whose
+shape is meant to differ, the drawn outline is that of the CAD part and the surface lies within 0.05 mm of it on a
+100 mm part. The largest gap is at the 12 mm holes, where element sides cut across the arc. The velocity slice
+stands in the middle of the part, each joint is marked on the faces that touch and each weld on its seam, a loose
+block presses on the plate with the load on it, the board is hottest on the component with the most power, and the
+inlet and outlet of the pipe CFD stand on the ends of the pipe. A point counts as wrong when one colour channel is
+more than 5 of 255 off.
 
-Not checked: the colours of velocity slices, streamlines, board, contact, thermal CFD and pipe CFD pictures. For a scale that colour-blind users can read, turn on **Color blind friendly
-scale** in the settings.
+As a test of the check itself, the app was built to draw colours for 95% of the value. The check then failed for
+the external flow, both kinds of flow line, the parts that touch, the circuit board and the pipes. Where nearly all
+of a part is at the low end of the scale, 5% less hardly changes a colour: of the contact study only the
+displacement picture failed, not the stress picture.
+
+Not checked: results of thermal CFD. It needs OpenFOAM, which was not installed on the test computer; only its
+setup picture was looked at. Two pictures do not exist: the contact pressure between parts is given as numbers for
+each pair of faces, and the pipe CFD gives its pressure as a curve along the pipe, while the pipe itself keeps the
+colours of the network solve, as its legend says.
+
+A static and a buckling study with solver warnings were saved, closed and opened again: both still show the warnings. For a
+scale that colour-blind users can read, turn on **Color blind friendly scale** in the settings; the same checks pass with it.
 
 ## 5. What is not proven
 
