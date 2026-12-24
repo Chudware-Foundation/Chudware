@@ -23,7 +23,11 @@
 #include <istream>
 #include <limits>
 #include <locale>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <ostream>
+#include <sstream>
 #include <streambuf>
 #include <string>
 #include <utility>
@@ -336,7 +340,7 @@ IsolatedShapeResult isolate_shape_build(const std::function<TopoDS_Shape()>& bui
 namespace {
 
 enum class ExecExit : int { success = 0, construction = 101, unavailable = 103,
-                            timed_out = 104 };
+                            timed_out = 104, not_served = 105 };
 #if !defined(_WIN32)
 constexpr int kWorkerInput = 3;
 constexpr int kWorkerOutput = 4;
@@ -641,16 +645,26 @@ HANDLE inheritable(int fd) {
     return copy;
 }
 
-// Runs the worker with the request on its standard input and the answer file as its standard
-// output, in a job that ends it at the deadline and also if this process ends first.
-WorkerExit run_worker_process(const std::filesystem::path& executable, int,
-                              const std::array<std::string, 6>& args, int input, int output,
-                              std::chrono::steady_clock::time_point deadline, bool restricted) {
-    OwnedHandle in(inheritable(input)), out(inheritable(output));
+// The null device, as a handle that a child may inherit.
+HANDLE null_output() {
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-    OwnedHandle quiet(::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                    &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    OwnedHandle job(::CreateJobObjectW(nullptr, nullptr));
+    return ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+// A running worker and the job that ends it with this process.
+struct StartedWorker {
+    OwnedHandle job, process;
+};
+
+// Starts the worker with these inheritable handles as its standard input and output, in a job
+// that ends it when `worker` or this process goes. False when it did not start.
+bool start_worker(const std::filesystem::path& executable, const std::string& arguments,
+                  const OwnedHandle& in, const OwnedHandle& out, bool restricted,
+                  StartedWorker& worker) {
+    OwnedHandle quiet(null_output());
+    worker.job.value = ::CreateJobObjectW(nullptr, nullptr);
+    const OwnedHandle& job = worker.job;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
@@ -668,19 +682,19 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int,
         token.value = restricted_token();
         if (!token.valid() || !job.valid() ||
             !::SetInformationJobObject(job.value, JobObjectBasicUIRestrictions, &ui, sizeof(ui)))
-            return {};
+            return false;
     }
     if (!in.valid() || !out.valid() || !quiet.valid() || !job.valid() ||
         !::SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits,
                                    sizeof(limits)))
-        return {};
+        return false;
 
     // Only the three standard handles cross over, whatever else this process has inheritable.
     SIZE_T size = 0;
     ::InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
     std::vector<unsigned char> storage(size);
     const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!size || !::InitializeProcThreadAttributeList(attributes, 1, 0, &size)) return {};
+    if (!size || !::InitializeProcThreadAttributeList(attributes, 1, 0, &size)) return false;
     struct Attributes {
         LPPROC_THREAD_ATTRIBUTE_LIST list;
         ~Attributes() { ::DeleteProcThreadAttributeList(list); }
@@ -688,11 +702,10 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int,
     HANDLE handles[] = {in.value, out.value, quiet.value};
     if (!::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
                                      sizeof(handles), nullptr, nullptr))
-        return {};
+        return false;
 
-    std::wstring command = L"\"" + executable.wstring() + L"\"";
-    for (const std::string& arg : args)  // digits and one option: nothing to quote
-        command += L" " + std::wstring(arg.begin(), arg.end());
+    std::wstring command = L"\"" + executable.wstring() + L"\" ";
+    command.append(arguments.begin(), arguments.end());  // digits and one option: nothing to quote
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -710,30 +723,176 @@ WorkerExit run_worker_process(const std::filesystem::path& executable, int,
                                  nullptr, &startup.StartupInfo, &started)
         : ::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE, creation,
                            nullptr, nullptr, &startup.StartupInfo, &started);
-    if (!created) return {};
-    OwnedHandle process(started.hProcess), thread(started.hThread);
-    if (!::AssignProcessToJobObject(job.value, process.value) ||
+    if (!created) return false;
+    worker.process.value = started.hProcess;
+    const OwnedHandle thread(started.hThread);
+    if (!::AssignProcessToJobObject(job.value, started.hProcess) ||
         ::ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
-        ::TerminateProcess(process.value, 1);
-        ::WaitForSingleObject(process.value, INFINITE);
-        return {};
+        ::TerminateProcess(started.hProcess, 1);
+        ::WaitForSingleObject(started.hProcess, INFINITE);
+        return false;
     }
+    return true;
+}
+
+// How the worker ended; the deadline ends one that is still running.
+WorkerExit finish_worker(const StartedWorker& worker,
+                         std::chrono::steady_clock::time_point deadline) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now()).count();
     const DWORD wait = static_cast<DWORD>(std::clamp<long long>(left + 1, 0, 0x7fffffff));
-    if (::WaitForSingleObject(process.value, wait) != WAIT_OBJECT_0) {
-        ::TerminateJobObject(job.value, 1);
-        ::WaitForSingleObject(process.value, INFINITE);
+    if (::WaitForSingleObject(worker.process.value, wait) != WAIT_OBJECT_0) {
+        ::TerminateJobObject(worker.job.value, 1);
+        ::WaitForSingleObject(worker.process.value, INFINITE);
         return {WorkerEnd::timed_out, 0};
     }
     DWORD code = 0;
-    if (!::GetExitCodeProcess(process.value, &code)) return {};
+    if (!::GetExitCodeProcess(worker.process.value, &code)) return {};
     // The loader's refusals: a library is missing, unusable or too old, or failed to start.
     constexpr DWORD kLoaderRefusals[] = {0xC0000135u, 0xC000007Bu, 0xC0000139u, 0xC0000142u};
     if (std::find(std::begin(kLoaderRefusals), std::end(kLoaderRefusals), code) !=
         std::end(kLoaderRefusals))
         return {};
     return {code > 255 ? WorkerEnd::crashed : WorkerEnd::exited, static_cast<int>(code & 0xffu)};
+}
+
+// Starting a worker takes longer than a small fillet does (60 of 110 ms). So each fillet has the
+// next worker started in the background, and that one waits for its job. It still takes only one.
+constexpr const char* kWaitCommand = "--wait-v1";
+constexpr std::size_t kJobMessage = 256;
+
+struct WaitingWorker {
+    std::filesystem::path executable;
+    std::wstring environment;  // it was started with
+    StartedWorker process;
+    OwnedHandle job;  // where it reads its job from
+};
+std::mutex g_waiting_mutex;
+std::unique_ptr<WaitingWorker> g_waiting;  // the one worker that waits, if any
+bool g_waiting_starts = false;
+
+std::wstring current_environment() {
+    wchar_t* const block = ::GetEnvironmentStringsW();
+    if (!block) return {};
+    const wchar_t* end = block;
+    while (*end) end += std::wcslen(end) + 1;
+    std::wstring copy(static_cast<const wchar_t*>(block), end);
+    ::FreeEnvironmentStringsW(block);
+    return copy;
+}
+
+std::unique_ptr<WaitingWorker> start_waiting_worker(const std::filesystem::path& executable) {
+    auto next = std::make_unique<WaitingWorker>();
+    next->executable = executable;
+    next->environment = current_environment();
+    struct Pinned {
+        int fd;
+        ~Pinned() { if (fd >= 0) fd_close(fd); }
+    } const verified{open_verified_worker(executable)};
+    OwnedHandle in, out(null_output());
+    if (verified.fd < 0 || !::CreatePipe(&in.value, &next->job.value, nullptr, 0) ||
+        !::SetHandleInformation(in.value, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+        !start_worker(executable, kWaitCommand, in, out, /*restricted=*/false, next->process))
+        return nullptr;
+    return next;
+}
+
+void prepare_next_worker(const std::filesystem::path& executable) {
+    auto path = std::make_unique<std::filesystem::path>(executable);
+    {
+        const std::lock_guard<std::mutex> lock(g_waiting_mutex);
+        if (g_waiting || g_waiting_starts) return;
+        g_waiting_starts = true;
+    }
+    const auto start = [](PTP_CALLBACK_INSTANCE, void* context) {
+        const std::unique_ptr<std::filesystem::path> path(
+            static_cast<std::filesystem::path*>(context));
+        std::unique_ptr<WaitingWorker> next;
+        try {
+            next = start_waiting_worker(*path);
+        } catch (...) {
+        }
+        const std::lock_guard<std::mutex> lock(g_waiting_mutex);
+        g_waiting = std::move(next);
+        g_waiting_starts = false;
+    };
+    HMODULE engine = nullptr;  // stays loaded while the callback runs
+    TP_CALLBACK_ENVIRON environment;
+    ::InitializeThreadpoolEnvironment(&environment);
+    if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR>(&g_waiting_mutex), &engine))
+        ::SetThreadpoolCallbackLibrary(&environment, engine);
+    if (::TrySubmitThreadpoolCallback(start, path.get(), &environment)) {
+        (void)path.release();
+    } else {
+        const std::lock_guard<std::mutex> lock(g_waiting_mutex);
+        g_waiting_starts = false;
+    }
+}
+
+// The waiting worker if it does a job exactly as a new one would: it was started from the same
+// file, with the environment this process has now.
+std::unique_ptr<WaitingWorker> take_waiting_worker(const std::filesystem::path& executable) {
+    std::unique_ptr<WaitingWorker> worker;
+    {
+        const std::lock_guard<std::mutex> lock(g_waiting_mutex);
+        worker = std::move(g_waiting);
+    }
+    if (worker && (worker->executable != executable ||
+                   worker->environment != current_environment()))
+        worker.reset();
+    return worker;
+}
+
+// Hands the job over. Nothing when the worker has not taken it, so that a new one can.
+std::optional<WorkerExit> run_on_waiting_worker(const WaitingWorker& worker,
+                                                const std::string& arguments, int input, int output,
+                                                std::chrono::steady_clock::time_point deadline) {
+    std::ostringstream job;
+    job.imbue(std::locale::classic());
+    for (const int fd : {input, output}) {
+        HANDLE copy = nullptr;  // valid in the worker, and closed with it
+        if (!::DuplicateHandle(::GetCurrentProcess(),
+                               reinterpret_cast<HANDLE>(::_get_osfhandle(fd)),
+                               worker.process.process.value, &copy, 0, FALSE,
+                               DUPLICATE_SAME_ACCESS))
+            return std::nullopt;
+        job << reinterpret_cast<std::uintptr_t>(copy) << ' ';
+    }
+    job << arguments;
+    std::string message = job.str();
+    if (message.size() >= kJobMessage) return std::nullopt;
+    message.resize(kJobMessage, '\0');
+    DWORD written = 0;
+    if (!::WriteFile(worker.job.value, message.data(), static_cast<DWORD>(message.size()),
+                     &written, nullptr) || written != message.size())
+        return std::nullopt;
+    const WorkerExit ended = finish_worker(worker.process, deadline);
+    if (ended.end == WorkerEnd::exited && ended.code == static_cast<int>(ExecExit::not_served))
+        return std::nullopt;
+    return ended;
+}
+
+// Runs the worker with the request on its standard input and the answer file as its standard
+// output, in a job that ends it at the deadline and also if this process ends first.
+WorkerExit run_worker_process(const std::filesystem::path& executable, int,
+                              const std::array<std::string, 6>& args, int input, int output,
+                              std::chrono::steady_clock::time_point deadline, bool restricted) {
+    std::string arguments;
+    for (const std::string& arg : args) arguments += (arguments.empty() ? "" : " ") + arg;
+    if (!restricted) {
+        const std::unique_ptr<WaitingWorker> waiting = take_waiting_worker(executable);
+        prepare_next_worker(executable);
+        if (waiting)
+            if (const auto ended =
+                    run_on_waiting_worker(*waiting, arguments, input, output, deadline))
+                return *ended;
+    }
+    const OwnedHandle in(inheritable(input)), out(inheritable(output));
+    StartedWorker worker;
+    if (!start_worker(executable, arguments, in, out, restricted, worker)) return {};
+    return finish_worker(worker, deadline);
 }
 #else
 int anonymous_temp_file() {
@@ -1068,6 +1227,15 @@ bool parse_integer(const char* text, Integer& value, int base = 10) {
 }  // namespace
 #endif
 
+bool shape_worker_waiting() {
+#if defined(_WIN32)
+    const std::lock_guard<std::mutex> lock(g_waiting_mutex);
+    return g_waiting != nullptr;
+#else
+    return false;
+#endif
+}
+
 bool strict_shape_isolation_enabled() {
 #if defined(_WIN32)
     // A build tree or an installation from before the worker existed on Windows has none; its
@@ -1186,10 +1354,13 @@ bool enter_worker(long parent, WorkerStreams& streams) {
     // The parent's job object ends this process with the parent. The request and the answer
     // file are the standard streams; move them away so that nothing a library prints can land
     // in the answer, and fail quietly instead of showing a crash dialog.
+    // A worker that waited for its job got both files with the job instead.
     ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     ::_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    streams.request = ::_dup(0);
-    streams.answer = ::_dup(1);
+    if (streams.request < 0) {
+        streams.request = ::_dup(0);
+        streams.answer = ::_dup(1);
+    }
     return streams.request >= 0 && streams.answer >= 0 &&
            ::_setmode(streams.request, _O_BINARY) >= 0 &&
            ::_setmode(streams.answer, _O_BINARY) >= 0 && ::_dup2(2, 1) == 0;
@@ -1219,6 +1390,39 @@ bool enter_worker(long parent, WorkerStreams& streams) {
     return true;
 #endif
 }
+
+#if defined(_WIN32)
+// Waits for the job of a worker that was started ahead of it: the two files and the command line
+// it would have been started with. False when none came in a minute or the parent let it go.
+bool await_job(std::array<char, kJobMessage>& message, std::array<char*, 7>& argv,
+               WorkerStreams& streams) {
+    static std::atomic<bool> settled{false};
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::minutes(1));
+        if (!settled.exchange(true))
+            ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(ExecExit::not_served));
+    }).detach();
+    DWORD size = 0;
+    if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), message.data(),
+                    static_cast<DWORD>(message.size()), &size, nullptr) ||
+        size != message.size() || message.back() != '\0' || settled.exchange(true))
+        return false;
+    std::vector<char*> words;
+    for (char* at = message.data(); *at;) {
+        words.push_back(at);
+        at += std::strcspn(at, " ");
+        if (*at) *at++ = '\0';
+    }
+    std::uintptr_t request = 0, answer = 0;
+    if (words.size() != argv.size() + 1 || !parse_integer(words[0], request) ||
+        !parse_integer(words[1], answer))
+        return false;
+    streams.request = ::_open_osfhandle(static_cast<intptr_t>(request), _O_BINARY);
+    streams.answer = ::_open_osfhandle(static_cast<intptr_t>(answer), _O_BINARY);
+    std::copy(words.begin() + 2, words.end(), argv.begin() + 1);
+    return streams.request >= 0 && streams.answer >= 0;
+}
+#endif
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 // Memory, threads, reading and the two files already open. No other process, no network, no
@@ -1361,6 +1565,16 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
 #if defined(CHUDWARE_SHAPE_WORKER)
     constexpr int unavailable = static_cast<int>(ExecExit::unavailable);
     constexpr int timed_out = static_cast<int>(ExecExit::timed_out);
+    WorkerStreams streams;
+#if defined(_WIN32)
+    std::array<char, kJobMessage> message{};
+    std::array<char*, 7> job{argv[0]};
+    if (argc == 2 && std::strcmp(argv[1], kWaitCommand) == 0) {
+        if (!await_job(message, job, streams)) return static_cast<int>(ExecExit::not_served);
+        argc = static_cast<int>(job.size());
+        argv = job.data();
+    }
+#endif
     if (argc != 7 || std::strcmp(argv[1], "--fillet-v1") != 0 || !build) return unavailable;
 #if defined(__linux__)
     // The parent keeps its verified fd for subsequent probes; this duplicate
@@ -1376,7 +1590,6 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
         !parse_integer(argv[6], parent) || (flags & ~511u) != 0 ||
         ((flags & 2u) && !(flags & 1u)) || ((flags & 256u) && flags != 256u) || parent <= 1)
         return unavailable;
-    WorkerStreams streams;
     if (!enter_worker(parent, streams)) return unavailable;
     const int request = streams.request, answer = streams.answer;
     FilletWorkerParameters parameters;

@@ -323,6 +323,24 @@ A 100 x 70 x 30 mm block, 0.5 mm chamfers, 1.5 mm wall, on the same laptop: with
 chamfered at top and foot the shell took 41 s and now takes 0.35 s (one run each), and a plain
 block with every edge chamfered went from 1.27 to 0.24 s (medians of three).
 
+### Changing a fillet on Windows
+
+A fillet is built in a separate helper process, so that a kernel crash cannot end the app.
+Starting that process took longer than a small fillet. The next helper is now started in the
+background after each fillet and waits up to a minute for its job
+([contract](../../contracts/shape_build_worker.md), v8). It holds about 26 MB while it waits.
+
+Changing the radius on a 100 x 70 x 30 mm box, 0.3 s apart, ms until the reply, medians of three
+alternating runs of eight edits on a 22-thread Windows laptop that was also running other work:
+
+| Fillet | Before | After |
+|---|---:|---:|
+| 4 upright edges | 158 | 61 |
+| Top outline | 180 | 71 |
+| All 12 edges | 286 | 170 |
+
+The first fillet after a minute without one still waits for its helper to start.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

@@ -1114,6 +1114,45 @@ TEST_CASE("fillet: isolated OCCT fault is a failed feature and process survives"
     CHECK_FALSE(allHealthy.shape.IsNull());
 }
 
+TEST_CASE("fillet: a worker started ahead of its job does it like a new one") {
+#if defined(_WIN32)
+    REQUIRE(chudware::util::strict_shape_isolation_enabled());
+    const TopoDS_Shape box = geom::make_box(40.0, 30.0, 20.0);
+    const auto rounded = [&](double radius) {
+        return geom::fillet_edges(box, radius, Eigen::Vector3d(0, 0, 1));
+    };
+    const auto exact = [&](double radius) {
+        return doctest::Approx(solid_volume(box) - (4.0 - PI) * radius * radius * 20.0).epsilon(1e-6);
+    };
+    // Each fillet has the next worker started.
+    const auto wait_for_next = [] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!chudware::util::shape_worker_waiting() && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(chudware::util::shape_worker_waiting());
+    };
+    for (const double radius : {2.0, 3.0, 4.0}) {
+        const auto result = rounded(radius);
+        REQUIRE_MESSAGE(result.failure == geom::FilletFailure::none, result.reason);
+        CHECK(result.covered_edges == 4);
+        CHECK(result.probes == 1);
+        CHECK(solid_volume(result.shape) == exact(radius));
+        wait_for_next();
+    }
+    // One that waits with another environment is not used: neither the healthy one that waits
+    // now, nor the faulty one started next.
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", "1");
+    const auto failed = rounded(2.0);
+    wait_for_next();
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", nullptr);
+    CHECK(failed.failure == geom::FilletFailure::isolation_failed);
+    CHECK(failed.shape.IsNull());
+    const auto healthy = rounded(2.0);
+    REQUIRE_MESSAGE(healthy.failure == geom::FilletFailure::none, healthy.reason);
+    CHECK(solid_volume(healthy.shape) == exact(2.0));
+#endif
+}
+
 TEST_CASE("fillet remains isolated after a legacy blend timeout") {
 #if defined(__unix__) || defined(__APPLE__)
     // Exercise the process-wide legacy retirement in a fresh executable so it cannot

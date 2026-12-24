@@ -88,6 +88,9 @@ private:
 // child, or on Windows when no worker is installed beside the engine.
 bool strict_shape_isolation_enabled();
 
+// True while a worker that was started ahead of its job waits for one (Windows only).
+bool shape_worker_waiting();
+
 // Called only by the dedicated executable after exec. The callback runs in that
 // fresh process and may safely construct/validate shapes using ordinary C++. It may
 // also leave threads running, so the caller must end the process without waiting.

@@ -1,4 +1,4 @@
-# Shape-build worker contract (v7)
+# Shape-build worker contract (v8)
 
 This internal POSIX process boundary contains native fillet construction and its named
 validation policy. It is not an agent tool, public RPC endpoint, interchange format,
@@ -231,3 +231,25 @@ macOS applies the memory limit only. The system-call filter covers x86-64 and ar
 **What remains trusted.** The engine still reads the worker's answer with the kernel's own
 reader. The check above and the limits narrow what a worker that was taken over could do; they do
 not make that answer harmless by proof.
+
+## A worker started ahead of its job (v8, append-only)
+
+Starting the helper takes about 60 ms on Windows, more than a small fillet does. So there each
+fillet or self-intersection job has the next worker started in the background, before its job is
+known. At most one waits. It is still a fresh process that does one job and ends; decode jobs
+never use it, and other platforms start every worker with its job as before.
+
+**Command.** `--wait-v1`, with an anonymous pipe as standard input. The parent authenticates and
+starts it exactly as in v6: from the verified, locked file, suspended until it is in its
+kill-on-close job, with three inherited handles. It loads its libraries and reads.
+
+**Job message.** 256 bytes, padded with zeros: the values of two handles the parent duplicated
+into the worker (request, answer), then the arguments of the v1 command line, separated by single
+spaces. From there on it is the v1 job, with the same checks, deadline, answer and exit codes.
+
+**When it is used.** Only when it was started from the same path and with the environment the
+parent has now. Otherwise it is ended and a new worker is started for the job.
+
+**When it ends without a job.** After one minute, when its pipe closes, or with its parent. Exit
+105 says it took no job, and the parent then starts a new worker for it. Any other end after the
+message was written is classified as in the tables above, never retried.
