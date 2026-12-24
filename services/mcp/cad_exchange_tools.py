@@ -1013,7 +1013,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                                        "or pass an absolute path."})
             is_step = path_abs.lower().endswith((".step", ".stp"))
             if display_quality is not None and (not is_step or into or
-                                                 display_quality not in ("draft", "standard", "fine")):
+                                                 display_quality not in ("draft", "standard", "fine", "high")):
                 raise ValueError("display_quality requires a new .step/.stp part and "
                                  "draft, standard or fine")
             # SolidWorks feature-tree resolution (opening as a NEW editable part/assembly).

@@ -585,51 +585,34 @@ TopoDS_Shape sweep_profile(const TopoDS_Face& profile, const TopoDS_Wire& spine,
     return solid;
 }
 
-namespace {
+// Left to itself ThruSections interpolates the sections with one polynomial span across the loft,
+// of degree one less than the number of sections, and such a polynomial swings between the
+// sections it passes through. A 3.5" propeller blade lofted through seven airfoil sections of 5-7
+// points crossed its own upper and lower skin near the 0.35 mm thick tip: the body was
+// self-intersecting, its check took 5 s per blade, and every fillet on the part was rejected for
+// it. With the degree capped, more than six sections get a C2 spline, which passes through every
+// section (to 1e-11 mm there) and does not fold.
+//
+// Do not use ThruSections' own smoothing for this. Its solver (AppDef_Variational) reads past its
+// matrix when the sections are splines of about 30 points: eight of them were an access violation,
+// and seven came back after 15 s as a crumpled surface that the display mesher refined for an hour.
+constexpr int kLoftMaxDegree = 5;
 
-// Lofts through five or more sections are smoothed. Left to itself ThruSections interpolates
-// the sections with one polynomial span across the loft, of degree one less than the number
-// of sections, and such a polynomial swings between the sections it passes through. A 3.5"
-// propeller blade lofted through seven airfoil sections of 5-7 points crossed its own upper
-// and lower skin near the 0.35 mm thick tip: the body was self-intersecting, its check took
-// 5 s per blade, and every fillet on the part was rejected for it. The smoothed surface still
-// passes through every section (to 1e-11 mm there) and does not fold. Degree 5 keeps it light:
-// unbounded, smoothing raised that blade to degree 8.
-constexpr std::size_t kSmoothedLoftSections = 5;
-constexpr int kSmoothedLoftDegree = 5;
-
-TopoDS_Shape thru_sections(const std::vector<TopoDS_Wire>& sections, bool ruled, bool smoothed) {
+TopoDS_Shape loft_sections(const std::vector<TopoDS_Wire>& sections, bool ruled) {
+    if (sections.size() < 2) return TopoDS_Shape();
+    for (const TopoDS_Wire& w : sections)
+        if (w.IsNull()) return TopoDS_Shape();
     // isSolid=true caps the ends so the loft is a closed solid; pres3d default tol.
     BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_True,
                                   /*ruled=*/ruled ? Standard_True : Standard_False,
                                   /*pres3d=*/1.0e-6);
     // A section can belong to an existing body or a shared sketch checkpoint.
     mk.SetMutableInput(Standard_False);
-    if (smoothed) {
-        mk.SetSmoothing(Standard_True);
-        mk.SetMaxDegree(kSmoothedLoftDegree);
-    }
+    mk.SetMaxDegree(kLoftMaxDegree);
     for (const TopoDS_Wire& w : sections) mk.AddWire(w);
     mk.Build();
     if (!mk.IsDone()) return TopoDS_Shape();
     return mk.Shape();
-}
-
-}  // namespace
-
-TopoDS_Shape loft_sections(const std::vector<TopoDS_Wire>& sections, bool ruled) {
-    if (sections.size() < 2) return TopoDS_Shape();
-    for (const TopoDS_Wire& w : sections)
-        if (w.IsNull()) return TopoDS_Shape();
-    if (!ruled && sections.size() >= kSmoothedLoftSections) {
-        try {
-            TopoDS_Shape smoothed = thru_sections(sections, false, true);
-            if (!smoothed.IsNull()) return smoothed;
-        } catch (const Standard_Failure&) {
-            // Fall back to the unsmoothed loft below.
-        }
-    }
-    return thru_sections(sections, ruled, false);
 }
 
 TopoDS_Shape loft_profiles(const std::vector<TopoDS_Face>& sections, bool ruled) {

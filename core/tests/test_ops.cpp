@@ -3661,10 +3661,114 @@ std::vector<TopoDS_Wire> propeller_blade_sections() {
     return sections;
 }
 
+// Sections of a camera housing that fades from a clamp profile into a rounded square, the way an
+// agent sketches them: two interpolated splines of 31 and 19 points in each plane x = const.
+std::vector<TopoDS_Wire> housing_sections(const std::vector<std::array<double, 2>>& stations) {
+    constexpr double cy = -42.0, cz = 36.5;
+    static const double side[][3] = {  // y, z on the clamp profile; z on the housing's side
+        {-20.7, 50, 50},     {-19.6, 45.5, 47}, {-17, 40.5, 44},    {-12.5, 36, 41},
+        {-6.5, 33.2, 38.5},  {0, 32.1, 36.5},   {6, 31.9, 34.8},    {9.6, 31.3, 33.2},
+        {11.5, 29.3, 31.6},  {11.3, 27.5, 30.2}, {9.3, 26.4, 29},   {4, 26.2, 28},
+        {-4, 26.2, 27.1},    {-12, 26.2, 26.3}, {-17, 25.8, 25.4},  {-19.7, 24.2, 23.8},
+        {-20.7, 21.5, 21.5}};
+    static const double corner[] = {90, 79, 67, 56, 50, 45, 40};
+    static const double back[] = {270, 259, 247, 236, 230, 225, 220, 205, 192, 180,
+                                  168, 155, 140, 135, 130, 124, 113, 101, 90};
+    static const double taper[][2] = {{94, 1}, {103, 0.8}, {111, 0.45}, {117.6, 0}};
+    std::vector<TopoDS_Wire> sections;
+    for (const auto& [x, drop] : stations) {
+        double t = x <= taper[0][0] ? 1.0 : 0.0;
+        for (int i = 0; i < 3; ++i)
+            if (x > taper[i][0] && x <= taper[i + 1][0])
+                t = taper[i][1] + (taper[i + 1][1] - taper[i][1]) * (x - taper[i][0]) /
+                                      (taper[i + 1][0] - taper[i][0]);
+        const double half = 14.0 + 7.1 * t, radius = 13.9 - 9.9 * t;
+        const auto on_square = [&](double angle) {  // where a ray from the centre leaves it
+            const double c = std::cos(angle), s = std::sin(angle), flat = half - radius;
+            double k = half / std::max(std::abs(c), std::abs(s));
+            if (std::abs(k * c) > flat && std::abs(k * s) > flat) {
+                const double qy = std::copysign(flat, c), qz = std::copysign(flat, s);
+                const double b = c * qy + s * qz;
+                k = b + std::sqrt(std::max(b * b - (qy * qy + qz * qz - radius * radius), 0.0));
+            }
+            return gp_Pnt(x, cy + k * c, cz + k * s);
+        };
+        double u = std::clamp((115.5 - x) / 29.0, 0.0, 1.0);
+        u = u * u * u * (u * (6 * u - 15) + 10);
+        std::vector<gp_Pnt> front, rear;
+        for (double degrees : corner) front.push_back(on_square(degrees * PI / 180));
+        for (const auto& row : side) {
+            const double z = row[1] - (row[1] > 32 ? drop * std::min(1.0, (row[1] - 32) / 8.5) : 0);
+            const gp_Pnt base = on_square(std::atan2(row[2] - cz, 21.1));
+            front.push_back(gp_Pnt(x, base.Y() + u * (row[0] + 20.9), base.Z() + u * (z - row[2])));
+        }
+        for (int i = 6; i >= 0; --i) front.push_back(on_square(-corner[i] * PI / 180));
+        for (double degrees : back) rear.push_back(on_square(degrees * PI / 180));
+        rear.front() = front.back();
+        rear.back() = front.front();
+        BRepBuilderAPI_MakeWire wire;
+        for (const std::vector<gp_Pnt>& side_points : {front, rear}) {
+            Handle(TColgp_HArray1OfPnt) points =
+                new TColgp_HArray1OfPnt(1, static_cast<int>(side_points.size()));
+            for (int i = 0; i < points->Length(); ++i) points->SetValue(i + 1, side_points[i]);
+            GeomAPI_Interpolate interpolate(points, Standard_False, 1e-6);
+            interpolate.Perform();
+            REQUIRE(interpolate.IsDone());
+            wire.Add(BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge());
+        }
+        sections.push_back(wire.Wire());
+    }
+    return sections;
+}
+
+// The largest distance from the sections to the lofted sides.
+double loft_deviation(const TopoDS_Shape& loft, const std::vector<TopoDS_Wire>& sections) {
+    std::vector<Handle(Geom_Surface)> sides;
+    for (TopExp_Explorer face(loft, TopAbs_FACE); face.More(); face.Next())
+        if (BRepAdaptor_Surface(TopoDS::Face(face.Current())).GetType() != GeomAbs_Plane)
+            sides.push_back(BRep_Tool::Surface(TopoDS::Face(face.Current())));
+    double deviation = 0.0;
+    for (const TopoDS_Wire& section : sections) {
+        BRepAdaptor_CompCurve curve(section);
+        for (int k = 0; k < 48; ++k) {
+            const double t = curve.FirstParameter() +
+                             (curve.LastParameter() - curve.FirstParameter()) * k / 48.0;
+            double nearest = std::numeric_limits<double>::infinity();
+            for (const auto& side : sides) {
+                GeomAPI_ProjectPointOnSurf projection(curve.Value(t), side);
+                if (projection.NbPoints() > 0) nearest = std::min(nearest, projection.LowerDistance());
+            }
+            deviation = std::max(deviation, nearest);
+        }
+    }
+    return deviation;
+}
+
 }  // namespace
 
-// Unsmoothed, those seven sections loft into one degree-6 span that crosses its own upper and
-// lower skin near the tip: the blade was self-intersecting and took seconds to check.
+// ScopeCam housing: with OCCT's loft smoothing the seven sections took 15 s and came back as one
+// crumpled face that the display mesher refined for an hour, and the eight crashed the engine.
+TEST_CASE("a loft through sections of a housing is quick and does not fold or crash") {
+    using Clock = std::chrono::steady_clock;
+    const std::vector<std::vector<std::array<double, 2>>> cases{
+        {{70, 6}, {83, .8}, {91, 0}, {98, 0}, {105, 0}, {111.5, 0}, {117.6, 0}},
+        {{87, 0}, {91, 0}, {95, 0}, {99, 0}, {103, 0}, {107, 0}, {111, 0}, {114.5, 0}}};
+    for (const auto& stations : cases) {
+        CAPTURE(stations.size());
+        const std::vector<TopoDS_Wire> sections = housing_sections(stations);
+        const auto built = Clock::now();
+        const TopoDS_Shape housing = geom::loft_sections(sections, false);
+        CHECK(std::chrono::duration<double>(Clock::now() - built).count() < 5.0);
+        REQUIRE_FALSE(housing.IsNull());
+        CHECK(BRepCheck_Analyzer(housing).IsValid());
+        CHECK(loft_deviation(housing, sections) < 1e-5);
+        CHECK(geom::check_self_intersection(housing, Clock::now() + std::chrono::seconds(60)).status ==
+              geom::SelfCheckStatus::clear);
+    }
+}
+
+// Lofted as one degree-6 span, the seven blade sections cross their own upper and lower skin
+// near the tip: the blade was self-intersecting and took seconds to check.
 TEST_CASE("a loft through seven airfoil sections passes through them without folding") {
     using Clock = std::chrono::steady_clock;
     const std::vector<TopoDS_Wire> sections = propeller_blade_sections();
@@ -3673,23 +3777,7 @@ TEST_CASE("a loft through seven airfoil sections passes through them without fol
     const double loft_seconds = std::chrono::duration<double>(Clock::now() - built).count();
     REQUIRE_FALSE(blade.IsNull());
     CHECK(BRepCheck_Analyzer(blade).IsValid());
-    double deviation = 0.0;
-    for (TopExp_Explorer face(blade, TopAbs_FACE); face.More(); face.Next()) {
-        const TopoDS_Face side = TopoDS::Face(face.Current());
-        if (BRepAdaptor_Surface(side).GetType() == GeomAbs_Plane) continue;
-        const Handle(Geom_Surface) surface = BRep_Tool::Surface(side);
-        for (const TopoDS_Wire& section : sections) {
-            BRepAdaptor_CompCurve curve(section);
-            for (int k = 0; k < 48; ++k) {
-                const double t = curve.FirstParameter() +
-                                 (curve.LastParameter() - curve.FirstParameter()) * k / 48.0;
-                GeomAPI_ProjectPointOnSurf projection(curve.Value(t), surface);
-                REQUIRE(projection.NbPoints() > 0);
-                deviation = std::max(deviation, projection.LowerDistance());
-            }
-        }
-    }
-    CHECK(deviation < 1e-5);
+    CHECK(loft_deviation(blade, sections) < 1e-5);
     const auto checked = Clock::now();
     const geom::SelfCheckResult check =
         geom::check_self_intersection(blade, Clock::now() + std::chrono::seconds(60));
@@ -3702,7 +3790,7 @@ TEST_CASE("a loft through seven airfoil sections passes through them without fol
 // The in-app agent's propeller: a fillet on the hub was "rejected: fillet validation timed out"
 // because every probe re-checked the whole body, including the blade lofts. A fillet changes a
 // few faces; an interference between two faces it left alone was there before it. Here the
-// blade is the unsmoothed loft that folds near its tip, so the body was self-intersecting before
+// blade is a degree-6 loft that folds near its tip, so the body was self-intersecting before
 // the fillet and every candidate failed validation.
 TEST_CASE("a fillet is validated on the faces it changes, not on an old fold elsewhere") {
     using Clock = std::chrono::steady_clock;

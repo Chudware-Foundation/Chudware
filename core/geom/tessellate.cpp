@@ -37,6 +37,7 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <IMeshTools_Parameters.hxx>
+#include <Message_ProgressIndicator.hxx>
 #include <NCollection_DataMap.hxx>
 #include <OSD_Parallel.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -658,6 +659,23 @@ protected:
     }
 };
 
+// A face that folds over itself never gets close enough to its own triangles, so BRepMesh keeps
+// splitting them: one crumpled loft face held the document for an hour. Refinement of a face stops
+// here; the triangles it has by then cover the face and share the nodes of its edges.
+constexpr auto kFaceMeshBudget = std::chrono::seconds(20);
+
+class FaceMeshDeadline : public Message_ProgressIndicator {
+protected:
+    Standard_Boolean UserBreak() override {
+        return std::chrono::steady_clock::now() >= deadline_ ? Standard_True : Standard_False;
+    }
+    void Show(const Message_ProgressScope&, const Standard_Boolean) override {}
+
+private:
+    const std::chrono::steady_clock::time_point deadline_ =
+        std::chrono::steady_clock::now() + kFaceMeshBudget;
+};
+
 template <class Splitter, class Mesher>
 class DirectionalMeshAlgo
     : public BRepMesh_DelaunayDeflectionControlMeshAlgo<StretchedSplitter<Splitter>, Mesher> {
@@ -665,7 +683,7 @@ class DirectionalMeshAlgo
 
 public:
     void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& params,
-                 const Message_ProgressRange& range) override {
+                 const Message_ProgressRange& /*range*/) override {
         IMeshTools_Parameters own = params;
         const auto by = stretch(face, params);
         this->getRangeSplitter().by = by;
@@ -675,7 +693,8 @@ public:
         // tighten it no further than the triangles saved: a coil spring saves only a few.
         own.AngleInterior = std::max(params.Angle,
                                      params.AngleInterior / std::sqrt(by.first * by.second));
-        Base::Perform(face, own, range);
+        Handle(FaceMeshDeadline) deadline = new FaceMeshDeadline;
+        Base::Perform(face, own, deadline->Start());
     }
 };
 
@@ -869,7 +888,7 @@ const char* display_quality_name(DisplayQuality q) {
 bool display_quality_parse(const std::string& name, DisplayQuality& out) {
     if (name == "draft") { out = DisplayQuality::Draft; return true; }
     if (name == "standard") { out = DisplayQuality::Standard; return true; }
-    if (name == "fine") { out = DisplayQuality::Fine; return true; }
+    if (name == "fine" || name == "high") { out = DisplayQuality::Fine; return true; }
     return false;
 }
 
