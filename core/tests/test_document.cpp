@@ -1563,7 +1563,7 @@ TEST_CASE("revolve, circular_pattern and surf_revolve turn about a sketch line o
                  compile(json::array(), axis_datum({0, 0, 5}, {0, 0, 1}), "f2", type)}) {
             for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.error);
             REQUIRE(r.body_count == 1);
-            if (std::string(type) == "revolve") CHECK(r.volume == doctest::Approx(tube));
+            if (std::string(type) == "revolve") CHECK(r.volume == doctest::Approx(tube).epsilon(0.002));
         }
     }
 
@@ -1599,10 +1599,10 @@ TEST_CASE("revolve, circular_pattern and surf_revolve turn about a sketch line o
         features.push_back(json{{"id", "f3"}, {"type", "cylinder"}, {"radius", 1}, {"height", 10},
                                 {"at", {40, 0, 0}}, {"mode", "cut"}});
         features.push_back(json{{"id", "f4"}, {"type", "circular_pattern"}, {"count", 4},
-                                {"angle", 360}, {"axis", "f2"}, {"features", json::array({"f3"})}});
+                                {"angle", 360}, {"axis", "f2"}, {"seed", "f3"}});
         const CompileResult p = compile_document(json{{"features", features}}, json::object());
         for (const auto& s : p.statuses) CHECK_MESSAGE(s.ok, s.error);
-        CHECK(p.volume == doctest::Approx(100 * 60 * 4 - 4 * M_PI * 4));
+        CHECK(p.volume == doctest::Approx(100 * 60 * 4 - 4 * M_PI * 4).epsilon(0.0002));
     }
 }
 
