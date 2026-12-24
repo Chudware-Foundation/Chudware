@@ -95,6 +95,10 @@ static void test_id_without_an_open_part() {
     CHECK_EQ(ui::substituteDocIds("see doc-camera-eye and the doc-string", resolve),
              "see doc-camera-eye and the doc-string");
     // Chats kept from earlier versions.
+    // A field that can only hold an id shows the name inside it.
+    CHECK_EQ(ui::substituteDocIds("doc-camera-eye", resolve), "camera-eye");
+    CHECK_EQ(ui::substituteDocIds("{\"doc_id\":\"doc-camera-eye\",\"note\":\"doc-string\"}", resolve),
+             "{\"doc_id\":\"camera-eye\",\"note\":\"doc-string\"}");
     CHECK_EQ(ui::substituteDocIds("{\"doc_id\": \"doc-cpp0000003a\"}", resolve),
              "{\"doc_id\": \"a closed part\"}");
     CHECK_EQ(ui::substituteDocIds("doc-cpp00000039 vs doc_cpp0000003a", resolve),
@@ -111,7 +115,7 @@ static void test_no_match_returned_unchanged() {
 static void test_whole_token_only() {
     g_tabs = {{"doc-widget", "Widget"}};
     for (const char* text : {"mydoc-widget", "part-doc-widget", "doc-widget_old", "doc-Widget",
-                             "doc-widgets"})
+                             "the doc-widgets"})
         CHECK_EQ(ui::substituteDocIds(text, resolve), text);
     CHECK_EQ(ui::substituteDocIds("[doc-widget]", resolve), "[Widget]");
     CHECK_EQ(ui::substituteDocIds("doc-widget - done", resolve), "Widget - done");

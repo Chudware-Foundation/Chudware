@@ -35,8 +35,9 @@ namespace ui {
 // returns the label of an open document or an empty string.
 //
 // An id is "doc-" and the part's name in lower-case words ("doc-camera-eye"), matched as a WHOLE
-// token. An id with no open document stays: it reads as the name already. Transcripts of earlier
-// versions hold numbered ids ("doc-cpp00000039"); one that nothing answers to any more becomes
+// token. An id with no open document loses its "doc-" where the field can only hold an id (a tool
+// card's target, a "doc_id" argument) and stays in a sentence. Transcripts of earlier versions
+// hold numbered ids ("doc-cpp00000039"); one that nothing answers to any more becomes
 // "a closed part". `Mouthpiece (doc-mouthpiece)` becomes `Mouthpiece`.
 //
 // The ids never reach the user, in prose or in the arguments shown on a tool card (display only,

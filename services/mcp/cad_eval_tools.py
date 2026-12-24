@@ -60,6 +60,7 @@ from .cad_common import (
     render_output_path,
     cb,
 )
+from .cad_render_tools import _render_stem
 
 # --------------------------------------------------------------------------- input dialect
 # `_reconcile_kwargs` (services/agent/agent_turn.py) rejects an unknown kwarg BEFORE the tool
@@ -817,7 +818,7 @@ def _wall_thickness_image(doc_id: str, result: dict) -> list:
         tiles.append(png)
         labels.append(label)
     png = _tile_pngs_grid(
-        tiles, render_output_path(f"{doc_id}-wall-thickness", ".png"), labels=labels, cols=2)
+        tiles, render_output_path(_render_stem(doc_id, "wall-thickness"), ".png"), labels=labels, cols=2)
     caption = {key: result.get(key) for key in (
         "min_thickness_mm", "min_wall_mm", "thin_area_mm2", "n_thin_regions")}
     caption["regions"] = [
@@ -1764,7 +1765,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                 view_dir = best[0]["dir"]
         # Frame the measured elements themselves: the engine fits their AABB, so a 5 mm feature
         # is rendered at 5 mm scale instead of cropped out of a whole-part shot and upscaled.
-        png_out = render_output_path(f"{d}-measure", ".png")
+        png_out = render_output_path(_render_stem(d, "measure"), ".png")
         try:
             png_out, frame, _r = _render_view_png(
                 d, view_dir, png_out, name="MEASURE", focus=target_bb,
@@ -1778,7 +1779,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
 
         png_out, ann = _annotate_render(
             png_out, d, view_dir, frame=frame, edges=True, callouts=False,
-            scale=True, out_png=render_output_path(f"{d}-measure", ".png"),
+            scale=True, out_png=render_output_path(_render_stem(d, "measure"), ".png"),
             emphasis={"matches": matches, "mode": "per_face",
                       "label": "measure", "palette": palette})
         palette = ((ann.get("emphasis") or {}).get("palette")) or palette
@@ -2260,13 +2261,13 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                             ax[0] * cand[1] - ax[1] * cand[0])
                 if not any(view_dir):
                     view_dir = _camera_dir_for_target([], "auto")
-            png_out = render_output_path(f"{d}-fitcyl", ".png")
+            png_out = render_output_path(_render_stem(d, "fitcyl"), ".png")
             png_out, frame, _r = _render_view_png(
                 d, view_dir, png_out, name="FIT CYLINDER", focus=focus,
                 W=_CLOSEUP_W, H=_CLOSEUP_H, annotate=bool(annotate))
             png_out, _ann = _annotate_render(
                 png_out, d, view_dir, frame=frame, edges=True, callouts=False,
-                scale=True, out_png=render_output_path(f"{d}-fitcyl", ".png"))
+                scale=True, out_png=render_output_path(_render_stem(d, "fitcyl"), ".png"))
 
             def _f(v) -> str:
                 return f"{float(v):.6g}" if isinstance(v, (int, float)) else "?"

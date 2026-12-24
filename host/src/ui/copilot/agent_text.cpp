@@ -54,6 +54,17 @@ bool endsWith(const std::string& s, const std::string& tail) {
     return tail.size() <= s.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
 }
 
+// Whether the token fills a field that holds an id: all of a tool card's target, or the value of
+// a "doc_id" argument. In a sentence "doc-string" may be an ordinary word.
+bool isIdField(const std::string& s, const DocIdToken& id) {
+    if (id.begin == 0 && id.end == s.size()) return true;
+    if (id.begin == 0 || s[id.begin - 1] != '"' || id.end >= s.size() || s[id.end] != '"')
+        return false;
+    size_t key = id.begin - 1;
+    while (key > 0 && (s[key - 1] == ' ' || s[key - 1] == ':')) --key;
+    return key >= 7 && s.compare(key - 7, 7, "doc_id\"") == 0;
+}
+
 }  // namespace
 
 std::string substituteDocIds(const std::string& text,
@@ -65,7 +76,10 @@ std::string substituteDocIds(const std::string& text,
     size_t copied = 0;
     do {
         std::string label = resolve(text.substr(id.begin, id.end - id.begin));
-        if (label.empty() && !id.numbered) continue;  // the id is the part's own name: readable
+        if (label.empty() && !id.numbered) {
+            if (!isIdField(text, id)) continue;
+            label = text.substr(id.begin + 4, id.end - id.begin - 4);  // the part's own name
+        }
 
         size_t begin = id.begin, end = id.end;
         const bool ticks = begin > 0 && text[begin - 1] == '`' && end < text.size() && text[end] == '`';
