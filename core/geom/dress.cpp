@@ -1,6 +1,7 @@
 #include "geom/dress.h"
 #include "geom/blend_sweep.h"
 #include "geom/booleans.h"
+#include "geom/edge_analysis.h"
 #include "geom/fillet_runoff.h"
 #include "geom/op_history.h"
 #include "geom/self_check.h"
@@ -20,6 +21,7 @@
 #include <limits>
 #include <locale>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -3404,9 +3406,52 @@ std::string shell_diag(const std::vector<std::pair<std::string, std::string>>& t
     return d;
 }
 
-// Round chamfers much narrower than the wall leave no trace on its inside: their offsets vanish
+// The flat and round chamfers of `body` up to `width` wide that break an outside corner. Those
+// next to a face of `remove` are left out: their offsets shape the rim of the opening.
+std::vector<TopoDS_Face> narrow_chamfers(const TopoDS_Shape& body, double width,
+                                         const std::vector<TopoDS_Face>& remove) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(body, TopAbs_FACE, faces);
+    std::map<int, int> corners;  // of each narrow face, the edges a chamfer would have
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const TopoDS_Face& face = TopoDS::Face(faces(i));
+        const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face).GetType();
+        double across = 2 * width;
+        if (type == GeomAbs_Cone) {
+            double u0, u1, v0, v1;
+            BRepTools::UVBounds(face, u0, u1, v0, v1);
+            across = v1 - v0;
+        } else if (type == GeomAbs_Plane) {
+            GProp_GProps area, outline;
+            BRepGProp::SurfaceProperties(face, area);
+            BRepGProp::LinearProperties(face, outline);
+            across = 2 * area.Mass() / outline.Mass();
+        }
+        if (across <= width) corners.emplace(i, 0);
+    }
+    if (corners.size() < 2) return {};
+    std::set<int> opened;
+    for (const TopoDS_Face& face : remove) opened.insert(faces.FindIndex(face));
+    const nlohmann::json edges = chudware::geom::edge_analysis(body, nlohmann::json::object());
+    for (const auto& edge : edges["edges"]) {
+        const int sides[] = {edge["face_ids"][0], edge["face_ids"][1]};
+        const bool convex = edge["kind"] == "convex", slanted = edge["deviation_deg"] < 80.0;
+        for (int side : {0, 1}) {
+            const auto face = corners.find(sides[side]);
+            if (face == corners.end()) continue;
+            if (!convex || opened.count(sides[1 - side])) corners.erase(face);
+            else if (slanted) ++face->second;
+        }
+    }
+    std::vector<TopoDS_Face> out;
+    for (const auto& [face, slanted] : corners)
+        if (slanted >= 2) out.push_back(TopoDS::Face(faces(face)));
+    return out;
+}
+
+// Chamfers much narrower than the wall leave no trace on its inside: their offsets vanish
 // behind those of the faces beside them. OCCT then falls back to intersecting every pair of
-// offset faces, and one pair of such cones takes it half a minute. So shell a part that has
+// offset faces, and one pair of round ones takes it half a minute. So shell a part that has
 // several without them, and cut them out of the finished wall. Null when there are not several,
 // or when the wall might differ from the offset of the whole part: every chamfer, carried on past
 // its edges, has to keep the full thickness from the inner faces.
@@ -3428,14 +3473,16 @@ TopoDS_Shape shell_without_small_chamfers(const TopoDS_Shape& whole, double t,
         std::vector<TopoDS_Face> carried_on;
         BRepAlgoAPI_Defeaturing defeature;
         defeature.SetShape(body);
-        for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
-            const TopoDS_Face& face = TopoDS::Face(ex.Current());
+        for (const TopoDS_Face& face : narrow_chamfers(body, kVanishing * t, remove)) {
+            defeature.AddFaceToRemove(face);
             const BRepAdaptor_Surface surface(face);
-            if (surface.GetType() != GeomAbs_Cone) continue;
             double u0, u1, v0, v1;
             BRepTools::UVBounds(face, u0, u1, v0, v1);
-            if (v1 - v0 > kVanishing * t) continue;
-            defeature.AddFaceToRemove(face);
+            if (surface.GetType() == GeomAbs_Plane) {
+                carried_on.push_back(BRepBuilderAPI_MakeFace(surface.Plane(), u0 - t, u1 + t,
+                                                             v0 - t, v1 + t).Face());
+                continue;
+            }
             const gp_Cone cone = surface.Cone();
             const double apex = -cone.RefRadius() / std::sin(cone.SemiAngle());
             const double from = apex < v0 ? std::max(v0 - t, 0.5 * (apex + v0)) : v0 - t;
