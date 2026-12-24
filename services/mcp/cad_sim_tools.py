@@ -2496,7 +2496,9 @@ def _collect_static(
         summary["hot_spot_cluster_radius_mm"] = res.get("hot_spot_cluster_radius_mm")
         summary["hot_spot_note"] = ("Unmasked nodal peaks separated by one delivered mesh size; "
                                     "FoS may be capped at 15 and peaks may be singular.")
-        unresolved = _setup.peak_note(spots)
+        # "Refine there" is wrong advice at a sharp inner corner: that mark says what helps.
+        at_corner = loose_elements.block_name(summary, "max_von_mises_mpa") == "inner_corner"
+        unresolved = None if at_corner else _setup.peak_note(spots)
         if unresolved:
             evidence["peak_note"] = unresolved
     if "low_fos_regions" in res:
@@ -2895,12 +2897,14 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         if kf < 1.0:
             raise ValueError("kf must be >= 1")
         life = fa.fatigue_summarize(theories, se, sut, theory=theory, kf=kf)
-        if loose_elements.affected(raw["summary"], "theories"):
-            rest = raw["summary"]["loose_elements"]["elsewhere"]["theories"]
-            life["loose_elements"] = {
-                "note": "The stress behind this life and safety factor lies on or beside a loose "
-                "element of the mesh and may be false. `elsewhere` is the same for the rest of "
-                "the part.",
+        if mark := loose_elements.block_name(raw["summary"], "theories"):
+            rest = raw["summary"][mark]["elsewhere"]["theories"]
+            life[mark] = {
+                "note": "The stress behind this life and safety factor is "
+                f"{loose_elements.where(raw['summary'], 'theories')}. `elsewhere` is the same for "
+                "the rest of the part."
+                + (" A changing load cracks the part at that corner first, so this gives no verdict: "
+                   "add the real radius and run again." if mark == "inner_corner" else ""),
                 "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
             }
     except ValueError as exc:
@@ -2912,7 +2916,8 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     if no_fos := part_movement.no_safety_factor(raw["summary"]):
         for row in (life, *life["theories"].values()):
             row.update(cycles=None, regime="not_valid", fos_endurance=None)
-        life.pop("loose_elements", None)
+        for block in ("loose_elements", "inner_corner"):
+            life.pop(block, None)
         life["fos_note"] = no_fos
     life.update(
         {
@@ -2943,7 +2948,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
-                **({"loose_elements": life["loose_elements"]} if "loose_elements" in life else {}),
+                **{k: life[k] for k in ("loose_elements", "inner_corner") if k in life},
             },
             **_solver_warnings(raw),
         },
@@ -4291,12 +4296,16 @@ def _convergence_envelope(
         None if failed or skipped or degenerate or implausible
         else _discretization_uncertainty(rows, monitor)
     )
-    # A value on a loose element belongs to that mesh, not to the part: it cannot settle.
-    loose_rows = [i for i, r in enumerate(rows) if loose_elements.affected(r, monitor)]
+    # A value on a loose element or at a sharp inner corner belongs to that mesh, not to the part:
+    # it cannot settle.
+    marked = [loose_elements.block_name(r, monitor) for r in rows]
+    loose_rows = [i for i, name in enumerate(marked) if name == "loose_elements"]
+    corner_rows = [i for i, name in enumerate(marked) if name == "inner_corner"]
     converged = (
         not failed
         and not skipped
         and not loose_rows
+        and not corner_rows
         and not degenerate
         and not implausible
         and len(rows) >= 2
@@ -4308,6 +4317,8 @@ def _convergence_envelope(
     values = [r.get("monitored_value") for r in rows]
     if converged:
         trend = "stable_at_tolerance"
+    elif corner_rows and not loose_rows:
+        trend = "growing_at_sharp_inner_corner"
     elif (monitor in ("local_von_mises_mpa", "max_von_mises_mpa")
           and not failed and not skipped and not degenerate and not implausible
           and not loose_rows
@@ -4431,6 +4442,13 @@ def _convergence_envelope(
             f"{monitor} lies on loose elements of the mesh in rows {loose_rows}, so the ladder "
             "says nothing about the part: compare loose_elements.elsewhere in each row, or use "
             "sizes whose mesh has none.")
+    if corner_rows:
+        rest = [loose_elements.elsewhere(rows[i], monitor) for i in corner_rows]
+        out["inner_corner_note"] = (
+            f"{monitor} lies at a sharp inner corner in rows {corner_rows}. The exact stress there "
+            "has no limit, so no mesh settles it and it gives no safety factor. For the rest of "
+            f"the part those rows give {rest} (inner_corner.elsewhere): judge the part by them, "
+            "and add the real radius to the corner to judge the stress there.")
     if rows and rows[-1].get("study_id"):
         try:
             studies = cb.call("sim_study_list", {"doc_id": doc_id}).get("studies", [])
@@ -5116,6 +5134,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         When one of several picked faces does, the numbers stay but every min_fos is null, with the
         face and the place in fos_note: give no safety factor and no verdict.
 
+        summary.inner_corner has the same shape and appears when a scalar lies at a sharp inner
+        corner of the CAD part. The exact stress there has no limit, so the scalar rises with
+        every finer mesh (rise_per_halving_pct) and never converges. Judge the part by
+        inner_corner.elsewhere, which leaves out left_out_mm around the edge, say so, and add the
+        real fillet to judge the corner: do not refine there or sign off the marked scalar.
+
         summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress at an ideal fully
         fixed constraint is a discretization singularity, so the summary reduction
         skips every node within two element rings of a fixed node; the same mask sets
@@ -5340,7 +5364,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    "max_von_mises_mpa". Also accepted: max_disp_mm, min_fos,
                    max_tresca_mpa, max_rankine_mpa, max_principal_mpa, min_principal_mpa.
                    Monitor a NON-singular location's driver: a re-entrant corner peak
-                   diverges by construction and will never settle. Note which of these
+                   diverges by construction and will never settle (inner_corner_note then gives
+                   the values for the rest of the part). Note which of these
                    the fixture-ring mask applies to (run_fea_static: masked =
                    max_von_mises_mpa / min_fos / the principal pair; UNMASKED =
                    max_disp_mm and the tresca/rankine pair) — a ladder that monitors a

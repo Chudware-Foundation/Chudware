@@ -51,12 +51,25 @@ struct SummaryExtreme {
     const std::vector<double>* field;
     bool largest = true;                              // false: the smallest value counts
     const std::vector<std::uint8_t>* only = nullptr;  // nodes the scalar was taken over
+    double slack = 0.0;  // a lead over the rest of the part below this does not count
 };
 
-// Marks the scalars of `summary` whose extreme lies in the zone. Nothing is replaced: the
-// scalar stays, "<key>_note" says beside it that it lies on a loose element, and
-// summary["loose_elements"] carries the same scalar over the rest of the part with its place.
-// Returns the sentence for the result's warnings, empty when no scalar is touched.
+// Marks the scalars of `summary` whose extreme lies in the zone and that no other block marks
+// yet. Nothing is replaced: the scalar stays, "<key>_note" says beside it what `why` gives for the
+// place, and summary[block] carries the same scalar over the rest of the part with its place:
+// {"affected", "at_mm", "elsewhere", "elsewhere_at_mm"}. Returns the first scalar it marked.
+struct MarkedExtremes {
+    std::string first_key, first_note;  // empty when no scalar is touched
+    std::size_t first_node = 0;
+};
+MarkedExtremes mark_extremes(nlohmann::json& summary, const char* block,
+                             const std::vector<std::uint8_t>& zone,
+                             const std::vector<double>& points,
+                             const std::vector<SummaryExtreme>& extremes,
+                             const std::function<std::string(const std::string& place)>& why);
+
+// The same for the loose zone, as block "loose_elements". Returns the sentence for the result's
+// warnings, empty when no scalar is touched.
 std::string mark_loose_extremes(nlohmann::json& summary, const std::vector<std::uint8_t>& zone,
                                 const std::vector<double>& points,
                                 const std::vector<SummaryExtreme>& extremes);

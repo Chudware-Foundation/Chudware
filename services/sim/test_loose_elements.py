@@ -135,3 +135,55 @@ def test_study_description_and_evidence_checklist_name_it(monkeypatch):
         vtu=None, material_source="", load_rationale="", notes="", image=None, rows=[],
         artifacts=[])
     assert sum("loose element" in str(item) for item in items) == 2
+
+
+# A sharp inner corner uses the same marks. The L bracket of core/tests/test_inner_corner.cpp.
+CORNER = {
+    "max_von_mises_mpa": 180.0, "max_disp_mm": 0.05, "min_fos": 1.39,
+    "max_von_mises_mpa_note": "Lies at a sharp inner corner near [10, 10, 4] mm, where the exact "
+                              "stress has no limit, so it follows the mesh. Elsewhere in the part: "
+                              "90 near [0, 12, 10] mm.",
+    "inner_corner": {
+        "affected": ["max_von_mises_mpa", "min_fos"], "at_mm": {"max_von_mises_mpa": [10, 10, 4]},
+        "elsewhere": {"max_von_mises_mpa": 90.0, "min_fos": 2.78},
+        "elsewhere_at_mm": {"max_von_mises_mpa": [0, 12, 10]},
+        "material_angle_deg": 270.0, "rise_per_halving_pct": 37.1, "left_out_mm": 1.0},
+}
+
+
+def test_a_sharp_corner_is_marked_beside_loose_elements():
+    marks = loose_elements.marks(CORNER)
+    assert set(marks) == {"inner_corner", "max_von_mises_mpa_note", "min_fos_note"}
+    assert "follows the mesh" in marks["min_fos_note"]
+    assert loose_elements.elsewhere(CORNER, "min_fos") == 2.78
+    both = {**CORNER, "loose_elements": {"affected": ["max_disp_mm"], "elsewhere": {"max_disp_mm": 0.04}}}
+    assert loose_elements.block_name(both, "max_disp_mm") == "loose_elements"
+    assert loose_elements.block_name(both, "min_fos") == "inner_corner"
+    assert set(loose_elements.marks(both)) >= {"inner_corner", "loose_elements", "max_disp_mm_note"}
+    entry = joins.fea_static(CORNER)
+    ref = {"from": {"tool": "run_fea_static", "key": "min_fos", "result": "fea1"}, "round": 2}
+    text = spec._resolve_ref("slot", ref, {"fea1": entry.get("fea1", entry)})["text"]
+    assert text == "1.39 (at a sharp inner corner, where it follows the mesh; elsewhere 2.78)"
+
+
+@pytest.mark.parametrize(("yield_mpa", "verdict"), [(250.0, "WARN"), (120.0, "WARN"), (80.0, "FAIL")])
+def test_advisor_asks_for_the_radius_not_for_a_finer_mesh(yield_mpa, verdict):
+    out = sim_advisor.postcheck(study(copy.deepcopy(CORNER), yield_mpa))
+    assert out["verdict"] == verdict, out
+    item = next(i for i in out["items"] if "sharp inner corner" in i["finding"])
+    assert item["candidate_fixes"][0]["action"] == "add_fillet"
+    assert "run_fea_convergence" not in item["helper_tools"]
+
+
+def test_a_ladder_at_a_sharp_corner_gives_the_values_elsewhere():
+    rows, prev = [], None
+    for h, value, rest in ((4, 100.0, 80.0), (2, 137.0, 88.0), (1, 188.0, 90.0)):
+        mark = {**CORNER["inner_corner"], "elsewhere": {"max_von_mises_mpa": rest}}
+        rows.append({"n_dof": 1e6 / h**3, "n_elems": 1e6 / h**3, "mesh_order": 2,
+                     "monitored_value": value, "inner_corner": mark,
+                     "delta_pct_vs_prev": None if prev is None else 100 * (value - prev) / prev})
+        prev = value
+    out = cad_sim_tools._convergence_envelope("doc", "max_von_mises_mpa", 5, rows, [])
+    assert out["converged"] is False and out["trend"] == "growing_at_sharp_inner_corner"
+    assert "[80.0, 88.0, 90.0]" in out["inner_corner_note"]
+    assert "loose_elements_note" not in out

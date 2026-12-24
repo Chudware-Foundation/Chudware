@@ -219,18 +219,21 @@ LooseSelections check_loose_selections(const json& study, const LooseTets& loose
     return out;
 }
 
-std::string mark_loose_extremes(json& summary, const std::vector<std::uint8_t>& zone,
-                                const std::vector<double>& points,
-                                const std::vector<SummaryExtreme>& extremes) {
-    if (zone.empty()) return {};
+MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector<std::uint8_t>& zone,
+                             const std::vector<double>& points,
+                             const std::vector<SummaryExtreme>& extremes,
+                             const std::function<std::string(const std::string&)>& why) {
+    MarkedExtremes first;
+    if (zone.empty()) return first;
     json affected = json::array(), outside = json::object(), places = json::object(),
          reported = json::object();
     const auto at = [&](std::size_t n) {
         return std::array<double, 3>{points[3 * n], points[3 * n + 1], points[3 * n + 2]};
     };
-    std::string first;
     for (const auto& x : extremes) {
-        if (!summary.contains(x.key) || x.field->size() != zone.size()) continue;
+        const std::string note_key = std::string(x.key) + "_note";
+        if (!summary.contains(x.key) || summary.contains(note_key) || x.field->size() != zone.size())
+            continue;
         constexpr auto none = static_cast<std::size_t>(-1);
         std::size_t all = none, rest = none;
         const auto beats = [&](std::size_t i, std::size_t best) {
@@ -245,11 +248,10 @@ std::string mark_loose_extremes(json& summary, const std::vector<std::uint8_t>& 
         }
         // Equal extremes in and out of the zone are the part's own.
         if (all == none || !zone[all] || (rest != none && !beats(all, rest))) continue;
+        if (rest != none && std::abs((*x.field)[all] - (*x.field)[rest]) < x.slack) continue;
         affected.push_back(x.key);
         reported[x.key] = rounded(at(all));
-        const std::string spot = place(at(all));
-        std::string note = "Lies on or beside a loose element of the mesh near " + spot +
-                           " and may be false.";
+        std::string note = why(place(at(all)));
         if (rest == none) {
             outside[x.key] = nullptr;
         } else {
@@ -261,17 +263,28 @@ std::string mark_loose_extremes(json& summary, const std::vector<std::uint8_t>& 
             note += std::string(" Elsewhere in the part: ") + text + " near " +
                     place(at(rest)) + ".";
         }
-        summary[std::string(x.key) + "_note"] = note;
-        if (first.empty()) first = std::string(x.key) + ": " + note;
+        summary[note_key] = note;
+        if (first.first_key.empty()) first = {x.key, note, all};
     }
-    if (affected.empty()) return {};
-    summary["loose_elements"] = {{"affected", affected},
-                                 {"at_mm", reported},
-                                 {"elsewhere", outside},
-                                 {"elsewhere_at_mm", places}};
+    if (!affected.empty())
+        summary[block] = {{"affected", affected},
+                          {"at_mm", reported},
+                          {"elsewhere", outside},
+                          {"elsewhere_at_mm", places}};
+    return first;
+}
+
+std::string mark_loose_extremes(json& summary, const std::vector<std::uint8_t>& zone,
+                                const std::vector<double>& points,
+                                const std::vector<SummaryExtreme>& extremes) {
+    const MarkedExtremes marked =
+        mark_extremes(summary, "loose_elements", zone, points, extremes, [](const std::string& spot) {
+            return "Lies on or beside a loose element of the mesh near " + spot + " and may be false.";
+        });
+    if (marked.first_key.empty()) return {};
     return "loose_elements: a headline value of this result lies where the mesh has loose "
-           "elements, which hang on the part by their corners only. " + first +
-           " Use a smaller element size and compare before relying on it.";
+           "elements, which hang on the part by their corners only. " + marked.first_key + ": " +
+           marked.first_note + " Use a smaller element size and compare before relying on it.";
 }
 
 }  // namespace chudware::sim

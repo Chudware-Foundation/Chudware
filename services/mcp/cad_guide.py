@@ -100,7 +100,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
   hang on the part by their corners only; stress and movement there can be false. Read
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
-  quote both, or re-solve finer. A real peak in a sharp corner is never marked this way.
+  quote both, or re-solve finer.
+  An inner_corner_peak warning means the peak lies at an inner edge drawn without a radius. The
+  exact stress there has no limit, so a finer mesh only raises it. Judge the part by
+  summary.inner_corner.elsewhere and say what was left out (left_out_mm); to judge the corner
+  itself, add its real fillet and solve again.
   When one of several picked faces lies wholly on such elements the numbers stay, but fos_note
   names the face and there is no min_fos, life or verdict: re-solve finer before quoting any.
   part_not_held refuses a movement above ten times the part's own size: fix the body it names.

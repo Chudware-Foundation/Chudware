@@ -48,7 +48,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
   hang on the part by their corners only; stress and movement there can be false. Read
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
-  quote both, or re-solve finer. A real peak in a sharp corner is never marked this way.
+  quote both, or re-solve finer.
+  An inner_corner_peak warning means the peak lies at an inner edge drawn without a radius. The
+  exact stress there has no limit, so a finer mesh only raises it. Judge the part by
+  summary.inner_corner.elsewhere and say what was left out (left_out_mm); to judge the corner
+  itself, add its real fillet and solve again.
   When one of several picked faces lies wholly on such elements the numbers stay, but fos_note
   names the face and there is no min_fos, life or verdict: re-solve finer before quoting any.
   part_not_held refuses a movement above ten times the part's own size: fix the body it names.
@@ -59,7 +63,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
-  ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
+  ICCG solver (solver_notes and the running job's progress.note say so). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 
@@ -554,6 +558,15 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     failed or killed run starts over from the beginning; its checkpoint iteration is only reported.
     reanalysis.vtu has a point field von_mises[@case] (MPa) and the cell field
     element_von_mises[@case]. To animate it, use render_animation(kind='fea', vtu_path=...).
+
+  Animating any solved study: solve with vtu_path, then render_animation(kind='fea', vtu_path=...,
+    save_path='x.mp4'|'x.gif'|'x.png'). field='von_mises' grows displacement and stress together
+    (exact for a linear study; with contact, bolts or yielding only the full load was solved and the
+    frames say so). field='mode_1' swings a vibration mode or grows a buckling shape; neither has a
+    real size. field='temperature' plays a transient run; solve it with 20 to 40 transient.frame_times_s.
+    there_and_back=True repeats without a jump, background is dark|light|transparent (not MP4), show
+    picks from legend, outline, scale, footer, and frames_dir keeps the PNG sequence. In the app the
+    same is under Results > Animation > Export.
 
   Human workflow (Topology tab): New Study (needs an open part with solid geometry) → Method
     (physics, method, objective, volume budget, limits; only supported pairs) → Material →

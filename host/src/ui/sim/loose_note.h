@@ -1,6 +1,7 @@
-// Headline values that lie on loose elements of the mesh (core/sim/loose_elements.h). The solver
-// keeps such a value, marks it, and gives the same value for the rest of the part. Every place
-// that shows one shows both. No GUI types: host/tests.
+// Headline values that are not the part's own: those on loose elements of the mesh
+// (core/sim/loose_elements.h) and those at a sharp inner corner (core/sim/inner_corner.h). The
+// solver keeps such a value, marks it, and gives the same value for the rest of the part. Every
+// place that shows one shows both. No GUI types: host/tests.
 #pragma once
 
 #include <array>
@@ -20,20 +21,43 @@ inline const nlohmann::json *child(const nlohmann::json *in, const std::string &
   return it == in->end() ? nullptr : &*it;
 }
 
-// The value `key` of `summary` lies on or beside a loose element.
+// The block of `summary` that marks its value `key`, or nullptr.
+inline const char *blockName(const nlohmann::json &summary, const std::string &key) {
+  for (const char *name : {"loose_elements", "inner_corner"}) {
+    const nlohmann::json *list = child(child(&summary, name), "affected");
+    if (list && list->is_array())
+      for (const auto &item : *list)
+        if (item.is_string() && item.get<std::string>() == key)
+          return name;
+  }
+  return nullptr;
+}
+
 inline bool affected(const nlohmann::json &summary, const std::string &key) {
-  const nlohmann::json *list = child(child(&summary, "loose_elements"), "affected");
-  if (list && list->is_array())
-    for (const auto &item : *list)
-      if (item.is_string() && item.get<std::string>() == key)
-        return true;
-  return false;
+  return blockName(summary, key) != nullptr;
+}
+
+// Words for a marked value: where it lies, and what the value elsewhere leaves out.
+struct Words {
+  const char *where, *without, *why;
+};
+inline Words words(const nlohmann::json &summary, const std::string &key) {
+  const char *name = blockName(summary, key);
+  if (name && std::string(name) == "inner_corner")
+    return {"at an inner corner", "the sharp inner corners",
+            "The exact stress at a sharp inner corner has no limit, so the value there rises with "
+            "every finer mesh. This is the value in the rest of the part. Add the real radius to "
+            "the corner to judge the stress there."};
+  return {"on a loose element", "the loose elements of the mesh",
+          "The mesh has elements here that hang on the part by their corners only, so the value "
+          "there can be false. This is the value in the rest of the part."};
 }
 
 // The same value over the rest of the part.
 inline std::optional<double> elsewhere(const nlohmann::json &summary, const std::string &key) {
+  const char *name = blockName(summary, key);
   const nlohmann::json *value =
-      child(child(child(&summary, "loose_elements"), "elsewhere"), key);
+      name ? child(child(child(&summary, name), "elsewhere"), key) : nullptr;
   if (!value || !value->is_number() || !std::isfinite(value->get<double>()))
     return {};
   return value->get<double>();
@@ -41,12 +65,13 @@ inline std::optional<double> elsewhere(const nlohmann::json &summary, const std:
 
 // The equivalent alternating stress of a fatigue theory over the rest of the part.
 inline std::optional<double> fatigueElsewhere(const nlohmann::json &summary, const char *theory) {
-  const nlohmann::json *value = child(
-      child(child(child(child(&summary, "loose_elements"), "elsewhere"), "theories"), theory),
-      "sa_eq_mpa");
-  if (!value || !value->is_number())
-    return {};
-  return value->get<double>();
+  for (const char *name : {"loose_elements", "inner_corner"}) {
+    const nlohmann::json *value =
+        child(child(child(child(child(&summary, name), "elsewhere"), "theories"), theory), "sa_eq_mpa");
+    if (value && value->is_number())
+      return value->get<double>();
+  }
+  return {};
 }
 
 // Why a result has no safety factor, life or verdict (core/sim/part_movement.h and
@@ -61,7 +86,8 @@ inline std::string noSafetyFactor(const nlohmann::json &summary) {
 // Place (mm) of the marked value ("at_mm") or of the one elsewhere ("elsewhere_at_mm").
 inline std::optional<std::array<double, 3>> place(const nlohmann::json &summary, const char *which,
                                                   const std::string &key) {
-  const nlohmann::json *at = child(child(child(&summary, "loose_elements"), which), key);
+  const char *name = blockName(summary, key);
+  const nlohmann::json *at = name ? child(child(child(&summary, name), which), key) : nullptr;
   if (!at || !at->is_array() || at->size() != 3)
     return {};
   std::array<double, 3> out{};

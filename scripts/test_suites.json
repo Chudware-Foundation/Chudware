@@ -83,6 +83,7 @@
       "fea_contact",
       "fea_plastic",
       "fea_prepare",
+      "inner_corner",
       "loose_elements",
       "animation_states",
       "part_movement",

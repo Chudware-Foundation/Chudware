@@ -4618,6 +4618,31 @@ corners. They are held, but a force or support on them acts on a few points.
   adaptive pass.
 - The warnings start with `loose_elements:`.
 
+## Sharp inner corners (2026-12-24, additive)
+
+The exact stress at an inner edge drawn without a radius has no limit, so the solved peak rises
+with every finer mesh, at a rate that the angle alone sets.
+
+- `summary.inner_corner`, only when a stress or safety factor of the summary lies there:
+  `affected`, `at_mm`, `elsewhere` and `elsewhere_at_mm` as in `summary.loose_elements`, and
+  `material_angle_deg` (180 flat to 360 crack), `rise_per_halving_pct` (what halving the element
+  size adds in the limit) and `left_out_mm` (how far from the edge `elsewhere` starts). Each
+  affected key gets `<key>_note`. `summary.peak_stress_converges` is then false. A key marked in
+  `loose_elements` is not marked again. `sim_run_fatigue` marks `crit_sigma_a`, `crit_sigma_m` and
+  `theories`.
+- `elsewhere` leaves out the elements that touch the edge and the stress that falls away from it, up
+  to 0.4 of the wall (twice the volume of the body over its surface). A hole beside the edge, where
+  the stress rises again, stays in. Edges that turn by less than 15 degrees do not
+  count, and a lead over the rest of the part of less than 5 % of the value or of the peak stress is not
+  marked.
+- Entries of `hot_spots` and `low_fos_regions` near such an edge carry `at_inner_corner` true.
+- The warning starts with `inner_corner_peak:`. After yielding the stress is capped by the material,
+  so the summary is not marked, and the warning is about the plastic strain when that peaks there.
+- An inline mesh can bring its CAD edges as `inner_edges`: a list of `material_deg`, `wall_mm`
+  (twice the volume over the surface), `on_mm` (nodes this near lie on the edge) and `points`.
+- `run_fea_convergence` never reports `converged` for such a value: `trend` is
+  `growing_at_sharp_inner_corner` and `inner_corner_note` lists the values elsewhere.
+
 ## Movement larger than the part (2026-12-23)
 
 The solves are linear and assume small movements. `plausibility.max_disp_over_bbox_diag` is the

@@ -80,6 +80,7 @@
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
+#include "sim/inner_corner.h"
 #include "sim/loose_elements.h"
 #include "sim/part_movement.h"
 #include "sim/mesher.h"
@@ -215,6 +216,7 @@ struct MeshQualityFacts {
     double buried_cad_area_mm2 = 0.0;
     std::array<double, 3> buried_cad_point{};
     chudware::sim::CadDeparture departure;
+    std::vector<chudware::sim::InnerEdge> inner_edges;
     // The discretization the study ACTUALLY solved: the mesh's characteristic
     // element length in mm (mesher.h MeshOut::char_len_mm — for a multi-body
     // mesh the worst, i.e. smallest, of the parts). This is the DELIVERED size,
@@ -1083,6 +1085,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
       return false;
     }
     nodes_per_elem = study.value("nodes_per_elem", 4);
+    if (study.contains("inner_edges")) study["inner_edges"].get_to(quality.inner_edges);
     if (study.value("learned_advisor", false)) {
       MeshAdvisor unavailable;
       unavailable.order = nodes_per_elem == 10 ? 2 : 1;
@@ -1325,6 +1328,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.buried_cad_area_mm2 = mesh->buried_cad_area_mm2;
     quality.buried_cad_point = mesh->buried_cad_point;
     quality.departure = mesh->departure;
+    quality.inner_edges = mesh->inner_edges;
     // The size the mesher DELIVERED (after its own governor), which for a
     // contact study is the refined mesh's — `mesh` is reseated above.
     quality.char_len_mm = mesh->char_len_mm;
@@ -6312,7 +6316,7 @@ static nlohmann::json fea_run_static_impl(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
-    if (!mesh_quality.loose_tets.empty()) {
+    if (!mesh_quality.loose_tets.empty() || !mesh_quality.inner_edges.empty()) {
         const auto n = static_cast<std::size_t>(r.n_nodes);
         std::vector<double> tresca(n), rankine(n), fos(n, 15.0), fos_tresca(n), fos_rankine(n);
         for (std::size_t i = 0; i < n; ++i) {
@@ -6334,10 +6338,15 @@ static nlohmann::json fea_run_static_impl(
             }
         }
         const auto zone = chudware::sim::loose_zone(mesh_quality.loose_tets, tets, nodes_per_elem, n);
+        const auto corner = chudware::sim::inner_corner_zone(
+            mesh_quality.inner_edges, points, tets, nodes_per_elem, r.von_mises);
         for (const char* list : {"hot_spots", "low_fos_regions"})
             if (out.contains(list))
-                for (json& spot : out[list])
-                    if (zone[spot["node"].get<std::size_t>()]) spot["on_loose_element"] = true;
+                for (json& spot : out[list]) {
+                    const auto node = spot["node"].get<std::size_t>();
+                    if (!zone.empty() && zone[node]) spot["on_loose_element"] = true;
+                    if (!corner.edge.empty() && corner.edge[node] >= 0) spot["at_inner_corner"] = true;
+                }
         const auto* counted = &r.summary_node;
         std::vector<chudware::sim::SummaryExtreme> extremes = {
             {"max_von_mises_mpa", &r.von_mises, true, counted},
@@ -6355,6 +6364,24 @@ static nlohmann::json fea_run_static_impl(
                                              {"min_fos_rankine", &fos_rankine, false}});
         detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
                                     loose_at.warnings, extremes);
+        // Past yield the stress stays at the material's own limit in such a corner. The plastic
+        // strain is what then has none.
+        const auto& strain = r.equivalent_plastic_strain;
+        const auto most = std::max_element(strain.begin(), strain.end());
+        std::string corner_text;
+        if (most == strain.end() || !(*most > 0.0))
+            corner_text = chudware::sim::mark_inner_corner(out["summary"], corner,
+                                                           mesh_quality.inner_edges, points, extremes);
+        else if (!corner.edge.empty() && corner.edge[static_cast<std::size_t>(most - strain.begin())] >= 0)
+            corner_text =
+                "inner_corner_peak: the largest plastic strain lies at a sharp inner corner, where it "
+                "keeps rising with every finer mesh. A real corner has a radius: add it to the part "
+                "to judge the strain there.";
+        if (!corner_text.empty()) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(corner_text);
+        }
     }
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
@@ -8304,10 +8331,13 @@ size_t mesh_out_bytes(const MeshOut &mesh) {
       mesh.governor_probes.capacity() * sizeof(MeshGovernorProbe) +
       mesh.governor_skipped_probes.capacity() * sizeof(MeshGovernorSkippedProbe) +
       mesh.bodies.capacity() * sizeof(MeshOut::Body) +
+      mesh.inner_edges.capacity() * sizeof(InnerEdge) +
       mesh.mesh_type_used.capacity() + mesh.size_band_reason.capacity() +
       mesh.governor_reason.capacity() + mesh.note.capacity() + mesh.error.capacity();
   for (const auto &body : mesh.bodies)
     bytes += body.source_ordinals.capacity() * sizeof(int);
+  for (const auto &edge : mesh.inner_edges)
+    bytes += edge.points.capacity() * sizeof(edge.points[0]);
   for (const auto &probe : mesh.governor_skipped_probes)
     bytes += probe.reason.capacity();
   if (mesh.advisor)

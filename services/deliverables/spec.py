@@ -94,7 +94,7 @@ def _resolve_ref(name: str, value: dict, attached: dict) -> dict:
     text = no_fos or shown(raw)
     if loose_elements.affected(scope, name_in_scope):
         rest = loose_elements.elsewhere(scope, name_in_scope)
-        text += " (on a loose mesh element, may be false" + (
+        text += f" ({loose_elements.where(scope, name_in_scope)}" + (
             f"; elsewhere {shown(rest)})" if rest is not None else ")")
     return {
         "raw": raw,

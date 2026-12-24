@@ -1714,7 +1714,7 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
         if (!rest) continue;
         const double restLife = sn_life(*rest, SeD, Sut);
         kit::tableRow();
-        kit::tableCell("elsewhere", kit::Tone::Neutral, "The same theory, leaving out the loose elements.");
+        kit::tableCell("elsewhere", kit::Tone::Neutral, "The same theory for the rest of the part.");
         kit::tableCell(kit::fmtValue(*rest * k, 3).c_str());
         kit::tableCell(kit::fmtValue(*rest > 1e-9 ? SeD / *rest : 15.0, 3).c_str());
         kit::tableCell(restLife >= 1e6 ? "inf" : kit::fmtValue(restLife, 3).c_str());
@@ -1722,9 +1722,11 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
     }
     kit::tableEnd();
     if (loosenote::affected(sm, "crit_sigma_a"))
-      kit::inlineStatus("The highest stress lies on a loose element of the mesh and may be false. "
-                        "The table gives the rest of the part below each theory; the graphs show "
-                        "the highest stress.", kit::Tone::Warn);
+      kit::inlineStatus((std::string("The highest stress lies ") +
+                         loosenote::words(sm, "crit_sigma_a").where +
+                         ", so it is not the part's own. The table gives the rest of the part below "
+                         "each theory; the graphs show the highest stress.").c_str(),
+                        kit::Tone::Warn);
   }
 
   // ---- life band per theory (99.9 % .. 50 %, dot = design reliability) ----

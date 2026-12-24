@@ -18,6 +18,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "sim/inner_corner.h"
+
 namespace chudware::sim {
 
 // How far a DELIVERED local element size may sit above the requested one before
@@ -163,6 +165,7 @@ struct MeshOut {
   double buried_cad_area_mm2 = 0.0;
   std::array<double, 3> buried_cad_point{};
   CadDeparture departure;
+  std::vector<InnerEdge> inner_edges; // sharp inner corners of the CAD part
   double min_wall_mm = 0.0;
 
   double aspect_min = 0.0;

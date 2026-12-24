@@ -111,6 +111,7 @@ json fea_run_adaptive(const json& study) {
             pass_study["points"] = mesh.points;
             pass_study["tets"] = mesh.tets;
             pass_study["nodes_per_elem"] = mesh.nodes_per_elem;
+            pass_study["inner_edges"] = mesh.inner_edges;
 
             result = detail::fea_run_static_with_cancel_token(pass_study, job.token());
             if (!result.value("ok", false)) {

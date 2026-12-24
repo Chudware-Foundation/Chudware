@@ -226,7 +226,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     extreme_.text = std::string(lowest ? "Lowest " : "Highest ") +
                     kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
   }
-  // The scale runs up to a value on a loose element: say so on it, with the value elsewhere.
+  // The scale runs up to a value that is not the part's own: say so, with the value elsewhere.
   const nlohmann::json &resultSummary =
       s.type == StudyType::ThermalFea && s.advResult.contains("summary") ? s.advResult["summary"]
                                                                         : s.resultSummary;
@@ -236,7 +236,9 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
   const bool fatigueLoose = s.type == StudyType::Fatigue &&
                             loosenote::affected(resultSummary, "crit_sigma_a");
   if (fatigueLoose || loosenote::affected(resultSummary, loose.key)) {
-    std::string note = std::string(lowest ? "Lowest" : "Highest") + ": on a loose element";
+    const char *where =
+        loosenote::words(resultSummary, fatigueLoose ? "crit_sigma_a" : loose.key).where;
+    std::string note = std::string(lowest ? "Lowest" : "Highest") + ": " + where;
     std::optional<double> rest =
         st.activeScalarField == "temperature"
             ? loosenote::elsewhere(resultSummary, loose.key)
@@ -255,7 +257,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     if (rest && loose.factor > 0.0)
       note += "\nElsewhere: " + kit::fmtQuantity(*rest * loose.factor * fromSI, unit.c_str(), 4);
     st.legendNote += (st.legendNote.empty() ? "" : "\n") + note;
-    if (extreme_.present) extreme_.text += " (loose element)";
+    if (extreme_.present) extreme_.text += std::string(" (") + where + ")";
   }
   if (const int mode = shapeModeOf(st.activeScalarField)) {
     const std::string relative = "Relative amplitude (no unit)";
@@ -488,10 +490,6 @@ bool disclosureCardBegin(const char *id, const char *title,
   store->SetBool(key, open);
   return body;
 }
-
-constexpr const char *kLooseTip =
-    "The mesh has elements here that hang on the part by their corners only, so the value there "
-    "can be false. This is the value in the rest of the part.";
 
 // One chip of the headline outcome card: a plain status chip (empty value) or a key/value chip.
 struct OutcomeChip {
@@ -1039,9 +1037,11 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const bool fosFail = isStatic && fos > 0.0 && fos < 1.0;
   // von Mises FoS < 1 <=> the peak von Mises stress exceeds the material yield.
   const bool vmExceeds = isStatic && num("min_fos", 99.0) < 1.0;
-  // A headline value on a loose element of the mesh stays, marked, with the value elsewhere.
-  const bool fosLoose = isStatic && loosenote::affected(sm, sm.contains(fosKey) ? fosKey : "min_fos");
-  const auto fosRest = loosenote::elsewhere(sm, sm.contains(fosKey) ? fosKey : "min_fos");
+  // A headline value that is not the part's own stays, marked, with the value elsewhere.
+  const char *shownFos = sm.contains(fosKey) ? fosKey : "min_fos";
+  const bool fosLoose = isStatic && loosenote::affected(sm, shownFos);
+  const auto fosRest = loosenote::elsewhere(sm, shownFos);
+  const loosenote::Words fosWords = loosenote::words(sm, shownFos);
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
   // Linear elements: the engine sends no safety factor and says why.
@@ -1092,7 +1092,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
         verdict = "No safety factor from this mesh.";  // the warning below says why
       } else if (fos > 0.0) {
-        chips.push_back({fosLoose ? "Min FoS, on a loose element" : "Min FoS",
+        chips.push_back({fosLoose ? std::string("Min FoS, ") + fosWords.where : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
                          fosLoose ? kit::Tone::Warn : fosFail ? kit::Tone::Err : kit::Tone::Ok,
                          fosTip.c_str()});
@@ -1100,12 +1100,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
           chips.push_back({"Min FoS elsewhere",
                            *fosRest >= kFosCap - 1e-6 ? std::string("15 or more")
                                                       : kit::fmtValue(*fosRest, 3),
-                           fails ? kit::Tone::Err : kit::Tone::Ok, kLooseTip});
+                           fails ? kit::Tone::Err : kit::Tone::Ok, fosWords.why});
         verdict = std::string(fails ? "Yields under this load (" : "Holds under this load (") +
                   critName + " criterion" +
-                  (fosLoose ? ", leaving out the loose elements of the mesh)." : ").");
+                  (fosLoose ? std::string(", leaving out ") + fosWords.without + ")." : ").");
         if (fosLoose && !fosRest)
-          verdict = "No verdict: the whole part lies on or beside loose elements of the mesh.";
+          verdict = std::string("No verdict: no part of the mesh is away from ") + fosWords.without + ".";
       }
       if (const std::string noFos = loosenote::noSafetyFactor(sm); !noFos.empty()) {
         status = kit::Status::Failed;
@@ -1114,7 +1114,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = noFos + ". No verdict can be given.";
       }
       const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
-      chips.push_back({peakLoose ? "Peak stress, on a loose element" : "Peak stress",
+      const loosenote::Words peakWords = loosenote::words(sm, "max_von_mises_mpa");
+      chips.push_back({peakLoose ? std::string("Peak stress, ") + peakWords.where : "Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
                        vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked && atWelds
@@ -1132,7 +1133,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (peakLoose)
         if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
           chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
-                           kit::Tone::Neutral, kLooseTip});
+                           kit::Tone::Neutral, peakWords.why});
       if (!s.adaptPasses.empty())
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
@@ -1193,6 +1194,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         const double life = sn_life(saeq, SeD, Sut);
         const bool infinite = life >= 1e6;
         const bool lifeLoose = loosenote::affected(sm, "crit_sigma_a");
+        const loosenote::Words lifeWords = loosenote::words(sm, "crit_sigma_a");
         const double saRest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]).value_or(saeq);
         const double fosRestLife = saRest > 1e-9 ? SeD / saRest : 15.0;
         const double lifeRest = sn_life(saRest, SeD, Sut);
@@ -1203,16 +1205,16 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                  : lifeLoose ? kit::Status::Retry : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
-        chips.push_back({lifeLoose ? "Fatigue FoS, on a loose element" : "Fatigue FoS",
+        chips.push_back({lifeLoose ? std::string("Fatigue FoS, ") + lifeWords.where : "Fatigue FoS",
                          saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
                          lifeLoose ? kit::Tone::Warn : ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
         if (lifeLoose) {
           chips.push_back({"Fatigue FoS elsewhere", kit::fmtValue(fosRestLife, 3),
-                           fosRestLife < 1.0 ? kit::Tone::Err : kit::Tone::Ok, kLooseTip});
-          chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, kLooseTip});
+                           fosRestLife < 1.0 ? kit::Tone::Err : kit::Tone::Ok, lifeWords.why});
+          chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, lifeWords.why});
         }
-        chips.push_back({lifeLoose ? "Life, on a loose element" : "Life", lifeText(life),
+        chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : "Life", lifeText(life),
                          lifeLoose ? kit::Tone::Warn
                                    : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
                          infinite ? "Runout: the alternating stress is below the "
@@ -1220,8 +1222,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                   : "Cycles to failure from the S-N curve."});
         verdict = std::string((lifeLoose ? lifeRest >= 1e6 : infinite) ? "Infinite life"
                                                                        : "Finite life") +
-                  (lifeLoose ? ", leaving out the loose elements of the mesh," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
+                  (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
                   " reliability (" + kTheoryNames[m] + ").";
+        if (lifeLoose && lifeRest >= 1e6 &&
+            std::string(loosenote::blockName(sm, "crit_sigma_a")) == "inner_corner")
+          verdict = "No verdict: a changing load cracks the part at the sharp inner corner first. Give "
+                    "the corner its real radius and run again.";
       }
     } else if (thermalFlow) {
       status = indicative ? kit::Status::Retry : kit::Status::Done;
@@ -1349,7 +1355,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       for (const auto &row : kLoose) {
         if (!loosenote::affected(sm, row.key)) continue;
         if (std::string(row.key) == "max_von_mises_raw_mpa" && !peakMasked) continue;
-        if (!heading) kit::dimText("On a loose element of the mesh, and the same value elsewhere:");
+        if (!heading)
+          kit::dimText((std::string("Values ") + loosenote::words(sm, row.key).where +
+                        ", and the same value elsewhere:").c_str());
         heading = true;
         const auto rest = loosenote::elsewhere(sm, row.key);
         const double scale = row.kind == 0 ? u.stressFromMpa : u.lenFromMm;
@@ -1746,7 +1754,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                          kit::fmtQuantity(tmax, degC)});
       if (const auto rest = loosenote::elsewhere(sm, "max_temp_c"))
         chips.push_back({"Max temp elsewhere", kit::fmtQuantity(*rest, degC),
-                         kit::Tone::Neutral, kLooseTip});
+                         kit::Tone::Neutral, loosenote::words(sm, "max_temp_c").why});
     }
     addElementsChip(chips, s);
     drawOutcomeCard(status, chips, verdict);

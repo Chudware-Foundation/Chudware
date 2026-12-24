@@ -746,8 +746,32 @@ A quarter tube, bore 20 mm, outside 40 mm, 30 mm high, default mesh:
 **What it still cannot hold.** A solid that CAD itself reports as damaged, and bodies that touch along a
 line only and are not declared as contact, such as a pin resting in a wider bore. Both use the grid.
 
-The peak stress at a sharp inward corner still has no finite value (A8), however exact the corner is.
 To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
+
+### Sharp inner corners
+
+The peak stress at a sharp inward corner has no finite value (A8), however exact the mesh is. The angle of
+the corner alone sets how fast it rises (Williams 1952): 37.1 % for each halving of the elements at a right
+angle. An L bracket with 10 mm legs, held at one end and pulled at the other:
+
+| Elements | Peak at the inner edge | Rise | Peak in the rest of the part |
+|---|---|---|---|
+| 4 mm | 132.6 MPa | | 109.7 MPa |
+| 2 mm | 178.4 MPa | 35 % | 111.6 MPa |
+| 1 mm | 230.6 MPa | 29 % | 109.8 MPa |
+
+With a 4 mm radius in the corner the peak settles, at 156.3 and then 159.9 MPa.
+
+So a static or fatigue result whose peak lies at such an edge says so. It keeps the number, marks it, and
+gives the peak and the safety factor for the rest of the part beside it. The rest leaves out the elements
+that touch the edge and the stress that falls away from it, up to 0.4 of the wall thickness. A hole beside
+the edge, where the stress rises again, stays in. The convergence study never calls a marked value converged.
+
+- The values for the rest serve a ductile part under a steady load. A brittle part, or one under a changing
+  load, cracks at such a corner first: draw its real radius and solve again.
+- Not marked: point loads, the edges of a fixed face, and the edge where two bonded bodies meet.
+
+To run it again: `test_inner_corner`.
 
 ### Electromagnetics
 
@@ -1290,8 +1314,7 @@ colour is the legend colour of the solved value (topology: density). Except for 
 differ, the drawn outline is that of the CAD part and the surface lies within 0.05 mm of it on a 100 mm part. The
 largest gap is at the 12 mm holes, where element sides cut across the arc.
 
-Not checked: the colours of velocity slices, streamlines, board, contact, thermal CFD and pipe CFD pictures. A static or buckling study that is saved and opened again does not show its
-solver warnings; run it again to see them. For a scale that colour-blind users can read, turn on **Color blind friendly
+Not checked: the colours of velocity slices, streamlines, board, contact, thermal CFD and pipe CFD pictures. For a scale that colour-blind users can read, turn on **Color blind friendly
 scale** in the settings.
 
 ## 5. What is not proven
@@ -1306,7 +1329,8 @@ scale** in the settings.
   grid mesh, which fills inward corners and steps edges. When the mesh differs from the part, the result
   carries the warning `mesh_shape`: do not use its numbers near the place that the warning names.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
-- **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
+- **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value. Only sharp
+  inner corners are [marked in the result](#sharp-inner-corners).
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
 - **Real buckling loads**, which imperfections lower (P14).
 

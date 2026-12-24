@@ -1970,7 +1970,7 @@ void SimManager::drainSimClientJob(AppState &st) {
           s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 " + noLife;
         } else if (loosenote::affected(sm, "crit_sigma_a")) {
           const auto rest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]);
-          s.summary += " (on a loose mesh element" +
+          s.summary += std::string(" (") + loosenote::words(sm, "crit_sigma_a").where +
                        (rest && *rest > 1e-9 ? ", elsewhere FoS " + kit::fmtValue(SeD / *rest, 3)
                                              : std::string()) + ")";
         }
@@ -1979,11 +1979,12 @@ void SimManager::drainSimClientJob(AppState &st) {
         const auto fosText = [](double fos) {
           return fos >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(fos, 3);
         };
-        // A value on a loose mesh element carries the value elsewhere with it.
+        // A marked value carries the value elsewhere with it.
         const auto rest = [&](const char *key, const auto &text) {
           if (!loosenote::affected(sm, key)) return std::string();
           const auto value = loosenote::elsewhere(sm, key);
-          return " (on a loose mesh element" + (value ? ", elsewhere " + text(*value) : std::string()) + ")";
+          return std::string(" (") + loosenote::words(sm, key).where +
+                 (value ? ", elsewhere " + text(*value) : std::string()) + ")";
         };
         const auto mpa = [](double v) { return kit::fmtQuantity(v, "MPa", 3); };
         const auto mm = [](double v) { return kit::fmtQuantity(v, "mm", 3); };

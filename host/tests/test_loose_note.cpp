@@ -1,4 +1,5 @@
-// A headline value on a loose mesh element is found again wherever the app shows it.
+// A headline value on a loose mesh element or at a sharp inner corner is found again wherever the
+// app shows it.
 #include "ui/sim/loose_note.h"
 
 #include <cstdio>
@@ -21,6 +22,20 @@ int main() {
     CHECK(*ln::fatigueElsewhere(summary, "goodman") == 50.0 && !ln::fatigueElsewhere(summary, "gerber"));
     CHECK(ln::placeText(summary, "at_mm", "max_von_mises_mpa") == "X 33.95  Y 13.59  Z 23.93 mm");
     CHECK(ln::placeText(summary, "at_mm", "min_fos").empty());
+    CHECK(std::string(ln::words(summary, "min_fos").where) == "on a loose element");
+    // A sharp inner corner has its own block and its own words. A summary can carry both.
+    json corner = summary;
+    corner["loose_elements"]["affected"] = {"max_disp_mm"};
+    corner["inner_corner"] = {{"affected", {"max_von_mises_mpa"}},
+                              {"at_mm", {{"max_von_mises_mpa", {10, 10, 4}}}},
+                              {"elsewhere", {{"max_von_mises_mpa", 7.5}}}};
+    CHECK(*ln::elsewhere(corner, "max_von_mises_mpa") == 7.5 && ln::affected(corner, "max_disp_mm"));
+    CHECK(std::string(ln::words(corner, "max_von_mises_mpa").where) == "at an inner corner");
+    CHECK(std::string(ln::words(corner, "max_disp_mm").where) == "on a loose element");
+    CHECK(ln::placeText(corner, "at_mm", "max_von_mises_mpa") == "X 10  Y 10  Z 4 mm");
+    corner.erase("loose_elements");
+    corner["inner_corner"]["elsewhere"]["theories"]["goodman"]["sa_eq_mpa"] = 20.0;
+    CHECK(*ln::fatigueElsewhere(corner, "goodman") == 20.0);
     // Studies without the mark, and damaged ones, show nothing.
     for (const json& plain : {json{{"max_von_mises_mpa", 30.59}}, json(), json(3),
                               json{{"loose_elements", 1}}, json{{"loose_elements", {{"affected", "x"}}}}})

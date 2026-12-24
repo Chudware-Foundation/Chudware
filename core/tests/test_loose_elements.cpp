@@ -398,7 +398,7 @@ TEST_CASE("a real peak away from the loose element stays unmarked") {
     }
 }
 
-TEST_CASE("a real peak in a sharp inner corner or at a hole is not marked") {
+TEST_CASE("a real peak in a sharp inner corner or at a hole is not called a mesh fault") {
   // Opened by a force on one leg while the other is held: the peak is the inner corner.
   const auto corner = [](const Part& part, double fineness) {
     return part.solve(fineness, part.face({40, 0, 0}, {0, 5, 0}, {0, 0, 60}, gp_Dir(1, 0, 0)),
@@ -410,7 +410,7 @@ TEST_CASE("a real peak in a sharp inner corner or at a hole is not marked") {
     CAPTURE(out["summary"].dump());
     CAPTURE(out["mesh_quality"].value("loose_elements", json()).dump());
     CHECK_FALSE(out["summary"].contains("loose_elements"));
-    CHECK_FALSE(out["summary"].contains("max_von_mises_mpa_note"));
+    CHECK_FALSE(has(out["summary"].value("max_von_mises_mpa_note", ""), "loose element"));
   };
   for (const bool turn : {false, true}) {
     CAPTURE(turn);

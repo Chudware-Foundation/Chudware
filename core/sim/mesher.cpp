@@ -5114,12 +5114,16 @@ bool mesh_background(const LoadedModel &loaded, const MeshOptions &options,
   return true;
 }
 
-void check_departure(const LoadedModel &loaded, MeshOut &out) {
+// How the finished mesh compares with the CAD part, and where that part has sharp inner corners.
+void read_part(const LoadedModel &loaded, MeshOut &out) {
   if (!loaded.model.cad || loaded.model.cad->empty())
     return;
   chudware::prof::phases::PhaseScope phase("shape_check");
   out.departure = measure_cad_departure(*loaded.model.cad,
                                         pm::geom::extract_topology(*loaded.model.cad, 24), out);
+  if (const void *shape = loaded.model.cad->shape_handle())
+    out.inner_edges =
+        sharp_inner_edges(*static_cast<const TopoDS_Shape *>(shape), out.char_len_mm);
 }
 
 bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
@@ -5207,7 +5211,7 @@ bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
                        const MeshProbeBudget &budget, MeshOut &out) {
   if (!fill_loaded_model(loaded, options, budget, out))
     return false;
-  check_departure(loaded, out);
+  read_part(loaded, out);
   return true;
 }
 
@@ -5543,6 +5547,9 @@ void turn_back(const Eigen::Matrix3d &turn, MeshOut &out) {
   const Eigen::Matrix3d back = turn.transpose();
   turn_points(back, out.points);
   turn_point(back, out.departure.point);
+  for (InnerEdge &edge : out.inner_edges)
+    for (auto &p : edge.points)
+      turn_point(back, p);
   turn_point(back, out.buried_cad_point);
 }
 
@@ -5648,6 +5655,8 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
          part.departure.max_mm * combined.departure.limit_mm >
              combined.departure.max_mm * part.departure.limit_mm))
       combined.departure = part.departure;
+    combined.inner_edges.insert(combined.inner_edges.end(), part.inner_edges.begin(),
+                                part.inner_edges.end());
     if (!part.governor_reason.empty() &&
         part.governor_reason != "requested_size_admitted")
       combined.governor_reason = part.governor_reason;
@@ -5924,7 +5933,7 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       error = out.error;
       return false;
     }
-    check_departure(impl_->loaded, out);
+    read_part(impl_->loaded, out);
     if (impl_->turn)
       turn_back(*impl_->turn, out);
     return true;

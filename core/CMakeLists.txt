@@ -1421,6 +1421,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/mesh_departure.cpp
       sim/mesh_quality.cpp
       sim/loose_elements.cpp
+      sim/inner_corner.cpp
       sim/mesh_size_band.cpp
       sim/fea_run.cpp
       sim/fea_fatigue.cpp
@@ -1691,6 +1692,20 @@ if(CHUDWARE_WITH_OCCT)
     chudware_polymesh_stage_runtime(test_loose_elements)
     add_test(NAME loose_elements COMMAND test_loose_elements)
     set_tests_properties(loose_elements PROPERTIES RUN_SERIAL TRUE
+      ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    # Sharp inner corners: the peak there rises with every finer mesh at the rate the theory gives,
+    # is marked with the value elsewhere, and a peak that settles is left alone.
+    add_executable(test_inner_corner tests/test_inner_corner.cpp)
+    target_include_directories(test_inner_corner PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_inner_corner PRIVATE
+      chudware_mesh chudware_geom_occt)
+    set_target_properties(test_inner_corner PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_polymesh_stage_runtime(test_inner_corner)
+    add_test(NAME inner_corner COMMAND test_inner_corner)
+    set_tests_properties(inner_corner PROPERTIES RUN_SERIAL TRUE
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     # What a result keeps for its animation: transient states, proportionality, frequencies.

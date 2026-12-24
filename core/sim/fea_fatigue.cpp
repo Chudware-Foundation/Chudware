@@ -395,10 +395,16 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         size_t crit_i = 0;
         double crit_sa = 0.0, crit_sm = 0.0;
 
-        // Largest static stress away from the mesh's loose elements, when the peak lies on
-        // one (sim/loose_elements.h). Every theory grows with the static stress, so the
-        // nodes up to that value give the same five numbers for the rest of the part.
-        const json loose = st["summary"].value("loose_elements", json::object());
+        // Largest static stress for the rest of the part, when the peak lies on a loose element of
+        // the mesh (sim/loose_elements.h) or at a sharp inner corner (sim/inner_corner.h). Every
+        // theory grows with the static stress, so the nodes up to that value give the same five
+        // numbers for the rest of the part.
+        const auto marks = [&](const char* name) {
+            const json block = st["summary"].value(name, json::object());
+            return block.value("elsewhere", json::object()).contains("max_von_mises_raw_mpa");
+        };
+        const char* const block_name = marks("loose_elements") ? "loose_elements" : "inner_corner";
+        const json loose = st["summary"].value(block_name, json::object());
         const json rest_peak =
             loose.value("elsewhere", json::object()).value("max_von_mises_raw_mpa", json());
         const double rest_vm = rest_peak.is_number() ? rest_peak.get<double>() + 1e-6 : -1.0;
@@ -572,11 +578,12 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             for (size_t k = 0; k < rest.size(); ++k)
                 elsewhere["theories"][kTheories[k]]["sa_eq_mpa"] = round_nd(rest[k], 4);
             json affected = json::array({"crit_sigma_a", "crit_sigma_m", "theories"});
-            res["summary"]["loose_elements"] = {{"affected", std::move(affected)},
-                                                {"elsewhere", std::move(elsewhere)}};
+            json& block = res["summary"][block_name];
+            block = {{"affected", std::move(affected)}, {"elsewhere", std::move(elsewhere)}};
             for (const char* where : {"at_mm", "elsewhere_at_mm"})
-                res["summary"]["loose_elements"][where]["crit_sigma_a"] =
-                    loose[where]["max_von_mises_raw_mpa"];
+                block[where]["crit_sigma_a"] = loose[where]["max_von_mises_raw_mpa"];
+            for (const char* fact : {"material_angle_deg", "rise_per_halving_pct", "left_out_mm"})
+                if (loose.contains(fact)) block[fact] = loose[fact];
             res["summary"]["crit_sigma_a_note"] = static_summary["max_von_mises_raw_mpa_note"];
         }
         if (!overlay_path.empty()) res["overlay_aicm"] = overlay_path;
