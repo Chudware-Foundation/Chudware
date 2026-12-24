@@ -35,7 +35,7 @@ from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
 from services.mcp.import_roster import import_body_roster
-from services.sim import result_version
+from services.sim import loose_elements, part_movement, result_version
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -1199,6 +1199,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             lines.append(f'  Max von Mises stress: {vm:.1f} MPa  (source: run_fea_static)')
         else:
             lines.append('  Max von Mises stress: not available')
+        for key in ("max_von_mises_mpa", "max_disp_mm", "min_fos"):
+            if loose_elements.affected(results, key):
+                lines.append(f'  Warning: {key}: {loose_elements.note(results, key)}')
         bc = _study_bc_faces(doc_id, study)
         if bc["fixed"]:
             lines.append(f'  Fixed at: {", ".join(bc["fixed"][:4])}  (sid join of the stored '
@@ -1210,6 +1213,8 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         if spots:
             peak = spots[0]
             peak_fos = peak.get("factor_of_safety")
+            if part_movement.not_valid(results):
+                peak_fos = "not valid"
             if peak_fos == 15:
                 peak_fos = "15 or more"
             elif peak_fos is None:
@@ -1218,6 +1223,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                          f'{peak.get("von_mises_mpa")} MPa; face {peak.get("face_sid")}, '
                          f'owner {peak.get("owner_feature")}, FoS {peak_fos}. '
                          'Face attribution is approximate.')
+            if peak.get("on_loose_element"):
+                lines.append('  Warning: that node is on a loose element of the mesh, so its '
+                             'stress may be false.')
             if peak.get("sharp_edge_warning"):
                 lines.append(f'  Warning: {peak["sharp_edge_warning"]}')
         else:
@@ -1228,7 +1236,11 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         else:
             lines.append('  Max displacement: not available')
 
-        if fos is not None:
+        no_fos = part_movement.not_valid(results)
+        if no_fos:
+            lines.append(f'  Min factor of safety: {no_fos}. Give no margin, verdict or life '
+                         'from this result; correct that and solve again.')
+        elif fos is not None:
             shown = "15 or more (solver cap)" if fos == 15 else f"{fos:.2f}"
             lines.append(f'  Min factor of safety: {shown}; '
                          'a single-mesh yield ratio is not a strength verdict.')
@@ -1236,11 +1248,15 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                 margin = yield_mpa - vm
                 direction = "above" if margin >= 0 else "below"
                 lines.append(f'  Margin: {abs(margin):.1f} MPa {direction} yield')
+                rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
+                if rest is not None:
+                    lines.append(f'  Margin away from the loose elements: {yield_mpa - rest:.1f} MPa')
         else:
             lines.append('  Min factor of safety: not available')
 
         if n_dof is not None:
-            lines.append(f'  Mesh: {n_dof} DOF  (mesh_fineness {mesh_fine:.2f}, tet10 elements)')
+            element = f', {study["mesh"]} elements' if study.get("mesh") else ""
+            lines.append(f'  Mesh: {n_dof} DOF  (mesh_fineness {mesh_fine:.2f}{element})')
 
         convergence = study.get("convergence_evidence")
         if convergence:

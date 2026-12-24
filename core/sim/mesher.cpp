@@ -605,7 +605,10 @@ AdvisorPlan make_advisor_plan(const LoadedModel &loaded,
 
     const double requested_h = decision.h_rel * loaded.band.diag;
     plan.h = std::clamp(requested_h, loaded.band.min_len, loaded.band.max_len);
-    plan.options.order = decision.order;
+    // Advice may raise the element order but never lower it: linear elements read stress far too low.
+    plan.options.order = std::max(configured.order, decision.order);
+    if (plan.options.order != decision.order)
+      append_note(report.note, "kept the quadratic elements the study asked for");
     if (plan.h != requested_h)
       append_note(report.note,
                   "advisor h_rel was clamped to Chudware's configured "

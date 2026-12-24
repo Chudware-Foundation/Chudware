@@ -4581,6 +4581,59 @@ its count and is marked `stale`.
 View geometry gains `sheet_axes` (the model directions of sheet +x and +y) and `sheet_origin` (where
 the model origin lies on the sheet, in mm).
 
+## Loose elements (2026-12-23, additive)
+
+A mesh can hold elements that share no face with their body and hang on it by three or more
+corners. They are held, but a force or support on them acts on a few points.
+
+- `mesh_quality.loose_elements`: `elements`, `groups` and `places_mm` (up to ten group middles).
+  Absent when there are none. What counts as loose follows from how the elements are held, not
+  from the stress.
+- A study is refused when all its fixtures, or everything picked for one load, one attached mass
+  or one face held at a temperature, lie on loose elements only, in the
+  static, contact, modal, buckling and thermal studies and those built on them. The error names it,
+  counted from 1, and the place. One that touches them in part gives a warning. Entries with the
+  same `selector` count as one selection.
+- When one of several faces lies on loose elements only, the study solves. The warning and
+  `summary.fos_note` (`fos_note` at the top level for `sim_run_buckling`) name the face and the
+  place. Every `min_fos*` is null, and `sim_run_fatigue` draws neither safety factor nor life.
+- `summary.loose_elements`, only when a summary value lies on a loose element or on one that
+  touches it: `affected` (the keys), `at_mm`, `elsewhere` (the same values over the rest of the
+  part, `null` when there is none) and `elsewhere_at_mm`. Each affected key also gets
+  `<key>_note`. The value itself is unchanged. For `sim_run_fatigue` the keys are `crit_sigma_a`,
+  `crit_sigma_m` and `theories`.
+- Entries of `hot_spots` and `low_fos_regions` there carry `on_loose_element` true.
+- `material.body_summary.<body>.note` and `adapt.passes[].note` mark the same for one body and one
+  adaptive pass.
+- The warnings start with `loose_elements:`.
+
+## Movement larger than the part (2026-12-23)
+
+The solves are linear and assume small movements. `plausibility.max_disp_over_bbox_diag` is the
+largest movement divided by the diagonal of the mesh.
+
+- Above 10 the study is refused: `ok` false, `code` `part_not_held`, no stress and no safety factor.
+  `plausibility.max_disp_at_mm` and the error give the place that moves most. Static, contact,
+  plastic, adaptive, fatigue, buckling and composite studies.
+- Above 1 and up to 10 a static result keeps its fields. `min_fos`, `min_fos_raw`,
+  `min_fos_tresca`, `min_fos_rankine` and each body's `min_fos`, where present, are null, `summary.fos_note` says
+  why, and `factor_of_safety`, `element_factor_of_safety` and `low_fos_regions` are absent. A
+  composite result has `verdict` `not_valid` with `limit_reached` and `safety_factor` null.
+  Fatigue and buckling are refused with `movement_too_large`, because a life or a load factor is
+  all they give. Buckling measures the movement at the critical load, not at the reference load.
+- With `fos_note`, `bolts.verdict` is `not_valid` unless it is `fail`. Contact on linear elements
+  has `summary.draft` and no `min_fos*` keys; `fos_note` can stand beside it and is the stronger
+  reason.
+- Above 0.1 and up to 1 a static result keeps every field and has a warning that starts with
+  `large_movement:`.
+- 0.1 and below: unchanged.
+
+## Contact pressure on unmatched meshes (2026-12-23)
+
+`max_contact_pressure_mpa` shares each push over the nodes that carried it in the solve. Before, the
+whole push was booked on the nearest node, and the value could read more than 50 % high where the two
+faces have different element sizes. The field, its unit and every other contact field are unchanged.
+
 ## Dimensions without a model edge follow the model or are marked (2026-12-23, additive)
 
 - An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time
@@ -4604,6 +4657,22 @@ the model origin lies on the sheet, in mm).
 
 `drawing_open_standalone` opens the assembly embedded in a drawing with the folder of the assembly's
 file, or of the drawing when that file is gone, so its relative component paths are found.
+
+## Quadratic elements by default (2026-12-23)
+
+A study that names no element order (`mesh_order`, or its older name `order`) is meshed with
+quadratic elements (tet10, order 2). This changes the default of `sim_run_static`,
+`sim_run_adaptive`, `sim_run_thermal`, `sim_run_fatigue` and `sim_mesh`, which was 1.
+`sim_run_modal` and `sim_run_buckling` already used 2. An order that is given is kept. An inline
+mesh still says what it is with `nodes_per_elem`, 4 when left out. Topology optimization always uses
+linear elements.
+
+- Every static result from linear elements (tet4), with or without contact, has `summary.draft` (a
+  sentence for the user) and no safety factor or margin. Until now only contact results did.
+- `sim_run_fatigue` and `sim_run_buckling` refuse linear elements before they solve.
+- The learned mesh advisor can raise the order of a study and never lowers it.
+- While a contact solve searches for the faces that touch, it reports progress with the stage
+  `solve.contact` and the number of the step.
 
 ## Exploded view steps (append-only, 2026-12-23)
 

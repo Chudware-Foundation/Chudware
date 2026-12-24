@@ -588,10 +588,12 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
       auto &adapt = result["adapt"];
       adapt["stop_reason"] = s.adaptStopReason;
       adapt["eta_target_met"] = s.adaptEtaTargetMet;
-      for (const auto &p : s.adaptPasses)
+      for (const auto &p : s.adaptPasses) {
         adapt["passes"].push_back({{"pass", p.pass}, {"n_elems", p.nElems},
                                    {"max_von_mises_mpa", p.maxVonMisesMpa},
                                    {"max_disp_mm", p.maxDispMm}, {"global_eta", p.globalEta}});
+        if (!p.note.empty()) adapt["passes"].back()["note"] = p.note;
+      }
     }
   }
   if (!s.warnings.empty()) result["warnings"] = s.warnings;

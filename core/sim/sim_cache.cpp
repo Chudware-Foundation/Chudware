@@ -71,9 +71,13 @@ constexpr const char* kBlobMagic = "AICRES1";
 // contact-held body that can slide is refused.
 // /15: a tilted part is meshed in its own orientation. Its old mesh had dents along the edges.
 // /16: contact and bonded support end at a body edge, and a body that tips over is refused.
+// /17: headline values on loose mesh elements are marked, and a part that moves more than its own
+// size has no safety factor.
+// /19: contact settles by the size of the wrong pushes, free motion is left out of the movement, and
+// linear elements give no safety factor. 18 was never released.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/16";
+constexpr const char* kCacheSchema = "chudware-simcache/19";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

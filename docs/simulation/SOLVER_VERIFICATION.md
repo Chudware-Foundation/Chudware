@@ -35,7 +35,7 @@ they are about a different part from yours.
 |---|---|---|---|
 | A1 | Continuum | The material is a solid block with no gaps, layers or grains that matter at the size you care about. | Lattices, infill prints, composites modelled as solid, cracks |
 | A2 | Equilibrium | Nothing accelerates: the forces on every small piece cancel. (Modal analysis replaces this with force = mass × acceleration.) | Impact, dropped parts, fast machinery |
-| A3 | Small movement | The part barely changes shape, so forces can be balanced on the undeformed shape. | Thin flexible parts, large rotations, snap-fits |
+| A3 | Small movement | The part barely changes shape, so forces can be balanced on the undeformed shape. | Thin flexible parts, large rotations, snap-fits. Section 4 gives numbers |
 | A4 | Hooke's law | Stress is proportional to strain, equally in every direction. Stiffness `E > 0`, Poisson ratio `−1 < ν < 1/2`. | Yielding (see P15), rubber, printed or rolled parts with a grain, creep, temperature-dependent properties |
 | A5 | Supported | The supports stop the part from sliding or spinning freely. | A fixture that misses a direction. A free part is refused |
 | A6 | Loads and supports are as drawn | The forces, fixed faces and material values entered are the real ones. | Very often. Usually the largest error in real work |
@@ -406,7 +406,12 @@ thin shells sometimes at a fraction of this load. Use a design-code knockdown fa
 Exact when the load keeps its direction. If the direction turns during a load step, each step
 has an error that shrinks with step size: check the result against more increments.
 
+The law holds at the integration points. The surface value is extrapolated from them (P10), and the
+same limit is applied to it again. Before December 2026 it was not: a bent bar with a yield stress of
+250 MPa and no hardening showed 318 MPa at its surface, though the solved movement was right.
+
 **Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`
+[C++] `plastic: the stress shown at the surface of a bent bar stays on the yield limit`
 [algebra] `test_radial_return_lands_on_the_yield_surface`
 
 ### P16. A settled contact solution is the right one for its springs
@@ -424,17 +429,46 @@ sink into each other by a small, known amount.
    the active pairs are exactly the overlapping ones. So a settled set gives *the* minimum.
 4. Each spring carries `κ |g|`, so the overlap is force ÷ `κ`: for the same force it halves when `κ` doubles. ∎
 
-The solver accepts "settled" within a small band (0.1 % of the interface element size and
-0.01 % of the load), so step 3 holds to that band. A body held only by contact needs enough
+The solver accepts "settled" when all wrong pushes together are at most 0.01 % of the load, or of the
+contact pushes where those are larger, so step 3 holds to that band. A wrong push is the pull of a
+pair counted as touching, or the missing push of an overlapping pair counted as open. A body held only by contact needs enough
 touching pairs for step 2; the solver refuses a separated body. Friction is not modelled.
+
+**When the search circles.** The usual search guesses which pairs touch, solves, and guesses again.
+It can circle between sets for ever, or stop with overlapping pairs left out. The second method steps down the energy of step 2 instead:
+1. From a state `u`, solve with the pairs that overlap at `u`. That gives a direction in which the
+   energy falls, because the matrix is positive definite.
+2. Go along it only as far as the energy keeps falling. Along a line the energy is convex, so its
+   slope changes sign once and halving finds the place.
+3. The energy falls at every step and has one minimum, so the steps end there. A weak spring from
+   each state to the next keeps a part that touches nothing yet from flying off. It pulls in
+   proportion to the step, so it carries nothing once the steps have died out. ∎
+
+Bolted faces are the exception. They grip sideways while they touch, which has no such energy, so a
+bolted study whose search does not settle is refused.
+
+**Free motion.** Without friction a pin can spin in its bore and a plate can swing on its pin. Such
+a motion changes no gap and strains nothing, so no force resists it and the study cannot say how
+large it is. The solver finds these motions (rigid motions `r` of a part with `κ Σ (∇g·r)² = 0`
+over the touching pairs), takes them out of the movement shown and reports their size. Stress is
+unaffected, because a rigid motion has no strain.
+
+A small sideways stiffness on the touching pairs, 1e-5 of the push stiffness, keeps the equations
+solvable meanwhile. Lowering it to 1e-6 changed the highest stress under a pin by less than 0.1 %
+on quadratic meshes, and by up to 11 % on one linear mesh. The 11 % was measured while the band was
+still 0.1 % of the interface element size, which could leave out overlapping pairs, and has not been
+repeated since.
 
 **Reported pressure** is force ÷ area, and the area is where care is needed. On a tet10 face a
 uniform pressure loads only the three mid-edge nodes, a third each, and the corners not at all
 (integrate the quadratic shape functions over a flat triangle). So mid-edge nodes own a third of
 the face each. The peak is averaged over 1.5 element sizes, because a single node's force is
-noise at the mesh scale. Section 4 compares it with Hertz's exact solution for a sphere.
+noise at the mesh scale. One node pushes against a point between the nodes of the other face, and the
+report shares the push over those nodes exactly as the solve did. Section 4 compares it with Hertz's exact solution for a sphere.
 
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
+[C++] `contact: a ring turns on its pin unless the load passes through the pin`
+[C++] `contact: the made-up sideways stiffness does not move the stress of a quadratic pin`
 [algebra] `test_strain_energy_is_a_sum_of_two_squares`
 (step 2 rests on P1; contact behaviour itself is covered by
 [`test_fea_contact.cpp`](../../core/tests/test_fea_contact.cpp))
@@ -515,13 +549,20 @@ The NAFEMS geometry, supports, loads, material and targets match the published s
 and [LE10](https://www.seamplex.com/fino/cases/012-nafems-le10). Those are other vendors' copies;
 the NAFEMS originals were not available.
 
-**Contact against Hertz.** A shallow sphere pressed on a block, elements 0.4 to 0.85 of the contact
-radius. Peak pressure error, with the contact force balancing the load:
+**Contact against Hertz.** A shallow sphere pressed on a block. Peak pressure error, with the contact
+force balancing the load:
 
-| Element | Equal meshes | Sphere finer | Block finer |
-|---|---|---|---|
-| tet4 | +5.4 % | −0.6 % | +3.0 % |
-| tet10 | −10.7 % | −0.9 % | +0.7 % |
+| Element | Element size ÷ contact radius | Equal meshes | Sphere finer | Block finer |
+|---|---|---|---|---|
+| tet4 | 0.42 to 0.54 | +6.2 % | −9.6 % | +0.5 % |
+| tet4 | 0.27 to 0.30 | +7.5 % | +16.2 % | +16.4 % |
+| tet10 | 0.82 to 0.85 | −10.2 % | −13.8 % | −13.5 % |
+| tet10 | 0.51 to 0.63 | −3.5 % | −7.8 % | −8.0 % |
+
+With tet10 the error shrinks with the elements, and the reading is low because it is an average. Tet4 does
+not settle, one more reason that it gives no safety factor. Until December 2026 the report booked each
+push on one node: finer unequal tet4 meshes read 44 and 56 % high, and the coarse unequal tet10 meshes
+looked better (+6 and +7 %) only because two errors cancelled. The solved movement and stress were not affected.
 
 **Against other programs and independent solutions.** The CalculiX, waveguide, pipe and laminate rows
 re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
@@ -554,6 +595,52 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 
 At a single hot spot two programs can differ much more than the rms figure: on one bracket the peak
 was 35.0 MPa here and 29.3 in CalculiX. Refining the mesh gave 32 to 35.
+
+**Linear against quadratic elements on the default mesh.** A bar 90 mm long, held at one end, bent
+or twisted at the other, against beam and torsion theory in its free middle part. Bending is the
+average error over the outer faces, twist the error of the peak. Measured in December 2026 on a
+development version, before this change was combined with version 0.4.0:
+
+| Case | tet4 | tet4 through a contact | tet10 | tet10 through a contact |
+|---|---|---|---|---|
+| 10 x 10 mm bar, bent | −34 % | −34 % | 0.0 % | 0.0 % |
+| 10 x 10 mm bar, twisted | −43 % | −43 % | −0.5 % | −0.5 % |
+| 20 x 2 mm strip, bent | −71 % | −71 % | −0.1 % | −0.1 % |
+| 20 x 2 mm strip, twisted | −72 % | −73 % | +0.6 % | +1.1 % |
+
+The largest single error with tet4 was −75 %, and movement was 22 to 73 % smaller than with tet10.
+So a static result from tet4 has no safety factor. The eight tet10 cases must stay within 5 %:
+`pytest services/mcp/test_element_order_live.py`. Time and memory of both element types:
+`benchmarks/simsuite/element_order_size_study.py`.
+
+**From the CAD part to the reported number.** The checks above start at the solver. These start from a
+CAD part and go through meshing, face selection, unit conversion and the report, on the default mesh, with
+the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/test_end_to_end_theory_live.py).
+
+| Part | Theory | Must agree within |
+|---|---|---|
+| Pulled bar: stress, movement, factor of safety | F/A | 0.2 % |
+| The same bar in aluminium, and ten times larger | stress unchanged, stretch follows E and size | 0.1 % |
+| Pulled plate with a hole | Heywood | 5 % |
+| Tube under inner pressure: peak, and every node through the wall | Lamé | 5 % peak, 2 % rms. **Fails now**, see section 5 |
+| Twisted round shaft | Tr/J | 5 % |
+| Natural frequencies of a clamped bar | Slender beam (Euler-Bernoulli) | 2 % |
+| Buckling of a clamped column | Euler | 2 % |
+| Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80. **Fails now**, see section 5 |
+| Fatigue, zero to full load | Goodman by hand | 0.5 % |
+
+**How large a movement is still small (A3).** A cantilever pushed sideways at its tip, linear theory
+against the exact bending curve:
+
+| Tip movement ÷ length | Movement too large by | Bending moment too large by |
+|---|---|---|
+| 0.1 | 1.0 % | 0.6 % |
+| 0.5 | 22 % | 12 % |
+| 1.0 | 66 % | 34 % |
+
+A static result says `large_movement` when the part moves more than a tenth of its own size, and gives
+no safety factor when it moves more than its size. The table is for bending. Parts under pressure or
+near buckling can go wrong sooner.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
@@ -1113,13 +1200,15 @@ for colour-blind users yet.
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
-  those code paths unlikely. It does not exclude one. The tests call the solver kernels directly;
-  meshing, face selection and unit conversion are covered by other tests, not by these proofs.
+  those code paths unlikely. It does not exclude one. The proofs call the solver kernels directly.
+  Meshing, face selection and unit conversion are checked end to end on the nine simple parts in
+  section 4, not on parts as complex as yours.
 - **The shape of the mesh. Known fault, being fixed.** The proofs hold for the mesh the solver is given,
   and that mesh can differ from the part: sharp inward corners are partly filled and straight edges can be
   stepped. On a 30 × 25 × 2 mm plate with a slot and a notch the third natural frequency read 3 % high at
-  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. Stress at such
-  a corner has not been measured and must not be relied on. Look at the mesh before you use a result, and
+  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. The rim of a bore
+  is cut in the same way: a quarter tube under 50 MPa read 144 MPa where theory gives 117, and the heat flux
+  through its wall read 91 % high. Stress and flux at such an edge must not be relied on. Look at the mesh before you use a result, and
   repeat the study with a smaller element size.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
@@ -1131,14 +1220,14 @@ How far each solver can be relied on today:
 | Solver | Evidence | Use |
 |---|---|---|
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
-| Static, tet4 | Same proofs; converges slowly | Quick looks. Do not size a part in bending with it |
+| Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14, one column benchmark | With a knockdown factor |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
-| Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
+| Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it; refine until it settles |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |
 | Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |
@@ -1168,9 +1257,10 @@ How far each solver can be relied on today:
 
 ## 6. Using the solvers for real work
 
-1. Use **tet10** (`mesh_order=2`, the default for static studies). A contact study on tet4 gives no
-   safety factor, because its stress reads far too low. Contact studies default to tet4:
-   ask for tet10. For `ν ≥ 0.45`, tet10 is required.
+1. Use **tet10** (`mesh_order=2`), the default of every study. A static or contact study on tet4
+   gives no safety factor, because its stress reads far too low. Up to version 0.4.0 contact studies
+   started by the Copilot used tet4 unless told otherwise: run those again. For `ν ≥ 0.45`, tet10 is
+   required.
 2. Run `run_fea_convergence` with three sizes, each at least 1.3 times finer, monitoring a point
    that is **not** a sharp corner. Quote the result with its `gci_pct`.
 3. Compare with a hand calculation. If they differ by more than you can explain, neither is right yet.
@@ -1216,6 +1306,7 @@ Recommended order:
 cmake --build core/build-occt-linux --target test_fea_verification
 core/build-occt-linux/bin/test_fea_verification
 python -m pytest services/sim/test_solver_proofs.py
+python -m pytest services/mcp/test_end_to_end_theory_live.py   # CAD part to reported number
 python -m pytest services/sim/test_independent_references.py   # the CalculiX part needs ccx
 python -m tools.foam_validation                                # needs OpenFOAM
 core/build-occt-linux/bin/test_wind_tunnel                     # built-in wind tunnel, exact flows
@@ -1240,6 +1331,6 @@ python benchmarks/electromagnetics/openems_designs.py          # the same
 python benchmarks/electromagnetics/openems_install_check.py    # Windows: installs it first, then compares with Linux
 ```
 
-The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.
+The first program prints every order in section 4. The first four are part of the `mesh_fea` test suite.
 A failure here means a solver no longer matches its mathematics. Do not loosen the threshold: find
 the cause.

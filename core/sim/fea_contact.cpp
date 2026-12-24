@@ -667,6 +667,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
             for (auto& [node, weight] : s.opening)
                 if (flip) weight = -weight;
             s.opening.emplace_back(i, flip ? 1.0 : -1.0);
+            for (const auto& [node, weight] : s.opening)
+                s.opening_area_mm2.push_back(facing_area(node, (node == i) != flip ? 1.0 : -1.0));
             out.springs.push_back(s);
             std::array<double, 3> support = s.normal;
             if (options.gap_probe != nullptr) {
@@ -686,6 +688,9 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 if (flip)
                     for (double& c : along) c = -c;
                 out.springs.back().support = along;
+                // Push along the CAD surface: the facets of a round pin give it a grip that lets
+                // it wander along and about its own axis.
+                if (std::hypot(along[0], along[1], along[2]) > 0.5) out.springs.back().normal = along;
             }
             out.springs.back().support_at = at;
             out.support_normals.push_back(support);

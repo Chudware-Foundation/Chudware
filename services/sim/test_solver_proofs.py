@@ -227,12 +227,14 @@ def test_grid_convergence_estimate_is_exact_for_a_pure_power_law():
 
 def test_every_proof_cites_tests_that_exist():
     text = DOC.read_text(encoding="utf-8")
-    cpp = (ROOT / "core/tests/test_fea_verification.cpp").read_text(encoding="utf-8")
-    cases = set(re.findall(r'TEST_CASE\("([^"]+)"\)', cpp))
+    cases, *others = (
+        set(re.findall(r'TEST_CASE\("([^"]+)"\)', (ROOT / "core/tests" / name).read_text(encoding="utf-8")))
+        for name in ("test_fea_verification.cpp", "test_fea_contact.cpp", "test_fea_plastic.cpp"))
     algebra = set(re.findall(r"^def (test_\w+)", Path(__file__).read_text(encoding="utf-8"), re.M))
     cited_cases = set(re.findall(r"\[C\+\+\] `([^`]+)`", text))
     cited_algebra = set(re.findall(r"\[algebra\] `([^`]+)`", text))
-    assert cited_cases == cases
+    assert cases <= cited_cases  # every verification case backs a proof
+    assert cited_cases <= cases.union(*others)
     assert cited_algebra == algebra - {"test_every_proof_cites_tests_that_exist"}
     proofs = re.findall(r"^### (P\d+)\..*?(?=^### |^## |\Z)", text, re.M | re.S)
     bodies = re.findall(r"^### P\d+\..*?(?=^### |^## |\Z)", text, re.M | re.S)

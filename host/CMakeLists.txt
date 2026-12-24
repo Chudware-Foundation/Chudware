@@ -1765,6 +1765,14 @@ set_target_properties(test_sim_topology PROPERTIES
 add_test(NAME test_sim_topology COMMAND test_sim_topology
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+add_executable(test_loose_note tests/test_loose_note.cpp)
+target_include_directories(test_loose_note PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_loose_note PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_loose_note PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_loose_note COMMAND test_loose_note
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 add_executable(test_saved_result tests/test_saved_result.cpp)
 target_include_directories(test_saved_result PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_saved_result PRIVATE nlohmann_json::nlohmann_json)

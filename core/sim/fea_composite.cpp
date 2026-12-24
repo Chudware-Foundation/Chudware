@@ -3,6 +3,7 @@
 #include "sim/fea_composite.h"
 #include "sim/composite_mesh.h"
 #include "mechanical/ply_failure.h"
+#include "sim/part_movement.h"
 #include "sim/refined_solve.h"
 #include "sim/sim_cancel.h"
 #include "sim/supernodal_llt.h"
@@ -948,6 +949,7 @@ json solve(const json& study, const SimCancelToken& token) {
     const auto solid = make_mesh(mesh, specs);
     Model model(solid, plies, study);
     json history = json::array(), failing = nullptr;
+    PartMovement movement;
     double mesh_error = -1, cooling_index = 0, solve_error = 0;
     bool judged = false;
     model.held = temperature.held && dt != 0;
@@ -1025,6 +1027,15 @@ json solve(const json& study, const SimCancelToken& token) {
                         {"tetrahedra", solid.solids.size()}};
             }
         }
+        std::vector<double> corners, moved(model.u.data(), model.u.data() + model.u.size());
+        for (const auto& x : solid.points) corners.insert(corners.end(), {x[0], x[1], x[2]});
+        const PartMovement step_movement = part_movement(corners, moved);
+        if (step_movement.not_held()) {
+            json refused = step_movement.refusal("fea_composite");
+            refused["failed_factor"] = factor;
+            return refused;
+        }
+        if (step_movement.ratio >= movement.ratio) movement = step_movement;
         const json now = model.failure();
         if (cooling) cooling_index = now.at("index").get<double>();
         else if (failing.is_null() || now.at("index") > failing.at("index")) failing = now;
@@ -1042,6 +1053,17 @@ json solve(const json& study, const SimCancelToken& token) {
     out["failure"] = failing;
     out["limit_reached"] = reached;
     out["verdict"] = reached ? "limit_reached" : index > 0 ? "below_checked_limits" : "no_load";
+    out["plausibility"] = movement.evidence();
+    if (movement.no_margin()) {
+        out["verdict"] = "not_valid";
+        out["limit_reached"] = nullptr;
+        out["failure"]["safety_factor"] = out["summary"]["safety_factor"] = nullptr;
+        out["summary"]["fos_note"] = "Not valid: the part moves more than its own size";
+        for (json& step : history) step["safety_factor"] = nullptr;
+        model.warnings.push_back(
+            "The part moves " + movement.times() + " times its own size. The solve assumes small "
+            "movements, so no safety factor or verdict is given.");
+    }
     const auto& governing = failing.at("governing");
     if (governing.is_object() && governing.value("at_support", false))
         model.warnings.push_back(

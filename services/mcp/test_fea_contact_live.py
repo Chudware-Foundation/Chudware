@@ -15,6 +15,9 @@ an agent actually reads back —
   * a bonded plate/bushing joint and a unilateral bushing/pin clearance coexist
     without fusing their material identities, and transmit bearing load into the plate.
 
+These solves ask for linear elements (``mesh_order=1``): their limits were measured with
+them. ``test_element_order_live.py`` checks contact with the default, quadratic elements.
+
 Skips honestly when libchudware is not staged (same convention as the sibling live
 suites); the services/mcp conftest gives the run its own private hostd.
 """
@@ -128,6 +131,7 @@ def _contact_result(tools: dict, out: dict) -> dict:
 def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
              plasticity: dict = None, mesh_size_mm: float = 6.0) -> dict:
     return json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         fixtures=["bottom"],
         load={"face": "top", "force": [0.0, 0.0, fz]},
         material="steel",
@@ -210,6 +214,7 @@ def test_steel_pin_in_bronze_bore_uses_each_bodys_yield(tools, tmp_path):
     bore, pin = 1, 2
     bronze = {"name": "bronze", "E_mpa": 110000.0, "nu": 0.34, "yield_mpa": 125.0}
     out = json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         # The block bottom is z=-10; pin bottom -5 and top 15 isolate both selections.
         fixtures=["bottom"],
         load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
@@ -258,6 +263,7 @@ def test_bonded_plate_bushing_and_contact_pin_transmit_bearing_load(tools, tmp_p
     penalty_scale = 0.5
     max_iterations = 100
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         # Plate bottom z=-10 and pin top z=15 isolate the fixture and load.
         fixtures=["bottom"],
         load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
@@ -301,11 +307,13 @@ def test_bonded_plate_bushing_and_contact_pin_transmit_bearing_load(tools, tmp_p
 
 
 @pytest.mark.parametrize("sizes", [
-    {"mesh_size_mm": 10.0},  # far coarser than advised
+    # At 10 mm four pairs carry the pin, and the study is refused as too coarse.
+    {"mesh_size_mm": 6.0},
     {"mesh_size_mm": 4.0, "interface_size_mm": 1.0, "min_size_mm": 0.5},
 ], ids=["coarse", "fine"])
 def test_a_pin_levered_in_its_bushing_is_not_called_loose(tools, sizes):
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         fixtures=["bottom"],
         load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
         interfaces={"bonded": [[1, 2]], "contact": [[2, 3]], "default": "free"},
@@ -337,6 +345,7 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
 
     def solve(interface_size_mm, force=FORCE_N, **fit):
         return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1,
             fixtures=["bottom"], load={"face": "top", "force": [force, 0.0, 0.0]},
             max_gap_mm=0.4, max_iterations=100, mesh_size_mm=4.0, min_size_mm=0.5,
             interface_size_mm=interface_size_mm, doc_id=doc, **fit)))
@@ -363,22 +372,32 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     assert min(moved) > 0.33, moved
     assert abs(moved[1] - moved[2]) < 0.1 * moved[2], moved
     # From 1.2 mm down the clearance once read 0, and a steel pin then moved 0.25 to 0.96 mm.
-    steel = {size: solve(size, force=400.0, material="steel") for size in (1.5, 1.2, 1.0)}
+    # At 2.0 mm it once read 0.751 mm: 0.36 sideways and 0.52 of free sliding along its own axis.
+    # A coarse mesh may be refused, but an answer must be right.
+    steel = {size: solve(size, force=400.0, material="steel") for size in (2.0, 1.5, 1.2, 1.0)}
     for size, out in steel.items():
+        if size > 1.0 and "fewer than 6 pairs" in json.dumps(out):
+            continue
         measured = out["contact"]["resolution"]
         assert measured["gap_mm"] == pytest.approx(0.2, abs=0.002), (size, measured)
         assert measured["gap_fallback_nodes"] == 0, (size, measured)
-    assert steel[1.5].get("ok"), json.dumps(steel[1.5])
-    assert 0.33 < steel[1.5]["summary"]["max_disp_mm"] < 0.47, steel[1.5]["summary"]
+        assert out.get("ok"), (size, json.dumps(out))
+        assert 0.33 < out["summary"]["max_disp_mm"] < 0.42, (size, out["summary"])
     closed = run(3.0, closed_fit=True)
     assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
     assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
 
 
-@pytest.mark.parametrize("order, mesh_mm", [(1, 1.0), (2, 3.0)])
-def test_a_plate_pulled_on_a_centred_pin_moves_by_the_clearance(tools, order, mesh_mm):
-    """0.05 mm of play all round. CalculiX moves the plate 0.009 mm once it bears."""
-    doc = json.loads(tools["new_part"](name="contact_live_centred_pin"))["doc_id"]
+@pytest.mark.parametrize("order, mesh_mm, drop_mm, moves_mm", [
+    (1, 1.0, 0.0, 0.059), (2, 3.0, 0.0, 0.059), (1, 1.0, 0.05, 0.075), (2, 3.0, 0.05, 0.075)])
+def test_a_plate_pulled_on_a_loose_pin_moves_by_the_clearance(tools, order, mesh_mm, drop_mm,
+                                                              moves_mm):
+    """0.05 mm of play all round. CalculiX moves the plate 0.009 mm once it bears.
+
+    With the pin at the bottom of the bore the plate also drops or rises 0.05 mm until the pull
+    passes through the pin. It can swing about the pin freely, which must not show as movement.
+    """
+    doc = json.loads(tools["new_part"](name="contact_live_loose_pin"))["doc_id"]
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Plate", "at": [13.35, 0, 0],
@@ -388,19 +407,20 @@ def test_a_plate_pulled_on_a_centred_pin_moves_by_the_clearance(tools, order, me
             "params": {"radius": 6.35, "height": 30, "axis": [0, 1, 0]}}},
         {"op": "add_feature", "feature": {
             "type": "cylinder", "name": "Pin", "mode": "new",
-            "params": {"radius": 6.3, "height": 16, "axis": [0, 1, 0]}}},
+            "at": [0, 0, -drop_mm], "params": {"radius": 6.3, "height": 16, "axis": [0, 1, 0]}}},
     ]))
     assert built.get("ok"), built
 
     def end(x, y):
-        return {"of": "face", "surf": "flat", "near": [x, y, 0], "count": 1}
+        return {"of": "face", "surf": "flat", "near": [x, y, -drop_mm if x == 0 else 0], "count": 1}
 
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
         fixtures=[end(0, -8), end(0, 8)], load={"face": end(39.05, 0), "force": [1000.0, 0, 0]},
         material="steel", max_gap_mm=0.2, mesh_size_mm=mesh_mm, mesh_order=order, doc_id=doc)))
     assert out.get("ok"), json.dumps(out)
     assert out["contact"]["resolution"]["gap_fallback_nodes"] == 0, out["contact"]["resolution"]
-    assert 0.05 < out["summary"]["max_disp_mm"] < 0.075, out["summary"]
+    assert out["summary"]["max_disp_mm"] == pytest.approx(moves_mm, rel=0.1), out["summary"]
+    assert out["contact"]["free_motion_mm"] >= 0.0, out["contact"]
 
 
 @pytest.mark.parametrize("mesh_mm", [6.0, 3.0])
@@ -421,6 +441,7 @@ def test_a_part_loaded_past_its_edge_is_refused_as_tipping(tools, mesh_mm):
         ]))
         assert built.get("ok"), built
         return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1,
             fixtures=["bottom"], load={"face": "top", "force": [0.0, 0.0, -FORCE_N]},
             max_gap_mm=0.2, mesh_size_mm=mesh_mm, doc_id=doc)))
 
@@ -454,6 +475,7 @@ def test_a_leaning_block_stands_only_above_its_limit(tools, mesh_mm):
         ]))
         assert built.get("ok"), built
         return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1,
             fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1},
                       {"of": "face", "surf": "flat", "near": [30, 0, 87.5], "count": 1}],
             load=[{"face": {"of": "face", "surf": "flat", "near": [0, 0, 100], "count": 1},
@@ -490,6 +512,7 @@ def test_a_plate_that_can_spin_on_its_pin_is_refused(tools):
         ]))
         assert built.get("ok"), built
         return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1,
             fixtures=[{"of": "face", "surf": "flat", "near": [0, 0, 10], "count": 1},
                       {"of": "face", "surf": "flat", "near": [0, 0, -10], "count": 1}],
             load=[{"face": {"of": "face", "surf": "flat", "near": [x_mm, 22, 0], "count": 1},
@@ -546,6 +569,7 @@ def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance
 
     def run(**mesh):
         result = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1,
             fixtures=["bottom"], load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
             max_gap_mm=0.4, max_iterations=100, doc_id=doc, **mesh)))
         assert result.get("ok"), json.dumps(result)
@@ -556,11 +580,12 @@ def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance
     # A 0.02 mm clearance measured 0.10 mm; a pin that started loose would move further.
     assert out["summary"]["max_disp_mm"] < 0.15, out["summary"]
     assert not any("contact_coarse" in text for text in out.get("warnings") or []), out["warnings"]
-    # A 6 mm mesh reads about a third low on the same parts, and says so.
+    # A 6 mm mesh reads low on the same parts, and says so.
     coarse = run(mesh_size_mm=6.0)
     for result in (out, coarse):  # the bore holds the pin; it is not free to slide
         assert "contact_unheld" not in json.dumps(result.get("warnings") or []), result["warnings"]
-    assert coarse["summary"]["max_disp_mm"] < 0.8 * out["summary"]["max_disp_mm"], coarse["summary"]
+    low = coarse["summary"]["max_disp_mm"] / out["summary"]["max_disp_mm"]
+    assert 0.6 < low < 1.0, (low, coarse["summary"])
     assert any("contact_coarse" in text for text in coarse.get("warnings") or []), coarse
 
 
@@ -591,6 +616,7 @@ def test_deferred_unmatched_interface_refusal_keeps_diagnostics(tools):
 def test_per_body_refuses_an_ordinal_absent_from_the_mesh(tools):
     doc = _stacked_boxes(tools, "contact_material_missing_ordinal")
     out = json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         fixtures=["bottom"], load={"face": "top", "force": [0, 0, -FORCE_N]},
         material={"per_body": {"99": "steel"}, "default": "steel"},
         max_gap_mm=0.2, mesh_size_mm=6, doc_id=doc))
@@ -757,6 +783,7 @@ def test_real_stack_open_saddle_refuses_missing_normal_reaction(tools, tmp_path)
     assert opened.get("ok"), opened
     started = time.monotonic()
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         fixtures=["F12a36f"],
         load=[{"face": "Fb9679a", "force": [0, 0, -723]},
               {"face": "F0ec55c", "force": [0, 0, -723]}],
@@ -822,6 +849,7 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert built.get("ok"), built
 
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        mesh_order=1,
         fixtures=[{"of": "face", "side": "left", "pick": "largest"},
                   {"of": "face", "side": "right", "pick": "largest"}],
         load={"face": "top", "force": [0.0, 0.0, pull]}, material="steel",

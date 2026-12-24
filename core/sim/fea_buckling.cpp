@@ -172,6 +172,7 @@ FeaBucklingResult fea_buckling_solve(
             return refuse("no compressive load factor; minimum reciprocal eigenvalue " +
                           std::to_string(values.minCoeff()));
         result.n_modes = static_cast<int>(result.load_factors.size());
+        result.reference_displacement = reference.displacement;
         result.ok = true;
         return result;
     } catch (const std::exception& e) {

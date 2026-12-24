@@ -126,6 +126,8 @@ def test_verify_pass(check_type, tool_result):
     ("dc_ratio",     _tool_ok(complete=False, results=[
         {"element_id": "B1", "dc_ratio": 0.4, "passed": True}])),
     ("buckling",     _tool_ok(critical_load_factor=0.99)),
+    ("buckling",     _tool_ok(critical_load_factor=2.0, fos_note="Not valid: loose elements")),
+    ("fatigue",      _tool_ok(regime="not_valid")),
     ("buckling",     _tool_ok(critical_load_factor=None)),
 ])
 def test_verify_fail_with_budget_gives_retry(check_type, tool_result):

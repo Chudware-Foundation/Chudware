@@ -23,6 +23,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,7 @@
 
 #include "sim/fea_contact.h"
 #include "sim/fea_static.h"
+#include "quadratic_mesh.h"
 
 using chudware::sim::ContactCandidateOptions;
 using chudware::sim::fea_contact_candidates;
@@ -294,6 +296,45 @@ TEST_CASE("plastic: an axial bar past yield reproduces the bilinear closed form"
     // uniaxial elongation — measured 18 % above the hand calculation at this mesh and
     // 37 % at twice the section refinement, i.e. it is a mesh-dependent boundary-layer
     // number and pinning it would pin the boundary layer, not the material law.
+}
+
+// Bending yields the outer fibres first and leaves a steep stress slope inside, so stress carried
+// outward from the integration points overshoots the yield limit unless the law is applied there too.
+TEST_CASE("plastic: the stress shown at the surface of a bent bar stays on the yield limit") {
+    const double L = 24.0, side = 2.0;
+    const double first_yield = kYield * side * side * side / 6.0 / L;  // tip force, N
+    Bar b = make_bar(0.0, L, side);
+    const nlohmann::json fine = quadratic({{"points", b.mesh.points}, {"tets", b.mesh.tets}});
+    const auto points = fine.at("points").get<std::vector<double>>();
+    const auto tets = fine.at("tets").get<std::vector<int>>();
+    std::vector<int> fixed, tip;
+    for (int i = 0; i < static_cast<int>(points.size() / 3); ++i) {
+        const double x = points[static_cast<std::size_t>(i) * 3];
+        if (x < 1e-9) fixed.push_back(i);
+        if (x > L - 1e-9) tip.push_back(i);
+    }
+    std::vector<double> forces(points.size(), 0.0);
+    for (int i : tip) forces[static_cast<std::size_t>(i) * 3 + 2] = 1.3 * first_yield / tip.size();
+    for (const double hardening : {0.0, 2000.0}) {
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.yield_mpa = kYield;
+        pl.hardening_mpa = hardening;
+        pl.max_increments = 8;
+        pl.tol = 1e-6;
+        FeaContactReport creport;
+        FeaPlasticReport preport;
+        const FeaStaticResult r =
+            fea_static_solve_plastic(points, tets, kE, kNu, kYield, fixed, forces, 10, {}, {},
+                                     FeaContactOptions{}, pl, creport, preport);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        REQUIRE(preport.max_equivalent_plastic_strain > 1e-4);
+        const double most = *std::max_element(r.von_mises.begin(), r.von_mises.end());
+        MESSAGE("H=" << hardening << " highest nodal stress " << most << " MPa");
+        CHECK(most > 0.98 * kYield);
+        // Extrapolation at most doubles the plastic strain of the integration points.
+        CHECK(most <= kYield + 2 * hardening * preport.max_equivalent_plastic_strain + 1e-6);
+    }
 }
 
 // ── (b) Perfectly plastic past the limit load is a MECHANISM, not a result ──────

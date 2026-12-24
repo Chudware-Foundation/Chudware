@@ -82,6 +82,8 @@
       "fea_contact",
       "fea_plastic",
       "fea_prepare",
+      "loose_elements",
+      "part_movement",
       "mesh",
       "mesh_cancel",
       "mesh_mechanism",
@@ -259,6 +261,7 @@
       "test_sim_topology"
     ],
     "mesh_fea": [
+      "test_loose_note",
       "test_saved_result"
     ],
     "cam_mfg": [
@@ -438,6 +441,8 @@
       "services/mcp/test_fea_advanced.py",
       "services/mcp/test_fea_composite.py",
       "services/mcp/test_fea_ccx_advanced.py",
+      "services/mcp/test_element_order_live.py",
+      "services/mcp/test_end_to_end_theory_live.py",
       "services/mcp/test_fea_contact_live.py",
       "services/mcp/test_fea_hot_spots.py",
       "services/mcp/test_fea_live_bridge.py",
@@ -448,6 +453,8 @@
       "services/mcp/test_sim_setup.py",
       "services/mcp/test_vibration_tool.py",
       "services/sim/test_independent_references.py",
+      "services/sim/test_loose_elements.py",
+      "services/sim/test_part_movement.py",
       "services/sim/test_solver_proofs.py",
       "services/sim/test_thermal_transient.py",
       "services/sim/test_thermal_transient_anchors.py",

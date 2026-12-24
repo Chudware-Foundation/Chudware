@@ -29,6 +29,8 @@ import os
 import pathlib
 from typing import Optional
 
+from services.sim import loose_elements, part_movement
+
 # ---------------------------------------------------------------------------
 # Margin policy loader
 # ---------------------------------------------------------------------------
@@ -1376,6 +1378,7 @@ def postcheck(
     material_value = study.get("material")
     mat = material_value if isinstance(material_value, dict) else {}
     vm = _finite_float(results.get("max_von_mises_mpa"), nonnegative=True)
+    no_fos = part_movement.not_valid(results)
     yield_mpa = _finite_float(mat.get("yield_mpa"), positive=True)
     ultimate_mpa = _finite_float(mat.get("ultimate_mpa"), positive=True)
     mat_name = mat.get("name") or "unknown"
@@ -1454,7 +1457,23 @@ def postcheck(
 
 
     # --- Unit-correct static margin verdict ---
-    if vm is not None and yield_mpa is not None:
+    if no_fos:
+        items.append({
+            "schema": "aicad.advisory/1", "check": "sim_margin", "severity": "blocker",
+            "finding": f"No verdict and no margin. {no_fos}, so its stress says nothing about "
+                       "strength.",
+            "refs": {}, "numbers": {},
+            "candidate_fixes": [{
+                "action": "review_bc_load_units_and_mesh",
+                "params": {"hint": "Check that every body is held, then the load and material units."},
+                "basis": "The solve assumes small movements.",
+                "predicted_effect": "The part moves less than its own size and gets a safety factor.",
+                "confidence": "measured",
+            }],
+            "helper_tools": ["run_fea_static", "describe_results"],
+            "source": {"kind": "heuristic", "detail": "sim_advisor.postcheck"},
+        })
+    elif vm is not None and yield_mpa is not None:
         allowable_mpa = yield_mpa / sf
         margin_mpa = allowable_mpa - vm
         design_stress = vm * sf
@@ -1633,6 +1652,30 @@ def postcheck(
         if verdict == "PASS":
             verdict = "WARN"
 
+    if loose_elements.affected(results, "max_von_mises_mpa") and not no_fos:
+        # The margin above rests on a value that may be false, so it settles nothing by itself.
+        rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
+        finding = "Max stress: " + loose_elements.note(results, "max_von_mises_mpa")
+        if rest is not None and yield_mpa is not None:
+            finding += (f" The rest of the part {'exceeds' if rest >= yield_mpa else 'stays below'} "
+                        f"yield {yield_mpa:.2f} MPa.")
+            verdict = "FAIL" if rest >= yield_mpa else "WARN"
+        elif verdict == "PASS":
+            verdict = "WARN"
+        items.append({
+            "schema": "aicad.advisory/1", "check": "sim_mesh", "severity": "action",
+            "finding": finding, "refs": {},
+            "numbers": {"max_stress_mpa": vm, "max_stress_elsewhere_mpa": rest},
+            "candidate_fixes": [{
+                "action": "run_mesh_convergence_or_anchor",
+                "params": {"hint": "Solve again with a smaller mesh_size_mm."},
+                "basis": "Loose elements hang on the part by their corners only.",
+                "predicted_effect": "The peak belongs to the part, not to the mesh.",
+                "confidence": "measured",
+            }],
+            "helper_tools": ["run_fea_static", "run_fea_convergence"],
+            "source": {"kind": "calc", "detail": "summary.loose_elements"},
+        })
     spots = results.get("hot_spots") or []
     if spots and spots[0].get("at_sharp_edge") is True and spots[0].get("sharp_edge_warning"):
         peak = spots[0]

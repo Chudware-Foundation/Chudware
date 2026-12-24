@@ -219,7 +219,9 @@ TEST_CASE("a single connected fixtured box solves and reports plausible motion")
   REQUIRE_MESSAGE(mesh.ok, mesh.error);
   CHECK(mesh.connected_components == 1);
 
-  const json result = fea_run_static(study_for(step, 0.0, 0.0));
+  json study = study_for(step, 0.0, 0.0);
+  study["mesh_order"] = 2;  // linear elements carry a draft warning
+  const json result = fea_run_static(study);
   REQUIRE_MESSAGE(result.value("ok", false), result.dump());
 
   const json& quality = result.at("mesh_quality");
@@ -235,17 +237,19 @@ TEST_CASE("a single connected fixtured box solves and reports plausible motion")
   const double ratio = plausibility.at("max_disp_over_bbox_diag").get<double>();
   CHECK(ratio > 0.0);
   CHECK(ratio < 1.0);
-  CHECK_FALSE(result.contains("warnings"));
+  // The stress at a clamp has no finite value. Nothing else may be wrong with this study.
+  for (const auto& warning : result.value("warnings", json::array()))
+    CHECK_MESSAGE(warning.get<std::string>().rfind("peak excluded near fixtures", 0) == 0, warning.dump());
   MESSAGE("box: max_disp_mm=" << result["summary"]["max_disp_mm"].get<double>()
                               << " disp/diag=" << ratio << " thin_wall_ratio="
                               << quality.at("thin_wall_ratio").get<double>());
 }
 
 // The third surface of the same defect: a solve whose CONNECTIVITY is sound but
-// whose answer has left the linear-elastic regime. It is not refused — a real
-// large deflection is worth diagnosing — but it must be flagged, because the
-// live failure looked exactly like this: an ok result carrying 9.6e6 mm.
-TEST_CASE("a displacement past the bounding-box diagonal is flagged implausible") {
+// whose answer is no deflection at all, because the live failure looked exactly
+// like this: an ok result carrying 9.6e6 mm. test_part_movement.cpp has the
+// limits; this cube moves far beyond them.
+TEST_CASE("a displacement far past the bounding-box diagonal is refused") {
   json study;
   // 1 mm cube, Freudenthal 6-tet subdivision about the 0-6 body diagonal.
   study["points"] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
@@ -264,20 +268,10 @@ TEST_CASE("a displacement past the bounding-box diagonal is flagged implausible"
         {{"points", {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}}, {"tol_mm", 0.01}}}}};
 
   const json result = fea_run_static(study);
-  REQUIRE_MESSAGE(result.value("ok", false), result.dump());
-  const json& quality = result.at("mesh_quality");
-  CHECK(quality.at("connected_components").get<int>() == 1);
-  CHECK(quality.at("unfixed_components").get<int>() == 0);
-
-  const json& plausibility = result.at("plausibility");
-  CHECK(plausibility.at("flag").get<std::string>() == "implausible");
-  CHECK(plausibility.at("max_disp_over_bbox_diag").get<double>() > 1.0);
-  REQUIRE(result.contains("warnings"));
-  REQUIRE(result.at("warnings").is_array());
-  REQUIRE(result.at("warnings").size() == 1);
-  const std::string warning = result.at("warnings")[0].get<std::string>();
-  CHECK(warning.rfind("displacement_implausible:", 0) == 0);
-  MESSAGE("soft cube: " << plausibility.dump());
+  CHECK_FALSE(result.value("ok", true));
+  CHECK(result.at("code") == "part_not_held");
+  CHECK(result.at("plausibility").at("max_disp_over_bbox_diag").get<double>() > 10.0);
+  MESSAGE("soft cube: " << result.at("error").get<std::string>());
 }
 
 // ── A mesh the hanging-fragment dissolve repaired must SOLVE ───────────────────

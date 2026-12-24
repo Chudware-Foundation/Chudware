@@ -164,6 +164,28 @@ _CUBE_STUDY = {
 }
 
 
+def _quadratic(study: dict) -> dict:
+    """The same mesh with mid-side nodes: fatigue refuses linear elements."""
+    points, tets, middle = list(study["points"]), [], {}
+    for start in range(0, len(study["tets"]), 4):
+        corners = study["tets"][start:start + 4]
+        tets += corners
+        for i, j in ((0, 1), (1, 2), (2, 0), (3, 0), (3, 2), (3, 1)):
+            pair = tuple(sorted((corners[i], corners[j])))
+            if pair not in middle:
+                middle[pair] = len(points) // 3
+                points += [(points[3 * pair[0] + k] + points[3 * pair[1] + k]) / 2 for k in range(3)]
+            tets.append(middle[pair])
+    nodes = [points[n:n + 3] for n in range(0, len(points), 3)]
+    return {**study, "points": points, "tets": tets, "nodes_per_elem": 10,
+            "fixtures": [{"points": [p for p in nodes if p[2] == 0], "tol_mm": 0.01}],
+            "loads": [{**study["loads"][0], "faces": {"points": [p for p in nodes if p[2] == 1],
+                                                      "tol_mm": 0.01}}]}
+
+
+_CUBE_STUDY = _quadratic(_CUBE_STUDY)
+
+
 def _bench_fatigue_engine() -> dict:
     t0 = time.time()
     c = _case("fatigue_engine_cube")
