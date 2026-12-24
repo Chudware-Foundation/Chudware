@@ -259,6 +259,20 @@ positive volume, as boxes and cylinders already did. Over 61 parts with many boo
 with a full rebuild went from 297 s to 262 s, and the tube frame from 36 s to 25 s, with
 identical meshes, volumes and feature statuses.
 
+The reply to an edit then used to check every changed body whole again. It now takes the
+verdict from the feature that made the body, or checks only the faces the body does not share
+with one an earlier reply found valid (`CompileResult::valid_given`, `exact_geometry_stats`). A
+body with a closed cavity is still checked whole unless its feature already did. `eval_check`
+takes the reply's verdict too, and flat faces with more than 16 simple holes are checked in
+parts. Milliseconds on a plate with 110 to 120 features, medians of three alternating runs:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Add a boss | 211 | 148 |
+| Add a hole | 204 | 129 |
+| Change the last hole | 306 | 197 |
+| `eval_check` | 202 | 21 |
+
 ### Sketches with many holes
 
 An extrude or sweep of several sketch regions used to fuse their solids one by one, so each

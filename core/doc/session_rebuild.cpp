@@ -1539,6 +1539,15 @@ void fill_exact_bounds(const std::vector<TopoDS_Shape>& shapes,
     }, chudware::governor::solver_threads());
 }
 
+bool checked_valid(const CompileResult& r, const TopoDS_Shape& shape) {
+    if (r.exact_stats.is_null()) return false;
+    const json& bad = r.exact_stats.at("invalid_bodies");
+    for (std::size_t i = 0; i < r.shapes.size(); ++i)
+        if (r.shapes[i].IsSame(shape))
+            return std::find(bad.begin(), bad.end(), static_cast<int>(i)) == bad.end();
+    return false;
+}
+
 // B-rep-exact stats of a compile's surviving shapes, memoized on the result. `basis` names
 // the method so a consumer never mixes it with the triangulated `volume`. Solids contribute
 // volume; surface bodies (open shells) only faces and bbox. The bbox is the exact one
@@ -1580,6 +1589,35 @@ const json& exact_geometry_stats(const CompileResult& r,
             checked[previous->shapes[j].TShape().get()].push_back({&previous->shapes[j], valid, bounds});
         }
     }
+    // Whether a new body is certainly valid without checking all of it: its feature checked what
+    // changed, or only the faces it does not share with an earlier valid body need a check.
+    std::vector<const TopoDS_Shape*> valid_earlier;
+    NCollection_DataMap<TopoDS_Shape, std::size_t, TopTools_ShapeMapHasher> earlier_faces;
+    const auto surely_valid = [&](const TopoDS_Shape& shape) {
+        if (const TopoDS_Shape* base = r.valid_given.Seek(shape)) {
+            if (base->IsNull()) return true;
+            const Checked* known = find_checked(*base);
+            if (known && known->valid) return true;
+        }
+        // A cavity's place in a changed solid is only checked with the whole solid.
+        for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next())
+            if (solid.Current().NbChildren() != 1) return false;
+        if (valid_earlier.empty())
+            for (const auto& [tshape, bodies] : checked)
+                for (const Checked& c : bodies) {
+                    if (!c.valid) continue;
+                    for (TopExp_Explorer face(*c.shape, TopAbs_FACE); face.More(); face.Next())
+                        earlier_faces.Bind(face.Current(), valid_earlier.size());
+                    valid_earlier.push_back(c.shape);
+                }
+        std::map<std::size_t, int> shared;
+        for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next())
+            if (const std::size_t* body = earlier_faces.Seek(face.Current())) ++shared[*body];
+        if (shared.empty()) return false;
+        const auto closest = std::max_element(shared.begin(), shared.end(),
+            [](const auto& a, const auto& b) { return a.second < b.second; });
+        return ::geom::valid_except_shared_faces(shape, *valid_earlier[closest->first]);
+    };
     Bnd_Box box;
     r.exact_body_bounds.resize(r.shapes.size());
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
@@ -1599,7 +1637,7 @@ const json& exact_geometry_stats(const CompileResult& r,
         bool valid = true;
         if (const Checked* before = find_checked(shape)) {
             valid = before->valid;
-        } else {
+        } else if (!surely_valid(shape)) {
             try {
                 valid = ::geom::brep_valid(shape);
             } catch (const Standard_Failure&) {

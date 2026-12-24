@@ -1756,6 +1756,20 @@ TEST_CASE("the ops reply flags a BRepCheck-invalid body in exact.invalid_bodies"
     CHECK(reply.at("exact").at("solid_count").get<int>() == 2);  // box + folded prism
     CHECK(index < 2);
 
+    // A boss away from the crossing brings only sound faces, but the body it joins stays bad,
+    // whether the boss is new or edited.
+    const json grown = p.apply(json::array({{{"op", "add_feature"}, {"feature", {{"type", "box"},
+        {"params", {{"length", 10.0}, {"width", 6.0}, {"height", 4.0}, {"mode", "boss"},
+                    {"centered", false}, {"at", {135.0, 6.0, 3.0}}}}}}}}));
+    REQUIRE(grown.at("rebuild").at("ok").get<bool>());
+    CHECK(grown.at("exact").at("solid_count").get<int>() == 2);
+    CHECK(grown.at("exact").at("invalid_bodies").size() == 1);
+    const std::string boss = grown.at("id_map").at("$0").get<std::string>();
+    const json longer = p.apply(json::array({{{"op", "edit_feature"}, {"id", boss},
+                                              {"params", {{"length", 12.0}}}}}));
+    CHECK(longer.at("exact").at("invalid_bodies").size() == 1);
+    p.apply(json::array({{{"op", "delete_feature"}, {"id", boss}}}));
+
     // Removing the offender clears the flag (the pass is per compile result, not sticky).
     const json cleared = p.apply(json::array({{{"op", "delete_feature"},
         {"id", reply.at("id_map").at("$0").get<std::string>()}}}));

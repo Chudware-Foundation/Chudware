@@ -274,6 +274,7 @@ private:
     // A volume belongs to its shape, so any earlier compile can supply it.
     VolumeMemo volumes;
     TopTools_MapOfShape valid_bodies;  // known to pass BRepCheck, see geom::unify_same_domain
+    NCollection_DataMap<TopoDS_Shape, TopoDS_Shape> valid_given;  // see CompileResult::valid_given
 
     struct BodyTargets {
         std::vector<std::string> ids;

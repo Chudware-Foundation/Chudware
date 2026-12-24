@@ -668,6 +668,10 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
         // faces the result shares with it need no second look.
         if (sane && !valid_bodies.Contains(out)) {
             const bool fresh_ok = ::geom::valid_except_shared_faces(out, target);
+            if (fresh_ok) {
+                const TopoDS_Shape* base = valid_given.Seek(target);
+                valid_given.Bind(out, base ? TopoDS_Shape(*base) : target);
+            }
             if ((fresh_ok && valid_bodies.Contains(target)) ||
                 (!fresh_ok && BRepCheck_Analyzer(out).IsValid()))
                 valid_bodies.Add(out);

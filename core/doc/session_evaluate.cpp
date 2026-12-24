@@ -194,8 +194,9 @@ json doc_eval_check(const std::string& doc_id, int body_id) {
 
     // BRepCheck: walk the analyzer result tree, emit one "brep_check" error per non-OK
     // sub-result status (mirrors _collect_brep_issues).
-    BRepCheck_Analyzer analyzer(shape);
-    if (!analyzer.IsValid()) {
+    const bool valid = (s.compiled && checked_valid(*s.compiled, shape)) || ::geom::brep_valid(shape);
+    if (!valid) {
+        const BRepCheck_Analyzer analyzer(shape);
         try {
             const Handle(BRepCheck_Result)& res = analyzer.Result(shape);
             if (!res.IsNull()) {

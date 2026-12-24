@@ -515,6 +515,8 @@ std::string publish_doc_aicm(const std::string& doc_id, long revision,
                              const uint8_t* data, std::size_t size);
 void fill_exact_bounds(const std::vector<TopoDS_Shape>& shapes,
                        std::vector<Bnd_Box>& boxes, int body_id = 0);
+// Whether a reply already ran BRepCheck on this body of `r` and found it valid.
+bool checked_valid(const CompileResult& r, const TopoDS_Shape& shape);
 const json& exact_geometry_stats(const CompileResult& r,
                                  std::initializer_list<const CompileResult*> earlier = {});
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,

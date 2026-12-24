@@ -2515,9 +2515,12 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         }
     }
     progress.tessellating(0, {});
-    for (const TopoDS_Shape& shape : result.shapes)
-        if (!shape.IsNull())
-            if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
+    for (const TopoDS_Shape& shape : result.shapes) {
+        if (shape.IsNull()) continue;
+        if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
+        if (valid_bodies.Contains(shape)) result.valid_given.Bind(shape, TopoDS_Shape());
+        else if (const TopoDS_Shape* base = valid_given.Seek(shape)) result.valid_given.Bind(shape, *base);
+    }
     if (bc) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent

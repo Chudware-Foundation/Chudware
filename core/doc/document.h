@@ -137,6 +137,9 @@ struct CompileResult {
     // (keyed by shape, so later edits to `shapes` cannot misalign them). The reply's
     // exact_geometry_stats used to integrate the same final body a second time.
     NCollection_DataMap<TopoDS_Shape, double> known_volumes;
+    // Entries of `shapes` a feature already ran BRepCheck on where they differ from an earlier
+    // body: they are valid if that body is. A null body means valid outright.
+    NCollection_DataMap<TopoDS_Shape, TopoDS_Shape> valid_given;
     // Owner (solid id: a feature id, or "<fid>#k" for a split piece) per 1-based TopExp
     // face/edge index of shapes[i]. Filled only by a `with_owners` compile (the
     // geometry-only component path, which has no owner_map) — assembly pick resolution.
