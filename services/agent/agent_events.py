@@ -464,7 +464,8 @@ _SCRATCH_PREFIX = "chudware_mcp_"
 
 
 def _is_internal_scratch(path: str) -> bool:
-    """True for internal scratch paths (cad_common._tmp tempfiles).
+    """True for internal scratch paths: cad_common._tmp tempfiles and trial parts in the
+    agent's scratch workspace.
 
     The primary signal is the ``chudware_mcp_`` basename prefix — a scratch file
     is suppressed wherever it lives. Location alone is NEVER enough: a file the
@@ -476,8 +477,11 @@ def _is_internal_scratch(path: str) -> bool:
     if base.startswith(_SCRATCH_PREFIX):
         return True
     try:
+        from services import paths  # noqa: PLC0415
         tmp = os.path.realpath(tempfile.gettempdir())
         real = os.path.realpath(path)
+        if real.startswith(os.path.realpath(paths.scratch_workspace()) + os.sep):
+            return True
     except Exception:  # noqa: BLE001
         return False
     return (real.startswith(tmp + os.sep)

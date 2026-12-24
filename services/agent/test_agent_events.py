@@ -365,6 +365,14 @@ def test_agent_turn_run_id_without_sink_persists_to_journal(tmp_path, monkeypatc
     assert tool_calls[0]["run_id"] == "m20_headless"
 
 
+def test_derive_artifacts_leaves_out_trial_parts(monkeypatch, tmp_path):
+    from services import paths
+    monkeypatch.setattr(paths, "scratch_workspace", lambda: tmp_path / "scratch")
+    trial = str(tmp_path / "scratch" / "s1.step+")
+    kept = str(tmp_path / "scratch_block.step+")
+    assert [a["path"] for a in ae.derive_artifacts({"path": trial, "step_path": kept})] == [kept]
+
+
 def test_derive_artifacts_suppresses_internal_scratch(tmp_path):
     """cad_common._tmp() scratch files (chudware_mcp_*) must never surface in the
     GUI Artifacts panel, while real export deliverables survive."""

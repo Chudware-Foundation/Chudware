@@ -778,7 +778,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Resumes an open part by name or unique file stem. Check duplicates and use the returned "
             "doc_id for add_features. Edit the existing design in place. A version suffix creates a new "
-            "design. Only use fresh=True to force a separate numbered document."
+            "design. Only use fresh=True to force a separate numbered document. "
+            "scratch=True for every trial, probe or test part the user did not ask for: it "
+            "stays out of the project folder; close_part deletes it."
         ),
     },
     "preflight_ops": {

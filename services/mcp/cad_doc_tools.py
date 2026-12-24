@@ -80,8 +80,12 @@ from .cad_common import (
     normalize_geom_query,
     note_harness_saved_path,
     forget_minted_scratch_file,
+    mark_scratch_doc,
+    note_explicit_save,
     note_new_part_doc,
     remove_minted_scratch_file,
+    scratch_workspace_dir,
+    throwaway_name_hint,
     placement_warnings,
     rollback_hidden_features,
     pose_to_transform16,
@@ -3389,7 +3393,7 @@ def _slug(word: Any) -> str:
 
 
 # The keys a leading {"op":"new_part"} in add_features understands.
-_NEW_PART_OP_KEYS = frozenset({"op", "type", "name", "part", "fresh"})
+_NEW_PART_OP_KEYS = frozenset({"op", "type", "name", "part", "fresh", "scratch"})
 
 
 def _is_new_part_op(op: Any) -> bool:
@@ -8938,7 +8942,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         return closed
 
     @mcp.tool()
-    def new_part(name: str = "part", *, fresh: bool = False) -> str:
+    def new_part(name: str = "part", *, fresh: bool = False, scratch: bool = False) -> str:
         """Create an editable part document named `name` and make it current.
 
         A part of that name that is ALREADY OPEN is RESUMED, never duplicated — and that
@@ -8982,6 +8986,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             `requested_name` the one asked for. A file name is free: save_part(path=...).
             The same applies to {"op":"new_part","name":...,"fresh":true} in add_features.
 
+        `scratch=True` makes a TRIAL part: a test cut, a probe, a variant for a study, a
+        reproduction of a failure. Use it for every part the user did not ask for. It is
+        always a new document (as fresh=True), is saved in the reply's `scratch_dir` and never
+        in the project folder, and is not listed as a result. close_part deletes it, and a
+        file left behind goes after a week. Exports of it land there too when no path is
+        given. To keep one, save_part(path="<project path>.step+"): it is an ordinary part from
+        then on. In add_features: {"op":"new_part","name":...,"scratch":true}.
+
         A resumed part that already carries geometry says so in `feature_count` and `note`:
         build ON what is there. Ignoring that and placing the next body at the origin is what
         produces "boss added no material (it is buried inside the body)".
@@ -9001,6 +9013,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         try:
             # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
             # and a different name than any open document is a request for a new one.
+            fresh = fresh or scratch  # a trial never continues a part the user has open
             earlier = None
             if not fresh:
                 # The PATH-STEM resume still needs the doc list: the engine keys documents
@@ -9068,6 +9081,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # An empty part gets no project file yet (persisted:false, persistence_note):
             # the first add_features that gives it content writes <project>/<name>.step+.
             note_new_part_doc(did)
+            if scratch:
+                mark_scratch_doc(did, autosave=True)
+                out.update(scratch=True, scratch_dir=scratch_workspace_dir())
+            elif hint := throwaway_name_hint(name):
+                out["note"] = f'{out["note"]}; {hint}' if out.get("note") else hint
             persist_result(did, out, actual)
             if (out.get("persist_error") or {}).get("code") == "no_project_save_dir":
                 # Expected without a configured project folder, not a failure: one short
@@ -9378,11 +9396,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             while ops and _is_new_part_op(ops[0]):
                 head = ops.pop(0)
                 unknown = sorted(set(head) - _NEW_PART_OP_KEYS)
-                if unknown or not isinstance(head.get("fresh", False), bool):
+                scratch = head.get("scratch", False)
+                bad = unknown or [f"{key}={head[key]!r}" for key in ("fresh", "scratch")
+                                  if not isinstance(head.get(key, False), bool)]
+                if bad:
                     raise ValueError(
-                        f"add_features: the leading new_part op takes only name and fresh "
+                        f"add_features: the leading new_part op takes only name, fresh "
                         f"(true = a NEW document even when one of that name is open, as "
-                        f"new_part(fresh=True)); got {unknown or ['fresh=' + repr(head.get('fresh'))]}. "
+                        f"new_part(fresh=True)) and scratch (true = a trial part kept out of "
+                        f"the project, as new_part(scratch=True)); got {bad}. "
                         "Nothing was created or changed.")
                 if head.get("op") is None:
                     interpreted.append(
@@ -9397,7 +9419,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # Let doc_new decide atomically. A name lookup before the call would
                 # race another client creating the same part.
                 head_name = head.get("name") or head.get("part") or "part"
-                fresh = head.get("fresh", False)
+                fresh = head.get("fresh", False) or scratch
                 # A different name is a new document, as for the tool; point out an
                 # open earlier version of the same design in case a revision was meant.
                 earlier = (None if fresh else _pick_best_doc(
@@ -9417,6 +9439,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                   '"fresh":true on new_part.')})
                 if minted:
                     note_new_part_doc(created)
+                    if scratch:
+                        mark_scratch_doc(created, autosave=True)
+                    elif hint := throwaway_name_hint(head_name):
+                        interpreted.append(hint)
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
                 if fresh and (r.get("name") or head_name) != head_name:
@@ -10654,7 +10680,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
-        unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
+        unsaved edits. A scratch document (new_part/new_assembly(scratch=True) or
+        import_part(copy=True)) is always discarded.
 
         discard=True also deletes the .step+ file new_part created and auto-saved for this
         document in the project folder, listed in removed_files, when the document really
@@ -10923,9 +10950,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         path : where to write. Omitting it saves an established native file in place;
                a detached native import receives an unused project filename, even after
-               authored edits. Other new docs use CHUDWARE_PROJECT_SAVE_DIR and the
-               document name; without a project or bound native file, an explicit
-               save falls back to a temp .step+.
+               authored edits. A scratch document goes to the scratch folder. Other new
+               docs use CHUDWARE_PROJECT_SAVE_DIR and the document name; without a project
+               or bound native file, an explicit save falls back to a temp .step+.
                A ".step+" extension is added when absent; another CAD extension is REPLACED,
                so save_part("bracket.step") writes "bracket.step+", never
                "bracket.step.step+". Returns the written path and bytes, plus a note when
@@ -11063,7 +11090,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             retired = None
             if ok:
                 _note_session_saved(d, written)
-                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
+                note_explicit_save(d, written)
                 if path:
                     # An explicit destination supersedes a copy the harness placed itself —
                     # only the file THIS doc lived in until now (doc ids are reused across

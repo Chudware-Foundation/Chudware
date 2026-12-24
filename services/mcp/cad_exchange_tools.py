@@ -12,6 +12,7 @@ from services.agent.request_context import root_value
 
 from .cad_common import (
     CoreError,
+    forget_scratch_doc,
     mark_scratch_doc,
     open_drawings,
     _CUR,
@@ -22,7 +23,7 @@ from .cad_common import (
     _dumps,
     _err,
     _note_session_saved,
-    forget_minted_scratch_file,
+    note_explicit_save,
     _part_has_mesh_references,
     _publish_current,
     _solve_sync_or_handoff,
@@ -686,7 +687,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                     return _dumps(r)
                 written = r.get("path", out)
                 _note_session_saved(d, written)
-                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
+                note_explicit_save(d, written)
                 res = {"ok": os.path.exists(written), "format": "step+",
                        "native": True, "doc_id": d, "path": written,
                        "exists": os.path.exists(written)}
@@ -1105,6 +1106,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 if new_id:
                     if copy:
                         mark_scratch_doc(new_id)
+                    elif not r.get("reused"):
+                        forget_scratch_doc(new_id)
                     _CUR["doc_id"] = new_id
                     _publish_current(new_id)
                 # Drawings saved inside the .step+ open as their own dwg-cpp… sessions

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import sys
 from pathlib import Path
 from threading import Barrier
@@ -992,6 +993,129 @@ def test_scratch_copy_never_lands_in_the_workspace(engine, monkeypatch, tmp_path
         assert r["persisted"] is True and r["saved_path"] == str(kept)
     finally:
         C.forget_scratch_doc(_DOC)
+
+
+@pytest.fixture()
+def scratch_dir(monkeypatch, tmp_path):
+    from services import paths
+    directory = tmp_path / "appdata" / "scratch"
+    monkeypatch.setattr(paths, "scratch_workspace", lambda: directory)
+    yield directory
+    C.forget_scratch_doc(_DOC)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_trial_part_stays_out_of_the_project(engine, monkeypatch, tmp_path, scratch_dir, batch):
+    """Live 2026-12-23: new_part(name="SCRATCH_s1", fresh=True) was the only way to make a
+    trial part, and ten of them were left in the root of the user's repository."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(project))
+    if batch:
+        made = json.loads(_tool("add_features")(ops=[
+            {"op": "new_part", "name": "s1", "scratch": True},
+            {"op": "add_feature", "feature": {"type": "box", "name": "Block",
+                                              "params": {"length": 4, "width": 3,
+                                                         "height": 2}}}]))
+    else:
+        r = json.loads(_tool("new_part")(name="s1", scratch=True))
+        assert r["scratch"] is True and r["scratch_dir"] == str(scratch_dir), r
+        assert r["persisted"] is False and not list(scratch_dir.iterdir())
+        made = _add_box()
+    minted = scratch_dir / "s1.step+"
+    assert made["persisted"] is True and made["scratch"] is True, made
+    assert made["saved_path"] == str(minted) and minted.is_file()
+
+    exported = json.loads(_tool("export_part")(fmt="step", doc_id=_DOC))
+    assert Path(exported["path"]).parent == scratch_dir
+    monkeypatch.setattr(C, "_needs_project_save", lambda entry: True)
+    C.note_touched_doc(_DOC)
+    flushed = C.save_touched_docs()
+    assert not flushed["saved"] and not flushed["errors"], flushed
+    assert not list(project.iterdir())
+
+    closed = json.loads(_tool("close_part")(doc_id=_DOC))
+    assert closed["discarded"] is True and closed["removed_files"] == [str(minted)], closed
+    assert not C.is_scratch_doc(_DOC)
+
+
+def test_trial_part_never_resumes_an_open_part(engine, monkeypatch, tmp_path, scratch_dir):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    asked = []
+    original_call = engine.call
+
+    def record(method, params=None):
+        if method == "doc_new":
+            asked.append(params)
+        return original_call(method, params)
+
+    monkeypatch.setattr(C.cb, "call", record)
+    _tool("new_part")(name="bracket", scratch=True)
+    _tool("new_assembly")(name="fit", scratch=True)
+    assert C.is_scratch_doc(_DOC)
+    _tool("add_features")(ops=[{"op": "new_part", "name": "bracket", "scratch": True}])
+    assert [p["resume_if_open"] for p in asked] == [False, False, False]
+
+
+def test_saving_a_trial_part_into_the_project_keeps_it(engine, monkeypatch, tmp_path,
+                                                       scratch_dir):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(project))
+    _tool("new_part")(name="s1", scratch=True)
+    minted = Path(_add_box()["saved_path"])
+    # A save without a path keeps it a trial, with a file an assembly can place.
+    assert json.loads(_tool("save_part")(doc_id=_DOC))["path"] == str(minted)
+    assert C.is_scratch_doc(_DOC)
+
+    kept = project / "bracket.step+"
+    saved = json.loads(_tool("save_part")(doc_id=_DOC, path=str(kept)))
+    assert saved["ok"] is True and not C.is_scratch_doc(_DOC)
+    assert _add_box("Block2")["saved_path"] == str(kept)
+    closed = json.loads(_tool("close_part")(doc_id=_DOC))
+    assert closed["ok"] is True and "discarded" not in closed and kept.is_file()
+
+
+def test_trial_part_saved_by_the_app_is_an_ordinary_part(engine, monkeypatch, tmp_path,
+                                                         scratch_dir):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    _tool("new_part")(name="s1", scratch=True)
+    _add_box()
+    engine.paths[_DOC] = str(tmp_path / "from_app.step+")
+    r = _add_box("Block2")
+    assert r["saved_path"] == str(tmp_path / "from_app.step+") and "scratch" not in r
+    assert not C.is_scratch_doc(_DOC)
+
+
+@pytest.mark.parametrize("maker", ["new_part", "new_assembly", "add_features"])
+def test_a_reissued_id_is_not_a_trial_any_more(engine, monkeypatch, tmp_path, scratch_dir,
+                                               maker):
+    C.mark_scratch_doc(_DOC, autosave=True)
+    if maker == "add_features":
+        _tool(maker)(ops=[{"op": "new_part", "name": "bracket"}])
+    else:
+        _tool(maker)(name="bracket")
+    assert not C.is_scratch_doc(_DOC)
+
+
+def test_scratch_workspace_drops_only_old_files(scratch_dir):
+    scratch_dir.mkdir(parents=True)
+    old, new, folder = (scratch_dir / n for n in ("old.step+", "new.step+", "folder"))
+    old.write_text("x")
+    new.write_text("x")
+    folder.mkdir()
+    for path in (old, folder):
+        os.utime(path, (1, 1))
+    C.mark_scratch_doc(_DOC, autosave=True)
+    assert sorted(p.name for p in scratch_dir.iterdir()) == ["folder", "new.step+"]
+
+
+@pytest.mark.parametrize("name,hinted", [("SCRATCH_eye_fea", True), ("tmp_probe", True),
+                                         ("scratcher_handle", False), ("bracket", False)])
+def test_a_part_named_like_a_trial_is_pointed_to_scratch(engine, monkeypatch, tmp_path,
+                                                         name, hinted):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    assert ("scratch=True" in _new_part(name).get("note", "")) is hinted
 
 
 def test_discard_removes_the_file_new_part_auto_saved(engine, monkeypatch, tmp_path):
