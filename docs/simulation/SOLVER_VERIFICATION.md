@@ -752,15 +752,15 @@ To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` f
 
 The peak stress at a sharp inward corner has no finite value (A8), however exact the mesh is. The angle of
 the corner alone sets how fast it rises (Williams 1952): 37.1 % for each halving of the elements at a right
-angle. An L bracket with 10 mm legs, held at one end and pulled at the other:
+angle. An L bracket with 10 mm walls, held at one end and bent open at the other:
 
 | Elements | Peak at the inner edge | Rise | Peak in the rest of the part |
 |---|---|---|---|
-| 4 mm | 132.6 MPa | | 109.7 MPa |
-| 2 mm | 178.4 MPa | 35 % | 111.6 MPa |
-| 1 mm | 230.6 MPa | 29 % | 109.8 MPa |
+| 4 mm | 130.6 MPa | | 110.3 MPa |
+| 2 mm | 179.1 MPa | 37 % | 114.6 MPa |
+| 1 mm | 221.2 MPa | 24 % | 114.2 MPa |
 
-With a 4 mm radius in the corner the peak settles, at 156.3 and then 159.9 MPa.
+With a 4 mm radius in the corner the peak settles, at 157.3 and then 159.0 MPa.
 
 So a static or fatigue result whose peak lies at such an edge says so. It keeps the number, marks it, and
 gives the peak and the safety factor for the rest of the part beside it. The rest leaves out the elements
