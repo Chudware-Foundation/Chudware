@@ -1110,7 +1110,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                         forget_scratch_doc(new_id)
                     _CUR["doc_id"] = new_id
                     _publish_current(new_id)
-                # Drawings saved inside the .step+ open as their own dwg-cpp… sessions
+                # Drawings saved inside the .step+ open as their own dwg-… sessions
                 # drawn from THIS doc; name them so they are never confused with the
                 # drawings of another open copy of the same file.
                 drawings = open_drawings(new_id) if new_id else None

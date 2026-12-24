@@ -3151,7 +3151,7 @@ def test_place_sim_params_magnitude_rejected_informatively(tools: dict) -> None:
 
 # ------------------------------------------- wire endpoint-name dialect (a/b), 2026-07-29
 # Measured live (claude-sonnet-4-5, ecad turn):
-#   ecad_wire(ref_a="U1", pin_a="3", ref_b="C1", pin_b="1", doc_id="ecadcpp0000000b")
+#   ecad_wire(ref_a="U1", pin_a="3", ref_b="C1", pin_b="1", doc_id="ecad-power")
 #   -> unknown_argument for ALL FOUR names; the whole wiring turn connected nothing.
 # a is the FIRST endpoint (from_*), b the SECOND (to_*). These tests read the resulting NET
 # back so a crossed mapping is visible in engine state, not just in the reply text.

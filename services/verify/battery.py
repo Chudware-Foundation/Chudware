@@ -1636,7 +1636,7 @@ def verify(doc_id: Optional[str], checks: list[str], **kwargs) -> dict:
     skipped: list[str] = []
     check_results: dict[str, dict] = {}
     informational: dict[str, dict] = {}
-    is_circuit = str(doc_id or "").startswith("ecadcpp")
+    is_circuit = str(doc_id or "").startswith("ecad-")
     study_only = (_study_only_kinds(doc_id)
                   if not is_circuit and _SOLID_CHECKS.intersection(checks) else [])
 

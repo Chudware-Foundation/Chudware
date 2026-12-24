@@ -2490,7 +2490,7 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
             r.doc = true;
             r.cls = artiDocClass(t);
             // displayTitle() is the one label that refuses to hand back an opaque
-            // "doc-cpp…" id (doc_tabs.cpp:95); the old t.title fallback chain ended on
+            // engine id (doc_tabs.cpp); the old t.title fallback chain ended on
             // t.docId, so a part the agent opened listed itself as its engine id.
             r.label = t.displayTitle();
             if (r.label.empty()) r.label = r.cls.what;

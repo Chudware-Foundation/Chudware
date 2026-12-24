@@ -36,7 +36,7 @@ nlohmann::json export2d_drawing(const nlohmann::json& doc, const nlohmann::json&
                                 const std::string& fmt);
 
 // export_drawing: STATEFUL — pool every sheet of an OPEN drawing session (`doc_id` is a
-// dwg-cpp id) via pool_drawing_sheet (frame, views, view decorations, annotations,
+// drawing id) via pool_drawing_sheet (frame, views, view decorations, annotations,
 // tables) and write `fmt`: "pdf" one page per sheet, "svg" one file per sheet
 // (<stem>_<sheet>.svg when several), "dxf"/"dwg" sheets laid left-to-right on ISO layers
 // (VISIBLE, HIDDEN, CENTER, DIMENSIONS, HATCH, BORDER, TABLES). Returns {path, paths,
@@ -50,7 +50,7 @@ nlohmann::json export_drawing_selected(const std::string& doc_id, const std::str
                                        const std::string& fmt, const nlohmann::json& sheet);
 
 // export_flat_dxf: STATEFUL — the active sheet-metal PART's flat pattern (`doc_id` is a
-// doc-cpp part id) written with the blank OUTLINE, BEND lines, and CUTS holes on SEPARATE
+// part id) written with the blank OUTLINE, BEND lines, and CUTS holes on SEPARATE
 // layers (the key sheet-metal requirement). Derives the 2D blank from the compiled flat
 // solid. BEND holds one centre line per bend; round holes are true circles. Returns {path,
 // format, bend_lines, bends, units, viewed_from, outline_points, flat_area, entities}. Port of

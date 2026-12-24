@@ -678,8 +678,8 @@ def _document_version(row: dict | None) -> tuple | None:
 
 # doc_id -> {"name", "start", "peak"}: the name this process last knew the document by, the
 # daemon_start_id it was seen under, and the most content (features + components) it has
-# been seen to carry. hostd numbers doc ids per daemon run, so after a restart
-# "doc-cpp00000002" can name a different part (HERC audit: FRAME-100, then an FEA doc,
+# been seen to carry. An id is unique only within a daemon run, so after a
+# restart it can name a different part (HERC audit: FRAME-100, then an FEA doc,
 # then the chassis assembly). A mutation that would land on a re-issued id is refused.
 _DOC_IDENTITY: dict[str, dict] = {}
 _DOC_IDENTITY_LOCK = threading.Lock()

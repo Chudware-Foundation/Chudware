@@ -291,12 +291,8 @@ bool        activityIsGuardRefusal(const ActivityItem& a);
 // (chat_log's per-message PushID) so its scroll anchors resolve to the timeline's own rows.
 void        drawTurnReceipt(AppState& st, ChatMsg& m);
 // Doc-id + atlas-glyph fold for agent-authored text, gated on ui::chatHumanizeDocIds().
-// `jsonBody` additionally strips the resolved-id parenthetical (tool-row args blobs).
-// Idempotent, with a no-allocation fast path.
-std::string sanitizeAgentText(AppState& st, const std::string& s, bool jsonBody = false);
-// Same, in place, with an allocation-free pre-scan (ui::agentTextMayChange). Prefer this
-// anywhere the string is re-sanitized every frame.
-void        sanitizeAgentTextInPlace(AppState& st, std::string& s, bool jsonBody = false);
+// Idempotent. Pre-scan with ui::agentTextMayChange where a string is sanitized every frame.
+std::string sanitizeAgentText(AppState& st, const std::string& s);
 // A turn renders as ONE ordered column: the model's prose is a row in the timeline, drawn where
 // it arrived, not a card appended after everything else. These let chat_log tell what the
 // timeline already showed so nothing prints twice.

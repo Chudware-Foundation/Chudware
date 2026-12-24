@@ -5,9 +5,9 @@
 //
 // Two live defects from one session, same boundary:
 //
-//  1. Opaque doc ids. The user opened a part off disk and asked the agent to pocket it; the
+//  1. Engine doc ids. The user opened a part off disk and asked the agent to pocket it; the
 //     tool-call card rendered the raw arguments —
-//         {"doc_id": "doc-cpp00000039", "ops": [...]}
+//         {"doc_id": "doc-mouthpiece", "ops": [...]}
 //     — so the part's NAME was replaced, on screen, by an engine id. The doc-tab strip already
 //     solved this (AppState::DocTab::displayTitle()); chat never did.  -> substituteDocIds
 //
@@ -31,25 +31,16 @@ namespace ui {
 
 // ---- 1. opaque engine doc ids -------------------------------------------------------------
 
-// Rewrite every opaque engine doc id in *text* using *resolve*, which returns the human label for
-// an id or an empty string when it has none.
+// Replace every engine doc id in *text* with what the user calls the part, using *resolve*, which
+// returns the label of an open document or an empty string.
 //
-// An id is "doc-cpp" or "doc_cpp" followed by one or more hex digits, matched as a WHOLE token:
-// "mydoc-cpp1" and "doc-cpp00000039x" are left alone (a longer identifier that merely contains
-// the shape is not a doc id).
+// An id is "doc-" and the part's name in lower-case words ("doc-camera-eye"), matched as a WHOLE
+// token. An id with no open document stays: it reads as the name already. Transcripts of earlier
+// versions hold numbered ids ("doc-cpp00000039"); one that nothing answers to any more becomes
+// "a closed part". `Mouthpiece (doc-mouthpiece)` becomes `Mouthpiece`.
 //
-// Rendered form: `Mouthpiece (doc-cpp00000039)` — the name first, the id kept in parentheses.
-// The SAME form is used in prose and inside a JSON string value. Deliberate: the args blob on a
-// tool-call card is display-only (nothing re-parses it), the user's complaint is that the name is
-// missing rather than that the id is present, and support/log correlation still needs the id.
-// Parentheses need no JSON escaping, so the surrounding quoting stays intact either way.
-//
-// Unknown ids (resolve -> "") are left exactly as they are: a name we do not have must never
-// become filler like "a document" inside a JSON blob.
-//
-// Idempotent: an id already rendered as `Name (id)` is not rewritten again.
-//
-// No-op fast path: when *text* contains no match it is returned unchanged, with no scratch buffer.
+// The ids never reach the user, in prose or in the arguments shown on a tool card (display only,
+// nothing parses them). Settings can turn this off to see what the model sent. Idempotent.
 std::string substituteDocIds(const std::string& text,
                              const std::function<std::string(const std::string&)>& resolve);
 
@@ -77,9 +68,9 @@ bool atlasCovers(unsigned cp);
 
 // ---- 3. skip-work predicate ---------------------------------------------------------------
 
-// True only for malformed UTF-8, codepoints missing from the atlas, or whole-token engine doc
-// ids not already rendered as "Name (doc-cppNN)". Allocation-free; covered non-ASCII text is
-// left alone rather than copied through both sanitizers on every draw.
+// True for malformed UTF-8, a codepoint missing from the atlas, or a possible engine doc id.
+// Allocation-free; other text is left alone rather than copied through both sanitizers on every
+// draw.
 bool agentTextMayChange(const std::string& text);
 
 }  // namespace ui

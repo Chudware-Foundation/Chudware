@@ -98,7 +98,7 @@ def test_live_preview_events_no_handoff_files(scratch_daemon):
     # Agent builds a part.
     r = mcp.call("doc_new", {"name": "LivePreviewPart"})
     doc = r["doc_id"]
-    assert doc.startswith("doc-cpp")
+    assert doc.startswith("doc-")
 
     opened = _wait_events(gui, "doc.opened")
     assert opened and opened[0]["data"]["doc_id"] == doc

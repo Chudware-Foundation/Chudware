@@ -4696,7 +4696,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                 bool human = ui::chatHumanizeDocIds();
                 if (sessionFlag("h_humanize", "Humanize document ids", &human))
                     ui::setChatHumanizeDocIds(human);
-                helpMarker("Replace engine ids like doc-cpp0000001f with the part's name "
+                helpMarker("Show the part's name instead of its internal id "
                            "in agent text. Turn off to see exactly what the model sent.");
             }
             ImGui::EndTable();

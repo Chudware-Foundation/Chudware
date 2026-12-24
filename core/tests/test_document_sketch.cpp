@@ -2235,3 +2235,17 @@ TEST_CASE("a read-only file's build state is refused before it is written") {
     CHECK(elapsed < std::chrono::milliseconds(1500));
 }
 #endif
+
+TEST_CASE("a document's id is made from its name and never given out twice") {
+    using namespace chudware::doc;
+    const auto id_of = [](const std::string& name) {
+        const std::string id = doc_new("part", name).at("doc_id");
+        CHECK(doc_close(id));
+        return id;
+    };
+    CHECK(id_of("Id Test: Camera Eye") == "doc-id-test-camera-eye");
+    CHECK(id_of("Id Test: Camera Eye") == "doc-id-test-camera-eye-2");
+    CHECK(id_of("Id_Test  camera/EYE") == "doc-id-test-camera-eye-3");
+    CHECK(id_of("\xE9\x83\xA8\xE5\x93\x81").rfind("doc-untitled", 0) == 0);
+    CHECK(id_of(std::string(200, 'x')) == "doc-" + std::string(40, 'x'));
+}

@@ -1682,7 +1682,7 @@ def resolve_mission_doc_id(
     # Prefer cpp engine docs; break ties by score then stable id.
     def _key(item: tuple[str, int]) -> tuple:
         did, sc = item
-        cpp = 1 if (did.startswith("doc-cpp") or did.startswith("doc_")) else 0
+        cpp = 1 if did.startswith(("doc-", "doc_")) else 0
         return (sc, cpp, did)
 
     best = max(ranked.items(), key=_key)
@@ -1740,7 +1740,7 @@ def _check_tools(check: dict) -> list[str]:
 
 
 # Tools that must NOT receive a mechanical CAD doc_id (mega-11 AC5 live:
-# ecad_simulate failed with "no open ECAD document 'doc-cpp…'").
+# ecad_simulate failed with "no open ECAD document 'doc-…'").
 _NON_CAD_DOC_TOOLS = frozenset({
     "ecad_run_drc", "ecad_run_erc", "ecad_simulate", "ecad_make_board",
     "ecad_autoroute", "ecad_optimize_traces", "ecad_new_schematic",
@@ -1753,11 +1753,11 @@ _NON_CAD_DOC_TOOLS = frozenset({
 
 
 def _is_mechanical_cad_doc_id(doc_id: str | None) -> bool:
-    """True for engine part docs (doc-cpp… / doc_…) that ECAD tools reject."""
+    """True for engine part docs (doc-… / doc_…) that ECAD tools reject."""
     if not doc_id:
         return False
     s = str(doc_id).strip().lower()
-    return s.startswith("doc-cpp") or s.startswith("doc_")
+    return s.startswith(("doc-", "doc_"))
 
 
 def _resolve_domain_doc_id(tool: str, ledger) -> str | None:
@@ -2221,7 +2221,7 @@ def _prefer_ledger_over_live(tool: str, live: dict, prior: Any) -> bool:
         "error", "detail", "hint", "message", "stderr")).lower()
     domain_miss = any(tok in err for tok in (
         "no open ecad", "no open", "open a schematic", "open a board",
-        "project_id", "unknown project", "not found", "doc-cpp",
+        "project_id", "unknown project", "not found", "no such document",
     ))
     prior_ok = (
         prior_d.get("success") is True

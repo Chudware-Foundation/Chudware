@@ -613,7 +613,7 @@ def _resolve_alias(doc_id: str) -> str:
 # --- doc handle resolution ---------------------------------------------------------------
 # Measured (bench-run ledgers): ~40 tool failures are the agent failing to NAME the document
 # it means — the part's NAME instead of its id ("flanged_bushing_design"), the id with its
-# "doc-" prefix dropped ("cpp00000009"), a whole `new_part(name='flanged_bushing')` call
+# "doc-" prefix dropped ("camera-eye"), a whole `new_part(name='flanged_bushing')` call
 # pasted where a handle belongs, or no doc_id at all with several parts open. The engine
 # knows every open doc's id AND name (doc_list), so resolve a supplied handle against that
 # vocabulary instead of forwarding it and letting the engine answer a bare "no such
@@ -629,12 +629,12 @@ _DOC_KWARG_NAME_RE = re.compile(
 _DOC_QUOTED_RE = re.compile(r"""['"]([^'"]+)['"]""")
 
 # An engine-minted handle from a registry doc_list does NOT enumerate: drawings
-# ("dwg-cpp0000003") and ECAD docs ("ecadcpp000000a") are kept in their own C++ registries,
-# so only "doc-" ids are ours to verify. Matches a <namespace>cpp<hex> handle that is not a
-# part/assembly id — a bare "cpp00000009" (the dropped-prefix typo) deliberately does not.
-_FOREIGN_HANDLE_RE = re.compile(r"^(?!doc-)[a-z]{3,8}-?cpp[0-9a-f]{4,}$", re.I)
-# A part/assembly id as the engine mints it (core/doc/session.cpp new_doc_id), either spelling.
-_ENGINE_DOC_ID_RE = re.compile(r"^doc[-_]cpp[0-9a-f]{1,16}$", re.I)
+# ("dwg-bracket") and ECAD docs ("ecad-power") are kept in their own C++ registries, so
+# only "doc-" ids are ours to verify.
+_FOREIGN_HANDLE_RE = re.compile(r"^(?:dwg|ecad)-[a-z0-9]+(?:-[a-z0-9]+)*$", re.I)
+# A part/assembly id as the engine mints it (core/doc/session.cpp new_doc_id): "doc-camera-eye"
+# for "Camera Eye". Earlier versions numbered them, "doc-cpp0000000b" or "doc_cpp0000000b".
+_ENGINE_DOC_ID_RE = re.compile(r"^doc(?:_cpp[0-9a-f]+|-[a-z0-9]+(?:-[a-z0-9]+)*)$", re.I)
 
 
 class DocRefError(CoreError, ValueError):
@@ -1004,8 +1004,8 @@ def _doc(doc_id: Optional[str]) -> str:
                         "doc_id it returns.")
             raise _doc_error(
                 f"doc_id={raw!r} is source text (a call or an argument expression), not a "
-                'document handle: doc_id takes an open document\'s id ("doc-cpp0000000b") or '
-                "its name.",
+                'document handle: doc_id takes an open document\'s name or '
+                "its id.",
                 docs, code="doc_id_is_source_text", hint=hint)
         if not docs and not _ENGINE_DOC_ID_RE.match(raw):
             raise _doc_error(
@@ -1048,9 +1048,9 @@ def _doc(doc_id: Optional[str]) -> str:
     # process-local behavior.
     live = {e.get("doc_id") for e in docs} if listed else set()
     if listed:
-        # Drop claims on documents that are GONE. Engine doc_ids are a per-daemon counter and
-        # reset when the daemon restarts, so a claim kept past its document's close would
-        # eventually match a PEER's freshly minted "doc-cpp00000001" and hand the adopt below
+        # Drop claims on documents that are GONE. Engine doc_ids are unique only per daemon run,
+        # so a claim kept past its document's close would eventually match a PEER's freshly minted
+        # id after a restart and hand the adopt below
         # exactly the false positive it exists to prevent. Reconciling against what is open
         # keeps the claim set as short-lived as the documents themselves.
         _PROCESS_DOCS.intersection_update(live)
@@ -1669,7 +1669,7 @@ def _write_handoff_control(d: Path, active: Optional[str]) -> bool:
                for did, v in docs.items()]
     # Compound the advertised keys with our session id. The host uses doc_id as its per-tab key;
     # engine doc_ids reset per process, so without this two swarm members would both advertise
-    # "doc-cpp00000001" and the host would fuse their tabs. The agent never reads these back, so an
+    # "doc-bracket" and the host would fuse their tabs. The agent never reads these back, so an
     # opaque compound key is safe. Ops still use the bare engine doc_id (this is display-only).
     cid = lambda did: f"{_SESSION_ID}-{did}"
     frag_entries = [{"doc_id": cid(e["doc_id"]), "step": e["step"],
@@ -1817,7 +1817,7 @@ def _publish_current(doc_id: str, _deferred: bool = False,
         d = _handoff_dir()
         key = _handoff_key(doc_id)
         # Session-prefix the mirror file: engine doc_ids reset per process, so two concurrent MCP
-        # servers both holding doc-cpp00000001 would otherwise write the SAME live-doc-cpp00000001
+        # servers both holding doc-bracket would otherwise write the SAME live-doc-bracket
         # .step+ and clobber each other's mirror. _SESSION_ID makes every process's files disjoint.
         step = d / f"live-{_SESSION_ID}-{key}.step+"
         saved = cb.call("doc_save", {"doc_id": doc_id, "path": str(step), "preserve_path": True})
@@ -2071,9 +2071,9 @@ def _autosave(doc_id: Optional[str], name: Optional[str] = None) -> bool:
                 name = (_doc_row(doc_id) or {}).get("name") or ""
             except Exception:  # noqa: BLE001 — the name is cosmetic; the snapshot still saves
                 pass
-        # Session-prefix the filename: doc_ids are engine-allocated per-process ("doc-cpp0000000N")
-        # and RESET across processes, so two concurrent MCP servers both holding doc-cpp00000001
-        # would otherwise write the SAME mcp_autosave/doc-cpp00000001.step+ and silently clobber
+        # Session-prefix the filename: doc_ids are engine-allocated per-process ("doc-bracket")
+        # and RESET across processes, so two concurrent MCP servers both holding doc-bracket
+        # would otherwise write the SAME mcp_autosave/doc-bracket.step+ and silently clobber
         # each other's real geometry (unrecoverable data loss). The real doc_id is preserved in the
         # sidecar so recovery can still restore the agent's original handle via _DOC_ALIASES.
         stem = f"{_SESSION_ID}-{doc_id}"
@@ -2708,7 +2708,7 @@ def open_drawings(source_doc_id: Optional[str] = None) -> Optional[list]:
     """The open drawing sessions (engine ``drawing_list``), or those drawn from one part.
 
     Drawings live in the engine's own registry, so ``doc_list`` never shows them; this
-    is how a caller tells a part's drawings (``dwg-cpp…``) apart, including the ones a
+    is how a caller tells a part's drawings (``dwg-…``) apart, including the ones a
     reopened ``.step+`` restored under fresh ids. Rows carry doc_id, name, source_doc_id,
     source_state ("live", or "closed" when frozen after its part closed), dirty.
     None when the engine predates ``drawing_list``.
@@ -2783,7 +2783,7 @@ def touched_rollback_warnings(run_id=None) -> list[dict]:
         docs = list(_TOUCHED_DOCS.get(_touch_scope(run_id), {}))
     warnings = []
     for did in docs:
-        if did.startswith(("dwg-", "ecadcpp", "cam")):
+        if did.startswith(("dwg-", "ecad-", "cam")):
             continue  # drawings, circuits and CAM jobs have no feature history to roll back
         try:
             tree = (cb.call("doc_tree", {"doc_id": did}) or {}).get("tree") or {}
@@ -2960,7 +2960,7 @@ def save_touched_docs(run_id=None) -> dict:
                         pass
                 out["warnings"].append({**item, "reason": "drawing_unsaved", "path": path})
             continue
-        if e is None and did.startswith("ecadcpp"):
+        if e is None and did.startswith("ecad-"):
             # Not in doc_list either. Every circuit edit writes its KiCad file, so it is only
             # unsaved when that write failed.
             try:

@@ -54,7 +54,7 @@ nlohmann::json rpc_new_project(const nlohmann::json& params) {
     if (toolchain.empty()) toolchain = "cmake";
     std::string board_ref = jstr(params, "board_doc_ref");
     std::string persistent_board_ref = board_ref;
-    if (board_ref.rfind("ecadcpp", 0) == 0) {
+    if (board_ref.rfind("ecad-", 0) == 0) {
         try {
             const auto info = chudware::ecad::session_file_info(board_ref, false);
             const std::string path = info.value("path", std::string());

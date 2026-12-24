@@ -13,14 +13,11 @@
 //     the arrows block, and services/agent/agent_events.py joins tool-card targets with " -> ".
 //
 // Acceptance:
-//   ✓ a single id in prose becomes `Name (id)`
-//   ✓ an id inside a JSON string value is rewritten without breaking the quoting
-//   ✓ two different ids in one string resolve independently
-//   ✓ an unknown id (resolve -> "") is left byte-for-byte alone
-//   ✓ a string with no match comes back unchanged
-//   ✓ "doc-cpp00000039x" / "mydoc-cpp1" are NOT rewritten (whole-token match)
-//   ✓ empty input
-//   ✓ a second pass over already-rendered text does not nest the label
+//   ✓ an id becomes the part's name, in prose and inside a JSON string value
+//   ✓ `Name (id)` becomes `Name`
+//   ✓ a readable id of a part that is not open stays; a numbered one from an old chat does not
+//   ✓ part of a longer word is left alone
+//   ✓ a second pass changes nothing
 //   ✓ the live header string folds to something with no '?'
 //   ✓ covered glyphs (· — … ⌀) survive untouched; emoji/CJK degrade to '?'
 //   ✓ pure ASCII is byte-identical
@@ -64,79 +61,76 @@ static std::string resolve(const std::string& id) {
 }
 
 static void test_single_id_in_prose() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
-    CHECK_EQ(ui::substituteDocIds("Adding a pocket to doc-cpp00000039 now.", resolve),
-             "Adding a pocket to Mouthpiece (doc-cpp00000039) now.");
-    CHECK_EQ(ui::substituteDocIds("target: doc-cpp00000039", resolve),   // trailing position
-             "target: Mouthpiece (doc-cpp00000039)");
-    CHECK_EQ(ui::substituteDocIds("doc-cpp00000039 rebuilt", resolve),   // leading position
-             "Mouthpiece (doc-cpp00000039) rebuilt");
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}};
+    CHECK_EQ(ui::substituteDocIds("Adding a pocket to doc-mouthpiece now.", resolve),
+             "Adding a pocket to Mouthpiece now.");
+    CHECK_EQ(ui::substituteDocIds("target: doc-mouthpiece", resolve), "target: Mouthpiece");
+    CHECK_EQ(ui::substituteDocIds("doc-mouthpiece rebuilt", resolve), "Mouthpiece rebuilt");
 }
 
 static void test_json_string_value_stays_quoted() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
-    const std::string in  = "{\"doc_id\": \"doc-cpp00000039\", \"ops\": [{\"op\": \"pocket\"}]}";
-    const std::string out = ui::substituteDocIds(in, resolve);
-    CHECK_EQ(out, "{\"doc_id\": \"Mouthpiece (doc-cpp00000039)\", \"ops\": [{\"op\": \"pocket\"}]}");
-    // Quoting intact: same quote count, no escape introduced, no stray brace.
-    size_t qIn = 0, qOut = 0;
-    for (char c : in) qIn += (c == '"');
-    for (char c : out) qOut += (c == '"');
-    CHECK(qIn == qOut);
-    CHECK(out.find('\\') == std::string::npos);
-    // The "doc_id" KEY (underscore spelling, no hex suffix) must survive untouched.
-    CHECK(out.find("\"doc_id\"") != std::string::npos);
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}};
+    CHECK_EQ(ui::substituteDocIds(
+                 "{\"doc_id\": \"doc-mouthpiece\", \"ops\": [{\"op\": \"pocket\"}]}", resolve),
+             "{\"doc_id\": \"Mouthpiece\", \"ops\": [{\"op\": \"pocket\"}]}");
 }
 
 static void test_two_ids_resolve_independently() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}, {"doc_cpp0000003a", "Housing"}};
-    CHECK_EQ(ui::substituteDocIds("copy doc-cpp00000039 into doc_cpp0000003a", resolve),
-             "copy Mouthpiece (doc-cpp00000039) into Housing (doc_cpp0000003a)");
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}, {"doc-mouthpiece-2", "Housing"}};
+    CHECK_EQ(ui::substituteDocIds("copy doc-mouthpiece into doc-mouthpiece-2", resolve),
+             "copy Mouthpiece into Housing");
 }
 
-static void test_unknown_id_untouched() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
-    // No tab for 0000003a: it stays a raw id, never filler like "a document" inside a JSON blob.
-    const std::string in = "{\"doc_id\": \"doc-cpp0000003a\"}";
-    CHECK_EQ(ui::substituteDocIds(in, resolve), in);
-    CHECK_EQ(ui::substituteDocIds("doc-cpp00000039 vs doc-cpp0000003a", resolve),
-             "Mouthpiece (doc-cpp00000039) vs doc-cpp0000003a");
+static void test_name_already_given_is_not_repeated() {
+    g_tabs = {{"doc-mouthpiece", "AI: Mouthpiece"}};
+    CHECK_EQ(ui::substituteDocIds("Saved Mouthpiece (doc-mouthpiece).", resolve), "Saved Mouthpiece.");
+    CHECK_EQ(ui::substituteDocIds("Saved Mouthpiece (`doc-mouthpiece`).", resolve), "Saved Mouthpiece.");
+    CHECK_EQ(ui::substituteDocIds("Saved it (doc-mouthpiece).", resolve), "Saved it (AI: Mouthpiece).");
+    CHECK_EQ(ui::substituteDocIds("Saved Mouthpiece (doc-cpp00000039).", resolve), "Saved Mouthpiece.");
+}
+
+static void test_id_without_an_open_part() {
     g_tabs.clear();
-    CHECK_EQ(ui::substituteDocIds(in, resolve), in);
+    // The name is in the id, and it can be an ordinary word: leave it.
+    CHECK_EQ(ui::substituteDocIds("see doc-camera-eye and the doc-string", resolve),
+             "see doc-camera-eye and the doc-string");
+    // Chats kept from earlier versions.
+    CHECK_EQ(ui::substituteDocIds("{\"doc_id\": \"doc-cpp0000003a\"}", resolve),
+             "{\"doc_id\": \"a closed part\"}");
+    CHECK_EQ(ui::substituteDocIds("doc-cpp00000039 vs doc_cpp0000003a", resolve),
+             "a closed part vs a closed part");
 }
 
 static void test_no_match_returned_unchanged() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
-    const std::string in = "{\"name\": \"DevicePocket\", \"depth\": 72}";
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}};
+    const std::string in = "{\"name\": \"DevicePocket\", \"doc_id\": 72, \"doc\": \"doc-\"}";
     CHECK_EQ(ui::substituteDocIds(in, resolve), in);
-    CHECK_EQ(ui::substituteDocIds("doc-cpp and doc_cpp", resolve), "doc-cpp and doc_cpp");
+    CHECK(!ui::agentTextMayChange(in));
 }
 
 static void test_whole_token_only() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}, {"doc-cpp1", "Widget"}};
-    CHECK_EQ(ui::substituteDocIds("doc-cpp00000039x", resolve), "doc-cpp00000039x");
-    CHECK_EQ(ui::substituteDocIds("mydoc-cpp1", resolve), "mydoc-cpp1");
-    CHECK_EQ(ui::substituteDocIds("part-doc-cpp1", resolve), "part-doc-cpp1");
-    CHECK_EQ(ui::substituteDocIds("doc-cpp1_old", resolve), "doc-cpp1_old");
-    CHECK_EQ(ui::substituteDocIds("[doc-cpp1]", resolve), "[Widget (doc-cpp1)]");
+    g_tabs = {{"doc-widget", "Widget"}};
+    for (const char* text : {"mydoc-widget", "part-doc-widget", "doc-widget_old", "doc-Widget",
+                             "doc-widgets"})
+        CHECK_EQ(ui::substituteDocIds(text, resolve), text);
+    CHECK_EQ(ui::substituteDocIds("[doc-widget]", resolve), "[Widget]");
+    CHECK_EQ(ui::substituteDocIds("doc-widget - done", resolve), "Widget - done");
 }
 
 static void test_empty_input() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}};
     CHECK_EQ(ui::substituteDocIds("", resolve), "");
-    CHECK_EQ(ui::substituteDocIds("doc-cpp", resolve), "doc-cpp");
-    CHECK_EQ(ui::substituteDocIds("doc-cpp00000039",
+    CHECK_EQ(ui::substituteDocIds("doc", resolve), "doc");
+    CHECK_EQ(ui::substituteDocIds("doc-mouthpiece",
                                   std::function<std::string(const std::string&)>()),
-             "doc-cpp00000039");
+             "doc-mouthpiece");
     CHECK_EQ(ui::foldToAtlasGlyphs(""), "");
 }
 
-static void test_second_pass_does_not_nest() {
-    g_tabs = {{"doc-cpp00000039", "Mouthpiece"}};
-    const std::string once = ui::substituteDocIds("act on doc-cpp00000039", resolve);
+static void test_second_pass_changes_nothing() {
+    g_tabs = {{"doc-mouthpiece", "Mouthpiece"}};
+    const std::string once = ui::substituteDocIds("act on doc-mouthpiece (doc-cpp12)", resolve);
     CHECK_EQ(ui::substituteDocIds(once, resolve), once);
-    const std::string jsonOnce = ui::substituteDocIds("{\"doc_id\": \"doc-cpp00000039\"}", resolve);
-    CHECK_EQ(ui::substituteDocIds(jsonOnce, resolve), jsonOnce);
 }
 
 // ---- 2. atlas glyph folding ------------------------------------------------------------------
@@ -224,9 +218,9 @@ static void test_malformed_utf8_survives() {
 static void test_pipeline_order() {
     // Documented order: substituteDocIds first (ids are ASCII), then foldToAtlasGlyphs, so a
     // resolved document NAME containing an uncovered codepoint is folded too.
-    g_tabs = {{"doc-cpp00000039", "Bracket \xE2\x86\x92 v2"}};
-    const std::string subbed = ui::substituteDocIds("edit doc-cpp00000039", resolve);
-    CHECK_EQ(ui::foldToAtlasGlyphs(subbed), "edit Bracket -> v2 (doc-cpp00000039)");
+    g_tabs = {{"doc-bracket", "Bracket \xE2\x86\x92 v2"}};
+    const std::string subbed = ui::substituteDocIds("edit doc-bracket", resolve);
+    CHECK_EQ(ui::foldToAtlasGlyphs(subbed), "edit Bracket -> v2");
 }
 
 // ---- 3. the atlas edges, observed through the fold ----------------------------------------------
@@ -254,11 +248,12 @@ int main() {
     test_single_id_in_prose();
     test_json_string_value_stays_quoted();
     test_two_ids_resolve_independently();
-    test_unknown_id_untouched();
+    test_name_already_given_is_not_repeated();
+    test_id_without_an_open_part();
     test_no_match_returned_unchanged();
     test_whole_token_only();
     test_empty_input();
-    test_second_pass_does_not_nest();
+    test_second_pass_changes_nothing();
     test_live_arrow_header_has_no_notdef();
     test_covered_glyphs_survive();
     test_uncovered_degrades_to_question_mark();

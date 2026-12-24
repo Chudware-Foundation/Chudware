@@ -9,6 +9,7 @@
 
 #include "doc/drawing_session.h"
 #include "doc/request_cancel.h"
+#include "util/readable_id.h"
 #include "geom/dress.h"
 #include "sim/sim_cancel.h"
 #include "util/aicm_handoff.h"
@@ -815,7 +816,6 @@ void DocLock::clear_owner_if_idle() {
 
 void DocLock::mark_owner() { t_mtx_held = true; }
 
-static std::atomic<unsigned long long> g_doc_seq{1};
 std::atomic<unsigned long long> g_ckpt_seq{1};
 static std::atomic<unsigned long long> g_study_seq{1};
 
@@ -828,11 +828,12 @@ static std::string new_checkpoint_id() {
     return std::string(buf);
 }
 
-std::string new_doc_id() {
-    unsigned long long n = g_doc_seq.fetch_add(1);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "doc-cpp%08llx", n);
-    return std::string(buf);
+std::string new_doc_id(const json& document, const std::string& path) {
+    const auto found = document.is_object() ? document.find("name") : document.end();
+    std::string name = document.is_object() && found != document.end() && found->is_string()
+                           ? found->get<std::string>() : std::string();
+    if (name.empty()) name = std::filesystem::u8path(path).stem().u8string();
+    return util::readable_id("doc", name);
 }
 
 static bool has_study_id(const json& studies, const std::string& id) {
@@ -1237,7 +1238,7 @@ json doc_new(const std::string& kind, const std::string& name, bool resume_if_op
     const std::string resolved = unique_doc_name(requested);
     if (k == "assembly") {
         auto sp = std::make_shared<Session>();
-        sp->doc_id = new_doc_id();
+        sp->doc_id = new_doc_id(json{{"name", resolved}});
         sp->doc = blank_assembly(sp->doc_id, resolved);
         sp->revision = 0;
         if (!project_dir.empty())

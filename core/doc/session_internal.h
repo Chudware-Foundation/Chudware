@@ -472,7 +472,8 @@ void remove_assembly_dependencies(const std::string& id);
 std::shared_ptr<Session> pin_session(const std::string& doc_id);
 extern thread_local DocLock* t_current_doc_lock;
 extern std::atomic<unsigned long long> g_ckpt_seq;
-std::string new_doc_id();
+// The id of a newly opened document, made from its name.
+std::string new_doc_id(const json& document, const std::string& path = {});
 Session& require_session(const std::string& doc_id);
 json blank_part(const std::string& doc_id, const std::string& name);
 std::string unique_doc_name(const std::string& requested);

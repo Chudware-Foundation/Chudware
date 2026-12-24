@@ -10554,7 +10554,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         path is null and saved_revision -1 until save_part (or an open from a file) binds
         a file; such a part exists only in the engine.
 
-        `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
+        `drawings` lists every open drawing (dwg-… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part
         was closed and the drawing is a frozen copy, not the drawing of a reopened part."""
         try:
@@ -10676,10 +10676,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         path stay bound. Build a replacement with new_part(name, fresh=True) and save it to
         a new path, or keep editing that doc_id.
 
-        Closing a part also closes its drawings (dwg-cpp… ids) that have nothing unsaved,
+        Closing a part also closes its drawings (dwg-… ids) that have nothing unsaved,
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
-        drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
+        drawing (a dwg-… id) to close just it; discard=True closes it even with
         unsaved edits. A scratch document (new_part/new_assembly(scratch=True) or
         import_part(copy=True)) is always discarded.
 

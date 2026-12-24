@@ -158,7 +158,7 @@ schema = _SchemaFacade()
 # --------------------------------------------------------------------------- C++ session facade
 #
 # ECAD documents live in the C++ core (core/ecad/session.cpp): ecad_new/ecad_open mint an
-# "ecadcpp" doc; every mutation is an ecad_apply_ops RPC whose response carries
+# "ecad-" doc; every mutation is an ecad_apply_ops RPC whose response carries
 # {revision, kind, tree (the full doc), compile {netlist|erc|drc|ratsnest}}. This facade
 # mirrors the engine.ecad.session API the tools were written against.
 

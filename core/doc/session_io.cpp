@@ -353,7 +353,7 @@ json doc_open_embedded(const json& document, const std::string& folder) {
                       {{"schema", schema}, {"reason", "unsupported document kind"}});
 
     auto sp = std::make_shared<Session>();
-    sp->doc_id = new_doc_id();
+    sp->doc_id = new_doc_id(document);
     sp->doc = document;
     sp->doc["id"] = sp->doc_id;
     sp->project_dir = folder;
@@ -3496,7 +3496,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
 
     auto sp = std::make_shared<Session>();
     if (display_quality) sp->display_quality = *display_quality;
-    sp->doc_id = new_doc_id();
+    sp->doc_id = new_doc_id(loaded.doc, path);
     sp->doc = std::move(loaded.doc);
     sp->source_doc_hash = stepplus_doc_hash(sp->doc);
     sp->cache_trust = cache_verified ? "verified" : "unverified";

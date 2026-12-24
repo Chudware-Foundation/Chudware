@@ -414,7 +414,7 @@ std::string eventDocName(const json& d) {
 
 // Open an admitted document as a read-only mirror without disrupting user content.
 bool openMirrorTab(AppState& st, const std::string& docId, const std::string& name = {}) {
-    if (docId.rfind("doc-cpp", 0) != 0) return true;  // parts/assemblies only
+    if (docId.rfind("doc-", 0) != 0) return true;  // parts/assemblies only
     if (userOpensInFlight.count(docId)) {
         if (!name.empty() || !pendingOpen.count(docId)) pendingOpen[docId] = name;
         return true;

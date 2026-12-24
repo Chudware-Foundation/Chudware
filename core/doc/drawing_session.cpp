@@ -6,6 +6,7 @@
 #include "doc/native_policy.h"
 #include "util/platform_paths.h"
 #include "util/portable_ref.h"
+#include "util/readable_id.h"
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -156,7 +157,7 @@ struct ComponentViewCache {
 // ----------------------------------------------------------------- session store
 struct DrawingSession {
     std::string doc_id;
-    std::string source_ref_id;  // LIVE source DocSession id ("doc-cpp...") — empty = inline
+    std::string source_ref_id;  // LIVE source DocSession id ("doc-...") — empty = inline
     json doc;             // the aicad.drawing/1 document
     json source_doc;      // the source part tree (initial snapshot / inline fallback)
     json source_env;      // equation env for the source compile
@@ -235,12 +236,7 @@ public:
 std::map<std::string, DrawingSession> g_drawings;
 std::atomic<unsigned long long> g_seq{1};
 
-std::string new_drawing_id() {
-    unsigned long long n = g_seq.fetch_add(1);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "dwg-cpp%08llx", n);
-    return std::string(buf);
-}
+std::string new_drawing_id(const std::string& name) { return util::readable_id("dwg", name); }
 
 // Drawing sessions are outside the document registry, so their source links must
 // be registered explicitly. A provisional link is installed before fetching the
@@ -279,7 +275,7 @@ private:
 class DrawingSourceSave {
 public:
     explicit DrawingSourceSave(const std::string& drawing_id)
-        : dependency_(drawing_id + ":save:" + new_drawing_id()) {}
+        : dependency_(drawing_id + ":save:" + std::to_string(g_seq.fetch_add(1))) {}
     ~DrawingSourceSave() {
         if (persisted_) {
             try {
@@ -353,7 +349,7 @@ DrawingSession& require_session(const std::string& doc_id) {
 json blank_drawing(const std::string& name, const std::string& source_doc_id) {
     return json{
         {"schema", kSchemaDrawing},
-        {"id", std::string("doc-cppd") + std::to_string(g_seq.fetch_add(1))},
+        {"id", std::string("drawing-") + std::to_string(g_seq.fetch_add(1))},
         {"name", name},
         {"units", {{"system", "MMGS"}}},
         {"source", source_doc_id},
@@ -3169,7 +3165,12 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
 json drawing_new(const json& source_doc, const json& env, const std::string& name,
                  const std::string& source_doc_id) {
     DrawingLock lk;
-    const std::string doc_id = new_drawing_id();
+    // Unnamed: after its part, "dwg-camera-eye" for "doc-camera-eye".
+    const std::string id_name = !name.empty() ? name
+        : source_doc_id.rfind("doc-", 0) == 0 ? source_doc_id.substr(4)
+        : source_doc.is_object() && source_doc.contains("name") && source_doc["name"].is_string()
+            ? source_doc["name"].get<std::string>() : source_doc_id;
+    const std::string doc_id = new_drawing_id(id_name);
     DrawingDependency dependency(doc_id);
     dependency.register_source(source_doc_id, -1);
     // LIVE source: snapshot the open session's current tree+env now (for the name + a
@@ -4223,7 +4224,9 @@ json register_restored_drawing(const json& drawing_doc, const std::string& sourc
                       std::string("register_restored_drawing: not a ") + kSchemaDrawing +
                           " document",
                       {{"reason", "bad schema"}});
-    const std::string doc_id = new_drawing_id();
+    const std::string doc_id = new_drawing_id(
+        drawing_doc.contains("name") && drawing_doc["name"].is_string()
+            ? drawing_doc["name"].get<std::string>() : std::string("drawing"));
     DrawingDependency dependency(doc_id);
     dependency.register_source(source_doc_id, -1);
     json live;

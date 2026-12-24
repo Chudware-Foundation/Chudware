@@ -17,65 +17,78 @@ inline bool isHexDigit(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-// What may NOT sit against a doc id if it is to count as a whole token. Letters, digits and the
-// two separators that appear inside identifiers here — so "mydoc-cpp1", "doc-cpp39x" and
-// "part-doc-cpp39" are all left alone, while '"', '(', ' ', ',', '{' and ':' are boundaries.
+// What may NOT sit against a doc id if it is to count as a whole token: "mydoc-camera-eye" and
+// "doc-cpp39x" are left alone, while '"', '(', ' ', ',', '{' and ':' are boundaries.
 inline bool isTokenChar(char c) {
     return std::isalnum((unsigned char)c) != 0 || c == '_' || c == '-';
 }
 
-// The 7-byte prefix at *i*, in either spelling the engine emits.
-inline bool hasDocPrefix(const std::string& s, size_t i) {
-    if (i + 7 > s.size() || s[i] != 'd') return false;
-    return s.compare(i, 7, "doc-cpp") == 0 || s.compare(i, 7, "doc_cpp") == 0;
+struct DocIdToken {
+    size_t begin = 0, end = 0;
+    bool numbered = false;  // "doc-cpp00000039", from a version that numbered its documents
+};
+
+// The next whole-token doc id at or after `from`.
+bool nextDocId(const std::string& s, size_t from, DocIdToken& found) {
+    for (size_t i = s.find("doc", from); i != std::string::npos; i = s.find("doc", i + 3)) {
+        if ((i > 0 && isTokenChar(s[i - 1])) || i + 4 >= s.size()) continue;
+        if (s[i + 3] != '-' && s[i + 3] != '_') continue;
+        size_t end = i + 4;
+        while (end < s.size() && isTokenChar(s[end])) ++end;
+        while (end > i + 4 && s[end - 1] == '-') --end;
+        size_t hex = i + 7;
+        if (s.compare(i + 4, 3, "cpp") == 0)
+            while (hex < end && isHexDigit(s[hex])) ++hex;
+        const bool numbered = hex == end && end > i + 7;
+        bool named = s[i + 3] == '-' && end > i + 4;
+        for (size_t k = i + 4; k < end && named; ++k)
+            named = (s[k] >= 'a' && s[k] <= 'z') || (s[k] >= '0' && s[k] <= '9') || s[k] == '-';
+        if (!numbered && !named) continue;
+        found = {i, end, numbered};
+        return true;
+    }
+    return false;
+}
+
+bool endsWith(const std::string& s, const std::string& tail) {
+    return tail.size() <= s.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
 }
 
 }  // namespace
 
 std::string substituteDocIds(const std::string& text,
                              const std::function<std::string(const std::string&)>& resolve) {
-    // Shortest possible id is "doc-cpp0" (8 bytes) — and with no resolver there is nothing to do.
-    if (text.size() < 8 || !resolve) return text;
+    DocIdToken id;
+    if (!resolve || !nextDocId(text, 0, id)) return text;
 
-    std::string out;          // stays empty (unallocated) until the first real rewrite
-    size_t copied = 0;        // how much of `text` has been flushed into `out`
+    std::string out;
+    size_t copied = 0;
+    do {
+        std::string label = resolve(text.substr(id.begin, id.end - id.begin));
+        if (label.empty() && !id.numbered) continue;  // the id is the part's own name: readable
 
-    for (size_t i = 0; i + 8 <= text.size();) {
-        if (!hasDocPrefix(text, i)) { ++i; continue; }
-        size_t end = i + 7;
-        while (end < text.size() && isHexDigit(text[end])) ++end;
-        if (end == i + 7) { i += 7; continue; }              // prefix with no hex suffix
-
-        // Whole-token boundaries on both sides, else this is a longer identifier.
-        if ((i > 0 && isTokenChar(text[i - 1])) ||
-            (end < text.size() && isTokenChar(text[end]))) {
-            i = end;
-            continue;
-        }
-        // Idempotency: skip an id already rendered by us as `Name (doc-cppNN)`. Both the ingest
-        // side and the render side run this over the same strings; without this a second pass
-        // would nest the label inside itself.
-        if (i >= 2 && text[i - 1] == '(' && text[i - 2] == ' ' &&
+        size_t begin = id.begin, end = id.end;
+        const bool ticks = begin > 0 && text[begin - 1] == '`' && end < text.size() && text[end] == '`';
+        if (ticks) { --begin; ++end; }
+        // "Mouthpiece (doc-mouthpiece)": the name is there already, so drop the parenthesis.
+        if (begin > copied + 2 && text[begin - 1] == '(' && text[begin - 2] == ' ' &&
             end < text.size() && text[end] == ')') {
-            i = end;
-            continue;
+            const std::string before = out + text.substr(copied, begin - 2 - copied);
+            const std::string plain = label.rfind("AI: ", 0) == 0 ? label.substr(4) : label;
+            if (id.numbered || endsWith(before, plain)) {
+                out.append(text, copied, begin - 2 - copied);
+                copied = end + 1;
+                continue;
+            }
         }
-
-        const std::string id = text.substr(i, end - i);
-        const std::string label = resolve(id);
-        if (label.empty()) { i = end; continue; }            // no name for it — leave it verbatim
-
-        if (out.empty()) out.reserve(text.size() + 32);
-        out.append(text, copied, i - copied);
+        // Nothing open answers to a number from an earlier version; it tells the reader nothing.
+        if (label.empty()) label = "a closed part";
+        out.append(text, copied, begin - copied);
         out += label;
-        out += " (";
-        out += id;
-        out += ')';
         copied = end;
-        i = end;
-    }
+    } while (nextDocId(text, id.end, id));
 
-    if (copied == 0) return text;                            // no match: unchanged, no scratch buf
+    if (copied == 0) return text;
     out.append(text, copied, std::string::npos);
     return out;
 }
@@ -215,24 +228,12 @@ std::string foldToAtlasGlyphs(const std::string& text) {
 }
 
 bool agentTextMayChange(const std::string& text) {
-    const size_t n = text.size();
-    for (size_t i = 0; i < n;) {
-        const unsigned char c = (unsigned char)text[i];
-        if (c >= 0x80) {
-            unsigned cp = 0;
-            if (!decodeUtf8(text, i, cp) || !atlasCovers(cp)) return true;
-            continue;
-        }
-        if (c == 'd' && hasDocPrefix(text, i)) {
-            size_t end = i + 7;
-            while (end < n && isHexDigit(text[end])) ++end;
-            if (end > i + 7 && (i == 0 || !isTokenChar(text[i - 1])) &&
-                (end == n || !isTokenChar(text[end])) &&
-                !(i >= 2 && text[i - 1] == '(' && text[i - 2] == ' ' &&
-                  end < n && text[end] == ')'))
-                return true;
-        }
-        ++i;
+    DocIdToken id;
+    if (nextDocId(text, 0, id)) return true;
+    for (size_t i = 0; i < text.size();) {
+        if ((unsigned char)text[i] < 0x80) { ++i; continue; }
+        unsigned cp = 0;
+        if (!decodeUtf8(text, i, cp) || !atlasCovers(cp)) return true;
     }
     return false;
 }

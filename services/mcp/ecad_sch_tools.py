@@ -260,7 +260,7 @@ def _wire_specs(from_ref: Any, from_pin: Any, to_ref: Any, to_pin: Any) -> list[
 
 # --------------------------------------------------- wire endpoint-name dialect (a/b)
 # LIVE gap measured 2026-07-29 (claude-sonnet-4-5, ecad turn):
-#   ecad_wire(ref_a="U1", pin_a="3", ref_b="C1", pin_b="1", doc_id="ecadcpp0000000b")
+#   ecad_wire(ref_a="U1", pin_a="3", ref_b="C1", pin_b="1", doc_id="ecad-power")
 #   -> unknown_argument for ALL FOUR names, so the whole wiring turn connected nothing.
 # a/b is a completely standard naming for the two ends of a connection and the mapping is
 # unambiguous: `a` is the FIRST endpoint (-> from_*), `b` the SECOND (-> to_*). ORDER IS

@@ -1265,7 +1265,7 @@ def _render_save_note(png: str, target: Optional[str]) -> str:
 def _board_render_session(doc_id):
     """The ECAD board ``render_part`` should draw, or None when it addresses a part.
 
-    An explicit board doc id (an engine ``ecadcpp…`` id, an id or alias this server opened, or
+    An explicit board doc id (an engine ``ecad-…`` id, an id or alias this server opened, or
     a ``.kicad_pcb`` path) is a board. With no doc_id, the current board is drawn only when no
     part document can be resolved. A schematic is refused with the tools that draw one."""
     from .ecad_common import _ECAD, _resolve_ecad_session, ecad_session  # noqa: PLC0415
@@ -1284,7 +1284,7 @@ def _board_render_session(doc_id):
             raise _sch_refusal(raw)
         known = getattr(ecad_session, "_by_id", {})
         resolved = ecad_session._resolve(raw) if hasattr(ecad_session, "_resolve") else raw
-        is_ecad = (lower.endswith(".kicad_pcb") or raw.startswith("ecadcpp")
+        is_ecad = (lower.endswith(".kicad_pcb") or raw.startswith("ecad-")
                    or resolved in known
                    or raw in (_ECAD.get("current_pcb"), _ECAD.get("current_sch")))
         if not is_ecad:

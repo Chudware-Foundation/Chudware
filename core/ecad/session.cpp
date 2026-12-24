@@ -57,6 +57,7 @@ namespace fs = std::filesystem;
 #include "sim/sim_cancel.h"
 #include "sim/spice.h"
 #include "util/managed_tools.h"
+#include "util/readable_id.h"
 
 namespace chudware::ecad {
 
@@ -136,13 +137,11 @@ private:
 };
 
 std::map<std::string, Session> g_sessions;
-std::atomic<unsigned long long> g_seq{1};
 
-std::string new_doc_id() {
-    unsigned long long n = g_seq.fetch_add(1);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "ecadcpp%08llx", n);
-    return std::string(buf);
+std::string new_doc_id(const json& doc, const fs::path& path = {}) {
+    std::string name = doc.value("name", std::string());
+    if (name.empty()) name = path.stem().u8string();
+    return util::readable_id("ecad", name);
 }
 
 Session& require_session(const std::string& doc_id) {
@@ -898,7 +897,7 @@ json ecad_new(const std::string& kind, const std::string& name, const std::strin
         throw OpError("invalid_op", "doc kind must be sch|pcb, got '" + kind + "'",
                       {{"reason", "bad kind"}});
     Session s;
-    s.doc_id = new_doc_id();
+    s.doc_id = new_doc_id(doc);
     s.doc = std::move(doc);
     s.doc["id"] = s.doc_id;
     const std::string id = s.doc_id;
@@ -1696,7 +1695,7 @@ json ecad_open(const std::string& path) {
     }
 
     Session s;
-    s.doc_id = new_doc_id();
+    s.doc_id = new_doc_id(doc, input);
     s.doc = std::move(doc);
     s.doc["id"] = s.doc_id;
     if (recovered) {

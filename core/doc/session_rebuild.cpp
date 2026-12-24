@@ -2608,7 +2608,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
 // acquires the new session on the current DocLock so the caller can use the ref.
 Session& new_part_session_locked(const std::string& name) {
     auto s = std::make_shared<Session>();
-    s->doc_id = new_doc_id();
+    s->doc_id = new_doc_id(json{{"name", name}});
     s->doc = blank_part(s->doc_id, name);
     s->history_private_origin = true;
     s->revision = 0;

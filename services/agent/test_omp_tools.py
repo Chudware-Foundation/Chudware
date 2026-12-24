@@ -1581,8 +1581,8 @@ class SubagentHostToolDispatchTests(unittest.TestCase):
 
         self.assertEqual(_document_args(ecad_place_symbol, {}, {"doc_id": "doc-cpp00000003"}), {})
         self.assertEqual(
-            _document_args(ecad_place_symbol, {}, {"doc_id": "ecadcpp00000001"}),
-            {"doc_id": "ecadcpp00000001"},
+            _document_args(ecad_place_symbol, {}, {"doc_id": "ecad-power"}),
+            {"doc_id": "ecad-power"},
         )
 
     def test_agent_context_restores_after_tool_exception(self):

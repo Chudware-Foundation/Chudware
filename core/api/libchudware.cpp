@@ -3401,7 +3401,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 return params.contains(k) ? params[k] : json(nullptr);
             };
             if (m == "drawing_new") {
-                // LIVE source: the host sends source_doc_id (an open doc-cpp part) and the
+                // LIVE source: the host sends source_doc_id (an open part) and the
                 // drawing re-projects it associatively. INLINE source: source_doc/doc/features
                 // carry the tree (the stateless probe / parity path).
                 std::string src_id = params.value("source_doc_id", std::string());
@@ -3636,7 +3636,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 // One-shot copilot drawing authoring. Source is a live part session id
                 // (source_doc_id|doc_id); the compact spec rides as "spec" (or flat keys).
                 // NOTE: named drawing_* (NOT agent_*) so worker_client routes it to the C++
-                // core by its doc-cpp source_doc_id (agent_* is pinned to the agent seam).
+                // core by its source_doc_id (agent_* is pinned to the agent seam).
                 std::string src = params.value("source_doc_id", std::string());
                 if (src.empty()) src = params.value("doc_id", std::string());
                 json spec = params.contains("spec") && params["spec"].is_object()

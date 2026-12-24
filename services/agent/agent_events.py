@@ -49,7 +49,7 @@ def _digest(obj: Any) -> str:
 
 
 # Human-facing arg keys first. Opaque handles (doc_id / path / id) are demoted —
-# Doing rows should show part names (mud_bucket), not engine ids (doc-cpp…).
+# Doing rows should show part names (mud_bucket), not engine ids (doc-…).
 _HUMAN_TARGET_KEYS = (
     "target", "face", "faces", "edge", "edges", "feature", "sketch", "part",
     "part_name", "name", "body", "component", "plane",
@@ -58,11 +58,11 @@ _OPAQUE_TARGET_KEYS = ("doc_id", "path", "id")
 
 
 def _is_opaque_doc_id(val: Any) -> bool:
-    """True for engine-minted doc handles (doc-cpp00000002 / doc_cpp…)."""
+    """True for engine-minted doc handles ("doc-camera-eye", or a saved run's "doc-cpp00000002")."""
     if not isinstance(val, str):
         return False
     s = val.strip()
-    return s.startswith("doc-cpp") or s.startswith("doc_cpp")
+    return s.startswith(("doc-", "doc_cpp"))
 
 
 def _resolve_doc_name(doc_id: str) -> str:
@@ -164,7 +164,7 @@ def derive_target(args: dict | None, *, limit: int = 120) -> str:
     """Best-effort human-readable "what it acts on" string for a tool call (§3.2).
 
     Prefers part_name/name/feature summaries over opaque doc_id. When only a
-    doc-cpp* id is available, best-effort resolves it to the live part name via
+    doc-* id is available, best-effort resolves it to the live part name via
     doc_list (never raises). Returns "" when nothing legible is present.
     """
     if not args or not isinstance(args, dict):

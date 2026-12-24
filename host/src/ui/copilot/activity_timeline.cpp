@@ -22,43 +22,16 @@ namespace ui {
 
 // ---- agent-authored text sanitizers (agent_text.{h,cpp}) -------------------------------------
 // Two live defects, both on strings the copilot did NOT author in C++: a tool-call card printed
-// the opaque engine id ("doc-cpp00000039") where the part's NAME belongs, and the U+2192 arrows
+// the engine id where the part's NAME belongs, and the U+2192 arrows
 // services/agent/agent_events.py joins tool targets with rendered as notdef '?' (the atlas body
 // table, ui/glyph_ranges.h kBody, never requests the arrows block). Fixed HERE rather than at
 // ingest because feed.cpp has no AppState — the doc-id -> name lookup needs the tab list — and
 // because a transcript restored from disk never passes through feed.cpp at all.
 //
-// docLabel() is deliberately NOT used: it returns the literal "a document" for an unknown id,
-// which must never be spliced into a JSON blob. An id with no open tab stays a raw id.
-//
-// `Name (doc-cpp0017)` reads well in prose, but nested inside a JSON string value on the args
-// drawer it produced exactly the {"doc_id": "AI: mudbucket2 (doc-cpp00000023)"} the user called
-// out. substituteDocIds composes that parenthetical itself (agent_text.cpp — owned elsewhere),
-// so the JSON path drops it here: the NAME is what was missing, and diagnostic mode
-// (chatHumanizeDocIds off) still shows the untouched id.
-// Idempotent: with the parenthetical gone there is no id left for a later pass to match.
-static std::string stripResolvedDocIdParens(const std::string& s) {
-    if (s.find(" (doc") == std::string::npos) return s;
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        if (s[i] == ' ' && i + 9 < s.size() && s[i + 1] == '(' &&
-            s.compare(i + 2, 3, "doc") == 0 && (s[i + 5] == '-' || s[i + 5] == '_') &&
-            s.compare(i + 6, 3, "cpp") == 0) {
-            size_t j = i + 9;
-            while (j < s.size() && std::isxdigit((unsigned char)s[j])) ++j;
-            if (j > i + 9 && j < s.size() && s[j] == ')') { i = j + 1; continue; }
-        }
-        out.push_back(s[i++]);
-    }
-    return out;
-}
-
-// `jsonBody` marks the tool-row args blob, where the id parenthetical is stripped (above).
 // The whole substitution is user-gated: chatHumanizeDocIds() off (diagnostic mode) leaves engine
 // ids exactly as the harness wrote them, which is the entire point of that mode. The glyph fold
 // always runs — an unrenderable codepoint is a defect at every detail level.
-std::string sanitizeAgentText(AppState& st, const std::string& s, bool jsonBody) {
+std::string sanitizeAgentText(AppState& st, const std::string& s) {
     if (s.empty()) return s;
     if (!ui::chatHumanizeDocIds()) return foldToAtlasGlyphs(s);
     std::string out = substituteDocIds(s, [&st](const std::string& id) -> std::string {
@@ -66,43 +39,24 @@ std::string sanitizeAgentText(AppState& st, const std::string& s, bool jsonBody)
             if (t.docId == id) return t.displayTitle();
         return std::string();
     });
-    if (jsonBody) out = stripResolvedDocIdParens(out);
     return foldToAtlasGlyphs(out);
 }
 
-// Applied IN PLACE, so the persisted transcript and the right-click "Copy text" path
-// (ui_common chatActivityCopyText) see the same clean strings. Restricted to the prose row kinds
-// (0 thinking/action, 1 context chip, 2 thought box, 3 tool call). Other row kinds
-// include structured card payloads that must not be rewritten. Only a tool row's
-// detail is an args JSON body.
-//
-// Both halves are idempotent, but "idempotent" is not "free": their unchanged path still returns
-// the string BY VALUE. This runs over every visible row every frame, and a mission turn keeps
-// hundreds of multi-KB tool-arg blobs on screen, so the pre-scan (agentTextMayChange, allocation
-// -free) is what keeps a long transcript from paying two heap round-trips per string per frame.
-void sanitizeAgentTextInPlace(AppState& st, std::string& s, bool jsonBody) {
-    if (s.empty() || !ui::agentTextMayChange(s)) return;
-    s = sanitizeAgentText(st, s, jsonBody);
-}
-
-// A FAILED tool row is frozen to exactly what the harness wrote. The in-place pass above runs
-// every frame against the CURRENT tab map, so an id the call could not resolve got rewritten the
-// moment any later document took that number: after an app restart the agent passed its stale
-// "doc-cpp00000003", the render failed "no such document 'doc-cpp00000003'", a re-import then
-// minted a new doc-cpp00000003, and the card turned into "no such document 'AI: upper_arm_revD'
-// … Open parts: sixaxis=\"sixaxis\"" — a tab label the agent never sent, reported as missing
-// while it sat open (2026-09-28, c221). A failure is a diagnostic; its ids stay verbatim.
+// A FAILED tool row keeps the ids the harness wrote. This pass runs every frame against the
+// CURRENT tab list, so an id the call could not find would be renamed to whatever part answers to
+// it later, and the card would report an open part as missing (2026-09-28, c221). Only a number
+// from an earlier version is replaced there; it can never name a part again.
 static bool sanitizeActivityItem(AppState& st, ActivityItem& a) {
     if (a.rowKind > 3) return false;
     const bool failed = a.rowKind == 3 && a.status == "fail";
     bool changed = false;
-    // A tool row's reason is its TARGET ("AI: surface"), a compact label on the row's title
-    // line: the "(doc-cpp00000002)" parenthetical is engine noise there, exactly as in the args
-    // JSON. Prose rows keep it (it reads well inside a sentence).
+    // Every visible row, every frame: a mission keeps hundreds of multi-KB argument blobs on
+    // screen, so the allocation-free pre-scan comes first.
     for (std::string* s : {&a.reason, &a.detail, &a.title}) {
         if (s->empty() || !ui::agentTextMayChange(*s)) continue;
-        std::string clean = failed ? ui::foldToAtlasGlyphs(*s)
-            : sanitizeAgentText(st, *s, a.rowKind == 3 && s != &a.title);
+        std::string clean = !failed || !ui::chatHumanizeDocIds() ? sanitizeAgentText(st, *s)
+            : ui::foldToAtlasGlyphs(ui::substituteDocIds(
+                  *s, [](const std::string&) { return std::string(); }));
         if (*s != clean) {
             *s = std::move(clean);
             changed = true;

@@ -272,12 +272,12 @@ bool callEngineStreaming(const std::string &coreMethod, const json &p,
 }
 
 // --- Per-document routing to the pure-C++ core (libchudware) --------------------
-// A document CREATED in the C++ core gets a "doc-cpp..." id, so every
+// A document CREATED in the C++ core gets a "doc-..." id, so every
 // subsequent doc_* call carrying that id routes to the C++ core too — the id
 // prefix IS the commit-at-doc_new marker, giving an all-or-nothing-per-document
 // binding with no separate routing state. The C++ doc engine is the only
 // document backend (parity-complete since 2026-06-19), so the
-// agent seam below drives the same doc-cpp sessions.
+// agent seam below drives the same engine sessions.
 
 // Methods that MINT a new document (vs. operate on an existing one). hostd
 // attaches a minted document rw to the connection that minted it, so callImpl
@@ -300,7 +300,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
     return false; // diagnostics
   // The parametric standard-parts catalog lives ONLY in the C++ core:
   // parts_catalog_list is doc-independent (family/size listing); parts_make
-  // mints a NEW doc-cpp part from the generator. There is no Python equivalent,
+  // mints a NEW part from the generator. There is no Python equivalent,
   // so always route to the core.
   if (method == "parts_catalog_list" || method == "parts_make")
     return true;
@@ -417,12 +417,12 @@ bool routeDocToCpp(const std::string &method, const json &params) {
   // Agent RPCs are owned by the AGENT seam (routeAgentToCpp), which translates
   // the host names (agent_ask_v2 -> agent_answer_question, agent_pm_assist_v1 ->
   // agent_pm_assist). They also carry the active doc's doc_id, so without this
-  // guard the doc seam below would greedily claim them by the doc-cpp prefix and
+  // guard the doc seam below would greedily claim them by the doc- prefix and
   // call the C++ core with the UNtranslated name -> "unknown method:
   // agent_ask_v2". Never route agent_* here.
   if (method.rfind("agent_", 0) == 0)
     return false;
-  // A C++-backed doc carries a doc-cpp id -> EVERY call operating on it routes
+  // A C++-backed doc carries a doc- id -> EVERY call operating on it routes
   // to the C++ core for that doc's whole lifetime (even if the flag was since
   // toggled off). This is NOT limited to doc_* — config_* / weld_* / export_* /
   // etc. all carry the doc_id and belong to the same document. An unported
@@ -431,8 +431,8 @@ bool routeDocToCpp(const std::string &method, const json &params) {
   if (params.is_object()) {
     // doc_id (most doc_* / config_* / export_*) or `into` (import_file appends
     // to a doc) binds the call to a C++-backed document. A part/assembly
-    // carries a "doc-cpp" id; a 2D DRAWING session (drawing_new / drawing_add_*
-    // / drawing_get / drawing_bom / export_drawing) carries a "dwg-cpp" id —
+    // carries a "doc-" id; a 2D DRAWING session (drawing_new / drawing_add_*
+    // / drawing_get / drawing_bom / export_drawing) carries a "dwg-" id —
     // both route to the C++ core. eval_compare (reverse-engineering:
     // params {doc_a, doc_b, ...}, no "doc_id") is the one eval_* RPC that does
     // NOT carry a plain "doc_id" -- without doc_a/doc_b here it would silently
@@ -444,7 +444,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
       auto it = params.find(key);
       if (it != params.end() && it->is_string()) {
         const std::string v = it->get<std::string>();
-        if (v.rfind("doc-cpp", 0) == 0 || v.rfind("dwg-cpp", 0) == 0)
+        if (v.rfind("doc-", 0) == 0 || v.rfind("dwg-", 0) == 0)
           return true;
       }
     }
@@ -453,7 +453,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
     // the new drawing is minted in (and stays bound to) the C++ core.
     auto sit = params.find("source_doc_id");
     if (sit != params.end() && sit->is_string() &&
-        sit->get<std::string>().rfind("doc-cpp", 0) == 0)
+        sit->get<std::string>().rfind("doc-", 0) == 0)
       return true;
   }
   // doc_new / doc_open / import_file (no `into`) MINT a fresh doc in the C++
@@ -474,7 +474,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
     return true; // import_file minting a new doc
   // vendor_part_insert mutates/mints a doc by applying an `import` feature; it
   // now lives only in the C++ core (the Python doc engine is gone). Route it
-  // there whenever it carries no doc-cpp id yet (the prefix check above already
+  // there whenever it carries no doc- id yet (the prefix check above already
   // catches the into/doc_id case).
   if (method == "vendor_part_insert")
     return true;
@@ -485,7 +485,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
 // probes (agent_ask_v2, agent_pm_assist_v1, agent_simulate_v1, agent_list_models);
 // agent_cancel/agent_steer/agent_answer control calls reach only online runs.
 
-// Is the active document a C++-backed ("doc-cpp") session? agent_ask_v2 /
+// Is the active document a C++-backed ("doc-") session? agent_ask_v2 /
 // agent_pm_assist_v1 / agent_simulate_v1 carry the active doc_id in params.
 bool agentDocIsCpp(const json &params) {
   if (!params.is_object())
@@ -493,7 +493,7 @@ bool agentDocIsCpp(const json &params) {
   auto it = params.find("doc_id");
   if (it == params.end() || !it->is_string())
     return false;
-  return it->get<std::string>().rfind("doc-cpp", 0) == 0;
+  return it->get<std::string>().rfind("doc-", 0) == 0;
 }
 
 bool routeAgentToCpp(const std::string &method, const json &params) {
@@ -517,7 +517,7 @@ bool routeAgentToCpp(const std::string &method, const json &params) {
     return false; // only C++-backed docs
   // Ensure the core DLL is loadable before committing to the C++ path.
   // ensureLoaded is idempotent (loads once); if it can't load, fall through to
-  // the Python worker so the agent never hard-breaks. For a doc-cpp doc the DLL
+  // the Python worker so the agent never hard-breaks. For an engine doc the DLL
   // is already loaded (it minted the doc).
   std::string lerr;
   return engine::ensureLoaded(lerr);
@@ -569,14 +569,14 @@ bool routeSimToCpp(const std::string &method, const json & /*params*/) {
   return true;
 }
 // --- C++ ECAD routing -------------------------------------------------------
-// ECAD document sessions live in the C++ core and mint "ecadcpp..." ids
+// ECAD document sessions live in the C++ core and mint "ecad-..." ids
 // (core/ecad/session.cpp new_doc_id()). The id prefix binds implemented,
 // document-scoped RPCs to that core session for the document's lifetime.
 //
 // The deleted Python ECAD worker and the live Python MCP tool surface are
 // different backends. libchudware must claim only the ecad_* methods in its
 // dispatch table; every other name must fall through to the generic hostd/MCP
-// bridge. Previously the doc-id branch treated an "ecadcpp" prefix alone as
+// bridge. Previously the doc-id branch treated an "ecad-" prefix alone as
 // sufficient and over-claimed every ecad_* method. That sent MCP-only tools such
 // as ecad_thermal_handoff to libchudware's unknown-method fallthrough before the
 // MCP bridge could serve them. Keep both the document-bound and documentless
@@ -610,7 +610,7 @@ bool routeEcadToCpp(const std::string &method, const json &params) {
       "ecad_schema",          "ecad_list_ops",      "ecad_recipe",
       "ecad_closest_recipe",  "ecad_impedance"};
 
-  // An ecadcpp id binds a call to the core only when libchudware implements
+  // An ecad- id binds a call to the core only when libchudware implements
   // that document-scoped method. MCP-only ecad_* tools also carry doc_id; the
   // old prefix-only predicate swallowed them before the generic MCP bridge.
   bool docBound = false;
@@ -624,12 +624,12 @@ bool routeEcadToCpp(const std::string &method, const json &params) {
     for (const char *key : {"doc_id", "board_doc_id", "sch_doc_id"}) {
       auto it = params.find(key);
       if (it != params.end() && it->is_string() &&
-          it->get<std::string>().rfind("ecadcpp", 0) == 0)
+          it->get<std::string>().rfind("ecad-", 0) == 0)
         return true;
     }
   }
 
-  // Minting and documentless methods have no ecadcpp id to bind on, so claim
+  // Minting and documentless methods have no ecad- id to bind on, so claim
   // only the names present in libchudware. All other names deliberately fall
   // through to the live Python MCP tool surface.
   if (!cppEcadFlag())
@@ -2224,7 +2224,7 @@ bool WorkerClient::callImpl(const std::string &method, const json &params,
     // analysis keeps working.
   }
   // C++ ECAD routing is always enabled for the methods allowlisted above.
-  // ecad_new/ecad_open mint "ecadcpp" documents; later document-bound calls
+  // ecad_new/ecad_open mint "ecad-" documents; later document-bound calls
   // route here only when both that id prefix and an implemented method match.
   // MCP-only ecad_* methods deliberately skip this block and reach the generic
   // hostd/worker bridge below. No params translation is needed for claimed

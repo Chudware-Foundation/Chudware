@@ -77,7 +77,7 @@ void setChatGroupToolCalls(bool on);
 bool chatShowRenders();
 void setChatShowRenders(bool on);
 
-// Substitute engine doc ids ("doc-cpp0000001f") with the document's human name in agent text.
+// Substitute engine doc ids ("doc-camera-eye") with the document's human name in agent text.
 // Off => raw ids are left verbatim (diagnostic). Default true.
 bool chatHumanizeDocIds();
 void setChatHumanizeDocIds(bool on);

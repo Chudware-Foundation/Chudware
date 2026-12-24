@@ -174,18 +174,18 @@ static std::string docTitle(const nlohmann::json& tree, bool isAssembly) {
 }
 
 // See app_state.h: label for a tab. Prefer a human part name (handoffName / tree title) over path
-// stem so AI-created parts never read as "doc-cpp…". Filename-first remains only for generic
+// stem so AI-created parts never read as an engine id. Filename-first remains only for generic
 // placeholders on path-backed tabs (opened "C:\parts\bracket.step+" with title still "Part1").
 std::string AppState::DocTab::displayTitle() const {
-    auto opaqueId = [](const std::string& s) {
-        return s.rfind("doc-cpp", 0) == 0 || s.rfind("doc_cpp", 0) == 0;
+    auto opaqueId = [this](const std::string& s) {
+        return s == docId || s.rfind("doc-cpp", 0) == 0 || s.rfind("doc_cpp", 0) == 0;
     };
     // handoffName (MCP docs.json) beats title; skip opaque engine ids either way.
     const std::string human = !handoffName.empty() && !opaqueId(handoffName) ? handoffName
                             : (!title.empty() && !opaqueId(title) ? title : std::string());
 
     // Live MCP-handoff mirror: never show its on-disk name ("live", from live.step+). Label it as
-    // the AI's part so the user reads "AI: bracket", not "live" / "doc-cpp…".
+    // the AI's part so the user reads "AI: bracket", not "live" or an id.
     // Once the user has ADOPTED it (edited it), it's their doc — drop the "AI:" prefix.
     if (aiHandoff && !userAdopted)
         return "AI: " + (human.empty() ? std::string("part") : human);
@@ -1162,7 +1162,7 @@ void AppState::closeDocTab(int idx, bool detachOnly, bool engineClosed) {
                            r.result.value("note", std::string("detached")));
             }
         };
-        if (engine::daemonMode() && id.rfind("doc-cpp", 0) == 0)
+        if (engine::daemonMode() && id.rfind("doc-", 0) == 0)
             rpc.callPrimary("doc_close", {{"doc_id", id}}, std::move(done));
         else
             rpc.call("doc_close", {{"doc_id", id}}, std::move(done));

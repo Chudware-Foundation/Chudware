@@ -70,7 +70,7 @@ nlohmann::json drawing_open_standalone(const std::string& path);
 
 
 // drawing_new: create a drawing referencing a source part. Two source models:
-//   - LIVE (host path): pass `source_doc_id` = an OPEN C++ DocSession id ("doc-cpp...").
+//   - LIVE (host path): pass `source_doc_id` = an OPEN C++ DocSession id ("doc-...").
 //     The drawing re-pulls that session's CURRENT tree on every fetch (associative,
 //     matching engine/doc/drawing.py which references the open source session). On
 //     close the inline source is refreshed to the FINAL tree/env and its views are

@@ -574,7 +574,7 @@ def test_ecad_simulate_still_refuses_the_s_parameter_port_arguments():
     also not a board net), so there is nowhere honest to redirect `ports` to.
     Aliasing any of these would make a nonsense call report success."""
     _kwargs, _notes, err = _agent_reconcile(
-        "ecad_simulate", doc_id="ecadcpp0000001a", kind="s-param",
+        "ecad_simulate", doc_id="ecad-filter", kind="s-param",
         ports=[{"net": "ANT", "x": 7.3335, "y": -3.2}],
         freq_start_hz=2e9, freq_stop_hz=3e9, freq_points=201)
     assert err is not None

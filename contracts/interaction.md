@@ -198,7 +198,7 @@ default rather than inventing a pick.
 {
   "kind": "face",                 // face|edge|vertex|feature|body|component|point
   "id": "Fdb31d2",                // stable sid / feature id / component id / body id
-  "doc_id": "doc-cpp…",           // owning doc; empty ⇒ active doc at answer time
+  "doc_id": "doc-…",           // owning doc; empty ⇒ active doc at answer time
   "label": "top face of boss",    // optional human chip text
   "selector": { /* selectors.md */ },  // optional full selector when the host resolved the pick
   "point": [x, y, z]              // optional world mm; required when kind=point

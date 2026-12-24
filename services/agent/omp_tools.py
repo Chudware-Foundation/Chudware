@@ -1833,7 +1833,7 @@ def _keeps_own_board(fn: Callable[..., Any], doc_id: Any) -> bool:
     name = getattr(fn, "__name__", "")
     return (name.startswith("ecad_") or name == "board_from_schematic") and not str(
         doc_id
-    ).startswith("ecadcpp")
+    ).startswith("ecad-")
 
 
 def _document_args(
