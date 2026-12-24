@@ -77,6 +77,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // linear elements give no safety factor. 18 was never released.
 // /20: airflow results carry the error of lift and side force.
 // /21: the mesh keeps the corners, straight edges and bore rims of the part.
+// /22: a step far lower than an element is left out of the mesh.
 // /23: contact studies carry bolts and welds, and a fixture beside a contact holds only its own body.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
