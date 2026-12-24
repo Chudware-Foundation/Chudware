@@ -140,13 +140,16 @@ public:
     // hit that is already an edge/vertex is returned unchanged. `vertices=false` is for consumers
     // that reject vertices (edge-only wells): a vertex neither wins the search nor ends it at the
     // center, so a click near an edge's end picks that edge instead of its corner.
+    // `smallFaces=true` is for consumers that also want faces: over a face, the search reaches at
+    // most half as far as that face is deep on screen, so a face narrower than the grab radius
+    // still has a middle to click. Wide faces keep the full radius.
     PickHit pickFinalPreferEdge(int px, int py, int finalW, int finalH, int radiusPx,
-                                bool vertices = true);
+                                bool vertices = true, bool smallFaces = false);
 
     // Non-blocking hover read. Completed blocks are re-centered on the current cursor when they
     // cover its search radius; an obsolete hit is never published at a different position.
     PickHit pickFinalPreferEdgeAsync(int px, int py, int finalW, int finalH, int radiusPx,
-                                     bool vertices = true);
+                                     bool vertices = true, bool smallFaces = false);
     bool hoverPickPending() const;
 
     // Solid Bodies hide/show: bodies in this set are skipped by render(), so hidden geometry is
@@ -199,8 +202,11 @@ private:
         int cx = 0, cy = 0, radius = 0;
         int x = 0, y = 0, w = 0, h = 0;
         bool vertices = true;  // vertex ids are candidates
+        bool smallFaces = false;  // limit the search over a small face
     };
-    PickBlock pickBlock(int px, int py, int finalW, int finalH, int radiusPx, bool vertices) const;
+    // `margin` adds pixels around the block without widening the search.
+    PickBlock pickBlock(int px, int py, int finalW, int finalH, int radiusPx, bool vertices,
+                        bool smallFaces, int margin = 0) const;
     PickHit decodeBlock(const PickBlock& block, const void* pixels) const;
 
     bool built_ = false;
@@ -241,13 +247,13 @@ private:
     struct PickMemo {
         uint64_t generation = 0;
         int px = 0, py = 0, finalW = 0, finalH = 0, radius = 0;
-        bool vertices = true;
+        bool vertices = true, smallFaces = false;
         PickHit hit;
         bool valid = false;
 
-        bool matches(uint64_t gen, int x, int y, int w, int h, int r, bool v) const {
+        bool matches(uint64_t gen, int x, int y, int w, int h, int r, bool v, bool s) const {
             return valid && generation == gen && px == x && py == y &&
-                   finalW == w && finalH == h && radius == r && vertices == v;
+                   finalW == w && finalH == h && radius == r && vertices == v && smallFaces == s;
         }
     };
     PickMemo pickMemo_;

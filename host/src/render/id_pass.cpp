@@ -138,6 +138,44 @@ unsigned int linkProgram(const char* vs, const char* fs) {
     return p;
 }
 
+// How deep the face under the cursor gets near it: the largest distance in pixels, within `near`
+// of (cx, cy), from a face pixel to the closest pixel that is not on the face. Pixels outside the
+// block count as face, so a face that runs off the block measures deep.
+float faceDepthPx(std::vector<float> dist, int w, int h, int cx, int cy, float near) {
+    // Two-pass distance transform; `dist` starts as 0 off the face and a large value on it.
+    constexpr float kDiagonal = 1.41421356f;
+    auto at = [&](int x, int y) -> float& { return dist[(size_t)y * w + x]; };
+    auto relax = [&](float& d, int x, int y, float step) {
+        if (x >= 0 && x < w && y >= 0 && y < h) d = std::min(d, at(x, y) + step);
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float& d = at(x, y);
+            relax(d, x - 1, y, 1.0f);
+            relax(d, x, y - 1, 1.0f);
+            relax(d, x - 1, y - 1, kDiagonal);
+            relax(d, x + 1, y - 1, kDiagonal);
+        }
+    float depth = 0.0f;
+    for (int y = h - 1; y >= 0; --y)
+        for (int x = w - 1; x >= 0; --x) {
+            float& d = at(x, y);
+            relax(d, x + 1, y, 1.0f);
+            relax(d, x, y + 1, 1.0f);
+            relax(d, x + 1, y + 1, kDiagonal);
+            relax(d, x - 1, y + 1, kDiagonal);
+            const float dx = (float)(x - cx), dy = (float)(y - cy);
+            if (dx * dx + dy * dy <= near * near) depth = std::max(depth, d);
+        }
+    return depth;
+}
+
+// Over a face, the edge search reaches this share of the face's depth.
+constexpr float kSmallFaceReach = 0.5f;
+// Where the depth is measured, in search radii. Looking this far past the cursor keeps the full
+// radius at the corners of a wide face.
+constexpr float kFaceDepthNear = 2.0f;
+
 }  // namespace
 
 IdPass::IdPass() {
@@ -523,17 +561,23 @@ bool IdPass::render(const Renderer::CameraXform& cam, bool facesOnly) {
 }
 
 IdPass::PickBlock IdPass::pickBlock(int px, int py, int finalW, int finalH, int radiusPx,
-                                    bool vertices) const {
+                                    bool vertices, bool smallFaces, int margin) const {
     const auto& target = targets_[activeTarget_];
     PickBlock block;
     block.cx = std::clamp((int)((px + 0.5f) * target.w / finalW), 0, target.w - 1);
     block.cy = std::clamp(target.h - 1 - (int)((py + 0.5f) * target.h / finalH), 0, target.h - 1);
-    block.radius = std::max(0, (int)std::ceil((float)radiusPx * target.w / finalW));
-    block.x = std::max(0, block.cx - block.radius);
-    block.y = std::max(0, block.cy - block.radius);
-    block.w = std::min(target.w - 1, block.cx + block.radius) - block.x + 1;
-    block.h = std::min(target.h - 1, block.cy + block.radius) - block.y + 1;
+    auto targetPx = [&](float px) { return std::max(0, (int)std::ceil(px * target.w / finalW)); };
+    block.radius = targetPx((float)radiusPx);
+    // Far enough to tell a face deep enough for the full radius from a smaller one.
+    const float reach = smallFaces ? radiusPx * (kFaceDepthNear + 1.0f / kSmallFaceReach)
+                                   : (float)radiusPx;
+    const int extent = targetPx(reach + margin);
+    block.x = std::max(0, block.cx - extent);
+    block.y = std::max(0, block.cy - extent);
+    block.w = std::min(target.w - 1, block.cx + extent) - block.x + 1;
+    block.h = std::min(target.h - 1, block.cy + extent) - block.y + 1;
     block.vertices = vertices;
+    block.smallFaces = smallFaces;
     return block;
 }
 
@@ -575,7 +619,16 @@ PickHit IdPass::decodeBlock(const PickBlock& block, const void* pixels) const {
         slopeX = std::max(slope(x - 1, y), slope(x + 1, y));
         slopeY = std::max(slope(x, y - 1), slope(x, y + 1));
     }
-    long bestVD2 = (long)block.radius * block.radius + 1;
+    float reach = (float)block.radius;
+    if (block.smallFaces && center.kind == PickKind::Face) {
+        std::vector<float> dist((size_t)block.w * block.h);
+        for (size_t i = 0; i < dist.size(); ++i)
+            dist[i] = idAt(i) == centerId ? (float)(block.w + block.h) : 0.0f;
+        reach = std::min(reach, kSmallFaceReach *
+            faceDepthPx(std::move(dist), block.w, block.h, block.cx - block.x, block.cy - block.y,
+                        kFaceDepthNear * block.radius));
+    }
+    long bestVD2 = (long)(reach * reach) + 1;
     long bestED2 = bestVD2;
     PickHit bestV, bestE;
     for (int j = 0; j < block.h; ++j) {
@@ -605,14 +658,15 @@ PickHit IdPass::pickFinal(int px, int py, int finalW, int finalH) {
 }
 
 PickHit IdPass::pickFinalPreferEdge(int px, int py, int finalW, int finalH, int radiusPx,
-                                    bool vertices) {
+                                    bool vertices, bool smallFaces) {
     const auto& target = targets_[activeTarget_];
     if (!built_ || !target.valid || finalW <= 0 || finalH <= 0 ||
         px < 0 || py < 0 || px >= finalW || py >= finalH) return {};
     radiusPx = std::max(0, radiusPx);
-    if (pickMemo_.matches(target.generation, px, py, finalW, finalH, radiusPx, vertices))
+    if (pickMemo_.matches(target.generation, px, py, finalW, finalH, radiusPx, vertices,
+                          smallFaces))
         return pickMemo_.hit;
-    const PickBlock block = pickBlock(px, py, finalW, finalH, radiusPx, vertices);
+    const PickBlock block = pickBlock(px, py, finalW, finalH, radiusPx, vertices, smallFaces);
     // Tool radii are small; keep reusable scratch bounded by the actual target dimensions.
     const size_t count = (size_t)block.w * block.h;
     readbackPixels_.resize(count * (block.radius > 0 ? 2 : 1));
@@ -631,7 +685,8 @@ PickHit IdPass::pickFinalPreferEdge(int px, int py, int finalW, int finalH, int 
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     const PickHit hit = decodeBlock(block, readbackPixels_.data());
-    pickMemo_ = {target.generation, px, py, finalW, finalH, radiusPx, vertices, hit, true};
+    pickMemo_ = {target.generation, px, py, finalW, finalH, radiusPx, vertices, smallFaces, hit,
+                 true};
     return hit;
 }
 
@@ -642,20 +697,21 @@ bool IdPass::hoverPickPending() const {
 }
 
 PickHit IdPass::pickFinalPreferEdgeAsync(int px, int py, int finalW, int finalH, int radiusPx,
-                                         bool vertices) {
+                                         bool vertices, bool smallFaces) {
 #ifdef __EMSCRIPTEN__
     // WebGL2 has no mapped PBO reads; retain synchronous browser picking.
-    return pickFinalPreferEdge(px, py, finalW, finalH, radiusPx, vertices);
+    return pickFinalPreferEdge(px, py, finalW, finalH, radiusPx, vertices, smallFaces);
 #else
     const auto& target = targets_[activeTarget_];
     if (!built_ || !target.valid || finalW <= 0 || finalH <= 0 ||
         px < 0 || py < 0 || px >= finalW || py >= finalH) return {};
     radiusPx = std::max(0, radiusPx);
-    const PickBlock wanted = pickBlock(px, py, finalW, finalH, radiusPx, vertices);
+    const PickBlock wanted = pickBlock(px, py, finalW, finalH, radiusPx, vertices, smallFaces);
     auto covers = [&](const HoverRead& read) {
         return read.request.valid && read.request.generation == target.generation &&
                read.request.finalW == finalW && read.request.finalH == finalH &&
                read.request.radius == radiusPx && read.request.vertices == vertices &&
+               read.request.smallFaces == smallFaces &&
                read.block.x <= wanted.x && read.block.y <= wanted.y &&
                read.block.x + read.block.w >= wanted.x + wanted.w &&
                read.block.y + read.block.h >= wanted.y + wanted.h;
@@ -686,14 +742,15 @@ PickHit IdPass::pickFinalPreferEdgeAsync(int px, int py, int finalW, int finalH,
             const bool valid = glUnmapBuffer(GL_PIXEL_PACK_BUFFER) == GL_TRUE;
             if (valid) {
                 prefetch = newest->request.px != px || newest->request.py != py;
-                hoverMemo_ = {target.generation, px, py, finalW, finalH, radiusPx, vertices, hit, true};
+                hoverMemo_ = {target.generation, px, py, finalW, finalH, radiusPx, vertices,
+                              smallFaces, hit, true};
                 completedHoverSerial_ = newest->serial;
             }
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
     const bool haveHit = hoverMemo_.matches(target.generation, px, py, finalW, finalH,
-                                            radiusPx, vertices);
+                                            radiusPx, vertices, smallFaces);
     if (haveHit && !prefetch) return hoverMemo_.hit;
     HoverRead* freeSlot = nullptr;
     bool alreadyPending = false;
@@ -706,8 +763,9 @@ PickHit IdPass::pickFinalPreferEdgeAsync(int px, int py, int finalW, int finalH,
         auto& read = *freeSlot;
         // Margin permits a completed read to be re-centered on a moving cursor without ever
         // publishing the old cursor's potentially occluded hit.
-        read.block = pickBlock(px, py, finalW, finalH, radiusPx + 8, vertices);
-        read.request = {target.generation, px, py, finalW, finalH, radiusPx, vertices, {}, true};
+        read.block = pickBlock(px, py, finalW, finalH, radiusPx, vertices, smallFaces, 8);
+        read.request = {target.generation, px, py, finalW, finalH, radiusPx, vertices, smallFaces,
+                        {}, true};
         read.serial = ++hoverSerial_;
         if (!read.pbo) glGenBuffers(1, &read.pbo);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, read.pbo);
