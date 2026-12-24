@@ -89,7 +89,10 @@ bool fault_wanted(const char* kind, const std::string& name) {
     return set && !name.empty() && std::string(kind) + ":" + name == set;
 }
 
-void crash() { *static_cast<volatile int*>(nullptr) = 1; }
+void crash() {
+    static volatile int* volatile nowhere = nullptr;  // a compiler may drop a write it knows is one
+    *nowhere = 1;
+}
 
 void crash_among_helpers(bool on_helper) {
     const auto caller = std::this_thread::get_id();
@@ -195,6 +198,11 @@ struct BuildThread {
         finish(*watch, std::move(error), false);
     }
 
+    static void crashed(BuildThread* self, const std::string& fault) {
+        // `self` is left allocated: the interrupted build's state is not safe to destroy.
+        finish(*self->watch, std::make_exception_ptr(std::runtime_error(fault)), true);
+    }
+
 #ifdef _WIN32
     static int note_fault(BuildThread* self, EXCEPTION_POINTERS* info) {
         self->fault = info->ExceptionRecord->ExceptionCode;
@@ -203,9 +211,7 @@ struct BuildThread {
     }
 
     static void crashed(BuildThread* self) {
-        // `self` is left allocated: the interrupted build's state is not safe to destroy.
-        finish(*self->watch, std::make_exception_ptr(std::runtime_error(
-                                 util::describe_fault(self->fault, self->fault_at))), true);
+        crashed(self, util::describe_fault(self->fault, self->fault_at));
     }
 
     static unsigned __stdcall entry(void* raw) {
@@ -258,7 +264,9 @@ std::optional<BuildStop> run_watched(const std::shared_ptr<BuildWatch>& watch,
         try {
             thread = std::thread([work] {
                 geom::install_kernel_signal_handlers();
-                BuildThread::run(work);
+                std::string fault;
+                if (!util::ran_to_end([work] { BuildThread::run(work); }, fault))
+                    BuildThread::crashed(work, fault);
             });
             started = true;
         } catch (const std::system_error&) {

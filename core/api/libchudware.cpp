@@ -4577,8 +4577,8 @@ CHUDWARE_API int chudware_call(const char* method, const char* params_json, char
 }
 #else
 // Non-Windows: no SEH. The C++ try/catch inside chudware_call_inner already releases locks
-// on any C++ exception. A hardware fault inside OCCT becomes a Standard_Failure once OCCT's
-// own signal handler is installed (see geom::install_kernel_signal_handlers).
+// on any C++ exception, and geom::install_kernel_signal_handlers makes one of a hardware fault
+// inside OCCT.
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
     geom::install_kernel_signal_handlers();
     return chudware_call_inner(method, params_json, out_json);
