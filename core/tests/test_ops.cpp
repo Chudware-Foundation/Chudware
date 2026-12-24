@@ -4031,115 +4031,6 @@ TEST_CASE("a SIGSEGV inside an OCCT guard becomes a Standard_Failure") {
 }
 #endif
 
-TEST_CASE("a shell of a part with several small chamfers is exact") {
-    // Holes along a block, their mouths chamfered; the kernel alone takes half a minute a pair.
-    const double kPi = std::acos(-1.0), r = 2.0, t = 1.5;
-    const auto block = [&](const std::vector<double>& chamfers, bool both_ends) {
-        TopoDS_Shape body = BRepPrimAPI_MakeBox(80, 60, 20).Shape();
-        for (std::size_t i = 0; i < chamfers.size(); ++i)
-            body = geom::cut(body, BRepPrimAPI_MakeCylinder(
-                gp_Ax2(gp_Pnt(10 + 14.0 * i, 30, -5), gp::DZ()), r, 40).Shape());
-        BRepFilletAPI_MakeChamfer mk(body);
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(body, TopAbs_EDGE, edges);
-        for (int e = 1; e <= edges.Extent(); ++e) {
-            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
-            if (curve.GetType() != GeomAbs_Circle) continue;
-            const gp_Pnt at = curve.Circle().Location();
-            if (at.Z() > 19 || both_ends)
-                mk.Add(chamfers[std::lround((at.X() - 10) / 14)], TopoDS::Edge(edges(e)));
-        }
-        mk.Build();
-        return TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
-    };
-    const auto volume = [](const TopoDS_Shape& s) {
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(s, props);
-        return props.Mass();
-    };
-    const auto faces = [](const TopoDS_Shape& s) {
-        TopTools_IndexedMapOfShape map;
-        TopExp::MapShapes(s, TopAbs_FACE, map);
-        return map.Extent();
-    };
-    const auto bottom = [](const TopoDS_Shape& s) {
-        std::vector<TopoDS_Face> out;
-        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-            Bnd_Box box;
-            BRepBndLib::Add(ex.Current(), box);
-            if (box.CornerMax().Z() < 1) out.push_back(TopoDS::Face(ex.Current()));
-        }
-        return out;
-    };
-    const auto cavity = [&](int holes, double height) {
-        return (77.0 * 57.0 - holes * kPi * (r + t) * (r + t)) * height;
-    };
-
-    const TopoDS_Shape three = block({0.5, 0.5, 0.8}, false);
-    const TopoDS_Shape open = geom::shell_solid(three, t, false, bottom(three));
-    REQUIRE_FALSE(open.IsNull());
-    CHECK(BRepCheck_Analyzer(open).IsValid());
-    CHECK(volume(open) == doctest::Approx(volume(three) - cavity(3, 18.5)).epsilon(1e-9));
-    CHECK(faces(open) == 11 + 4 * 3);  // outside, mouth rims, inside
-
-    const TopoDS_Shape two = block({0.5, 0.5}, true);
-    const TopoDS_Shape sealed = geom::shell_solid(two, t, false, {});
-    REQUIRE_FALSE(sealed.IsNull());
-    CHECK(BRepCheck_Analyzer(sealed).IsValid());
-    CHECK(volume(sealed) == doctest::Approx(volume(two) - cavity(2, 17)).epsilon(1e-9));
-
-    // A chamfer wide enough to show on the inside keeps its own inner face.
-    const TopoDS_Shape wide = block({1.2, 1.2}, false);
-    const TopoDS_Shape bevelled = geom::shell_solid(wide, t, false, bottom(wide));
-    REQUIRE_FALSE(bevelled.IsNull());
-    CHECK(faces(bevelled) == 11 + 5 * 2);
-    CHECK(volume(bevelled) > volume(wide) - cavity(2, 18.5) + 0.1);
-
-    // The same block with bosses instead, its top outline chamfered with their tops, and perhaps
-    // their feet: chamfers in an inside corner show on the inside and have to stay.
-    const auto bossed = [&](int bosses, bool tops, bool feet) {
-        TopoDS_Shape body = BRepPrimAPI_MakeBox(80, 60, 20).Shape();
-        for (int i = 0; i < bosses; ++i)
-            body = geom::fuse(body, BRepPrimAPI_MakeCylinder(
-                gp_Ax2(gp_Pnt(20 + 30 * i, 30, 15), gp::DZ()), 4, 11).Shape());
-        BRepFilletAPI_MakeChamfer mk(body);
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(body, TopAbs_EDGE, edges);
-        for (int e = 1; e <= edges.Extent(); ++e) {
-            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
-            const double low = std::min(curve.Value(curve.FirstParameter()).Z(),
-                                        curve.Value(curve.LastParameter()).Z());
-            const bool foot = curve.GetType() == GeomAbs_Circle && low < 21;
-            const bool seam = curve.GetType() == GeomAbs_Line &&
-                              std::abs(curve.Line().Direction().Z()) > 0.5;
-            if (low > 19 && !seam && (foot ? feet : tops))
-                mk.Add(0.5, TopoDS::Edge(edges(e)));
-        }
-        if (mk.NbContours() == 0) return TopExp_Explorer(body, TopAbs_SOLID).Current();
-        mk.Build();
-        return TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
-    };
-    for (const bool feet : {false, true}) {
-        // The kernel alone shells the part before its narrow chamfers were made.
-        const TopoDS_Shape before = bossed(2, false, feet), after = bossed(2, true, feet);
-        const TopoDS_Shape whole = geom::shell_solid(before, t, false, bottom(before));
-        const TopoDS_Shape walls = geom::shell_solid(after, t, false, bottom(after));
-        REQUIRE_FALSE(whole.IsNull());
-        REQUIRE_FALSE(walls.IsNull());
-        CHECK(BRepCheck_Analyzer(walls).IsValid());
-        CHECK(volume(before) - volume(after) > 1);
-        CHECK(volume(whole) - volume(walls) ==
-              doctest::Approx(volume(before) - volume(after)).epsilon(1e-6));
-        CHECK(faces(walls) == faces(whole) + 4 + 2);
-    }
-    const TopoDS_Shape lid = bossed(0, true, false);  // the kernel alone crashes on this one
-    const TopoDS_Shape box = geom::shell_solid(lid, t, false, bottom(lid));
-    REQUIRE_FALSE(box.IsNull());
-    CHECK(BRepCheck_Analyzer(box).IsValid());
-    CHECK(volume(box) == doctest::Approx(volume(lid) - cavity(0, 18.5)).epsilon(1e-9));
-    CHECK(faces(box) == 15);
-}
-
 TEST_CASE("an outward shell with an opening is the exact wall around the part") {
     const double kPi = std::acos(-1.0), L = 100, W = 70, H = 30;
     const auto volume = [](const TopoDS_Shape& s) {
@@ -4283,4 +4174,113 @@ TEST_CASE("an outward shell with an opening is the exact wall around the part") 
               (L + 2 * t) * (W + 2 * t) * (H + 2 * t) + 19 * 19 * (6 - t + low) -
                   (L * W * H + 15 * 15 * (6 + low)));
     }
+}
+
+TEST_CASE("a shell of a part with several small chamfers is exact") {
+    // Holes along a block, their mouths chamfered; the kernel alone takes half a minute a pair.
+    const double kPi = std::acos(-1.0), r = 2.0, t = 1.5;
+    const auto block = [&](const std::vector<double>& chamfers, bool both_ends) {
+        TopoDS_Shape body = BRepPrimAPI_MakeBox(80, 60, 20).Shape();
+        for (std::size_t i = 0; i < chamfers.size(); ++i)
+            body = geom::cut(body, BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(10 + 14.0 * i, 30, -5), gp::DZ()), r, 40).Shape());
+        BRepFilletAPI_MakeChamfer mk(body);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(body, TopAbs_EDGE, edges);
+        for (int e = 1; e <= edges.Extent(); ++e) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
+            if (curve.GetType() != GeomAbs_Circle) continue;
+            const gp_Pnt at = curve.Circle().Location();
+            if (at.Z() > 19 || both_ends)
+                mk.Add(chamfers[std::lround((at.X() - 10) / 14)], TopoDS::Edge(edges(e)));
+        }
+        mk.Build();
+        return TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
+    };
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    const auto faces = [](const TopoDS_Shape& s) {
+        TopTools_IndexedMapOfShape map;
+        TopExp::MapShapes(s, TopAbs_FACE, map);
+        return map.Extent();
+    };
+    const auto bottom = [](const TopoDS_Shape& s) {
+        std::vector<TopoDS_Face> out;
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box box;
+            BRepBndLib::Add(ex.Current(), box);
+            if (box.CornerMax().Z() < 1) out.push_back(TopoDS::Face(ex.Current()));
+        }
+        return out;
+    };
+    const auto cavity = [&](int holes, double height) {
+        return (77.0 * 57.0 - holes * kPi * (r + t) * (r + t)) * height;
+    };
+
+    const TopoDS_Shape three = block({0.5, 0.5, 0.8}, false);
+    const TopoDS_Shape open = geom::shell_solid(three, t, false, bottom(three));
+    REQUIRE_FALSE(open.IsNull());
+    CHECK(BRepCheck_Analyzer(open).IsValid());
+    CHECK(volume(open) == doctest::Approx(volume(three) - cavity(3, 18.5)).epsilon(1e-9));
+    CHECK(faces(open) == 11 + 4 * 3);  // outside, mouth rims, inside
+
+    const TopoDS_Shape two = block({0.5, 0.5}, true);
+    const TopoDS_Shape sealed = geom::shell_solid(two, t, false, {});
+    REQUIRE_FALSE(sealed.IsNull());
+    CHECK(BRepCheck_Analyzer(sealed).IsValid());
+    CHECK(volume(sealed) == doctest::Approx(volume(two) - cavity(2, 17)).epsilon(1e-9));
+
+    // A chamfer wide enough to show on the inside keeps its own inner face.
+    const TopoDS_Shape wide = block({1.2, 1.2}, false);
+    const TopoDS_Shape bevelled = geom::shell_solid(wide, t, false, bottom(wide));
+    REQUIRE_FALSE(bevelled.IsNull());
+    CHECK(faces(bevelled) == 11 + 5 * 2);
+    CHECK(volume(bevelled) > volume(wide) - cavity(2, 18.5) + 0.1);
+
+    // The same block with bosses instead, its top outline chamfered with their tops, and perhaps
+    // their feet: chamfers in an inside corner show on the inside and have to stay.
+    const auto bossed = [&](int bosses, bool tops, bool feet) {
+        TopoDS_Shape body = BRepPrimAPI_MakeBox(80, 60, 20).Shape();
+        for (int i = 0; i < bosses; ++i)
+            body = geom::fuse(body, BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(20 + 30 * i, 30, 15), gp::DZ()), 4, 11).Shape());
+        BRepFilletAPI_MakeChamfer mk(body);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(body, TopAbs_EDGE, edges);
+        for (int e = 1; e <= edges.Extent(); ++e) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
+            const double low = std::min(curve.Value(curve.FirstParameter()).Z(),
+                                        curve.Value(curve.LastParameter()).Z());
+            const bool foot = curve.GetType() == GeomAbs_Circle && low < 21;
+            const bool seam = curve.GetType() == GeomAbs_Line &&
+                              std::abs(curve.Line().Direction().Z()) > 0.5;
+            if (low > 19 && !seam && (foot ? feet : tops))
+                mk.Add(0.5, TopoDS::Edge(edges(e)));
+        }
+        if (mk.NbContours() == 0) return TopExp_Explorer(body, TopAbs_SOLID).Current();
+        mk.Build();
+        return TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
+    };
+    for (const bool feet : {false, true}) {
+        // The kernel alone shells the part before its narrow chamfers were made.
+        const TopoDS_Shape before = bossed(2, false, feet), after = bossed(2, true, feet);
+        const TopoDS_Shape whole = geom::shell_solid(before, t, false, bottom(before));
+        const TopoDS_Shape walls = geom::shell_solid(after, t, false, bottom(after));
+        REQUIRE_FALSE(whole.IsNull());
+        REQUIRE_FALSE(walls.IsNull());
+        CHECK(BRepCheck_Analyzer(walls).IsValid());
+        CHECK(volume(before) - volume(after) > 1);
+        CHECK(volume(whole) - volume(walls) ==
+              doctest::Approx(volume(before) - volume(after)).epsilon(1e-6));
+        CHECK(faces(walls) == faces(whole) + 4 + 2);
+    }
+    const TopoDS_Shape lid = bossed(0, true, false);  // the kernel alone crashes on this one
+    const TopoDS_Shape box = geom::shell_solid(lid, t, false, bottom(lid));
+    REQUIRE_FALSE(box.IsNull());
+    CHECK(BRepCheck_Analyzer(box).IsValid());
+    CHECK(volume(box) == doctest::Approx(volume(lid) - cavity(0, 18.5)).epsilon(1e-9));
+    CHECK(faces(box) == 15);
 }
