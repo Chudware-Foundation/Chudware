@@ -60,7 +60,7 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
 | `color` | `IM_COL32`/`ImVec4` literals in draw calls, and `GetStyleColorVec4(<anything but ImGuiCol_Text>)`. Reading `ImGuiCol_Text` is the adaptive-ink idiom and is allowed. Image tints and brand-mark files (`ui_theme.cpp`, `icons*.cpp`, `provider_logos.cpp`, `tesseract.cpp`) are excluded |
 | `glyph` | Codepoints the UI font does not carry. The allowlist is parsed from `host/src/ui/glyph_ranges.h` (`kBody` + `kCadSymbols`), the same table font loading uses; extend the font there, never in the lint. The font carries `…` `—` `·` `×` `•` `°` but no arrows, checkmarks, crosses, circles, box-drawing or dingbats; those render as `?`. Use `kit::statusGlyph` or an atlas icon |
 | `dupe` | A second implementation of a `ui::kit` primitive (see below) |
-| `stock` | ImGui widgets that keep ImGui's own look: `CollapsingHeader` (use `kit::disclosure`), `TableHeadersRow` (`kit::tableHeaders`), `SeparatorText` (`kit::sectionHeader`), `ProgressBar` (`kit::progressBar`), and buttons labelled with a typed arrow (`ImGui::ArrowButton`). Runs in `scripts/check.py` |
+| `stock` | ImGui widgets that keep ImGui's own look: `CollapsingHeader` (use `kit::disclosure`), `TableHeadersRow` (`kit::tableHeaders`), `SeparatorText` (`kit::sectionHeader`), `ProgressBar` (`kit::progressBar`), and buttons labelled with a typed arrow (`ImGui::ArrowButton`) or cross (`kit::iconButton` with `cancel_x`). Runs in `scripts/check.py` |
 
 ## Raw ImGui controls
 
