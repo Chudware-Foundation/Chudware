@@ -620,3 +620,18 @@ def test_dfm_fdm_support_counts_first_of_multiple_bodies(minted_documents):
     check = _overhang(result)
     assert check["status"] == "fail", result
     assert check["unsupported_area_mm2"] == pytest.approx(400, rel=0.05), result
+
+
+def test_min_feature_ignores_a_short_run_inside_a_smooth_outline():
+    from services.mcp import intake_tools
+
+    slot = {"id": "f11", "type": "sketch", "params": {
+        "entities": [{"id": "e1", "type": "line", "p1": [-42.1, 22.5], "p2": [-41.9, 22.5]},
+                     {"id": "e2", "type": "arc", "center": [-41.9, 36.4], "radius": 13.9}],
+        "constraints": [{"id": "c1", "type": "coincident", "refs": ["e1.p2", "e2.start"]},
+                        {"id": "c2", "type": "tangent", "refs": ["e1", "e2"]}]}}
+    result = intake_tools._dfm_min_feature([slot], 1.0)
+    assert result["status"] == "pass" and result["value_mm"] == 13.9
+    del slot["params"]["constraints"][1]
+    result = intake_tools._dfm_min_feature([slot], 1.0)
+    assert result["status"] == "fail" and "0.2mm (f11 entities[0].length)" in result["note"]

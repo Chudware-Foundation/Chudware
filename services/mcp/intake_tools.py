@@ -422,6 +422,11 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
         if kind == "extrude" and str(params.get("end") or "blind").casefold() == "blind":
             sizes.append(("depth", params.get("depth")))
         if kind == "sketch":
+            # A short straight run that is tangent to what follows is part of a smooth outline
+            # (a nearly round slot), not a small feature.
+            smooth = {str(ref).split(".")[0] for row in params.get("constraints") or []
+                      if isinstance(row, dict) and row.get("type") == "tangent"
+                      for ref in row.get("refs") or []}
             for index, entity in enumerate(params.get("entities") or []):
                 if not isinstance(entity, dict) or entity.get("construction"):
                     continue
@@ -429,7 +434,7 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
                 keys = (("radius", "diameter") if entity_kind in ("circle", "arc")
                         else ("width", "height") if entity_kind == "rectangle" else ())
                 sizes.extend((f"entities[{index}].{key}", entity.get(key)) for key in keys)
-                if entity_kind == "line":
+                if entity_kind == "line" and entity.get("id") not in smooth:
                     p1, p2 = entity.get("p1"), entity.get("p2")
                     if (isinstance(p1, (list, tuple)) and isinstance(p2, (list, tuple))
                             and len(p1) == len(p2) == 2):
@@ -456,7 +461,8 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
         "ok": passed, "value_mm": smallest["value_mm"],
         "limit_mm": threshold, "feature_id": smallest["feature_id"],
         "parameter": smallest["parameter"],
-        "note": f"smallest evaluated authored size is {smallest['value_mm']!r}mm "
+        "note": f"smallest evaluated authored size is {smallest['value_mm']:.9g}mm "
+                f"({smallest['feature_id']} {smallest['parameter']}) "
                 f"vs process minimum {threshold!r}mm; this is not a complete geometry check",
     }
 
