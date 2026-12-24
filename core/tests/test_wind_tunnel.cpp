@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -104,6 +105,91 @@ FlowParams at_reynolds(double re, double length_mm, int cells) {
     p.nu_fluid = 10.0 * length_mm * 1e-3 / re;
     p.cells = cells;
     return p;
+}
+
+// What the app draws for a body, read back from the file it gets.
+struct PlotLine { std::vector<float> pos, speed; };
+struct Plot {
+    std::vector<float> pos, nrm, cp;
+    float legend[2] = {0, 0};
+    std::map<std::string, std::vector<PlotLine>> lines;
+};
+// The body is written the way the app does it: as separate triangles.
+Plot plot(const Body& b, double reynolds, int cells) {
+    const std::string path = (std::filesystem::temp_directory_path() / "chudware_test_flow_plot.stl").string();
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        const char header[80] = {};
+        const uint32_t count = uint32_t(b.second.size() / 3);
+        f.write(header, sizeof header);
+        f.write(reinterpret_cast<const char*>(&count), 4);
+        for (uint32_t t = 0; t < count; ++t) {
+            float rec[12] = {};
+            for (int k = 0; k < 9; ++k) rec[3 + k] = b.first[3 * b.second[3 * t + k / 3] + k % 3];
+            const uint16_t attribute = 0;
+            f.write(reinterpret_cast<const char*>(rec), sizeof rec);
+            f.write(reinterpret_cast<const char*>(&attribute), 2);
+        }
+    }
+    const nlohmann::json r = run_flow_stl({{"stl_path", path}, {"speed_mps", 0.1}, {"cells", cells},
+        {"fluid", {{"density_kgm3", 1.225}, {"kinematic_visc_m2s", 1.6e-3 / reynolds}}}});  // on 16 mm
+    std::filesystem::remove(path);
+    REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+    chudware::aicm_handoff::Mapping map;
+    std::string error;
+    REQUIRE(chudware::aicm_handoff::map(r["overlay_aicm"].get<std::string>(), map, error));
+    Plot out;
+    auto read = [&](size_t at, std::vector<float>& to, size_t n) {
+        to.resize(n);
+        std::memcpy(to.data(), map.data + at, n * 4);
+    };
+    for (size_t at = 12; at + 12 <= map.size;) {
+        uint64_t bytes = 0;
+        uint16_t name = 0;
+        uint32_t count = 0;
+        std::memcpy(&bytes, map.data + at + 4, 8);
+        const size_t body = at + 12;
+        const std::string tag(reinterpret_cast<const char*>(map.data + at), 4);
+        std::memcpy(&name, map.data + body + 4, 2);
+        const size_t after = body + 6 + name;
+        if (tag == "BODY") {
+            std::memcpy(&count, map.data + after + 12, 4);
+            read(after + 20, out.pos, 3 * size_t(count));
+            read(after + 20 + 12 * size_t(count), out.nrm, 3 * size_t(count));
+        } else if (tag == "SCLR" && std::string(reinterpret_cast<const char*>(map.data + body + 6), name) == "pressure_cp") {
+            std::memcpy(out.legend, map.data + after, 8);
+            std::memcpy(&count, map.data + after + 8, 4);
+            read(after + 12, out.cp, count);
+        } else if (tag == "LINS") {
+            std::memcpy(&name, map.data + body, 2);
+            auto& set = out.lines[std::string(reinterpret_cast<const char*>(map.data + body + 2), name)];
+            const size_t sizes = body + 2 + name + 4;
+            std::memcpy(&count, map.data + sizes - 4, 4);
+            set.resize(count);
+            uint32_t points = 0;
+            std::memcpy(&points, map.data + sizes + 4 * size_t(count), 4);
+            size_t place = sizes + 4 * size_t(count) + 4, value = place + 12 * size_t(points) + 1;
+            REQUIRE(map.data[value - 1] == 1);
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t n = 0;
+                std::memcpy(&n, map.data + sizes + 4 * size_t(i), 4);
+                read(place, set[i].pos, 3 * size_t(n));
+                read(value, set[i].speed, n);
+                place += 12 * size_t(n);
+                value += 4 * size_t(n);
+            }
+        }
+        at = body + size_t(bytes);
+    }
+    chudware::aicm_handoff::unmap(map);
+    REQUIRE(out.cp.size() > 0);
+    REQUIRE(out.pos.size() == 3 * out.cp.size());
+    // Legend, reported range and the stored values are the same numbers.
+    CHECK(out.legend[0] == *std::min_element(out.cp.begin(), out.cp.end()));
+    CHECK(out.legend[1] == *std::max_element(out.cp.begin(), out.cp.end()));
+    CHECK(r["cp_min"].get<float>() == out.legend[0]);
+    CHECK(r["cp_max"].get<float>() == out.legend[1]);
+    return out;
 }
 
 }  // namespace
@@ -406,70 +492,9 @@ TEST_CASE("wind tunnel: a spheroid with its nose up has the published drag and l
 }
 
 TEST_CASE("wind tunnel: the result plot has the real pressures everywhere and smooth curved faces") {
-    // The bodies are written the way the app does it: as separate triangles.
-    struct Plot { std::vector<float> pos, nrm, cp; float legend[2] = {0, 0}; };
-    auto plot = [](const Body& b, double reynolds) {
-        const std::string path = (std::filesystem::temp_directory_path() / "chudware_test_flow_plot.stl").string();
-        {
-            std::ofstream f(path, std::ios::binary | std::ios::trunc);
-            const char header[80] = {};
-            const uint32_t count = uint32_t(b.second.size() / 3);
-            f.write(header, sizeof header);
-            f.write(reinterpret_cast<const char*>(&count), 4);
-            for (uint32_t t = 0; t < count; ++t) {
-                float rec[12] = {};
-                for (int k = 0; k < 9; ++k) rec[3 + k] = b.first[3 * b.second[3 * t + k / 3] + k % 3];
-                const uint16_t attribute = 0;
-                f.write(reinterpret_cast<const char*>(rec), sizeof rec);
-                f.write(reinterpret_cast<const char*>(&attribute), 2);
-            }
-        }
-        const nlohmann::json r = run_flow_stl({{"stl_path", path}, {"speed_mps", 0.1}, {"cells", 50},
-            {"fluid", {{"density_kgm3", 1.225}, {"kinematic_visc_m2s", 1.6e-3 / reynolds}}}});  // on 16 mm
-        std::filesystem::remove(path);
-        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
-        chudware::aicm_handoff::Mapping map;
-        std::string error;
-        REQUIRE(chudware::aicm_handoff::map(r["overlay_aicm"].get<std::string>(), map, error));
-        Plot out;
-        auto read = [&](size_t at, std::vector<float>& to, size_t n) {
-            to.resize(n);
-            std::memcpy(to.data(), map.data + at, n * 4);
-        };
-        for (size_t at = 12; at + 12 <= map.size;) {
-            uint64_t bytes = 0;
-            uint16_t name = 0;
-            uint32_t count = 0;
-            std::memcpy(&bytes, map.data + at + 4, 8);
-            const size_t body = at + 12;
-            const std::string tag(reinterpret_cast<const char*>(map.data + at), 4);
-            std::memcpy(&name, map.data + body + 4, 2);
-            const size_t after = body + 6 + name;
-            if (tag == "BODY") {
-                std::memcpy(&count, map.data + after + 12, 4);
-                read(after + 20, out.pos, 3 * size_t(count));
-                read(after + 20 + 12 * size_t(count), out.nrm, 3 * size_t(count));
-            } else if (tag == "SCLR" && std::string(reinterpret_cast<const char*>(map.data + body + 6), name) == "pressure_cp") {
-                std::memcpy(out.legend, map.data + after, 8);
-                std::memcpy(&count, map.data + after + 8, 4);
-                read(after + 12, out.cp, count);
-            }
-            at = body + size_t(bytes);
-        }
-        chudware::aicm_handoff::unmap(map);
-        REQUIRE(out.cp.size() > 0);
-        REQUIRE(out.pos.size() == 3 * out.cp.size());
-        // Legend, reported range and the stored values are the same numbers.
-        CHECK(out.legend[0] == *std::min_element(out.cp.begin(), out.cp.end()));
-        CHECK(out.legend[1] == *std::max_element(out.cp.begin(), out.cp.end()));
-        CHECK(r["cp_min"].get<float>() == out.legend[0]);
-        CHECK(r["cp_max"].get<float>() == out.legend[1]);
-        return out;
-    };
-
     // A flat block facing the stream: the stagnation point is one hot spot in the middle of a
     // face, and the drawing itself has corners only.
-    const Plot block = plot(box(-2, -8, -8, 2, 8, 8), 50.0);
+    const Plot block = plot(box(-2, -8, -8, 2, 8, 8), 50.0, 50);
     double hot = 0.0, corner = 1e9;
     size_t at = 0;
     for (size_t v = 0; v < block.cp.size(); ++v) {
@@ -487,7 +512,7 @@ TEST_CASE("wind tunnel: the result plot has the real pressures everywhere and sm
 
     // A blunt round bar at Reynolds number 1: viscosity lifts the pressure far above 1.5, where
     // the plot used to be cut. Side corners point along the radius and end corners along the axis.
-    const Plot bar = plot(revolve({{-10, 0}, {-10, 8}, {10, 8}, {10, 0}}, 64), 1.0);
+    const Plot bar = plot(revolve({{-10, 0}, {-10, 8}, {10, 8}, {10, 0}}, 64), 1.0, 50);
     CHECK(bar.legend[1] > 1.5f);
     int sides = 0, ends = 0, wrong = 0;
     for (size_t i = 0; i < bar.pos.size(); i += 3) {
@@ -498,6 +523,102 @@ TEST_CASE("wind tunnel: the result plot has the real pressures everywhere and sm
     CHECK(sides > 1000);
     CHECK(ends > 1000);
     CHECK(wrong == 0);
+}
+
+TEST_CASE("wind tunnel: the lines of the result plot follow the solved flow and stay out of the part") {
+    // Every line stays in the fluid.
+    auto in_the_part = [](const Plot& plot, auto&& inside) {
+        int points = 0;
+        for (const auto& set : plot.lines)
+            for (const PlotLine& line : set.second)
+                for (size_t i = 3; i < line.pos.size(); i += 3)
+                    for (int s = 0; s <= 8; ++s) {
+                        float p[3];
+                        for (int k = 0; k < 3; ++k)
+                            p[k] = line.pos[i - 3 + k] + (line.pos[i + k] - line.pos[i - 3 + k]) * s / 8.0f;
+                        points += inside(p);
+                    }
+        return points;
+    };
+    const Body b = box(-2, -8, -8, 2, 8, 8);
+    const Plot block = plot(b, 50.0, 24);
+    CHECK(in_the_part(block, [](const float* p) {
+        return std::abs(p[0]) < 1.9999f && std::abs(p[1]) < 7.9999f && std::abs(p[2]) < 7.9999f; }) == 0);
+    CHECK(in_the_part(plot(sphere(16.0), 50.0, 24), [](const float* p) {
+        return std::hypot(p[0], p[1], p[2]) < 7.9999f * std::cos(kPi / 32); }) == 0);
+
+    // Their speeds and directions are those of the solved flow, read here straight from its cells.
+    FlowParams same;
+    same.velocity_ms = 0.1;
+    same.nu_fluid = 1.6e-3 / 50.0;
+    same.rho_fluid = 1.225;
+    same.cells = 24;
+    same.fields = true;
+    const LbmResult solved = run_wind_tunnel({b.first}, {b.second}, same);
+    REQUIRE_MESSAGE(solved.ok, solved.error);
+    // False where a cell around the point is in the part. Tunnel axes: downstream, lift, side.
+    auto flow = [&](const std::array<double, 3>& p, std::array<double, 3>& u) {
+        for (size_t l = solved.field.size(); l-- > 0;) {
+            const FlowField& f = solved.field[l];
+            const double at[3] = {p[0], p[2], p[1]};
+            int c[3];
+            double w[3];
+            bool held = true;
+            for (int a = 0; a < 3; ++a) {
+                const double g = (at[a] - f.corner_mm[a]) / f.pitch_mm - 0.5;
+                c[a] = int(std::floor(g));
+                w[a] = g - c[a];
+                held = held && c[a] >= 0 && c[a] + 1 < f.n[a];
+            }
+            if (!held) continue;
+            u = {0.0, 0.0, 0.0};
+            for (int k = 0; k < 8; ++k) {
+                const int d[3] = {k & 1, k >> 1 & 1, k >> 2 & 1};
+                const size_t i = (size_t(c[0] + d[0]) * f.n[1] + c[1] + d[1]) * f.n[2] + c[2] + d[2];
+                if (f.ux[i] == 0.0f && f.uy[i] == 0.0f && f.uz[i] == 0.0f) return false;
+                double weight = 1.0;
+                for (int a = 0; a < 3; ++a) weight *= d[a] ? w[a] : 1.0 - w[a];
+                u[0] += weight * f.ux[i];
+                u[1] += weight * f.uz[i];
+                u[2] += weight * f.uy[i];
+            }
+            return true;
+        }
+        return false;
+    };
+    for (const std::string name : {"streamlines", "slices"}) {
+        CAPTURE(name);
+        const bool slice = name == "slices";
+        double speed_off = 0.0, path_off = 0.0, off_plane = 0.0;
+        int compared = 0;
+        for (const PlotLine& line : block.lines.at(name)) {
+            if (slice) off_plane = std::max(off_plane, double(std::abs(line.pos[1])));
+            for (size_t i = 0; i + 1 < line.speed.size(); ++i) {
+                const float *p = &line.pos[3 * i], *next = p + 3;
+                std::array<double, 3> at{p[0], p[1], p[2]}, u{};
+                if (!flow(at, u)) continue;
+                speed_off = std::max(speed_off, std::abs(line.speed[i] / 0.1 - std::hypot(u[0], u[1], u[2])));
+                // Follow the flow from here in 100 small steps: the next point of a streamline is on
+                // that way. A slice draws the direction at its first point.
+                const double length = std::hypot(next[0] - p[0], next[1] - p[1], next[2] - p[2]);
+                double nearest = 1e9;
+                bool open = true;
+                for (int step = 0; step < 120 && open; ++step) {
+                    const double pace = std::hypot(u[0], u[1], u[2]);
+                    for (int k = 0; k < 3; ++k) at[k] += 0.01 * length * u[k] / pace;
+                    nearest = std::min(nearest, std::hypot(at[0] - next[0], at[1] - next[1], at[2] - next[2]));
+                    if (!slice) open = flow(at, u);
+                }
+                if (!open) continue;
+                path_off = std::max(path_off, nearest / length);
+                ++compared;
+            }
+        }
+        CHECK(compared > (slice ? 500 : 2000));
+        CHECK(speed_off < 1e-3);  // of the free stream
+        CHECK(path_off < 0.03);   // of the length of a step
+        CHECK(off_plane < 1e-4);
+    }
 }
 
 TEST_CASE("wind tunnel: flows outside the proven range give no force") {

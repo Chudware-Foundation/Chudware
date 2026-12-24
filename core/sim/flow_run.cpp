@@ -30,6 +30,7 @@
 #include <new>
 #include <numeric>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace chudware {
@@ -524,8 +525,10 @@ nlohmann::json flow_error(const std::string& code, const std::string& msg) {
 // Reads the nested field: the finest level that holds the point, trilinear between cell centres.
 struct FieldReader {
     const std::vector<FlowField>& level;
-    // Velocity over the free stream at a tunnel point (mm); false outside or in the body.
-    bool velocity(const Vec3& p, Vec3& u, double* pitch = nullptr) const {
+    // Velocity over the free stream at a tunnel point (mm); false outside or in the body. Beside
+    // the body it comes from the cells in the fluid, so it reaches up to half a cell into the body.
+    // `fluid` is the middle of the heaviest of those cells.
+    bool velocity(const Vec3& p, Vec3& u, double* pitch = nullptr, Vec3* fluid = nullptr) const {
         for (size_t l = level.size(); l-- > 0;) {
             const FlowField& f = level[l];
             const double g[3] = {(p.x - f.corner_mm[0]) / f.pitch_mm - 0.5,
@@ -539,7 +542,7 @@ struct FieldReader {
             }
             if (!inside) continue;
             u = {0.0, 0.0, 0.0};
-            double weight = 0.0;
+            double weight = 0.0, heaviest = 0.0;
             for (int k = 0; k < 8; ++k) {
                 const int d[3] = {k >> 2 & 1, k >> 1 & 1, k & 1};
                 double w = 1.0;
@@ -548,6 +551,11 @@ struct FieldReader {
                 if (empty(f, i)) continue;
                 u.x += w * f.ux[i]; u.y += w * f.uy[i]; u.z += w * f.uz[i];
                 weight += w;
+                if (!fluid || w <= heaviest) continue;
+                heaviest = w;
+                *fluid = {f.corner_mm[0] + (c[0] + d[0] + 0.5) * f.pitch_mm,
+                          f.corner_mm[1] + (c[1] + d[1] + 0.5) * f.pitch_mm,
+                          f.corner_mm[2] + (c[2] + d[2] + 0.5) * f.pitch_mm};
             }
             if (weight < 0.5) return false;
             u = vscale(u, 1.0 / weight);
@@ -696,6 +704,62 @@ PlotSurface refine_surface(const std::vector<float>& model, const std::vector<fl
     }
 }
 
+// The part's surface, sorted into boxes of one size, to tell whether a short line passes through it.
+class SurfaceIndex {
+public:
+    // `soup` is a triangle soup in (downstream, side, lift).
+    SurfaceIndex(const std::vector<float>& soup, double box_mm) : soup_(soup), box_(box_mm) {
+        for (uint32_t t = 0; t < soup.size() / 9; ++t) {
+            const Vec3 c[3] = {corner(t, 0), corner(t, 1), corner(t, 2)};
+            each_box({std::min({c[0].x, c[1].x, c[2].x}), std::min({c[0].y, c[1].y, c[2].y}),
+                      std::min({c[0].z, c[1].z, c[2].z})},
+                     {std::max({c[0].x, c[1].x, c[2].x}), std::max({c[0].y, c[1].y, c[2].y}),
+                      std::max({c[0].z, c[1].z, c[2].z})},
+                     [&](uint64_t key) { boxes_[key].push_back(t); return true; });
+        }
+    }
+    // Between two points in tunnel axes (downstream, lift, side).
+    bool crossed(const Vec3& a, const Vec3& b) const {
+        return !each_box({std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
+                         {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}, [&](uint64_t key) {
+            const auto box = boxes_.find(key);
+            if (box == boxes_.end()) return true;
+            for (const uint32_t t : box->second) if (hits(t, a, b)) return false;
+            return true;
+        });
+    }
+
+private:
+    Vec3 corner(uint32_t t, int k) const {
+        const float* p = &soup_[size_t(t) * 9 + size_t(k) * 3];
+        return {p[0], p[2], p[1]};
+    }
+    template <class Visit> bool each_box(const Vec3& lo, const Vec3& hi, Visit&& visit) const {
+        const auto index = [&](double v) { return int64_t(std::floor(v / box_)); };
+        for (int64_t x = index(lo.x); x <= index(hi.x); ++x)
+            for (int64_t y = index(lo.y); y <= index(hi.y); ++y)
+                for (int64_t z = index(lo.z); z <= index(hi.z); ++z)
+                    if (!visit((uint64_t(x) & 0x1fffff) << 42 | (uint64_t(y) & 0x1fffff) << 21 |
+                               (uint64_t(z) & 0x1fffff))) return false;
+        return true;
+    }
+    bool hits(uint32_t t, const Vec3& a, const Vec3& b) const {
+        const Vec3 o = corner(t, 0), p = corner(t, 1), q = corner(t, 2);
+        const Vec3 e{p.x - o.x, p.y - o.y, p.z - o.z}, f{q.x - o.x, q.y - o.y, q.z - o.z};
+        const Vec3 d{b.x - a.x, b.y - a.y, b.z - a.z}, s{a.x - o.x, a.y - o.y, a.z - o.z};
+        const Vec3 h = vcross(d, f), r = vcross(s, e);
+        const auto dot = [](const Vec3& m, const Vec3& n) { return m.x * n.x + m.y * n.y + m.z * n.z; };
+        const double det = dot(e, h);
+        if (det == 0.0) return false;  // along the triangle
+        const double u = dot(s, h) / det, v = dot(d, r) / det, at = dot(f, r) / det;
+        constexpr double kEdge = 1e-6;  // no gap between two triangles
+        return u >= -kEdge && v >= -kEdge && u + v <= 1.0 + kEdge && at >= 0.0 && at <= 1.0;
+    }
+    const std::vector<float>& soup_;
+    double box_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> boxes_;
+};
+
 // Surface pressure and speed, streamlines and a mid-span slice of the time-averaged flow.
 // `cp_range` is the lowest and highest pressure coefficient on the surface.
 std::string flow_overlay(const std::vector<float>& model_pos,
@@ -761,6 +825,8 @@ std::string flow_overlay(const std::vector<float>& model_pos,
         values.push_back((float)(s * speed_ms));
     };
     const double size = R.width_mm;
+    // A line is drawn in the fluid only: it ends at its last point before the part.
+    const SurfaceIndex part(surface.tunnel, field.level.back().pitch_mm);
     // Two sheets of lines through the middle of the part, one upright and one across, so the flow
     // around it shows and the part stays in sight. At most 450 points each: <22k segments.
     for (int line_no = 0; line_no < 2 * kSheetLines; ++line_no) {
@@ -774,13 +840,22 @@ std::string flow_overlay(const std::vector<float>& model_pos,
             Vec3 u;
             double pitch = 0.0;
             if (!field.velocity(p, u, &pitch)) break;
-            const double s = vnorm(u), dt = 0.65 * pitch / s;
-            append(line,values,p,s);
-            const Vec3 mid{p.x+0.5*dt*u.x, p.y+0.5*dt*u.y, p.z+0.5*dt*u.z};
-            Vec3 um;
-            if (!field.velocity(mid, um)) break;
-            const double h = std::min(dt, 0.65 * pitch / vnorm(um));
-            p = {p.x+h*um.x, p.y+h*um.y, p.z+h*um.z};
+            append(line,values,p,vnorm(u));
+            // Four midpoint steps to the next drawn point: a single one of this length leaves the
+            // flow where it turns around an edge.
+            Vec3 next = p;
+            bool open = true;
+            for (int quarter = 0; quarter < 4 && open; ++quarter) {
+                if (quarter && !(open = field.velocity(next, u))) break;
+                const double reach = 0.65 / 4 * pitch, dt = reach / vnorm(u);
+                const Vec3 mid{next.x+0.5*dt*u.x, next.y+0.5*dt*u.y, next.z+0.5*dt*u.z};
+                Vec3 um;
+                if (!(open = field.velocity(mid, um))) break;
+                const double h = std::min(dt, reach / vnorm(um));
+                next = {next.x+h*um.x, next.y+h*um.y, next.z+h*um.z};
+            }
+            if (!open || part.crossed(p, next)) break;
+            p = next;
         }
         if (values.size() >= 2) {
             streams.push_back(std::move(line)); stream_speed.push_back(std::move(values));
@@ -791,12 +866,12 @@ std::string flow_overlay(const std::vector<float>& model_pos,
         const Vec3 p{lo.x - 1.5 * size + (hi.x - lo.x + 6.5 * size) * (a + 0.5) / 40,
                      lo.y - 1.5 * size + (hi.y - lo.y + 3.0 * size) * (b + 0.5) / 24,
                      0.5 * (lo.z + hi.z)};
-        Vec3 u;
-        if (!field.velocity(p, u)) continue;
+        Vec3 u, fluid;
+        if (!field.velocity(p, u, nullptr, &fluid) || part.crossed(fluid, p)) continue;
         const double s = vnorm(u), length = 0.1 * size / s;
         const Vec3 end{p.x+length*u.x, p.y+length*u.y, p.z+length*u.z};
         Vec3 unused;
-        if (!field.velocity(end, unused)) continue;
+        if (!field.velocity(end, unused) || part.crossed(p, end)) continue;
         std::vector<float> line, values;
         append(line,values,p,s); append(line,values,end,s);
         slices.push_back(std::move(line)); slice_speed.push_back(std::move(values));
