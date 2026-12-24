@@ -1948,8 +1948,8 @@ struct RoundPinProbe : chudware::sim::ContactGapProbe {
     }
 };
 
-// The same tubes around z with nodes in the middle of every edge, on the round surfaces.
-Mesh quadratic_tubes(const Mesh& m) {
+// The same mesh with nodes in the middle of every edge; for tubes around z, on the round surfaces.
+Mesh quadratic(const Mesh& m, bool tubes) {
     Mesh out;
     out.points = m.points;
     std::map<std::pair<int, int>, int> middles;
@@ -1963,8 +1963,8 @@ Mesh quadratic_tubes(const Mesh& m) {
             if (added) {
                 const double *p = &m.points[a * 3], *q = &m.points[b * 3];
                 const double x = p[0] + q[0], y = p[1] + q[1];
-                const double r = 0.5 * (std::hypot(p[0], p[1]) + std::hypot(q[0], q[1]));
-                for (double c : {x / std::hypot(x, y) * r, y / std::hypot(x, y) * r, 0.5 * (p[2] + q[2])})
+                const double out_by = tubes ? (std::hypot(p[0], p[1]) + std::hypot(q[0], q[1])) / std::hypot(x, y) : 1.0;
+                for (double c : {0.5 * out_by * x, 0.5 * out_by * y, 0.5 * (p[2] + q[2])})
                     out.points.push_back(c);
             }
             out.tets.push_back(at->second);
@@ -2078,7 +2078,7 @@ TEST_CASE("contact: the made-up sideways stiffness does not move the stress of a
     add_tube(linear, 2, 24, 3, 3.0, r_pin, 0, 9, 0, 0);
     const int linear_pin = static_cast<int>(linear.points.size() / 3);
     add_tube(linear, 3, 31, 4, r_bore, 16.0, 0, 9, 0, 0);
-    const Mesh m = quadratic_tubes(linear);
+    const Mesh m = quadratic(linear, true);
     const int nodes = static_cast<int>(m.points.size() / 3);
     std::vector<int> fixed;
     std::vector<char> on_ring(static_cast<std::size_t>(nodes), 0);
@@ -2587,12 +2587,14 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false) {
+    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false,
+                         bool quadratic_elements = false) {
         Mesh m;
         add_tube(m, lower_radial, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
         add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
         if (collar) add_tube(m, 3, 32, 6, 20.0, 26.0, 8.0, 24.0, 0.0, 0.0);  // around both rings
-        study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+        if (quadratic_elements) m = quadratic(m, true);
+        study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", quadratic_elements ? 10 : 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
                  {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
@@ -2664,7 +2666,7 @@ TEST_CASE("bolts: a head may press as hard as the calculator allows, and no hard
     // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
     // strength and less than the 400 MPa ultimate strength that A36 has in the library.
     const auto run = [](double preload, const char* grade, const char* material) {
-        BoltedRings rings;
+        BoltedRings rings(24, 6, false, true);  // only quadratic elements can give a pass
         auto& bolt = rings.study["bolts"][0];
         bolt["washers"] = false;
         bolt["preload_n"] = preload;
@@ -2767,7 +2769,7 @@ TEST_CASE("bolts: a part that fits around the joint is not judged as a clamped f
     INFO(held.dump().substr(0, 3000));
     REQUIRE(held["ok"] == true);
     CHECK(held["bolts"]["clamped_faces"].size() == 1);
-    CHECK(held["bolts"]["verdict"] == "pass");
+    CHECK(held["bolts"]["verdict"] == "draft");  // linear elements: never a pass
     CHECK(held["bolts"]["not_checked"].back().get<std::string>().find("no bolt clamps") != std::string::npos);
 }
 
@@ -2817,10 +2819,11 @@ namespace {
 
 // The two meshes meet node to node unless the plate gets its own number of elements.
 nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json material,
-                          int plate_across = 0, int plate_along = 10) {
+                          int plate_across = 0, int plate_along = 10, bool quadratic_elements = false) {
     Mesh m;
     add_box(m, plate_across > 0 ? plate_across : 10 * across, plate_along, 2 * across, -30, 0, 0, 60, 40, 10);
     add_box(m, across, 10, 4 * across, -3, 0, 10, 6, 40, 30);
+    if (quadratic_elements) m = quadratic(m, false);
     const auto at = [&](double z) {
         nlohmann::json samples = nlohmann::json::array();
         for (int i : nodes_at_z(m, z)) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
@@ -2830,7 +2833,7 @@ nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json mater
         return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
     };
     return chudware::sim::fea_run_static(
-        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", std::move(material)},
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", quadratic_elements ? 10 : 4}, {"material", std::move(material)},
          {"fixtures", nlohmann::json::array({at(0)})},
          {"loads", nlohmann::json::array({{{"faces", at(40)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
          {"contact", {{"max_gap_mm", 0.05}}},
@@ -2984,7 +2987,8 @@ TEST_CASE("welds: an undersized weld fails and says what size it needs") {
 
 TEST_CASE("welds: heat-treated aluminum is weaker beside the weld, and only there") {
     const nlohmann::json aluminum = {{"name", "aluminum_6061_t6"}, {"E_mpa", 69000.0}, {"nu", 0.33}, {"yield_mpa", 276.0}};
-    const auto out = welded_rib(2, 0, 8000, aluminum);
+    // Linear elements give no safety factor.
+    const auto out = welded_rib(2, 0, 8000, aluminum, 0, 10, true);
     INFO(out.value("error", std::string()));
     REQUIRE(out["ok"] == true);
     const auto& w = out["welds"]["welds"][0];
