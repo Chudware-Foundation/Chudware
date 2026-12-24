@@ -132,11 +132,18 @@ def _daemon_alive(pid: int, sock: str) -> bool:
     trusting the number, so a recycled pid can never block a legitimate spawn."""
     if pid <= 1:
         return False
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            argv = f.read().split(b"\0")
-    except OSError:
-        return False
+    # Empty for a moment after a process starts; for good once it has ended and nobody waited for it.
+    deadline = time.monotonic() + 0.2
+    while True:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmdline = f.read()
+        except OSError:
+            return False
+        if cmdline or time.monotonic() > deadline:
+            break
+        time.sleep(0.002)
+    argv = cmdline.split(b"\0")
     return b"--cef-daemon" in argv and sock.encode() in argv
 
 
