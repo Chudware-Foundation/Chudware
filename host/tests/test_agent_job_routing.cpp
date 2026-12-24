@@ -5,21 +5,24 @@
 #include "worker_client.h"
 #include "engine_backend.h"
 
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
-// jobs.cpp's job launchers call into WorkerClient; this test only exercises route
-// building and never launches a job. GNU ld / Apple ld drop those launchers
-// (--gc-sections / -dead_strip), but MSVC resolves every referenced symbol before
-// /OPT:REF and failed the Windows release build with LNK2019. Inert definitions keep
-// the test self-contained on every linker without pulling the real IPC client in.
-bool WorkerClient::call(const std::string&, const nlohmann::json&, nlohmann::json&,
-                        std::string& err, int, const EventFn&) {
+// jobs.cpp's job launchers call into WorkerClient. These stand in for the real IPC client;
+// a test that launches a job answers the calls through `engineCall`.
+static std::function<bool(const std::string&, const nlohmann::json&, nlohmann::json&, std::string&,
+                          const WorkerClient::EventFn&)> engineCall;
+bool WorkerClient::call(const std::string& method, const nlohmann::json& params,
+                        nlohmann::json& result, std::string& err, int, const EventFn& onEvent) {
+    if (engineCall) return engineCall(method, params, result, err, onEvent);
     err = "WorkerClient is not available in test_agent_job_routing";
     return false;
 }
@@ -705,6 +708,73 @@ void testReattachReplayIsDeduplicated() {
     check(job->events.size() == 3, "replayed or repeated turn events are dropped");
 }
 
+// The engine's watchdog ended it on a stuck loft; the user's run failed with "This agent run is no
+// longer known to the engine" and stayed dead until they noticed.
+void testEngineRestartContinuesTheTurn() {
+    alignas(WorkerClient) static unsigned char storage[sizeof(WorkerClient)];
+    auto& worker = *reinterpret_cast<WorkerClient*>(storage);  // only the stand-ins above run
+    std::vector<nlohmann::json> turns;
+    int losses = 1;
+    bool conversationOnDisk = true;
+    engineCall = [&](const std::string& method, const nlohmann::json& params,
+                     nlohmann::json& result, std::string& err, const WorkerClient::EventFn& onEvent) {
+        if (method == "agent_turn_attach") {
+            result = {{"code", "unknown_run"}, {"message", "This agent run is no longer known."}};
+            return false;
+        }
+        turns.push_back(params);
+        if (conversationOnDisk)
+            onEvent({{"kind", "agent.session"}, {"run_id", params["run_id"]}, {"turn_seq", 7},
+                     {"omp_session_file", "C:/chats/one.jsonl"}});
+        if ((int)turns.size() <= losses) {
+            err = "daemon connection closed";
+            return false;
+        }
+        result = {{"ok", true}, {"turn", {{"success", true}, {"result", "Finished the pod."}}}};
+        return true;
+    };
+    const auto run = [&](const nlohmann::json& extra) {
+        turns.clear();
+        auto job = std::make_shared<JobState>();
+        launchAgentRunV2(worker, job, "c13", "doc", "make the pod", "doc-pod", false, extra);
+        for (int i = 0; i < 1000 && !job->ready.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return job;
+    };
+    const nlohmann::json picked = {{"options", {{"attachments", nlohmann::json::array({"a.png"})}}}};
+
+    auto job = run(picked);
+    check(turns.size() == 2, "a turn the engine lost is continued");
+    check(job->converged && job->error.empty() && job->agentSummary == "Finished the pod.",
+          "and ends like any other turn");
+    if (turns.size() == 2) {
+        check(turns[1]["omp_session_file"] == "C:/chats/one.jsonl" && turns[1]["session_id"] == "c13",
+              "in the same conversation");
+        check(turns[1]["run_id"] != turns[0]["run_id"] && turns[1]["run_id"] == job->runId,
+              "as a new run that Stop can reach");
+        check(turns[1]["request"] != "make the pod" && !turns[1].contains("attachments") &&
+                  !turns[1]["options"].contains("attachments"),
+              "without sending the request and its pictures a second time");
+    }
+
+    conversationOnDisk = false;
+    run(picked);
+    check(turns.size() == 2 && turns[1]["request"] == "make the pod" &&
+              turns[1].contains("attachments"),
+          "a request the agent never received is sent again");
+
+    conversationOnDisk = true;
+    losses = 100;
+    job = run({});
+    check(turns.size() == 3 && !job->converged && !job->errorHuman.empty(),
+          "an engine that keeps stopping ends the turn with a plain sentence");
+
+    losses = 1;
+    job = run({{"compact", nlohmann::json::object()}});
+    check(turns.size() == 1 && !job->converged, "a compaction is not continued as a turn");
+    engineCall = nullptr;
+}
+
 int main() {
     testOnlineNormalRoute();
     testRunAndSessionIds();
@@ -714,6 +784,7 @@ int main() {
     testAdminResultMapping();
     testEventConsumption();
     testReattachReplayIsDeduplicated();
+    testEngineRestartContinuesTheTurn();
     testConcurrentCellEventIsolation();
     testRetiredCorporateActivityRows();
     testCompactionTerminalSettlement();

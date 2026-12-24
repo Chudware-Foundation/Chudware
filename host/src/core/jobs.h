@@ -80,6 +80,9 @@ std::string publishCellAgentRunHandle(JobState& job, const std::string& handle);
 // waits for its response (-1: ends on the terminal reply, Stop, worker/daemon loss or app
 // teardown, never on a wall clock).
 int agentJobWaitMs(const AgentJobRpcRoute& route);
+// The engine restarted under this turn and the run went with it. Point `route` at a new run that
+// goes on with the same conversation; false when the turn is not one to continue.
+bool continueTurnAfterRestart(JobState& job, AgentJobRpcRoute& route);
 nlohmann::json normalizeAgentAdminTurnResult(const nlohmann::json& result, bool mission);
 // Cell streams carry broadcasts for every run owned by the actor; accept only
 // this job's already-minted handle.
