@@ -141,6 +141,19 @@ add_subdirectory("${json_SOURCE_DIR}" "${json_BINARY_DIR}" EXCLUDE_FROM_ALL)
 # Primary commit: https://api.github.com/repos/ocornut/imgui/commits/v1.91.6-docking
 chudware_populate_pinned_git(imgui https://github.com/ocornut/imgui.git
   947aa9c9722bd6ff740dd757da609ff41f4d3ba3)
+# ImGui may end a line after any '.' or ',', so "311.5 MPa" became "311." and "5 MPa". The build
+# compiles a copy that keeps a number on one line.
+file(READ "${imgui_SOURCE_DIR}/imgui_draw.cpp" _imgui_draw)
+set(_imgui_wrap "inside_word = (c != '.' && c != ',' &&")
+string(FIND "${_imgui_draw}" "${_imgui_wrap}" _imgui_wrap_at)
+if(_imgui_wrap_at EQUAL -1)
+  message(FATAL_ERROR "The line-breaking rule in imgui_draw.cpp changed: update this edit")
+endif()
+string(REPLACE "${_imgui_wrap}"
+  "inside_word = ((c == '.' || c == ',') && next_s < text_end && *next_s >= '0' && *next_s <= '9') || (c != '.' && c != ',' &&"
+  _imgui_draw "${_imgui_draw}")
+set(CHUDWARE_IMGUI_DRAW "${CMAKE_CURRENT_BINARY_DIR}/imgui_draw.cpp")
+file(CONFIGURE OUTPUT "${CHUDWARE_IMGUI_DRAW}" CONTENT "${_imgui_draw}" @ONLY NEWLINE_STYLE LF)
 
 # --- miniz (ZIP read for `.step+` component feature lists) ------------------
 # The host talks to the worker over IPC, so build its own copy from the same
@@ -419,7 +432,7 @@ set(CHUDWARE_CORE_SOURCES
   src/core/web_file_pick.cpp
   # --- end FsBackend ---
   ${imgui_SOURCE_DIR}/imgui.cpp
-  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${CHUDWARE_IMGUI_DRAW}
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   src/ui/imgui_widgets_themed.cpp   # imgui_widgets.cpp itself, with the app's highlight, button and arrow shapes
   ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
@@ -432,7 +445,7 @@ set(CHUDWARE_CORE_SOURCES
 # Each hook site is one branch on ImGuiContext::TestEngineHookItems, false outside an active audit.
 set_property(SOURCE
   ${imgui_SOURCE_DIR}/imgui.cpp
-  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${CHUDWARE_IMGUI_DRAW}
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   src/ui/imgui_widgets_themed.cpp
   src/ui/widgets/kit.cpp
@@ -1578,6 +1591,18 @@ set_target_properties(test_restored_layout PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_restored_layout COMMAND test_restored_layout)
 # --- end minimize layout ---
+# --- a wrapped line never splits a number (real ImGui font, no window, no GL) ---
+add_executable(test_number_wrap
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${CHUDWARE_IMGUI_DRAW}
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  tests/test_number_wrap.cpp)
+target_include_directories(test_number_wrap PRIVATE ${imgui_SOURCE_DIR})
+set_target_properties(test_number_wrap PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_number_wrap COMMAND test_number_wrap)
+# --- end number wrap ---
 # --- provider refusal recogniser: links the REAL provider_stop.cpp (no GL / imgui / AppState).
 # Guards the demo's spent Claude allowance reaching the chat as "stopped: unknown / 429 {...}".
 add_executable(test_provider_stop

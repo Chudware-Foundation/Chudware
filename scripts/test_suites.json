@@ -342,6 +342,7 @@
       "test_latest_file_write",
       "test_legend_layout",
       "test_model_probe_schedule",
+      "test_number_wrap",
       "test_property_manager",
       "test_restored_layout",
       "test_settings_model",
