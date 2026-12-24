@@ -191,6 +191,49 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const Bool
     return valid ? unify_same_domain(out, a, *valid) : unify_same_domain(out);
 }
 
+namespace {
+// Two shapes that do not meet, in one compound with the solids in the order BRepAlgoAPI_Fuse
+// leaves them: loose solids first, then what the operands that are compounds hold.
+TopoDS_Shape gather(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    TopoDS_Compound all;
+    BRep_Builder builder;
+    builder.MakeCompound(all);
+    for (const TopoDS_Shape* s : {&a, &b})
+        if (s->ShapeType() != TopAbs_COMPOUND) builder.Add(all, *s);
+    for (const TopoDS_Shape* s : {&a, &b})
+        if (s->ShapeType() == TopAbs_COMPOUND)
+            for (TopoDS_Iterator it(*s); it.More(); it.Next()) builder.Add(all, it.Value());
+    return all;
+}
+
+bool solid_or_solids(const TopoDS_Shape& s) {
+    if (s.ShapeType() == TopAbs_SOLID) return true;
+    if (s.ShapeType() != TopAbs_COMPOUND) return false;
+    for (TopoDS_Iterator it(s); it.More(); it.Next())
+        if (it.Value().ShapeType() != TopAbs_SOLID) return false;
+    return true;
+}
+}  // namespace
+
+TopoDS_Shape fuse_all(const std::vector<TopoDS_Shape>& parts) {
+    if (parts.size() < 2) return parts.empty() ? TopoDS_Shape() : parts.front();
+    TopoDS_Shape sum;
+    std::vector<Bnd_Box> boxes;  // of the parts in `sum`, while every one of them has a certain box
+    bool bounded = true;
+    for (const TopoDS_Shape& part : parts) {
+        if (part.IsNull()) return TopoDS_Shape();
+        Bnd_Box box;
+        bounded = bounded && solid_or_solids(part) && enclosing_box(part, box);
+        const bool clear = bounded && std::all_of(boxes.begin(), boxes.end(),
+                                                  [&](const Bnd_Box& b) { return b.IsOut(box); });
+        if (sum.IsNull()) sum = part;
+        else sum = clear ? gather(sum, part) : fuse_unify(sum, part);
+        if (sum.IsNull()) return TopoDS_Shape();
+        boxes.push_back(box);
+    }
+    return sum;
+}
+
 TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double va, double vb) {
     if (a.IsNull() || b.IsNull()) return TopoDS_Shape();
     // Both volumes, to B-spline integration accuracy; a fuse that lost any material fails it.

@@ -138,6 +138,12 @@ using BooleanAccept = std::function<bool(const TopoDS_Shape&, bool warned)>;
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
                        bool outward = false, TopTools_MapOfShape* valid = nullptr);
 
+// Exactly what folding fuse_unify over `parts` in order gives, solids in the same order, but a
+// part whose enclosing box misses all the earlier ones joins them without a boolean: a plate's
+// hundred hole tools never meet, and each step intersected all the earlier ones again.
+// Empty on kernel failure or when a part is null.
+TopoDS_Shape fuse_all(const std::vector<TopoDS_Shape>& parts);
+
 // Fuse solids that only touch, sharing a face but no volume (a sweep started from another
 // body's end cap). There the exact fuse can misclassify a coincident boundary on curved faces
 // and quietly drop part of a solid, so it also tries a fuzzy and a glued fuse. `va` and `vb`

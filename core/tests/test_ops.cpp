@@ -721,6 +721,56 @@ TEST_CASE("fuse: two overlapping boxes -> union volume, single solid") {
     CHECK((hi[2] - lo[2]) == doctest::Approx(S + OFF).epsilon(1e-4));
 }
 
+// fuse_all skips the boolean for parts that cannot meet. The solids, their order and the
+// faces of the untouched ones must stay what folding fuse_unify gives.
+TEST_CASE("fuse_all gives what fusing the parts one by one gives") {
+    const auto cylinder = [](double x, double y, double r, double h) {
+        return TopoDS_Shape(
+            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, 0), gp::DZ()), r, h).Shape());
+    };
+    std::vector<TopoDS_Shape> parts;
+    for (int i = 0; i < 12; ++i) parts.push_back(cylinder(10.0 * (i % 4), 10.0 * (i / 4), 3, 8));
+    const std::vector<TopoDS_Shape> apart = parts;
+    parts.push_back(cylinder(14, 0, 2, 8));                                // joins the second
+    parts.push_back(translated(geom::make_box(4, 4, 8), 60, 0, 0));
+    parts.push_back(translated(geom::make_box(4, 4, 8), 64, 0, 0));        // shares a side face
+    parts.push_back(cylinder(60, 40, 9, 8));
+    parts.push_back(cylinder(60, 40, 2, 4));                               // inside the last
+    parts.push_back(translated(geom::make_box(8, 8, 8), 34, 24, 0));       // clear of all by 1
+    for (double x : {80.0, 90.0})  // two slabs already welded, as a two-direction extrude is
+        parts.push_back(geom::fuse_unify(translated(geom::make_box(4, 4, 8), x, 0, 0),
+                                         translated(geom::make_box(4, 4, 2), x, 0, 8)));
+    parts.push_back(cylinder(100, 0, 3, 8));
+    for (const std::vector<TopoDS_Shape>& set : {apart, parts}) {
+        TopoDS_Shape fold = set.front();
+        for (std::size_t i = 1; i < set.size(); ++i) fold = geom::fuse_unify(fold, set[i]);
+        const TopoDS_Shape all = geom::fuse_all(set);
+        REQUIRE_FALSE(all.IsNull());
+        CHECK(all.ShapeType() == fold.ShapeType());
+        std::vector<TopoDS_Shape> want, got;
+        for (TopExp_Explorer ex(fold, TopAbs_SOLID); ex.More(); ex.Next()) want.push_back(ex.Current());
+        for (TopExp_Explorer ex(all, TopAbs_SOLID); ex.More(); ex.Next()) got.push_back(ex.Current());
+        REQUIRE(got.size() == want.size());
+        CHECK(want.size() == (set.size() == 12 ? 12 : 18));
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            CAPTURE(i);
+            GProp_GProps a, b;
+            BRepGProp::VolumeProperties(want[i], a);
+            BRepGProp::VolumeProperties(got[i], b);
+            CHECK(b.Mass() == doctest::Approx(a.Mass()).epsilon(1e-12));
+            CHECK(a.CentreOfMass().Distance(b.CentreOfMass()) < 1e-9);
+            CHECK(got[i].Orientation() == want[i].Orientation());
+            TopExp_Explorer fa(want[i], TopAbs_FACE), fb(got[i], TopAbs_FACE);
+            for (; fa.More() && fb.More(); fa.Next(), fb.Next())
+                if (set.size() == 12) CHECK(fa.Current().IsEqual(fb.Current()));
+            CHECK(fa.More() == fb.More());
+        }
+    }
+    CHECK(geom::fuse_all({}).IsNull());
+    CHECK(geom::fuse_all({apart[0], TopoDS_Shape()}).IsNull());
+    CHECK(geom::fuse_all({apart[0]}).IsEqual(apart[0]));
+}
+
 // 2. CUT a box minus a fully-penetrating cylinder -> a drilled block. Box 30x30x20 at
 //    the origin; cylinder r=6, axis +Z through the centre, length 20 (flush through the
 //    top & bottom faces). Volume = box - pi r^2 h = 30*30*20 - pi*36*20. The hole wall

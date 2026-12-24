@@ -259,6 +259,26 @@ positive volume, as boxes and cylinders already did. Over 61 parts with many boo
 with a full rebuild went from 297 s to 262 s, and the tube frame from 36 s to 25 s, with
 identical meshes, volumes and feature statuses.
 
+### Sketches with many holes
+
+An extrude or sweep of several sketch regions used to fuse their solids one by one, so each
+of a plate's holes was intersected with all the earlier ones. A solid whose enclosing box misses
+the others now joins them without a boolean, in the place the boolean would have given it
+(`geom::fuse_all`). Solids that may meet are still fused.
+
+One plate with a through cut of n circles, seconds, on a 22-thread Windows laptop. The 100-hole
+times are medians of three alternating runs, the 400-hole times are single runs.
+
+| Operation | Before | After |
+|---|---:|---:|
+| Build, 100 holes | 3.82 | 1.07 |
+| Change the thickness, 100 holes | 3.94 | 0.82 |
+| Build, 400 holes | 39.28 | 5.42 |
+| Change the thickness, 400 holes | 40.42 | 4.78 |
+
+Eight models with through, blind, tapered, two-direction, overlapping and separate-body extrudes
+gave the same masses, faces, edges, owners and STEP files.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

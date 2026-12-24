@@ -1489,7 +1489,8 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
     // Extrude each region face; fuse multiple regions into one solid. Draft
     // routes through the tapered loft; otherwise the straight prism. Dir2 adds
     // a second straight slab along -dir.
-    TopoDS_Shape solid;
+    std::vector<TopoDS_Shape> prisms;
+    prisms.reserve(faces.size());
     for (const TopoDS_Face& f : faces) {
         TopoDS_Shape prism = (std::abs(taper_deg) > 1e-9)
             ? ::geom::extrude_face_tapered(f, dir, depth, taper_deg, mid_plane)
@@ -1506,12 +1507,13 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
             if (prism.IsNull())
                 throw std::runtime_error("extrude: dir2 fuse failed");
         }
-        solid = solid.IsNull() ? prism : ::geom::fuse_unify(solid, prism);
-        if (solid.IsNull())
-            throw std::runtime_error("extrude region fuse failed");
+        prisms.push_back(prism);
     }
-    if (solid.IsNull())
+    if (prisms.empty())
         throw std::runtime_error("extrude produced no solid");
+    TopoDS_Shape solid = ::geom::fuse_all(prisms);
+    if (solid.IsNull())
+        throw std::runtime_error("extrude region fuse failed");
 
     // --- up-to-plane trim: cut away the overshoot beyond the reference
     // plane (+ offset) so the end cap lands exactly on the plane. The
@@ -1573,13 +1575,11 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
             end2 == "none" && std::abs(taper_deg) <= 1e-9 && !thin;
         if (std::abs(cut_mass - base_mass) < 1e-9 &&
             !dir_was_explicit && !flip && simple_blind) {
-            TopoDS_Shape flipped;
-            for (const TopoDS_Face& f : faces) {
-                TopoDS_Shape pr = ::geom::extrude_face(f, -dir, depth, false);
-                if (pr.IsNull()) { flipped.Nullify(); break; }
-                flipped = flipped.IsNull() ? pr : ::geom::fuse_unify(flipped, pr);
-                if (flipped.IsNull()) break;
-            }
+            std::vector<TopoDS_Shape> flipped_prisms;
+            flipped_prisms.reserve(faces.size());
+            for (const TopoDS_Face& f : faces)
+                flipped_prisms.push_back(::geom::extrude_face(f, -dir, depth, false));
+            const TopoDS_Shape flipped = ::geom::fuse_all(flipped_prisms);
             if (!flipped.IsNull()) {
                 TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped);
                 if (!out2.IsNull()) {
@@ -1947,19 +1947,21 @@ void DocumentCompiler::build_sweep(const json& feat, const std::string& id, Feat
     }
 
     spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
-    TopoDS_Shape solid;
+    std::vector<TopoDS_Shape> pipes;
+    pipes.reserve(sw_faces.size());
     for (const TopoDS_Face& f : sw_faces) {
         TopoDS_Shape pipe = ::geom::sweep_profile(f, spine, orient, guides);
         if (pipe.IsNull())
             throw std::runtime_error("sweep produced an empty solid "
                 "(check the profile sits on/near the path start, roughly "
                 "perpendicular to it)");
-        solid = solid.IsNull() ? pipe : ::geom::fuse_unify(solid, pipe);
-        if (solid.IsNull())
-            throw std::runtime_error("sweep region fuse failed");
+        pipes.push_back(pipe);
     }
-    if (solid.IsNull())
+    if (pipes.empty())
         throw std::runtime_error("sweep produced no solid");
+    TopoDS_Shape solid = ::geom::fuse_all(pipes);
+    if (solid.IsNull())
+        throw std::runtime_error("sweep region fuse failed");
     // Guard the silent-degenerate case: when the profile plane is not aligned
     // with the START of the path (the profile sits off the path's first point),
     // MakePipe sweeps a collapsed/near-zero section and OCCT still returns a
