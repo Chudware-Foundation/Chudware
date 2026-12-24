@@ -314,8 +314,6 @@ void drawAgentRow(AppState& st, const std::string& convId, ConvUi& cu,
     }
     if (clicked) {
         cu.inspect = inspecting ? std::string() : a.id;
-        // Keep the AI workspace's trace on the same agent the user is looking at here.
-        if (!inspecting) agentTraceSelectAgent(st, convId, a.id);
     }
     if (cu.inspect == a.id) drawStepLines(st, convId, a, kit::padX() + indent + lineH);
 }

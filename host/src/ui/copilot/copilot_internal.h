@@ -106,7 +106,6 @@ void   modeAccentRgb(int mode, float out[3]);
 // "skipped"/"") onto the kit's status vocabulary. ONE spelling of that mapping for the whole
 // copilot: the plan checklist and the agent overview both read it.
 ui::kit::Status chatRowStatus(const std::string& status);
-void   drawBusyMark(float box);
 GlassBubble beginGlassBubble(float width, ui::GlassLevel level, float rounding);
 ImRect  endGlassBubble(const GlassBubble& b);
 // Soft role-tinted bubble (the user's messages): begin with beginGlassBubble, end here. A flat
@@ -523,6 +522,21 @@ inline std::string userFacingRpcError(const core::RpcResult& r, const char* fall
 const std::string& composerText(const AppState& st);
 void drawBtwPanel(AppState& st);
 void submitTurn(AppState& st, const std::string& text);
+// Send `text` to the viewed session's agent from outside the composer, leaving the draft and its
+// attachments alone: into the live run, queued behind maintenance, or as a new turn.
+void sendFollowUp(AppState& st, const std::string& text);
+// The viewed session's live run, when it can take a message now ("" = none).
+std::string steerableRunId(AppState& st);
+// The provider that run was launched with (web only: its control calls name it).
+std::string runProvider(AppState& st, const std::string& runId);
+// How full the viewed session's context is, from the same reading as the composer's gauge.
+struct ContextFill {
+    bool known = false;      // false = no reading yet, or no known limit
+    float fraction = 0.0f;
+    std::string text;        // "48.2k of 200k"
+    std::string note;        // the model, and what happens at the limit
+};
+ContextFill viewedContextFill(AppState& st);
 // Consume only referenced inline images, compact their numbering, and preserve ordinary files.
 nlohmann::json consumeComposerAttachments(AppState& st, std::string& requestText,
                                            std::string* bubbleText = nullptr);

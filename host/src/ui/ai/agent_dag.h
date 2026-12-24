@@ -30,31 +30,18 @@ void agentDagFromJson(const std::string& convId, const nlohmann::json& j);
 void agentDagForget(const std::string& convId);
 AgentDagSummary agentDagSummary(const std::string& convId);
 
-// One timeline step, copied out for the docked inspector.
+// One timeline step, copied out.
 struct AgentTraceStep {
     unsigned long long uid = 0;   // unique within the conversation's trace; 0 = none
     unsigned long long rev = 0;   // bumps whenever the step changes (live tool completion)
-    std::string convId;
-    std::string agent;            // owning agent's display name
     std::string kind;             // "Tool call", "Thinking", "Reply", "Steer", ...
     std::string title, target, detail, error, status;
     int durationMs = -1;
     double ts = 0.0;              // epoch seconds
 };
-using AgentTraceSelectAgentFn = void (*)(AppState&, const std::string& agentId,
-                                         const std::string& role);
-using AgentTraceSelectStepFn = void (*)(AppState&, const AgentTraceStep&);
-
-// Agent tree on top, the selected agent's step timeline below (fills the current region).
-// Clicking a sub-agent node calls `onAgent`; clicking a step calls `onStep`.
-void drawAgentTrace(AppState& st, const std::string& convId, AgentTraceSelectAgentFn onAgent,
-                    AgentTraceSelectStepFn onStep, unsigned long long selectedStepUid);
-// Re-copy `io` (matched by io.convId + io.uid) when the step changed since it was copied.
-// False once the step no longer exists (dropped from the bounded timeline or run reset).
-bool agentTraceRefreshStep(AppState& st, AgentTraceStep& io);
 
 // One sub-agent of a conversation's trace (the main agent is never listed), copied out for the
-// Current Run roster. Same source as the trace tree: live events, else the saved transcript.
+// lists of agents. Live events when any were recorded, else the saved transcript.
 struct AgentTraceAgent {
     std::string id, parent, name, brief, model, note;
     std::string status;           // running | done | failed | cancelled | stopped | ...
@@ -68,8 +55,6 @@ struct AgentTraceAgent {
 // Tree order (parents before children). Empty when the conversation has no trace.
 void agentTraceSubagents(AppState& st, const std::string& convId,
                          std::vector<AgentTraceAgent>& out);
-// Show `agentId`'s steps in the trace tree/timeline. False when the trace has no such agent.
-bool agentTraceSelectAgent(AppState& st, const std::string& convId, const std::string& agentId);
 // The newest `maxSteps` steps of `agentId` (oldest first), copied out for compact inline views.
 // Empty when the trace has no such agent.
 void agentTraceRecentSteps(AppState& st, const std::string& convId, const std::string& agentId,

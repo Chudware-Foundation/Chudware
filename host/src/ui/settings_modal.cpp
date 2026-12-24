@@ -44,7 +44,7 @@
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
-#include "ai/ai_prefs.h"  // ui::aiUiVerbosity/aiFollowActiveSession/aiActiveWorkPreviews
+#include "ai/ai_prefs.h"  // ui::aiDocPreviews and the chat display knobs
 #include "model_registry.h"  // ui::localPresets (experimental vision-review model presets)
 #include "leaderboard_ui.h"  // aicad.leaderboard/1 compact table (Settings > Benchmarks)
 #include "onboarding.h"  // first-run guided provider/test/workspace flow
@@ -5448,36 +5448,11 @@ static void drawMemorySection(AppState& st, float sc) {
         ImGui::EndTable();
     }
 
-    // ---- Workspace visibility: how much the AI command-center views show ----
-    settingsSectionHeader("Workspace visibility");
-    if (ImGui::BeginTable("##workspace_vis", 2,
-                          ImGuiTableFlags_SizingStretchSame |
-                          ImGuiTableFlags_NoPadOuterX)) {
-        ImGui::TableNextColumn();
-        {
-            // Read the shared getters every frame (cached in ai_prefs, one config read per
-            // process) so a change made in AI > Options shows here immediately.
-            int verbosity = ui::aiUiVerbosity();
-            settingsLabelLead(ui::aiPrefCopy::kDetailLabel, ui::aiPrefCopy::kDetailHelp,
-                              settingsLabelLeadWidth(ui::aiPrefCopy::kDetailLabel, true));
-            ImGui::SetNextItemWidth(-1.0f);
-            if (settingsPopupRowCombo("##ws_verbosity", &verbosity,
-                                      ui::aiPrefCopy::kDetailLevels, 3))
-                ui::setAiUiVerbosity(verbosity);
-        }
-        ImGui::TableNextColumn();
-        bool follow = ui::aiFollowActiveSession();
-        if (ui::kit::checkbox("mem_follow", ui::aiPrefCopy::kFollowLabel, &follow))
-            ui::setAiFollowActiveSession(follow);
-        helpMarker(ui::aiPrefCopy::kFollowHelp);
-
-        ImGui::TableNextColumn();
-        bool previews = ui::aiActiveWorkPreviews();
-        if (ui::kit::checkbox("mem_previews", ui::aiPrefCopy::kPreviewsLabel, &previews))
-            ui::setAiActiveWorkPreviews(previews);
-        helpMarker(ui::aiPrefCopy::kPreviewsHelp);
-        ImGui::EndTable();
-    }
+    settingsSectionHeader("AI page");
+    bool previews = ui::aiDocPreviews();
+    if (ui::kit::checkbox("mem_previews", "Document preview", &previews))
+        ui::setAiDocPreviews(previews);
+    helpMarker("Show a live preview of the open document at the top of the session overview.");
 }
 
 // ---- OMP-backed rows (Settings → AI tabs) -------------------------------------------------

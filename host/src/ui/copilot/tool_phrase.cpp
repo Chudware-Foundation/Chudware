@@ -24,7 +24,7 @@ struct Entry {
 // `mutating` is the honest question "did this change the model or the disk?", not "did this cost
 // anything" — a render is expensive and still leaves nothing behind.
 //
-// Linear scan: ~45 entries of short strings, and the caller already does string work per row.
+// Linear scan: ~70 entries of short strings, and the caller already does string work per row.
 constexpr Entry kTable[] = {
     // -- geometry and document lifecycle (mutating) --
     {"add_features",             "Building geometry",           true},
@@ -56,6 +56,33 @@ constexpr Entry kTable[] = {
     {"design_review",            "Reviewing the design",        false},
     {"check_sketch",             "Checking the sketch",         false},
     {"interface_check",          "Checking interfaces",         false},
+
+    // -- simulation --
+    {"run_fea_static",           "Running a strength study",    false},
+    {"run_fea_modal",            "Finding natural frequencies", false},
+    {"run_fea_thermal",          "Running a thermal study",     false},
+    {"run_fea_buckling",         "Checking for buckling",       false},
+    {"run_fea_fatigue",          "Checking fatigue life",       false},
+    {"run_cfd_flow",             "Simulating flow",             false},
+    {"run_cfd_accurate",         "Simulating flow",             false},
+    {"sim_run",                  "Running a simulation",        false},
+    {"wait_job",                 "Waiting for a job to finish", false},
+
+    // -- assemblies, toolpaths and boards --
+    {"asm_add_component",        "Adding a component",          true},
+    {"asm_mate",                 "Adding a mate",               true},
+    {"solve_mates",              "Solving the mates",           true},
+    {"cam_generate",             "Generating toolpaths",        true},
+    {"cam_simulate",             "Simulating toolpaths",        false},
+    {"ecad_autoplace",           "Placing board components",    true},
+    {"ecad_autoroute",           "Routing the board",           true},
+    {"ecad_run_drc",             "Checking the board's rules",  false},
+    {"ecad_run_erc",             "Checking the schematic",      false},
+
+    // -- finding things out --
+    {"research_web_search",      "Searching the web",           false},
+    {"research_fetch_page",      "Reading a web page",          false},
+    {"part_search",              "Searching for parts",         false},
 
     // -- the project folder --
     {"fs_list",                  "Reading the project folder",  false},

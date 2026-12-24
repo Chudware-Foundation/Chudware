@@ -836,7 +836,7 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             while (!say.empty() && (say.back() == '.' || say.back() == ' ')) say.pop_back();
             if (say.size() >= 3 && say.compare(say.size() - 3, 3, "\xe2\x80\xa6") == 0)
                 say.resize(say.size() - 3);
-            if (say.empty() || say == "Working" || say == "working") say = "Working";
+            if (say.empty() || say == "Working" || say == "working") say = "Waiting for the model";
             // The silent window is the one place with NO streamed content, so a static label
             // makes a slow provider and a hung app look identical: the label carries a light
             // sweep while the agent works and, once the wait is long enough to worry about, an
@@ -1195,38 +1195,37 @@ ImGuiID chatLogLayoutSignature(const AppState& st, float width) {
     return hash;
 }
 
-ChatLogLayout& invalidateChatLogLayout(AppState& st, size_t shown, float width) {
+ChatLogLayout& invalidateChatLogLayout(AppState& st, const std::vector<ChatMsg>& msgs,
+                                       const std::string& conversation, size_t shown,
+                                       float width) {
     static std::unordered_map<ImGuiID, ChatLogLayout> layouts;
     const ImGuiID id = ImGui::GetID("##chat_log_layout");
     if (!layouts.count(id) && layouts.size() >= 8) layouts.clear();
     ChatLogLayout& cache = layouts[id];
-    static const std::string empty;
-    const std::string& conversation = st.activeConv >= 0 &&
-        st.activeConv < (int)st.conversations.size() ? st.conversations[st.activeConv].id : empty;
     const ImGuiID signature = chatLogLayoutSignature(st, width);
     const uint64_t history = s_chatHistoryRevision.load(std::memory_order_relaxed);
-    const bool moved = cache.data != st.chat.data();
+    const bool moved = cache.data != msgs.data();
     const bool appended = shown > cache.rows.size() && !cache.rows.empty() &&
-        cache.rows.front().stamp == st.chat.front().ts &&
-        cache.rows.back().stamp == st.chat[cache.rows.size() - 1].ts;
+        cache.rows.front().stamp == msgs.front().ts &&
+        cache.rows.back().stamp == msgs[cache.rows.size() - 1].ts;
     const bool reset = cache.signature != signature || cache.conversation != conversation ||
                        (moved && !appended) || shown < cache.rows.size();
     if (reset) {
         cache = ChatLogLayout{};
         cache.signature = signature;
         cache.conversation = conversation;
-        cache.data = st.chat.data();
+        cache.data = msgs.data();
     }
     if (moved) {
-        cache.data = st.chat.data();
+        cache.data = msgs.data();
         cache.indices.clear();
-        for (size_t i = 0; i < cache.rows.size(); ++i) cache.indices.emplace(&st.chat[i], i);
+        for (size_t i = 0; i < cache.rows.size(); ++i) cache.indices.emplace(&msgs[i], i);
     }
     const size_t oldSize = cache.rows.size();
     cache.rows.resize(shown);
     cache.prefix.resize(shown + 1);
     auto refresh = [&](size_t i) {
-        const ChatMsg& message = st.chat[i];
+        const ChatMsg& message = msgs[i];
         LogRow& row = cache.rows[i];
         row.revision = message.revision;
         row.stamp = message.ts;
@@ -1243,15 +1242,15 @@ ChatLogLayout& invalidateChatLogLayout(AppState& st, size_t shown, float width) 
         else cache.interactive.erase(i);
     };
     for (size_t i = oldSize; i < shown; ++i) {
-        cache.indices.emplace(&st.chat[i], i);
+        cache.indices.emplace(&msgs[i], i);
         refresh(i);
-        if (!st.chat[i].fromUser) cache.lastAssistant = (int)i;
+        if (!msgs[i].fromUser) cache.lastAssistant = (int)i;
         cache.prefix[i + 1] = cache.prefix[i];
     }
     if (moved && !reset)
         for (size_t i = 0; i < oldSize; ++i)
-            if (cache.rows[i].revision != st.chat[i].revision ||
-                cache.rows[i].stamp != st.chat[i].ts)
+            if (cache.rows[i].revision != msgs[i].revision ||
+                cache.rows[i].stamp != msgs[i].ts)
                 refresh(i);
     const bool overflow = s_logSerial - cache.serial > s_logChanges.size();
     const bool targeted = cache.serial != s_logSerial;
@@ -1259,21 +1258,21 @@ ChatLogLayout& invalidateChatLogLayout(AppState& st, size_t shown, float width) 
         // Non-feed edits and a surface that missed the bounded notification ring are uncommon;
         // conservatively inspect revisions only on those mutations, never on ordinary frames.
         for (size_t i = 0; i < shown; ++i)
-            if (overflow || cache.rows[i].revision != st.chat[i].revision ||
-                cache.rows[i].stamp != st.chat[i].ts || st.chat[i].uiCachedH < 0)
+            if (overflow || cache.rows[i].revision != msgs[i].revision ||
+                cache.rows[i].stamp != msgs[i].ts || msgs[i].uiCachedH < 0)
                 refresh(i);
     } else if (!reset) {
         for (uint64_t serial = cache.serial + 1; serial <= s_logSerial; ++serial) {
             const LogChange& change = s_logChanges[serial % s_logChanges.size()];
             auto found = cache.indices.find(change.message);
-            if (found != cache.indices.end() && st.chat[found->second].ts == change.stamp)
+            if (found != cache.indices.end() && msgs[found->second].ts == change.stamp)
                 refresh(found->second);
         }
     }
     // Final-result settlement can bypass feed notifications and history revisions. Inspect
     // only live/interactive rows and the assistant tail, not the entire settled transcript.
     auto refreshStateChange = [&](size_t i) {
-        const ChatMsg& message = st.chat[i];
+        const ChatMsg& message = msgs[i];
         const LogRow& row = cache.rows[i];
         if (row.running != message.running || row.errKind != message.errKind ||
             row.textSize != message.text.size() || row.errorHumanSize != message.errorHuman.size() ||
@@ -1297,21 +1296,15 @@ void chatLogMessageChanged(const ChatMsg& message) noexcept {
     s_logChanges[serial % s_logChanges.size()] = {&message, message.ts, serial};
 }
 
-void drawChatLogWindowed(AppState& st) {
+// The first `shown` messages of one transcript, drawing only the rows near the viewport.
+// `owner` names the transcript, so the cached row heights never carry over to another one.
+static void drawLogRows(AppState& st, std::vector<ChatMsg>& msgs, const std::string& owner,
+                        size_t shown, float logW) {
     ui::Fonts& fonts = st.fonts;
-    const float logW    = ImGui::GetContentRegionAvail().x;
-    // Steers the agent has not read yet trail the message vector; they belong to the pinned stack
-    // drawn after the rows, so the windowed rows stop where they begin.
-    const size_t shown = pendingSteerTail(st.chat);
-    if (shown == 0) {
-        chatDrawEmptyState();
-        drawPendingMessageStack(st, logW);
-        return;
-    }
     const float viewTop = ImGui::GetScrollY();
     const float viewBot = viewTop + ImGui::GetWindowSize().y;
     const float slack = ImGui::GetWindowSize().y * 0.5f;
-    ChatLogLayout& cache = invalidateChatLogLayout(st, shown, logW);
+    ChatLogLayout& cache = invalidateChatLogLayout(st, msgs, owner, shown, logW);
     const float origin = ImGui::GetCursorPosY();
     const float spacing = ImGui::GetStyle().ItemSpacing.y;
     auto& drawRows = cache.drawRows;
@@ -1340,7 +1333,7 @@ void drawChatLogWindowed(AppState& st) {
     size_t cursor = 0, heightsFrom = shown;
     for (size_t drawIndex = 0; drawIndex < drawRows.size(); ++drawIndex) {
         const size_t mi = drawRows[drawIndex];
-        ChatMsg& m = st.chat[mi];
+        ChatMsg& m = msgs[mi];
         spacer(cache.prefix[mi] - cache.prefix[cursor]);
         ImGui::PushID((int)mi);
         // Entrance: a message that JUST arrived (its send/receive stamp is younger than kSlow)
@@ -1395,8 +1388,27 @@ void drawChatLogWindowed(AppState& st) {
     spacer(cache.prefix[shown] - cache.prefix[cursor]);
     for (size_t i = heightsFrom; i < shown; ++i)
         cache.prefix[i + 1] = cache.prefix[i] + cache.rows[i].height;
+}
+
+void drawChatLogWindowed(AppState& st) {
+    const float logW = ImGui::GetContentRegionAvail().x;
+    // Steers the agent has not read yet trail the message vector; they belong to the pinned stack
+    // drawn after the rows, so the windowed rows stop where they begin.
+    const size_t shown = pendingSteerTail(st.chat);
+    if (shown == 0) {
+        chatDrawEmptyState();
+        drawPendingMessageStack(st, logW);
+        return;
+    }
+    drawLogRows(st, st.chat, st.activeConvId(), shown, logW);
     // Not yet read / not yet sent: the pinned stack closes the log, outside the windowed rows.
     drawPendingMessageStack(st, logW);
+    chatDrawCopyFlash();
+}
+
+void chatDrawTranscript(AppState& st, std::vector<ChatMsg>& msgs, const std::string& owner) {
+    if (msgs.empty()) return;
+    drawLogRows(st, msgs, owner, msgs.size(), ImGui::GetContentRegionAvail().x);
     chatDrawCopyFlash();
 }
 
@@ -1466,17 +1478,39 @@ void chatDrawJumpToLatest(const char* regionId) {
         return;
     }
     // This is a normal parent item AFTER EndChild, entirely outside the log's hit-test rectangle.
-    // A compact centred pill, not a full-width bar: it is a navigation aid, and a column-wide
-    // button read as the panel's primary action. It never grows past the column.
+    // Accent-filled with a glow, so it is seen at a glance while reading back; still a compact
+    // centred pill, never a full-width bar or wider than the column.
     ImGui::PushID(regionId ? regionId : "chat");
     const float avail = std::max(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
-    const float want = ImGui::CalcTextSize("Jump to latest").x +
-                       ImGui::GetStyle().FramePadding.x * 2.0f + ui::metrics::px(16.0f);
+    const float textW = ImGui::CalcTextSize("Jump to latest").x;
+    const float arrow = ImGui::GetFontSize() * 0.55f;   // chevron width, one at each side
+    const float gap = ui::metrics::U(1.5f);
+    const float want = textW + (arrow + gap) * 2.0f + ImGui::GetStyle().FramePadding.x * 2.0f +
+                       ui::metrics::px(20.0f);
     const float w = std::min(avail, want);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - w) * 0.5f);
-    if (ui::kit::secondaryButton("Jump to latest###chat_jump_latest", true, nullptr,
-                                ImVec2(w, height)))
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + w, p0.y + height);
+    const float out = ui::metrics::px(2.0f);
+    ui::glassSelectionGlow(dl, ImVec2(p0.x - out, p0.y - out), ImVec2(p1.x + out, p1.y + out),
+                           ui::metrics::cpMenuChipRound() / ui::uiScale + 2.0f,
+                           ui::palette.accent);
+    if (ui::kit::primaryButton("Jump to latest###chat_jump_latest", true, nullptr,
+                               ImVec2(w, height)))
         chatLogJumpToBottom(regionId);
+    if (w >= want) {
+        const ImU32 ink = ImGui::GetColorU32(ui::maxContrastTextOn(
+            ImVec4(ui::palette.accent[0], ui::palette.accent[1], ui::palette.accent[2], 1.0f)));
+        const float cy = (p0.y + p1.y) * 0.5f, half = arrow * 0.5f;
+        for (const float side : {-1.0f, 1.0f}) {
+            const float cx = (p0.x + p1.x) * 0.5f + side * (textW * 0.5f + gap + half);
+            const ImVec2 chevron[3] = {ImVec2(cx - half, cy - half * 0.5f),
+                                       ImVec2(cx, cy + half * 0.5f),
+                                       ImVec2(cx + half, cy - half * 0.5f)};
+            dl->AddPolyline(chevron, 3, ink, 0, ui::metrics::stroke(1.75f));
+        }
+    }
     ImGui::PopID();
 }
 

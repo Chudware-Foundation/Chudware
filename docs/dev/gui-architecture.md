@@ -118,7 +118,8 @@ buttons, remembered split buttons and optional tabs, reporting to
 `scratch/ribbon_choices_shots/report.json`, and `left_column` for the tools and tabs of the left
 column, reporting to `scratch/left_column_shots/report.json`. `nothing_open` checks the app with no
 document, at launch and after the last tab closes, reporting to
-`scratch/nothing_open_shots/report.json`.
+`scratch/nothing_open_shots/report.json`. `ai_page` walks the AI page with a fixture session and
+its sub-agents, reporting to `scratch/ai_page_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both

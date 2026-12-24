@@ -1513,6 +1513,42 @@ static std::string sheetSummary(const nlohmann::json& sheet) {
     return out;
 }
 
+bool paintDrawingPreview(const nlohmann::json& drawing, ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
+    const auto sheets = drawing.find("sheets");
+    if (sheets == drawing.end() || !sheets->is_array() || sheets->empty() ||
+        !(*sheets)[0].is_object())
+        return false;
+    const nlohmann::json& sheet = (*sheets)[0];
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!sheetBounds(sheet, x0, y0, x1, y1) || x1 <= x0 || y1 <= y0) return false;
+    const auto& pal = ui::palette;
+    const float margin = ui::metrics::px(8.0f);
+    const float w = std::max(1.0f, p1.x - p0.x - margin * 2.0f);
+    const float h = std::max(1.0f, p1.y - p0.y - margin * 2.0f);
+    const float z = std::min(w / (x1 - x0), h / (y1 - y0));
+    const ImVec2 origin((p0.x + p1.x - (x0 + x1) * z) * 0.5f, (p0.y + p1.y + (y0 + y1) * z) * 0.5f);
+    dl->PushClipRect(p0, p1, true);
+    dl->AddRectFilled(ImVec2(origin.x + x0 * z, origin.y - y1 * z),
+                      ImVec2(origin.x + x1 * z, origin.y - y0 * z), sheetCol(pal.sheetPaper));
+    const ImU32 ink = sheetCol(pal.sheetInk);
+    SheetPen pen(dl, origin, z);
+    // The sheet is shown whole and small: hairlines, or the thick class would fill the views.
+    pen.thin = ui::metrics::stroke(0.75f);
+    pen.thick = ui::metrics::stroke(1.0f);
+    if (sheet.contains("frame")) pen.block(sheet["frame"], ink);
+    if (sheet.contains("views") && sheet["views"].is_array())
+        for (const auto& v : sheet["views"]) {
+            if (!v.is_object()) continue;
+            if (v.contains("visible")) pen.solid(v["visible"], ink, pen.thick);
+            if (v.contains("draw")) pen.block(v["draw"], ink);
+            if (v.contains("annotations") && v["annotations"].is_array())
+                for (const auto& ann : v["annotations"])
+                    if (ann.is_object() && ann.contains("draw")) pen.block(ann["draw"], ink);
+        }
+    dl->PopClipRect();
+    return true;
+}
+
 void drawDrawingEmptyState(AppState& st) {  // gui-lint: allow (forwards to kit::emptyState via sheetPlaceholder)
     const ImVec2 mn = ImGui::GetCursorScreenPos();
     ImVec2 avail = ImGui::GetContentRegionAvail();

@@ -1492,6 +1492,13 @@ void drawEcadManagerBody(AppState& st, const ui::AdaptiveSurface& surf, unsigned
 
 const char* ecadManagerTitle() { return "KiCad Project"; }
 
+bool ecadPaintPreview(AppState& st, int tabIdx, ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
+    if (tabIdx < 0 || tabIdx >= (int)st.docTabs.size()) return false;
+    const auto& es = st.docTabs[(size_t)tabIdx].ecadState;
+    static EcadCanvas canvas;   // its own camera, so the editor's pan and zoom stay put
+    return es && canvas.paintPreview(es->mirror, dl, p0, p1);
+}
+
 // See ecad_panel.h. Call once at the top of the app frame — cheap (one pointer store) — so an ECAD
 // RPC adopt that fires before either draw function has run this session still resolves state() to
 // the real per-tab EcadEditorState instead of the process-wide fallback.

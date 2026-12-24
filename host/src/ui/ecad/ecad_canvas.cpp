@@ -1422,6 +1422,21 @@ void EcadCanvas::drawOverlays(const EcadMirror& doc, const std::vector<EcadViola
 
 // ---- main draw -----------------------------------------------------------------------------
 
+bool EcadCanvas::paintPreview(const EcadMirror& doc, ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
+    EcadPt mn, mx;
+    if (!doc.hasDoc() || !doc.worldBounds(mn, mx)) return false;
+    dl_ = dl;
+    imgMin_ = p0;
+    imgSize_ = ImVec2(p1.x - p0.x, p1.y - p0.y);
+    zoomToFit(doc, imgSize_);
+    dl->PushClipRect(p0, p1, true);
+    if (doc.isSch()) drawSch(doc);
+    else if (doc.isPcb()) drawPcb(doc, false);
+    dl->PopClipRect();
+    dl_ = nullptr;
+    return true;
+}
+
 EcadCanvasIO EcadCanvas::draw(const EcadMirror& doc, const std::vector<EcadViolation>& checks,
                               const ImVec2& avail) {
     EcadCanvasIO io;

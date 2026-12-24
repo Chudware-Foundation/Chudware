@@ -2477,7 +2477,7 @@ void submitTurn(AppState& st, const std::string& text) {
     attachAgentConversationOptions(st, opts);
     extra["options"] = std::move(opts);
 
-    st.status = mode == (int)CopilotMode::Plan ? "Planning..." : "Working...";
+    st.status = "Message sent.";   // how it is going shows in the chat
     st.statusKind = 0;
     launchAgentTurn(st, sendText, std::move(extra));
 }
@@ -3165,10 +3165,10 @@ static void drawPlanChip(AppState& st) {
     if (leave) setPlanMode(st, false);
 }
 
-// Prelude row above the prompt: Plan chip (left, only in plan mode) + busy mark (only while a
-// run is active) + output speed and context meter (right).
+// Prelude row above the prompt: Plan chip (left, only in plan mode) + output speed and context
+// meter (right).
 // Permissions live only in the Settings overlay (not the composer).
-static void drawComposerPrelude(AppState& st, bool busy) {
+static void drawComposerPrelude(AppState& st) {
 
     const auto& pal = ui::palette;
     const float sc = ui::uiScale;
@@ -3196,25 +3196,15 @@ static void drawComposerPrelude(AppState& st, bool busy) {
     const float segH = ImGui::GetFrameHeight();
     if (planMode) drawPlanChip(st);
     else ImGui::Dummy(ImVec2(0.0f, segH));   // the row's first item: the rest joins with SameLine
-    // The busy mark's place is kept while idle, so the readouts never move when a run starts.
-    const float markScreenX =
-        planMode ? ImGui::GetItemRectMax().x + ui::metrics::px(8) : rowMin.x;
-    const float leftEnd = markScreenX + segH;
+    const float leftEnd = planMode ? ImGui::GetItemRectMax().x : rowMin.x;
 
-    // Busy mark — at the left of the row, after the Plan chip when there is one. Hidden the
-    // instant Stop is pressed (aiTurnActive honors stopRequested) so the animation never keeps
-    // playing after a stop.
-    // Note: `busy` is job.running and can lag past Stop — always gate on the run's stopRequested.
     {
-        auto* markRun = st.runIfExists(st.activeConvId());
-        const bool showBusyMark = !(markRun && markRun->stopRequested.load()) &&
-                                  (busy || activeConversationRunning(st));
         // The gauge cluster is RIGHT-aligned, so its last glyph sits on the column's clip
         // edge. Two things then clip the readout, and both are fixed here rather than in the
         // gauge: (a) the meter was measured against the FULL remaining width, so it kept its
         // ring even when the cluster as a whole could not fit and overflowed the row; (b) the
         // text landed exactly at contentRegionMax, where the trailing glyph's ink is shaved by
-        // the clip rect. Budget the meter to the space actually left of the busy mark,
+        // the clip rect. Budget the meter to the space right of the Plan chip,
         // and hold a hair of inset off the edge.
         const float edgeInset = ui::metrics::px(2);
         const float rowRightScreen =
@@ -3227,7 +3217,7 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         // Provider-limit rings, then the average output speed, ride LEFT of the context gauge as
         // one right-aligned cluster. When the column narrows the rings give way first, then the
         // speed; the context gauge always wins, and the cluster may never reach back over the
-        // busy mark (px(6) keeps a visible break between them).
+        // Plan chip (px(6) keeps a visible break between them).
         const float clusterGap = ui::metrics::px(10);
         const float room = (rowRightScreen - leftEnd) - meterW - ui::metrics::px(6);
         std::string speed = ui::outputSpeedText(ui::averageOutputSpeed(st.chat));
@@ -3236,13 +3226,6 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         const float usageBudget = room - speedW - clusterGap;
         const float usageW = usageRingCluster(st, usageBudget, /*draw=*/false);
         const float clusterW = (usageW > 0.0f ? usageW + clusterGap : 0.0f) + speedW + meterW;
-        if (showBusyMark) {
-            ImGui::SameLine(0, 0.0f);
-            ImGui::SetCursorScreenPos(ImVec2(markScreenX, rowMin.y));
-            drawBusyMark(segH);  // match prelude chip height
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("AI is working\xe2\x80\xa6");
-        }
         // Gauge cluster on the SAME row, right-aligned as one block.
         ImGui::SameLine(0, 0.0f);
         const float clusterCursorX = ImGui::GetContentRegionMax().x - edgeInset - clusterW;
@@ -3633,7 +3616,7 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
 // async ask/sim calls (which set the back message running without a job), and any streaming
 // message. Drives the composer's send<->stop swap and the message queue.
 // stopRequested is UI-terminal: once the user hits Stop we soft-finalize the bubble and must
-// immediately leave the streaming chrome (stop button + busy mark). run->running may
+// immediately leave the streaming chrome (stop button). run->running may
 // stay true until the worker unwinds — the drain discards that stale result and clears the flag.
 // Everything here is scoped to the VIEWED conversation: a background run in another conversation
 // must never make the visible composer look busy.
@@ -4431,7 +4414,7 @@ void requestStopRunFor(AppState& st, const std::string& convId) {
             it->running = false;
             it->liveStatus = "Stopped";
             it->errKind = ERR_NONE;  // user stop is not an error card
-            // Finalize any live stream boxes so the busy mark / streaming chrome stops.
+            // Finalize any live stream boxes so the streaming chrome stops.
             finalizeStoppedTurnActivity(*it);
             if (run->isCompaction)
                 it->text = "Compaction stopped.";
@@ -4695,7 +4678,6 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     // thread (see AgentControlChannel above) — must run every visible frame, not just on
     // Stop, so nothing queued right before a frame boundary is lost.
     agentControlDrainLogs(st);
-    // Forging busy affordance lives in drawComposerPrelude — no reserved row above the input.
 
 
     // Screenshot hook: seed the composer once with
@@ -4967,7 +4949,7 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     // The slash drop-up anchors ABOVE the prelude (Plan chip + gauges): anchored to the input it
     // covered that row, and the chip and meter showed through the menu's glass.
     const float composerTopY = ImGui::GetCursorScreenPos().y;
-    drawComposerPrelude(st, busy);
+    drawComposerPrelude(st);
 
     const char* placeholder =
         st.workerBootPending                       ? "The engine is still starting. You can type already\xE2\x80\xA6"
@@ -5245,5 +5227,58 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
 // heights invalidate on width change (resize) and refresh every frame the message is visible
 // (expand/collapse toggles re-measure naturally). Shared by the docked Copilot column and the AI
 // workspace chat column.
+
+void sendFollowUp(AppState& st, const std::string& text) {
+    if (text.empty()) return;
+    // The composer's draft and everything staged with it stay where they are: this message is
+    // not that draft.
+    auto attachments = std::move(st.pendingAttachments);
+    auto images = std::move(st.pendingInlineImagePaths);
+    auto refs = std::move(st.pendingContextRefs);
+    st.pendingAttachments.clear();
+    st.pendingInlineImagePaths.clear();
+    st.pendingContextRefs.clear();
+    std::string runId;
+    if (activeRunAcceptsSteer(st, &runId)) sendSteer(st, text, runId);
+    else if (st.convRunning(st.activeConvId())) queueComposerPrompt(st, text);
+    else submitTurn(st, text);
+    st.pendingAttachments = std::move(attachments);
+    st.pendingInlineImagePaths = std::move(images);
+    st.pendingContextRefs = std::move(refs);
+}
+
+std::string steerableRunId(AppState& st) {
+    std::string runId;
+    return activeRunAcceptsSteer(st, &runId) ? runId : std::string();
+}
+
+std::string runProvider(AppState& st, const std::string& runId) {
+#ifdef __EMSCRIPTEN__
+    return launchedRunProvider(st, runId);
+#else
+    (void)st;
+    (void)runId;
+    return {};
+#endif
+}
+
+ContextFill viewedContextFill(AppState& st) {
+    const ContextMeter meter = contextMeter(st);
+    const int limit = meter.limit;   // as in the composer's ring, so the two always agree
+    ContextFill fill;
+    fill.note = meter.model.id;
+    if (limit < meter.window.meter) {
+        if (!fill.note.empty()) fill.note += "\n\n";
+        fill.note += "Older messages are summarized at " + fmtTokens(limit) +
+                     ". The model itself holds " + fmtTokens(meter.window.meter) + ".";
+    }
+    fill.known = limit > 0 && meter.usage.tokens > 0;
+    if (fill.known) {
+        fill.fraction = std::min(1.0f, (float)meter.usage.tokens / (float)limit);
+        fill.text = (meter.usage.estimate ? "~" : "") + fmtTokens(meter.usage.tokens) + " of " +
+                    fmtTokens(limit);
+    }
+    return fill;
+}
 
 }  // namespace ui

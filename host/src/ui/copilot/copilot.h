@@ -220,6 +220,9 @@ void maybePersistChatHistoryDebounced(AppState& state, bool force);
 void chatWorkspaceSync(AppState& st);                         // bind conversations to the active doc
 bool chatTurnActive(AppState& st);                            // an assistant turn is streaming
 void chatDrawLog(AppState& st);                               // the active conversation's turns
+// Any other transcript drawn by the same painters (a sub-agent's own chat). `owner` names it, so
+// its cached row heights never mix with another one's. Call inside a scrolling child of its own.
+void chatDrawTranscript(AppState& st, std::vector<ChatMsg>& msgs, const std::string& owner);
 // Stick-to-bottom autoscroll for the chat scroll region — call right after chatDrawLog inside
 // the scrolling child. Pins the view to the tail while streaming unless the user scrolled up.
 // regionId scopes the stick state to ONE surface: several chat surfaces can render the same
@@ -240,6 +243,9 @@ float chatJumpToLatestFooterHeight();
 void chatDrawJumpToLatest(const char* regionId);
 void chatDrawComposer(AppState& st, bool busy, bool canRun);  // prelude + input + toolbar (real send path)
 void chatDrawSessionsList(AppState& st, bool busy);           // session rows + "+ New session"
+// What the session produced, as an overview section: documents, files and renders. Draws nothing
+// when there is nothing yet.
+void chatDrawSessionFiles(AppState& st);
 // The ONE empty-state for a session with no messages yet — both chat hosts (docked Copilot and
 // the AI workspace) draw it, so a blank session reads the same everywhere.
 void chatDrawEmptyState();

@@ -400,14 +400,11 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/plm/graph_thumbs.cpp   # PLM Graph grid-view iso thumbnails (.plm/thumbs cache)
   src/ui/ai/ai_workspace.cpp
   src/ui/ai/agent_dag.cpp        # per-conversation execution trace + canvas
-  src/ui/ai/current_run_view.cpp # project-scoped roster + selected-agent inspector
-  src/ui/ai/activity_view.cpp    # Activity view: Active Work + Documents composed sections
-  src/ui/ai/insights_view.cpp    # Insights view: Leaderboard + Metrics composed sections
-  src/ui/ai/active_work.cpp     # Active Work: live grid of agent-modified docs + op tickers
-  src/ui/ai/ai_prefs.cpp        # AI workspace UI prefs (verbosity / follow / previews)
-  src/ui/ai/metrics_view.cpp    # AI workspace Metrics view (token spend / usage aggregation)
-  src/ui/ai/plan_board.cpp      # Interactive Session Plan board + ai_vc timeline/rollback
-  src/ui/ai/docs_panel.cpp      # AI-tab document attach / preview / edit panel
+  src/ui/ai/subagents.cpp        # the session's sub-agents + the chat of the one being read
+  src/ui/ai/session_overview.cpp # right column: live document, plan, sub-agents, files, usage
+  src/ui/ai/doc_preview.cpp     # live picture of an open document (model / drawing / board)
+  src/ui/ai/ai_prefs.cpp        # AI workspace UI prefs (document previews)
+  src/ui/ai/plan_board.cpp      # editable session plan + ai_vc checkpoints/rollback
   src/ui/ai/rules_authoring.cpp  # Settings->AI->Rules authoring popup (skill/context pack/rule)
   src/ui/reveng/reveng_workspace.cpp  # RE-03 Reverse Engineering workspace shell
   src/ui/firmware/fw_workspace.cpp    # Firmware workspace (projects/build/emulation/trace)
@@ -493,6 +490,7 @@ else()
     src/ui/scenarios_ribbon.cpp
     src/ui/scenarios_left_column.cpp
     src/ui/scenarios_nothing_open.cpp
+    src/ui/scenarios_ai_page.cpp
     src/ui/scenarios_design_calc.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
@@ -825,12 +823,13 @@ set_target_properties(test_agent_job_routing PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_agent_job_routing COMMAND test_agent_job_routing)
 
-add_executable(test_active_work_feed tests/test_active_work_feed.cpp)
-target_include_directories(test_active_work_feed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(test_active_work_feed PRIVATE nlohmann_json::nlohmann_json)
-set_target_properties(test_active_work_feed PROPERTIES
+# Reading a sub-agent's own chat from its session journal.
+add_executable(test_omp_transcript tests/test_omp_transcript.cpp)
+target_include_directories(test_omp_transcript PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_omp_transcript PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_omp_transcript PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME test_active_work_feed COMMAND test_active_work_feed)
+add_test(NAME test_omp_transcript COMMAND test_omp_transcript)
 
 # The cheap changed-conversation test that decides which transcripts a save compares in full.
 add_executable(test_chat_message_snapshot tests/test_chat_message_snapshot.cpp)

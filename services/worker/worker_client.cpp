@@ -2079,6 +2079,11 @@ bool WorkerClient::callImpl(const std::string &method, const json &params,
                          {"answered", false},
                          {"reason", "no active agent run for this question"}};
         ok = true;
+      } else if (bool matched = false;
+                 method == "agent_steer" && params.contains("subagent_id") &&
+                 callWorkerControl("steer", params.value("run_id", std::string()),
+                                   params, matched, cppResult, cerr)) {
+        ok = true;
       } else if (method == "agent_steer") {
         cppResult = json{{"ok", true},
                          {"steered", false},

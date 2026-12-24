@@ -22,6 +22,9 @@ class EcadCanvas {
 public:
     EcadCanvasIO draw(const EcadMirror& doc, const std::vector<EcadViolation>& checks,
                       const ImVec2& avail);
+    // The whole document fitted into [p0, p1], for a picture of it elsewhere: no input, no
+    // selection, no check markers. False when there is nothing to show yet.
+    bool paintPreview(const EcadMirror& doc, ImDrawList* dl, ImVec2 p0, ImVec2 p1);
     void zoomToFit(const EcadMirror& doc, const ImVec2& avail);
     void requestFit();
     void focusOn(const EcadPt& w);

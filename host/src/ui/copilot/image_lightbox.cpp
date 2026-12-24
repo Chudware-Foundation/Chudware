@@ -291,8 +291,8 @@ ImU32 u32a(const float rgba[4], float a) {
     return u32(ImVec4(rgba[0], rgba[1], rgba[2], a));
 }
 
-// Clip `s` to `maxW`, appending a UTF-8 ellipsis when it must be shortened (same idiom as
-// docs_panel.cpp's ellipsize, with the atlas-safe glyph the copilot chips already use).
+// Clip `s` to `maxW`, appending a UTF-8 ellipsis when it must be shortened (the atlas-safe glyph
+// the copilot chips already use).
 std::string clipText(const std::string& s, float maxW) {
     if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
     std::string out = s;

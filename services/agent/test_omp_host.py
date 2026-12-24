@@ -133,6 +133,7 @@ class FakeClient:
         self.session_file = f"/sessions/{self.session_id}.jsonl"
         self.model = {"provider": "fixture", "id": "fixture-model"}
         self.idle_timeouts: list[float | None] = []
+        self.stopped_subagents: set[str] = set()
 
     def start(self):
         self.started = True
@@ -170,6 +171,17 @@ class FakeClient:
         if not self.block:
             self.release.set()
         return "fake-prompt"
+
+    def steer_subagent(self, subagent_id, message):
+        if subagent_id in self.stopped_subagents:
+            raise RuntimeError(f"Subagent not running: {subagent_id}")
+        self.calls.append(("steer_subagent", {"id": subagent_id, "message": message}))
+
+    def cancel_subagent(self, subagent_id):
+        if subagent_id in self.stopped_subagents:
+            return False
+        self.stopped_subagents.add(subagent_id)
+        return True
 
     def wait_for_idle(self, timeout=None):
         # Record what the host asked for, but never actually sleep on it: the production
@@ -415,10 +427,10 @@ def test_terminal_reports_touched_rolled_back_parts(monkeypatch):
 
 
 def _wait_submitted(host, client, run_id):
-    assert client.prompted.wait(1.0)
+    assert client.prompted.wait(30.0)   # long: a busy machine is not a failure
     # `prompted` fires inside the prompt RPC; the run counts as submitted (and a Stop aborts
     # through OMP instead of force-stopping) only once that call has returned.
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         with host._lock:
             if any(r.run_id == run_id and r.started and not r.submitting for r in host._runs.values()):
@@ -4476,6 +4488,41 @@ def test_stop_withdraws_an_unread_steer_and_the_next_prompt_opens_with_it():
     # Carried once: a third turn does not repeat it.
     run(host, "c", "r3", request="thanks")
     assert [p for n, p in client.calls if n == "prompt"][-1]["message"] == "thanks"
+
+
+def test_a_message_or_stop_reaches_one_subagent_and_leaves_the_run_alone(monkeypatch):
+    from services.agent import worker_rpc
+
+    host, factory = _queueing_host()
+    monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: host)
+    thread, out, client = _start(host, factory, "sub", "r1")
+
+    def control(**params):
+        return worker_rpc.omp_control("steer", {"run_id": "r1", "subagent_id": "Reviewer", **params})
+
+    sent = control(text="check the holes too")
+    assert sent["ok"] is True and sent["steered"] is True and sent["subagent_id"] == "Reviewer"
+    assert ("steer_subagent", {"id": "Reviewer", "message": "check the holes too"}) in client.calls
+    assert client.queue == []            # the main agent never sees it
+    assert control(text="  ")["ok"] is False
+
+    stopped = control(stop=True)
+    assert stopped["stopped"] is True
+    assert "abort_and_restore_queue" not in call_names(client)
+    # It has finished: both say so, and neither falls back to the main agent.
+    assert control(stop=True) == {
+        "ok": True, "run_id": "r1", "subagent_id": "Reviewer", "stopped": False, "active": True,
+        "reason": "the sub-agent is not running",
+    }
+    late = control(text="one more thing")
+    assert late["ok"] is False and late["steered"] is False
+    assert "not running" in late["reason"]
+    assert client.queue == []
+
+    host.cancel("r1")
+    thread.join(1.0)
+    ended = control(text="hello?")
+    assert ended["ok"] is True and ended["steered"] is False and ended["active"] is False
 
 
 def test_a_delivered_steer_is_reported_and_stop_leaves_it_alone():

@@ -1,8 +1,7 @@
-// AI workspace: persistent main conversation on the left; project-scoped utility
-// compartments on the right (Current Run, Plan, Activity, Sessions, Insights,
-// Options). Current Run contains the execution trace, roster and one docked
-// selected-agent inspector; no sub-agent popup windows.
-// Inference settings live in the main Settings page; Options controls run behavior.
+// AI workspace: the session list on the left, the chat in the middle, the session overview on the
+// right. The middle shows the session's main chat, or the chat of one of its sub-agents
+// (ui/ai/subagents.h) with a banner that says so. A window too narrow for three columns keeps the
+// chat and swaps the others in.
 #pragma once
 
 struct AppState;

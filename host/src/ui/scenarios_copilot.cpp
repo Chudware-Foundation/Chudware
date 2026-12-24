@@ -2986,8 +2986,9 @@ void copilotUiTick(AppState& st) {
                        nlohmann::json::object())) return;
         next(550); break;
     case 550:
-        // Outside the picker (the drop-up covers the box itself in a short window).
-        if (cpuiClick("##hdr_chat")) next(551, 6); break;
+        // Outside the picker (the drop-up covers the box itself in a short window). The AI page has
+        // no chat header; its session list is always clear of the picker.
+        if (cpuiClick(P.workspace ? "##pick" : "##hdr_chat")) next(551, 6); break;
     case 551:
         if (!cpuiCheck("outside_click_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
                        nlohmann::json::object())) return;

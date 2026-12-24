@@ -1,16 +1,14 @@
-// AI workspace — Plan board.
+// The plan and checkpoint sections of the AI workspace's session overview.
 //
-// The active project's selected session owns the editable PlanState checklist.
-// The header identifies its session title and linked document; selecting another CAD tab
-// does not transfer ownership of the plan. Edits mutate st.chat and mark history dirty.
-// While this session's run is live, each edit is steered into that run (agentControlDispatch)
-// with the full edited plan. Otherwise the edit stays local and the next user turn in the
-// session carries the edited plan (planBoardTakeEditsForTurn) — a plan edit never queues a
-// prompt or starts a turn by itself.
+// The viewed session owns the editable PlanState checklist; selecting another CAD tab does not
+// transfer ownership of the plan. Edits mutate st.chat and mark history dirty. While this
+// session's run is live, each edit is steered into that run (agentControlDispatch) with the full
+// edited plan. Otherwise the edit stays local and the next user turn in the session carries the
+// edited plan (planBoardTakeEditsForTurn): a plan edit never queues a prompt or starts a turn by
+// itself.
 //
-// The checkpoint strip is separate: it displays only the selected document's AI version
-// history inside this project, with Restore routed through ui::aiVcRollback. It never
-// requests a global timeline without a project document selected.
+// Checkpoints are separate: only the selected document's AI version history inside this project,
+// with Restore routed through ui::aiVcRollback. A global timeline is never requested.
 //
 // planBoardSerialize/planBoardApply round-trip one conversation's plan snapshot to JSON
 // (plan object shape matches conversations.cpp planStateToJson so parsePlanState accepts
@@ -25,8 +23,10 @@ struct AppState;
 
 namespace ui {
 
-// The Plan view body (drawn inside the AI workspace view pane; scrolls automatically).
-void drawPlanBoardView(AppState& st);
+// The session's plan with its progress. Draws nothing when the session has no plan.
+void drawPlanSection(AppState& st);
+// The selected document's checkpoints, folded away. Draws nothing when there are none.
+void drawCheckpointsSection(AppState& st);
 
 // Plan edits made in `convId` while no run could receive them, as a note for the next user turn
 // in that session: "" when the plan was not edited since the last turn (or was already steered

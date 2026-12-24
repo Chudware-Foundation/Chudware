@@ -4743,3 +4743,16 @@ The `explode` object of its reply adds:
   ([mesh_format.md](mesh_format.md) §7), and so does the file at `vtu_path`.
 - Files at `vtu_path` carry FieldData: `proportional_to_load` (static: 1 when part of the load gives
   that part of the result, 0 with contact, bolts or yielding), `freqs_hz` or `load_factors`.
+
+## A message to one sub-agent, or its stop (append-only, 2026-12-23)
+
+`agent_steer` takes an optional `subagent_id`: the id a run's `agent.*` events carry for one of its
+own sub-agents. The message then goes to that sub-agent, as its user, and never to the main agent;
+`attachments` and `steer_id` do not apply. `stop: true` in place of `text` stops that sub-agent
+alone. The run and its other sub-agents go on in both cases. Same right, scope and routing as
+`agent_steer`.
+
+Response `{ok, run_id, subagent_id, steered | stopped, active, reason?}`. When the sub-agent has
+finished, a message returns `ok:false, steered:false` with the runtime's `reason`, and a stop returns
+`ok:true, stopped:false`. A run that has ended returns `ok:true, active:false` and
+`reason:"no active agent run"`. Nothing is passed on to the main agent instead: the caller decides.

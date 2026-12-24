@@ -1884,6 +1884,14 @@ def omp_control(action: str, params: dict, *, private: bool = False) -> dict:
             if private:
                 credentials["allow_prestart"] = True
             return get_default_omp_host().cancel(params.get("run_id"), **credentials)
+        if command == "steer" and params.get("subagent_id"):
+            return get_default_omp_host().steer_subagent(
+                params.get("run_id"),
+                params.get("subagent_id"),
+                params.get("text"),
+                stop=params.get("stop") is True,
+                **_control_credentials(params),
+            )
         if command == "steer":
             return get_default_omp_host().steer(
                 params.get("run_id"),

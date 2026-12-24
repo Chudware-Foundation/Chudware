@@ -1,19 +1,13 @@
 #include "agent_dag.h"
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <deque>
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "core/app_state.h"
-#include "ui_theme.h"
-#include "ui/metrics.h"
-#include "ui/widgets/kit.h"
 #include "ui/copilot/copilot.h"
 #include "ui/copilot/copilot_internal.h"
 #include "ui/copilot/agent_text.h"
@@ -31,7 +25,6 @@ constexpr size_t kMaxSpanIndex       = 100000;
 constexpr size_t kPersistStepsPerAgent = 400;
 constexpr size_t kPersistText        = 4000;
 constexpr size_t kSpanScan           = 512;         // upsert lookback per agent
-constexpr const char* kTimelineRegion = "aiws.trace_timeline";
 
 enum class StepKind : int {
     Thinking, Reply, Tool, User, Steer, Spawn, SubagentEnd, Context, Compaction, Retry, Plan,
@@ -74,7 +67,6 @@ struct TraceStore {
     double lastEventTs = 0.0;   // persists the last delta too, not just the start of its text block
     bool settled = false;      // ended traces are normalized once, never on every display frame
     bool userSeeded = false;
-    std::string selAgent = "main";
 
     TraceStore() { reset(std::string()); }
     void reset(const std::string& rid) {
@@ -84,7 +76,6 @@ struct TraceStore {
         thoughtCount = ctxCount = 0;
         userSyncTs = 0.0; userSeeded = false;
         lastEventTs = 0.0; settled = false;
-        selAgent = "main";
         Agent m;
         m.id = "main"; m.name = "Main agent"; m.status = "idle";
         agents.push_back(std::move(m));
@@ -977,7 +968,6 @@ static std::string rowStatus(const ActivityItem& a) {
 
 // Rebuild a trace from the conversation's persisted activity rows (restored sessions).
 static void buildFallback(const std::vector<ChatMsg>& msgs, TraceStore& t) {
-    const std::string keepSel = t.selAgent;
     t.reset(std::string());
     double first = 0.0, last = 0.0;
     bool running = false, failed = false;
@@ -1125,7 +1115,6 @@ static void buildFallback(const std::vector<ChatMsg>& msgs, TraceStore& t) {
     main.startTs = first;
     main.endTs = running ? 0.0 : last;
     if (!running) settleTrace(t);
-    t.selAgent = findAgent(t, keepSel) >= 0 ? keepSel : std::string("main");
 }
 
 static size_t transcriptSig(const std::vector<ChatMsg>& msgs) {
@@ -1185,67 +1174,6 @@ static const char* kindLabel(StepKind k) {
         case StepKind::RunEnd:      return "Run";
         default:                    return "Event";
     }
-}
-
-static kit::Tone kindTone(const Step& s) {
-    if (s.status == "failed") return kit::Tone::Err;
-    switch (s.kind) {
-        case StepKind::Tool:        return kit::Tone::Accent;
-        case StepKind::Thinking:
-        case StepKind::Plan:
-        case StepKind::Spawn:
-        case StepKind::SubagentEnd: return kit::Tone::Info;
-        case StepKind::User:
-        case StepKind::Steer:       return kit::Tone::Accent;
-        case StepKind::Compaction:
-        case StepKind::Retry:       return kit::Tone::Warn;
-        case StepKind::Error:       return kit::Tone::Err;
-        case StepKind::RunEnd:      return s.status == "ok" ? kit::Tone::Ok : kit::Tone::Neutral;
-        default:                    return kit::Tone::Neutral;
-    }
-}
-
-// A status glyph for steps that have an outcome; text blocks only show one while streaming.
-static bool stepGlyph(const Step& s, kit::Status* out) {
-    const std::string& v = s.status;
-    if (v.empty()) return false;
-    if (v == "running")   *out = kit::Status::Running;
-    else if (v == "ok")   *out = kit::Status::Done;
-    else if (v == "failed") *out = kit::Status::Failed;
-    else if (v == "retry")  *out = kit::Status::Retry;
-    else                  *out = kit::Status::Skipped;   // skipped / stopped / cancelled
-    return true;
-}
-
-static kit::Status agentGlyph(const std::string& status) {
-    if (status == "running") return kit::Status::Running;
-    if (status == "done")    return kit::Status::Done;
-    if (status == "failed")  return kit::Status::Failed;
-    if (status == "pending" || status == "idle") return kit::Status::Pending;
-    return kit::Status::Skipped;   // cancelled / stopped
-}
-
-
-static std::string stepDuration(const Step& s, double now) {
-    if (s.status == "running" && s.ts > 0.0 &&
-        (s.kind == StepKind::Tool || s.kind == StepKind::Spawn || s.kind == StepKind::Compaction))
-        return kit::fmtDuration(now - s.ts);
-    if (s.durationMs < 0) return std::string();
-    return kit::fmtDuration(s.durationMs / 1000.0);
-}
-
-static std::string clockTime(double ts) {
-    if (ts <= 0.0) return std::string();
-    const time_t tt = (time_t)ts;
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
-    char buf[16];
-    std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
-    return buf;
 }
 
 static std::string agentLabel(const Agent& a) {
@@ -1327,12 +1255,10 @@ static std::string humanizeInlineJson(const std::string& in) {
     return out.empty() ? in : out;
 }
 
-static AgentTraceStep stepView(const std::string& convId, const Agent& a, const Step& s) {
+static AgentTraceStep stepView(const Step& s) {
     AgentTraceStep v;
     v.uid = s.uid;
     v.rev = s.rev;
-    v.convId = convId;
-    v.agent = agentLabel(a);
     v.kind = s.kind == StepKind::Tool ? "Tool call" : kindLabel(s.kind);
     v.title = s.title;
     if (v.title.empty() && (s.kind == StepKind::Thinking || s.kind == StepKind::Reply))
@@ -1346,9 +1272,6 @@ static AgentTraceStep stepView(const std::string& convId, const Agent& a, const 
     return v;
 }
 
-static ImU32 inkU32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
-
-// Pre-order walk of the agent tree: (agent index, depth). Unknown parents attach to main.
 static void treeOrder(const TraceStore& t, std::vector<std::pair<int, int>>& out) {
     out.clear();
     std::vector<std::vector<int>> kids(t.agents.size());
@@ -1373,281 +1296,7 @@ static void treeOrder(const TraceStore& t, std::vector<std::pair<int, int>>& out
         if (!seen[i]) out.push_back({(int)i, 1});
 }
 
-static void drawAgentRow(AppState& st, TraceStore& t, int ai, int depth, bool convRunning,
-                         bool fromTranscript, const AdaptiveSurface& surf,
-                         AgentTraceSelectAgentFn onAgent) {
-    const Agent& a = t.agents[(size_t)ai];
-    const float lineH = ImGui::GetTextLineHeight();
-    const float h = lineH + kit::padY() * 2.0f;
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const float w = std::max(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
-    ImGui::PushID(ai);
-    const bool clicked = kit::rowBegin(a.id.c_str(), h, t.selAgent == a.id);
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float gap = ui::metrics::U(1.5f);
-    float x = p0.x + kit::padX() + depth * ui::metrics::U(4.0f);
-    const float y = p0.y + kit::padY();
-    const float right = p0.x + w - kit::padX();
-
-    const std::string status = agentDisplayStatus(a, convRunning, fromTranscript);
-    kit::statusGlyph(dl, ImVec2(x + lineH * 0.5f, y + lineH * 0.5f), lineH * 0.30f,
-                     agentGlyph(status), surf);
-    x += lineH + gap;
-
-    const double end = agentEndTs(a, status);
-    std::string meta;
-    if (a.startTs > 0.0 && end >= a.startTs)
-        meta += "  \xE2\x80\xA2  " + kit::fmtDuration(end - a.startTs);
-    meta += "  \xE2\x80\xA2  " + std::to_string(a.toolCount) +
-            (a.toolCount == 1 ? " tool" : " tools");
-    std::string failTxt;
-    if (a.failCount > 0) failTxt = "  \xE2\x80\xA2  " + std::to_string(a.failCount) + " failed";
-    const std::string statusTxt = "  \xE2\x80\xA2  " + status;
-
-    const float wStatus = ImGui::CalcTextSize(statusTxt.c_str()).x;
-    const float wMeta = ImGui::CalcTextSize(meta.c_str()).x;
-    const float wFail = ImGui::CalcTextSize(failTxt.c_str()).x;
-    const std::string name = kit::elide(agentLabel(a).c_str(),
-        std::max(right - x - wStatus - wMeta - wFail, ui::metrics::U(6.0f)));
-    dl->AddText(ImVec2(x, y), inkU32(surf.textPrimary), name.c_str());
-    x += ImGui::CalcTextSize(name.c_str()).x;
-    const kit::Tone tone = kit::statusTone(agentGlyph(status));
-    dl->AddText(ImVec2(x, y), inkU32(kit::toneOn(tone, surf)), statusTxt.c_str());
-    x += wStatus;
-    if (x + wMeta <= right) {
-        dl->AddText(ImVec2(x, y), inkU32(surf.textSecondary), meta.c_str());
-        x += wMeta;
-    }
-    if (!failTxt.empty() && x + wFail <= right)
-        dl->AddText(ImVec2(x, y), inkU32(kit::toneOn(kit::Tone::Err, surf)), failTxt.c_str());
-    kit::rowEnd();
-    ImGui::PopID();
-
-    if (hovered) {
-        std::string tip = agentLabel(a);
-        if (!a.brief.empty()) tip += "\n" + a.brief;
-        if (!a.model.empty()) tip += "\nModel: " + a.model;
-        tip += ai == 0 ? "\nClick to inspect the main agent and its steps"
-                       : "\nClick to show its steps and inspect it";
-        ImGui::SetTooltip("%s", tip.c_str());
-    }
-    if (clicked) {
-        if (t.selAgent != a.id) chatLogJumpToBottom(kTimelineRegion);
-        t.selAgent = a.id;
-        if (onAgent) onAgent(st, a.id, a.name);
-    }
-}
-
-static void drawStepRow(AppState& st, const std::string& convId, const Agent& a, const Step& s,
-                        float h, bool selected, const AdaptiveSurface& surf,
-                        AgentTraceSelectAgentFn onAgent, AgentTraceSelectStepFn onStep) {
-    const float lineH = ImGui::GetTextLineHeight();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const float w = std::max(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
-    char id[32];
-    std::snprintf(id, sizeof(id), "s%llu", s.uid);
-    const bool clicked = kit::rowBegin(id, h, selected);
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float gap = ui::metrics::U(1.5f);
-    const float x0 = p0.x + kit::padX();
-    const float y1 = p0.y + kit::padY();
-    const float y2 = y1 + lineH + ui::metrics::U(0.5f);
-    const float right = p0.x + w - kit::padX();
-    const double now = chatNowEpoch();
-
-    kit::Status gs;
-    if (stepGlyph(s, &gs))
-        kit::statusGlyph(dl, ImVec2(x0 + lineH * 0.5f, y1 + lineH * 0.5f), lineH * 0.30f, gs, surf);
-    float x = x0 + lineH + gap;
-
-    // Line 1: kind label, title, duration.
-    const kit::Tone tone = kindTone(s);
-    const char* label = kindLabel(s.kind);
-    dl->AddText(ImVec2(x, y1), inkU32(kit::toneOn(tone, surf)), label);
-    x += ImGui::CalcTextSize(label).x + gap * 2.0f;
-    const std::string dur = stepDuration(s, now);
-    float titleRight = right;
-    if (!dur.empty()) {
-        const float dw = ImGui::CalcTextSize(dur.c_str()).x;
-        dl->AddText(ImVec2(right - dw, y1), inkU32(surf.textSecondary), dur.c_str());
-        titleRight = right - dw - gap * 2.0f;
-    }
-    const bool textKind = s.kind == StepKind::Thinking || s.kind == StepKind::Reply ||
-                          s.kind == StepKind::User || s.kind == StepKind::Steer;
-    std::string title = s.title;
-    if (title.empty() && textKind) title = oneLine(s.detail);
-    const std::string t1 = kit::elide(title.c_str(), std::max(titleRight - x, gap));
-    dl->AddText(ImVec2(x, y1), inkU32(surf.textPrimary), t1.c_str());
-
-    // Line 2: error / target / preview, clock time on the right.
-    const std::string clock = clockTime(s.ts);
-    float secondRight = right;
-    if (!clock.empty()) {
-        const float cw = ImGui::CalcTextSize(clock.c_str()).x;
-        dl->AddText(ImVec2(right - cw, y2), inkU32(surf.textTertiary), clock.c_str());
-        secondRight = right - cw - gap * 2.0f;
-    }
-    std::string second;
-    ImVec4 secondInk = surf.textSecondary;
-    if (!s.error.empty() && s.status != "ok") {
-        second = oneLine(s.error);
-        secondInk = kit::toneOn(kit::Tone::Err, surf);
-    } else if (textKind) {
-        const int words = wordCount(s.detail);
-        second = std::to_string(words) + (words == 1 ? " word" : " words");
-        if (s.open) second += " \xC2\xB7 streaming";
-        if (s.kind == StepKind::User || s.kind == StepKind::Steer) second = "You \xC2\xB7 " + second;
-    } else if (!s.target.empty()) {
-        second = humanizeInlineJson(oneLine(s.target));
-    } else if (!s.detail.empty()) {
-        second = humanizeInlineJson(oneLine(s.detail));
-    } else if (s.status == "running") {
-        second = "in progress";
-    }
-    const float x2 = x0 + lineH + gap;
-    if (!second.empty()) {
-        const std::string t2 = kit::elide(second.c_str(), std::max(secondRight - x2, gap));
-        dl->AddText(ImVec2(x2, y2), inkU32(secondInk), t2.c_str());
-    }
-    kit::rowEnd();
-    if (hovered) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        if (t1 != title) ImGui::SetTooltip("%s", title.c_str());
-    }
-    if (clicked && onStep) {
-        if (onAgent) onAgent(st, a.id, a.name);
-        onStep(st, stepView(convId, a, s));
-    }
-}
-
 }  // namespace
-
-void drawAgentTrace(AppState& st, const std::string& convId, AgentTraceSelectAgentFn onAgent,
-                    AgentTraceSelectStepFn onStep, unsigned long long selectedStepUid) {
-    bool fromTranscript = false;
-    TraceStore* tp = activeTrace(st, convId, &fromTranscript);
-    const bool convRunning = st.convRunning(convId);
-    if (!tp) {
-        kit::emptyState("activity", convRunning ? "Agent is starting" : "No steps yet",
-                        "The main agent, its sub-agents and every step they take appear here "
-                        "as the run streams.");
-        return;
-    }
-    TraceStore& t = *tp;
-    if (!fromTranscript) syncUserMarkers(st, convId, t);
-    int sel = findAgent(t, t.selAgent);
-    if (sel < 0) { t.selAgent = "main"; sel = 0; }
-
-    // ---- agent tree ----
-    kit::sectionHeader("Agents", nullptr, "Select an agent to inspect its steps");
-    static std::vector<std::pair<int, int>> order;
-    treeOrder(t, order);
-    const float spacingY = ImGui::GetStyle().ItemSpacing.y;
-    const float agentRowH = ImGui::GetTextLineHeight() + kit::padY() * 2.0f;
-    const float avail = ImGui::GetContentRegionAvail().y;
-    const float pitch = agentRowH + spacingY;
-    const float padding = ImGui::GetStyle().WindowPadding.y * 2.0f;
-    const float treeContent = order.size() * pitch - spacingY + padding;
-    // Account for the steps header, both child gaps and navigation footer before spending
-    // height on the tree. Small trees used to bypass the budget entirely; the two-row minimum
-    // on larger trees could also push the timeline/footer out of a short inspector.
-    const float stepH = ImGui::GetTextLineHeight() * 2.0f + ui::metrics::U(0.5f) +
-                        kit::padY() * 2.0f;
-    const float stepsHeaderH = kit::sectionGap() + ImGui::GetTextLineHeight() +
-                              kit::headGap() + spacingY * 3.0f;
-    const float timelineMinH = stepH * 2.0f + spacingY + padding;
-    const float treeLimit = std::max(ui::metrics::stroke(1.0f),
-        avail - stepsHeaderH - chatJumpToLatestFooterHeight() - spacingY * 2.0f - timelineMinH);
-    const float treeBudget = std::min(treeLimit, order.size() <= 5 ? treeContent
-        : std::max(pitch * 2.0f + padding, std::min(avail * 0.5f, treeContent)));
-    const int visibleRows = std::max(1, (int)std::floor((treeBudget - padding + spacingY) / pitch));
-    const float treeH = std::min(treeBudget,
-        std::min(treeContent, visibleRows * pitch - spacingY + padding));
-    ImGui::BeginChild("##trace_tree", ImVec2(0, treeH), ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NoScrollbar);
-    {
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        const AdaptiveSurface& surf = adaptivePanel(panelId("ai_ws_trace_tree"),
-            ImRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y)), GlassGroup::Global);
-        for (const auto& [ai, depth] : order)
-            drawAgentRow(st, t, ai, depth, convRunning, fromTranscript, surf, onAgent);
-        drawWindowPillScrollbarV(surf);
-    }
-    ImGui::EndChild();
-
-    // ---- selected agent's step timeline ----
-    sel = std::max(findAgent(t, t.selAgent), 0);
-    const Agent& a = t.agents[(size_t)sel];
-    const std::string header = "Steps \xC2\xB7 " + agentLabel(a);
-    kit::sectionHeader(header.c_str(), nullptr,
-                       fromTranscript ? "from saved transcript" : nullptr,
-                       (int)std::min<long long>(a.dropped + (long long)a.steps.size(), 1 << 30));
-    const float timelineH = std::max(ui::metrics::stroke(1.0f),
-        ImGui::GetContentRegionAvail().y - chatJumpToLatestFooterHeight() - spacingY);
-    ImGui::BeginChild("##trace_timeline", ImVec2(0, timelineH), ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NoScrollbar);
-    const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-    const AdaptiveSurface& surf = adaptivePanel(panelId("ai_ws_trace_timeline"),
-        ImRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y)), GlassGroup::Global);
-    const float lineH = ImGui::GetTextLineHeight();
-    const int offset = a.dropped > 0 ? 1 : 0;
-    const int count = (int)a.steps.size() + offset;
-    if (count == 0) {
-        kit::dimText("No steps recorded for this agent yet.");
-    } else {
-        ImGuiListClipper clip;
-        clip.Begin(count, stepH + spacingY);
-        while (clip.Step()) {
-            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-                if (i < offset) {
-                    const std::string earlier = kit::fmtCount(a.dropped) +
-                        (a.dropped == 1 ? " earlier step" : " earlier steps") +
-                        " not shown (oldest dropped)";
-                    kit::rowBegin("##earlier", stepH, false);
-                    ImGui::GetWindowDrawList()->AddText(
-                        ImVec2(ImGui::GetCursorScreenPos().x + lineH + ui::metrics::U(1.5f),
-                               ImGui::GetCursorScreenPos().y + lineH * 0.5f),
-                        inkU32(surf.textTertiary), earlier.c_str());
-                    kit::rowEnd();
-                    continue;
-                }
-                const Step& s = a.steps[(size_t)(i - offset)];
-                drawStepRow(st, convId, a, s, stepH, s.uid == selectedStepUid, surf, onAgent, onStep);
-            }
-        }
-        clip.End();
-        // Tail pad so the bottom-pinned scroll (chatLogStickToBottom clamps to ScrollMax) is a
-        // whole number of rows: ScrollMax = rows + tail + 2*padY - viewH, so tail =
-        // (viewH - 2*padY) mod pitch puts the top visible row flush under the header instead of
-        // half-cut. Only while the list actually scrolls; a list that fits needs no tail.
-        const float pitch = stepH + spacingY;
-        const float padY = ImGui::GetStyle().WindowPadding.y;
-        if (count * pitch - spacingY + padY * 2.0f > ws.y)
-            ImGui::Dummy(ImVec2(1.0f, std::fmod(std::max(ws.y - padY * 2.0f, 0.0f), pitch)));
-    }
-    chatLogStickToBottom(kTimelineRegion);
-    drawWindowPillScrollbarV(surf);
-    ImGui::EndChild();
-    chatDrawJumpToLatest(kTimelineRegion);
-}
-
-bool agentTraceRefreshStep(AppState& st, AgentTraceStep& io) {
-    if (io.uid == 0) return false;
-    bool fromTranscript = false;
-    TraceStore* t = activeTrace(st, io.convId, &fromTranscript);
-    if (!t) return false;
-    for (const Agent& a : t->agents) {
-        // uids grow along each deque except around inserted user markers: scan from the back.
-        for (auto it = a.steps.rbegin(); it != a.steps.rend(); ++it) {
-            if (it->uid != io.uid) continue;
-            if (it->rev != io.rev) io = stepView(io.convId, a, *it);
-            return true;
-        }
-    }
-    return false;
-}
 
 void agentTraceSubagents(AppState& st, const std::string& convId,
                          std::vector<AgentTraceAgent>& out) {
@@ -1688,15 +1337,6 @@ void agentTraceSubagents(AppState& st, const std::string& convId,
     }
 }
 
-bool agentTraceSelectAgent(AppState& st, const std::string& convId, const std::string& agentId) {
-    bool fromTranscript = false;
-    TraceStore* t = activeTrace(st, convId, &fromTranscript);
-    if (!t || findAgent(*t, agentId) < 0) return false;
-    if (t->selAgent != agentId) chatLogJumpToBottom(kTimelineRegion);
-    t->selAgent = agentId;
-    return true;
-}
-
 void agentTraceRecentSteps(AppState& st, const std::string& convId, const std::string& agentId,
                            size_t maxSteps, std::vector<AgentTraceStep>& out) {
     out.clear();
@@ -1709,7 +1349,7 @@ void agentTraceRecentSteps(AppState& st, const std::string& convId, const std::s
     const size_t n = std::min(maxSteps, a.steps.size());
     out.reserve(n);
     for (size_t i = a.steps.size() - n; i < a.steps.size(); ++i)
-        out.push_back(stepView(convId, a, a.steps[i]));
+        out.push_back(stepView(a.steps[i]));
 }
 
 }  // namespace ui

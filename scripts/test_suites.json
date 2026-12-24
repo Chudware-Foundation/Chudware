@@ -283,7 +283,6 @@
       "test_tess_catchup"
     ],
     "agent": [
-      "test_active_work_feed",
       "test_agent_job_routing",
       "test_agent_text",
       "test_ask_answers",
@@ -296,6 +295,7 @@
       "test_magic_keywords",
       "test_model_registry",
       "test_omp_descriptors",
+      "test_omp_transcript",
       "test_omp_session_actions",
       "test_output_speed",
       "test_provider_stop",

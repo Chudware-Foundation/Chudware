@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "imgui.h"
+
 struct AppState;
 
 namespace ui {
@@ -36,6 +38,10 @@ void ecadPrimeActiveApp(AppState& st);
 
 // Access the active ECAD document's read-only preview mirror.
 EcadMirror& ecadEditorMirror();
+
+// Paint the whole schematic or board of ECAD tab `tabIdx`, fitted into [p0, p1]. Look only; the
+// editor's own camera is untouched. False until that tab has loaded its document.
+bool ecadPaintPreview(AppState& st, int tabIdx, ImDrawList* dl, ImVec2 p0, ImVec2 p1);
 
 // Adopt a tree or ops response for the active ECAD document.
 void ecadEditorLoadResponse(const nlohmann::json& resp);

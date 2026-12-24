@@ -2458,6 +2458,43 @@ class OmpSessionHost:
             "queued": not send_now,
         }
 
+    def steer_subagent(self, run_id, subagent_id, text=None, *, stop: bool = False,
+                       credential_params=None) -> dict:
+        """Send one running sub-agent of a live run a message from the user, or stop it alone.
+
+        The run and its other sub-agents go on. ``steered``/``stopped`` is false, with a
+        ``reason``, when the run or the sub-agent is no longer running.
+        """
+        if _delegate_refusal() is not None:
+            return _delegate_refusal()
+        run_key = _nonempty_string(run_id)
+        agent = _nonempty_string(subagent_id)
+        message = _nonempty_string(text)
+        if run_key is None or agent is None or (message is None and not stop):
+            return {"ok": False,
+                    "reason": "run_id, subagent_id and non-empty text (or stop) are required"}
+        with self._lock:
+            run = self._runs.get(tenancy.scoped_key(run_key))
+            if not _control_allowed(run, credential_params) and (run is not None or tenancy.in_cell()):
+                return _not_found()
+            live = run is not None and run.started and not run.cancel_requested
+            client = run.client if live else None
+        done = "stopped" if stop else "steered"
+        reply = {"ok": True, "run_id": run_key, "subagent_id": agent, done: False,
+                 "active": client is not None}
+        if client is None:
+            return {**reply, "reason": "no active agent run"}
+        try:
+            if stop:
+                stopped = _bounded_call(lambda: client.cancel_subagent(agent),
+                                        _CONTROL_CALL_SECONDS)
+                return {**reply, done: True} if stopped else {
+                    **reply, "reason": "the sub-agent is not running"}
+            _bounded_call(lambda: client.steer_subagent(agent, message), _CONTROL_CALL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - a finished sub-agent and a lost pipe both land here
+            return {**reply, "ok": False, "reason": str(exc)}
+        return {**reply, done: True}
+
     def withdraw_steer(self, run_id, steer_id, *, credential_params=None) -> dict:
         """Take one unread user steer back out of a live run without stopping it.
 

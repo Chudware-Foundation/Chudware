@@ -1958,6 +1958,7 @@ struct ArtiUiState {
     std::string convId;
     char        filter[192]           = "";
     int         kind                  = 0;   // 0 = every kind, else ArtiBucket + 1
+    bool        showAll               = false;   // the overview's section, unfolded
     bool        open[kArtiSections]   = {true, true, true, true, false};   // section disclosure
     double      openT0[kArtiSections] = {};  // when each section last expanded (row entrance origin)
     double      enterT0               = 0.0; // stagger origin for the whole panel's entrance
@@ -2458,6 +2459,77 @@ static const std::vector<ArtiDocRow>& artiProducedFiles(AppState& st) {
     return files;
 }
 
+// Everything the session has to list. The question is "what did the AGENT touch", not "what is
+// open": a tab counts as agent-touched when it was handed off by an agent OR carries an agent edit
+// stamp; everything else is the user's own document (`own`). Documents come first, then produced
+// files newest-first.
+static std::vector<ArtiDocRow> artiCollectRows(AppState& st) {
+    std::vector<ArtiDocRow> rows;
+    // Dedup doc-tab rows: an AI read-only mirror tab and the user's own tab can be
+    // two docTabs entries for the SAME underlying document. Two things independently
+    // identify one document, so BOTH are checked — the mirror shares the agent's
+    // docId, while a part reopened from disk under a fresh docId shares only its
+    // path. Claiming either key is enough to make a later tab a duplicate.
+    std::set<std::string> seenId, seenPath;
+    for (int ti = 0; ti < (int)st.docTabs.size(); ++ti) {
+        const auto& t = st.docTabs[ti];
+        const bool dupId   = !t.docId.empty() && !seenId.insert(t.docId).second;
+        const bool dupPath = !t.path.empty()  && !seenPath.insert(t.path).second;
+        if (dupId || dupPath) continue;
+        if (t.docId.empty() && t.path.empty() && !t.title.empty() &&
+            !seenId.insert("title:" + t.title).second)
+            continue;  // last resort for a tab with neither identifier
+        ArtiDocRow r;
+        r.doc = true;
+        r.cls = artiDocClass(t);
+        // displayTitle() is the one label that refuses to hand back an opaque
+        // engine id (doc_tabs.cpp); the old t.title fallback chain ended on
+        // t.docId, so a part the agent opened listed itself as its engine id.
+        r.label = t.displayTitle();
+        if (r.label.empty()) r.label = r.cls.what;
+        r.path = t.path;
+        // Unsaved in-memory docs have no file to reveal — fall back to their save
+        // destination (the project/workspace folder) so the location action always exists.
+        r.revealPath = !t.path.empty() ? t.path : st.plmProjectPath();
+        r.key  = "doc:" + (!t.docId.empty() ? t.docId
+                           : !t.path.empty() ? t.path : "title:" + t.title);
+        r.live = t.aiPulse;
+        r.open = [&st, ti]() { st.switchToTab(ti); };
+        r.own  = !(t.aiHandoff ||
+                   t.lastAgentEditAt != std::chrono::steady_clock::time_point{});
+        rows.push_back(std::move(r));
+    }
+    // Docs the user closed from the viewport while an agent kept building them.
+    // hostd degraded that close to a detach (the work is independent of the
+    // user's tabs), so the part is still live — list it with a Reopen action
+    // instead of letting it vanish from the session's artifacts entirely.
+    // These are agent documents by construction, so they are never `own`.
+    for (const auto& [docId, label] : st.dismissedMirrorDocs) {
+        if (docId.empty() || !seenId.insert(docId).second) continue;
+        ArtiDocRow r;
+        r.doc    = true;
+        r.closed = true;   // no file yet; the only action is to reopen the view
+        r.cls    = ArtiClass{"part", "Part", ArtiModels};
+        r.label  = label.empty() ? std::string("Closed part") : label;
+        const std::string id = docId;   // copied: a structured binding cannot be captured
+        r.key    = "closed:" + id;
+        r.open   = [&st, id]() {
+            st.dismissedMirrorDocs.erase(id);
+            core::mirrorRecoveredDocs(st, {id});
+        };
+        rows.push_back(std::move(r));
+    }
+    // Cross-source dedup: a file already listed as an open document is not repeated as a
+    // produced-file row.
+    std::set<std::string> tabPaths;
+    for (const auto& t : st.docTabs)
+        if (!t.path.empty()) tabPaths.insert(t.path);
+    const std::vector<ArtiDocRow>& files = artiProducedFiles(st);
+    for (auto it = files.rbegin(); it != files.rend(); ++it)   // newest first
+        if (!tabPaths.count(it->path)) rows.push_back(*it);
+    return rows;
+}
+
 // Session Artifacts is a browser for session output: agent-touched documents, render images and
 // produced files, grouped by kind. Run telemetry stays in the Tasks panel.
 static void drawArtifactsPanel(AppState& st, bool busy) {
@@ -2465,76 +2537,8 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
     namespace M = ui::metrics;
     ArtiUiState& ui_ = artiUi(st);
 
-    // The question this panel answers is "what did the AGENT touch", not "what is open" — the old
-    // single list showed every doc tab, so a session that built one part looked like it built
-    // four. A tab counts as agent-touched when it was handed off by an agent OR carries an agent
-    // edit stamp; everything else is the user's own document (`own`) and goes behind a collapsed
-    // section. Documents come first, then produced files newest-first.
-    std::vector<ArtiDocRow> rows;
-    {
-        // Dedup doc-tab rows: an AI read-only mirror tab and the user's own tab can be
-        // two docTabs entries for the SAME underlying document. Two things independently
-        // identify one document, so BOTH are checked — the mirror shares the agent's
-        // docId, while a part reopened from disk under a fresh docId shares only its
-        // path. Claiming either key is enough to make a later tab a duplicate.
-        std::set<std::string> seenId, seenPath;
-        for (int ti = 0; ti < (int)st.docTabs.size(); ++ti) {
-            const auto& t = st.docTabs[ti];
-            const bool dupId   = !t.docId.empty() && !seenId.insert(t.docId).second;
-            const bool dupPath = !t.path.empty()  && !seenPath.insert(t.path).second;
-            if (dupId || dupPath) continue;
-            if (t.docId.empty() && t.path.empty() && !t.title.empty() &&
-                !seenId.insert("title:" + t.title).second)
-                continue;  // last resort for a tab with neither identifier
-            ArtiDocRow r;
-            r.doc = true;
-            r.cls = artiDocClass(t);
-            // displayTitle() is the one label that refuses to hand back an opaque
-            // engine id (doc_tabs.cpp); the old t.title fallback chain ended on
-            // t.docId, so a part the agent opened listed itself as its engine id.
-            r.label = t.displayTitle();
-            if (r.label.empty()) r.label = r.cls.what;
-            r.path = t.path;
-            // Unsaved in-memory docs have no file to reveal — fall back to their save
-            // destination (the project/workspace folder) so the location action always exists.
-            r.revealPath = !t.path.empty() ? t.path : st.plmProjectPath();
-            r.key  = "doc:" + (!t.docId.empty() ? t.docId
-                               : !t.path.empty() ? t.path : "title:" + t.title);
-            r.live = t.aiPulse;
-            r.open = [&st, ti]() { st.switchToTab(ti); };
-            r.own  = !(t.aiHandoff ||
-                       t.lastAgentEditAt != std::chrono::steady_clock::time_point{});
-            rows.push_back(std::move(r));
-        }
-        // Docs the user closed from the viewport while an agent kept building them.
-        // hostd degraded that close to a detach (the work is independent of the
-        // user's tabs), so the part is still live — list it with a Reopen action
-        // instead of letting it vanish from the session's artifacts entirely.
-        // These are agent documents by construction, so they are never `own`.
-        for (const auto& [docId, label] : st.dismissedMirrorDocs) {
-            if (docId.empty() || !seenId.insert(docId).second) continue;
-            ArtiDocRow r;
-            r.doc    = true;
-            r.closed = true;   // no file yet; the only action is to reopen the view
-            r.cls    = ArtiClass{"part", "Part", ArtiModels};
-            r.label  = label.empty() ? std::string("Closed part") : label;
-            const std::string id = docId;   // copied: a structured binding cannot be captured
-            r.key    = "closed:" + id;
-            r.open   = [&st, id]() {
-                st.dismissedMirrorDocs.erase(id);
-                core::mirrorRecoveredDocs(st, {id});
-            };
-            rows.push_back(std::move(r));
-        }
-        // Cross-source dedup: a file already listed as an open document is not repeated as a
-        // produced-file row.
-        std::set<std::string> tabPaths;
-        for (const auto& t : st.docTabs)
-            if (!t.path.empty()) tabPaths.insert(t.path);
-        const std::vector<ArtiDocRow>& files = artiProducedFiles(st);
-        for (auto it = files.rbegin(); it != files.rend(); ++it)   // newest first
-            if (!tabPaths.count(it->path)) rows.push_back(*it);
-    }
+    // The user's own documents go behind a collapsed section.
+    const std::vector<ArtiDocRow> rows = artiCollectRows(st);
     int agentCount = 0;
     for (const ArtiDocRow& r : rows)
         if (!r.own) ++agentCount;
@@ -2705,6 +2709,41 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
 }
 
 
+// The same files as a section of the AI workspace's overview.
+void chatDrawSessionFiles(AppState& st) {
+    namespace M = ui::metrics;
+    constexpr size_t kRows = 6, kTiles = 4;   // folded
+    const std::vector<ArtiDocRow> rows = artiCollectRows(st);
+    const bool previews = ui::chatShowRenders();
+    std::vector<const ArtiDocRow*> files, images;
+    for (const ArtiDocRow& r : rows)
+        if (!r.own) (previews && r.cls.bucket == ArtiImages ? images : files).push_back(&r);
+    const size_t total = files.size() + images.size();
+    if (total == 0) return;
+
+    ArtiUiState& ui_ = artiUi(st);
+    ui::kit::sectionHeader("Files", "artifacts", nullptr, (int)total);
+    const bool folds = files.size() > kRows || images.size() > kTiles;
+    if (!ui_.showAll) {
+        files.resize(ImMin(files.size(), kRows));
+        images.resize(ImMin(images.size(), kTiles));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
+    for (size_t i = 0; i < files.size(); ++i) {
+        artiRow(st, *files[i], (int)i, ui_.enterT0);
+        ImGui::Dummy(ImVec2(0.0f, M::cpMenuRowGap()));
+    }
+    if (!images.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, M::cpMenuCtlGap()));
+        artiDrawGrid(st, images, ui_.enterT0, (int)files.size());
+        ImGui::Dummy(ImVec2(0.0f, M::cpMenuCtlGap()));
+    }
+    ImGui::PopStyleVar();
+    if (folds) {
+        const std::string label = ui_.showAll ? "Show fewer" : "Show all " + std::to_string(total);
+        if (ui::kit::secondaryButton(label.c_str())) ui_.showAll = !ui_.showAll;
+    }
+}
 
 // File > AI Help always opens the same local reference. Chat is an explicit
 // action so opening Help never changes a conversation, draft or provider.

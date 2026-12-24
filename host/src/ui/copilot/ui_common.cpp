@@ -18,7 +18,7 @@
 // ============================ shared small-UI helpers ============================
 // These three are declared in core/app_state.h and called from the copilot module, the settings
 // modal and the workspaces, so they are app-wide API with a copilot-local home. The BODIES now
-// forward to ui::kit (same style as drawBusyMark below) — one accent-button, one section
+// forward to ui::kit — one accent-button, one section
 // caption and one filter chip for the whole product. Deliberately NO pushDensity here: an
 // app-wide entry point must inherit the density its host pushed, not impose one.
 bool primaryButton(const char* label, const ImVec2& size) {
@@ -322,11 +322,6 @@ void drawFitReadout(const FitReport& fit, bool detailed) {
     }
 }
 
-// The status-mark radius as a fraction of its glyph CELL. ui::kit::statusGlyph takes the radius
-// and reconstructs the cell from this same ratio (kit.cpp kGlyphRadiusFrac), so a caller that
-// reserves `box` gets art identical to every other status mark in the app.
-static constexpr float kStatusGlyphRadiusFrac = 0.30f;
-
 ui::kit::Status chatRowStatus(const std::string& status) {
     if (status == "running")                    return ui::kit::Status::Running;
     if (status == "pass" || status == "done")   return ui::kit::Status::Done;
@@ -337,20 +332,6 @@ ui::kit::Status chatRowStatus(const std::string& status) {
     if (status == "skipped" || status == "stopped" || status == "interrupted" ||
         status == "cancelled" || status == "abandoned") return ui::kit::Status::Skipped;
     return ui::kit::Status::Pending;
-}
-
-// The "AI is working" busy affordance for the chat column: the brand mark turning in place, so
-// the composer and the copilot header show the same object moving the same way while a run is
-// live. Sized to `box` (logical height of the glyph cell); the caller places it with
-// Dummy/SetCursor. Busy IS the running status mark — same art, same legibility ladder, same
-// frame pump (kit::statusGlyph declares itself busy through ui::anim, which is what keeps the
-// mark turning at 60 fps instead of the idle loop's 20 Hz).
-void drawBusyMark(float box) {
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ui::kit::statusGlyph(ImGui::GetWindowDrawList(),
-                         ImVec2(p0.x + box * 0.5f, p0.y + box * 0.5f),
-                         box * kStatusGlyphRadiusFrac, ui::kit::Status::Running, chatSurf());
-    ImGui::Dummy(ImVec2(box, box));
 }
 
 // A "bubble" = an auto-height child painted over an explicit glassPanel fill, ported from

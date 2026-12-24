@@ -148,7 +148,6 @@ inline void wasmBootReady() {
 #include "core/latest_file_write.h" // window layout file, written off this thread
 #include "ui/ai/ai_workspace.h" // AI workspace full-body hub (sessions + chat + settings)
 #include "ui/ai/agent_dag.h" // feedAgentDagEvent — per-conversation agent execution trace
-#include "ui/ai/active_work.h" // Active Work view live op feed
 #include "ui/appearance_common.h" // Appearance tab: MaterialPreset table (kMaterials) for presets
 #include "ui/cam/cam_panel.h" // CAM: manufacturing workspace (toolpaths / post / sim)
 #include "ui/config_panel.h" // Configurations (SolidWorks ConfigurationManager)
@@ -979,7 +978,9 @@ bool ecadAddProject(AppState &st, const nlohmann::json &res) {
     }
   }
   st.syncEcadProjectFiles(project);
-  if (opened) st.activeWorkspace = AppState::Workspace::Electronics;
+  // The AI page previews a document it opens instead of leaving (core/doc_tabs.cpp).
+  if (opened && st.activeWorkspace != AppState::Workspace::AI)
+    st.activeWorkspace = AppState::Workspace::Electronics;
   if (!opened) st.toast(ui::ToastLevel::Warn, "The KiCad project contains no schematic or board");
   return opened;
 }
@@ -995,7 +996,8 @@ void ecadOpenPath(AppState &st, const std::string &path) {
           std::filesystem::u8path(st.docTabs[i].path).lexically_normal() ==
               std::filesystem::u8path(path).lexically_normal()) {
         st.switchToTab(i);
-        st.activeWorkspace = AppState::Workspace::Electronics;
+        if (st.activeWorkspace != AppState::Workspace::AI)
+          st.activeWorkspace = AppState::Workspace::Electronics;
         st.wantFocusEcad = 6;
         st.pushRecentFile(path);
         return;
@@ -6185,7 +6187,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             // trunk turn). GL-thread only; the stores are plain statics in
             // ai_workspace.cpp.
             ui::feedAgentDagEvent(runConvId, orchKind, data);
-            ui::activeWorkFeedEvent(runConvId, orchKind, data);
             // Fold the event into the running turn's inline activity timeline
             // so the conversation transparently shows what the AI is
             // doing/thinking. ask_user questions/answers become question
@@ -7837,6 +7838,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "left_column") == 0 ||
          std::strcmp(shotMode, "nothing_open") == 0 ||
+         std::strcmp(shotMode, "ai_page") == 0 ||
          std::strcmp(shotMode, "design_calc") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
@@ -8751,6 +8753,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // the 2D editor never bleeds over Manufacture/Model/etc.
     if (ws != WS::Electronics && st.showPcbTools && st.ecadDocId.empty())
       st.showPcbTools = false;
+    // A board opened while the AI page is up is previewed there. Its pending focus request must
+    // not take the user to Electronics once they leave for another workspace.
+    if (ws == WS::AI) st.wantFocusEcad = 0;
     // The ECAD editor canvas + PCB Manager belong to the Electronics workspace
     // ONLY — an open board no longer bleeds its 2D canvas over the 3D viewport
     // in Model/etc. The doc-tab strip drives the coupling the

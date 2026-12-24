@@ -74,6 +74,7 @@ static void test_known_tools_get_sentences() {
     CHECK_EQ(ui::toolPhrase("doc_sketch_contact_sheet", "", true).title, "Rendering sketches");
     CHECK_EQ(ui::toolPhrase("inspect_part", "", true).title, "Inspecting the part");
     CHECK_EQ(ui::toolPhrase("inspect_feature", "", true).title, "Inspecting a feature");
+    CHECK_EQ(ui::toolPhrase("run_fea_static", "", true).title, "Running a strength study");
     CHECK_EQ(ui::toolPhrase("look_around", "", true).title, "Looking around the part");
     CHECK_EQ(ui::toolPhrase("describe_part", "", true).title, "Reading the part");
     CHECK_EQ(ui::toolPhrase("get_part", "", true).title, "Reading the part");

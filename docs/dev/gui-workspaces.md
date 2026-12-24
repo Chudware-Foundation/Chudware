@@ -20,7 +20,7 @@ have their own scenarios.
 | ECAD | `host/src/ui/ecad/` | KiCad project hub with read-only schematic/PCB preview; edit in desktop KiCad, schemas in `contracts/ecad/` |
 | PLM | `host/src/ui/plm/`, `host/src/ui/file_explorer.cpp` | Versioning, releases, document control (`contracts/plm.md`); the left column's Changes tab and Explorer change dots surface vault status |
 | Reverse Engineering | `host/src/ui/reveng/` | Gaussian reconstruction plus the measured-CAD wizard (`contracts/reveng.md`) |
-| AI / Activity | `host/src/ui/ai/`, `host/src/ui/copilot/` | Current Run, Sub-agents, Plan, Activity, Sessions, Insights; events per `contracts/agent_events.md` |
+| AI / Activity | `host/src/ui/ai/`, `host/src/ui/copilot/` | Sessions, chat (main or one sub-agent's) and the session overview; events per `contracts/agent_events.md` |
 | Drawing | `host/src/ui/drawing_panel.cpp/.h` | Renders only the core-compiled drawing contract (sheet frame, views, annotations) with ISO 128 paper-space weights; never host-drawn borders or title blocks. PDF/SVG/DXF export |
 | Simulation | `host/src/ui/sim_manager.cpp/.h`, `host/src/ui/sim/` | Study JSON, CRUD, command routing, forms, run dispatch, results, viewport picks |
 | Piping / Hydraulics | `host/src/ui/piping_panel.cpp`, `host/src/ui/hydraulic_panel.cpp`, `host/src/ui/sim/` | Simulate-only tabs; commands route through `SimManager::handleCommand` |
@@ -98,18 +98,25 @@ during a form. Equations can also be popped out; `view_prefs.equations_float` re
 
 ## AI / Activity and Copilot chat
 
-- Overview shows the latest request, progress, recent work and project sessions. Use
-  **View run details** for the full trace. On narrow windows, switch between chat and
-  the workspace views. The Electronics workspace uses the chat composer for circuit design.
+- The AI page has three columns: the sessions, the chat, and the session overview (the open
+  document, what the session is doing, its plan, sub-agents, files, usage and checkpoints; a
+  section with nothing to show is not drawn). A medium window shows the first and last in turns
+  beside the chat, a narrow one shows one of the three. The Electronics workspace uses the chat
+  composer for circuit design.
+- Opening a document never leaves the AI page: every opener goes through `showDocWorkspace`
+  (`core/doc_tabs.cpp`), and the overview previews it (`ai/doc_preview.cpp`). Only a deliberate
+  step leaves, such as "Open in workspace" or a workspace tab.
+- Choosing a sub-agent in the overview puts its chat in the chat column (`ai/subagents.cpp`),
+  under a banner that names it and its session and leads back. A running sub-agent gets the
+  message itself (`agent_steer` with `subagent_id`, or `subagent_steer` for a managed one); for a
+  finished one the main agent passes it on. Its chat is read from the agent runtime's own journal
+  beside the session file (`ai/omp_transcript.h`), off the UI thread, and never written to.
+- `CHUDWARE_SHOT=ai_page` checks all of this with real clicks.
 
 - `ai_workspace.cpp` draws the shell; `agent_dag.cpp` owns per-conversation traces (an agent
-  tree plus each agent's step timeline, capped at 2000 steps). `current_run_view.cpp` owns a
-  single docked inspector and a roster that merges registry sub-agents with OMP `task`
-  sub-agents (read-only). A trace sub-agent keeps the latest run totals of its `sub_run`
-  progress frames (`copilot/subrun_usage.h`, persisted in the trace JSON), shown on its roster
-  row and in the inspector as "160 requests · ctx 346k / 1M · $6.58"; none before the first
-  progress frame, and a transcript-rebuilt trace has none.
-- Activity, Plan and Sessions scope to the active project (`convProjectDir(st)`), whose
+  tree plus each agent's step timeline, capped at 2000 steps). `subagents.cpp` merges the
+  trace's sub-agents with the registry's and with the chats kept from earlier turns.
+- Sessions scope to the active project (`convProjectDir(st)`), whose
   authority is `AppState::workspaceDir`. Usage the backend does not report is labelled
   "Not reported", never estimated.
 - `conversations.cpp::bindActiveConversationProject` restamps a conversation's project on each

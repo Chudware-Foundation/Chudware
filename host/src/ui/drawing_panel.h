@@ -11,6 +11,10 @@
 
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
+#include "imgui.h"
+
 struct AppState;
 
 namespace ui {
@@ -25,6 +29,10 @@ void drawDrawingSheet(AppState& state);
 // switch to any drawing tab already open. Draws into the current window region like
 // drawDrawingSheet.
 void drawDrawingEmptyState(AppState& state);
+
+// The whole first sheet of a drawing (a DocTab::drawingDoc), fitted into [p0, p1]. Look only: no
+// input, no selection. False when the document has no sheet yet.
+bool paintDrawingPreview(const nlohmann::json& drawing, ImDrawList* dl, ImVec2 p0, ImVec2 p1);
 
 // W17: dispatch a "dwg_*" ribbon command (View Layout / Annotation tabs) against the active
 // Drawing tab — adds views, arms annotation tools, opens the sheet/title-block editor, re-arranges

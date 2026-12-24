@@ -84,6 +84,17 @@ static int mostRecentTab(const AppState& st, const std::string& excludeKey) {
     }
     return -1;
 }
+// Go to the workspace that renders the document being opened. The AI page stays open instead: its
+// session overview previews the document, and "Open in workspace" there is what leaves the page.
+static void showDocWorkspace(AppState& st, AppState::Workspace w) {
+    using Workspace = AppState::Workspace;
+    if (st.activeWorkspace == Workspace::AI) return;
+    // Simulate and Manufacture host the 3D view too, so a part opened there stays there.
+    if (w == Workspace::Model && (st.activeWorkspace == Workspace::Simulate ||
+                                  st.activeWorkspace == Workspace::Manufacture))
+        return;
+    st.activeWorkspace = w;
+}
 // ---- DocSession (multi-document per-tab editing/display state) -------------------------------
 // Defined here (not in app_state.h) so the unique_ptr members see the COMPLETE PropertyManager /
 // SketchMode / EvaluateDialogs types pulled in above — app_state.h only forward-declares them.
@@ -509,7 +520,7 @@ void AppState::addEcadTab(const std::string& kind, const std::string& ecadDocId_
                             : title;
     docTabs.push_back(std::move(t));
     activeTab = (int)docTabs.size() - 1;
-    activeWorkspace = Workspace::Electronics;
+    showDocWorkspace(*this, Workspace::Electronics);
     // Keep the AppState reflection in step (app.cpp ECAD helpers read st.ecadDocId/ecadRevision).
     ecadDocId = ecadDocId_;
     ecadRevision = ecadRevision_;
@@ -604,7 +615,7 @@ void AppState::switchToTab(int idx) {
     //     activeTabIsDrawing(). Re-fetch drawing_get on activation so source-part edits reflect.
     if (dst0.kind == DocTab::TabKind::Drawing) {
         activeTab = idx;
-        activeWorkspace = Workspace::Drawing;   // the sheet renders in the Drawing workspace
+        showDocWorkspace(*this, Workspace::Drawing);
         animActive = false;
         reseatActiveSubsystems(nullptr);   // drawing tab: CAD subsystems fall back to the singletons
         // A drawing has no Assembly/ECAD context; otherwise it keeps whatever ribbon was forward.
@@ -624,7 +635,7 @@ void AppState::switchToTab(int idx) {
     //     ecad_panel state() resolver targets this tab's per-document EcadEditorState.
     if (dst0.kind == DocTab::TabKind::Schematic || dst0.kind == DocTab::TabKind::PCB) {
         activeTab = idx;
-        activeWorkspace = Workspace::Electronics;   // the ECAD canvas only renders on this workspace
+        showDocWorkspace(*this, Workspace::Electronics);
         animActive = false;
         reseatActiveSubsystems(nullptr);  // ECAD tab: CAD subsystems fall back to the singletons
         ecadDocId   = dst0.ecadDocId;     // mirror the active ECAD doc onto AppState (app.cpp helpers)
@@ -719,9 +730,7 @@ void AppState::switchToTab(int idx) {
             !dst.session->cachedAicmPath.empty()) {
             if (renderer) renderer->parkActiveMeshes();
             activeTab = idx;
-            if (activeWorkspace != Workspace::Model && activeWorkspace != Workspace::Simulate &&
-                activeWorkspace != Workspace::Manufacture)
-                activeWorkspace = Workspace::Model;
+            showDocWorkspace(*this, Workspace::Model);
             reseatActiveSubsystems(dst.session.get());
             restoreDocState(*dst.session);
             docMirror.restoreSnapshot(dst.session->cachedMirror);
@@ -749,9 +758,7 @@ void AppState::switchToTab(int idx) {
         // promote the same AICM path to a visible async load — never serialize behind doc_rebuild.
         if (renderer) renderer->parkActiveMeshes();
         activeTab = idx;
-        if (activeWorkspace != Workspace::Model && activeWorkspace != Workspace::Simulate &&
-            activeWorkspace != Workspace::Manufacture)
-            activeWorkspace = Workspace::Model;
+        showDocWorkspace(*this, Workspace::Model);
         reseatActiveSubsystems(dst.session.get());
         restoreDocState(*dst.session);
         docMirror.restoreSnapshot(dst.session->cachedMirror);
@@ -800,9 +807,7 @@ void AppState::switchToTab(int idx) {
         // Park the leaving doc's active GPU buffers first so its own next bind stays O(1).
         if (renderer) renderer->parkActiveMeshes();
         activeTab = idx;
-        if (activeWorkspace != Workspace::Model && activeWorkspace != Workspace::Simulate &&
-            activeWorkspace != Workspace::Manufacture)
-            activeWorkspace = Workspace::Model;
+        showDocWorkspace(*this, Workspace::Model);
         reseatActiveSubsystems(dst.session.get());
         restoreDocState(*dst.session);
         ui::featureTreeResetTransient();
@@ -843,13 +848,7 @@ void AppState::switchToTab(int idx) {
     }
 
     activeTab = idx;
-    // A Part/Assembly renders in the 3D viewport, which is hosted by the Model / Simulate / Manufacture
-    // workspaces. Only pull to Model when the current workspace CAN'T host a 3D part (Electronics, PLM,
-    // Parts Library, AI, Reverse Eng) — so switching among parts inside Simulate/Manufacture doesn't
-    // yank the user back to Model.
-    if (activeWorkspace != Workspace::Model && activeWorkspace != Workspace::Simulate &&
-        activeWorkspace != Workspace::Manufacture)
-        activeWorkspace = Workspace::Model;
+    showDocWorkspace(*this, Workspace::Model);
     // Re-seat the active PM / sketch / evaluate borrows at THIS document's session, then restore its
     // parked MODEL state (hidden-body mask + readouts + tree highlight) BEFORE loadDocMesh so the
     // mask is preserved across the rebuild. The viewport selection is restored AFTER the mesh load
@@ -1439,7 +1438,7 @@ void AppState::makeDrawing() {
     reseatActiveSubsystems(nullptr);
     // Same landing as switchToTab() for a drawing tab: the sheet lives in the Drawing workspace,
     // with the contextual View Layout ribbon forward (never a stale Sketch/Assembly tab).
-    activeWorkspace = Workspace::Drawing;
+    showDocWorkspace(*this, Workspace::Drawing);
     animActive = false;
     ribbonTab = RT_ViewLayout;
     addLog("[draw] created drawing '" + drawingName + "' (" + drawingId + ", " +

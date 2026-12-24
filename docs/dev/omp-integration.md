@@ -158,8 +158,6 @@ denominator. Token peaks from the native lane update that same owner.
 Each conversation owns its transient status and phase too: switching restores that
 conversation's view, and a background result updates its owner without repainting
 the selected conversation, even when both chats use the same document.
-The project-wide Active Work ticker retains concurrent conversations' operations
-independently and filters them by their owning conversation's project.
 
 Cold resume repairs missing image blobs from the desktop legacy store only when
 the original bytes match their SHA-256 references. Import through OMP's session

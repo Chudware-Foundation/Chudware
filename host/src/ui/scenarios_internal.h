@@ -165,6 +165,8 @@ void leftColumnTick(AppState& st);
 bool leftColumnEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void nothingOpenTick(AppState& st);
 bool nothingOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void aiPageTick(AppState& st);
+bool aiPageEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void designCalcTick(AppState& st);
 bool designCalcEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void settingsRouteTick(AppState& st);
