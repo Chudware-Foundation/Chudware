@@ -81,8 +81,8 @@ BodyParts::BodyParts(const TopoDS_Shape& body) {
         for (TopoDS_Iterator wire(forward(face)); wire.More(); wire.Next()) {
             const int at = wire.Value().ShapeType() == TopAbs_WIRE ? tie(wire.Value()) : -1;
             if (at < 0) return;
-            wires_.back().push_back({wire.Value(), at});
-            if (wire.Value().IsSame(outer)) rest.push_back(at);
+            wires_.back().push_back({wire.Value(), at, wire.Value().IsSame(outer)});
+            if (wires_.back().back().outer) rest.push_back(at);
         }
     }
     if (rest.empty()) return;
@@ -144,8 +144,8 @@ TopoDS_Shape BodyParts::join(const std::vector<Piece>& pieces,
                              const std::vector<TopoDS_Edge>& edges,
                              std::vector<Handle(BRepTools_History)>& histories) const {
     struct Made {
-        // OCCT puts the wires that kept part of an edge before the entirely new ones, each by
-        // the first of `edges` it comes from.
+        // OCCT puts the outer wire first if it kept part of an edge, then the entirely new ones,
+        // each by the first of `edges` it comes from.
         bool fresh;
         std::size_t turn;
         TopoDS_Shape wire;
@@ -257,6 +257,8 @@ TopoDS_Shape BodyParts::join(const std::vector<Piece>& pieces,
                 const int f = wires_[i][w].feature;
                 if (kept[w] || (f != kRest && !changes(f))) continue;
                 if (!changes(f)) return {};
+                for (TopoDS_Iterator e(wires_[i][w].shape); e.More() && !wires_[i][w].outer; e.Next())
+                    if (ops[p]->Generated(e.Value()).IsEmpty()) return {};
                 flat.replaced[w] = 1;
                 ++replaced;
             }

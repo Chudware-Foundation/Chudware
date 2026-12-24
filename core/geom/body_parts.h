@@ -50,7 +50,8 @@ public:
     // The body after `ops` changed the pieces, none of which share a feature. Only the first may
     // also change the rest of the body. The faces are in the order OCCT gives them when it blends
     // `edges` on the whole body, and `histories` traces the body's faces and edges to the result.
-    // Null when the changed pieces do not fit together.
+    // Null when the changed pieces do not fit together, and when only a part of the edges around a
+    // hole or boss was blended, because OCCT's order is not known then.
     TopoDS_Shape join(const std::vector<Piece>& pieces,
                       const std::vector<BRepBuilderAPI_MakeShape*>& ops,
                       const std::vector<TopoDS_Edge>& edges,
@@ -60,6 +61,7 @@ private:
     struct Wire {
         TopoDS_Shape shape;
         int feature;
+        bool outer;
     };
 
     TopoDS_Shape solid_, shell_;

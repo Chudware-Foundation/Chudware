@@ -4077,6 +4077,28 @@ std::vector<TopoDS_Edge> many_rims(const TopoDS_Shape& plate) {
     }
     return out;
 }
+
+// `made` is sound and has what OCCT makes of the whole body.
+void check_same_body(const TopoDS_Shape& made, const TopoDS_Shape& whole) {
+    CHECK(BRepCheck_Analyzer(made).IsValid());
+    CHECK(solid_volume(made) == doctest::Approx(solid_volume(whole)).epsilon(1e-12));
+    // References to faces and edges count on their order, so that has to be the same too.
+    for (const TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+        TopTools_IndexedMapOfShape ours, theirs;
+        TopExp::MapShapes(made, kind, ours);
+        TopExp::MapShapes(whole, kind, theirs);
+        REQUIRE(ours.Extent() == theirs.Extent());
+        int moved = 0;
+        for (int i = 1; i <= ours.Extent(); ++i) {
+            Bnd_Box a, b;
+            BRepBndLib::AddOptimal(ours(i), a, false, false);
+            BRepBndLib::AddOptimal(theirs(i), b, false, false);
+            moved += a.CornerMin().Distance(b.CornerMin()) > 1e-6 ||
+                     a.CornerMax().Distance(b.CornerMax()) > 1e-6;
+        }
+        CHECK(moved == 0);
+    }
+}
 }  // namespace
 
 TEST_CASE("a body comes apart at a flat face with many holes and bosses") {
@@ -4149,27 +4171,71 @@ TEST_CASE("chamfers on a plate with many holes are those OCCT makes on the whole
                         : geom::chamfer_edges(plate, 0.4, picked, &dropped);
     REQUIRE_FALSE(made.IsNull());
     CHECK(dropped == 0);
-    CHECK(BRepCheck_Analyzer(made).IsValid());
-    CHECK(solid_volume(made) == doctest::Approx(solid_volume(whole)).epsilon(1e-12));
-
-    // References to faces and edges count on their order, so that has to be the same too.
-    for (const TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
-        TopTools_IndexedMapOfShape ours, theirs;
-        TopExp::MapShapes(made, kind, ours);
-        TopExp::MapShapes(whole, kind, theirs);
-        REQUIRE(ours.Extent() == theirs.Extent());
-        int moved = 0;
-        for (int i = 1; i <= ours.Extent(); ++i) {
-            Bnd_Box a, b;
-            BRepBndLib::AddOptimal(ours(i), a, false, false);
-            BRepBndLib::AddOptimal(theirs(i), b, false, false);
-            moved += a.CornerMin().Distance(b.CornerMin()) > 1e-6 ||
-                     a.CornerMax().Distance(b.CornerMax()) > 1e-6;
-        }
-        CHECK(moved == 0);
-    }
+    check_same_body(made, whole);
     CHECK(geom::op_provenance_encode(plate, made, history.histories()) ==
           geom::op_provenance_encode(plate, whole, mk));
+}
+
+TEST_CASE("blends on a plate with many pockets come in the order OCCT gives them") {
+    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -12), 96, 82, 12).Shape();
+    for (int i = 0; i < 30; ++i)
+        plate = geom::cut(plate, BRepPrimAPI_MakeBox(gp_Pnt(10 + 14 * (i % 6), 10 + 14 * (i / 6), -3),
+                                                     6, 4, 4).Shape());
+    // The edge of pocket i whose middle is this far from the pocket's.
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(plate, TopAbs_EDGE, edges);
+    const auto side = [&](int i, double x, double y, double z) {
+        const gp_Pnt at(13 + 14 * (i % 6) + x, 12 + 14 * (i / 6) + y, z);
+        for (int e = 1; e <= edges.Extent(); ++e) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(edges(e)));
+            if (curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2).Distance(at) < 1e-6)
+                return TopoDS::Edge(edges(e));
+        }
+        FAIL("no such edge");
+        return TopoDS_Edge();
+    };
+    std::vector<TopoDS_Edge> picked;
+    for (int i = 0; i < 30; ++i) picked.push_back(side(i, 3, 0, 0));
+    SUBCASE("three edges of each") {}
+    SUBCASE("all four") {
+        for (int i = 30; i-- > 0;) picked.push_back(side(i, -3, 0, 0));
+    }
+    for (const double y : {2.0, -2.0})
+        for (int i = 30; i-- > 0;) picked.push_back(side(i, 0, y, 0));
+    SUBCASE("upright edges") {
+        picked.clear();
+        for (int i = 0; i < 30; ++i) picked.push_back(side(i * 7 % 30, 3, 2, -1.5));
+        for (int i = 0; i < 30; ++i) picked.push_back(side(i * 11 % 30, -3, -2, -1.5));
+    }
+
+    BRepFilletAPI_MakeChamfer chamfer(plate);
+    BRepFilletAPI_MakeFillet fillet(plate);
+    for (const TopoDS_Edge& edge : picked) {
+        chamfer.Add(0.4, edge);
+        fillet.Add(0.4, edge);
+    }
+    check_same_body(geom::chamfer_edges(plate, 0.4, picked), chamfer.Shape());
+    const geom::FilletResult made = geom::fillet_edges(plate, 0.4, picked);
+    REQUIRE_MESSAGE(made.failure == geom::FilletFailure::none, made.reason);
+    check_same_body(made.shape, fillet.Shape());
+}
+
+TEST_CASE("fillets on a plate with many holes are those OCCT makes on the whole plate") {
+    const TopoDS_Shape plate = many_featured_plate(12, 5);
+    const std::vector<TopoDS_Edge> picked = many_rims(plate);
+    BRepFilletAPI_MakeFillet mk(plate);
+    for (const TopoDS_Edge& edge : picked) mk.Add(0.4, edge);
+    mk.Build();
+    REQUIRE(mk.IsDone());
+
+    geom::OpHistoryScope history(true);
+    const geom::FilletResult made = geom::fillet_edges(plate, 0.4, picked);
+    REQUIRE_MESSAGE(made.failure == geom::FilletFailure::none, made.reason);
+    CHECK(made.effective_radius == 0.4);
+    CHECK(made.probes == 1);
+    check_same_body(made.shape, mk.Shape());
+    CHECK(geom::op_provenance_encode(plate, made.shape, history.histories()) ==
+          geom::op_provenance_encode(plate, mk.Shape(), mk));
 }
 
 TEST_CASE("a hole through the wall of a plate with many holes is still found") {
