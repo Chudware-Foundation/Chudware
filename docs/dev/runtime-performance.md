@@ -293,6 +293,24 @@ times are medians of three alternating runs, the 400-hole times are single runs.
 Eight models with through, blind, tapered, two-direction, overlapping and separate-body extrudes
 gave the same masses, faces, edges, owners and STEP files.
 
+### Shelling parts with chamfered holes
+
+Shelling a part with small chamfers on two or more round holes or bosses took minutes. A chamfer
+much narrower than the wall leaves no trace on the inside, and OCCT's quick offset fails on it.
+The next strategy intersects every pair of offset faces, which takes 20 to 40 s per pair of
+chamfers. Such a part is now shelled without the chamfers, and they are cut out of the finished
+wall (`shell_without_small_chamfers`). The result is used only when every chamfer keeps the full
+wall thickness from the inner faces; otherwise the old strategies run as before.
+
+An 80 x 60 x 20 mm block with 0.5 mm chamfers, shelled to 1.5 mm, seconds, single runs on a
+22-thread Windows laptop. Volumes, face counts and, for two holes, face owners are the same.
+
+| Part | Before | After |
+|---|---:|---:|
+| 2 holes | 26 | 0.3 |
+| 4 holes | 167 | 0.6 |
+| 4 bosses | 228 | 0.6 |
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

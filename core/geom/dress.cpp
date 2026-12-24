@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -29,12 +30,15 @@
 #include <BRepBndLib.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -77,6 +81,7 @@
 #include <GeomLProp_SLProps.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Plane.hxx>
+#include <IntTools_Context.hxx>
 #include <Geom_Surface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Precision.hxx>
@@ -99,6 +104,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Lin.hxx>
@@ -3398,6 +3404,120 @@ std::string shell_diag(const std::vector<std::pair<std::string, std::string>>& t
     return d;
 }
 
+// Round chamfers much narrower than the wall leave no trace on its inside: their offsets vanish
+// behind those of the faces beside them. OCCT then falls back to intersecting every pair of
+// offset faces, and one pair of such cones takes it half a minute. So shell a part that has
+// several without them, and cut them out of the finished wall. Null when there are not several,
+// or when the wall might differ from the offset of the whole part: every chamfer, carried on past
+// its edges, has to keep the full thickness from the inner faces.
+TopoDS_Shape shell_without_small_chamfers(const TopoDS_Shape& whole, double t,
+                                          const std::vector<TopoDS_Face>& remove) {
+    // At 45 degrees the offset vanishes when the chamfer is narrower than 2(sqrt(2) - 1) walls.
+    constexpr double kVanishing = 0.828;
+    try {
+        // The kernel offsets a solid, not a compound around one.
+        TopExp_Explorer solids(whole, TopAbs_SOLID);
+        if (!solids.More()) return TopoDS_Shape();
+        const TopoDS_Shape body = solids.Current();
+        solids.Next();
+        if (solids.More()) return TopoDS_Shape();
+        const bool recording = op_history_recording();
+        std::optional<OpHistoryScope> steps;  // recorded only when the result is used
+        steps.emplace(recording);
+
+        std::vector<TopoDS_Face> carried_on;
+        BRepAlgoAPI_Defeaturing defeature;
+        defeature.SetShape(body);
+        for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face& face = TopoDS::Face(ex.Current());
+            const BRepAdaptor_Surface surface(face);
+            if (surface.GetType() != GeomAbs_Cone) continue;
+            double u0, u1, v0, v1;
+            BRepTools::UVBounds(face, u0, u1, v0, v1);
+            if (v1 - v0 > kVanishing * t) continue;
+            defeature.AddFaceToRemove(face);
+            const gp_Cone cone = surface.Cone();
+            const double apex = -cone.RefRadius() / std::sin(cone.SemiAngle());
+            const double from = apex < v0 ? std::max(v0 - t, 0.5 * (apex + v0)) : v0 - t;
+            const double to = apex > v1 ? std::min(v1 + t, 0.5 * (apex + v1)) : v1 + t;
+            carried_on.push_back(BRepBuilderAPI_MakeFace(cone, u0, u1, from, to).Face());
+        }
+        if (carried_on.size() < 2) return TopoDS_Shape();
+        defeature.Build();
+        if (!defeature.IsDone() || defeature.HasWarnings()) return TopoDS_Shape();
+        const TopoDS_Shape plain = defeature.Shape();
+        if (recording) op_history_record(defeature.History());
+        std::vector<TopoDS_Face> open;
+        for (const TopoDS_Face& face : remove) {
+            if (defeature.IsDeleted(face)) return TopoDS_Shape();
+            const TopTools_ListOfShape& now = defeature.Modified(face);
+            if (now.IsEmpty()) open.push_back(face);
+            for (TopTools_ListIteratorOfListOfShape it(now); it.More(); it.Next())
+                open.push_back(TopoDS::Face(it.Value()));
+        }
+        // Only chamfers that took material away: one in a corner would have added some.
+        const TopoDS_Shape added = cut(body, plain), taken = cut(plain, body);
+        if (taken.IsNull() || added.IsNull() || TopExp_Explorer(added, TopAbs_SOLID).More())
+            return TopoDS_Shape();
+
+        const TopoDS_Shape wall = shell_solid(plain, t, false, open);
+        if (wall.IsNull()) return TopoDS_Shape();
+        const double v_plain = solid_volume(plain), v_wall = solid_volume(wall);
+        const double eps = 1e-6 * std::max(1.0, std::abs(v_plain));
+        if (!(v_wall < v_plain - eps)) return TopoDS_Shape();
+        BRepClass3d_SolidClassifier part(plain);
+        const Handle(IntTools_Context) context = new IntTools_Context;
+        for (TopExp_Explorer ex(wall, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face& face = TopoDS::Face(ex.Current());
+            Bnd_Box box;
+            BRepBndLib::Add(face, box);
+            bool inner = false;
+            for (const TopoDS_Face& chamfer : carried_on) {
+                Bnd_Box reach;
+                BRepBndLib::Add(chamfer, reach);
+                if (reach.Distance(box) >= t) continue;
+                if (!inner) {
+                    gp_Pnt point;
+                    gp_Pnt2d uv;
+                    if (BOPTools_AlgoTools3D::PointInFace(face, point, uv, context) != 0)
+                        return TopoDS_Shape();
+                    part.Perform(point, Precision::Confusion());
+                    inner = part.State() == TopAbs_IN;
+                    if (!inner) break;
+                }
+                const BRepExtrema_DistShapeShape gap(chamfer, face);
+                if (!gap.IsDone() || gap.Value() < t - 1e-6) return TopoDS_Shape();
+            }
+        }
+        const TopoDS_Shape out = cut(wall, taken);
+        if (out.IsNull() || !shell_brep_rejection(out).empty() ||
+            std::abs(solid_volume(out) - (v_wall - solid_volume(taken))) > eps)
+            return TopoDS_Shape();
+        if (recording) {
+            // The rims an opened face leaves lie on its surface and stay with its owner.
+            const Handle(BRepTools_History) rims = new BRepTools_History;
+            for (const TopoDS_Face& face : remove) {
+                TopLoc_Location at, here;
+                const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, at);
+                for (TopExp_Explorer ex(out, TopAbs_FACE); ex.More(); ex.Next())
+                    if (BRep_Tool::Surface(TopoDS::Face(ex.Current()), here) == surface &&
+                        here.IsEqual(at))
+                        rims->AddModified(face, ex.Current());
+            }
+            const std::vector<Handle(BRepTools_History)> histories = steps->histories();
+            steps.reset();
+            for (const auto& history : histories) op_history_record(history);
+            op_history_record(rims);
+        }
+        TopExp_Explorer walls(out, TopAbs_SOLID);
+        const TopoDS_Shape first = walls.Current();
+        walls.Next();
+        return walls.More() ? out : first;
+    } catch (const Standard_Failure&) {
+        return TopoDS_Shape();
+    }
+}
+
 // CLOSED-shell builder (no faces removed = a fully-sealed hollow part, e.g. a hollow
 // ball / a sealed enclosure). MakeThickSolidByJoin with an EMPTY ClosingFaces list
 // no-ops on a closed solid: with no mouth to open, the offset shell coincides with the
@@ -3416,6 +3536,10 @@ TopoDS_Shape closed_shell_offset_cut(const TopoDS_Shape& body, double t, bool ou
     std::vector<std::pair<std::string, std::string>> tried;
     bool mixed = false;
     for (const ShellStrat& s : kShellStrats) {
+        if (&s == &kShellStrats[1] && !outward) {
+            const TopoDS_Shape out = shell_without_small_chamfers(body, t, {});
+            if (!out.IsNull()) return out;
+        }
         const std::string label = shell_strat_label(s);
         try {
             BRepOffsetAPI_MakeOffsetShape mk;
@@ -3483,6 +3607,10 @@ TopoDS_Shape shell_solid(const TopoDS_Shape& body, double t, bool outward,
     bool mixed = false;
     TopoDS_Shape unchanged;  // a valid no-op result (thickness too large) for the caller
     for (const ShellStrat& s : kShellStrats) {
+        if (&s == &kShellStrats[1] && !outward) {
+            const TopoDS_Shape out = shell_without_small_chamfers(body, t, remove);
+            if (!out.IsNull()) return out;
+        }
         const std::string label = shell_strat_label(s);
         try {
             BRepOffsetAPI_MakeThickSolid mk;

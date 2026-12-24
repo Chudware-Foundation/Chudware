@@ -2632,3 +2632,28 @@ TEST_CASE("K9: a duplicate feature name is accepted with a warning") {
     CHECK(b1->warning.empty());                              // first use: no warning
     CHECK(b2->warning.find("duplicate feature name") != std::string::npos);
 }
+
+TEST_CASE("a shell past small round chamfers leaves every face with the feature that made it") {
+    const auto hole = [](const char* id, const char* body, double x) {
+        return json{{"id", id}, {"type", "cylinder"}, {"mode", "cut"}, {"body", body},
+                    {"radius", 2.0}, {"height", 40.0}, {"at", {x, 0.0, 0.0}}};
+    };
+    json doc;
+    doc["features"] = json::array({
+        json{{"id", "block"}, {"type", "box"}, {"length", 80.0}, {"width", 60.0}, {"height", 20.0}},
+        hole("h1", "block", -15.0), hole("h2", "h1", 15.0),
+        json{{"id", "bevel"}, {"type", "chamfer"}, {"length", 0.5},
+             {"edges", {{"of", "edge"}, {"surf", "circle"}, {"side", "top"}}}},
+        json{{"id", "sh"}, {"type", "shell"}, {"thickness", 1.5},
+             {"remove", {{"of", "face"}, {"side", "bottom"}}}},
+    });
+    const CompileResult r = compile_document(doc, json::object());
+    for (const auto& st : r.statuses) CHECK_MESSAGE(st.ok, st.id << ": " << st.error);
+    REQUIRE(r.body_count == 1);
+    const auto owned = [&](const char* id) { return r.owner_map.at(id).at("faces").size(); };
+    CHECK(owned("block") == 8);  // four sides, the top, and the rims the opened face left
+    CHECK(owned("h1") == 1);
+    CHECK(owned("h2") == 1);
+    CHECK(owned("bevel") == 2);
+    CHECK(owned("sh") == 7);  // inside
+}
