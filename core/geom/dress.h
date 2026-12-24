@@ -245,7 +245,9 @@ TopoDS_Shape chamfer_vertices(const TopoDS_Shape& shape, double d,
 //     back the original solid), so this case instead builds an offset solid
 //     (PerformByJoin by ±t) and BOOLEAN-CUTs it against the original to leave a closed
 //     wall of thickness `t` (a 40^3 box at t=2 -> 40^3-36^3 = 17344, sealed cavity).
-// OUTWARD, the result is only the wall around the body, without the body itself.
+// OUTWARD, the result is only the wall around the body, without the body itself. When a chamfer or
+// fillet leans out over a flat opening, the whole body is grown by `t`, trimmed at the openings and
+// cut by the body first: OCCT cannot leave out an offset that lies beyond the opening.
 // Every strategy's result is ACCEPTED only when it is a BRepCheck-valid, watertight solid that
 // is smaller than the body (inward) or lies outside it and `t` away from the faces kept
 // (outward, open); otherwise the next join/tolerance strategy is tried. When none validates, a

@@ -4112,4 +4112,75 @@ TEST_CASE("an outward shell with an opening is the exact wall around the part") 
     std::string why;
     CHECK(geom::shell_solid(narrow, t, true, ends(narrow, false, true), &why).IsNull());
     CHECK(why.find("runs into itself") != std::string::npos);
+
+    // Under a wide arc of radius `radius`, from its axis out to `d`.
+    const auto under = [](double radius, double d) {
+        return (d * std::sqrt(radius * radius - d * d) + radius * radius * std::asin(d / radius)) / 2;
+    };
+
+    // Holes chamfered at both mouths: the chamfer beside the opening leans out over it, and its
+    // wall would lie wholly beyond.
+    {
+        const double r = 2.5, c = 0.6;
+        const TopoDS_Shape body = drilled(r, 2);
+        BRepFilletAPI_MakeChamfer mk(body);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(body, TopAbs_EDGE, edges);
+        for (int e = 1; e <= edges.Extent(); ++e)
+            if (BRepAdaptor_Curve(TopoDS::Edge(edges(e))).GetType() == GeomAbs_Circle)
+                mk.Add(c, TopoDS::Edge(edges(e)));
+        mk.Build();
+        const TopoDS_Shape part = TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
+        // At 2.4 the kernel's own wall is wrong by 0.4 mm3 a hole, and it calls that valid.
+        for (const double wide : {2.0, 2.4}) {
+            // An eighth of a round at each end of the far chamfer, `d` from its corner to its
+            // middle.
+            const double turn = kPi / 8, d = 2 * wide * std::sin(turn) / (3 * turn);
+            const double lining = kPi * (r * r - (r - wide) * (r - wide)) * (H - 2 * c);
+            const double rounds = 2 * kPi * kPi * wide * wide / 8 *
+                                  (2 * r + c - d * (std::cos(turn) + std::cos(3 * turn)));
+            const double slope = 2 * kPi * (r + c / 2 - wide / std::sqrt(8.0)) * c *
+                                 std::sqrt(2.0) * wide;
+            const double at_opening = kPi * (r * c * c + 2 * c * c * c / 3 - wide * wide * c +
+                                             2 * r * under(wide, c));
+            const double expected = box_wall(wide) + 2 * (lining + rounds + slope + at_opening -
+                                                          kPi * (r + c) * (r + c) * wide);
+            const std::vector<TopoDS_Face> open = ends(part, false, true);
+            check(part, wide, open, expected);
+            check(part, wide, {TopoDS::Face(open.front().Reversed())}, expected);
+        }
+    }
+
+    // Every edge rounded, so the opening lies among fillets.
+    {
+        const double r = 3, l = L - 2 * r, w = W - 2 * r;
+        BRepFilletAPI_MakeFillet mk(box);
+        for (TopExp_Explorer ex(box, TopAbs_EDGE); ex.More(); ex.Next())
+            mk.Add(r, TopoDS::Edge(ex.Current()));
+        mk.Build();
+        const TopoDS_Shape part = TopExp_Explorer(mk.Shape(), TopAbs_SOLID).Current();
+        // A box of l x w grown by `radius`, over the last `d` below its rounding's axis.
+        const auto rounded = [&](double radius, double d) {
+            return l * w * d + 2 * (l + w) * under(radius, d) +
+                   kPi * (radius * radius * d - d * d * d / 3);
+        };
+        const auto grown = [&](double radius) {  // cut off at the opening
+            return (l * w + 2 * (l + w) * radius + kPi * radius * radius) * (H - 2 * r) +
+                   rounded(radius, radius) + rounded(radius, r);
+        };
+        check(part, t, ends(part, false, true), grown(r + t) - grown(r));
+    }
+
+    // A foot no taller than the wall: the kernel leaves its end bare, or under too thin a wall,
+    // and calls the result valid. Another strategy covers it, with sharp corners.
+    for (const double low : {1.5, 2.0}) {
+        const auto foot = [&](double x, double height) {
+            return BRepPrimAPI_MakeBox(gp_Pnt(x, 10, -height), 15, 15, height + 5).Shape();
+        };
+        const TopoDS_Shape body = TopExp_Explorer(
+            geom::fuse(geom::fuse(box, foot(10, 6)), foot(60, low)), TopAbs_SOLID).Current();
+        check(body, t, ends(body, false, true),
+              (L + 2 * t) * (W + 2 * t) * (H + 2 * t) + 19 * 19 * (6 - t + low) -
+                  (L * W * H + 15 * 15 * (6 + low)));
+    }
 }
