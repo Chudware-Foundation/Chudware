@@ -36,10 +36,11 @@ inline constexpr Range kMono[] = {
     {0x221A, 0x221A},
 };
 
-// CAD-specific symbols sourced from CADSymbols.ttf (merged over each body face).
-// Codepoints: ∅ U+2205, ∥ U+2225, ≡ U+2261, ⊕ U+2295, ⊙ U+2299, ⊥ U+22A5,
-// ⌀ U+2300, ◆ U+25C6, ◇ U+25C7. Keep this in sync with the font's cmap.
+// Symbols the body faces lack, sourced from CADSymbols.ttf (merged over each body face).
+// Codepoints: ⁻ U+207B (powers of ten on a legend or an axis), ∅ U+2205, ∥ U+2225, ≡ U+2261,
+// ⊕ U+2295, ⊙ U+2299, ⊥ U+22A5, ⌀ U+2300, ◆ U+25C6, ◇ U+25C7. Keep this in sync with the font's cmap.
 inline constexpr Range kCadSymbols[] = {
+    {0x207B, 0x207B},
     {0x2205, 0x2205},
     {0x2225, 0x2225},
     {0x2261, 0x2261},

@@ -192,7 +192,7 @@ postures in `contracts/licenses.md`. They are not bundled or installed by defaul
 |---|---|---|---|---|
 | Rubik | as committed | OFL-1.1 | vendored (`assets/fonts/`, `website/public/fonts/`); text in `assets/fonts/OFL.txt` | https://github.com/googlefonts/rubik |
 | JetBrains Mono | as committed | OFL-1.1 | vendored (`assets/fonts/`, `website/public/fonts/`); text in `assets/fonts/OFL.txt` | https://github.com/JetBrains/JetBrainsMono |
-| `CADSymbols.ttf` (renamed nine-glyph subset of DejaVu Sans) | DejaVu Sans 2.35 | Bitstream-Vera; Arev Fonts license; DejaVu changes public domain | vendored (`assets/fonts/`); text in `assets/fonts/LICENSE-DejaVu.txt` | https://dejavu-fonts.github.io/ |
+| `CADSymbols.ttf` (renamed ten-glyph subset of DejaVu Sans) | DejaVu Sans 2.35 | Bitstream-Vera; Arev Fonts license; DejaVu changes public domain | vendored (`assets/fonts/`); text in `assets/fonts/LICENSE-DejaVu.txt` | https://dejavu-fonts.github.io/ |
 | SCOWL word lists (size 60, en_US), ordered by Moby Words II FREQ/FREQ-INT | SCOWL 2020.12.07; Moby Words II (Gutenberg #3201) | LicenseRef-SCOWL; Moby public domain | generated data (`assets/dict/en_US.txt`, by `scripts/build_spell_dictionary.py`); text in `assets/dict/LICENSE-SCOWL.txt` | http://wordlist.aspell.net/ |
 | EPANET Net1 example network | EPANET 2.2 | MIT | vendored test data (`services/civil/data/epanet_net1.inp`, notice inline) | https://github.com/OpenWaterAnalytics/EPANET |
 | WNTR-generated reference results | WNTR 1.5 | BSD-3-Clause (notice inline, with the NumPy notice) | vendored test data (`services/civil/data/`) | https://github.com/USEPA/WNTR |

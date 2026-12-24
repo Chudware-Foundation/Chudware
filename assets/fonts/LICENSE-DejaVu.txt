@@ -1,4 +1,4 @@
-CADSymbols.ttf is a renamed subset of DejaVu Sans 2.35 (nine CAD/GD&T symbol glyphs); the license below is the text embedded in its font name table.
+CADSymbols.ttf is a renamed subset of DejaVu Sans 2.35 (nine CAD/GD&T symbol glyphs and the superscript minus); the license below is the text embedded in its font name table.
 
 Fonts are (c) Bitstream (see below). DejaVu changes are in public domain. Glyphs imported from Arev fonts are (c) Tavmjung Bah (see below)
 
