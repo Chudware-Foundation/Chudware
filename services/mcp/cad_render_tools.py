@@ -1352,12 +1352,16 @@ def _decorate_tile(png: str, frame: Optional[dict], view: dict) -> None:
 
 def _shot_grid(d: str, plan: dict, *, stem: str, highlight=None,
                emphasis_mode: Optional[str] = "emphasis", annotate: bool = True,
-               background: Optional[list] = None) -> tuple:
+               background: Optional[list] = None, component_colors: bool = False) -> tuple:
     """(png, caption) for a plan: the lettered grid and its self-sufficient caption, plus the
     emphasis palette block when a target is painted."""
     png, info = _sp.render_shot_grid(d, plan, highlight=highlight, emphasis_mode=emphasis_mode,
                                      annotate=annotate, background=background,
-                                     decorate=_decorate_tile, stem=stem)
+                                     decorate=_decorate_tile, stem=stem,
+                                     component_colors=component_colors)
+    if component_colors:
+        for tile in info["annotations"]:
+            _require_component_colors(tile)
     return png, info["caption"] + _palette_caption_block(info.get("palette"))
 
 
@@ -1684,9 +1688,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
 
         component_colors=True distinguishes assembly instances or separate solid bodies in
-        a multibody part (including STEP). The caption gives instance IDs for assemblies
-        and current body_id values for parts. Tags point to visible instances where
-        space permits. Check the caption for incomplete ID coverage.
+        a multibody part (including STEP), on one view or on view="grid". The caption gives
+        instance IDs for assemblies and current body_id values for parts. Tags point to
+        visible instances where space permits. Check the caption for incomplete ID coverage.
         For counts use an annotated face-on view.
         Clean axis views (e.g. view="top", annotate=False) outline visible height
         steps. target or section alone chooses a single camera automatically.
@@ -1730,10 +1734,17 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 x is not None for x in (target, emphasize, highlight, section, depth))):
             raise ValueError("render_part: view='measure' requires an annotated wireframe "
                              "without other overlays, targets or explosions.")
-        if component_colors and (grid or exploded or any(x is not None for x in
-                (target, emphasize, highlight, section, depth))):
-            raise ValueError("render_part: component_colors requires one exterior "
-                             "view without target, highlight, section or depth.")
+        if component_colors:
+            clash = [name for name, value in (
+                ("target", target), ("emphasize", emphasize), ("highlight", highlight),
+                ("section", section), ("depth", depth), ("exploded", exploded or None))
+                if value is not None]
+            if clash:
+                raise ValueError(
+                    f"render_part: component_colors shades whole components on exterior views, so "
+                    f"it cannot combine with {' or '.join(clash)}. Drop component_colors to keep "
+                    f"{' and '.join(clash)}, or drop {' and '.join(clash)} to keep the colors "
+                    "(any single view or view='grid').")
         if depth is not None:
             if grid:
                 raise ValueError("render_part: depth requires one view, e.g. view='top'.")
@@ -1824,10 +1835,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             sec_pins = _section_pins(sec) if sec is not None else None
             if emp_spec is None:
                 plan = _sp.plan_shots(d, k=4, part_bbox=part_bb, roles=_planning_roles(d),
-                                      pinned=sec_pins, sections=bool(annotate))
+                                      pinned=sec_pins,
+                                      sections=bool(annotate) and not component_colors)
                 png, caption = _shot_grid(d, plan, stem=_render_stem(d, "shots"),
                                           highlight=highlight, emphasis_mode=None,
-                                          annotate=bool(annotate), background=bg)
+                                          annotate=bool(annotate), background=bg,
+                                          component_colors=component_colors)
                 if sec is not None:
                     caption += _section_caption(d, sec, sec_desc)
                 return _with_save_note([Image(path=png), caption],

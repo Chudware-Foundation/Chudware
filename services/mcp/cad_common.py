@@ -8085,25 +8085,46 @@ _COMPONENT_PALETTE = (
 )
 
 
+def _component_owners(mesh: dict) -> dict:
+    """The ID to color each mesh body by: its assembly instance, else its own body ID."""
+    owners = mesh.get("body_components") or {}
+    if owners:
+        return owners
+    ids = mesh.get("solid_body_ids") or []
+    if len(ids) < 2:
+        raise ValueError("component colors require an assembly or at least two separate "
+                         "solid bodies. A compound with one body ID cannot be split by color")
+    return {bid: f"body_id={bid}" for bid in sorted(ids)}
+
+
+def _component_legend(mesh: dict, visible_ids) -> str:
+    """The color key of the visible IDs. An ID has the same color in every view."""
+    from collections import Counter  # noqa: PLC0415
+
+    if mesh.get("body_components"):
+        note = "Component colors identify instances, independent of height or material. "
+        item, verify = "instances", "describe_assembly"
+    else:
+        note = "Colors identify solid bodies in this part revision. "
+        item, verify = "bodies", "query_geometry"
+    names = [(key, _COMPONENT_PALETTE[i % len(_COMPONENT_PALETTE)][0])
+             for i, key in enumerate(dict.fromkeys(_component_owners(mesh).values()))
+             if key in visible_ids]
+    if max(Counter(color for _, color in names).values()) > 1:
+        note += (f"Colors repeat after {len(_COMPONENT_PALETTE)} {item}. "
+                 f"Confirm IDs with {verify}. ")
+    legend = [f"{color} = {key}" for key, color in names]
+    if len(legend) > 20:
+        legend = legend[:20] + [f"{len(legend) - 20} more visible {item}"]
+    return note + ", ".join(legend) + "."
+
+
 def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None,
                       *, visible_ids: Optional[list] = None) -> str:
     """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
     import numpy as np
 
-    owners = mesh.get("body_components") or {}
-    if owners:
-        note = "Component colors identify instances, independent of height or material. "
-        item = "instances"
-        verify = "describe_assembly"
-    else:
-        ids = mesh.get("solid_body_ids") or []
-        if len(ids) < 2:
-            raise ValueError("component colors require an assembly or at least two separate "
-                             "solid bodies. A compound with one body ID cannot be split by color")
-        owners = {bid: f"body_id={bid}" for bid in sorted(ids)}
-        note = "Colors identify solid bodies in this part revision. "
-        item = "bodies"
-        verify = "query_geometry"
+    owners = _component_owners(mesh)
     indices = {key: i for i, key in enumerate(dict.fromkeys(owners.values()))}
     # Face IDs in the depth pass index the mesh, independent of repeated STEP SIDs.
     face_owner = np.array([indices.get(owners.get(f["body"]), -1) for f in mesh["faces"]])
@@ -8123,8 +8144,6 @@ def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None
     counts = np.bincount(visible, minlength=len(indices))
     seen = np.flatnonzero(counts)
     repeat = np.bincount(seen % len(colors), minlength=len(colors))
-    if visible_ids is not None:
-        visible_ids.extend(key for key, i in indices.items() if counts[i])
     if label_masks is not None:
         # Prioritize ambiguous hues. Work from the winning fragments, so a bore,
         # a hidden occurrence or a gap between bodies cannot receive an ID.
@@ -8137,13 +8156,10 @@ def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None
         for i in candidates[:16]:
             largest = np.argmax(np.where(face_owner == i, areas, 0))
             label_masks.append((ids[i], faces == largest))
-    legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
-              for key, i in indices.items() if counts[i]]
-    if repeat.max() > 1:
-        note += f"Colors repeat after {len(colors)} {item}. Confirm IDs with {verify}. "
-    if len(legend) > 20:
-        legend = legend[:20] + [f"{len(legend) - 20} more visible {item}"]
-    return note + ", ".join(legend) + "."
+    shown = [key for key, i in indices.items() if counts[i]]
+    if visible_ids is not None:
+        visible_ids.extend(shown)
+    return _component_legend(mesh, shown)
 
 
 def _component_anchors(mask, occupied, faces, taken):
@@ -8458,7 +8474,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["clean_study"] = True
             if component_colors:
                 arr = np.asarray(im, dtype=np.float64)
-                info["component_legend"] = _color_components(arr, FI, mesh)
+                info["component_legend"] = _color_components(
+                    arr, FI, mesh, visible_ids=info.setdefault("component_ids", []))
                 im = PILImage.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
             return finish(im)
 
@@ -8467,7 +8484,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
 
         arr = np.asarray(im, dtype=np.float64)
-        component_labels, visible_ids = [], []
+        component_labels, visible_ids = [], info.setdefault("component_ids", [])
         if component_colors and FI is not None:
             info["component_legend"] = _color_components(
                 arr, FI, mesh, component_labels, visible_ids=visible_ids)

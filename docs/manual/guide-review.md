@@ -39,8 +39,8 @@ Choose one follow-up for the specific uncertainty.
   gives a color key and names up to six visible IDs without tags.
   On editable parts the tags use body IDs. Omit component_colors
   for feature callouts. Use annotate=False for colors without tags.
-  Use a separate exterior view for colors. Omit component_colors when
-  requesting a section, depth, target, highlight, grid or exploded view.
+  Colors work on any one view and on view="grid". Omit component_colors when
+  requesting a section, depth, target, highlight or exploded view.
   Colors repeat after 12. For assemblies
   confirm IDs with describe_assembly. Use exploded=True separately.
   Use list_world_bodies for the placed solid boxes. Display mesh quality

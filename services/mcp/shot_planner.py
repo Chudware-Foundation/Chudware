@@ -1492,7 +1492,7 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      highlight=None, emphasis_mode: Optional[str] = "emphasis",
                      annotate: bool = True, background=None,
                      decorate: Optional[Callable] = None,
-                     stem: Optional[str] = None) -> tuple:
+                     stem: Optional[str] = None, component_colors: bool = False) -> tuple:
     """Render `plan["views"]` as ONE image: one tile per view (1 -> single tile, 2-4 -> 2
     columns, more -> 3), lettered A, B, C... left-to-right, top-to-bottom.
 
@@ -1506,6 +1506,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     tags never overlap each other. A whole assembly gets one tag per component, with its name.
     The strip below each annotated tile holds its letter, viewpoint, cut, world axes and
     scale. `decorate(png, frame, view)` paints extra evidence on a tile before it is stamped.
+    `component_colors` shades every tile by assembly instance or solid body and tags those IDs
+    instead of SIDs; the caption has one color key for all tiles. Not for section views.
 
     Returns (png_path, info): info["caption"] is the self-sufficient text (per tile: camera
     direction, section or not, target visible %, best-seen faces and their features; union
@@ -1544,14 +1546,16 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         record = {"letter": letter, "label": v.get("label"), "dir": list(v["dir"]),
                   "section": sec, "xray": bool(v.get("xray")) and emphasis is not None}
         ann = None
-        if annotate or emphasis is not None or highlight is not None:
+        if annotate or emphasis is not None or highlight is not None or component_colors:
             png, ann = cc._annotate_render(
-                png, doc_id, tuple(v["dir"]), highlight=highlight, callouts=False,
+                png, doc_id, tuple(v["dir"]), highlight=highlight,
+                callouts=bool(annotate) and component_colors, component_colors=component_colors,
                 edges=bool(annotate) and not (sec or {}).get("ghost"), scale=bool(annotate), frame=frame,
                 emphasis=emphasis, out_png=cc._tmp(".png"),
                 face_tags=({"max": _TAG_MAX, "priority": prio,
-                            "min_px": int(_TAG_MIN_FRAC * W * H)} if annotate else None),
-                tint=bool(annotate), part_bbox=plan.get("part_bbox"),
+                            "min_px": int(_TAG_MIN_FRAC * W * H)}
+                           if annotate and not component_colors else None),
+                tint=bool(annotate) and not component_colors, part_bbox=plan.get("part_bbox"),
                 title=_tile_title(record) if annotate else None)
         if decorate is not None:
             decorate(png, frame, v)
@@ -1564,7 +1568,7 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                         "seen_topos": (ann or {}).get("seen_topos"),
                         "annotation": ann,
                         "overlay_problems": _overlay_problems(
-                            ann, annotate=bool(annotate), section=bool(sec),
+                            ann, annotate=bool(annotate) and not component_colors, section=bool(sec),
                             emphasis=emphasis is not None or highlight is not None)})
     part_name = (cc._handoff_doc_name(doc_id) or "").strip()
     out = cc.render_output_path(stem or f"{part_name or doc_id}-shots", ".png")
@@ -1672,7 +1676,13 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                                                 for k, v in groups.items()))
         elif r["tags"]:
             bits.append("tagged: " + ", ".join(t.get("text", t["sid"]) for t in r["tags"]))
+        elif (r["annotation"] or {}).get("component_tags"):
+            bits.append("tagged: " + ", ".join(t["id"] for t in r["annotation"]["component_tags"]))
         parts.append(f"{r['letter']}: " + "; ".join(bits) + ".")
+    if component_colors and (mesh := cc._doc_mesh(doc_id)) is not None:
+        shown = {key for r in records for key in (r["annotation"] or {}).get("component_ids") or ()}
+        if shown:
+            parts.append(cc._component_legend(mesh, shown))
     if unseen:
         counts = Counter(unseen)
         missing = [s if n == 1 else f"{s} ({n} faces)" for s, n in counts.items()]

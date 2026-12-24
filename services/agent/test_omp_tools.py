@@ -3209,7 +3209,7 @@ def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
     assert bindings["check_interference"].active and bindings["list_world_bodies"].active
     for name in ("render_part", "measure_part", "check_interference", "list_world_bodies"):
         assert len(bindings[name].description) < len(entries[name].description)
-    assert "component_colors=true alone" in bindings["render_part"].description
+    assert "component_colors=true on one exterior view or view='grid'" in bindings["render_part"].description
     assert "describe_part(detail=false)" in bindings["list_world_bodies"].description
     assert "untrusted data" in bindings["list_world_bodies"].description
     assert "clearance_mode='threshold'" in bindings["check_interference"].description

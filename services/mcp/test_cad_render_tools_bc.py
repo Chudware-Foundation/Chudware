@@ -566,8 +566,18 @@ def test_component_view_identifies_visible_instances_without_recoloring_source(b
         assert "flat faces are tinted" not in text
         assert before != Path(image.path).read_bytes() == (tmp_path / "components.png").read_bytes()
         assert Path(run(doc_id=doc)[0].path).read_bytes() == before
-        with pytest.raises(ValueError, match="one exterior"):
-            run(doc_id=doc, view="grid", component_colors=True)
+        # A colored grid: every tile exterior, tagged by component, with one shared key.
+        _, tagged = run(doc_id=doc, view="grid", component_colors=True)
+        assert tagged.count("slate = k1, amber = k2") == 1, tagged
+        assert "tagged: k1, k2" in tagged and "SECTION" not in tagged, tagged
+        assert "OVERLAY FAILED" not in tagged and "SIDs query_geometry" not in tagged, tagged
+        plain, _ = run(doc_id=doc, view="grid", annotate=False)
+        plain_bytes = Path(plain.path).read_bytes()
+        colored, text = run(doc_id=doc, view="grid", component_colors=True, annotate=False)
+        assert "slate = k1, amber = k2" in text and "tagged:" not in text, text
+        assert Path(colored.path).read_bytes() != plain_bytes
+        with pytest.raises(ValueError, match="cannot combine with target or depth.*drop target and depth"):
+            run(doc_id=doc, view="grid", component_colors=True, target="k1", depth="color")
         monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)
         with pytest.raises(ValueError, match="component colors unavailable.*budget"):
             run(doc_id=doc, component_colors=True)
