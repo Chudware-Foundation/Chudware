@@ -17,7 +17,10 @@
 #endif
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -225,6 +228,112 @@ void test_registry_rekey_erase_and_ensure() {
     ui::ompSessionLinksClear();
 }
 
+// ---- transcripts in the Sessions folder --------------------------------------------------------
+
+const std::string kNameA = "2026-01-02T03-04-05-678Z_01a2a4cf-7e2b-724f-823e-93c911353ef3.jsonl";
+const std::string kNameB = "2026-01-02T03-04-06-789Z_01a2a4d1-1a48-7440-aaf7-1be425896f1c.jsonl";
+
+struct Sessions {
+    std::filesystem::path dir = std::filesystem::temp_directory_path() / "chudware_session_links";
+    Sessions() { std::filesystem::remove_all(dir); std::filesystem::create_directories(dir); }
+    ~Sessions() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+    std::string put(const std::string& name, const std::string& text = "{}\n") const {
+        std::filesystem::create_directories((dir / name).parent_path());
+        std::ofstream(dir / name, std::ios::binary) << text;
+        return (dir / name).string();
+    }
+};
+
+ui::OmpSessionLink linkTo(const std::string& file) {
+    ui::OmpSessionLink link;
+    link.sessionId = "sid";
+    link.sessionFile = file;
+    return link;
+}
+
+void test_only_marked_transcripts_are_external_runs() {
+    Sessions s;
+    s.put(kNameA);
+    s.put(kNameB);
+    s.put(".external-runs/" + kNameB, "");
+    const std::string dir = s.dir.string();
+    assert(!ui::ompIsExternalRun(dir, kNameA));  // the app's own turn, left by a deleted chat
+    assert(ui::ompIsExternalRun(dir, kNameB));
+    for (const char* other : {"c22.raw.jsonl", "mission-1.events.jsonl", "../x.jsonl"}) {
+        s.put(std::string(".external-runs/") + other, "");
+        assert(!ui::ompIsExternalRun(dir, other));
+    }
+}
+
+void test_deleting_a_chat_removes_only_its_own_transcripts() {
+    Sessions s;
+    const std::string dir = s.dir.string();
+    const std::string a = s.put(kNameA), b = s.put(kNameB);
+    using Names = std::vector<std::string>;
+
+    // Its transcript, and the one it used before a turn had to start over.
+    ui::ompSessionLinksClear();
+    ui::ompSessionLinkBind("c1", "one", a);
+    ui::ompSessionLinkBind("c1", "two", b);
+    ui::ompSessionLinkBind("c1", "", b);
+    const ui::OmpSessionLink* both = ui::ompSessionLink("c1");
+    assert(both->sessionId == "two" && both->sessionFile == b && both->previousFiles == Names{a});
+    ui::OmpSessionLink restored;
+    assert(ui::ompSessionLinkFromJson(ui::ompSessionLinkToJson(*both), restored));
+    assert(ui::ompFilesOfDeletedChat(dir, restored, {}) == (Names{kNameA, kNameB}));
+
+    // Another chat still uses it, or branched off it.
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(a), {linkTo(a)}).empty());
+    const std::string child = s.put(
+        "child.jsonl", "{\"type\":\"session\",\"parentSession\":\"" + kNameA + "\"}\n");
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(a), {linkTo(child)}).empty());
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(a), {linkTo(b)}) == Names{kNameA});
+
+    // A headless run keeps its transcript; only the marker goes.
+    ui::OmpSessionLink adopted = linkTo(a);
+    adopted.external = true;
+    assert(ui::ompFilesOfDeletedChat(dir, adopted, {}) == Names{".external-runs/" + kNameA});
+    s.put(".external-runs/" + kNameB, "");
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(b), {}) == Names{".external-runs/" + kNameB});
+
+    // Own-key transcripts live one folder down; anything outside the store is never touched.
+    const std::string byok = s.put("byok-0a1b/" + kNameA);
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(byok), {}) == Names{"byok-0a1b/" + kNameA});
+    const std::string foreign = s.put("elsewhere/" + kNameA);
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo(foreign), {}).empty());
+    assert(ui::ompFilesOfDeletedChat(dir, linkTo((s.dir / "c1.json").string()), {}).empty());
+    ui::ompSessionLinksClear();
+}
+
+void test_names_read_back_for_removal_are_checked() {
+    assert(ui::ompRemovableName(kNameA));
+    assert(ui::ompRemovableName("byok-0a1b/" + kNameA));
+    assert(ui::ompRemovableName(".external-runs/" + kNameA));
+    for (const std::string& bad : {std::string(), std::string("c1.json"), "../" + kNameA,
+                                   "byok-/../" + kNameA, "byok-..\\x/" + kNameA, "other/" + kNameA,
+                                   std::string("index.json"), std::string("c1.raw.jsonl")})
+        assert(!ui::ompRemovableName(bad));
+}
+
+void test_visible_user_text_drops_the_blocks_added_for_the_model() {
+    const std::string prefs = "\n\nTURN PREFERENCES (apply to this message; they replace any "
+                              "earlier turn preferences and override role-card defaults)\n"
+                              "Work style: answer_only.";
+    const std::string resumed = "\n\nRESUMED CONVERSATION\n- The engine restarted since this "
+                                "conversation's previous turn.";
+    const std::string picked = "\n\nPICKED CONTEXT \xe2\x80\x94 the user attached 1 model item(s)\n"
+                               "1. face";
+    const std::string tail = "\n\nThis turn has a hard 10 min budget; save deliverables."
+                             "\n\nEARLIER NOTES IN THIS PROJECT (newest first)\n- 2026-01-01 x";
+    const std::string user = "make a bracket\n\nwith two holes";
+    assert(ui::ompVisibleUserText(user) == user);
+    assert(ui::ompVisibleUserText(user + prefs) == user);
+    assert(ui::ompVisibleUserText(user + resumed + picked + prefs + tail) == user);
+    // What the user pasted stays, even when it looks like one of the blocks.
+    const std::string pasted = "why does this show up?" + resumed + prefs + "\n\nfix it";
+    assert(ui::ompVisibleUserText(pasted + prefs) == pasted);
+}
+
 }  // namespace
 
 int main() {
@@ -241,6 +350,10 @@ int main() {
     test_persist_adds_only_the_omp_key();
     test_legacy_link_migrates_without_rewriting_history();
     test_registry_rekey_erase_and_ensure();
+    test_only_marked_transcripts_are_external_runs();
+    test_deleting_a_chat_removes_only_its_own_transcripts();
+    test_names_read_back_for_removal_are_checked();
+    test_visible_user_text_drops_the_blocks_added_for_the_model();
     std::printf("test_omp_session_actions: all tests passed\n");
     return 0;
 }

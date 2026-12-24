@@ -3556,6 +3556,28 @@ def _rpc_event_emitter(event_context: Mapping[str, Any], emit: Callable) -> Call
     return raw_emit
 
 
+def _marks_external_run(sessions_dir: str, emit: Callable) -> Callable:
+    """``emit``, plus a marker beside the transcript of a run the desktop chat did not start.
+
+    The app turns a marked transcript into a chat at its next start. It ignores an unmarked one:
+    its own turns write the same kind of file, and one without a chat belonged to a deleted chat.
+    Readers: ``ompIsExternalRun`` in ``host/src/ui/omp_session_actions.cpp``.
+    """
+    def marked(data: Any) -> None:
+        if data.get("kind") == "agent.session":
+            name = Path(str(data.get("omp_session_file") or "")).name
+            if name:
+                marker = Path(sessions_dir) / ".external-runs" / name
+                try:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.touch()
+                except OSError as exc:
+                    _LOG.warning("this run will not be listed in the app: %s", exc)
+        emit(data)
+
+    return marked
+
+
 def _admin_compaction(
     compact: Any, launch_params: dict[str, Any], raw_emit: Callable[[Any], None]
 ) -> dict:
@@ -3823,7 +3845,8 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
             f"agent_admin_turn: prompt assembly failed: {type(exc).__name__}: {exc}"
         )
 
-    # A restart notice is justified only by two known, different daemon generations.
+    # A restart notice is justified only by two known, different daemon generations. The app
+    # strips these blocks from a prompt it shows (ompVisibleUserText in omp_session_actions.cpp).
     editor_block = "\n\n".join(block for block in (
         _RESUMED_CONVERSATION_NOTE if generation_changed else "",
         _picked_context_text(raw_params),
@@ -3916,7 +3939,9 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
         host_params["interactive_questions"] = True
     if budget_s is not None:
         host_params["timeout"] = budget_s
-    raw_emit = _rpc_event_emitter(event_context, _emit)
+    turn_emit = (_emit if not sessions_dir or raw_params.get("interactive_questions") is True
+                 else _marks_external_run(sessions_dir, _emit))
+    raw_emit = _rpc_event_emitter(event_context, turn_emit)
 
     turn_env = bind_roots(project_root, save_dir)
     try:

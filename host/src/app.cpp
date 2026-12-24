@@ -6283,12 +6283,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #else
               const std::string file = data.value("omp_session_file", std::string());
               if (!file.empty()) {
-                ui::OmpSessionLink &link = ui::ompSessionLinkEnsure(runConvId);
-                if (link.sessionFile != file) {
-                  link.sessionFile = file;
-                  const std::string sid = data.value("omp_session_id", std::string());
-                  if (!sid.empty())
-                    link.sessionId = sid;
+                const ui::OmpSessionLink *link = ui::ompSessionLink(runConvId);
+                if (!link || link->sessionFile != file) {
+                  ui::ompSessionLinkBind(runConvId, data.value("omp_session_id", std::string()),
+                                         file);
                   ui::persistChatHistory(st);
                 }
               }
@@ -6488,11 +6486,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #else
         if (const std::string file = jstr(job.compactionTurn, "omp_session_file");
             !file.empty()) {
-          auto& link = ui::ompSessionLinkEnsure(runConvId);
-          link.sessionFile = file;
-          const std::string sessionId = jstr(job.compactionTurn, "omp_session_id");
-          if (!sessionId.empty()) link.sessionId = sessionId;
-          link.runtimeLive = true;
+          ui::ompSessionLinkBind(runConvId, jstr(job.compactionTurn, "omp_session_id"), file)
+              .runtimeLive = true;
         }
 #endif
         if (job.compactionTurn.contains("omp_runtime_live") &&

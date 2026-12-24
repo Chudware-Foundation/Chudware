@@ -114,6 +114,16 @@ bool atomicWriteFileDurable(const std::string& path, const std::string& data) {
 #include "chat_persistence.h"
 #endif
 namespace ui {
+// First message of a chat adopted from a headless run (adoptOmpSessionJsonl).
+static constexpr char kAdoptedRunNote[] =
+    "Adopted from an external agent session; tool activity lives in the session file";
+
+// JSON for the chat store. Tool output is not always valid UTF-8 and dump() throws on that,
+// which used to stop every later save, deletions included.
+static std::string chatJsonBytes(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 #ifndef __EMSCRIPTEN__
 static chat_persistence::Writer& chatWriter() {
     static chat_persistence::Writer writer;
@@ -213,6 +223,11 @@ static std::string chatRawLogPath(const std::string& id) {
 // never landed, a file that failed to parse, another instance's session) is user data we
 // cannot vouch for and MUST keep. Recovery beats pruning: when in doubt, keep the file.
 static std::set<std::string> s_pruneableSessionStems;
+
+// What deleted chats still have on disk, kept in index.json until it is gone: ids whose own files
+// must not be recovered as orphans, and names of agent transcripts (ompFilesOfDeletedChat). A
+// removal can fail or be undone while the agent runtime still holds the file.
+static std::set<std::string> s_deletedChats, s_deletedAgentFiles;
 
 static std::string promptDraftKey(AppState& st) {
     std::string key = st.chatDocKey.empty() ? convDocKey(st) : st.chatDocKey;
@@ -326,7 +341,7 @@ static nlohmann::json& residentPromptDrafts() {
 static void persistPromptDrafts(AppState& st) {
     chat_persistence::Snapshot snapshot;
     snapshot.serialized[promptDraftsPath()] = [drafts = residentPromptDrafts()] {
-        return std::make_shared<const std::string>(drafts.dump());
+        return std::make_shared<const std::string>(chatJsonBytes(drafts));
     };
     chatWriter().submit(std::move(snapshot));
     reportChatSaveFailure(st);
@@ -767,6 +782,13 @@ static std::string collapseWhitespace(const std::string& in) {
     return out;
 }
 
+// At most `maxBytes` of `s`, never ending inside a UTF-8 sequence.
+static std::string utf8Prefix(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    while (maxBytes > 0 && ((unsigned char)s[maxBytes] & 0xC0) == 0x80) --maxBytes;
+    return s.substr(0, maxBytes);
+}
+
 // Cut to at most `maxChars` code points, preferring the last word boundary past the halfway
 // mark, and mark the cut with an ellipsis. Never splits a UTF-8 sequence.
 static std::string clipTitle(const std::string& s, size_t maxChars) {
@@ -1074,10 +1096,15 @@ struct RawArchiveFile {
 };
 
 // Writer-thread-only handles: bounded across many opened/deleted sessions.
+static std::map<std::string, std::unique_ptr<RawArchiveFile>>& chatRawFiles() {
+    thread_local std::map<std::string, std::unique_ptr<RawArchiveFile>> files;
+    return files;
+}
+
 static void writeChatRawRecord(const std::string& path, const std::string& conversationId,
                                 const std::string& kind, const std::string& payloadKey,
                                 const nlohmann::json& payload, double ts) {
-    thread_local std::map<std::string, std::unique_ptr<RawArchiveFile>> files;
+    auto& files = chatRawFiles();
     thread_local uint64_t use = 0;
     auto it = files.find(path);
     if (it == files.end()) {
@@ -1108,8 +1135,8 @@ static void writeChatRawRecord(const std::string& path, const std::string& conve
                                   {"conversation_id", conversationId}, {"created_ts", ts}}).dump();
         encoded.push_back('\n');
     }
-    encoded += nlohmann::json({{"ts", ts}, {"seq", state.nextSeq}, {"kind", kind},
-                               {payloadKey, payload}}).dump();
+    encoded += chatJsonBytes({{"ts", ts}, {"seq", state.nextSeq}, {"kind", kind},
+                              {payloadKey, payload}});
     encoded.push_back('\n');
     const bool ok = std::fwrite(encoded.data(), 1, encoded.size(), state.file) == encoded.size() &&
                     std::fflush(state.file) == 0;
@@ -1386,7 +1413,7 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
             if (!m.errorHuman.empty()) entry["eh"] = m.errorHuman;
             if (!m.errorFull.empty())
                 entry["ef"] = m.errorFull.size() > 8000u
-                                  ? m.errorFull.substr(0, 7999) + "\xe2\x80\xa6"
+                                  ? utf8Prefix(m.errorFull, 7999) + "\xe2\x80\xa6"
                                   : m.errorFull;
             if (m.planState.present) entry["plan_state"] = planStateToJson(m.planState);
             // ask_user question batches: what was asked and how it was resolved.
@@ -1437,7 +1464,7 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
                     // Tool fields are bounded at ingest; keep their caption/artifact trailers
                     // intact so restored evidence stays on its originating timeline row.
                     if (a.rowKind != 3 && det.size() > cap)
-                        det = det.substr(0, cap - 1) + "\xe2\x80\xa6";
+                        det = utf8Prefix(det, cap - 1) + "\xe2\x80\xa6";
                     if (!det.empty()) row["detail"] = det;
                     if (a.eventTs > 0.0) row["ts"] = a.eventTs;
                     if (!a.parentId.empty()) row["parent"] = a.parentId;
@@ -1525,6 +1552,8 @@ static void snapshotChatHistory(AppState& st, bool full) {
     snapshot.imagesDirectory = chatAgentImagesDir();
     snapshot.indexPath = chatSessionsIndexPath();
     snapshot.owned = s_pruneableSessionStems;
+    snapshot.removeFiles = s_deletedAgentFiles;
+    snapshot.closeRaw = [](const std::string& path) { chatRawFiles().erase(path); };
 #else
     namespace fs = std::filesystem;
     std::error_code dirEc;
@@ -1652,7 +1681,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
                     bool first = true;
                     for (const auto& row : rows) {
                         if (!row->bytes)
-                            row->bytes = std::make_shared<const std::string>(serializeChatMessage(row->source).dump());
+                            row->bytes = std::make_shared<const std::string>(chatJsonBytes(serializeChatMessage(row->source)));
                         if (!first) wire += ',';
                         first = false;
                         wire += *row->bytes;
@@ -1660,14 +1689,14 @@ static void snapshotChatHistory(AppState& st, bool full) {
                     wire += ']';
                     return wire;
                 };
-                std::string wire = metadata.dump();
+                std::string wire = chatJsonBytes(metadata);
                 wire.pop_back();
                 wire += ",\"msgs\":" + array(messages);
                 if (!dag->bytes) {
                     const auto value = dag->encode();
                     dag->bytes = std::make_shared<const std::string>(
                         value.is_object() && value.contains("nodes") && !value["nodes"].empty()
-                            ? value.dump() : std::string());
+                            ? chatJsonBytes(value) : std::string());
                 }
                 if (!dag->bytes->empty()) wire += ",\"agent_dag\":" + *dag->bytes;
                 wire += '}';
@@ -1710,8 +1739,10 @@ static void snapshotChatHistory(AppState& st, bool full) {
                             {"order", order},
                             {"session_seq", s_sessionSeq}};
 #ifndef __EMSCRIPTEN__
+    if (!s_deletedChats.empty()) index["deleted"] = s_deletedChats;
+    if (!s_deletedAgentFiles.empty()) index["deleted_agent_files"] = s_deletedAgentFiles;
     snapshot.serialized[snapshot.indexPath] = [index = std::move(index)] {
-        return std::make_shared<const std::string>(index.dump());
+        return std::make_shared<const std::string>(chatJsonBytes(index));
     };
     for (auto it = s_pruneableSessionStems.begin(); it != s_pruneableSessionStems.end();) {
         if (!snapshot.keep.count(*it)) it = s_pruneableSessionStems.erase(it);
@@ -1866,10 +1897,14 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
         bool interruptedCompaction = false;
         auto parseMsgs = [&](const nlohmann::json& arr) {
         std::vector<ChatMsg> out;
+        bool adopted = false;
         for (const auto& m : arr) {
             ChatMsg cm;
             cm.fromUser = m.value("u", false);
             cm.text = m.value("t", std::string());
+            if (out.empty()) adopted = !cm.fromUser && cm.text == kAdoptedRunNote;
+            // Older builds replayed the worker's notes for the model as the user's own words.
+            if (adopted && cm.fromUser) cm.text = ompVisibleUserText(cm.text);
             cm.errKind = m.value("e", 0);
             cm.compactionRun = !cm.fromUser && m.value("compact", false);
             if (!cm.fromUser) cm.model = m.value("m", std::string());
@@ -1903,6 +1938,8 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
                         usageFromLegacyRow(cm, a.stage, row.value("detail", std::string()));
                         continue;
                     }
+                    // Rebuilt from "artifacts" below; keeping it added one more row every load.
+                    if (a.stage == "artifacts" && m.contains("artifacts")) continue;
                     a.title = row.value("title", std::string());
                     a.status = row.value("status", std::string());
                     a.reason = row.value("reason", std::string());
@@ -2026,6 +2063,10 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
         // registry only for sessions that are actually kept.
         ompLinkRestore(c.id, jc);
 #ifndef __EMSCRIPTEN__
+        // Chats adopted by older builds carry only the note: their transcript is not ours to delete.
+        if (ompSessionLink(c.id) && !c.msgs.empty() && !c.msgs[0].fromUser &&
+            c.msgs[0].text == kAdoptedRunNote)
+            ompSessionLinkEnsure(c.id).external = true;
         // Legacy project-scope recovery — ONCE, at load time, in priority order:
         //   1) the Omp session JSONL's own `cwd` (exactly where that run worked), then
         //   2) the old artifact heuristic against the CURRENT project root (a session that
@@ -2054,7 +2095,9 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
 // A mission launched WITHOUT the GUI (services/worker_main.py agent_admin_turn with
 // sessions_dir=<Documents>/Chudware/Sessions) writes only Omp's own
 // "<timestamp>_<uuid>.jsonl" into that folder — no <id>.json transcript at all, so the
-// orphan sweep above never saw it and the run was unreachable from the Sessions list.
+// orphan sweep above never saw it and the run was unreachable from the Sessions list. The
+// worker marks such a transcript (ompIsExternalRun); the app's own turns write the same kind
+// of file, and an unmarked one that no chat links to belonged to a deleted chat.
 // Replay its VISIBLE transcript into a real conversation instead, linked to the session
 // file so the GUI can resume it (omp_session_file).
 //
@@ -2111,7 +2154,7 @@ static bool adoptOmpSessionJsonl(AppState& st, const std::filesystem::path& file
         ChatMsg cm;
         cm.fromUser = (role == "user");
         if (!cm.fromUser) cm.model = m->value("model", std::string());
-        cm.text = std::move(text);
+        cm.text = cm.fromUser ? ompVisibleUserText(text) : std::move(text);
         if (cm.fromUser && firstUserText.empty()) firstUserText = cm.text;
         msgs.push_back(std::move(cm));
     }
@@ -2128,13 +2171,12 @@ static bool adoptOmpSessionJsonl(AppState& st, const std::filesystem::path& file
         size_t b = t.find_first_not_of(" \t\r");
         size_t e = t.find_last_not_of(" \t\r");
         t = (b == std::string::npos) ? std::string() : t.substr(b, e - b + 1);
-        if (t.size() > 60) t.resize(60);
+        t = utf8Prefix(t, 60);
         c.title = t.empty() ? file.stem().string() : t;
     }
     ChatMsg note;
     note.fromUser = false;
-    note.text = "Adopted from an external agent session; tool activity lives in the "
-                "session file";
+    note.text = kAdoptedRunNote;
     c.msgs.reserve(msgs.size() + 1);
     c.msgs.push_back(std::move(note));
     for (ChatMsg& m : msgs) c.msgs.push_back(std::move(m));
@@ -2142,6 +2184,7 @@ static bool adoptOmpSessionJsonl(AppState& st, const std::filesystem::path& file
     OmpSessionLink link;
     link.sessionId = sessionId;
     link.sessionFile = file.string();
+    link.external = true;
     ompSessionLinkSet(c.id, std::move(link));
     st.conversations.push_back(std::move(c));
     return true;
@@ -2240,6 +2283,8 @@ void loadChatHistory(AppState& st) {
     // number counter from the index (and from any "Session N" already on disk).
     s_userTitled.clear();
     s_sessionSeq = 0;
+    s_deletedChats.clear();
+    s_deletedAgentFiles.clear();
     const std::string projectKey = convProjectKey(convProjectDir(st));
     {
         nlohmann::json index = nlohmann::json::object();
@@ -2261,6 +2306,28 @@ void loadChatHistory(AppState& st) {
                     s_activeByProject[it.key()] = it.value().get<std::string>();
                 }
             }
+#ifndef __EMSCRIPTEN__
+            // Finish removals that failed last time. Entries whose files are gone are dropped.
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            for (const auto& jid : index.value("deleted", nlohmann::json::array())) {
+                if (!jid.is_string()) continue;
+                const std::string id = jid.get<std::string>();
+                noteConvIdSeen(st, id);  // a new chat must not take an id still listed here
+                if (!fs::exists(chatSessionFilePath(id), ec) && !fs::exists(chatRawLogPath(id), ec))
+                    continue;
+                s_deletedChats.insert(id);
+                s_pruneableSessionStems.insert(chatSessionFileStem(id));
+                seen.insert(id);
+            }
+            for (const auto& jname : index.value("deleted_agent_files", nlohmann::json::array())) {
+                if (!jname.is_string() || !ompRemovableName(jname.get<std::string>())) continue;
+                const fs::path file = fs::path(chatSessionsDir()) / jname.get<std::string>();
+                if (fs::exists(file, ec) || fs::exists(fs::path(file).replace_extension(), ec))
+                    s_deletedAgentFiles.insert(jname.get<std::string>());
+            }
+            if (!s_deletedChats.empty() || !s_deletedAgentFiles.empty()) markChatHistoryDirty();
+#endif
             bool droppedDup = false;
             for (const auto& jid : index["order"]) {
                 if (!jid.is_string()) continue;
@@ -2365,6 +2432,9 @@ void loadChatHistory(AppState& st) {
             if (name.size() < 7 || name.compare(name.size() - 6, 6, ".jsonl") != 0) continue;
             // Our own per-conversation raw event log lives in this folder too.
             if (name.size() >= 10 && name.compare(name.size() - 10, 10, ".raw.jsonl") == 0)
+                continue;
+            if (!ompIsExternalRun(chatSessionsDir(), name) ||
+                s_deletedAgentFiles.count(ompExternalRunMarker(name)))
                 continue;
             const std::uintmax_t bytes = de.file_size(ec);
             if (ec || bytes == 0 || bytes > kMaxJsonlBytes) { ec.clear(); continue; }
@@ -2984,15 +3054,30 @@ void closeConversation(AppState& st, int idx) {
 #endif
     }
     // Hard delete disposes the Omp runtime too (idempotent, best-effort) and drops the
-    // link — unlike archive and unlike "Close runtime", which both keep it. The persisted
-    // Omp session file is the service's own store; deleting a Chudware conversation
-    // never reaches into it.
+    // link and the transcript — unlike archive and unlike "Close runtime", which both keep
+    // them. A transcript left here would be an unlinked file holding the user's messages.
     {
         const std::string closedId = st.conversations[idx].id;
         const OmpSessionLink* link = ompSessionLink(closedId);
-        if (link && link->runtimeLive && ompSessionServiceAvailable())
+#ifndef __EMSCRIPTEN__
+        s_deletedChats.insert(closedId);
+        if (link) {
+            std::vector<OmpSessionLink> others;
+            for (const auto& c : st.conversations)
+                if (const OmpSessionLink* other = c.id == closedId ? nullptr : ompSessionLink(c.id))
+                    others.push_back(*other);
+            for (auto& name : ompFilesOfDeletedChat(chatSessionsDir(), *link, others))
+                s_deletedAgentFiles.insert(std::move(name));
+        }
+        // runtimeLive only knows this process: after an app restart the engine can still hold the
+        // session of a lost run. Closing can write the transcript once more, so remove it again.
+        const bool closeRuntime = link && !link->empty();
+#else
+        const bool closeRuntime = link && link->runtimeLive;
+#endif
+        if (closeRuntime && ompSessionServiceAvailable())
             st.rpc.call(kOmpCloseSessionMethod, ompCloseSessionParams(closedId),
-                        [](const core::RpcResult&) {}, 15000);
+                        [](const core::RpcResult&) { markChatHistoryDirty(); }, 15000);
         ompSessionLinkErase(closedId);
         agentDagForget(closedId);
     }

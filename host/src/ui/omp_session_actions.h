@@ -30,11 +30,18 @@ struct OmpSessionLink {
     std::string sessionId;    // desktop runtime id; web opaque cell session handle
     std::string sessionFile;  // desktop-only runtime resume file (never sent by web)
     std::string health;       // historical metadata retained during migration, not a live verdict
+    // Transcripts this conversation used before sessionFile: a turn that could not resume starts a
+    // new one. Kept so that deleting the conversation removes every file it owns.
+    std::vector<std::string> previousFiles;
+    // The conversation was adopted from a run the app did not start; its transcript is not ours
+    // to delete.
+    bool external = false;
     bool runtimeLive = false; // process-local; not serialized
     bool empty() const { return sessionId.empty() && sessionFile.empty() && health.empty(); }
 };
 
-// Serialize the persisted fields ({"session_id","session_file","health"}; empty fields
+// Serialize the persisted fields ({"session_id","session_file","health","previous_files",
+// "external"}; empty fields
 // omitted). Returns a JSON null for an empty link so callers can skip the key entirely.
 nlohmann::json ompSessionLinkToJson(const OmpSessionLink& link);
 // Parse a persisted link (object under the conversation's "omp" key). Returns false
@@ -47,6 +54,10 @@ const OmpSessionLink* ompSessionLink(const std::string& convId);
 OmpSessionLink&       ompSessionLinkEnsure(const std::string& convId);
 void ompSessionLinkSet(const std::string& convId, OmpSessionLink link);
 void ompSessionLinkErase(const std::string& convId);
+// The runtime reported the transcript this conversation now writes to. A different earlier one is
+// remembered in previousFiles. An empty sessionId keeps the known one.
+OmpSessionLink& ompSessionLinkBind(const std::string& convId, const std::string& sessionId,
+                                   const std::string& sessionFile);
 // persistChatHistory re-keys a duplicate session id in place — the link follows the
 // transcript it describes. No-op when oldId has no link; an existing newId link is replaced.
 void ompSessionLinkRekey(const std::string& oldId, const std::string& newId);
@@ -61,6 +72,30 @@ void ompSessionLinksClear();
 //             leaves the registry without an entry.
 void ompLinkPersist(const std::string& convId, nlohmann::json& convObj);
 void ompLinkRestore(const std::string& convId, const nlohmann::json& convObj);
+
+// ---- transcripts in the Sessions folder -------------------------------------------------------
+// The runtime writes "<timestamp>_<uuid>.jsonl" into the Sessions folder for the app's own turns
+// and for headless runs alike. The services worker marks the headless ones with an empty file
+// ".external-runs/<transcript name>" (services/agent/worker_rpc.py). Only a marked transcript may
+// become a chat; an unmarked one is the app's own, left behind by a deleted chat or a replaced
+// session.
+std::string ompExternalRunMarker(const std::string& transcriptName);
+bool ompIsExternalRun(const std::string& sessionsDir, const std::string& transcriptName);
+// `file` relative to `sessionsDir` when it is a runtime transcript directly in it or in one of
+// its "byok-*" folders; empty for anything else. Only such a name may be deleted.
+std::string ompStoreTranscriptName(const std::string& sessionsDir, const std::string& file);
+// Names under `sessionsDir` to remove when the conversation behind `link` is deleted: its own
+// transcripts, but never one that `others` still use or that a headless run wrote. For the latter
+// only the marker goes, so the run does not come back as a chat.
+std::vector<std::string> ompFilesOfDeletedChat(const std::string& sessionsDir,
+                                               const OmpSessionLink& link,
+                                               const std::vector<OmpSessionLink>& others);
+// Whether a name read back from the index is one ompFilesOfDeletedChat could have produced.
+bool ompRemovableName(const std::string& name);
+
+// The user's own words out of a prompt recorded in a transcript: the services worker appends its
+// notes for the model behind them (worker_rpc.py: editor_block).
+std::string ompVisibleUserText(const std::string& prompt);
 
 // ---- request params ---------------------------------------------------------------------------
 nlohmann::json ompExportSessionParams(const std::string& sessionId,

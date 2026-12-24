@@ -281,6 +281,7 @@
       "test_agent_job_routing",
       "test_agent_text",
       "test_ask_answers",
+      "test_chat_deletion",
       "test_chat_message_snapshot",
       "test_context_estimate",
       "test_context_ref",

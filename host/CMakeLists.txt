@@ -849,6 +849,15 @@ set_target_properties(test_output_speed PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_output_speed COMMAND test_output_speed)
 
+# A deleted chat must be gone from disk, or it comes back at the next start.
+add_executable(test_chat_deletion tests/test_chat_deletion.cpp)
+target_include_directories(test_chat_deletion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+find_package(Threads REQUIRED)
+target_link_libraries(test_chat_deletion PRIVATE Threads::Threads)
+set_target_properties(test_chat_deletion PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_chat_deletion COMMAND test_chat_deletion)
+
 # PM field validation, readiness, serialization and unit transitions use the shared
 # field implementation without desktop lifecycle/rendering dependencies.
 add_executable(test_property_manager

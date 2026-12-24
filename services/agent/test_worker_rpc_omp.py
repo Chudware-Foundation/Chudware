@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import json
 
 import os
+import re
 import threading
 
 import pytest
@@ -581,6 +583,53 @@ def test_generation_seed_survives_worker_restart(online_lane, monkeypatch):
     assert worker_rpc._daemon_generation_changed(
         {"pid": 11, "start_id": "old"}, {"pid": 11, "start_id": "new"})
     assert not worker_rpc._daemon_generation_changed(None, {"pid": 12, "start_id": "new"})
+
+
+@pytest.mark.parametrize("from_app", [False, True])
+def test_only_a_headless_run_is_marked_for_adoption(online_lane, monkeypatch, from_app):
+    """The app lists a marked transcript as a chat; its own turns must never be marked."""
+    name = "2026-01-02T03-04-05-678Z_01a2a4cf-7e2b-724f-823e-93c911353ef3.jsonl"
+    sessions = online_lane.workspace / "Sessions"
+    run_turn = online_lane.host.run_turn
+
+    def bound_turn(params, emit, *args, **kwargs):
+        emit({"type": "session_bound", "sessionId": "omp-1", "sessionFile": str(sessions / name)})
+        return run_turn(params, emit, *args, **kwargs)
+
+    monkeypatch.setattr(online_lane.host, "run_turn", bound_turn)
+    events: list[dict] = []
+    extra = {"interactive_questions": True} if from_app else {}
+    result = worker_rpc._agent_admin_turn(
+        _params(online_lane, run_id="run-mark", sessions_dir=str(sessions), **extra), events.append
+    )
+    assert result["ok"], result
+    assert [e["omp_session_file"] for e in events if e["kind"] == "agent.session"] == [
+        str(sessions / name)]
+    assert (sessions / ".external-runs" / name).is_file() is not from_app
+
+
+def test_app_can_strip_every_block_appended_to_a_prompt(online_lane, monkeypatch):
+    """omp_session_actions.cpp removes these blocks from an adopted run's prompt by their first
+    words, back from TURN PREFERENCES; a reworded or reordered block would reach the user."""
+    source = (Path(worker_rpc.__file__).parents[2] / "host/src/ui/omp_session_actions.cpp").read_text(
+        encoding="utf-8")
+    heads = {name: text.replace("\\n", "\n") for name, text in re.findall(
+        r'constexpr char (k(?:ResumedConversation|PickedContext|TurnPreferences))\[\] = "([^"]*)";',
+        source)}
+    monkeypatch.setattr(worker_rpc, "_picked_context_text", lambda params: (
+        worker_rpc._picked_context_block([{"kind": "feature", "id": "f1"}], lambda method, args: {})))
+    worker_rpc._remember_daemon_generation("conversation-1", "", {"pid": 11, "start_id": "old"})
+    monkeypatch.setattr(worker_rpc, "_daemon_generation", lambda: {"pid": 12, "start_id": "new"})
+    result = worker_rpc._agent_admin_turn(
+        _params(online_lane, run_id="run-blocks", timeout=600,
+                omp_session_file="/sessions/conversation-1.jsonl"), lambda _event: None)
+    assert result["ok"], result
+    blocks = online_lane.host.turns[0]["request"].split("\n\n")
+    assert blocks[0] == "Do the work"
+    assert [block.startswith(heads[name]) for block, name in zip(
+        blocks[1:], ("kResumedConversation", "kPickedContext", "kTurnPreferences"))] == [True] * 3
+    # Only the budget line, and earlier notes, may follow the preferences.
+    assert len(blocks) == 5 and blocks[4].startswith("This turn has a hard ")
 
 
 def test_unknown_daemon_generation_never_claims_a_restart(online_lane):

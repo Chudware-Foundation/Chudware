@@ -5,6 +5,10 @@
 #include "core/jobs.h"
 #endif
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
 #include <unordered_map>
 #include <utility>
 
@@ -31,6 +35,36 @@ std::string jsonStr2(const nlohmann::json& o, const char* a, const char* b) {
 }
 
 
+// "<timestamp>_<uuid>.jsonl". Chudware's own logs in the same folder (<id>.raw.jsonl,
+// <session>.events.jsonl) do not match.
+bool isTranscriptName(const std::string& name) {
+    static constexpr size_t kUuid = 36;
+    static const std::string ext = ".jsonl";
+    if (name.size() < kUuid + ext.size() + 2 ||
+        name.compare(name.size() - ext.size(), ext.size(), ext) != 0 ||
+        name.find_first_of("/\\:") != std::string::npos)
+        return false;
+    const std::string uuid = name.substr(name.size() - ext.size() - kUuid, kUuid);
+    if (name[name.size() - ext.size() - kUuid - 1] != '_') return false;
+    for (size_t i = 0; i < uuid.size(); ++i) {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? uuid[i] != '-' : !std::isxdigit((unsigned char)uuid[i])) return false;
+    }
+    return true;
+}
+
+constexpr char kExternalRunsDir[] = ".external-runs/";
+
+// A branched session names the transcript it came from in its first lines.
+bool transcriptHeadMentions(const std::string& file, const std::string& stem) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return false;
+    std::string head(16u * 1024u, '\0');
+    in.read(head.data(), (std::streamsize)head.size());
+    head.resize((size_t)in.gcount());
+    return head.find(stem) != std::string::npos;
+}
+
 bool okEnvelope(const nlohmann::json& r) {
     return r.is_object() && r.value("ok", false);
 }
@@ -45,6 +79,8 @@ nlohmann::json ompSessionLinkToJson(const OmpSessionLink& link) {
     if (!link.sessionId.empty()) j["session_id"] = link.sessionId;
     if (!link.sessionFile.empty()) j["session_file"] = link.sessionFile;
     if (!link.health.empty()) j["health"] = link.health;
+    if (!link.previousFiles.empty()) j["previous_files"] = link.previousFiles;
+    if (link.external) j["external"] = true;
     return j;
 }
 
@@ -55,6 +91,11 @@ bool ompSessionLinkFromJson(const nlohmann::json& j, OmpSessionLink& out) {
     parsed.sessionFile = jsonStr2(j, "session_file", "sessionFile");
     parsed.health = jsonStr(j, "health");
     if (parsed.empty()) return false;
+    if (const auto it = j.find("previous_files"); it != j.end() && it->is_array())
+        for (const auto& file : *it)
+            if (file.is_string()) parsed.previousFiles.push_back(file.get<std::string>());
+    if (const auto it = j.find("external"); it != j.end() && it->is_boolean())
+        parsed.external = it->get<bool>();
     out = std::move(parsed);
     return true;
 }
@@ -77,6 +118,19 @@ void ompSessionLinkSet(const std::string& convId, OmpSessionLink link) {
     if (!link.sessionId.empty()) bindCellAgentSessionHandle(convId, link.sessionId);
 #endif
     linkRegistry()[convId] = std::move(link);
+}
+
+OmpSessionLink& ompSessionLinkBind(const std::string& convId, const std::string& sessionId,
+                                   const std::string& sessionFile) {
+    OmpSessionLink& link = linkRegistry()[convId];
+    if (link.sessionFile != sessionFile) {
+        auto& previous = link.previousFiles;
+        previous.erase(std::remove(previous.begin(), previous.end(), sessionFile), previous.end());
+        if (!link.sessionFile.empty()) previous.push_back(link.sessionFile);
+        link.sessionFile = sessionFile;
+    }
+    if (!sessionId.empty()) link.sessionId = sessionId;
+    return link;
 }
 
 void ompSessionLinkErase(const std::string& convId) {
@@ -105,6 +159,89 @@ void ompSessionLinksClear() {
     clearCellAgentSessionHandles();
 #endif
     linkRegistry().clear();
+}
+
+std::string ompExternalRunMarker(const std::string& transcriptName) {
+    return isTranscriptName(transcriptName) ? kExternalRunsDir + transcriptName : std::string();
+}
+
+bool ompIsExternalRun(const std::string& sessionsDir, const std::string& transcriptName) {
+    const std::string marker = ompExternalRunMarker(transcriptName);
+    std::error_code ec;
+    return !marker.empty() && std::filesystem::exists(sessionsDir + "/" + marker, ec);
+}
+
+std::string ompStoreTranscriptName(const std::string& sessionsDir, const std::string& file) {
+    namespace fs = std::filesystem;
+    if (sessionsDir.empty() || file.empty()) return {};
+    const fs::path path(file);
+    const std::string name = path.filename().string();
+    if (!isTranscriptName(name)) return {};
+    std::error_code ec;
+    const fs::path parent = path.parent_path();
+    if (fs::equivalent(parent, sessionsDir, ec) && !ec) return name;
+    ec.clear();
+    const std::string tenant = parent.filename().string();
+    if (tenant.rfind("byok-", 0) == 0 && fs::equivalent(parent.parent_path(), sessionsDir, ec) && !ec)
+        return tenant + "/" + name;
+    return {};
+}
+
+bool ompRemovableName(const std::string& name) {
+    const size_t slash = name.find('/');
+    if (slash == std::string::npos) return isTranscriptName(name);
+    const std::string folder = name.substr(0, slash + 1);
+    if (folder != kExternalRunsDir &&
+        (folder.rfind("byok-", 0) != 0 || folder.find_first_of("\\:.") != std::string::npos))
+        return false;
+    return isTranscriptName(name.substr(slash + 1));
+}
+
+std::vector<std::string> ompFilesOfDeletedChat(const std::string& sessionsDir,
+                                               const OmpSessionLink& link,
+                                               const std::vector<OmpSessionLink>& others) {
+    std::vector<std::string> files = link.previousFiles;
+    files.push_back(link.sessionFile);
+    std::vector<std::string> out;
+    for (const std::string& file : files) {
+        const std::string name = ompStoreTranscriptName(sessionsDir, file);
+        if (name.empty()) continue;
+        const std::string base = std::filesystem::path(name).filename().string();
+        if (link.external || ompIsExternalRun(sessionsDir, name)) {
+            out.push_back(ompExternalRunMarker(base));
+            continue;
+        }
+        const std::string stem = std::filesystem::path(name).stem().string();
+        const bool used = std::any_of(others.begin(), others.end(), [&](const OmpSessionLink& o) {
+            if (transcriptHeadMentions(o.sessionFile, stem)) return true;
+            if (ompStoreTranscriptName(sessionsDir, o.sessionFile) == name) return true;
+            return std::any_of(o.previousFiles.begin(), o.previousFiles.end(), [&](const std::string& f) {
+                return ompStoreTranscriptName(sessionsDir, f) == name;
+            });
+        });
+        if (!used) out.push_back(name);
+    }
+    return out;
+}
+
+// First words of the blocks worker_rpc.py appends to a prompt, in its order (editor_block). Every
+// turn carries kTurnPreferences; the turn budget and earlier project notes can only follow it.
+// services/agent/test_worker_rpc_omp.py reads these constants and checks them against the blocks.
+static constexpr char kResumedConversation[] = "RESUMED CONVERSATION\n- The engine restarted since";
+static constexpr char kPickedContext[] = "PICKED CONTEXT ";
+static constexpr char kTurnPreferences[] = "TURN PREFERENCES (apply to this message";
+
+std::string ompVisibleUserText(const std::string& prompt) {
+    // Cut from the last occurrence backwards, so text the user pasted that merely looks like one
+    // of these blocks stays.
+    size_t cut = prompt.rfind(std::string("\n\n") + kTurnPreferences);
+    if (cut == std::string::npos) return prompt;
+    for (const char* block : {kPickedContext, kResumedConversation}) {
+        const size_t at = prompt.rfind(std::string("\n\n") + block, cut);
+        // These blocks hold no blank line; one in between means the user wrote it.
+        if (at != std::string::npos && prompt.find("\n\n", at + 2) == cut) cut = at;
+    }
+    return prompt.substr(0, cut);
 }
 
 void ompLinkPersist(const std::string& convId, nlohmann::json& convObj) {

@@ -35,6 +35,9 @@ CHUDWARE_STARTUP_TRACE=1 ./host/build-linux/bin/chudware   # startup milestones 
 scripts/run_mission.py --workspace <project> --sessions-dir ~/Documents/Chudware/Sessions --prompt-file p.md   # headless agent turn; --resume
 ```
 
+- The app lists such a run as a chat at its next start: the worker marks its transcript in
+  `<Sessions>/.external-runs/`. Transcripts without that marker are never turned into chats.
+  Deleting a chat deletes its transcript, except one written by a marked run.
 - A green build is not "done": run the runtime smoke the change warrants (scenario harness,
   MCP/hostd call, or a headless `run_mission.py` turn). For UI changes, inspect the actual
   changed surface, not only the existence of a capture.

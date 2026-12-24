@@ -30,6 +30,12 @@ struct Snapshot {
     std::string imagesDirectory;
     std::set<std::string> keep;
     std::set<std::string> owned;
+    // Files under `directory` that belonged to deleted chats (agent transcripts, markers). A
+    // failed removal is not an error: the caller keeps the name and submits it again.
+    std::set<std::string> removeFiles;
+    // Closes the writer thread's own append handle on a raw log: Windows refuses to delete an
+    // open file.
+    std::function<void(const std::string&)> closeRaw;
     bool history = false;
 };
 
@@ -61,6 +67,8 @@ public:
                 pending_.indexPath = std::move(snapshot.indexPath);
                 pending_.keep = std::move(snapshot.keep);
                 pending_.owned.insert(snapshot.owned.begin(), snapshot.owned.end());
+                pending_.removeFiles = std::move(snapshot.removeFiles);
+                pending_.closeRaw = std::move(snapshot.closeRaw);
             } else if (!snapshot.files.empty()) {
                 draftPath_ = snapshot.files.begin()->first;
             } else if (!snapshot.serialized.empty()) {
@@ -106,8 +114,17 @@ public:
     }
 private:
     bool write(Snapshot snapshot, std::string& error) {
-        for (const auto& [path, encode] : snapshot.serialized)
-            snapshot.files[path] = encode();
+        // One transcript that cannot be encoded or written must not hold back the others, the
+        // index or the removal of deleted chats: those came back at the next start.
+        bool allOk = true;
+        for (const auto& [path, encode] : snapshot.serialized) {
+            try {
+                snapshot.files[path] = encode();
+            } catch (const std::exception& e) {
+                error = "[chat] durable save failed: " + path + ": " + e.what();
+                allOk = false;
+            }
+        }
         snapshot.serialized.clear();
         namespace fs = std::filesystem;
         owned_.insert(snapshot.owned.begin(), snapshot.owned.end());
@@ -154,20 +171,27 @@ private:
                 owned_.insert(fs::path(path).stem().string());
             return true;
         };
-        // Never publish an index or prune until every referenced transcript is durable.
+        // Transcripts first, so the index names a new chat only after its file was attempted; the
+        // loader skips an entry without a file.
         for (const auto& [path, bytes] : snapshot.files)
-            if (path != snapshot.indexPath && !save(path, bytes)) return false;
+            if (path != snapshot.indexPath && !save(path, bytes)) allOk = false;
         const auto index = snapshot.files.find(snapshot.indexPath);
-        if (index != snapshot.files.end() && !save(index->first, index->second)) return false;
-        if (!snapshot.history) return true;
+        if (index != snapshot.files.end() && !save(index->first, index->second)) allOk = false;
+        if (!snapshot.history) return allOk;
         for (auto it = owned_.begin(); it != owned_.end();) {
             if (snapshot.keep.count(*it)) { ++it; continue; }
             const std::string base = snapshot.directory + "/" + *it;
             std::error_code ec;
             if (fs::remove(base + ".json", ec)) pruneNeedsSync_.insert(*it);
-            if (ec) { error = "[chat] session removal failed: " + base; return false; }
+            if (ec) {
+                error = "[chat] session removal failed: " + base;
+                allOk = false;
+                ++it;
+                continue;
+            }
             if (fs::remove_all(base + ".subagents", ec)) pruneNeedsSync_.insert(*it);
             ec.clear();
+            if (snapshot.closeRaw) snapshot.closeRaw(base + ".raw.jsonl");
             if (fs::remove(base + ".raw.jsonl", ec)) pruneNeedsSync_.insert(*it);
             ec.clear();
             if (!snapshot.imagesDirectory.empty() && !it->empty())
@@ -181,7 +205,16 @@ private:
             needsDurable_.erase(base + ".json");
             it = owned_.erase(it);
         }
-        return true;
+        for (const auto& name : snapshot.removeFiles) {
+            const fs::path file = fs::path(snapshot.directory) / name;
+            std::error_code ec;
+            fs::remove(file, ec);
+            // Subagent transcripts and spilled results live in a folder named after the file.
+            if (file.extension() == ".jsonl" && !file.stem().empty() &&
+                file.parent_path().filename() != ".external-runs")
+                fs::remove_all(fs::path(file).replace_extension(), ec);
+        }
+        return allOk;
     }
     void run() {
         std::unique_lock<std::mutex> lock(mutex_);
