@@ -7,6 +7,7 @@
 #include "geom/op_history.h"
 #include "geom/self_check.h"
 #include "geom/shell_sections.h"
+#include "geom/widened_outline.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
 
@@ -42,6 +43,7 @@
 #include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <BRepTools_History.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -3766,10 +3768,225 @@ TopoDS_Shape shell_without_small_chamfers(const TopoDS_Shape& whole, double t,
     }
 }
 
+// The body without its shallow recesses: those with a flat floor, closed all round by upright sides
+// no taller than `t`. No boolean is needed, as each only leaves holes in the face it is cut into,
+// around which that face is whole. Recesses in or beside a face of `remove` stay.
+struct FilledRecesses {
+    struct Floor {
+        TopoDS_Face face;
+        gp_Dir out;
+        double deep;
+    };
+    std::vector<Floor> floors;
+    TopoDS_Shape plain;
+    std::vector<TopoDS_Face> remove;  // the faces to open, in `plain`
+};
+
+FilledRecesses fill_shallow_recesses(const TopoDS_Shape& body, double t,
+                                     const std::vector<TopoDS_Face>& remove) {
+    TopTools_IndexedMapOfShape faces, opened, mouths;
+    TopExp::MapShapes(body, TopAbs_FACE, faces);
+    for (const TopoDS_Face& face : remove) opened.Add(face);
+    TopTools_IndexedDataMapOfShapeListOfShape beside;
+    TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, beside);
+    const Handle(IntTools_Context) context = new IntTools_Context;
+    // The way out of the body at a point inside a face.
+    const auto outward = [&](const TopoDS_Shape& face, gp_Pnt& point, gp_Vec& out) {
+        gp_Pnt2d uv;
+        if (BOPTools_AlgoTools3D::PointInFace(TopoDS::Face(face), point, uv, context) != 0)
+            return false;
+        BRepGProp_Face(TopoDS::Face(face)).Normal(uv.X(), uv.Y(), point, out);
+        if (out.Magnitude() < gp::Resolution()) return false;
+        out.Normalize();
+        return true;
+    };
+    // The faces across the edges of `face`, itself left out.
+    const auto neighbours = [&](const TopoDS_Shape& face, const auto& visit) {
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next())
+            for (TopTools_ListIteratorOfListOfShape it(beside.FindFromKey(ex.Current())); it.More();
+                 it.Next())
+                if (!it.Value().IsSame(face)) visit(ex.Current(), it.Value());
+    };
+    const auto all_of_mouth = [&](const TopoDS_Shape& wire, const auto& edges) {
+        for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next())
+            if (!edges.Contains(ex.Current())) return false;
+        return true;
+    };
+
+    FilledRecesses out;
+    TopTools_IndexedMapOfShape gone;
+    std::map<int, int> into;  // from a face inside a mouth to the one around it
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const TopoDS_Face floor = TopoDS::Face(faces(i));
+        gp_Pnt on;
+        gp_Vec up;
+        if (opened.Contains(floor) || BRepAdaptor_Surface(floor, false).GetType() != GeomAbs_Plane ||
+            !outward(floor, on, up))
+            continue;
+        TopTools_IndexedMapOfShape sides, mouth;
+        neighbours(floor, [&](const TopoDS_Shape&, const TopoDS_Shape& side) { sides.Add(side); });
+        double deep = 0;
+        bool fits = !sides.IsEmpty();
+        for (int s = 1; s <= sides.Extent() && fits; ++s) {
+            gp_Pnt point;
+            gp_Vec normal;
+            fits = !opened.Contains(sides(s)) && outward(sides(s), point, normal) &&
+                   std::abs(normal * up) < 1e-6;
+            for (TopExp_Explorer ex(sides(s), TopAbs_VERTEX); ex.More() && fits; ex.Next()) {
+                const double high =
+                    gp_Vec(on, BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()))) * up;
+                if (std::abs(high) < Precision::Confusion()) continue;
+                if (deep == 0) deep = high;
+                fits = std::abs(high - deep) < Precision::Confusion();
+            }
+        }
+        if (!fits || !(deep > 0) || deep > t + Precision::Confusion()) continue;
+        TopTools_IndexedMapOfShape tops;
+        for (int s = 1; s <= sides.Extent(); ++s)
+            neighbours(sides(s), [&](const TopoDS_Shape& edge, const TopoDS_Shape& top) {
+                if (sides.Contains(top) || top.IsSame(floor)) return;
+                tops.Add(top);
+                mouth.Add(edge);
+            });
+        int around = 0;
+        std::vector<int> islands;
+        for (int f = 1; f <= tops.Extent() && fits; ++f) {
+            const TopoDS_Face top = TopoDS::Face(tops(f));
+            gp_Pnt point;
+            gp_Vec normal;
+            fits = !opened.Contains(top) &&
+                   BRepAdaptor_Surface(top, false).GetType() == GeomAbs_Plane &&
+                   outward(top, point, normal) && normal * up > 1 - 1e-9;
+            // Every wire is either all mouth or not at all.
+            for (TopExp_Explorer ex(top, TopAbs_WIRE); ex.More() && fits; ex.Next())
+                for (TopExp_Explorer edge(ex.Current(), TopAbs_EDGE); edge.More(); edge.Next())
+                    fits = fits && (!mouth.Contains(edge.Current()) ||
+                                    all_of_mouth(ex.Current(), mouth));
+            const int index = faces.FindIndex(top);
+            if (all_of_mouth(BRepTools::OuterWire(top), mouth)) islands.push_back(index);
+            else if (around) fits = false;
+            else around = index;
+        }
+        if (!fits || !around) continue;
+        out.floors.push_back({floor, gp_Dir(up), deep});
+        gone.Add(floor);
+        for (int s = 1; s <= sides.Extent(); ++s) gone.Add(sides(s));
+        for (int e = 1; e <= mouth.Extent(); ++e) mouths.Add(mouth(e));
+        for (const int island : islands) into[island] = around;
+        into.emplace(around, around);
+    }
+    if (out.floors.empty()) return out;
+
+    // Each face around a mouth without that hole, but with those of the islands in it.
+    const auto root = [&](int face) {
+        while (into.at(face) != face) face = into.at(face);
+        return face;
+    };
+    const BRep_Builder builder;
+    BRepTools_ReShape filling;
+    std::map<int, TopoDS_Shape> whole;
+    for (const auto& [index, outer] : into) {
+        TopoDS_Shape& face = whole[root(index)];
+        if (face.IsNull()) face = faces(root(index)).EmptyCopied().Oriented(TopAbs_FORWARD);
+        const bool reversed = faces(root(index)).Orientation() == TopAbs_REVERSED;
+        for (TopExp_Explorer ex(faces(index), TopAbs_WIRE); ex.More(); ex.Next())
+            if (!all_of_mouth(ex.Current(), mouths))
+                builder.Add(face, reversed ? ex.Current().Reversed() : ex.Current());
+        if (index != outer) gone.Add(faces(index));
+    }
+    for (const auto& [index, face] : whole)
+        filling.Replace(faces(index), face.Oriented(faces(index).Orientation()));
+    for (int i = 1; i <= gone.Extent(); ++i) filling.Remove(gone(i));
+    out.plain = filling.Apply(body);
+    double filled = 0;
+    for (const FilledRecesses::Floor& floor : out.floors) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(floor.face, props);
+        filled += props.Mass() * floor.deep;
+    }
+    const double before = solid_volume(body);
+    if (!shell_brep_rejection(out.plain).empty() ||
+        std::abs(solid_volume(out.plain) - before - filled) > 1e-6 * std::max(1.0, before))
+        return FilledRecesses();
+    for (const TopoDS_Face& face : remove)
+        out.remove.push_back(TopoDS::Face(filling.Value(face)));
+    return out;
+}
+
+// Under a recess no deeper than the wall, the inside has to follow it. The kernel offsets every
+// side and floor for that and intersects them all, which fails for engraved text and is slow for
+// many recesses. So shell the part with the recesses filled, and leave out of its cavity what lies
+// within a wall of them: their outline, widened by the wall and moved down by it.
+TopoDS_Shape shell_past_shallow_recesses(const TopoDS_Shape& whole, double t,
+                                         const std::vector<TopoDS_Face>& remove) {
+    try {
+        const TopoDS_Shape body = lone_solid(whole);
+        if (body.IsNull()) return TopoDS_Shape();
+        const FilledRecesses filled = fill_shallow_recesses(body, t, remove);
+        if (filled.floors.empty()) return TopoDS_Shape();
+        const bool recording = op_history_recording();
+        std::optional<OpHistoryScope> steps;  // only the last one starts from the body
+        steps.emplace(recording);
+
+        const TopoDS_Shape wall = shell_solid(filled.plain, t, false, filled.remove);
+        if (wall.IsNull()) return TopoDS_Shape();
+        // Letters of one text share a floor plane, and what they widen to overlaps.
+        std::vector<TopoDS_Shape> kept;
+        std::vector<bool> done(filled.floors.size(), false);
+        for (std::size_t i = 0; i < filled.floors.size(); ++i) {
+            if (done[i]) continue;
+            const FilledRecesses::Floor& floor = filled.floors[i];
+            const gp_Pln plane(BRepAdaptor_Surface(floor.face).Plane().Location(), floor.out);
+            std::vector<TopoDS_Face> level;
+            for (std::size_t j = i; j < filled.floors.size(); ++j) {
+                const FilledRecesses::Floor& other = filled.floors[j];
+                if (std::abs(other.deep - floor.deep) > Precision::Confusion() ||
+                    other.out * floor.out < 1 - 1e-12 ||
+                    plane.Distance(BRepAdaptor_Surface(other.face).Plane().Location()) >
+                        Precision::Confusion())
+                    continue;
+                done[j] = true;
+                level.push_back(other.face);
+            }
+            const std::vector<TopoDS_Face> wide = widened_outline(level, t);
+            if (wide.empty()) return TopoDS_Shape();
+            gp_Trsf up;  // to the top of the recess
+            up.SetTranslation(gp_Vec(floor.out) * floor.deep);
+            for (const TopoDS_Face& face : wide)
+                kept.push_back(BRepPrimAPI_MakePrism(
+                    face.Moved(up), gp_Vec(floor.out) * -(floor.deep + t)).Shape());
+        }
+        const TopoDS_Shape cavity = cut(filled.plain, wall);
+        if (cavity.IsNull()) return TopoDS_Shape();
+        const TopoDS_Shape left = cut_many(cavity, kept);
+        if (left.IsNull()) return TopoDS_Shape();
+        const double before = solid_volume(body), hollow = solid_volume(left);
+        const double eps = 1e-6 * std::max(1.0, before);
+        if (!(hollow > eps)) return TopoDS_Shape();
+        steps.reset();
+
+        steps.emplace(recording);
+        const TopoDS_Shape out = cut(body, left);
+        if (out.IsNull() || !shell_brep_rejection(out).empty() ||
+            std::abs(solid_volume(out) - (before - hollow)) > eps)
+            return TopoDS_Shape();
+        const std::vector<Handle(BRepTools_History)> histories = steps->histories();
+        steps.reset();
+        for (const auto& history : histories) op_history_record(history);
+        const TopoDS_Shape only = lone_solid(out);
+        return only.IsNull() ? out : only;
+    } catch (const Standard_Failure&) {
+        return TopoDS_Shape();
+    }
+}
+
+constexpr ShellStrat kPastRecesses{};  // stands for shell_past_shallow_recesses in a ladder
+
 // What to try once the quick strategy failed, in order; null is shell_without_small_chamfers. That
-// goes first when there are several chamfers apart, which the kernel takes minutes over.
+// goes first when there are several chamfers apart, which the kernel takes minutes over. When the
+// quick strategy made a wall, but a `wrong` one, a shallow recess is the likely reason.
 std::vector<const ShellStrat*> slower_strategies(const TopoDS_Shape& body, double t, bool outward,
-                                                 const std::vector<TopoDS_Face>& remove) {
+                                                 const std::vector<TopoDS_Face>& remove, bool wrong) {
     std::vector<const ShellStrat*> out;
     int apart = 0, turning = 0;
     try {
@@ -3783,6 +4000,7 @@ std::vector<const ShellStrat*> slower_strategies(const TopoDS_Shape& body, doubl
     for (const ShellStrat& s : kShellStrats)
         if (&s != &kShellStrats[0] && (turning == 0 || s.join == GeomAbs_Arc)) out.push_back(&s);
     if (apart + turning > 0) out.insert(apart >= 2 ? out.begin() : out.end(), nullptr);
+    if (!outward) out.insert(wrong ? out.begin() : out.end(), &kPastRecesses);
     return out;
 }
 
@@ -3804,13 +4022,15 @@ TopoDS_Shape closed_shell_offset_cut(const TopoDS_Shape& whole, double t, bool o
     const TopoDS_Shape& body = solid.IsNull() ? whole : solid;
     const Standard_Real off = outward ? t : -t;
     std::vector<std::pair<std::string, std::string>> tried;
-    bool mixed = false;
+    bool mixed = false, wrong_wall = false;
     std::vector<const ShellStrat*> ladder = {&kShellStrats[0]};
     for (std::size_t rung = 0; rung < ladder.size() || rung == 1; ++rung) {
         if (rung == 1)
-            for (const ShellStrat* s : slower_strategies(body, t, outward, {})) ladder.push_back(s);
-        if (!ladder[rung]) {
-            const TopoDS_Shape out = shell_without_small_chamfers(body, t, {});
+            for (const ShellStrat* s : slower_strategies(body, t, outward, {}, wrong_wall))
+                ladder.push_back(s);
+        if (!ladder[rung] || ladder[rung] == &kPastRecesses) {
+            const TopoDS_Shape out = ladder[rung] ? shell_past_shallow_recesses(body, t, {})
+                                                  : shell_without_small_chamfers(body, t, {});
             if (!out.IsNull()) return out;
             continue;
         }
@@ -3847,7 +4067,10 @@ TopoDS_Shape closed_shell_offset_cut(const TopoDS_Shape& whole, double t, bool o
                 continue;
             }
             std::string why = shell_brep_rejection(wall);
-            if (why.empty()) why = wall_rejection(mk, offset_solid, body, t, outward, {});
+            if (why.empty()) {
+                why = wall_rejection(mk, offset_solid, body, t, outward, {});
+                wrong_wall = !why.empty();
+            }
             if (!why.empty()) { tried.emplace_back(label, why); continue; }
             return wall;
         } catch (const Standard_Failure& f) {
@@ -3986,10 +4209,11 @@ TopoDS_Shape shell_solid(const TopoDS_Shape& body, double t, bool outward,
     std::vector<const ShellStrat*> ladder = {&kShellStrats[0]};
     for (std::size_t rung = 0; rung < ladder.size() || rung == 1; ++rung) {
         if (rung == 1)
-            for (const ShellStrat* s : slower_strategies(body, t, outward, remove))
+            for (const ShellStrat* s : slower_strategies(body, t, outward, remove, wrong_wall))
                 ladder.push_back(s);
-        if (!ladder[rung]) {
-            const TopoDS_Shape out = shell_without_small_chamfers(body, t, remove);
+        if (!ladder[rung] || ladder[rung] == &kPastRecesses) {
+            const TopoDS_Shape out = ladder[rung] ? shell_past_shallow_recesses(body, t, remove)
+                                                  : shell_without_small_chamfers(body, t, remove);
             if (!out.IsNull()) return out;
             continue;
         }

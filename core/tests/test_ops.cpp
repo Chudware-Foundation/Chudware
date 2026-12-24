@@ -139,6 +139,8 @@ extern char** environ;
 #include "geom/features.h"
 #include "geom/thread.h"
 #include "geom/tessellate.h"
+#include "geom/text.h"
+#include "geom/widened_outline.h"
 #include "util/process_isolation.h"
 #include "util/platform_paths.h"
 #include "util/thread_pool.h"
@@ -3908,106 +3910,6 @@ TEST_CASE("a fillet is validated on the faces it changes, not on an old fold els
 #include <Standard_Failure.hxx>
 #include <csignal>
 
-TEST_CASE("an inward shell keeps the full wall under a recess no deeper than itself") {
-    const double kPi = std::acos(-1.0), L = 100, W = 70, H = 30, t = 2;
-    const auto volume = [](const TopoDS_Shape& s) {
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(s, props);
-        return props.Mass();
-    };
-    const auto bottom = [](const TopoDS_Shape& s) {
-        std::vector<TopoDS_Face> out;
-        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-            Bnd_Box box;
-            BRepBndLib::Add(ex.Current(), box);
-            if (box.CornerMax().Z() < 0.01) out.push_back(TopoDS::Face(ex.Current()));
-        }
-        return out;
-    };
-    const auto solid = [](const TopoDS_Shape& s) {
-        return TopExp_Explorer(s, TopAbs_SOLID).Current();
-    };
-    const TopoDS_Shape box = BRepPrimAPI_MakeBox(L, W, H).Shape();
-    // The box without its cavity, which is `around` smaller for each mm a recess is deep.
-    const auto check = [&](const TopoDS_Shape& body, double deep, double around) {
-        for (const bool sealed : {false, true}) {
-            CAPTURE(deep);
-            CAPTURE(sealed);
-            std::string why;
-            const TopoDS_Shape wall = geom::shell_solid(
-                body, t, false, sealed ? std::vector<TopoDS_Face>() : bottom(body), &why);
-            REQUIRE_MESSAGE(!wall.IsNull(), why);
-            CHECK(BRepCheck_Analyzer(wall).IsValid());
-            const double cavity = (L - 2 * t) * (W - 2 * t) * (H - (sealed ? 2 : 1) * t);
-            CHECK(volume(wall) ==
-                  doctest::Approx(volume(body) - cavity + around * deep).epsilon(1e-9));
-        }
-    };
-
-    // The kernel's quick offset of the top runs straight on under the recess and calls that valid.
-    const auto recess = [&](double deep) {
-        return BRepPrimAPI_MakeBox(gp_Pnt(40, 25, H - deep), 20, 20, deep + 5).Shape();
-    };
-    for (const double deep : {1.0, 1.5, 2.0}) {
-        check(solid(geom::cut(box, recess(deep))), deep, 24 * 24);
-        const TopoDS_Shape round =
-            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 35, H - deep), gp::DZ()), 10, 10).Shape();
-        // Left in the compound that the cut returns, as a document does.
-        check(geom::cut(box, round), deep, kPi * 12 * 12);
-    }
-
-    // Deeper than the wall the quick offset is right, with rounded inside corners.
-    {
-        const double deep = 2.5, step = deep - t;
-        const TopoDS_Shape body = solid(geom::cut(box, recess(deep)));
-        const TopoDS_Shape wall = geom::shell_solid(body, t, false, bottom(body));
-        REQUIRE_FALSE(wall.IsNull());
-        const double grown = 20 * 20 * deep + 4 * 20 * (t * step + kPi * t * t / 4) +
-                             kPi * t * t * step + 2 * kPi * t * t * t / 3;
-        CHECK(volume(wall) == doctest::Approx(volume(body) - 96 * 66 * 28 + grown).epsilon(1e-9));
-    }
-
-    // The same with the mouth of the recess chamfered, where the kernel's other strategies crash or
-    // take far too long, and with chamfered holes beside it.
-    for (const int holes : {0, 2}) {
-        CAPTURE(holes);
-        TopoDS_Shape body = solid(geom::cut(box, recess(t)));
-        for (int i = 0; i < holes; ++i)
-            body = solid(geom::cut(body, BRepPrimAPI_MakeCylinder(
-                gp_Ax2(gp_Pnt(15 + 15 * i, 12, -5), gp::DZ()), 3, 40).Shape()));
-        BRepFilletAPI_MakeChamfer mk(body);
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(body, TopAbs_EDGE, edges);
-        for (int e = 1; e <= edges.Extent(); ++e) {
-            Bnd_Box at;
-            BRepBndLib::Add(edges(e), at);
-            if (at.CornerMin().Z() > H - 0.01 && at.CornerMin().X() > 1 && at.CornerMax().X() < L - 1)
-                mk.Add(0.5, TopoDS::Edge(edges(e)));
-        }
-        mk.Build();
-        const TopoDS_Shape part = solid(mk.Shape());
-        CHECK(volume(body) - volume(part) > 1);
-        for (const bool sealed : {false, true}) {
-            CAPTURE(sealed);
-            std::string why;
-            const TopoDS_Shape wall = geom::shell_solid(
-                part, t, false, sealed ? std::vector<TopoDS_Face>() : bottom(part), &why);
-            REQUIRE_MESSAGE(!wall.IsNull(), why);
-            CHECK(BRepCheck_Analyzer(wall).IsValid());
-            const double high = H - (sealed ? 2 : 1) * t;
-            CHECK(volume(wall) == doctest::Approx(
-                volume(part) - (96 * 66 - holes * kPi * 5 * 5) * high + 24 * 24 * t).epsilon(1e-9));
-        }
-    }
-
-    // Outward, a sealed wall in a hole too narrow for it comes out inside out, and valid.
-    const TopoDS_Shape narrow = solid(geom::cut(box, BRepPrimAPI_MakeCylinder(
-        gp_Ax2(gp_Pnt(50, 35, -5), gp::DZ()), 1.5, 40).Shape()));
-    std::string why;
-    CHECK(geom::shell_solid(narrow, t, true, {}, &why).IsNull());
-    CHECK(why.find("runs into itself") != std::string::npos);
-}
-
 // A fault inside an OCCT algorithm (ProjLib_ComputeApprox reading a null approximation in a
 // boolean's face-face intersection) killed hostd on Linux. With OCCT's handler installed it
 // reaches the nearest OCC_CATCH_SIGNALS as a Standard_Failure, and SIGTERM stays ours.
@@ -4176,6 +4078,224 @@ TEST_CASE("an outward shell with an opening is the exact wall around the part") 
         check(body, t, ends(body, false, true),
               (L + 2 * t) * (W + 2 * t) * (H + 2 * t) + 19 * 19 * (6 - t + low) -
                   (L * W * H + 15 * 15 * (6 + low)));
+    }
+}
+
+TEST_CASE("an inward shell keeps the full wall under a recess no deeper than itself") {
+    const double kPi = std::acos(-1.0), L = 100, W = 70, H = 30, t = 2;
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    const auto bottom = [](const TopoDS_Shape& s) {
+        std::vector<TopoDS_Face> out;
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box box;
+            BRepBndLib::Add(ex.Current(), box);
+            if (box.CornerMax().Z() < 0.01) out.push_back(TopoDS::Face(ex.Current()));
+        }
+        return out;
+    };
+    const auto solid = [](const TopoDS_Shape& s) {
+        return TopExp_Explorer(s, TopAbs_SOLID).Current();
+    };
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(L, W, H).Shape();
+    // The box without its cavity, which is `around` smaller for each mm a recess is deep.
+    const auto check = [&](const TopoDS_Shape& body, double deep, double around) {
+        for (const bool sealed : {false, true}) {
+            CAPTURE(deep);
+            CAPTURE(sealed);
+            std::string why;
+            const TopoDS_Shape wall = geom::shell_solid(
+                body, t, false, sealed ? std::vector<TopoDS_Face>() : bottom(body), &why);
+            REQUIRE_MESSAGE(!wall.IsNull(), why);
+            CHECK(BRepCheck_Analyzer(wall).IsValid());
+            const double cavity = (L - 2 * t) * (W - 2 * t) * (H - (sealed ? 2 : 1) * t);
+            CHECK(volume(wall) ==
+                  doctest::Approx(volume(body) - cavity + around * deep).epsilon(1e-9));
+        }
+    };
+
+    // The kernel's quick offset of the top runs straight on under the recess and calls that valid.
+    const auto recess = [&](double deep) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(40, 25, H - deep), 20, 20, deep + 5).Shape();
+    };
+    for (const double deep : {1.0, 1.5, 2.0}) {
+        check(solid(geom::cut(box, recess(deep))), deep, 24 * 24);
+        const TopoDS_Shape round =
+            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 35, H - deep), gp::DZ()), 10, 10).Shape();
+        // Left in the compound that the cut returns, as a document does.
+        check(geom::cut(box, round), deep, kPi * 12 * 12);
+    }
+
+    // Deeper than the wall the quick offset is right, with rounded inside corners.
+    {
+        const double deep = 2.5, step = deep - t;
+        const TopoDS_Shape body = solid(geom::cut(box, recess(deep)));
+        const TopoDS_Shape wall = geom::shell_solid(body, t, false, bottom(body));
+        REQUIRE_FALSE(wall.IsNull());
+        const double grown = 20 * 20 * deep + 4 * 20 * (t * step + kPi * t * t / 4) +
+                             kPi * t * t * step + 2 * kPi * t * t * t / 3;
+        CHECK(volume(wall) == doctest::Approx(volume(body) - 96 * 66 * 28 + grown).epsilon(1e-9));
+    }
+
+    // The same with the mouth of the recess chamfered, where the kernel's other strategies crash or
+    // take far too long, and with chamfered holes beside it.
+    for (const int holes : {0, 2}) {
+        CAPTURE(holes);
+        TopoDS_Shape body = solid(geom::cut(box, recess(t)));
+        for (int i = 0; i < holes; ++i)
+            body = solid(geom::cut(body, BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(15 + 15 * i, 12, -5), gp::DZ()), 3, 40).Shape()));
+        BRepFilletAPI_MakeChamfer mk(body);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(body, TopAbs_EDGE, edges);
+        for (int e = 1; e <= edges.Extent(); ++e) {
+            Bnd_Box at;
+            BRepBndLib::Add(edges(e), at);
+            if (at.CornerMin().Z() > H - 0.01 && at.CornerMin().X() > 1 && at.CornerMax().X() < L - 1)
+                mk.Add(0.5, TopoDS::Edge(edges(e)));
+        }
+        mk.Build();
+        const TopoDS_Shape part = solid(mk.Shape());
+        CHECK(volume(body) - volume(part) > 1);
+        for (const bool sealed : {false, true}) {
+            CAPTURE(sealed);
+            std::string why;
+            const TopoDS_Shape wall = geom::shell_solid(
+                part, t, false, sealed ? std::vector<TopoDS_Face>() : bottom(part), &why);
+            REQUIRE_MESSAGE(!wall.IsNull(), why);
+            CHECK(BRepCheck_Analyzer(wall).IsValid());
+            const double high = H - (sealed ? 2 : 1) * t;
+            CHECK(volume(wall) == doctest::Approx(
+                volume(part) - (96 * 66 - holes * kPi * 5 * 5) * high + 24 * 24 * t).epsilon(1e-9));
+        }
+    }
+
+    // Outward, a sealed wall in a hole too narrow for it comes out inside out, and valid.
+    const TopoDS_Shape narrow = solid(geom::cut(box, BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(50, 35, -5), gp::DZ()), 1.5, 40).Shape()));
+    std::string why;
+    CHECK(geom::shell_solid(narrow, t, true, {}, &why).IsNull());
+    CHECK(why.find("runs into itself") != std::string::npos);
+}
+
+TEST_CASE("a flat outline is widened by the same distance all round") {
+    const double kPi = std::acos(-1.0);
+    const auto area = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(s, props);
+        return props.Mass();
+    };
+    const auto polygon = [](const std::vector<gp_Pnt>& points) {
+        BRepBuilderAPI_MakePolygon wire;
+        for (const gp_Pnt& p : points) wire.Add(p);
+        wire.Close();
+        return BRepBuilderAPI_MakeFace(wire.Wire(), true).Face();
+    };
+    const auto rectangle = [&](double x, double y, double w, double h) {
+        return polygon({{x, y, 3}, {x + w, y, 3}, {x + w, y + h, 3}, {x, y + h, 3}});
+    };
+    const auto disc = [](double x, double r, double hole) {
+        const auto circle = [&](double radius) {
+            return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(
+                gp_Circ(gp_Ax2(gp_Pnt(x, 0, 3), gp::DZ()), radius)).Edge()).Wire();
+        };
+        BRepBuilderAPI_MakeFace face(circle(r), true);
+        if (hole > 0) face.Add(TopoDS::Wire(circle(hole).Reversed()));
+        return face.Face();
+    };
+    // The area of `faces` widened by 2, in as many faces as `pieces`.
+    const auto check = [&](const std::vector<TopoDS_Face>& faces, std::size_t pieces, double want) {
+        CAPTURE(want);
+        for (const bool reversed : {false, true}) {
+            CAPTURE(reversed);
+            std::vector<TopoDS_Face> turned;
+            for (const TopoDS_Face& f : faces)
+                turned.push_back(reversed ? TopoDS::Face(f.Reversed()) : f);
+            const std::vector<TopoDS_Face> wide = geom::widened_outline(turned, 2);
+            CHECK(wide.size() == pieces);
+            double got = 0;
+            for (const TopoDS_Face& f : wide) {
+                CHECK(BRepCheck_Analyzer(f).IsValid());
+                got += area(f);
+            }
+            CHECK(got == doctest::Approx(want).epsilon(1e-8));
+        }
+    };
+
+    check({rectangle(0, 0, 20, 10)}, 1, 24 * 14);
+    check({disc(0, 10, 0)}, 1, kPi * 12 * 12);
+    check({disc(0, 10, 5)}, 1, kPi * (12 * 12 - 3 * 3));
+    check({disc(0, 10, 1.5)}, 1, kPi * 12 * 12);  // nothing is left of the hole
+    // Corners sharper than 90 degrees are rounded.
+    check({polygon({{0, 0, 3}, {20, 0, 3}, {10, 10 * std::sqrt(3.0), 3}})}, 1,
+          100 * std::sqrt(3.0) + 60 * 2 + kPi * 2 * 2);
+    // A notch 3 wide closes up, one 8 wide stays 4 wide.
+    for (const double wide : {3.0, 8.0})
+        check({polygon({{0, 0, 3}, {30, 0, 3}, {30, 20, 3}, {10 + wide, 20, 3}, {10 + wide, 10, 3},
+                        {10, 10, 3}, {10, 20, 3}, {0, 20, 3}})},
+              1, 34 * 24 - (wide > 4 ? (wide - 4) * 10 : 0));
+    // Apart, close enough to run together, in line, and one in the hole of another.
+    check({rectangle(0, 0, 20, 10), rectangle(30, 0, 20, 10)}, 2, 2 * 24 * 14);
+    check({rectangle(0, 0, 20, 10), rectangle(23, 0, 20, 10)}, 1, 47 * 14);
+    check({rectangle(0, 0, 20, 10), rectangle(23, 5, 20, 10)}, 1, 2 * 24 * 14 - 1 * 9);
+    check({disc(0, 20, 12), disc(0, 5, 0)}, 2, kPi * (22 * 22 - 10 * 10 + 7 * 7));
+}
+
+TEST_CASE("an inward shell keeps the full wall under engraved text") {
+    const double L = 100, W = 40, t = 2;
+    const std::string font = geom::resolve_font_path("");
+    struct Case {
+        std::string text;
+        double deep, pocket;  // the last around the text
+        bool sealed;
+    };
+    for (const Case& c : {Case{"CHUD42", 0.5, 0, false}, Case{"R&", 2.0, 0, true},
+                          Case{"LOT", 0.5, 1, false}}) {
+        CAPTURE(c.text);
+        CAPTURE(c.sealed);
+        const double H = 20 - c.pocket;  // where the text starts
+        TopoDS_Shape body = BRepPrimAPI_MakeBox(L, W, 20).Shape();
+        if (c.pocket > 0)
+            body = geom::cut(body, BRepPrimAPI_MakeBox(gp_Pnt(15, 5, H), 70, 30, 9).Shape());
+        const geom::TextResult marked = geom::emboss_text(body, gp_Pnt(L / 2, W / 2, H), gp::DZ(),
+                                                          gp::DX(), c.text, font, 12, c.deep, true, 1, 1);
+        REQUIRE_MESSAGE(!marked.fell_back, marked.warning);
+        std::vector<TopoDS_Face> bottom;
+        BRep_Builder builder;
+        TopoDS_Compound floors;
+        builder.MakeCompound(floors);
+        for (TopExp_Explorer ex(marked.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box at;
+            BRepBndLib::Add(ex.Current(), at);
+            if (at.CornerMax().Z() < 0.01 && !c.sealed) bottom.push_back(TopoDS::Face(ex.Current()));
+            if (at.CornerMin().Z() > H - c.deep - 0.01 && at.CornerMax().Z() < H - c.deep + 0.01)
+                builder.Add(floors, ex.Current());
+        }
+        std::string why;
+        const TopoDS_Shape wall = geom::shell_solid(marked.shape, t, false, bottom, &why);
+        REQUIRE_MESSAGE(!wall.IsNull(), why);
+        CHECK(BRepCheck_Analyzer(wall).IsValid());
+        // Just under the inside of the top it is wall within 2 mm of the text, sharp corners
+        // included, and hollow everywhere else.
+        BRepClass3d_SolidClassifier in(TopExp_Explorer(wall, TopAbs_SOLID).Current());
+        int solid = 0, hollow = 0, wrong = 0;
+        for (double x = 20.3; x < 80; x += 2.7) {
+            for (double y = 8.2; y < 32; y += 2.7) {
+                const gp_Pnt p(x, y, H - t - 0.9 * c.deep);
+                const double off = BRepExtrema_DistShapeShape(
+                    BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, H - c.deep)).Vertex(), floors).Value();
+                in.Perform(p, 1e-7);
+                const bool filled = in.State() == TopAbs_IN;
+                ++(filled ? solid : hollow);
+                if (filled ? off > t * std::sqrt(2.0) + 1e-3 : off < t - 1e-3) ++wrong;
+            }
+        }
+        CHECK(wrong == 0);
+        CHECK(solid > 20);
+        CHECK(hollow > 50);
     }
 }
 

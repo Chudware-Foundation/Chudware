@@ -2248,6 +2248,38 @@ TEST_CASE("a shell keeps the full wall under a shallow recess") {
     }
 }
 
+// Engraved text used to leave the wall thinner under the letters.
+TEST_CASE("a shell after engraved text keeps the full wall and the text's faces") {
+    json doc;
+    doc["features"] = json::array({
+        json{{"id", "block"}, {"type", "box"}, {"length", 100.0}, {"width", 40.0}, {"height", 20.0}},
+        json{{"id", "txt"}, {"type", "text"}, {"text", "CHUD42"}, {"height", 12.0}, {"depth", 0.5},
+             {"mode", "engrave"}, {"target_face", json{{"of", "face"}, {"side", "top"}}}},
+    });
+    const CompileResult marked = compile_document(doc, json::object());
+    REQUIRE(marked.ok);
+    doc["features"].push_back(json{{"id", "sh"}, {"type", "shell"}, {"thickness", 2.0},
+                                   {"remove", json{{"of", "face"}, {"side", "bottom"}}}});
+    const CompileResult r = compile_document(doc, json::object());
+    for (const auto& st : r.statuses) REQUIRE_MESSAGE(st.ok, st.id << ": " << st.error);
+    REQUIRE(r.shapes.size() == 1);
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    // What the text takes away on top comes back underneath, and more, as it is wider there.
+    const double engraved = 100 * 40 * 20 - volume(marked.shapes.front());
+    CHECK(engraved > 50);
+    CHECK(volume(r.shapes.front()) > 100 * 40 * 20 - 96 * 36 * 18 + engraved);
+    const auto owned = [](const CompileResult& of, const char* id) {
+        return of.owner_map.at(id).at("faces").size();
+    };
+    CHECK(owned(r, "block") == owned(marked, "block"));  // the open bottom leaves a rim
+    CHECK(owned(r, "txt") == owned(marked, "txt"));
+    CHECK(owned(r, "sh") > 6);
+}
+
 // S1. SHELL ON A FREEFORM BODY must NEVER silently skip. A vase built by REVOLVING a
 //     spline meridian has SurfaceOfRevolution (freeform) faces, on which the OCCT
 //     thick-solid offset can fail or hand back an open shell. Before the fix the shell
