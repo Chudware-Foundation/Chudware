@@ -415,6 +415,9 @@ public:
     // Drop the local result overlay state (called when leaving the tab / deleting a study).
     void clearResultOverlay(AppState& st);
     bool probingResult() const;
+    // The surface of a solved result stands in the viewport in place of the part. The moving
+    // parts of a motion result are those of the assembly.
+    bool resultSurfaceShown() const;
     bool handleResultProbe(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
     // Ring and value at the critical point of the shown field: its highest value, or its lowest
     // for safety factor and life.

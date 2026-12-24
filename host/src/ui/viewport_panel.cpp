@@ -5166,7 +5166,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                      (inSketch3d && sketch3d && sketch3d->inSketchEntityHot());
         const bool inAnySketch = inSketch || inSketch3d;
         const bool relationModelPick = inSketch && sketch && sketch->modelSelectionAllowed();
-        if (picking && (!inAnySketch || !sketchEntityHot || relationModelPick) &&
+        // A result has no faces of the part, and a highlight would change its colours.
+        const bool resultSurface = st.simManager && st.simManager->resultSurfaceShown();
+        if (picking && !resultSurface && (!inAnySketch || !sketchEntityHot || relationModelPick) &&
             !s_viewSelector.active() && !st.sketchPlanePickActive) {
             // Instant3D: while a push-pull OR dimension drag owns the mouse, freeze hover and swallow
             // the click so the press that grabbed the handle doesn't also re-select / clear. (Both

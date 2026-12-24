@@ -693,6 +693,12 @@ bool SimManager::probingResult() const {
          studies_[sel_].id == probingStudyId_ && studies_[sel_].hasResult;
 }
 
+bool SimManager::resultSurfaceShown() const {
+  return resultShown_ && !(sel_ >= 0 && sel_ < (int)studies_.size() &&
+                           studies_[sel_].id == shownStudyId_ &&
+                           studies_[sel_].type == StudyType::Motion);
+}
+
 void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
   extreme_.box = {};
   animation_.drawNote(st, vp, dl);
