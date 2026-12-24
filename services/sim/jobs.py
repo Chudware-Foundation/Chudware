@@ -1217,9 +1217,9 @@ def _reconcile(row: sqlite3.Row) -> dict:
     # partial and result before exiting; a missing result read made BEFORE an
     # exit check can otherwise turn a successful completion into a permanent failure.
     alive = state != DONE and pid_alive(row["pid"], row["proc_key"])
-    oom_killed = False
+    exit_code = None
     if not alive:
-        oom_killed = _killed_for_memory(job_id)  # before reaping drops the handle
+        exit_code = _exit_code(job_id)  # before reaping drops the handle
         _reap(job_id)
     finished = _read_json(d / "result.json")
     if state == DONE:
@@ -1265,6 +1265,7 @@ def _reconcile(row: sqlite3.Row) -> dict:
             state, error = CANCELLED, "cancelled by sim_cancel"
         else:
             state = FAILED
+            oom_killed = _child_memory.killed_for_memory(exit_code)
             tail = _log_tail(job_id)
             limit = _child_memory.memory_limit_bytes()
             peak = _last_memory_peak(d)
@@ -1285,6 +1286,7 @@ def _reconcile(row: sqlite3.Row) -> dict:
                            "elements, or a smaller model")
             else:
                 error = ("the solver process exited without writing a result"
+                         + (f" ({_exit_text(exit_code)})" if exit_code is not None else "")
                          + (f"; last output: {tail}" if tail else ""))
         done_at = time.time()
         _set(job_id, state=state, error=error, done_at=done_at)
@@ -1320,11 +1322,38 @@ def _read_json_str(s) -> dict:
 
 
 def _log_tail(job_id: str, limit: int = 400) -> str:
+    """What the worker last said, without its progress lines; a crash report from its top."""
     try:
         txt = (job_dir(job_id) / "worker.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    return txt.strip()[-limit:]
+    lines = [line for line in txt.splitlines() if line.strip() and not line.startswith("{")]
+    crash = [i for i, line in enumerate(lines)
+             if line.startswith(("Fatal Python error", "Windows fatal exception"))]
+    if crash:
+        return "\n".join(lines[crash[-1]:])[:limit]
+    return "\n".join(lines)[-limit:]
+
+
+#: How Windows reports the crashes a native solver can die of.
+_NT_STATUS = {0xC0000005: "access violation", 0xC00000FD: "stack overflow",
+              0xC0000374: "heap corruption", 0xC0000409: "aborted by a runtime check",
+              0xC0000017: "out of memory", 0xC000013A: "interrupted"}
+
+
+def _exit_text(code: int) -> str:
+    """An exit status in words: 'exit code 0xC0000005, access violation', 'signal SIGSEGV'."""
+    if code < 0 and os.name != "nt":
+        try:
+            return f"signal {signal.Signals(-code).name}"
+        except ValueError:
+            return f"signal {-code}"
+    status = code & 0xFFFFFFFF
+    if status == 128 + signal.SIGTERM:  # what `timeout` and a shell's kill leave behind
+        return f"exit code {status}, stopped from outside, for example by a time limit"
+    if status < 0x80000000:
+        return f"exit code {status}"
+    return f"exit code 0x{status:08X}" + (f", {_NT_STATUS[status]}" if status in _NT_STATUS else "")
 
 
 def _reap(job_id: str) -> None:
@@ -1628,17 +1657,16 @@ def cancel(job_id: str, timeout_s: float = 5.0) -> dict:
     return out
 
 
-def _killed_for_memory(job_id: str) -> bool:
-    """True when this process started the job and its solver ended by SIGKILL."""
+def _exit_code(job_id: str) -> Optional[int]:
+    """The solver's exit status, known only to the process that started the job."""
     proc = _LOCAL_PROCS.get(_rc.scoped_key(job_id))
     if proc is None:
-        return False
+        return None
     try:
         # Not poll(): it answers None while another thread holds the wait lock.
-        code = proc.wait(timeout=2.0)
+        return proc.wait(timeout=2.0)
     except subprocess.TimeoutExpired:
-        return False
-    return _child_memory.killed_for_memory(code)
+        return None
 
 
 def _reap_nb(job_id: str) -> None:

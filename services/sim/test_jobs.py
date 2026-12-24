@@ -802,3 +802,37 @@ def test_spool_keeps_the_newest_jobs_whole_and_older_ones_as_summaries(isolated_
     assert J._row("expired") is None and not expired.exists()
     # Compaction is idempotent and also runs when jobs are listed.
     assert {j["job_id"] for j in J.list_jobs()} == {"new0", "new1", "beyond", "failed", "pending"}
+
+
+def _ended(job_id: str) -> dict:
+    deadline = time.monotonic() + 30.0
+    status = J.status(job_id)
+    while status["state"] == J.RUNNING and time.monotonic() < deadline:
+        time.sleep(0.05)
+        status = J.status(job_id)
+    return status
+
+
+def test_a_solver_that_dies_silently_reports_how_it_ended(isolated_registry):
+    job = J.start("test", "selftest_sleep", {"seconds": 60, "steps": 600})
+    proc = J._LOCAL_PROCS[J._rc.scoped_key(job["job_id"])]
+    proc.terminate() if os.name == "nt" else os.kill(proc.pid, signal.SIGQUIT)
+    status = _ended(job["job_id"])
+    assert status["state"] == J.FAILED
+    assert ("exit code 1" if os.name == "nt" else "signal SIGQUIT") in status["error"], status
+    assert '"phase"' not in status["error"]
+
+
+def test_exit_statuses_are_named():
+    assert J._exit_text(3) == "exit code 3"
+    assert "stopped from outside" in J._exit_text(143)
+    assert J._exit_text(0xC0000005) == "exit code 0xC0000005, access violation"
+    assert J._exit_text(0xC00000FD) == "exit code 0xC00000FD, stack overflow"
+
+
+def test_a_crash_report_is_quoted_from_its_first_line(isolated_registry):
+    _insert_job("crashed")
+    (J.job_dir("crashed") / "worker.log").write_text(
+        '{"phase": "mesh"}\nWindows fatal exception: access violation\n\n'
+        + "Thread 0x1 (most recent call first):\n" * 40 + '{"phase": "mesh"}\n', encoding="utf-8")
+    assert J._log_tail("crashed").startswith("Windows fatal exception: access violation")

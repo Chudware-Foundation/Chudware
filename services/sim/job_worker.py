@@ -18,6 +18,7 @@ terminate the solver promptly instead of waiting out the solve it is trying to a
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import signal
@@ -288,6 +289,7 @@ def _omit_field_arrays(result: dict, _depth: int = 0) -> None:
 
 def main(argv: list) -> int:
     _make_disposable()
+    faulthandler.enable()  # a native crash then says what it was in worker.log
     if len(argv) < 2:
         print("usage: python -m services.sim.job_worker <job_id>", file=sys.stderr)
         return 2
