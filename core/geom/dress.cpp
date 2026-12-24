@@ -282,6 +282,13 @@ TopoDS_Shape blend_in_parts(const TopoDS_Shape& shape, const std::vector<TopoDS_
                 });
             mk.Build();
             if (!mk.IsDone()) return {};
+            for (const TopoDS_Edge& edge : chosen[p]) {
+                const TopTools_ListOfShape& made = mk.Generated(edge);
+                if (std::none_of(made.begin(), made.end(), [](const TopoDS_Shape& s) {
+                        return s.ShapeType() == TopAbs_FACE;
+                    }))
+                    return {};
+            }
             ops.push_back(&mk);
         }
         return body.join(pieces, ops, edges, histories);
@@ -1956,7 +1963,32 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
             sidecar = fillet_precision_sidecar(first, second);
             return {};
         };
+        const auto validated = [&](const TopoDS_Shape& body) {
+            FilletValidationResult validation;
+            if (validate.in_process) return validate.in_process(body, shape);
+            bool unfinished = false;
+            validation.reason = fillet_solid_rejection(body, shape, deadline, unfinished);
+            if (!validation.reason.empty())
+                validation.status = unfinished ? FilletValidationStatus::timed_out
+                                               : FilletValidationStatus::rejected;
+            return validation;
+        };
         try {
+            if (!r2 && !runoff && !sweep && selection.contact.empty() &&
+                (validate.in_process || validate.policy != FilletValidationPolicy::document_solid)) {
+                std::vector<Handle(BRepTools_History)> histories;
+                const TopoDS_Shape joined = blend_in_parts<BRepFilletAPI_MakeFillet>(
+                    shape, edges, [r1](BRepFilletAPI_MakeFillet& mk, const TopoDS_Edge& edge,
+                                       const auto&) { mk.Add(r1, edge); }, histories);
+                if (!joined.IsNull() && is_watertight(joined) &&
+                    !blend_tolerance_blown(max_tolerance(shape), max_tolerance(joined), r1) &&
+                    brep_valid(joined) &&
+                    validated(joined).status == FilletValidationStatus::valid) {
+                    sidecar = "0\n" +
+                              (recording ? op_provenance_encode(shape, joined, histories) : "");
+                    return joined;
+                }
+            }
             if (r2 && (r1 <= selection.endpoint_resolution[0] ||
                        *r2 <= selection.endpoint_resolution[1])) {
                 return fail_precision(r1 <= selection.endpoint_resolution[0]
@@ -2241,21 +2273,11 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
                 if (!contact_evidence_valid(current, join.evidence, contact_why))
                     return fail(FilletFailure::invalid_geometry, contact_why);
             }
-            if (!is_watertight(current) || !BRepCheck_Analyzer(current).IsValid() ||
-                solid_count(current) == 0)
+            if (!is_watertight(current) || !brep_valid(current) || solid_count(current) == 0)
                 return fail(FilletFailure::invalid_geometry, fillet_invalid_solid_reason(current));
-            FilletValidationResult validation;
-            if (validate.in_process) {
-                validation = validate.in_process(current, shape);
-            } else if (validate.policy == FilletValidationPolicy::document_solid) {
+            if (!validate.in_process && validate.policy == FilletValidationPolicy::document_solid)
                 return fail(FilletFailure::isolation_failed, "document fillet validation is unavailable");
-            } else {
-                bool unfinished = false;
-                validation.reason = fillet_solid_rejection(current, shape, deadline, unfinished);
-                if (!validation.reason.empty())
-                    validation.status = unfinished ? FilletValidationStatus::timed_out
-                                                   : FilletValidationStatus::rejected;
-            }
+            const FilletValidationResult validation = validated(current);
             // A validation that finished is the answer however long it took; one that ran out
             // of time is no answer at all.
             if (validation.status == FilletValidationStatus::timed_out)
