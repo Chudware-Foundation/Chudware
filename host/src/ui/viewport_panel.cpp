@@ -22,6 +22,7 @@
 
 #include "asm_panels.h"    // exploded view: framing hold + explode lines
 #include "legend.h"
+#include "ui_audit.h"
 #include "icons.h"
 #include "shortcut_bar.h"
 #include "camera_anim.h"     // C25 W2-D: eased camera tween (presets / Normal-To / zoom-to-fit)
@@ -6572,7 +6573,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // C26-C: each axis tip is a small invisible ImGui button. Clicking an axis goes to the
         // corresponding preset view; clicking the axis you're already looking down flips opposite.
         //   +X tip → Right  (yaw=90,  pitch=0)
-        //   +Y tip → Front  (yaw=0,   pitch=0)  — "look from the +Y side" = Front in this basis
+        //   +Y tip → Front  (yaw=0,   pitch=0)  — looks along +Y
         //   +Z tip → Top    (yaw=0,   pitch=89.5)
         // Hover: accentSoft circle behind the label. Tooltip: view name.
         if (st.showTriad && !ui::workspaceHomeActive(st)) {   // home: no scene to orient
@@ -6606,8 +6607,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 float rx = wx * cyaw + wy * syaw;
                 float ry = -wx * syaw + wy * cyaw;
                 sx = rx;
-                sy = -(wz * cpit - ry * spit);
-                toCam = ry * cpit + wz * spit;
+                sy = -(wz * cpit + ry * spit);  // ry points away from the camera, as in Renderer::drawCurrent
+                toCam = wz * spit - ry * cpit;
             };
             struct Ax {
                 float x, y, z;
@@ -6684,6 +6685,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 ImGui::SetCursorScreenPos(ImVec2(chipC.x - hitR, chipC.y - hitR));
                 ImGui::PushID(ai);
                 bool clicked = ImGui::InvisibleButton("##tb", ImVec2(hitR * 2, hitR * 2));
+                static const char* const kAxisNames[3] = {"Axis X", "Axis Y", "Axis Z"};
+                ui::audit::nameItem(ImGui::GetItemID(), kAxisNames[ai]);
                 bool hov = ImGui::IsItemHovered();
                 ImGui::PopID();
 
