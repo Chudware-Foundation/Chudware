@@ -289,6 +289,7 @@
       "test_model_registry",
       "test_omp_descriptors",
       "test_omp_session_actions",
+      "test_output_speed",
       "test_provider_stop",
       "test_stream_rows",
       "test_switch_hold",

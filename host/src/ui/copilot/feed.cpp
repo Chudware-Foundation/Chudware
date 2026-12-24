@@ -8,6 +8,7 @@
 #include "stream_rows.h"
 #include "tool_outcome.h"
 #include "subrun_usage.h"
+#include "output_speed.h"
 #include "activity_settlement.h"
 #include <map>
 #include <tuple>
@@ -274,7 +275,7 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
         return nullptr;
     };
     // ---- Plan / Objectives: multi-shape plan_state + derived normalizers ----
-    // Explicit plan_state events drive the visible todo list on EVERY non-Ask run path
+    // Explicit plan_state events drive the visible todo list on EVERY run path
     // (agent / edit / swarm / eng_firm / mission). Items are namespaced by origin
     // ("edit:…", "mission:…", "firm:…", stage names for Solo) so multiple writers
     // mid-run NEVER clobber each other — we UPSERT by id, never wholesale-replace.
@@ -1959,29 +1960,11 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
         ni.eventTs = sentMs > 0.0 ? sentMs / 1000.0 : chatNowEpoch();
         m.activity.push_back(std::move(ni));
     } else if (kind == "agent.usage") {
-        // One finished provider request of the root agent (OMP's per-message usage row):
-        // tokens in/out, prompt-cache reads and timing, as a dim line after that request's
-        // tool calls. Deduped by its id so a replayed frame never doubles it.
-        const std::string key = "usage:" + jstr(data, "id");
-        for (auto it = m.activity.rbegin(); it != m.activity.rend(); ++it)
-            if (it->rowKind == 21 && it->stage == key) return;
+        // One finished provider request of the root agent: it feeds the composer's average
+        // output speed and draws nothing in the transcript.
         finalizeLiveStreamBoxes(m);
-        nlohmann::json d = {
-            {"in", jint(data, "input")},           {"out", jint(data, "output")},
-            {"cache_read", jint(data, "cache_read")}, {"cache_write", jint(data, "cache_write")},
-            {"ttft_ms", jint(data, "ttft_ms")},    {"duration_ms", jint(data, "duration_ms")},
-            {"elapsed_ms", jint(data, "elapsed_ms")},
-            {"model", ui::foldToAtlasGlyphs(jstr(data, "model"))},
-        };
-        ActivityItem ni;
-        ni.rowKind = 21;
-        ni.stage = key;
-        ni.title = "usage";
-        ni.status = "done";
-        ni.detail = d.dump();
-        const double startedMs = jnum(data, "timestamp_ms");
-        ni.eventTs = startedMs > 0.0 ? startedMs / 1000.0 : chatNowEpoch();
-        m.activity.push_back(std::move(ni));
+        ui::recordUsage(m, jstr(data, "id"), jint(data, "output"),
+                        jint(data, "duration_ms"));
     } else if (kind == "agent.context") {
         separateLiveStreamThoughtParagraph(m);
         // Per-completion usage telemetry (Python general lane). app.cpp feeds the

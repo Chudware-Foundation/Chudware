@@ -7,7 +7,7 @@
 // a per-turn transparent activity timeline (what the AI is doing / thinking, expandable) whose
 // cards are translucent
 // adaptive glass bubbles over the live viewport backdrop (GlassGroup::Copilot, host contract
-// H5), and a bottom composer (prelude: compact Agent/Plan/Swarm/Edit/Ask dropdown + context
+// H5), and a bottom composer (prelude: Plan chip while /plan is on, output speed + context
 // meter; transparent prompt with in-box send; graduated segmented toolbar: model biggest,
 // thinking, New, paperclip+cube icons smallest — overlapping chips, drop-up model picker)
 // painted over the same glass surface. The AI settings live in an inline view

@@ -1978,6 +1978,7 @@ void ScenarioRunner::tick(AppState& st) {
     compactUiTick(st);
     chatInlineTick(st);
     composerSpellTick(st);
+    composerRowTick(st);
     copilotUiTick(st);
     copilotShowcaseTick(st);
     textContrastTick(st);
@@ -2379,6 +2380,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool composerSpellBreak = false;
     if (composerSpellEndFrame(st, dw, dh, screenshotPath, composerSpellBreak))
         return composerSpellBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool composerRowBreak = false;
+    if (composerRowEndFrame(st, dw, dh, screenshotPath, composerRowBreak))
+        return composerRowBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool copilotUiBreak = false;
     if (copilotUiEndFrame(st, dw, dh, screenshotPath, copilotUiBreak))

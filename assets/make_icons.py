@@ -2367,7 +2367,7 @@ def draw_msg_edit(d, cell, p):
 
 @icon("ask")
 def draw_ask(d, cell, p):
-    """Speech bubble with a question mark — Copilot Ask mode (read-only Q&A)."""
+    """Speech bubble with a question mark — the /btw side question and /help."""
     s = cell * SS
     lw = stroke_width(cell)
     # Rounded bubble body (stroke only — no fill, works on glass both themes).

@@ -7832,6 +7832,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "chat_inline") == 0 ||
          std::strcmp(shotMode, "text_contrast") == 0 ||
          std::strcmp(shotMode, "composer_spell") == 0 ||
+         std::strcmp(shotMode, "composer_row") == 0 ||
          std::strcmp(shotMode, "copilot_ui") == 0 ||
          std::strcmp(shotMode, "copilot_showcase") == 0 ||
          std::strcmp(shotMode, "settings_routes") == 0 ||

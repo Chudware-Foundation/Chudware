@@ -512,3 +512,11 @@ hostd adds `turn_seq` (unsigned, from 1, per turn) to every `agent.event` it str
 (`agent_turn_attach`, `contracts/worker_rpc.md`) passes the last `turn_seq` it showed and
 receives only later events; a client drops an event whose `turn_seq` it already showed. Events
 of other streaming methods carry no `turn_seq`. Additive; existing payloads are unchanged.
+
+## Composer modes and usage display (append-only, 2026-12-23)
+
+The GUI sends `options.mode` `agent` or `plan` only. Plan mode is typed (`/plan`), belongs to the
+conversation and is not saved: config `copilot_mode` is no longer written and is removed on the
+next save. `ask` stays valid in the worker as the read-only policy of `/btw` side questions. The
+GUI draws no `agent.usage` line any more: it keeps `id`, `output` and `duration_ms` per message
+for the average output speed beside the context ring. Payloads are unchanged.

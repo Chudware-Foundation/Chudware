@@ -72,11 +72,6 @@ std::string chatAgeLabel(double ts) {
     return rel;
 }
 
-std::string chatClockSeconds(double ts) {
-    std::tm tmv; if (!chatLocalTime(ts, tmv)) return std::string();
-    return chatClock(tmv, true);
-}
-
 // Hover twin: how long ago, then the full date with seconds ("3m ago · Sep 27, 2026, 2:26:07 PM").
 std::string chatTimeTooltip(double ts) {
     std::tm tmv; if (!chatLocalTime(ts, tmv)) return std::string();
@@ -327,7 +322,7 @@ static void drawSentContextChips(AppState& st, const ChatMsg& m) {
 }
 
 // The user's message: a right-aligned, shrink-to-fit soft bubble tinted by the turn's mode
-// (Agent = accent, Plan = amber, Ask = neutral — the role the old outline carried), with no
+// (Agent = accent, Plan = amber — the role the old outline carried), with no
 // author label and no hard outline: alignment and tint already say "you". The age sits in a
 // quiet meta row UNDER the bubble, right-aligned, so the bubble holds only what was said.
 void drawUserBlock(AppState& st, const ChatMsg& m, const ui::Fonts& fonts,

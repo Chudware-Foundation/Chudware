@@ -23,7 +23,7 @@ enum SettingsRoute {
     SettingsAiTools, SettingsAiCoding, SettingsAiAgents, SettingsAiDeveloper,
     // Sections inside an AI tab.
     SettingsAiRolePrompts, SettingsAiVisionRouting, SettingsAiRunPreferences,
-    SettingsAiHarnessOrg, SettingsAiRules, SettingsAiAutoLearn, SettingsAiSkills,
+    SettingsAiRules, SettingsAiAutoLearn, SettingsAiSkills,
     SettingsAiBenchmarks, SettingsAiDevPreview,
     SettingsAiMaintenance,  // Legacy link to Diagnostics
     SettingsAiConnect,      // Connect tab: MCP registration with external AI apps

@@ -836,6 +836,19 @@ set_target_properties(test_chat_message_snapshot PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_chat_message_snapshot COMMAND test_chat_message_snapshot)
 
+# The average output speed beside the composer's context ring, and how it is saved.
+add_executable(test_output_speed tests/test_output_speed.cpp)
+target_include_directories(test_output_speed PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker
+  ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+  ${imgui_SOURCE_DIR})
+target_link_libraries(test_output_speed PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_output_speed PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_output_speed COMMAND test_output_speed)
+
 # PM field validation, readiness, serialization and unit transitions use the shared
 # field implementation without desktop lifecycle/rendering dependencies.
 add_executable(test_property_manager

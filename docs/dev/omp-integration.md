@@ -11,8 +11,8 @@ files from the folder it starts in: it starts in Chudware's own folder and switc
 The session overlay disables OMP's `native` discovery provider, the only source of project
 `.omp` settings, and repeats the user's own `disabledProviders` because an overlay list replaces
 theirs. For every call of an OMP built-in the extension asks the bridge for the turn's
-`builtin_policy`: Ask and Plan turns and the `DisableAgentShell` policy leave only
-read-only built-ins and a `bash` that accepts nothing but mounted CAD commands
+`builtin_policy`: plan (`/plan`) and side-question (`/btw`) turns and the `DisableAgentShell`
+policy leave only read-only built-ins and a `bash` that accepts nothing but mounted CAD commands
 (`onlyCadCommands`). An unknown built-in, or no answer, is refused.
 
 The provider list, model catalog, sign-in, key and OMP settings calls share one no-session
@@ -292,11 +292,11 @@ result limits and spill behavior apply to the model text.
 The Copilot transcript mirrors OMP's own activity views from frames the runtime already
 streams, never from a Chudware board or prompt injection: IRC traffic between task
 sub-agents (`irc_message`, including nested `Parent.Child` pairs relayed to the main
-session) as OMP-style IRC cards with their send time; one usage line per billed root
-request from `turn_end` (time, elapsed since the prompt, tokens in/out, cache reads, time
-to first token, output rate); the builtin `wait` as one live "Waiting on N jobs" row from
+session) as OMP-style IRC cards with their send time; the builtin `wait` as one live "Waiting on N jobs" row from
 its `details.jobs`; and the root `todo` result's phases as the plan's todo list with
-`closed/total` per phase. These projections only observe: they send nothing to the
+`closed/total` per phase. Each billed root request from `turn_end` (`agent.usage`) adds its
+output tokens and duration to its message; the composer shows the conversation's average as
+tok/s beside the context ring, which counts up to the auto-compaction threshold. These projections only observe: they send nothing to the
 runtime, so they cannot change the provider prefix or cost a cache hit. Sub-agent and
 `delegate` session frames keep their tool rows only. See
 [agent events](../../contracts/agent_events.md#omp-activity-surface-append-only-2026-11-05).

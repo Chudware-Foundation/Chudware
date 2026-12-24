@@ -278,9 +278,9 @@ class ExtensionBridge:
                 read_only = self._read_only
             return {"restricted": read_only or not egress.agent_shell_allowed(),
                     "network": not local_model_only(),
-                    "reason": "this chat is in Ask or Plan mode, which changes nothing; if the user "
-                              "wants changes made, tell them to switch to Agent in the mode menu "
-                              "by the message box" if read_only
+                    "reason": "this turn is read-only (plan mode or a side question); if the user "
+                              "wants changes made, tell them to type /plan to leave plan mode, or "
+                              "to press Execute on the plan" if read_only
                     else "the general shell is off (your organization's policy)"}
         if action == "bootstrap":
             with self._lock:

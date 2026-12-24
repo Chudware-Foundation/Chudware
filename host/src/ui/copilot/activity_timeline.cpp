@@ -3589,8 +3589,6 @@ void drawAgentTimeline(AppState& st, ChatMsg& m, const ui::Fonts& fonts, bool sh
             drawDelegationCard(a, fonts);
         } else if (a.rowKind == 7) {
             drawAgentMessageLine(a, fonts);
-        } else if (a.rowKind == 21) {
-            drawUsageLine(a, fonts);
         } else if (a.rowKind == 11) {
             drawSwarmWaveCard(a, fonts);
         } else if (a.rowKind == 12) {

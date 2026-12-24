@@ -133,6 +133,8 @@ void chatInlineTick(AppState& st);
 bool chatInlineEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void composerSpellTick(AppState& st);
 bool composerSpellEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
+void composerRowTick(AppState& st);
+bool composerRowEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void copilotUiTick(AppState& st);
 bool copilotUiEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void copilotShowcaseTick(AppState& st);

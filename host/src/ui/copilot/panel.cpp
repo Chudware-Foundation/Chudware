@@ -8,7 +8,7 @@
 // move together onto a second row otherwise; small panes retain named tooltips for icon tabs.
 // Then the conversation log with a per-turn transparent activity timeline (what the AI is
 // doing / thinking, expandable), a reserved latest-reply footer, and a bottom composer (compact
-// Agent/Plan/Swarm/Edit/Ask dropdown + context meter; transparent prompt with in-box send;
+// Plan chip while /plan is on, output speed + context meter; transparent prompt with in-box send;
 // graduated-width segmented model/effort/attachment/mic/context toolbar). Header gear swaps the
 // chat area for a compact AI-settings overlay (horizontal top
 // tabs for Agents/Prompts/Skills/Context/Permissions/Providers). The full form lives in the

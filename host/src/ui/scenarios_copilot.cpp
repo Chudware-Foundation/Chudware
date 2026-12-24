@@ -2368,6 +2368,203 @@ bool composerSpellEndFrame(AppState& st, int dw, int dh, const char* screenshotP
     return true;
 }
 
+// CHUDWARE_SHOT=composer_row: the row above the prompt. Speed and context readouts, the context
+// popover, and plan mode through /plan: on, off by its chip, queued during a run, per conversation.
+static struct ComposerRowShot {
+    bool init = false, want = false, done = false, failed = false;
+    int step = 0, settle = 0, planConv = -1;
+    double started = 0;
+    std::string capture;
+    ImVec2 mouse{-FLT_MAX, -FLT_MAX};
+    SceneShotInput input;
+    nlohmann::json report = {{"checks", nlohmann::json::array()}};
+} g_composerRow;
+
+static void composerRowCheck(const char* name, bool ok, const nlohmann::json& evidence = {}) {
+    auto& P = g_composerRow;
+    P.report["checks"].push_back({{"name", name}, {"ok", ok}, {"evidence", evidence}});
+    std::printf("composer_row: %s %s %s\n", ok ? "PASS" : "FAIL", name, evidence.dump().c_str());
+    std::fflush(stdout);
+    if (!ok) P.failed = true;
+}
+
+void composerRowTick(AppState& st) {
+    auto& P = g_composerRow;
+    if (!P.init) {
+        P.init = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        P.want = st.shot && mode && std::strcmp(mode, "composer_row") == 0;
+        P.started = pipingNow();
+    }
+    if (!P.want || P.done) return;
+    if (pipingNow() - P.started > 120) {
+        composerRowCheck("timeout", false, {{"step", P.step}});
+        P.done = true;
+        P.capture = "scratch/composer_row_shots/FAILED.png";
+        return;
+    }
+    if (!st.workerStarted || st.frame < 5 || !P.capture.empty()) return;
+    st.showAIPanel = true;
+    st.activeWorkspace = AppState::Workspace::Model;
+    ui::audit::observedItems();
+    if (P.step != 5) ImGui::GetIO().AddMousePosEvent(P.mouse.x, P.mouse.y);
+    if (P.settle > 0) { --P.settle; return; }
+    const auto next = [&](int step, const char* image = nullptr) {
+        P.step = step;
+        P.settle = 8;
+        if (image) P.capture = std::string("scratch/composer_row_shots/") + image + ".png";
+    };
+    const auto labels = [] {
+        nlohmann::json out = nlohmann::json::array();
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("visible", false)) out.push_back(item.value("label", std::string()));
+        return out;
+    };
+    const auto shows = [&](const std::string& text) {
+        for (const auto& l : labels())
+            if (l.get<std::string>().find(text) != std::string::npos) return true;
+        return false;
+    };
+    const auto planOn = [&] { return st.aiInteraction == (int)CopilotMode::Plan; };
+    switch (P.step) {
+    case 0: {
+        std::filesystem::create_directories("scratch/composer_row_shots");
+        glfwSetWindowSize(st.win, 1280, 1000);
+        ui::ensureConversations(st);
+        st.chat.clear();
+        ChatMsg user;
+        user.fromUser = true;
+        user.text = "Raise the standoff to 30 mm.";
+        st.chat.push_back(std::move(user));
+        ChatMsg answer;
+        answer.model = "claude-opus-5-6";
+        // Two requests, the first replayed: 1200 tokens in 10.1 s and 300 in 2.5 s.
+        const nlohmann::json first = {{"id", "usage:1"}, {"input", 2900}, {"output", 1200},
+                                      {"cache_read", 188300}, {"ttft_ms", 1000},
+                                      {"duration_ms", 10100}};
+        ::feedTurnActivity(answer, "agent.usage", first);
+        ::feedTurnActivity(answer, "agent.usage", first);
+        ::feedTurnActivity(answer, "agent.usage",
+                             {{"id", "usage:2"}, {"output", 300}, {"duration_ms", 2500}});
+        answer.text = "The standoff is 30 mm tall now. The top chamfer is unchanged.";
+        composerRowCheck("usage_adds_no_transcript_row", answer.activity.empty() &&
+                         answer.usage.size() == 2, {{"samples", answer.usage.size()}});
+        st.chat.push_back(std::move(answer));
+        st.designStarted = true;
+        st.settings.contextWindow = 0;
+        st.lastContextTokens = 201000;
+        st.lastContextWindow = 1000000;
+        st.lastContextWindowSource = "probe";
+        ui::composerSetText(st, "");
+        next(1, "01_row");
+        P.settle = 40;   // the compaction setting is read off this thread
+        P.capture.clear();
+        break;
+    }
+    case 1: {
+        const bool ok = shows("119 tok/s") && shows("201k/400k") && !shows("ctx ") &&
+                        !shows("ttft") && !shows("##aimode") && !shows("##planmode");
+        composerRowCheck("speed_and_context_without_labels", ok, ok ? nlohmann::json{} : labels());
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("visible", false) &&
+                item.value("label", std::string()).find("201k/400k") == 0)
+                P.mouse = shotPoint(item);
+        next(2, "01_row");
+        P.settle = 12;
+        break;
+    }
+    case 2:
+        composerRowCheck("popover_keeps_totals_and_drops_prompt_blocks",
+                         shows("201k tokens used") && shows("Auto-compaction at 400k") &&
+                             !shows("System prompt blocks") && !shows("tools advertised"));
+        P.mouse = ImVec2(-FLT_MAX, -FLT_MAX);
+        next(3, "02_popover");
+        break;
+    case 3:
+        ui::submitTurn(st, "/plan");
+        next(4);
+        break;
+    case 4:
+        composerRowCheck("plan_command_turns_plan_mode_on",
+                         planOn() && shows("##planmode") && !st.activeRun()->running.load());
+        next(5, "03_plan");
+        break;
+    case 5: {
+        if (const auto* chip = shotItem("##planmode")) P.input.point = shotPoint(*chip);
+        else if (planOn()) return;
+        if (planOn() && !P.input.click(P.input.point)) return;
+        next(6);
+        break;
+    }
+    case 6:
+        composerRowCheck("chip_click_leaves_plan_mode", !planOn() && !shows("##planmode"));
+        ui::submitTurn(st, "/plan");
+        ui::submitTurn(st, "/plan");
+        composerRowCheck("plan_command_toggles", !planOn());
+        {
+            // A plan asked for during a run waits for it instead of steering into it.
+            auto& job = *st.activeRun();
+            job.convId = st.activeConvId();
+            job.running = true;
+            ChatMsg live;
+            live.running = true;
+            st.chat.push_back(std::move(live));
+            ui::submitTurn(st, "/plan a wall bracket");
+            composerRowCheck("plan_request_waits_for_the_run",
+                             st.queuedPrompts == std::vector<std::string>{"/plan a wall bracket"} &&
+                                 !planOn(), {{"queued", st.queuedPrompts}});
+            st.queuedPrompts.clear();
+            st.queuedPromptDrafts.clear();
+        }
+        next(7, "04_running");
+        break;
+    case 7:
+        st.activeRun()->running = false;
+        st.chat.pop_back();
+        ui::submitTurn(st, "/plan");
+        P.planConv = st.activeConv;
+        ui::newConversation(st);
+        composerRowCheck("new_conversation_is_not_in_plan_mode", !planOn());
+        for (int i = 0; i < (int)st.conversations.size(); ++i)
+            if (i != st.activeConv) P.planConv = i;
+        ui::switchConversation(st, P.planConv);
+        composerRowCheck("plan_mode_stays_with_its_conversation", planOn());
+        ui::persistChatHistory(st);
+        ui::loadChatHistory(st);
+        {
+            size_t samples = 0;
+            for (const ChatMsg& m : st.chat) samples += m.usage.size();
+            composerRowCheck("speed_survives_a_reload", samples == 2, {{"samples", samples}});
+        }
+        P.done = true;
+        P.capture = "scratch/composer_row_shots/05_final.png";
+        break;
+    }
+}
+
+bool composerRowEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop) {
+    auto& P = g_composerRow;
+    if (!P.want) return false;
+    ++st.frame;
+    if (!P.capture.empty()) {
+        writeBackbufferPng(P.capture.c_str(), dw, dh, P.done ? screenshotPath : nullptr);
+        P.report["captures"].push_back(P.capture);
+        P.capture.clear();
+    }
+    swapScenarioFrame(st.win);
+    breakLoop = P.done;
+    if (P.done) {
+        P.report["ok"] = !P.failed;
+        std::ofstream("scratch/composer_row_shots/report.json") << P.report.dump(2) << '\n';
+        if (P.failed) {
+            core::framestats::flushReport();
+            std::fflush(nullptr);
+            std::_Exit(EXIT_FAILURE);
+        }
+    }
+    return true;
+}
+
 // Window width for the copilot_ui / copilot_showcase tours: CHUDWARE_WIN_SIZE=WxH keeps its
 // width, so the same tour can be captured at a narrow (~800 px) or a wide window; the height
 // stays tall enough for the question forms.

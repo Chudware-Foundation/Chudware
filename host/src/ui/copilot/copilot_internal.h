@@ -100,7 +100,7 @@ struct GlassBubble {
 };
 const ui::AdaptiveSurface& chatSurf();
 ImVec4 semanticOnGlass(const float role[4], const ui::AdaptiveSurface& surf);
-// RGB (0..1) of a message's mode role (Agent=accent, Plan=amber, Ask=neutral).
+// RGB (0..1) of a message's mode role (Agent=accent, Plan=amber).
 void   modeAccentRgb(int mode, float out[3]);
 // Map a raw ActivityItem status string ("running"/"pass"/"done"/"retry"/"fail"/
 // "skipped"/"") onto the kit's status vocabulary. ONE spelling of that mapping for the whole
@@ -231,8 +231,6 @@ const BridgeModelMeta* composerModelMeta(const AppState& st);
 // ---- transcript clock (chat_log) ----
 // "just now", "3m ago", "2h ago", "4d ago"; empty for an unknown (<= 0) stamp.
 std::string chatAgeLabel(double ts);
-// Local wall clock with seconds ("2:26:07 PM"); empty for an unknown stamp.
-std::string chatClockSeconds(double ts);
 // "3m ago · Sep 27, 2026, 2:26:07 PM" — the hover twin of a visible stamp.
 std::string chatTimeTooltip(double ts);
 
@@ -367,7 +365,7 @@ nlohmann::json composerTurnPayload(const Settings& s, const nlohmann::json& extr
 // Launch ONE Omp general_agent turn for `request` on the active conversation. Never creates
 // or replaces a document — whether to new_part or edit the active doc is the agent's decision.
 // `extra` is merged on top of the provider override (attachments / context_refs / options…);
-// extra.options.mode defaults to the composer's current mode name ("agent"|"plan"|"ask").
+// extra.options.mode defaults to the composer's current mode name ("agent"|"plan").
 void launchAgentTurn(AppState& st, const std::string& request,
                      nlohmann::json extra = nlohmann::json::object());
 // Send an ask_user answer (or a dismissal) for `batchId` over the agent control lane. Off the GL
@@ -391,9 +389,6 @@ std::string askMarkerStage(const std::string& batchId);
 // Inter-agent message (rowKind 7): OMP's IRC card — header with sender, recipient and age over
 // the body's first lines on a quote gutter; click expands the whole body.
 void drawAgentMessageLine(const ActivityItem& a, const ui::Fonts& fonts);
-// One finished provider request (rowKind 21): time, elapsed since the prompt, tokens in/out,
-// prompt-cache reads, time to first token and output rate, as one dim line.
-void drawUsageLine(const ActivityItem& a, const ui::Fonts& fonts);
 void drawDelegationCard(const ActivityItem& a, const ui::Fonts& fonts);
 void drawSwarmWaveCard(const ActivityItem& a, const ui::Fonts& fonts);
 void drawFirmBidsCard(const ActivityItem& a, const ui::Fonts& fonts);

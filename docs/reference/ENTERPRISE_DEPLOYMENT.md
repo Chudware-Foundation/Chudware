@@ -186,9 +186,9 @@ know it is meant to stay offline, so it still tries, and your firewall log will 
   cloud model in this mode. Without a local model the Copilot refuses the request and says so.
   The rest of Chudware keeps its network access, including the web and vendor lookups the
   Copilot can ask for, so this is not a compliance control: use the firewall for that.
-- Ask and Plan modes cannot change the design or files, or run other programs. They can run
-  Chudware's own checks and simulations. Agent mode, without the policies
-  above, can run any program the user can, without asking.
+- Plan mode (`/plan`) and side questions (`/btw`) cannot change the design or files, or run other
+  programs. Plan mode can run Chudware's own checks and simulations. An ordinary message, without
+  the policies above, can run any program the user can, without asking.
 - A project's own `.omp` settings, plugins and helper agents and its `.env` file are not used by the
   Copilot. `AGENTS.md` and similar notes, rules and skills in a project are, so text in a received
   project can influence it. The chat names such files the first time. Turn them off for one project

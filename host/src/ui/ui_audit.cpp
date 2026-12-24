@@ -947,6 +947,7 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "chat_inline") == 0 ||
                                       std::strcmp(shot, "compact_ui") == 0 ||
                                       std::strcmp(shot, "composer_spell") == 0 ||
+                                      std::strcmp(shot, "composer_row") == 0 ||
                                       std::strcmp(shot, "copilot_ui") == 0 ||
                                       std::strcmp(shot, "copilot_showcase") == 0 ||
                                       std::strcmp(shot, "settings_routes") == 0 ||

@@ -1621,7 +1621,7 @@ void agentLiveTick(AppState& st) {
         std::snprintf(st.settings.model, sizeof(st.settings.model), "%s",
                       s.plan.value("model", std::string()).c_str());
         st.settings.composerFollowRoles = false;
-        st.settings.copilotMode = st.aiInteraction = (int)CopilotMode::Agent;
+        st.aiInteraction = (int)CopilotMode::Agent;
         ui::composerSetText(st, turn.at("prompt").get<std::string>());
         s.step = 1; s.settle = 100;
         return;
@@ -1800,7 +1800,7 @@ void ompGuiTick(AppState& st) {
         st.settings.ompProvider = "fixture-local";
         std::snprintf(st.settings.model, sizeof(st.settings.model), "%s", "fixture-box-model");
         st.settings.composerFollowRoles = false;
-        st.settings.copilotMode = st.aiInteraction = (int)CopilotMode::Agent;
+        st.aiInteraction = (int)CopilotMode::Agent;
         s.conv = st.activeConvId();
         s.baseMessages = st.chat.size();
         for (const auto& tab : st.docTabs) s.initialDocs.insert(tab.docId);

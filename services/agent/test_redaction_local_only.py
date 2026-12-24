@@ -115,12 +115,12 @@ def test_every_model_call_and_web_tool_asks_the_current_setting(settings, tmp_pa
     assert bridge._handle("builtin_policy", {})["network"] is False
 
 
-def test_ask_and_plan_say_how_to_make_changes(settings, tmp_path):
+def test_read_only_turn_says_how_to_make_changes(settings, tmp_path):
     bridge = ExtensionBridge(tmp_path, lambda *_: None)
     bridge.set_read_only(True)
     policy = bridge._handle("builtin_policy", {})
     assert policy["restricted"] is True
-    assert "switch to Agent in the mode menu" in policy["reason"]
+    assert "type /plan to leave plan mode" in policy["reason"]
 
 
 _FIXTURE = r'''

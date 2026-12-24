@@ -80,25 +80,16 @@ enum JobKind { JOB_BUILD, JOB_DESIGN, JOB_CHAT };
 enum class Units { MMGS = 0, IPS = 1 };
 
 // ---------------- settings (AI provider) -> %APPDATA%/Chudware/config.json ----------------
-// Copilot composer interaction mode (Agent | Plan | Ask) — a USER choice, never inferred from
-// the request text. Every mode runs the same OMP general_agent turn; the mode only sets the
-// user-chosen tool policy (Ask read-only, Plan no mutators). Integer values match
-// Settings::copilotMode / AppState::aiInteraction / ChatMsg::copilotMode for persistence.
-// Legacy Swarm(2)/Edit(3)/EngFirm(5) values are migrated to Agent on load; legacy Ask(4) to Ask.
+// How the copilot takes the next message. Every message runs the same OMP general_agent turn;
+// Plan (typed as /plan, never inferred from the request) only takes the tools that change
+// anything away. Stored per message in ChatMsg::copilotMode.
 enum class CopilotMode : int {
     Agent = 0,
     Plan  = 1,
-    Ask   = 2,
 };
-constexpr int kCopilotModeCount = 3;
-// Map a persisted mode integer from any build to the current enum (see the note above).
+// Map a saved mode integer from any build to the current enum: every retired mode is Agent.
 inline int normalizeCopilotMode(int v) {
-    switch (v) {
-        case 1: return (int)CopilotMode::Plan;
-        case 2: return (int)CopilotMode::Ask;   // current Ask
-        case 4: return (int)CopilotMode::Ask;   // legacy Ask
-        default: return (int)CopilotMode::Agent;
-    }
+    return v == (int)CopilotMode::Plan ? v : (int)CopilotMode::Agent;
 }
 
 struct Settings {
@@ -131,9 +122,6 @@ struct Settings {
     std::string memoryBackend = "sharpshooter";
     bool memoryEnabled = true;
     int memoryTokenBudget = 400; // recall budget, persisted as config.json agent.memory_token_budget
-    // Copilot composer mode: Agent | Plan | Ask. Persisted as "copilot_mode" (name string).
-    // Values match AppState::aiInteraction / CopilotMode.
-    int copilotMode = 0;
     // Box.com project mirror. GUI-owned fields overlay config.json "box" / "box.auth";
     // OAuth access/refresh tokens remain Python-owned and are never modeled here.
     bool boxEnabled = false;
@@ -671,8 +659,7 @@ struct ActivityItem {
     // 17 = sub_run compact card (purpose + status).
     // 18 = plan-section position marker; 19 = delegation card.
     // 20 = ask_user question-card position marker (stage "__ask__:<batch_id>").
-    // 21 = provider-request usage line (agent.usage, stage "usage:<id>"): detail is compact
-    //      JSON {in, out, cache_read, cache_write, ttft_ms, duration_ms, elapsed_ms, model}.
+    // 21 = retired provider-request usage line; saved ones load into ChatMsg::usage.
     int rowKind = 0;
     int ctxTokens = 0;      // rowKind 1: best-effort injected-token estimate (kept out of the
                             // turn's usage footer — it is not model I/O)
@@ -685,7 +672,7 @@ struct ActivityItem {
                               // (context compaction, sub-agents)
     uint64_t revision = 0;   // GUI-only content revision, bumped by the event-fold seam.
     // Wall clock (epoch s) the event itself happened, when the runtime stamps it: an
-    // inter-agent message's send time, a usage line's request start. Persisted; 0 = unknown.
+    // inter-agent message's send time. Persisted; 0 = unknown.
     double eventTs = 0.0;
 
     // Call ownership (rowKind 3, from agent.tool_call): `parentId` is the call id the runtime
@@ -710,6 +697,16 @@ inline double chatNowEpoch() {
     return std::chrono::duration<double>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// Output speed of one finished provider request (agent.usage). `id` drops replayed events.
+struct UsageSample {
+    std::string id;
+    int outTokens = 0;
+    int durationMs = 0;
+    bool operator==(const UsageSample& o) const {
+        return id == o.id && outTokens == o.outTokens && durationMs == o.durationMs;
+    }
+};
 
 struct ChatMsg {
     bool fromUser = false;
@@ -756,7 +753,7 @@ struct ChatMsg {
     std::vector<AskBatch> asks;
     // Mission status=="partial": warning-accent result card (not error). Geometry kept.
     bool resultPartial = false;
-    // Per-message copilot mode stamp (CopilotMode 0..2). -1 = unstamped / no mode border.
+    // Per-message copilot mode stamp (CopilotMode). -1 = unstamped / no mode border.
     // Set at submitTurn from st.aiInteraction; legacy persisted values pass normalizeCopilotMode.
     int copilotMode = -1;
     // Assistant turn: prompt-cache read tokens of the turn's LARGEST single completion
@@ -770,6 +767,9 @@ struct ChatMsg {
     // reported one. Cost-shaped rather than occupancy-shaped, so it lives in the tooltip.
     int cacheReadTotTok = 0;
     int cacheReadCalls = 0;
+    // Assistant turn: one entry per finished provider request of the root agent (agent.usage),
+    // behind the composer's average output speed. Persisted.
+    std::vector<UsageSample> usage;
     // ---- M19 render-windowing cache (GUI-only, not persisted) ----
     // Height this message occupied last time it was actually drawn at uiCachedW width. Lets the
     // chat log emit a same-height Dummy for messages far outside the scroll viewport instead of
@@ -865,6 +865,7 @@ struct Conversation {
     std::string viewAgentV2Status;
     std::vector<std::string> queuedPrompts;  // queued while this session's turn was active
     std::vector<nlohmann::json> queuedPromptDrafts; // attachment/context snapshots aligned with queuedPrompts
+    int aiInteraction = 0;                   // plan mode (/plan) belongs to the conversation
     // Archived sessions are hidden from the default Sessions list (Show archived toggle
     // reveals them) but keep their transcript/history — a soft "trash" before real deletion.
     bool archived = false;
@@ -1752,9 +1753,8 @@ struct AppState {
     // doc.equations.globals; opened by double-clicking the FeatureManager "Equations" node or the
     // View > Equations menu toggle. Add/edit -> eq_set, delete -> eq_delete (drawn in equations_dialog.cpp).
     bool showEquations = false;
-    // Copilot composer mode (dropdown). Mirrors Settings::copilotMode for live UI;
-    // both are kept in sync on change + at first composer frame after loadSettings.
-    // 0=Agent 1=Plan 2=Swarm 3=Edit 4=Ask  (see CopilotMode)
+    // CopilotMode of the viewed conversation's next message. /plan turns Plan on and off; it is
+    // parked with the conversation and never saved, so every start is Agent.
     int  aiInteraction = 0;
     bool focusActivityTab = false;  // one-shot: select the Activity tab (e.g. when a v2 run starts)
     bool showAbout = false, designStarted = false;

@@ -1075,6 +1075,7 @@ void drawPlanApproveCard(AppState& st, ChatMsg& m, const ui::Fonts& fonts) {
     // Approval always resumes as ONE agent turn: the agent decides for itself whether the
     // approved plan wants subagents, so the host offers no execution styles.
     opts["mode"] = "agent";
+    st.aiInteraction = (int)CopilotMode::Agent;   // the plan is approved: planning is over
     extras["options"] = std::move(opts);
 
     m.planApprovePending = false;
@@ -1808,104 +1809,6 @@ void drawAgentMessageLine(const ActivityItem& a, const ui::Fonts& fonts) {
                                             dimCol, gutterW);
         chatCopyContext(r, "##agent_msg_body_copy", [&] { return body; });
     }
-}
-
-// Compact duration for the usage line, like OMP's: "0.6s", "23m36s", "1h05m".
-static std::string usageDuration(double seconds) {
-    char buf[32];
-    const long total = (long)(seconds + 0.5);
-    if (total < 60) std::snprintf(buf, sizeof(buf), "%.1fs", seconds);
-    else if (total < 3600) std::snprintf(buf, sizeof(buf), "%ldm%02lds", total / 60, total % 60);
-    else std::snprintf(buf, sizeof(buf), "%ldh%02ldm", total / 3600, (total % 3600) / 60);
-    return buf;
-}
-
-// Provider-request usage (rowKind 21; detail = {in, out, cache_read, cache_write, ttft_ms,
-// duration_ms, elapsed_ms, model}, eventTs = request start): OMP's usage row as one dim line —
-// clock, "+elapsed" since the prompt, tokens in (fresh + cache writes), out, prompt-cache reads,
-// time to first token, output rate. A narrow column drops the clock, rate, ttft and elapsed
-// (in that order) before the token figures. Hover adds the cache share and the model.
-void drawUsageLine(const ActivityItem& a, const ui::Fonts& fonts) {
-    int in = 0, out = 0, cacheRead = 0, cacheWrite = 0, ttftMs = 0, durMs = 0, elapsedMs = 0;
-    std::string model;
-    try {
-        const auto& j = cardDetailJson(a);
-        if (!j.is_object()) return;
-        in = jint(j, "in");
-        out = jint(j, "out");
-        cacheRead = jint(j, "cache_read");
-        cacheWrite = jint(j, "cache_write");
-        ttftMs = jint(j, "ttft_ms");
-        durMs = jint(j, "duration_ms");
-        elapsedMs = jint(j, "elapsed_ms");
-        model = jstr(j, "model");
-    } catch (...) {
-        return;
-    }
-    // keep: higher survives a narrow column longer; the token figures never drop.
-    struct Part { std::string text; int keep; };
-    std::vector<Part> parts;
-    const std::string clock = chatClockSeconds(a.eventTs);
-    if (!clock.empty()) parts.push_back({clock, 0});
-    if (elapsedMs > 0) parts.push_back({"+" + usageDuration(elapsedMs / 1000.0), 3});
-    parts.push_back({"in " + ui::kit::fmtCount(in + cacheWrite), 9});
-    parts.push_back({"out " + ui::kit::fmtCount(out), 9});
-    if (cacheRead > 0) parts.push_back({"cache " + ui::kit::fmtCount(cacheRead), 9});
-    if (ttftMs > 0) parts.push_back({"ttft " + usageDuration(ttftMs / 1000.0), 2});
-    if (durMs > 100 && out > 0) {
-        char rate[32];
-        std::snprintf(rate, sizeof(rate), "%.1f tok/s", out * 1000.0 / durMs);
-        parts.push_back({rate, 1});
-    }
-    const auto join = [&parts] {
-        std::string s;
-        for (const Part& p : parts) {
-            if (p.keep < 0) continue;
-            if (!s.empty()) s += " \xc2\xb7 ";
-            s += p.text;
-        }
-        return s;
-    };
-    const std::string line = join();
-
-    const ui::AdaptiveSurface& surf = chatSurf();
-    ImGui::Dummy(ImVec2(0, ui::metrics::cpChatRowGap() * 0.5f));
-    ImGui::PushFont(fonts.body);
-    ImGui::Indent(chatProseInsetX());
-    const float avail = ImGui::GetContentRegionAvail().x;
-    std::string shownLine = line;
-    while (ImGui::CalcTextSize(shownLine.c_str()).x > avail) {
-        Part* drop = nullptr;
-        for (Part& p : parts)
-            if (p.keep >= 0 && p.keep < 9 && (!drop || p.keep < drop->keep)) drop = &p;
-        if (!drop) break;
-        drop->keep = -1;
-        shownLine = join();
-    }
-    shownLine = chatEllipsize(shownLine, avail);
-    ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
-    ImGui::TextUnformatted(shownLine.c_str());
-    ImGui::PopStyleColor();
-    ImGui::Unindent(chatProseInsetX());
-    ImGui::PopFont();
-    if (ImGui::IsItemHovered()) {
-        // Cache share of everything the request sent: what a prompt-cache miss shows up in.
-        const long long prompt = (long long)in + cacheWrite + cacheRead;
-        std::string tip = chatTimeTooltip(a.eventTs);
-        if (prompt > 0) {
-            char share[96];
-            std::snprintf(share, sizeof(share), "%s%.0f%% of %s prompt tokens read from cache",
-                          tip.empty() ? "" : "\n", cacheRead * 100.0 / (double)prompt,
-                          ui::kit::fmtCount(prompt).c_str());
-            tip += share;
-        }
-        if (cacheWrite > 0) tip += "\n" + ui::kit::fmtCount(cacheWrite) + " written to cache";
-        if (!model.empty()) tip += "\n" + model;
-        if (shownLine != line) tip = line + "\n" + tip;
-        ui::kit::tooltip(tip.c_str());
-    }
-    chatCopyContext(ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), "##usage_copy",
-                    [line] { return line; });
 }
 
 

@@ -13,13 +13,13 @@ inline bool sameMessage(const ChatMsg& a, const ChatMsg& b, bool activity = true
                  a.errFullOpen, a.liveStatus, a.curMissionTask, a.planApprovePending,
                  a.planApproveRequest, a.planApproveExtras, a.planApproveReason,
                  a.resultPartial, a.copilotMode, a.cacheReadTok, a.cacheReadTotTok,
-                 a.cacheReadCalls) !=
+                 a.cacheReadCalls, a.usage) !=
         std::tie(b.fromUser, b.ts, b.text, b.imagePaths, b.running, b.compactionRun, b.steerSplit,
                  b.steerId, b.steerState, b.model, b.errKind, b.errorHuman, b.errorFull,
                  b.errFullOpen, b.liveStatus, b.curMissionTask, b.planApprovePending,
                  b.planApproveRequest, b.planApproveExtras, b.planApproveReason,
                  b.resultPartial, b.copilotMode, b.cacheReadTok, b.cacheReadTotTok,
-                 b.cacheReadCalls)) return false;
+                 b.cacheReadCalls, b.usage)) return false;
     if (std::tie(a.plan.present, a.plan.name, a.plan.summary, a.plan.fit) !=
         std::tie(b.plan.present, b.plan.name, b.plan.summary, b.plan.fit) ||
         a.plan.parts.size() != b.plan.parts.size()) return false;
@@ -111,7 +111,7 @@ inline bool mayDiffer(const SessionSnapshot& cached, const std::vector<ChatMsg>&
         const auto& s = cached.messages[i]->source;
         if (s.revision != m.revision || s.running || s.ts != m.ts ||
             s.text.size() != m.text.size() || s.activity.size() != m.activity.size() ||
-            s.asks.size() != m.asks.size() || s.steerState != m.steerState ||
+            s.usage.size() != m.usage.size() || s.asks.size() != m.asks.size() || s.steerState != m.steerState ||
             s.errKind != m.errKind || s.planApprovePending != m.planApprovePending) return true;
     }
     return false;

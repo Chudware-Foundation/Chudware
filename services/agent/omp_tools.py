@@ -2033,6 +2033,8 @@ def _guardrail_block(binding: HostToolBinding, args: dict[str, Any]) -> str | No
 
 
 _DELEGATION_TOOLS = frozenset({"delegate", "mission_start", "run_dag"})
+# "ask" is the read-only policy of a /btw side question; people only ever pick plan mode.
+_READ_ONLY_TURN = {"plan": "plan mode", "ask": "a side question"}
 
 
 def _turn_policy_refusal(
@@ -2085,7 +2087,8 @@ def _turn_policy_refusal(
             "policy_refusal": True,
             "executed": False,
             "error": (
-                f"{effective.title()} mode is read-only, so {name!r} cannot be called with "
+                f"This is {_READ_ONLY_TURN[effective]}, which is read-only, so {name!r} "
+                "cannot be called with "
                 f"{', '.join(refused)}. Call it again without that."
             ),
         }
@@ -2100,9 +2103,9 @@ def _turn_policy_refusal(
     elif effective in {"ask", "plan"}:
         status = "mode_refused"
         error = (
-            f"{name!r} is not available in {effective.title()} mode, which is "
-            "read-only. Describe the change instead, or ask the user to switch to "
-            "Agent mode."
+            f"{name!r} is not available in {_READ_ONLY_TURN[effective]}, which is "
+            "read-only. Describe the change instead."
+            + (" The user can leave plan mode with /plan." if effective == "plan" else "")
         )
     elif effective == "edit":
         status = "mode_refused"

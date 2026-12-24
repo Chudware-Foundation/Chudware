@@ -637,25 +637,6 @@ void loadSettings(Settings& s) {
                 s.memoryBackend = "off";
             s.memoryEnabled = s.memoryBackend != "off";
         }
-        {
-            // Accept string names or a persisted int from any build; legacy swarm/edit/eng_firm
-            // collapse to Agent (those lanes are the model's own decision now, not a mode).
-            int cm = 0;
-            if (j.contains("copilot_mode")) {
-                const auto& v = j["copilot_mode"];
-                if (v.is_number_integer()) {
-                    cm = normalizeCopilotMode(v.get<int>());
-                } else if (v.is_string()) {
-                    const std::string m = v.get<std::string>();
-                    if (m == "plan") cm = (int)CopilotMode::Plan;
-                    else cm = (int)CopilotMode::Agent;
-                }
-            }
-            // Ask is for the questions at hand. Remembering it left later sessions unable to
-            // build anything, so every start is Agent unless Plan was chosen.
-            if (cm == (int)CopilotMode::Ask) cm = (int)CopilotMode::Agent;
-            s.copilotMode = cm;
-        }
         safely([&] { s.maxTokens = j.value("max_output_tokens", 0); });
         safely([&] { s.contextWindow = j.value("context_window", 0); });
         safely([&] { s.systemPrompt = j.value("system_prompt", ""); });
@@ -1454,10 +1435,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         j["agent"] = std::move(agent);
         j.erase("role_adoption");
     }
-    {
-        static const char* kModeNames[kCopilotModeCount] = {"agent", "plan", "ask"};
-        j["copilot_mode"] = kModeNames[normalizeCopilotMode(s.copilotMode)];
-    }
+    j.erase("copilot_mode");   // plan mode is typed (/plan), not remembered
     if (s.maxTokens > 0) j["max_output_tokens"] = s.maxTokens;
     if (s.contextWindow > 0) j["context_window"] = s.contextWindow;
     if (!s.systemPrompt.empty()) j["system_prompt"] = s.systemPrompt;

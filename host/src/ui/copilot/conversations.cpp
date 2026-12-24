@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include "chat_message_snapshot.h"
+#include "output_speed.h"
 
 // Parked conversations whose messages were handed out mutably since their last full comparison
 // against the saved snapshot (see snapshotChatHistory).
@@ -961,6 +962,7 @@ static nlohmann::json rawMessageToJson(const ChatMsg& m) {
         {"cacheReadTok", m.cacheReadTok},
         {"cacheReadTotTok", m.cacheReadTotTok},
         {"cacheReadCalls", m.cacheReadCalls},
+        {"usage", usageToJson(m.usage)},
         {"contextRefs", core::contextRefsToJson(m.contextRefs)},
     };
 }
@@ -1371,6 +1373,7 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
                 entry["cache_tot"] = m.cacheReadTotTok;       // turn sum (tooltip)
                 entry["cache_n"]   = m.cacheReadCalls;
             }
+            if (!m.fromUser && !m.usage.empty()) entry["us"] = usageToJson(m.usage);
             if (!m.fromUser && !m.model.empty()) entry["m"] = m.model;
             if (m.copilotMode >= 0) entry["cm"] = m.copilotMode;
             // The context chips a user message carried, so they still draw after a reload.
@@ -1396,8 +1399,8 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
             if (!m.fromUser && !m.activity.empty()) {
                 nlohmann::json act = nlohmann::json::array();
                 const int nAct = (int)m.activity.size();
-                // Keep all thought/tool/plan/question rows, inter-agent messages, usage lines and
-                // sub-run cards (rk 1/2/3/7/17/18/20/21: a card owns the calls nested under it, so
+                // Keep all thought/tool/plan/question rows, inter-agent messages and
+                // sub-run cards (rk 1/2/3/7/17/18/20: a card owns the calls nested under it, so
                 // trimming it would unnest them on reload) + last N stage rows so mid-turn
                 // kill/restart still has planning, tools and the agents' conversation visible.
                 std::vector<int> keepIdx;
@@ -1408,7 +1411,7 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
                     const auto& a = m.activity[(size_t)ai];
                     const bool priority = (a.rowKind == 2 || a.rowKind == 3 || a.rowKind == 7 ||
                                            a.rowKind == 1 || a.rowKind == 17 || a.rowKind == 18 ||
-                                           a.rowKind == 20 || a.rowKind == 21 ||
+                                           a.rowKind == 20 ||
                                            a.stage == "__stop_meta__");
                     if (priority) {
                         keepIdx.push_back(ai);
@@ -1870,8 +1873,7 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
             cm.errKind = m.value("e", 0);
             cm.compactionRun = !cm.fromUser && m.value("compact", false);
             if (!cm.fromUser) cm.model = m.value("m", std::string());
-            // Legacy per-message mode ints (Swarm/Edit/EngFirm) fold onto the Agent|Plan|Ask
-            // enum; -1 stays -1 (absent = no badge).
+            // Retired mode ints fold onto Agent; -1 stays -1 (absent = no badge).
             cm.copilotMode = m.contains("cm") ? normalizeCopilotMode(m.value("cm", -1)) : -1;
             cm.errorHuman = m.value("eh", std::string());
             cm.errorFull = m.value("ef", std::string());
@@ -1882,6 +1884,7 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
             // total to the peak: a one-call turn, which is the honest reading of "unknown".
             cm.cacheReadTotTok = m.value("cache_tot", cm.cacheReadTok);
             cm.cacheReadCalls  = m.value("cache_n", cm.cacheReadTok > 0 ? 1 : 0);
+            if (m.contains("us")) usageFromJson(cm, m["us"]);
             // Restore plan/task-list state when present (legacy sessions omit the key).
             if (m.contains("plan_state") && m["plan_state"].is_object()) {
                 cm.planState = parsePlanState(m["plan_state"]);
@@ -1896,6 +1899,10 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
                     a.rowKind = row.value("rk", 0);
                     a.stage = row.value("stage", std::string());
                     if (a.isRetiredCorporateRow()) continue;
+                    if (a.rowKind == 21) {   // retired usage line: only its speed is kept
+                        usageFromLegacyRow(cm, a.stage, row.value("detail", std::string()));
+                        continue;
+                    }
                     a.title = row.value("title", std::string());
                     a.status = row.value("status", std::string());
                     a.reason = row.value("reason", std::string());
@@ -2771,6 +2778,7 @@ static void clearConversationViewState(AppState& st) {
     st.statusKind = 0;
     st.livePhase.clear();
     st.agentV2Status.clear();
+    st.aiInteraction = (int)CopilotMode::Agent;
 }
 
 // Drop the ACTIVE conversation when it is still fresh (see above), fixing up activeConv.
@@ -2806,6 +2814,7 @@ void parkActiveConversation(AppState& st) {
     c.viewAgentV2Status = std::move(st.agentV2Status);
     c.queuedPrompts = std::move(st.queuedPrompts);
     c.queuedPromptDrafts = std::move(st.queuedPromptDrafts);
+    c.aiInteraction = st.aiInteraction;
     st.chat.clear();
     st.lastContextTokens = 0;
     st.lastContextWindow = 0;
@@ -2828,6 +2837,7 @@ static void restoreActiveConversation(AppState& st) {
     st.agentV2Status = std::move(c.viewAgentV2Status);
     st.queuedPrompts = std::move(c.queuedPrompts);
     st.queuedPromptDrafts = std::move(c.queuedPromptDrafts);
+    st.aiInteraction = c.aiInteraction;
     c.msgs.clear();
     c.queuedPrompts.clear();
     c.queuedPromptDrafts.clear();

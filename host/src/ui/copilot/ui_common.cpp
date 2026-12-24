@@ -260,14 +260,12 @@ ImVec4 semanticOnGlass(const float role[4], const ui::AdaptiveSurface& surf) {
     return semanticOnTone(role, surf.darkText);
 }
 
-// Per-message mode accent (CopilotMode 0..2): Agent=accent, Plan=amber, Ask=neutral. ONE source
-// for the user bubble's tint and the mode-selector popup / trigger chip coloredRowWash
-// gradients, so the two can never drift.
+// Per-message mode accent (CopilotMode): Agent=accent, Plan=amber. ONE source for the user
+// bubble's tint and the composer's Plan chip, so the two can never drift.
 static const float* modeRole(int mode) {
     const auto& pal = ui::palette;
     switch (mode) {
         case (int)CopilotMode::Plan: return pal.statusWarn;
-        case (int)CopilotMode::Ask:  return pal.textDim;
         default:                     return pal.accent;
     }
 }

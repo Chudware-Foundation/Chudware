@@ -1,8 +1,8 @@
 // Copilot composer: the auto-growing wrapping chat input,
 // file attachments + context refs, the single agent-turn launch, the session slash commands
-// (/compact /shake /handoff /btw /prewalk /rule /skills /help), slash-menu autocomplete
+// (/compact /plan /shake /handoff /btw /prewalk /rule /skills /help), slash-menu autocomplete
 // (commands + skills), the submitTurn send path, and the composer chrome (runtime banner,
-// Agent/Plan/Ask prelude + context/provider-limit gauge rings, graduated
+// Plan chip, output speed + context/provider-limit gauge rings, graduated
 // segmented toolbar, in-box send/stop).
 
 #include "copilot_internal.h"
@@ -16,6 +16,7 @@
 #include "ui/settings_modal.h"           // SettingsRoute deep links (/rule opens Rules)
 #include "ui/copilot/image_lightbox.h"   // attachment thumbnail tile + full-size viewer
 #include "ui/copilot/context_estimate.h"  // transcript-size estimate behind the context meter
+#include "ui/copilot/output_speed.h"      // average tok/s beside the context ring
 #include "ui/copilot/context_chips.h"      // context-picker chips: add / reconcile / draw / focus
 #include "ui/compaction_threshold.h"  // where the meter marks automatic compaction
 #include "ui/omp_descriptors.h"      // ui::ompCompactReplacement — compact-result guard
@@ -1022,14 +1023,9 @@ static void attachAgentConversationOptions(AppState& st, nlohmann::json& opts) {
     ccLink.runtimeLive = true;
 }
 
-// Composer mode name for the worker payload ("agent"|"plan"|"ask"). Legacy persisted values
-// (Swarm/Edit/EngFirm) fold onto Agent through normalizeCopilotMode.
+// Mode name for the worker payload ("agent"|"plan").
 static const char* copilotModeName(int mode) {
-    switch (normalizeCopilotMode(mode)) {
-        case (int)CopilotMode::Plan: return "plan";
-        case (int)CopilotMode::Ask:  return "ask";
-        default:                     return "agent";
-    }
+    return mode == (int)CopilotMode::Plan ? "plan" : "agent";
 }
 
 static bool composerFollowsRoleForTurn(const Settings& s, const nlohmann::json& extra) {
@@ -1366,6 +1362,9 @@ static const SlashItem kSessionSlashItems[] = {
      {{"summary", "The model writes a summary that replaces older messages"},
       {"snapcompact", "Archive older history as images (image-capable models only)"}},
      "Enter alone uses your Compaction setting; other text tells the summary what to keep"},
+    {SlashKind::Session, "/plan ", "/plan",
+     "Plan first, without changing the design; alone it turns plan mode on or off", "plan_board",
+     false, "[what to plan]"},
     {SlashKind::Session, "/shake ", "/shake",
      "Drop bulky tool output and old images to free up context", "ai_panel", true, nullptr,
      {{"elide", "Replace bulky tool output with short placeholders"},
@@ -1641,7 +1640,7 @@ static bool canCompactConversation(AppState& st) {
 }
 
 // Draw the drop-up slash menu above the composer (its bottom sits `anchorTopY`, the top of the
-// prelude row, minus a gap, so it never covers the mode chip or the gauges). Returns true when
+// prelude row, minus a gap, so it never covers the Plan chip or the gauges). Returns true when
 // an item was accepted (caller must bump the InputText generation so the insert is visible).
 static bool drawSlashAutocomplete(AppState& st, const ImVec2& inputMin, const ImVec2& inputMax,
                                   float anchorTopY, bool& ateEnter) {
@@ -2006,6 +2005,13 @@ static bool stopPendingHandoff(AppState& st, const std::string& convId) {
 
 static void queueComposerPrompt(AppState& st, const std::string& text);
 
+static void setPlanMode(AppState& st, bool on) {
+    st.aiInteraction = (int)(on ? CopilotMode::Plan : CopilotMode::Agent);
+    st.toast(ui::ToastLevel::Info,
+             on ? "Plan mode is on: the agent drafts a plan and changes nothing. /plan turns it off."
+                : "Plan mode is off.");
+}
+
 // Returns true if `text` was a slash command (handled; do not run a normal turn).
 static bool tryHandleSlashCommand(AppState& st, const std::string& text) {
     if (text.empty() || text[0] != '/') return false;
@@ -2095,6 +2101,22 @@ static bool tryHandleSlashCommand(AppState& st, const std::string& text) {
             return true;
         }
         askBtw(st, rest);
+        return true;
+    }
+
+    if (cmd == "/plan") {
+        const size_t at = rest.find_first_not_of(" \t\n");
+        if (at == std::string::npos) {
+            setPlanMode(st, st.aiInteraction != (int)CopilotMode::Plan);
+            return true;
+        }
+        // A plan is a turn of its own: during a run it waits in the queue.
+        if (aiTurnActive(st) || st.convRunning(st.activeConvId())) {
+            queueComposerPrompt(st, text);
+            return true;
+        }
+        st.aiInteraction = (int)CopilotMode::Plan;
+        submitTurn(st, rest.substr(at));
         return true;
     }
 
@@ -2367,8 +2389,8 @@ static void queueComposerPrompt(AppState& st, const std::string& text) {
     st.pendingContextRefs.clear();
 }
 
-// Launch the active turn for `text`: ONE Omp general_agent turn in the mode the USER picked
-// in the composer (Agent | Plan | Ask). The host never inspects the request text — no intent
+// Launch the active turn for `text`: ONE Omp general_agent turn, in plan mode only when the USER
+// turned it on (/plan). The host never inspects the request text — no intent
 // sniffing, no auto-routing, no mode promotion, no CFD hijack: the agent decides for itself
 // whether to answer inline, spawn subagents or run a mission, with the tool policy its mode
 // implies. Pushes the user + live-assistant ChatMsgs, then hands off to launchAgentTurn.
@@ -2397,11 +2419,7 @@ void submitTurn(AppState& st, const std::string& text) {
                  "A run is still in progress - ask me again when it finishes.");
         return;
     }
-    // The composer mode is a user choice; normalize a legacy persisted value once, here, so the
-    // bubble stamps, the persisted setting and the worker payload all agree.
-    const int mode = normalizeCopilotMode(st.aiInteraction);
-    st.aiInteraction = mode;
-    st.settings.copilotMode = mode;
+    const int mode = st.aiInteraction;
     // Persist the selected descriptor before launching, then pin provider/model/effort explicitly
     // in the request below. The long-lived worker therefore receives exactly what the picker
     // shows instead of re-resolving a stale endpoint or an ambient CHUDWARE_PROVIDER override.
@@ -2458,9 +2476,7 @@ void submitTurn(AppState& st, const std::string& text) {
     attachAgentConversationOptions(st, opts);
     extra["options"] = std::move(opts);
 
-    st.status = mode == (int)CopilotMode::Plan ? "Planning..."
-              : mode == (int)CopilotMode::Ask  ? "Answering..."
-                                               : "Working...";
+    st.status = mode == (int)CopilotMode::Plan ? "Planning..." : "Working...";
     st.statusKind = 0;
     launchAgentTurn(st, sendText, std::move(extra));
 }
@@ -2668,25 +2684,19 @@ const BridgeModelMeta* composerModelMeta(const AppState& st) {
 // "\xe2\x80\x94/1.0M" and answer nothing — while the first request in fact already carries a
 // multi-thousand-token system prompt (role card, harness protocol, role catalog, project files,
 // standing guidance, tool schemas, skills catalog). services/agent/prompt_cache precomposes those
-// bytes and reports their token cost per BLOCK; `ai_prompt_baseline` returns it.
+// bytes and reports their token cost; `ai_prompt_baseline` returns it.
 //
 // Fetched through the async rpc queue, never synchronously: this is reached from a per-frame draw
 // path, and a synchronous worker.call there re-hits a failing worker every frame from the GL
 // thread (that pattern hard-froze the app once — see cam_panel.cpp refreshDialects). Guards: an
 // in-flight flag, a failure cooldown, and a staleness timer so a settings change that recomposes
 // the prompt is picked up without polling.
-struct PromptBaselineSeg {
-    std::string title;
-    int         tokens = 0;
-};
 struct PromptBaselineState {
-    bool                          loaded   = false;
-    bool                          inflight = false;
-    double                        nextTry  = 0.0;
-    double                        staleAt  = 0.0;
-    int                           tokens   = 0;
-    int                           toolCount = 0;
-    std::vector<PromptBaselineSeg> segments;
+    bool   loaded   = false;
+    bool   inflight = false;
+    double nextTry  = 0.0;
+    double staleAt  = 0.0;
+    int    tokens   = 0;
 };
 static PromptBaselineState g_promptBaseline;
 
@@ -2708,18 +2718,7 @@ static void refreshPromptBaseline(AppState& st) {
             g_promptBaseline.nextTry = t + kPromptBaselineRetryS;
             return;
         }
-        g_promptBaseline.tokens    = r.result.value("tokens", 0);
-        g_promptBaseline.toolCount = r.result.value("allowed_tool_count", 0);
-        g_promptBaseline.segments.clear();
-        if (r.result.contains("segments") && r.result["segments"].is_array()) {
-            for (const auto& s : r.result["segments"]) {
-                PromptBaselineSeg seg;
-                seg.title  = s.value("title", std::string());
-                seg.tokens = s.value("tokens", 0);
-                if (seg.tokens > 0 && !seg.title.empty())
-                    g_promptBaseline.segments.push_back(std::move(seg));
-            }
-        }
+        g_promptBaseline.tokens  = r.result.value("tokens", 0);
         g_promptBaseline.loaded  = g_promptBaseline.tokens > 0;
         g_promptBaseline.staleAt = t + kPromptBaselineTtlS;
         if (!g_promptBaseline.loaded) g_promptBaseline.nextTry = t + kPromptBaselineRetryS;
@@ -2835,28 +2834,10 @@ struct ContextMeter {
     int maxOutput;
     ContextWindow window;
     CtxMeterUsage usage;
+    int64_t compactAt;   // where automatic compaction starts; 0 = off or unknown
+    int limit;           // what the ring and readout count up to: compaction, else the window
     std::string text;
 };
-
-static ContextMeter contextMeter(AppState& st) {
-    refreshPromptBaseline(st);
-    ContextModel model = composerContextModel(st);
-    const auto* meta = contextMeta(model);
-    const auto win = contextWindowFor(model.provider, model.id, meta ? meta->contextWindow : 0,
-                                      st.lastContextWindow, st.lastContextWindowSource,
-                                      st.settings.contextWindow);
-    const CtxMeterUsage usage = contextMeterUsage(st);
-    std::string text = "ctx ";
-    if (st.lastContextTokens == -1 ||
-        (st.lastContextTokens == 0 && usage.tokens == 0)) {
-        text += "\xe2\x80\x94";
-    } else {
-        if (usage.estimate) text += "~";
-        text += fmtTokens(usage.tokens);
-    }
-    if (win.meter > 0) text += "/" + fmtTokens(win.meter);
-    return {std::move(model), meta ? meta->maxTokens : 0, win, usage, std::move(text)};
-}
 
 // What the settings file says about automatic compaction. Another process may rewrite the file,
 // so it is read again once a second: on a background thread (core/background_read.h), because the
@@ -2885,7 +2866,8 @@ static CompactionSetting readCompactionSetting() {
 
 // Where automatic compaction starts for the meter's model, in tokens (0 = not drawable): the
 // Settings -> AI -> Compaction threshold resolved as the worker resolves it for OMP.
-static int64_t contextMeterCompactionPoint(const AppState& st, const ContextMeter& meter) {
+static int64_t contextCompactionPoint(const AppState& st, const ContextModel& contextModel,
+                                      int window) {
     static core::BackgroundRead<CompactionSetting> saved(readCompactionSetting,
                                                          std::chrono::seconds(1),
                                                          ui::anim::wakeLoop);
@@ -2899,34 +2881,56 @@ static int64_t contextMeterCompactionPoint(const AppState& st, const ContextMete
     static const ui::compaction::Config defaults;
     const ui::compaction::Config& cfg = setting ? setting->cfg : defaults;
     const bool off = setting && setting->off;
-    const int window = meter.window.runtime;
     if (off || window <= 0) return 0;
-    std::string model = meter.model.id;
+    std::string model = contextModel.id;
     for (auto it = st.chat.rbegin(); it != st.chat.rend() && model.empty(); ++it)
         model = it->model;
     if (model.empty()) return 0;
-    const auto t = ui::compaction::resolve(meter.model.provider, model, window, cfg);
+    const auto t = ui::compaction::resolve(contextModel.provider, model, window, cfg);
     return ui::compaction::effectiveTrigger(t.tokens, window);
 }
 
-// Context-window gauge for the composer prelude row: a fraction ring + "ctx N/M" readout (the
-// readout alone when the pane is too narrow, or when the window itself is unknown).
+static ContextMeter contextMeter(AppState& st) {
+    refreshPromptBaseline(st);
+    ContextModel model = composerContextModel(st);
+    const auto* meta = contextMeta(model);
+    const auto win = contextWindowFor(model.provider, model.id, meta ? meta->contextWindow : 0,
+                                      st.lastContextWindow, st.lastContextWindowSource,
+                                      st.settings.contextWindow);
+    const CtxMeterUsage usage = contextMeterUsage(st);
+    const int64_t compactAt = contextCompactionPoint(st, model, win.runtime);
+    const int limit = compactAt > 0 ? (int)std::min<int64_t>(compactAt, win.meter) : win.meter;
+    std::string text;
+    if (st.lastContextTokens == -1 ||
+        (st.lastContextTokens == 0 && usage.tokens == 0)) {
+        text = "\xe2\x80\x94";
+    } else {
+        if (usage.estimate) text = "~";
+        text += fmtTokens(usage.tokens);
+    }
+    if (limit > 0) text += "/" + fmtTokens(limit);
+    return {std::move(model), meta ? meta->maxTokens : 0, win, usage, compactAt, limit,
+            std::move(text)};
+}
+
+// Context gauge for the composer prelude row: a fraction ring + "N/M" readout, M being where
+// automatic compaction starts (the readout alone when the pane is too narrow, or when the window
+// itself is unknown).
 // Drawn at the current cursor; advances it.
 // Moved here from the footer chips, where it was pinned to the pane bottom against the status bar.
 static void drawContextMeter(const AppState& st, const ContextMeter& meter, float roomForMeter) {
     const auto& pal = ui::palette;
     const ui::AdaptiveSurface& surf = chatSurf();
-    const int win = meter.window.meter;
-    const int64_t compactAt = contextMeterCompactionPoint(st, meter);
+    const int win = meter.window.meter, limit = meter.limit;
     const CtxMeterUsage& usage = meter.usage;
     const int   used = usage.tokens;   // measured OR estimated; the ring follows what is SHOWN
-    const float frac = (win > 0 && used > 0) ? std::min(1.0f, (float)used / (float)win) : 0.0f;
+    const float frac = (limit > 0 && used > 0) ? std::min(1.0f, (float)used / (float)limit) : 0.0f;
     // The system-prompt baseline is a DIFFERENT kind of number from the conversation on top of it:
     // it is fixed, it is spent before the user types anything, and it is not something continuing
     // the chat grows. Drawing it as its own dimmed arc keeps "what I cannot avoid" visually apart
     // from "what this conversation has cost", instead of summing both into one indistinct sweep.
-    const float baseFrac = (win > 0 && usage.baseline > 0)
-                               ? std::min(frac, (float)usage.baseline / (float)win)
+    const float baseFrac = (limit > 0 && usage.baseline > 0)
+                               ? std::min(frac, (float)usage.baseline / (float)limit)
                                : 0.0f;
     const float gap = ui::metrics::px(5), ringAdv = gaugeRingAdvance();
     const std::string& full = meter.text;
@@ -2937,7 +2941,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
     // roomForMeter the caller passed to measureContextMeter() so the width it reserved and the
     // layout drawn here agree exactly.
     const float fullTw = ImGui::CalcTextSize(full.c_str()).x;
-    const bool  showRing = win > 0 && roomForMeter >= ringAdv + gap + fullTw;
+    const bool  showRing = limit > 0 && roomForMeter >= ringAdv + gap + fullTw;
     ImGui::BeginGroup();   // group so hovering the RING (not just the digits) raises the tooltip
     ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
     if (showRing) {
@@ -2957,16 +2961,6 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
         ui::drawStackedFractionRing(ImGui::GetWindowDrawList(), ringC,
                                     gaugeRingRadius(), gaugeRingThickness(),
                                     spans, 2, gaugeTrackColor(surf));
-        // The compaction point: a radial tick where automatic compaction starts.
-        if (compactAt > 0 && compactAt < win) {
-            const float a = -IM_PI * 0.5f + IM_PI * 2.0f * (float)compactAt / (float)win;
-            const float r = gaugeRingRadius(), half = gaugeRingThickness() * 0.9f;
-            const ImVec2 d(std::cos(a), std::sin(a));
-            ImGui::GetWindowDrawList()->AddLine(
-                ImVec2(ringC.x + d.x * (r - half), ringC.y + d.y * (r - half)),
-                ImVec2(ringC.x + d.x * (r + half), ringC.y + d.y * (r + half)),
-                ImGui::GetColorU32(surf.textSecondary), ui::metrics::px(1.5f));
-        }
         ImGui::Dummy(ImVec2(ringAdv, fh));
         ImGui::SameLine(0, gap);
     }
@@ -2975,7 +2969,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
     ImGui::PopStyleColor();
     ImGui::EndGroup();
     if (ImGui::IsItemHovered()) {
-        // Graphical breakdown: a stacked bar of the window plus one row per block, so the
+        // Graphical breakdown: a stacked bar up to the same limit plus one row per layer, so the
         // question "what is filling my context?" is answered by SHAPE, not by reading a
         // paragraph. Drawn with an explicit Begin/EndTooltip because SetTooltip is text-only.
         ImGui::BeginTooltip();
@@ -2996,9 +2990,9 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
         }
         if (win > meter.window.model)
             ImGui::Text("Configured window  %s", fmtTokens(win).c_str());
-        if (compactAt > 0)
-            ImGui::Text("Auto-compaction at %s", fmtTokens(compactAt).c_str());
-        if (win > 0 && used > 0) {
+        if (meter.compactAt > 0)
+            ImGui::Text("Auto-compaction at %s", fmtTokens(meter.compactAt).c_str());
+        if (limit > 0 && used > 0) {
             const float barW = ui::metrics::px(400), barH = ui::metrics::px(9);
             const float* role = frac < ui::kUsageWarnFrac ? pal.statusOk
                               : frac < ui::kUsageCritFrac ? pal.statusWarn
@@ -3019,12 +3013,6 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
             if (cw > 0.5f)
                 dl->AddRectFilled(ImVec2(o.x + bw, o.y), ImVec2(o.x + bw + cw, o.y + barH),
                                   convCol, r);
-            if (compactAt > 0 && compactAt < win) {
-                const float x = o.x + barW * (float)compactAt / (float)win;
-                dl->AddLine(ImVec2(x, o.y - ui::metrics::px(2)),
-                            ImVec2(x, o.y + barH + ui::metrics::px(2)),
-                            ImGui::GetColorU32(surf.textSecondary), ui::metrics::px(1.5f));
-            }
             ImGui::Dummy(ImVec2(barW, barH));
             ImGui::Spacing();
             // Legend: the two layers the ring shows, named and quantified.
@@ -3044,43 +3032,6 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
                 swatch(convCol);
                 ImGui::Text("Conversation   %s",
                             fmtTokens(std::max(0, used - usage.baseline)).c_str());
-                ImGui::Spacing();
-                // Per-block itemisation of the system prompt, largest first (the worker already
-                // sorts it). Tool schemas normally dominate, which is the actionable fact:
-                // trimming tool families is the lever that shrinks a fresh chat.
-                if (!g_promptBaseline.segments.empty()) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
-                    ImGui::TextUnformatted("System prompt blocks:");
-                    ImGui::PopStyleColor();
-                    const int top = (int)g_promptBaseline.segments.size();
-                    for (int i = 0; i < top; ++i) {
-                        const PromptBaselineSeg& sg = g_promptBaseline.segments[i];
-                        const float sf = usage.baseline > 0
-                                             ? (float)sg.tokens / (float)usage.baseline : 0.0f;
-                        const ImVec2 c = ImGui::GetCursorScreenPos();
-                        const float mw = ui::metrics::px(120), mh = ui::metrics::px(6);
-                        const float my = c.y + (ImGui::GetTextLineHeight() - mh) * 0.5f;
-                        ImGui::GetWindowDrawList()->AddRectFilled(
-                            ImVec2(c.x, my), ImVec2(c.x + mw, my + mh),
-                            gaugeTrackColor(surf), mh * 0.5f);
-                        if (sf > 0.0f)
-                            ImGui::GetWindowDrawList()->AddRectFilled(
-                                ImVec2(c.x, my),
-                                ImVec2(c.x + mw * std::min(1.0f, sf), my + mh),
-                                baseCol, mh * 0.5f);
-                        ImGui::Dummy(ImVec2(mw + ui::metrics::px(8),
-                                            ImGui::GetTextLineHeight()));
-                        ImGui::SameLine(0, 0);
-                        ImGui::Text("%-18s %6s", sg.title.c_str(),
-                                    fmtTokens(sg.tokens).c_str());
-                    }
-                    if (g_promptBaseline.toolCount > 0) {
-                        ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
-                        ImGui::Text("%d tools advertised \xe2\x80\x94 trim families in AI "
-                                    "settings to shrink this.", g_promptBaseline.toolCount);
-                        ImGui::PopStyleColor();
-                    }
-                }
             }
         }
         ImGui::EndTooltip();
@@ -3091,7 +3042,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
 static float measureContextMeter(const ContextMeter& meter, float roomForMeter) {
     const float gap = ui::metrics::px(5), ringAdv = gaugeRingAdvance();
     const float fullTw = ImGui::CalcTextSize(meter.text.c_str()).x;
-    if (meter.window.meter > 0 && roomForMeter >= ringAdv + gap + fullTw)
+    if (meter.limit > 0 && roomForMeter >= ringAdv + gap + fullTw)
         return ringAdv + gap + fullTw;
     return fullTw;
 }
@@ -3173,51 +3124,42 @@ static float usageRingCluster(AppState& st, float budget, bool draw) {
     return total;
 }
 
-// One row in the drop-up mode menu: frosted glass base + per-mode coloredRowWash gradient
-// (same hues as modeBorderColor / modeAccentRgb). Every row is tinted; selected gets a
-// stronger fill + mode-colored glow outline; hover brightens. Returns true when clicked.
-// No mode is ever gated — all three run the same agent turn. Header colors are pushed
-// transparent by the caller so the wash is the only row background.
-static bool modeMenuRow(const char* iconName, const char* label, bool selected, int uid) {
-    const auto& pal = ui::palette;
+// The one sign of plan mode: a chip that is only there while it is on. Click (or /plan) leaves.
+static void drawPlanChip(AppState& st) {
     const float sc = ui::uiScale;
-    const float rowH = ImGui::GetFrameHeight() + 2.0f * sc;
     const float fh = ImGui::GetFontSize();
-    ImGui::PushID(uid);
-    const bool clicked = ImGui::Selectable("##moderow", selected,
-                                           ImGuiSelectableFlags_AllowItemOverlap, ImVec2(0, rowH));
+    const float iconSz = fh * 1.02f, crossSz = fh * 0.46f, pad = 8.0f * sc;
+    const char* label = "Plan";
+    const float w = pad + iconSz + 6.0f * sc + ImGui::CalcTextSize(label).x + pad + crossSz + pad;
+    const bool leave = ImGui::InvisibleButton("##planmode", ImVec2(w, ImGui::GetFrameHeight()));
     const bool hov = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    // Logical dp rounding (helpers multiply by uiScale) — matches Layers/rail-tab pills.
-    const float rnd = 4.0f;
-    const float washA = selected ? 0.42f : (hov ? 0.36f : 0.28f);
-    ui::glassRowBackground(dl, mn, mx, rnd,
-                           /*stripe=*/false, /*selected=*/false, /*washAlpha=*/washA);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ui::glassRowBackground(dl, mn, mx, 6.0f, /*stripe=*/false, /*selected=*/false,
+                           /*washAlpha=*/hov ? 0.36f : 0.30f);
     float tint[3];
-    modeAccentRgb(uid, tint);
-    // Resting rows still show a clear mode tint; hover brightens; selected strongest + glow.
-    const float strength = selected ? 0.38f : (hov ? 0.28f : 0.18f);
-    ui::coloredRowWash(dl, mn, mx, rnd, tint, strength, /*selected=*/selected);
+    modeAccentRgb((int)CopilotMode::Plan, tint);
+    ui::coloredRowWash(dl, mn, mx, 6.0f, tint, hov ? 0.32f : 0.22f, /*selected=*/true);
+    const ImU32 ink = ImGui::GetColorU32(chatSurf().textPrimary);
     const float midY = (mn.y + mx.y) * 0.5f;
-    const float pad = 8.0f * sc;
-    const float isz = fh * 1.02f;
-    const ImU32 ink = ui::Palette::toU32(selected ? pal.text : pal.textDim);
-    float textX = mn.x + pad;
-    IconUV ic = ui::getIcon(iconName, 20);
-    if (ic.valid) {
-        const ImVec2 i0(mn.x + pad, midY - isz * 0.5f);
-        dl->AddImage(ic.texId, i0, ImVec2(i0.x + isz, i0.y + isz), ic.uv0, ic.uv1, ink);
-        textX = i0.x + isz + 7.0f * sc;
-    }
-    dl->AddText(ImVec2(textX, midY - fh * 0.5f), ui::Palette::toU32(pal.text), label);
-    ImGui::PopID();
-    return clicked;
+    float x = mn.x + pad;
+    if (const IconUV ic = ui::getIcon("plan_board", 20); ic.valid)
+        dl->AddImage(ic.texId, ImVec2(x, midY - iconSz * 0.5f),
+                     ImVec2(x + iconSz, midY + iconSz * 0.5f), ic.uv0, ic.uv1, ink);
+    x += iconSz + 6.0f * sc;
+    dl->AddText(ImVec2(x, midY - fh * 0.5f), ink, label);
+    const ImVec2 c(mx.x - pad - crossSz * 0.5f, midY);
+    const float h = crossSz * 0.5f, stroke = ui::metrics::stroke(1.25f);
+    dl->AddLine(ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), ink, stroke);
+    dl->AddLine(ImVec2(c.x - h, c.y + h), ImVec2(c.x + h, c.y - h), ink, stroke);
+    if (hov)
+        ImGui::SetTooltip("Plan mode: the agent inspects, checks and simulates, then drafts a "
+                          "plan.\nThe design is not changed. Click to leave.");
+    if (leave) setPlanMode(st, false);
 }
 
-
-// Prelude row above the prompt: Agent/Plan/Ask dropdown (left) + busy mark
-// (inline, only while a run is active) + context meter (right).
+// Prelude row above the prompt: Plan chip (left, only in plan mode) + busy mark (only while a
+// run is active) + output speed and context meter (right).
 // Permissions live only in the Settings overlay (not the composer).
 static void drawComposerPrelude(AppState& st, bool busy) {
 
@@ -3237,122 +3179,25 @@ static void drawComposerPrelude(AppState& st, bool busy) {
     ui::refreshBridgeModelCatalog(st, false);
 
     // Compact frame height matching the toolbar chips (model / thinking).
-    // Arrow button uses ImGuiCol_Button — keep it identical to FrameBg so the caret
-    // well is not shaded differently from the combo body.
-    const ImVec4 frameBg(
-        surf.textPrimary.x, surf.textPrimary.y, surf.textPrimary.z, 0.08f);
-    const ImVec4 frameHov(
-        surf.textPrimary.x, surf.textPrimary.y, surf.textPrimary.z, 0.12f);
-    const ImVec4 frameAct(
-        surf.textPrimary.x, surf.textPrimary.y, surf.textPrimary.z, 0.16f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * sc, 3.0f * sc));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui::metrics::rounding(6.0f));
-    ImGui::PushStyleColor(ImGuiCol_Button, frameBg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, frameHov);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, frameAct);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, frameBg);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, frameHov);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, frameAct);
     ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
     ImGui::PushStyleColor(ImGuiCol_PopupBg,
         ImVec4(pal.popupBg[0], pal.popupBg[1], pal.popupBg[2], pal.popupBg[3]));
 
-    // Agent / Plan / Ask — drop-UP menu that propagates upward like the model picker, with an
-    // atlas icon + glass row styling per entry. The mode is a pure USER choice of tool policy:
-    // every entry runs the same single Omp general_agent turn.
-    static const char* modes[]     = {"Agent", "Plan", "Ask"};
-    static const char* modeIcons[] = {"ai_panel", "plan_board", "ask"};
-    static const char* modeTips[]  = {
-        "Agent — full CAD tool loadout; the agent decides how to do the work "
-        "(inline, subagents, or a mission).",
-        "Plan — inspect, check and simulate, then draft a plan; the design is not changed.",
-        "Ask — answers questions, and can measure, check and simulate; the design is not changed. "
-        "Chudware starts in Agent mode next time."};
-    const int mode = normalizeCopilotMode(st.aiInteraction);
-    // Trigger chip: icon + longest label + up-caret. Custom-drawn (InvisibleButton + glass wash)
-    // so the leading atlas icon sits inline, matching the composer's other chips.
-    const float fh = ImGui::GetFontSize();
-    float labelW = 0.0f;
-    for (const char* m : modes) labelW = ImMax(labelW, ImGui::CalcTextSize(m).x);
-    const float iconSz = fh * 1.02f;
-    const float caretW = fh * 0.7f;
-    const float triggerW = 8.0f * sc + iconSz + 7.0f * sc + labelW + 8.0f * sc + caretW + 6.0f * sc;
+    const bool planMode = st.aiInteraction == (int)CopilotMode::Plan;
+    const ImVec2 rowMin = ImGui::GetCursorScreenPos();
     const float segH = ImGui::GetFrameHeight();
-    const bool trigClick = ImGui::InvisibleButton("##aimode", ImVec2(triggerW, segH));
-    const bool trigHov = ImGui::IsItemHovered();
-    ImDrawList* pdl = ImGui::GetWindowDrawList();
-    const ImVec2 tmn = ImGui::GetItemRectMin(), tmx = ImGui::GetItemRectMax();
-    // Frosted base + active-mode colored gradient (matches the selected popup row).
-    const float trigRnd = 6.0f;
-    ui::glassRowBackground(pdl, tmn, tmx, trigRnd,
-                           /*stripe=*/false, /*selected=*/false,
-                           /*washAlpha=*/trigHov ? 0.36f : 0.30f);
-    {
-        float tint[3];
-        modeAccentRgb(mode, tint);
-        const float strength = trigHov ? 0.32f : 0.22f;
-        ui::coloredRowWash(pdl, tmn, tmx, trigRnd, tint, strength, /*selected=*/true);
-    }
-    const float tMidY = (tmn.y + tmx.y) * 0.5f;
-    const ImU32 tink = ImGui::GetColorU32(surf.textPrimary);
-    {
-        float tx = tmn.x + 8.0f * sc;
-        IconUV ic = ui::getIcon(modeIcons[mode], 20);
-        if (ic.valid) {
-            const ImVec2 i0(tmn.x + 8.0f * sc, tMidY - iconSz * 0.5f);
-            pdl->AddImage(ic.texId, i0, ImVec2(i0.x + iconSz, i0.y + iconSz), ic.uv0, ic.uv1, tink);
-            tx = i0.x + iconSz + 7.0f * sc;
-        }
-        pdl->AddText(ImVec2(tx, tMidY - fh * 0.5f), tink, modes[mode]);
-    }
-    {   // up-caret — signals the menu opens upward
-        const float cx = tmx.x - caretW - 4.0f * sc, cy = tMidY;
-        const float r = fh * 0.24f;
-        pdl->AddTriangleFilled(ImVec2(cx + r * 0.8f, cy - r * 0.7f),
-                               ImVec2(cx, cy + r * 0.6f),
-                               ImVec2(cx + r * 1.6f, cy + r * 0.6f), tink);
-    }
-    if (trigClick) ImGui::OpenPopup("##aimodemenu");
-    // Shot-only hook (CHUDWARE_CHAT_MODEMENU): hold the mode drop-up open for headless
-    // screenshot verification of the per-mode gradient rows. No-op in normal use.
-    if (std::getenv("CHUDWARE_CHAT_MODEMENU")) ImGui::OpenPopup("##aimodemenu");
-    if (trigHov && !ImGui::IsPopupOpen("##aimodemenu"))
-        ImGui::SetTooltip("%s", modeTips[mode]);
+    if (planMode) drawPlanChip(st);
+    else ImGui::Dummy(ImVec2(0.0f, segH));   // the row's first item: the rest joins with SameLine
+    // The busy mark's place is kept while idle, so the readouts never move when a run starts.
+    const float markScreenX =
+        planMode ? ImGui::GetItemRectMax().x + ui::metrics::px(8) : rowMin.x;
+    const float leftEnd = markScreenX + segH;
 
-    // Drop-UP: anchor the popup's bottom-left just above the trigger (pivot 0,1) so entries
-    // propagate upward — same fixed-anchor trick as the model picker.
-    {
-        const float popW = ImMax(triggerW, 150.0f * sc);
-        const float gap = 4.0f * sc;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(popW, 0), ImVec2(popW, FLT_MAX));
-        ImGui::SetNextWindowPos(ImVec2(tmn.x, tmn.y - gap), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    }
-    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
-    if (ImGui::BeginPopup("##aimodemenu",
-                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-        for (int i = 0; i < kCopilotModeCount; ++i) {
-            if (modeMenuRow(modeIcons[i], modes[i], mode == i, i)) {
-                st.aiInteraction = i;
-                st.settings.copilotMode = i;
-                saveSettings(st.settings);  // survive restart without waiting for next send
-                ImGui::CloseCurrentPopup();
-            }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", modeTips[i]);
-        }
-        ImGui::EndPopup();
-    }
-    ImGui::PopStyleColor(3);
-
-    // Busy mark — centered in the gap between the mode dropdown and the right-hand
-    // gauge cluster. Hidden the instant Stop is pressed (aiTurnActive honors stopRequested)
-    // so the animation never keeps playing after a stop.
+    // Busy mark — at the left of the row, after the Plan chip when there is one. Hidden the
+    // instant Stop is pressed (aiTurnActive honors stopRequested) so the animation never keeps
+    // playing after a stop.
     // Note: `busy` is job.running and can lag past Stop — always gate on the run's stopRequested.
-    // Use `tmx` (mode chip screen rect captured above) — GetItemRectMax after the
-    // popup is no longer the mode button.
     {
         auto* markRun = st.runIfExists(st.activeConvId());
         const bool showBusyMark = !(markRun && markRun->stopRequested.load()) &&
@@ -3362,33 +3207,31 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         // gauge: (a) the meter was measured against the FULL remaining width, so it kept its
         // ring even when the cluster as a whole could not fit and overflowed the row; (b) the
         // text landed exactly at contentRegionMax, where the trailing glyph's ink is shaved by
-        // the clip rect. Budget the meter to the space actually left of the mode chip, and
-        // hold a hair of inset off the edge.
+        // the clip rect. Budget the meter to the space actually left of the busy mark,
+        // and hold a hair of inset off the edge.
         const float edgeInset = ui::metrics::px(2);
         const float rowRightScreen =
             ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x - edgeInset;
         const float meterRoomFull = std::max(0.0f,
             std::min(ImGui::GetContentRegionAvail().x - edgeInset,
-                     rowRightScreen - (tmx.x + ui::metrics::px(6))));
+                     rowRightScreen - (leftEnd + ui::metrics::px(6))));
         const ContextMeter meter = contextMeter(st);
         const float meterW = measureContextMeter(meter, meterRoomFull);
-        // Provider-limit rings ride LEFT of the context gauge as one right-aligned cluster, and
-        // give way first when the column narrows: the context gauge always wins, and the cluster
-        // may never reach back over the mode chip (px(6) keeps a visible break between them).
+        // Provider-limit rings, then the average output speed, ride LEFT of the context gauge as
+        // one right-aligned cluster. When the column narrows the rings give way first, then the
+        // speed; the context gauge always wins, and the cluster may never reach back over the
+        // busy mark (px(6) keeps a visible break between them).
         const float clusterGap = ui::metrics::px(10);
-        const float usageBudget = (rowRightScreen - tmx.x) - clusterGap - meterW -
-                                  ui::metrics::px(6);
+        const float room = (rowRightScreen - leftEnd) - meterW - ui::metrics::px(6);
+        std::string speed = ui::outputSpeedText(ui::averageOutputSpeed(st.chat));
+        float speedW = speed.empty() ? 0.0f : ImGui::CalcTextSize(speed.c_str()).x + clusterGap;
+        if (speedW > room) { speed.clear(); speedW = 0.0f; }
+        const float usageBudget = room - speedW - clusterGap;
         const float usageW = usageRingCluster(st, usageBudget, /*draw=*/false);
-        const float clusterW = usageW > 0.0f ? usageW + clusterGap + meterW : meterW;
-        const float meterLeftScreen = rowRightScreen - clusterW;
+        const float clusterW = (usageW > 0.0f ? usageW + clusterGap : 0.0f) + speedW + meterW;
         if (showBusyMark) {
-            // Beside the mode chip it belongs to (the run it reports is that mode's), not
-            // floating midway across the row where it read as a stray, off-centre logo.
-            float markScreenX = tmx.x + ui::metrics::px(8);
-            if (markScreenX + segH > meterLeftScreen - 4.0f * sc)
-                markScreenX = ImMax(tmx.x + 4.0f * sc, meterLeftScreen - segH - 4.0f * sc);
             ImGui::SameLine(0, 0.0f);
-            ImGui::SetCursorScreenPos(ImVec2(markScreenX, tmn.y));
+            ImGui::SetCursorScreenPos(ImVec2(markScreenX, rowMin.y));
             drawBusyMark(segH);  // match prelude chip height
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("AI is working\xe2\x80\xa6");
@@ -3416,12 +3259,20 @@ static void drawComposerPrelude(AppState& st, bool busy) {
                 ImGui::ColorConvertFloat4ToU32(ink), std::max(1.0f, ui::uiScale));
             ImGui::SameLine(0, clusterGap);
         }
+        if (!speed.empty()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
+            ImGui::TextUnformatted(speed.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Average output speed in this conversation");
+            ImGui::SameLine(0, clusterGap);
+        }
         drawContextMeter(st, meter, meterRoomFull);
     }
 
-
-    ImGui::PopStyleColor(8);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
     // Tight gap to the prompt — prelude sits closer to the input box.
 }
 
@@ -4837,20 +4688,10 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     // thread (see AgentControlChannel above) — must run every visible frame, not just on
     // Stop, so nothing queued right before a frame boundary is lost.
     agentControlDrainLogs(st);
-    // Forging busy affordance lives in drawComposerPrelude (inline between mode
-    // dropdown and context meter) — no reserved row above the input.
+    // Forging busy affordance lives in drawComposerPrelude — no reserved row above the input.
 
 
-    // One-shot: seed live mode from persisted settings after loadSettings (legacy values fold
-    // onto Agent/Plan/Ask), then keep the live value normalized and mirrored into settings.
-    static bool s_modeSeeded = false;
-    if (!s_modeSeeded) {
-        s_modeSeeded = true;
-        st.aiInteraction = normalizeCopilotMode(st.settings.copilotMode);
-    }
-    st.aiInteraction = normalizeCopilotMode(st.aiInteraction);
-    st.settings.copilotMode = st.aiInteraction;
-    // Screenshot hook, same spirit as CHUDWARE_CHAT_MODEMENU: seed the composer once with
+    // Screenshot hook: seed the composer once with
     // CHUDWARE_CHAT_PROMPT (focused, so the magic-keyword shimmer is live) for headless
     // verification of the keyword presentation. No-op in normal use.
     static bool s_shotPromptSeeded = false;
@@ -5116,7 +4957,7 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     }
 
     // ---- composer: prelude row -> transparent input -> toolbar row ----
-    // The slash drop-up anchors ABOVE the prelude (mode chip + gauges): anchored to the input it
+    // The slash drop-up anchors ABOVE the prelude (Plan chip + gauges): anchored to the input it
     // covered that row, and the chip and meter showed through the menu's glass.
     const float composerTopY = ImGui::GetCursorScreenPos().y;
     drawComposerPrelude(st, busy);
@@ -5124,7 +4965,6 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     const char* placeholder =
         st.workerBootPending                       ? "The engine is still starting. You can type already\xE2\x80\xA6"
       : hasOpenAsk(st.chat)                        ? "Answer in the form above, or type a reply\xE2\x80\xA6"
-      : st.aiInteraction == (int)CopilotMode::Ask  ? "Ask about this part\xE2\x80\xA6"
       : st.aiInteraction == (int)CopilotMode::Plan ? "Describe what to plan\xE2\x80\xA6"
                                                    : "Describe what to build or change\xE2\x80\xA6";
 
@@ -5146,7 +4986,7 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
-    // Minimal top pad so the Design dropdown + context meter sit close to the input.
+    // Minimal top pad so the prelude row sits close to the input.
     ImGui::Dummy(ImVec2(0, ui::metrics::U(0.25f)));
     // Reserve the in-box send button's footprint on the input's right so text never runs under it.
     const float sendSz    = ImGui::GetFrameHeight();

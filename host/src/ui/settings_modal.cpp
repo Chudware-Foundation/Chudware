@@ -4416,7 +4416,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                            "work/changes, and guides them through the visual modeling steps \xe2\x80\x94 while "
                            "offloading the bulk of vision work to cheaper models (e.g. Grok) to save premium-vision tokens.");
             } else if (std::strcmp(key, "default") == 0) {
-                helpMarker("Main copilot agent loop (Agent / Plan / Ask modes) when no more specific role applies.");
+                helpMarker("Main copilot agent loop when no more specific role applies.");
             } else if (std::strcmp(key, "plm") == 0) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
@@ -4480,66 +4480,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
 
 }
 
-// Copilot mode → tool policy + one-line description. Single source of truth for
-// Settings → AI → Behavior → Harness organization (index matches CopilotMode).
-struct HarnessModeInfo {
-    const char* label;       // Agent | Plan | Ask
-    const char* structure;   // what one turn in this mode is
-    const char* description; // one-line what it does
-};
-static const HarnessModeInfo kHarnessModes[] = {
-    {"Agent",    "one agent-service turn",
-     "Full CAD tool loadout; the agent decides inline vs subagents vs mission."},
-    {"Plan",     "read-only planning",
-     "Inspect, check and simulate, then draft a plan; the design is not changed."},
-    {"Ask",      "read-only Q&A",
-     "Answers questions; can measure, check and simulate, but not change the design."},
-};
-static constexpr int kHarnessModeCount =
-    (int)(sizeof(kHarnessModes) / sizeof(kHarnessModes[0]));
-
-// Settings → AI → Behavior: mode grid + full quick-settings mirror (session knobs).
-static void drawHarnessOrganizationSection(AppState& st, float sc);
-bool        drawHarnessSessionKnobs(AppState& st, float sc);
-
-
-static void drawHarnessOrganizationSection(AppState& st, float sc) {
-    // Mode lines on one row of 3 on wide panes, else stacked: two columns left the third mode
-    // dangling alone on a second row. Active mode accented, others secondary.
-    dimText("Composer mode is a user choice (Agent / Plan / Ask); "
-            "switch it from the copilot composer.");
-    const int active = normalizeCopilotMode(st.settings.copilotMode);
-
-    ImGui::Dummy(ImVec2(0, 2.0f * sc));
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 1;
-    if (ImGui::BeginTable("##harness_modes", modeCols,
-                          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-        for (int i = 0; i < kHarnessModeCount; ++i) {
-            const auto& m = kHarnessModes[i];
-            ImGui::TableNextColumn();
-            char line[192];
-            std::snprintf(line, sizeof(line), "%s  \xc2\xb7  %s%s",
-                          m.label, m.structure, (i == active) ? "  (active)" : "");
-            if (i == active) {
-                ImGui::PushStyleColor(ImGuiCol_Text,
-                    ImVec4(ui::palette.accent[0], ui::palette.accent[1],
-                           ui::palette.accent[2], 1.0f));
-                ImGui::TextUnformatted(line);
-                ImGui::PopStyleColor();
-            } else {
-                const float* d = ui::palette.textDisabled;
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(d[0], d[1], d[2], d[3]));
-                ImGui::TextUnformatted(line);
-                ImGui::PopStyleColor();
-            }
-            if (ImGui::IsItemHovered() && m.description && m.description[0])
-                ImGui::SetTooltip("%s", m.description);
-        }
-        ImGui::EndTable();
-    }
-    ImGui::PopStyleVar();  // CellPadding
-}
+bool drawHarnessSessionKnobs(AppState& st, float sc);
 
 // Settings → AI → Behavior: full mirror of copilot Quick settings, plus the Advanced run
 // preferences and chat display options that only live in the modal.
@@ -7160,8 +7101,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Feature sequence",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Monolithic solid",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Experimental",             "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
-    { "Composer modes",           "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
-    { "Harness organization",     "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     // AI > Context
     { "Context",                  "AI \xc2\xb7 Context", SettingsAiContext },
     { "Compaction",               "AI \xc2\xb7 Context", SettingsAiContext },
@@ -9328,15 +9267,6 @@ static void drawAiBehaviorTab(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 4.0f * sc));
     if (drawHarnessSessionKnobs(st, sc)) saveSettings(st.settings);
     settingsGlassSectionEnd();
-
-    if (st.settings.showAdvanced) {
-        // Harness organization is a structural/diagnostic surface — the shipped arrangement is
-        // correct for normal use.
-        aiAnchor("harness_org");
-        settingsGlassSectionBegin("##ai_harness_org", "Composer modes");
-        drawHarnessOrganizationSection(st, sc);
-        settingsGlassSectionEnd();
-    }
 }
 
 static void drawAiContextTab(AppState& st, float sc) {
@@ -9685,7 +9615,6 @@ static const AiRoute kAiRoutes[] = {
     {SettingsAiRolePrompts,    "models",    "role_prompts",    true},
     {SettingsAiVisionRouting,  "models",    "vision_routing",  true},
     {SettingsAiRunPreferences, "behavior",  "run_preferences", true},
-    {SettingsAiHarnessOrg,     "behavior",  "harness_org",     true},
     {SettingsAiRules,          "context",   "rules",           true},
     {SettingsAiAutoLearn,      "memory",    "autolearn",       true},
     {SettingsAiSkills,         "agents",    "skills",          false},
