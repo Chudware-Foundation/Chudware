@@ -1020,7 +1020,8 @@ export default async function cadExtension(pi: ExtensionAPI) {
             // The call is still running in the worker: a failed poll must not leave it running
             // unowned, holding the worker's GIL against every other agent's calls.
             cancelCall();
-            throw error;
+            throw new Error(`${tool.name}: lost contact with the CAD worker (${error instanceof Error ? error.message : String(error)}), ` +
+              "so this call was cancelled. Repeat it if it only reads; if it edits, read the document first, because the edit may have been applied.");
           }
           if (state.error && !state.done) throw new Error("CAD tool unavailable");
           for (const update of state.updates || []) onUpdate?.(update);

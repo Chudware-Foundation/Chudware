@@ -677,7 +677,7 @@ def _tool_category_catalog_result(
                     seen.add(name)
         ordered.extend((name, category.strip().lower() if category else "")
                        for name in sorted(resolved - seen))
-        matches = []
+        matches, partial = [], []
         for name, group in ordered:
             description = (available[name] if available is not None else
                            _entry_description(entries.get(name), None).split("\n", 1)[0].strip())
@@ -693,12 +693,24 @@ def _tool_category_catalog_result(
             if (needle and name.lower() not in requested_names
                     and needle not in searchable
                     and not (requested_names and all(term in searchable for term in requested_names))):
+                hits = sum(term in searchable for term in requested_names if len(term) > 2)
+                if hits:
+                    partial.append((hits, {"name": name, "category": group,
+                                           "description": description[:240]}))
                 continue
             matches.append({"name": name, "category": group, "description": description[:240]})
+        note = None
+        if not matches and partial:
+            # An empty reply reads as "no such tool"; the closest ones answer the question.
+            best = max(hits for hits, _row in partial)
+            matches = [row for hits, row in partial if hits == best]
+            note = (f"No tool has every word; these have {best} of {len(requested_names)}. Operations "
+                    "on parts and assemblies are ops of add_features: cad_guide(topic='ops') lists them.")
         page = matches[offset:offset + limit]
         next_offset = offset + len(page)
         return {"ok": True, "tools": page, "total": len(matches),
-                "next_offset": next_offset if next_offset < len(matches) else None}
+                "next_offset": next_offset if next_offset < len(matches) else None,
+                **({"note": note} if note else {})}
     except Exception as exc:  # noqa: BLE001 — meta tool never crashes a turn
         return {"ok": False, "error": str(exc)}
 

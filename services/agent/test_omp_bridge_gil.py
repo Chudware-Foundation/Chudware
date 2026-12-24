@@ -40,8 +40,9 @@ const none = () => undefined;
 const stubs: Record<string, Record<string, unknown>> = {
   "@oh-my-pi/pi-utils": { getBlobsDir: () => "/tmp" },
   "@oh-my-pi/pi-coding-agent/config/settings-ui": { createSettingsHost: none },
-  "@oh-my-pi/pi-tui/overlays/settings-defs": { getSettingDef: none, getSettingsForTab: none, SETTING_TABS: [] },
+  "@oh-my-pi/pi-coding-agent/config/settings-defs": { getSettingDef: none, getSettingsForTab: none, SETTING_TABS: [] },
   "@oh-my-pi/pi-coding-agent/config/registry": { lookup: none },
+  "@oh-my-pi/pi-coding-agent/capability": { listCapabilities: none, loadCapability: none },
   "@oh-my-pi/pi-coding-agent/config/settings": { findScopedSettings: none },
   "@oh-my-pi/pi-ai/oauth": { getOAuthCredentialProvider: none },
   "@oh-my-pi/pi-catalog/compat/auth": { authProviders: [] },
@@ -151,14 +152,14 @@ def test_a_dead_bridge_is_still_reported_promptly(tmp_path):
     def die_mid_call():
         entered.wait(30)
         time.sleep(1)
-        bridge.stop()
+        bridge._server.stop()  # not bridge.stop(): that also ends the tool, which could still reply
 
     threading.Thread(target=die_mid_call, daemon=True).start()
     try:
         outcome = _execute(tmp_path, bridge, "slow_tool")
     finally:
         bridge.stop()
-    assert not outcome["ok"] and "bridge unavailable" in outcome["error"], outcome
+    assert not outcome["ok"] and "lost contact" in outcome["error"], outcome
     assert outcome["ms"] < 5000, outcome
 
 
@@ -179,6 +180,7 @@ def test_a_failed_poll_cancels_the_call_it_abandons(tmp_path):
     try:
         outcome = _execute(tmp_path, bridge, "slow_tool")
         assert not outcome["ok"] and "bridge rejected request" in outcome["error"], outcome
+        assert "slow_tool: lost contact" in outcome["error"], outcome
         assert cancelled.wait(5), "the running call was left unowned after its poll failed"
     finally:
         bridge.stop()

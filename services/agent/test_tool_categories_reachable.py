@@ -394,3 +394,22 @@ def test_discovery_bulk_names_preserve_filtering_and_pagination(discovery_regist
     assert filtered["ok"] and filtered["total"] == 1
     assert [row["name"] for row in filtered["tools"]] == ["slice_part"]
     assert filtered["next_offset"] is None
+
+
+def test_a_search_no_tool_matches_in_full_lists_the_closest_tools():
+    from services.agent.agent_turn import _tool_category_catalog_result
+
+    tools = {"asm_add_component": "Insert a saved part into the current assembly as a component.",
+             "new_assembly": "Start an assembly.", "render_part": "Render a part."}
+    found = _tool_category_catalog_result("component refresh replace assembly", available=tools)
+    assert [row["name"] for row in found["tools"]] == ["asm_add_component"], found
+    assert "2 of 4" in found["note"] and found["total"] == 1
+    assert "note" not in _tool_category_catalog_result("assembly component", available=tools)
+    assert _tool_category_catalog_result("qqqq", available=tools)["tools"] == []
+
+
+def test_enabling_a_solve_enables_the_way_to_stop_it():
+    from services.agent import tool_categories as tc
+
+    assert tc.resolve_tool_requests(["run_fea_static"]) == ({"run_fea_static", "sim_cancel"}, [])
+    assert tc.resolve_tool_requests(["measure_part"]) == ({"measure_part"}, [])

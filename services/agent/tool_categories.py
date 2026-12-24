@@ -1279,4 +1279,7 @@ def resolve_tool_requests(tokens: Iterable[str] | None) -> tuple[set[str], list[
             out.add(token)
         else:
             unknown.append(token)
+    # Every solve can outlast its call; whoever can start one must be able to stop it.
+    if any(name.startswith(("run_fea_", "run_cfd_", "run_topology_")) for name in out):
+        out |= {"sim_cancel"} & catalog.keys()
     return out, unknown
