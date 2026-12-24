@@ -720,6 +720,10 @@ private:
         bool present = false;
         std::array<float, 3> position{}, displacement{};
         std::string text;
+        float value = 0.0f;          // as solved
+        std::array<float, 17> view{};  // the camera and the deformation `farSide` was found for
+        bool farSide = false;        // the part hides the point
+        std::array<float, 2> at{};   // on screen
         std::array<float, 4> box{};  // its ring and label on screen in this frame; empty when not drawn
     } extreme_;
     // Results step with no result: spinner while this study runs, else emptyState "Run <type>"

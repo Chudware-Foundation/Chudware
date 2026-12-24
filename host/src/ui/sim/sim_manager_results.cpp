@@ -223,6 +223,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     extreme_.present = true;
     extreme_.position = {at.x, at.y, at.z};
     extreme_.displacement = {shift.x, shift.y, shift.z};
+    extreme_.value = extreme;
     extreme_.text = std::string(lowest ? "Lowest " : "Highest ") +
                     kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
   }
@@ -711,7 +712,24 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
   // An open ring, so the colour at the point itself stays visible, and the value well clear of it
   // on a leader: outwards from the middle of the view and up, or down where the view ends.
   const float line = ImGui::GetTextLineHeight(), r = line * 0.6f, pad = metrics::px(4);
-  const ImVec2 size = ImGui::CalcTextSize(extreme_.text.c_str());
+  // On the far side of the part the ring stands on the colour of another place: say so.
+  std::array<float, 17> view;
+  std::copy(vp.cam.mvp.m, vp.cam.mvp.m + 16, view.begin());
+  view[16] = st.renderer->drawnDeformScale();
+  if (view != extreme_.view && !vp.navigating) {
+    extreme_.view = view;
+    float o[3], d[3], value = 0.0f, gap = 0.0f;
+    Vec3 front, shift;
+    simscene::screenRay(vp, at, o, d);
+    if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, front, shift, value)) {
+      front = front + shift * view[16];
+      gap = (p[0] - front.x) * d[0] + (p[1] - front.y) * d[1] + (p[2] - front.z) * d[2];
+    }
+    extreme_.farSide = gap > 4.0f * st.renderer->worldPerPixel(vp.vh);
+  }
+  extreme_.at = {at.x, at.y};
+  const std::string text = extreme_.text + (extreme_.farSide ? " (far side)" : "");
+  const ImVec2 size = ImGui::CalcTextSize(text.c_str());
   const ImVec2 box(size.x + pad * 2.0f, size.y + pad * 2.0f);
   ImVec2 lo = vp.imgMin, hi = vp.imgMax;
   ui::viewportClearRect(lo, hi);
@@ -744,7 +762,7 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
   dl->AddCircle(at, r, paper, 0, metrics::stroke(3.5f));
   dl->AddCircle(at, r, ink, 0, metrics::stroke(1.5f));
   dl->AddRectFilled(box0, box1, paper, metrics::px(3));
-  dl->AddText({box0.x + pad, box0.y + pad}, ink, extreme_.text.c_str());
+  dl->AddText({box0.x + pad, box0.y + pad}, ink, text.c_str());
   dl->PopClipRect();
 }
 
