@@ -1338,7 +1338,8 @@ void Renderer::parkActiveMeshes() {
         meshCacheOrder_.remove(activeKey);
     }
     meshCacheMakeRoom(meshBytes_);
-    meshCache_.emplace(activeKey, CachedMesh{std::move(subs_), center_, radius_, meshesKey_, meshBytes_});
+    meshCache_.emplace(activeKey, CachedMesh{std::move(subs_), center_, radius_, meshesKey_, meshBytes_,
+                                             modelLo_, modelHi_});
     meshBytes_ = 0;
     meshesKeyValid_ = false;
     meshCacheTouch(activeKey);
@@ -1374,6 +1375,7 @@ void Renderer::cacheMeshesImpl(const std::string& docId, int revision,
     const auto visibleBytes = meshBytes_;
     const Vec3 visibleCenter = center_;
     const float visibleRadius = radius_;
+    const Vec3 visibleLo = modelLo_, visibleHi = modelHi_;
     const std::string visibleDocId = activeMeshDocId_;
     const int visibleRevision = activeMeshRevision_;
     const bool wasFrozen = framingFrozen_;
@@ -1387,11 +1389,13 @@ void Renderer::cacheMeshesImpl(const std::string& docId, int revision,
     activeMeshRevision_ = -1;
     framingFrozen_ = false;
     uploadMeshes(parts, movable);
-    CachedMesh uploaded{std::move(subs_), center_, radius_, meshesKey_, meshBytes_};
+    CachedMesh uploaded{std::move(subs_), center_, radius_, meshesKey_, meshBytes_, modelLo_, modelHi_};
     subs_ = std::move(visibleSubs);
     meshBytes_ = visibleBytes;
     center_ = visibleCenter;
     radius_ = visibleRadius;
+    modelLo_ = visibleLo;
+    modelHi_ = visibleHi;
     activeMeshDocId_ = visibleDocId;
     activeMeshRevision_ = visibleRevision;
     framingFrozen_ = wasFrozen;
@@ -1418,6 +1422,8 @@ bool Renderer::bindCachedMeshes(const std::string& docId, int revision) {
     subs_ = std::move(target.mapped().subs);
     center_ = target.mapped().center;
     radius_ = target.mapped().radius;
+    modelLo_ = target.mapped().lo;
+    modelHi_ = target.mapped().hi;
     meshesKey_ = target.mapped().key;
     meshBytes_ = target.mapped().bytes;
     meshesKeyValid_ = true;
@@ -2071,6 +2077,8 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             bbMax.z = std::fmax(bbMax.z, m.bbMax.z);
         }
     }
+    modelLo_ = bbMin;
+    modelHi_ = bbMax;
     // While framing is frozen (sketch editing), keep the camera frame stable so live rebuilds of
     // downstream features don't re-frame the view ("bouncing"). Geometry above was still uploaded;
     // only the bbox-derived center_/radius_ are held.

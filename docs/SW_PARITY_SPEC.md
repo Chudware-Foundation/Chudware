@@ -455,7 +455,7 @@ mesh-quality, probe or coordinate-system acceptance condition.
 | Curvature Analysis | Mean/Gaussian/max curvature color map | done | rpc `eval_curvature`; `host/src/ui/evaluate_dialogs.cpp` mean/Gaussian/max/min controls |
 | Zebra Stripes | Reflected stripes for G1/G2 inspection | done | setZebra; GLSL zebra |
 | Symmetry Check | (SW has none) mirror-and-diff symmetry test | **beyond** | rpc `eval_symmetry`; `core/doc/session.cpp`; `host/src/ui/evaluate_dialogs.cpp` Front/Top/Right plane picker |
-| Dynamic Section View | Up to 3 planes, drag offset, hatch, save view | **partial** | `host/src/ui/section_tool.cpp` SectionTool; full multi-plane/drag/hatch/saved-view acceptance remains unverified |
+| Dynamic Section View | Up to 3 planes, drag offset, hatch, save view | **partial** | `host/src/ui/section_tool.cpp` SectionTool; three planes, slider and arrow drag checked by `CHUDWARE_SHOT=section`; hatch and saved views remain unverified |
 | Linear Static FEA | Material/fixtures/loads/mesh + von-Mises/principal/disp/strain/FoS/reactions/probe | **partial** | rpc `sim_run_static`/`sim_run_adaptive`; `core/sim/fea_static.cpp`; tet4/tet10, material and reaction paths exist; full picked-node probe/UI acceptance remains unverified |
 | Modal / Frequency | Fixtures + N modes → frequencies + animated mode shapes | **partial** | rpc `sim_run_modal`; `core/sim/fea_modal.cpp`; `host/src/ui/sim_manager.cpp`; full animation/export acceptance remains unverified |
 | Thermal/Nonlinear/Fatigue/Buckling/Drop/PV | Premium study types | **partial** | rpc `sim_run_thermal`/`sim_run_fatigue`/`sim_run_buckling`; native `core/sim/fea_thermal.cpp`, `core/sim/fea_fatigue.cpp`, `core/sim/fea_buckling.cpp`; full nonlinear/drop/PV acceptance not established |

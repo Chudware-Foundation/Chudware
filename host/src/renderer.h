@@ -282,6 +282,12 @@ public:
         return 10.0f * effectiveSceneRadius() / (radius_ > 0.0f ? radius_ : kEmptySceneRadius);
     }
     Vec3 modelCenter() const { return center_; }
+    // The box around the bodies on screen, also while framing is frozen. False without any.
+    bool modelBounds(Vec3& lo, Vec3& hi) const {
+        lo = modelLo_;
+        hi = modelHi_;
+        return hasMesh();
+    }
     // Perspective vertical FOV (degrees). Only used when orthographic() is false; kept so
     // external math that still needs the historical framing constant can share one source.
     static constexpr float kFovDeg = 35.0f;
@@ -853,6 +859,7 @@ private:
         float radius = 0.0f;
         std::array<uint64_t, 2> key{{0, 0}};
         uint64_t bytes = 0;
+        Vec3 lo, hi;
     };
     // Bound both GL object count and buffer payloads for inactive tabs. The
     // visible document is never subject to eviction, even on a cache miss.
@@ -905,4 +912,5 @@ private:
     float datumAxisClipUV_[4] = {0.0f, 0.0f, 1.0f, 1.0f};   // u0, v0, u1, v1 (v down)
     unsigned int lutTex_ = 0;  // 256x1 RGB result ramp
     bool lutColorBlind_ = false;   // the ramp lutTex_ holds
+    Vec3 modelLo_, modelHi_;       // modelBounds()
 };

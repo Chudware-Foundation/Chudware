@@ -1370,9 +1370,12 @@ bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // moves. Captures collapsed / drag preview / baked / exploded / one step / collapsed again plus
 // explode_report.json beside --ui-screenshot;
 // exits non-zero on failure. CHUDWARE_SHOT=docview stops after the collapsed capture (any document,
-// parts too), with a 30-minute open allowance for large assemblies.
+// parts too), with a 30-minute open allowance for large assemblies. CHUDWARE_SHOT=section works the
+// Section View panel and arrow with the mouse instead and checks what the renderer cuts away.
 struct ExplodeShot {
-    bool init = false, want = false, done = false, failed = false, viewOnly = false;
+    bool init = false, want = false, done = false, failed = false, viewOnly = false, section = false;
+    float cutAt = 0.0f;
+    ImVec2 dragTo;
     SceneShotInput input;
     bool savedCollapse = false;
     int step = 0, settle = 0, captureWait = 0, shotNo = 0, row = 0;
@@ -1400,7 +1403,8 @@ void explodeTick(AppState& st) {
         E.init = true;
         const char* mode = std::getenv("CHUDWARE_SHOT");
         E.viewOnly = st.shot && mode && std::strcmp(mode, "docview") == 0;
-        E.want = E.viewOnly || (st.shot && mode && std::strcmp(mode, "explode") == 0);
+        E.section = st.shot && mode && std::strcmp(mode, "section") == 0;
+        E.want = E.viewOnly || E.section || (st.shot && mode && std::strcmp(mode, "explode") == 0);
         if (!E.want) return;
         E.started = E.stepStart = pipingNow();
         E.report = {{"scenario", "explode"}, {"ok", false}, {"captures", nlohmann::json::array()},
@@ -1476,7 +1480,7 @@ void explodeTick(AppState& st) {
         shoot("collapsed");
         // The compact menu has exactly three native actions and a caption.
         const bool picker = st.hitLayout && st.hitLayout->controlsLeft > 0 && st.hitLayout->spanCount == 4;
-        next(!E.viewOnly ? 2 : (picker ? 94 : 90));
+        next(E.section ? 20 : !E.viewOnly ? 2 : (picker ? 94 : 90));
         return;
     }
     case 94: case 96: {
@@ -1533,6 +1537,9 @@ void explodeTick(AppState& st) {
         E.done = true;
         return;
     }
+    // ---- section view ----
+    case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30:
+        break;  // below
     case 2:
         ap.handleCommand(st, "asm_explode");
         next(3);
@@ -1617,6 +1624,128 @@ void explodeTick(AppState& st) {
         E.done = true;
         return;
     default:
+        return;
+    }
+
+    // Section view: every step presses what a user would press.
+    const ImGuiWindow* panel = ImGui::FindWindowByName("Section View###section_view");
+    const bool shown = panel && panel->Active && !panel->Hidden;
+    float normals[3][3] = {}, offsets[3] = {};
+    const int cuts = r.sectionClip(normals, offsets);
+    Vec3 lo, hi;
+    r.modelBounds(lo, hi);
+    const auto evidence = [&] {
+        return nlohmann::json{{"cuts", cuts}, {"normals", normals}, {"offsets", offsets},
+                              {"lo", {lo.x, lo.y, lo.z}}, {"hi", {hi.x, hi.y, hi.z}}, {"panel", shown}};
+    };
+    auto rectOf = [&](const char* label, ImRect& out) {
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("visible", false) && item.value("label", std::string()) == label &&
+                item.value("window", std::string()).find("section_view") != std::string::npos) {
+                out = ImRect(item["rect"][0], item["rect"][1], item["rect"][2], item["rect"][3]);
+                return true;
+            }
+        return false;
+    };
+    auto drag = [&](ImVec2 from, ImVec2 to) {
+        auto& io = ImGui::GetIO();
+        const int phase = E.input.phase++;
+        if (phase == 0) { E.input.point = from; E.cutAt = offsets[0]; E.dragTo = to; }
+        const float t = std::clamp((phase - 2) / 8.0f, 0.0f, 1.0f);
+        io.AddMousePosEvent(E.input.point.x + (E.dragTo.x - E.input.point.x) * t,
+                            E.input.point.y + (E.dragTo.y - E.input.point.y) * t);
+        if (phase == 2) io.AddMouseButtonEvent(0, true);
+        if (phase == 12) io.AddMouseButtonEvent(0, false);
+        if (phase < 16) return false;
+        E.input.phase = 0;
+        return true;
+    };
+    const float pad = ui::metrics::px(12.0f), frame = ImGui::GetFrameHeight();
+    auto titleButton = [&](int fromRight) {
+        return ImVec2(panel->Pos.x + panel->Size.x - pad - frame * (fromRight + 0.5f),
+                      panel->Pos.y + ui::metrics::px(9.0f) + frame * 0.5f);
+    };
+    ImRect at;
+    switch (E.step) {
+    case 20:
+        ui::toggleSectionView(st);
+        ui::audit::observedItems();  // the first call arms them
+        shoot("section_open");
+        next(21);
+        return;
+    case 21: {
+        const float left = ui::overlayColumnEdge(0), right = ui::overlayColumnEdge(1);
+        if (!check("panel_clear_of_columns", shown && panel->Pos.x >= left &&
+                       (right <= 0.0f || panel->Pos.x + panel->Size.x <= right),
+                   {{"left", left}, {"right", right}, {"panel", shown ? panel->Pos.x : -1.0f},
+                    {"width", shown ? panel->Size.x : 0.0f}})) return;
+        const Vec3 d = r.camera().dir;
+        if (!check("cut_faces_viewer", cuts == 1 && normals[0][0] * d.x + normals[0][1] * d.y +
+                                                        normals[0][2] * d.z > 0.0f, evidence())) return;
+        next(22);
+        return;
+    }
+    case 22:
+        if (E.input.phase == 0 && !rectOf("Top", at)) { explodeFail("no_top_button", evidence()); return; }
+        if (!E.input.click(at.GetCenter())) return;
+        if (!check("top_plane", cuts == 1 && std::fabs(normals[0][2]) > 0.99f, evidence())) return;
+        next(23);
+        return;
+    case 23: {  // the slider's row is the one under the Flip button
+        if (E.input.phase == 0 && !rectOf("Flip", at)) { explodeFail("no_flip_button", evidence()); return; }
+        const float y = at.Max.y + ImGui::GetStyle().ItemSpacing.y + frame * 0.5f;
+        const float x = panel->Pos.x + pad;
+        if (!drag(ImVec2(x + frame, y), ImVec2(x + panel->Size.x * 0.15f, y))) return;
+        const float t = (offsets[0] * normals[0][2] - lo.z) / std::max(hi.z - lo.z, 1e-6f);
+        if (!check("slider_moves_cut", t > 0.02f && t < 0.45f, evidence())) return;
+        shoot("section_slider");
+        next(24);
+        return;
+    }
+    case 24: {
+        ImVec2 tail, head;
+        if (E.input.phase == 0 && !ui::sectionArrow(tail, head)) { explodeFail("no_arrow", evidence()); return; }
+        const ImVec2 grab((tail.x + head.x) * 0.5f, (tail.y + head.y) * 0.5f);
+        const ImVec2 by((head.x - tail.x) * 0.3f, (head.y - tail.y) * 0.3f);
+        if (!drag(grab, ImVec2(grab.x + by.x, grab.y + by.y))) return;
+        // The arrow is 0.6 of the model's radius long, so 0.3 of it is 0.18 of the radius.
+        const float moved = offsets[0] - E.cutAt, want = 0.18f * r.modelRadius();
+        auto seen = evidence();
+        seen["moved"] = moved;
+        seen["want"] = want;
+        if (!check("arrow_moves_cut", moved > want * 0.6f && moved < want * 1.2f && st.yaw == 35.0f, seen)) return;
+        shoot("section_arrow");
+        next(25);
+        return;
+    }
+    case 25:
+        if (E.input.phase == 0 && !rectOf("Flip", at)) { explodeFail("no_flip_button", evidence()); return; }
+        if (E.input.phase == 0) E.cutAt = offsets[0];
+        if (!E.input.click(at.GetCenter())) return;
+        if (!check("flip_keeps_position", std::fabs(offsets[0] + E.cutAt) < 1e-3f, evidence())) return;
+        next(26);
+        return;
+    case 26: case 27:
+        if (E.input.phase == 0 && !rectOf("Add a cut", at)) { explodeFail("no_add_button", evidence()); return; }
+        if (!E.input.click(at.GetCenter())) return;
+        if (!check(E.step == 26 ? "second_cut" : "third_cut", cuts == E.step - 24, evidence())) return;
+        shoot(E.step == 26 ? "section_two_cuts" : "section_three_cuts");
+        next(E.step + 1);
+        return;
+    case 28:
+        if (!E.input.click(titleButton(1))) return;
+        if (!check("fold_keeps_cuts", shown && cuts == 3 && !rectOf("Flip", at), evidence())) return;
+        shoot("section_folded");
+        next(29);
+        return;
+    case 29:
+        if (!E.input.click(titleButton(0))) return;
+        next(30);
+        return;
+    case 30:
+        if (!check("end_restores_model", !shown && cuts == 0, evidence())) return;
+        E.report["ok"] = true;
+        E.done = true;
         return;
     }
 }

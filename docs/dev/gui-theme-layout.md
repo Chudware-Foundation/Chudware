@@ -173,6 +173,11 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
   and collapse preference. Zoom to Fit
   uses the exposed gap and accounts for wrapped view buttons. Check with
   `CHUDWARE_SHOT=docview` at normal and doubled scale.
+- **Section View panel** (`host/src/ui/section_tool.cpp`): hangs under the view toolbar at the right
+  edge of the exposed gap and moves with it, never over a column. Folded, only its title row stays
+  and the cuts keep working. The canvas leaves a press on a cut's arrow to the arrow
+  (`SectionTool::overArrow`), as it does for the toolbar and the result legend.
+  `CHUDWARE_SHOT=section` with `CHUDWARE_SHOT_DOC` works all of it with the mouse.
 - **Copilot header:** navigation and utility actions use the kit's compact density, chip
   rounding and shared `controlFace()` chrome. Selected tabs have an accent wash and rounded
   outline; hover never paints a native `Selectable` rectangle underneath. Submit hit zones

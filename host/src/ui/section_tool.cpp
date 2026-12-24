@@ -1,32 +1,32 @@
-// Chudware Section View — SolidWorks-style multi-plane section (C28-C).
+// Chudware Section View: cuts through the model, their arrows in the view, and their panel.
 #include "section_tool.h"
 
+#include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
-#include <vector>
+#include <string>
 
 #include "../core/app_state.h"
 #include "../renderer.h"
 #include "../ui_theme.h"
-#include "ui/widgets/kit.h"
+#include "icons.h"
+#include "metrics.h"
+#include "widgets/kit.h"
 
 namespace ui {
 
 namespace {
 
-struct PresetDef { const char* label; float n[3]; };
-const PresetDef kPresets[3] = {
-    {"Front", {0, 1, 0}},
-    {"Top",   {0, 0, 1}},
-    {"Right", {1, 0, 0}},
-};
+// The reference planes, in the order of the panel's buttons. `axis` is the one they are square to.
+const char* const kPlanes[3] = {"Front", "Top", "Right"};
+constexpr int kPlaneAxis[3] = {1, 2, 0};
+constexpr int kFront = 0, kTop = 1, kRight = 2;
 
-// Default axis-aligned normals for planes 0/1/2 (used by CHUDWARE_SECTION=2/3).
-const float kAxisNormals[3][3] = {{1,0,0}, {0,1,0}, {0,0,1}};
-const SectionTool::Preset kAxisPresets[3] = {
-    SectionTool::Preset::Right, SectionTool::Preset::Front, SectionTool::Preset::Top
-};
+float component(const Vec3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
+
+void setComponent(Vec3& v, int axis, float value) {
+    (axis == 0 ? v.x : axis == 1 ? v.y : v.z) = value;
+}
 
 bool projectPt(const float* m, const Vec3& w, ImVec2 vr0, ImVec2 vr1, ImVec2& out) {
     float x  = m[0]*w.x + m[4]*w.y + m[8]*w.z  + m[12];
@@ -38,401 +38,368 @@ bool projectPt(const float* m, const Vec3& w, ImVec2 vr0, ImVec2 vr1, ImVec2& ou
     return true;
 }
 
+float distanceToSegment(ImVec2 p, ImVec2 a, ImVec2 b) {
+    const ImVec2 q = ImLineClosestPoint(a, b, p);
+    return std::sqrt(ImLengthSqr(ImVec2(p.x - q.x, p.y - q.y)));
+}
+
 }  // namespace
 
+// Points at the side that is cut away.
+Vec3 SectionTool::normal(const Cut& cut) {
+    Vec3 n(0, 0, 0);
+    setComponent(n, kPlaneAxis[cut.plane], cut.flip ? -1.0f : 1.0f);
+    return n;
+}
+
+// Through the middle, with the side facing the viewer cut away so the cut face shows.
+void SectionTool::place(const Renderer& renderer, Cut& cut) {
+    Vec3 lo, hi;
+    cut.placed = renderer.modelBounds(lo, hi);
+    if (!cut.placed) return;
+    const int axis = kPlaneAxis[cut.plane];
+    cut.pos = (component(lo, axis) + component(hi, axis)) * 0.5f;
+    cut.flip = component(renderer.camera().dir, axis) < -1e-3f;
+}
+
 void SectionTool::toggle(AppState& st) {
-    if (m_active) {
-        m_active = false;
-        m_collapsed = false;
+    if (m_active && m_folded) {
+        m_folded = false;
+        return;
+    }
+    m_active = !m_active;
+    m_count = 0;
+    if (!m_active) {
         if (st.renderer) st.renderer->clearSectionPlanes();
         return;
     }
-    m_active = true;
-    m_collapsed = false;
-    m_planeCount = 1;
-    for (int i = 0; i < kMaxPlanes; ++i) {
-        m_planes[i] = PlaneState{};
-        m_planes[i].enabled = (i == 0);
-        m_planes[i].preset = Preset::Right;
-        m_planes[i].normal[0] = 1; m_planes[i].normal[1] = 0; m_planes[i].normal[2] = 0;
-    }
-    if (st.renderer) applyPreset(*st.renderer, 0, Preset::Right);
+    // Start with the plane the view looks at most squarely.
+    addCut();
+    if (!st.renderer) return;
+    const Vec3 dir = st.renderer->camera().dir;
+    for (int plane : {kFront, kTop, kRight})
+        if (std::fabs(component(dir, kPlaneAxis[plane])) >
+            std::fabs(component(dir, kPlaneAxis[m_cuts[0].plane])) + 1e-3f)
+            m_cuts[0].plane = plane;
 }
 
-void SectionTool::applyPreset(Renderer& renderer, int pi, Preset p) {
-    PlaneState& pl = m_planes[pi];
-    pl.preset = p;
-    const float* n = kPresets[(int)p].n;
-    float s = pl.flip ? -1.0f : 1.0f;
-    pl.normal[0] = n[0]*s; pl.normal[1] = n[1]*s; pl.normal[2] = n[2]*s;
-    Vec3 c = renderer.camera().center;
-    pl.offset = c.x*pl.normal[0] + c.y*pl.normal[1] + c.z*pl.normal[2];
-    pl.haveModel = renderer.hasMesh();
+// Along the first plane no other cut uses.
+void SectionTool::addCut() {
+    Cut cut;
+    for (int plane : {kTop, kFront, kRight})
+        if (std::none_of(m_cuts, m_cuts + m_count, [&](const Cut& c) { return c.plane == plane; }))
+            cut.plane = plane;
+    m_cuts[m_count++] = cut;
 }
 
-void SectionTool::pushPlanes(Renderer& renderer) {
-    // Build arrays of only the enabled planes.
-    float ns[kMaxPlanes][3];
-    float offs[kMaxPlanes];
-    int cnt = 0;
-    for (int i = 0; i < m_planeCount; ++i) {
-        if (!m_planes[i].enabled) continue;
-        ns[cnt][0] = m_planes[i].normal[0];
-        ns[cnt][1] = m_planes[i].normal[1];
-        ns[cnt][2] = m_planes[i].normal[2];
-        offs[cnt]  = m_planes[i].offset;
-        ++cnt;
+void SectionTool::pushPlanes(Renderer& renderer) const {
+    float normals[kMaxCuts][3], offsets[kMaxCuts];
+    int count = 0;
+    for (int i = 0; i < m_count; ++i) {
+        const Cut& cut = m_cuts[i];
+        if (!cut.shown || !cut.placed) continue;
+        const Vec3 n = normal(cut);
+        normals[count][0] = n.x;
+        normals[count][1] = n.y;
+        normals[count][2] = n.z;
+        offsets[count++] = cut.flip ? -cut.pos : cut.pos;
     }
-
-    float cap[3] = {ui::palette.partDefault[0]*0.92f + 0.05f,
-                    ui::palette.partDefault[1]*0.92f + 0.05f,
-                    ui::palette.partDefault[2]*0.92f + 0.05f};
-    if (cnt > 0) {
-        renderer.setSectionPlanes(ns, offs, cnt, cap, m_showCap);
-    } else {
-        // All planes disabled — clear clipping but leave the tool active.
+    if (count == 0) {
         renderer.clearSectionPlanes();
+        return;
     }
+    float cap[3];
+    for (int i = 0; i < 3; ++i) cap[i] = ui::palette.partDefault[i] * 0.92f + 0.05f;
+    renderer.setSectionPlanes(normals, offsets, count, cap, m_fill);
+}
+
+int SectionTool::arrowAt(ImVec2 mouse) const {
+    if (!m_active) return -1;
+    int best = -1;
+    float reach = metrics::px(10.0f);
+    for (int i = 0; i < m_count; ++i) {
+        if (m_cuts[i].dragging) return i;
+        if (!m_cuts[i].arrowOn) continue;
+        const float d = distanceToSegment(mouse, m_cuts[i].tail, m_cuts[i].head);
+        if (d <= reach) { reach = d; best = i; }
+    }
+    return best;
 }
 
 void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovered, bool inSketch,
-                                ImVec2 vr0, ImVec2 vr1) {
-    // One-shot CHUDWARE_SECTION knob: =1 → single default plane; =2/=3 → N axis-aligned planes.
+                                ImVec2 vr0, ImVec2 vr1, const ImRect& room) {
+    m_panelBottom = 0.0f;
+    // One-shot CHUDWARE_SECTION=1..3: that many cuts from the start, for captures. The panel stays
+    // folded unless CHUDWARE_SECTION_PANEL=1.
     if (!m_envChecked) {
         m_envChecked = true;
-        const char* e = std::getenv("CHUDWARE_SECTION");
-        if (e) {
-            int n = e[0] - '0';
-            if (n >= 1 && n <= 3) {
-                m_active = true;
-                // Debug captures want the cut geometry visible, not the PM panel
-                // covering it. CHUDWARE_SECTION_PANEL=1 forces the panel open.
-                const char* pe = std::getenv("CHUDWARE_SECTION_PANEL");
-                m_collapsed = !(pe && pe[0] == '1');
-                m_planeCount = n;
-                for (int i = 0; i < kMaxPlanes; ++i) {
-                    m_planes[i] = PlaneState{};
-                    m_planes[i].enabled = (i < n);
-                    m_planes[i].preset = kAxisPresets[i];
-                    m_planes[i].normal[0] = kAxisNormals[i][0];
-                    m_planes[i].normal[1] = kAxisNormals[i][1];
-                    m_planes[i].normal[2] = kAxisNormals[i][2];
-                }
-            }
+        const char* env = std::getenv("CHUDWARE_SECTION");
+        const int count = env ? env[0] - '0' : 0;
+        if (count >= 1 && count <= kMaxCuts) {
+            m_active = true;
+            while (m_count < count) addCut();
+            const char* panel = std::getenv("CHUDWARE_SECTION_PANEL");
+            m_folded = !(panel && panel[0] == '1');
         }
     }
-
     if (!m_active) return;
 
-    if (inSketch) {
-        // Suspend clipping while sketching.
+    if (inSketch) {  // the sketch needs the whole model
+        for (Cut& cut : m_cuts) cut.arrowOn = cut.dragging = false;
         renderer.clearSectionPlanes();
         return;
     }
 
-    // Recenter planes on model load.
-    for (int i = 0; i < m_planeCount; ++i) {
-        if (!m_planes[i].haveModel && renderer.hasMesh())
-            applyPreset(renderer, i, m_planes[i].preset);
+    // Place new cuts, and those another model or an edit left outside.
+    Vec3 lo, hi;
+    if (renderer.modelBounds(lo, hi))
+        for (int i = 0; i < m_count; ++i) {
+            const int axis = kPlaneAxis[m_cuts[i].plane];
+            if (!m_cuts[i].placed || m_cuts[i].pos < component(lo, axis) ||
+                m_cuts[i].pos > component(hi, axis))
+                place(renderer, m_cuts[i]);
+        }
+
+    for (int i = 0; i < m_count; ++i) drawCut(renderer, i, vr0, vr1);
+    drawPanel(st, renderer, room);
+
+    if (m_active && imgHovered && !ImGui::GetIO().WantTextInput &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        m_folded = false;
+        toggle(st);
     }
+    if (m_active) pushPlanes(renderer);
+}
 
-    ImGuiIO& io = ImGui::GetIO();
+// The cut's outline around the model and the arrow that moves it.
+void SectionTool::drawCut(const Renderer& renderer, int index, ImVec2 vr0, ImVec2 vr1) {
+    Cut& cut = m_cuts[index];
+    cut.arrowOn = false;
+    Vec3 lo, hi;
+    if (!cut.shown || !renderer.modelBounds(lo, hi)) {
+        cut.dragging = false;
+        return;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
     const auto& pal = ui::palette;
-    const float s = ui::uiScale;
-    const float* mvpM = renderer.camera().mvp.m;
+    const float* mvp = renderer.camera().mvp.m;
     const float radius = renderer.modelRadius();
-    Vec3 center = renderer.camera().center;
-
+    const int axis = kPlaneAxis[cut.plane], uAxis = (axis + 1) % 3, vAxis = (axis + 2) % 3;
+    const Vec3 n = normal(cut);
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // Draw manipulators for all visible enabled planes.
-    for (int pi = 0; pi < m_planeCount; ++pi) {
-        PlaneState& pl = m_planes[pi];
-        if (!pl.enabled) continue;
-
-        Vec3 n(pl.normal[0], pl.normal[1], pl.normal[2]);
-        float dCenter = center.x*n.x + center.y*n.y + center.z*n.z - pl.offset;
-        Vec3 pc = center - n*dCenter;
-        Vec3 up = (std::fabs(n.z) < 0.95f) ? Vec3(0,0,1) : Vec3(1,0,0);
-        Vec3 u = normalize(cross(up, n));
-        Vec3 v = normalize(cross(n, u));
-        float e = radius * 2.2f;
-        Vec3 q[4] = { pc - u*e - v*e, pc + u*e - v*e, pc + u*e + v*e, pc - u*e + v*e };
-
-        ImVec2 sq[4]; bool quadOk = true;
-        for (int i = 0; i < 4; ++i) if (!projectPt(mvpM, q[i], vr0, vr1, sq[i])) quadOk = false;
-        if (quadOk) {
-            // Border + corner ticks instead of the old full accentSoft wash (previews audit P1:
-            // the 2.2*radius quad tinted the ENTIRE model). A whisper of fill keeps the plane
-            // reading as a surface without muddying the scene behind it.
-            float fillF[4]; ui::Palette::withAlpha(pal.accent, fillF, 0.05f);
-            dl->AddConvexPolyFilled(sq, 4, ui::Palette::toU32(fillF));
-            dl->AddPolyline(sq, 4, ui::Palette::toU32(pal.accent), ImDrawFlags_Closed, 1.6f*s);
-            // Framing ticks: short accent dashes running from each corner along both edges.
-            const ImU32 tickC = ui::Palette::toU32(pal.accent);
-            for (int ci = 0; ci < 4; ++ci) {
-                const ImVec2& a = sq[ci];
-                auto tickTo = [&](const ImVec2& to) {
-                    float dx = to.x - a.x, dy = to.y - a.y;
-                    float len = std::sqrt(dx*dx + dy*dy);
-                    if (len < 1e-3f) return;
-                    float t = std::fmin(18.0f*s, len*0.15f) / len;
-                    dl->AddLine(a, ImVec2(a.x + dx*t, a.y + dy*t), tickC, 3.0f*s);
-                };
-                tickTo(sq[(ci + 1) & 3]);
-                tickTo(sq[(ci + 3) & 3]);
-            }
-        }
-
-        // Arrow: active/hovered plane draws full orange; others slightly dimmer.
-        Vec3 aTail = pc, aHead = pc + n*(radius*0.9f);
-        ImVec2 sTail, sHead;
-        bool arrowOk = projectPt(mvpM, aTail, vr0, vr1, sTail) &&
-                       projectPt(mvpM, aHead, vr0, vr1, sHead);
-        if (arrowOk) {
-            // Capsule hit test on the projected shaft (previews audit P1: the old always-on bbox
-            // InvisibleButton stole orbit clicks in the empty corners around a diagonal arrow).
-            // The button is only submitted while the cursor is genuinely near the shaft/head, so
-            // it swallows exactly the clicks that belong to the manipulator.
-            ImVec2 ab(sHead.x - sTail.x, sHead.y - sTail.y);
-            float ab2 = ab.x*ab.x + ab.y*ab.y;
-            float tt = ab2 > 1e-6f
-                ? ((io.MousePos.x - sTail.x)*ab.x + (io.MousePos.y - sTail.y)*ab.y) / ab2 : 0.0f;
-            tt = tt < 0.f ? 0.f : (tt > 1.f ? 1.f : tt);
-            float ddx = io.MousePos.x - (sTail.x + ab.x*tt);
-            float ddy = io.MousePos.y - (sTail.y + ab.y*tt);
-            bool nearShaft = imgHovered && std::sqrt(ddx*ddx + ddy*ddy) <= 10.0f*s;
-            bool arrowHov = false;
-            if (nearShaft || pl.dragging) {
-                ImVec2 bbMin(std::fmin(sTail.x,sHead.x)-10*s, std::fmin(sTail.y,sHead.y)-10*s);
-                ImVec2 bbMax(std::fmax(sTail.x,sHead.x)+10*s, std::fmax(sTail.y,sHead.y)+10*s);
-                ImGui::SetCursorScreenPos(bbMin);
-                char btnId[32]; std::snprintf(btnId, sizeof(btnId), "##secArr%d", pi);
-                ImGui::InvisibleButton(btnId, ImVec2(bbMax.x-bbMin.x, bbMax.y-bbMin.y));
-                arrowHov = nearShaft && ImGui::IsItemHovered();
-
-                // Begin drag for this plane's arrow.
-                if (nearShaft && ImGui::IsItemActive() &&
-                    ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    ImVec2 p0, p1;
-                    if (projectPt(mvpM, pc, vr0, vr1, p0) && projectPt(mvpM, pc+n, vr0, vr1, p1)) {
-                        float dx = p1.x-p0.x, dy = p1.y-p0.y;
-                        float plen = std::sqrt(dx*dx+dy*dy);
-                        if (plen > 1e-3f) {
-                            pl.dragging = true;
-                            pl.dragStartOffset = pl.offset;
-                            pl.dragStartMouse = io.MousePos;
-                            pl.dragDirX = dx/plen;
-                            pl.dragDirY = dy/plen;
-                            pl.dragWorldPerPx = 1.0f/plen;
-                        }
-                    }
-                }
-            }
-            bool isActive = arrowHov || pl.dragging;
-
-            // Manipulator family accent (was statusWarn — the lone orange manipulator) over a thin
-            // dark canvas-ink rim so the arrow reads over same-toned faces; accentSoft glow when
-            // hot, matching the Instant3D push-pull handle treatment.
-            float arrowAlpha = isActive ? 1.0f : 0.75f;
-            float accF[4]; ui::Palette::withAlpha(pal.accent, accF, arrowAlpha);
-            const ImU32 accC = ui::Palette::toU32(accF);
-            float rimF[4]; ui::Palette::withAlpha(pal.modelEdge, rimF, 0.80f*arrowAlpha);
-            const ImU32 rimC = ui::Palette::toU32(rimF);
-
-            if (isActive)
-                dl->AddLine(sTail, sHead, ui::Palette::toU32(pal.accentSoft), 8.0f*s);
-            dl->AddLine(sTail, sHead, rimC, 5.0f*s);
-            dl->AddLine(sTail, sHead, accC, 3.0f*s);
-            ImVec2 dir(sHead.x-sTail.x, sHead.y-sTail.y);
-            float len = std::sqrt(dir.x*dir.x + dir.y*dir.y);
-            if (len > 1e-3f) {
-                dir.x /= len; dir.y /= len;
-                ImVec2 perp(-dir.y, dir.x);
-                float hs = 9.0f*s;
-                auto head = [&](float grow, ImU32 col) {
-                    ImVec2 tipG(sHead.x + dir.x*grow, sHead.y + dir.y*grow);
-                    ImVec2 b1(sHead.x - dir.x*hs + perp.x*(hs*0.55f + grow),
-                              sHead.y - dir.y*hs + perp.y*(hs*0.55f + grow));
-                    ImVec2 b2(sHead.x - dir.x*hs - perp.x*(hs*0.55f + grow),
-                              sHead.y - dir.y*hs - perp.y*(hs*0.55f + grow));
-                    dl->AddTriangleFilled(tipG, b1, b2, col);
-                };
-                head(1.2f*s, rimC);   // dark rim head underneath
-                head(0.0f,   accC);   // solid AA accent head
-            }
-            dl->AddCircleFilled(sTail, 5.0f*s, rimC);
-            dl->AddCircleFilled(sTail, 4.0f*s, accC);
-            if (arrowHov)
-                dl->AddCircle(sHead, 8.0f*s, ui::Palette::toU32(pal.accent), 0, 2.0f*s);
-        }
-
-        if (pl.dragging) {
-            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                float mdx = io.MousePos.x - pl.dragStartMouse.x;
-                float mdy = io.MousePos.y - pl.dragStartMouse.y;
-                float along = mdx*pl.dragDirX + mdy*pl.dragDirY;
-                pl.offset = pl.dragStartOffset + along*pl.dragWorldPerPx;
-            } else {
-                pl.dragging = false;
-            }
+    if (cut.dragging) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const float along = (io.MousePos.x - cut.dragStartMouse.x) * cut.dragPerPx.x +
+                                (io.MousePos.y - cut.dragStartMouse.y) * cut.dragPerPx.y;
+            cut.pos = std::clamp(cut.dragStartPos + along, component(lo, axis), component(hi, axis));
+        } else {
+            cut.dragging = false;
         }
     }
 
-    // ---- PM panel or collapsed chip ----
-    float px = vr0.x + 12.0f*s;
-    float py = vr0.y + 46.0f*s;
-    ImGuiWindowFlags wf = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    const float margin = radius * 0.12f;
+    Vec3 corner[4];
+    ImVec2 quad[4];
+    bool quadOk = true;
+    for (int i = 0; i < 4; ++i) {
+        setComponent(corner[i], axis, cut.pos);
+        setComponent(corner[i], uAxis, i == 1 || i == 2 ? component(hi, uAxis) + margin
+                                                        : component(lo, uAxis) - margin);
+        setComponent(corner[i], vAxis, i >= 2 ? component(hi, vAxis) + margin
+                                              : component(lo, vAxis) - margin);
+        quadOk = projectPt(mvp, corner[i], vr0, vr1, quad[i]) && quadOk;
+    }
+    const Vec3 center = (corner[0] + corner[2]) * 0.5f;
+    ImVec2 unit;
+    const bool arrowOk = projectPt(mvp, center, vr0, vr1, cut.tail) &&
+                         projectPt(mvp, center + n * (radius * 0.6f), vr0, vr1, cut.head) &&
+                         projectPt(mvp, center + n, vr0, vr1, unit);
+    const ImVec2 shaft(cut.head.x - cut.tail.x, cut.head.y - cut.tail.y);
+    const float length = std::sqrt(ImLengthSqr(shaft));
+    // Seen end on there is no direction to drag in; the panel's slider still moves the cut.
+    cut.arrowOn = arrowOk && length > metrics::px(6.0f);
 
-    // Count how many planes are enabled for the chip label.
-    int enabledCount = 0;
-    for (int i = 0; i < m_planeCount; ++i) if (m_planes[i].enabled) ++enabledCount;
-
-    if (m_collapsed) {
-        // Collapsed chip as a glass-v2 pill (contrast audit P2: the stock SmallButton window was
-        // the one off-family HUD chip) — same trio as the vp_pick_status pill. Label click
-        // re-opens the panel; the trailing x closes the tool. Accent border while dragging.
-        bool anyDragging = false;
-        for (int i = 0; i < m_planeCount; ++i) anyDragging = anyDragging || m_planes[i].dragging;
-        char chipLbl[32];
-        if (enabledCount > 1) std::snprintf(chipLbl, sizeof(chipLbl), "Section \xC3\x97%d \xE2\x9C\x93", enabledCount);
-        else                  std::snprintf(chipLbl, sizeof(chipLbl), "Section \xE2\x9C\x93");
-        ImVec2 lts = ImGui::CalcTextSize(chipLbl);
-        ImVec2 xts = ImGui::CalcTextSize("\xC3\x97");
-        const float padXc = 8.0f*s, padYc = 4.0f*s, gapc = 9.0f*s;
-        ImVec2 p0(px, py);
-        ImVec2 p1(px + padXc*2 + lts.x + gapc + xts.x, py + lts.y + padYc*2);
-        const float chipR = (p1.y - p0.y) * 0.5f;
-        const ui::AdaptiveSurface& chipSurf = ui::adaptivePanel(
-            ui::panelId("vp_section_chip"), ImRect(p0, p1), ui::GlassGroup::Hud);
-        ui::glassPanel(dl, ImRect(p0, p1), ui::GlassLevel::UltraThin, chipR / s, chipSurf);
-        if (anyDragging)
-            dl->AddRect(p0, p1, ui::Palette::toU32(pal.accent), chipR, 0, 1.5f*s);
-        ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(p0.x + padXc, p0.y + padYc),
-                      chipSurf, chipLbl);
-        ui::glassText(dl, nullptr, ImGui::GetFontSize(),
-                      ImVec2(p0.x + padXc + lts.x + gapc, p0.y + padYc), chipSurf, "\xC3\x97");
-        // Click zones: label = expand, x = close the tool.
-        float splitX = p0.x + padXc + lts.x + gapc*0.5f;
-        ImGui::SetCursorScreenPos(p0);
-        if (ImGui::InvisibleButton("##secchip_open", ImVec2(splitX - p0.x, p1.y - p0.y)))
-            m_collapsed = false;
-        ImGui::SetCursorScreenPos(ImVec2(splitX, p0.y));
-        if (ImGui::InvisibleButton("##secchip_close", ImVec2(p1.x - splitX, p1.y - p0.y)))
-            toggle(st);
-    } else {
-        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
-        // Glass-v2: suppress the native opaque fill; a frosted adaptivePanel/glassPanel is painted
-        // behind the content below (matching the collapsed chip + the app-wide HUD glass family).
-        ImGui::SetNextWindowBgAlpha(0.0f);
-        ImGui::Begin("Section View##panel", nullptr, wf);
-
-        // Split the window draw list so the frosted glass background can be painted UNDER the
-        // widgets once the auto-resized window rect is known (channel 0 = bg, channel 1 = content).
-        ImDrawList* wdl = ImGui::GetWindowDrawList();
-        wdl->ChannelsSplit(2);
-        wdl->ChannelsSetCurrent(1);
-
-        // Draw one section row per visible plane index.
-        for (int pi = 0; pi < m_planeCount; ++pi) {
-            PlaneState& pl = m_planes[pi];
-
-            // Collapsible header for plane 2 and 3; plane 1 is always open.
-            bool showRow = true;
-            if (pi > 0) {
-                char hdrLbl[32]; std::snprintf(hdrLbl, sizeof(hdrLbl), "Section %d", pi+1);
-                showRow = ui::kit::disclosure(hdrLbl,
-                                               pi == m_planeCount - 1 && m_planeCount == kMaxPlanes);
-                ImGui::SameLine();
-                char chkId[32]; std::snprintf(chkId, sizeof(chkId), "##sec_en%d", pi);
-                ImGui::Checkbox(chkId, &pl.enabled);
-            } else {
-                ImGui::TextUnformatted("Section 1");
-            }
-
-            if (!showRow) continue;
-
-            ImGui::PushID(pi);
-
-            // Preset buttons.
-            for (int k = 0; k < 3; ++k) {
-                bool sel = ((int)pl.preset == k);
-                const ImVec2 size(56*s, 0);
-                if (sel ? ui::kit::primaryButton(kPresets[k].label, true, nullptr, size)
-                        : ui::kit::secondaryButton(kPresets[k].label, true, nullptr, size))
-                    applyPreset(renderer, pi, (Preset)k);
-                if (k < 2) ImGui::SameLine();
-            }
-
-            // Offset drag.
-            ImGui::SetNextItemWidth(170*s);
-            float step = radius > 0 ? radius*0.01f : 0.1f;
-            ImGui::DragFloat("Offset", &pl.offset, step, 0.0f, 0.0f, "%.2f");
-
-            // Flip + Show cap (cap shared across all planes).
-            if (ImGui::Button("Flip", ImVec2(56*s, 0))) {
-                pl.flip = !pl.flip;
-                applyPreset(renderer, pi, pl.preset);
-            }
-            if (pi == 0) {
-                ImGui::SameLine();
-                ImGui::Checkbox("Show cap", &m_showCap);
-            }
-
-            ImGui::PopID();
-            if (pi < m_planeCount-1) ImGui::Separator();
+    bool hovered = false;
+    if (cut.arrowOn && arrowAt(io.MousePos) == index) {
+        ImRect hit(ImMin(cut.tail, cut.head), ImMax(cut.tail, cut.head));
+        hit.Expand(metrics::px(10.0f));
+        ImGui::SetCursorScreenPos(hit.Min);
+        ImGui::PushID(index);
+        ImGui::InvisibleButton("##section_arrow", hit.GetSize());
+        ImGui::PopID();
+        hovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemActivated()) {
+            // Model units per pixel along the arrow on screen; `pos` runs against a flipped arrow.
+            const ImVec2 perUnit(unit.x - cut.tail.x, unit.y - cut.tail.y);
+            const float k = (cut.flip ? -1.0f : 1.0f) / std::max(ImLengthSqr(perUnit), 1e-12f);
+            cut.dragging = true;
+            cut.dragStartPos = cut.pos;
+            cut.dragStartMouse = io.MousePos;
+            cut.dragPerPx = ImVec2(perUnit.x * k, perUnit.y * k);
         }
-
-        // Add plane buttons.
-        ImGui::Separator();
-        if (m_planeCount < kMaxPlanes) {
-            char addLbl[32]; std::snprintf(addLbl, sizeof(addLbl), "Add section %d", m_planeCount+1);
-            if (ImGui::Button(addLbl)) {
-                int ni = m_planeCount;
-                m_planes[ni] = PlaneState{};
-                m_planes[ni].enabled = true;
-                m_planes[ni].preset = kAxisPresets[ni];
-                m_planes[ni].normal[0] = kAxisNormals[ni][0];
-                m_planes[ni].normal[1] = kAxisNormals[ni][1];
-                m_planes[ni].normal[2] = kAxisNormals[ni][2];
-                applyPreset(renderer, ni, m_planes[ni].preset);
-                m_planeCount++;
-            }
-        }
-        if (m_planeCount > 1) {
-            if (m_planeCount < kMaxPlanes) ImGui::SameLine();
-            char remLbl[32]; std::snprintf(remLbl, sizeof(remLbl), "Remove section %d", m_planeCount);
-            if (ImGui::Button(remLbl)) {
-                m_planes[m_planeCount-1].enabled = false;
-                m_planeCount--;
-            }
-        }
-
-        ImGui::Separator();
-        if (ui::kit::primaryButton("Done")) m_collapsed = true;
-        ImGui::SameLine();
-        if (ui::kit::secondaryButton("Turn off")) toggle(st);
-
-        // Paint the frosted glass background behind the content now that the auto-resized window
-        // rect is known, then merge the split channels back.
-        ImVec2 wp0 = ImGui::GetWindowPos();
-        ImVec2 wp1(wp0.x + ImGui::GetWindowSize().x, wp0.y + ImGui::GetWindowSize().y);
-        wdl->ChannelsSetCurrent(0);
-        const ui::AdaptiveSurface& panelSurf = ui::adaptivePanel(
-            ui::panelId("vp_section_panel"), ImRect(wp0, wp1), ui::GlassGroup::Hud);
-        ui::glassPanel(wdl, ImRect(wp0, wp1), ui::GlassLevel::Regular,
-                       ImGui::GetStyle().WindowRounding / s, panelSurf);
-        wdl->ChannelsMerge();
-        ImGui::End();
     }
 
-    // Esc disables all.
-    if (m_active && imgHovered && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape))
+    const bool hot = hovered || cut.dragging;
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const ImU32 accent = Palette::toU32(pal.accent);
+    if (quadOk) {
+        const bool lit = hot || m_pointedAt == index;
+        float fill[4];
+        Palette::withAlpha(pal.accent, fill, lit ? 0.12f : 0.05f);
+        dl->AddConvexPolyFilled(quad, 4, Palette::toU32(fill));
+        dl->AddPolyline(quad, 4, accent, ImDrawFlags_Closed, metrics::stroke(lit ? 2.4f : 1.4f));
+    }
+    if (!cut.arrowOn) return;
+    float rimF[4];
+    Palette::withAlpha(pal.modelEdge, rimF, 0.8f);
+    const ImU32 rim = Palette::toU32(rimF);
+    if (hot)
+        dl->AddLine(cut.tail, cut.head, Palette::toU32(pal.accentSoft), metrics::px(9.0f));
+    dl->AddLine(cut.tail, cut.head, rim, metrics::px(5.0f));
+    dl->AddLine(cut.tail, cut.head, accent, metrics::px(3.0f));
+    const ImVec2 dir(shaft.x / length, shaft.y / length), side(-dir.y, dir.x);
+    const float size = metrics::px(11.0f);
+    auto tip = [&](float grow, ImU32 color) {
+        const ImVec2 base(cut.head.x - dir.x * size, cut.head.y - dir.y * size);
+        const float half = size * 0.55f + grow;
+        dl->AddTriangleFilled(ImVec2(cut.head.x + dir.x * grow * 2.0f, cut.head.y + dir.y * grow * 2.0f),
+                              ImVec2(base.x + side.x * half, base.y + side.y * half),
+                              ImVec2(base.x - side.x * half, base.y - side.y * half), color);
+    };
+    tip(metrics::px(1.2f), rim);
+    tip(0.0f, accent);
+    dl->AddCircleFilled(cut.tail, metrics::px(5.0f), rim);
+    dl->AddCircleFilled(cut.tail, metrics::px(4.0f), accent);
+}
+
+void SectionTool::drawPanel(AppState& st, const Renderer& renderer, const ImRect& room) {
+    m_pointedAt = -1;
+    if (room.GetWidth() < metrics::px(150.0f) || room.GetHeight() < metrics::px(60.0f)) return;
+    const float width = std::min(metrics::px(m_folded ? 210.0f : 316.0f), room.GetWidth());
+    ImGui::SetNextWindowPos(ImVec2(room.Max.x - width, room.Min.y), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, room.GetHeight()));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(metrics::px(12.0f), metrics::px(9.0f)));
+    const bool open = kit::toolWindowBegin(
+        "Section View###section_view", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoFocusOnAppearing);
+    ImGui::PopStyleVar();
+    bool end = false;
+    if (open) {
+        // Title row: what this is, fold it away, end it.
+        const float h = ImGui::GetFrameHeight();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float right = at.x + ImGui::GetContentRegionAvail().x;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+        ui::drawIconGlass(dl, "section_view", ImVec2(at.x + h * 0.3f, at.y + h * 0.5f),
+                          metrics::iconHeader(), ink, 0);
+        if (st.fonts.medium) ImGui::PushFont(st.fonts.medium);
+        dl->AddText(ImVec2(at.x + h * 0.9f, at.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ink,
+                    "Section View");
+        if (st.fonts.medium) ImGui::PopFont();
+
+        ImGui::SetCursorScreenPos(ImVec2(right - h * 2.0f, at.y));
+        const bool wasFolded = m_folded;
+        if (kit::iconButton("fold", "", wasFolded ? "Show the settings"
+                                                  : "Hide the settings and keep the section"))
+            m_folded = !m_folded;
+        ui::chevron(dl, ImVec2(right - h * 1.5f, at.y + h * 0.5f), h * 0.17f,
+                    wasFolded ? IM_PI * 0.5f : -IM_PI * 0.5f, ink);
+        ImGui::SetCursorScreenPos(ImVec2(right - h, at.y));
+        end = kit::iconButton("end", "", "End the section view (Esc)");
+        const ImVec2 x(right - h * 0.5f, at.y + h * 0.5f);
+        const float arm = h * 0.16f;
+        dl->AddLine(ImVec2(x.x - arm, x.y - arm), ImVec2(x.x + arm, x.y + arm), ink, metrics::stroke(1.6f));
+        dl->AddLine(ImVec2(x.x - arm, x.y + arm), ImVec2(x.x + arm, x.y - arm), ink, metrics::stroke(1.6f));
+
+        if (!wasFolded) {
+            kit::rule();
+            int remove = -1;
+            for (int i = 0; i < m_count; ++i) {
+                ImGui::PushID(i);
+                const ImVec2 top = ImGui::GetCursorScreenPos();
+                if (drawCutControls(st, renderer, i)) remove = i;
+                const ImRect block(top, ImVec2(right, ImGui::GetCursorScreenPos().y));
+                if (m_count > 1 && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                    block.Contains(ImGui::GetIO().MousePos))
+                    m_pointedAt = i;
+                kit::rule();
+                ImGui::PopID();
+            }
+            if (remove >= 0) {
+                std::move(m_cuts + remove + 1, m_cuts + m_count, m_cuts + remove);
+                --m_count;
+                m_pointedAt = -1;
+            }
+            const float addW = ImGui::CalcTextSize("Add a cut").x + kit::padX() * 2.0f;
+            const float rowY = ImGui::GetCursorScreenPos().y;
+            kit::checkbox("fill", "Fill cut faces", &m_fill,
+                          "Show the cut as solid material instead of a hollow shell.");
+            if (right - at.x > addW + ImGui::GetItemRectSize().x + h)
+                ImGui::SetCursorScreenPos(ImVec2(right - addW, rowY));
+            if (kit::secondaryButton("Add a cut", m_count < kMaxCuts, "Three cuts is the most.",
+                                     ImVec2(addW, 0)))
+                addCut();
+        }
+        m_panelBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+    }
+    ImGui::End();
+    if (end) {
+        m_folded = false;
         toggle(st);
+    }
+}
 
-    if (m_active) pushPlanes(renderer);
+// Which plane, which side, and where. Returns true when this cut is to be removed.
+bool SectionTool::drawCutControls(AppState& st, const Renderer& renderer, int index) {
+    Cut& cut = m_cuts[index];
+    const float gap = ImGui::GetStyle().ItemSpacing.x, h = ImGui::GetFrameHeight();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    bool remove = false;
+    if (m_count > 1) {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::AlignTextToFramePadding();
+        kit::dimText(("Cut " + std::to_string(index + 1)).c_str());
+        ImGui::SetCursorScreenPos(ImVec2(at.x + avail - h * 2.0f, at.y));
+        if (kit::iconButton("show", "hide_show_eye", cut.shown ? "Turn this cut off" : "Turn this cut on",
+                            true, cut.shown ? kit::Tone::Accent : kit::Tone::Neutral))
+            cut.shown = !cut.shown;
+        ImGui::SetCursorScreenPos(ImVec2(at.x + avail - h, at.y));
+        remove = kit::iconButton("remove", "delete", "Remove this cut");
+    }
+
+    ImGui::BeginDisabled(!cut.shown);
+    static const char* const kTips[3] = {"Cut parallel to the Front plane",
+                                         "Cut parallel to the Top plane",
+                                         "Cut parallel to the Right plane"};
+    const float flipW = ImGui::CalcTextSize("Flip").x + kit::padX() * 2.0f;
+    const float centerW = ImGui::CalcTextSize("Center").x + kit::padX() * 2.0f;
+    const float beside = avail - flipW - centerW - gap * 2.0f;
+    const bool oneRow = beside >= (ImGui::CalcTextSize("Front").x + metrics::px(10.0f)) * 3.0f;
+    if (kit::segmented("plane", kPlanes, 3, &cut.plane, oneRow ? beside : avail, kTips))
+        place(renderer, cut);
+    if (oneRow) ImGui::SameLine(0.0f, gap);
+    if (kit::secondaryButton("Flip", true, nullptr, ImVec2(flipW, 0))) cut.flip = !cut.flip;
+    kit::itemTooltip("Cut away the other side.");
+    ImGui::SameLine(0.0f, gap);
+
+    Vec3 lo, hi;
+    const bool ready = renderer.modelBounds(lo, hi);
+    const int axis = kPlaneAxis[cut.plane];
+    const float from = component(lo, axis), to = component(hi, axis);
+    if (kit::secondaryButton("Center", ready, "Open a model to cut.", ImVec2(centerW, 0)))
+        cut.pos = (from + to) * 0.5f;
+    kit::itemTooltip("Move the cut to the middle of the model.");
+    kit::fieldSlider("pos", "", &cut.pos, from, to,
+                     kit::FieldOpts().withScale(st.ips() ? 1.0 / 25.4 : 1.0).withSigFigs(5)
+                         .withUnit(st.ips() ? kit::Unit::in : kit::Unit::mm)
+                         .withDisabled(!ready)
+                         .withTip("Where the cut goes through the model. You can also drag its arrow in the view."));
+    ImGui::EndDisabled();
+    return remove;
 }
 
 }  // namespace ui
