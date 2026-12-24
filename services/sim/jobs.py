@@ -146,9 +146,10 @@ def _desktop_directory(job_id: str) -> Path:
     if (not isinstance(job_id, str) or not job_id or job_id in (".", "..")
             or "/" in job_id or "\\" in job_id or "\x00" in job_id):
         raise KeyError("not_found")
-    root = jobs_dir()
-    path = root / job_id
-    if path.resolve().parent != root.resolve():
+    path = jobs_dir() / job_id
+    # Not by comparing resolved paths: Windows keeps new AppData folders of a Store app in a
+    # private place, so a job there resolves outside a sim_jobs that the installer version made.
+    if path.is_symlink() or path.is_junction():
         raise KeyError("not_found")
     return path
 

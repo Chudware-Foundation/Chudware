@@ -37,6 +37,27 @@ def _insert_job(job_id: str, *, state: str = J.RUNNING,
              cancel_requested, "{}"))
 
 
+def test_a_job_folder_windows_keeps_elsewhere_is_found_but_a_link_is_not(
+        isolated_registry, tmp_path, monkeypatch):
+    """Windows redirects new AppData folders of a Store app, so a job's real path is not under
+    the sim_jobs folder an installed copy had made. Every simulation answered "not_found"."""
+    private = tmp_path / "private"
+    private.mkdir()
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: private / self.name
+                        if self.name == "sim-redirected" else resolve(self, *a, **k))
+    assert J.job_dir("sim-redirected") == J.jobs_dir() / "sim-redirected"
+
+    link = J.jobs_dir() / "sim-link"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(private)], check=True,
+                       capture_output=True)
+    else:
+        link.symlink_to(private)
+    with pytest.raises(KeyError, match="not_found"):
+        J.job_dir("sim-link")
+
+
 def test_registry_closes_handles_after_commit_rollback_and_census(isolated_registry, monkeypatch):
     # Retain the handles so garbage collection cannot disguise an open database.
     handles = []
