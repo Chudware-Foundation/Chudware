@@ -1146,7 +1146,12 @@ PRESENTATION & SAVE DISCIPLINE
   human edits require conflict resolution. Use save_part for an explicit destination;
   save_part(cache="result") leaves out the build checkpoints (cache.ckpt), which on a long
   tree can pass 100 MB, for a part kept in git; "none" also leaves out the display mesh.
-  close_part(discard=True), also close_part(save=False), discards scratch docs.
+  TRIAL PARTS: a test cut, a probe, a study variant or a reproduction the user did not ask
+  for is new_part(name, scratch=True) or new_assembly(name, scratch=True). It is saved in
+  the reply's scratch_dir, never in the project folder, and so are its exports and saves
+  without a path. close_part deletes it; leftovers go after a week. save_part(path=...) into
+  the project keeps one as an ordinary part.
+  close_part(discard=True), also close_part(save=False), discards any other document.
   A part new_part made gets no file while it is empty (persisted:false with a
   persistence_note); its first feature writes it into the project folder. When a discard
   closes the document it also deletes that auto-saved .step+ (removed_files); a file
@@ -2089,7 +2094,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             them (part_name_taken). Inspect the returned doc_id and pass it explicitly
             without new_part to continue that part. A lone new_part can resume it
             (resumed_doc). Only a new document gets created_doc. "fresh":true works as
-            new_part(fresh=True) does. Any other key is refused. Everywhere else
+            new_part(fresh=True) does, "scratch":true as new_part(scratch=True). Any other key
+            is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
           Call cad_guide(topic="ops") or a feature topic for worked examples and param shapes.

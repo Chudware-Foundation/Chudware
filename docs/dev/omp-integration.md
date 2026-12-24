@@ -317,7 +317,10 @@ Online discovery counts and pages the host bindings published for the session.
 The external MCP lifecycle tools `set_project`, `restart_engine` and `reload_server`
 have no in-app implementation. The online schemas omit aliases, inert `resume` and
 the refused geometry repair flags. Native `import_part(path=...)` opens in place.
-Use `copy=True` for independent scratch work. Keep the first paragraphs of the
+Use `copy=True` for independent scratch work on an existing file and
+`new_part(scratch=True)` / `new_assembly(scratch=True)` for a trial part: automatic and
+pathless saves write it to `<app data>/scratch` (`services/paths.py: scratch_workspace`),
+never to the project. Keep the first paragraphs of the
 tools in `_OMP_BRIEF` and their curated notes sufficient for everyday calls.
 Detailed references remain in `cad_guide` and the external registry. Main chat
 starts with `check_model_history` and `verify_battery` and can load `inspect_feature`

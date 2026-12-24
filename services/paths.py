@@ -275,6 +275,11 @@ def scratch_file(name: str) -> str:
     return os.path.join(_scratch_dir, name)
 
 
+def scratch_workspace() -> Path:
+    """The folder that holds an agent's trial parts, outside every project."""
+    return actor_root() / "scratch"
+
+
 def parts_library_dir() -> Path:
     """Return the watched parts-library folder, creating it on first access."""
     directory = (actor_root() / "parts_library" if request_context.in_cell()

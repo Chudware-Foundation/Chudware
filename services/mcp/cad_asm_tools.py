@@ -44,12 +44,16 @@ from .cad_common import (
     cb,
     coerce_json_or_repr,
     claim_process_doc,
+    forget_scratch_doc,
+    mark_scratch_doc,
+    note_new_part_doc,
     note_placement_source,
     placement_source_of,
     placement_warnings,
     pose_to_transform16,
     require_list,
     resolve_agent_path,
+    scratch_workspace_dir,
     sh,
 )
 
@@ -2117,7 +2121,8 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def new_assembly(name: str = "assembly", *, fresh: bool = False) -> str:
+    def new_assembly(name: str = "assembly", *, fresh: bool = False,
+                     scratch: bool = False) -> str:
         """Create a new, empty ASSEMBLY document and make it current. Returns its doc_id.
 
         An assembly PLACES saved part files as components and positions them with MATES —
@@ -2143,8 +2148,14 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
 
         `fresh=True` forces a separate EMPTY assembly even when one of that exact name is
         open; the engine numbers the new document if the name is taken.
+
+        `scratch=True` makes a TRIAL assembly (a pose or fit check the user did not ask for),
+        as new_part(scratch=True): always a new document, saved in the reply's `scratch_dir`,
+        never in the project folder, and deleted by close_part. save_part each of its trial
+        parts without a path to get the files asm_add_component places.
         """
         try:
+            fresh = fresh or scratch
             docs = _resumable_docs()
             # Only the exact name resumes (the engine's resume_if_open, decided under its
             # mint lock). A version-bumped name is a new document: the user asked for it.
@@ -2160,6 +2171,12 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             actual = r.get("name") or name
             out = {"ok": True, "doc_id": did, "name": actual,
                    "kind": "assembly", "revision": r.get("revision", 0)}
+            if scratch:
+                note_new_part_doc(did)
+                mark_scratch_doc(did, autosave=True)
+                out.update(scratch=True, scratch_dir=scratch_workspace_dir())
+            elif not r.get("reused"):
+                forget_scratch_doc(did)  # an engine restart can reissue a trial's id
             if earlier is not None and not r.get("reused"):
                 count = earlier.get("component_count")
                 out["earlier_version"] = {"doc_id": earlier["doc_id"],

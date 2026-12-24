@@ -2145,6 +2145,7 @@ def note_new_part_doc(doc_id: Optional[str]) -> None:
     if doc_id:
         _NEW_PART_DOCS.add(doc_id)
         _MINTED_SCRATCH_FILES.pop(doc_id, None)
+        forget_scratch_doc(doc_id)  # an engine restart can reissue a trial part's id
 
 
 def forget_minted_scratch_file(doc_id: Optional[str]) -> None:
@@ -2245,7 +2246,8 @@ def _default_deliverable_path(doc_id: str, suffix: str) -> str:
     Detached imports receive an unused project filename; provenance never authorizes
     overwriting the source, including after design edits.
     """
-    root = root_value("CHUDWARE_PROJECT_SAVE_DIR")
+    root = (scratch_workspace_dir() if is_scratch_doc(doc_id)
+            else root_value("CHUDWARE_PROJECT_SAVE_DIR"))
     if suffix != ".step+" and not root:
         return _tmp(suffix)
     open_docs = (cb.call("doc_list", {}) or {}).get("docs", [])
@@ -2282,10 +2284,49 @@ def _is_recovery_path(path: str) -> bool:
     return any(resolved.is_relative_to(root.resolve()) for root in roots)
 
 
-# Scratch copies (import_part(copy=True), e.g. a variant to try an FEA setup on) never
-# get a harness-chosen file in the user's workspace: live 2026-12-17 (web demo) each one
-# left a stray .step+ in /work. Keyed by trusted owner, like every other per-doc registry.
-_SCRATCH_DOCS: set = set()
+# Scratch documents never get a harness-chosen file in the user's workspace: live 2026-12-17
+# (web demo) each import_part(copy=True) left a stray .step+ in /work, and live 2026-12-23 a
+# copilot run left ten SCRATCH_*.step+ trial parts in the root of the user's repository.
+# (owner, doc_id) -> True when automatic saves write it to the scratch workspace
+# (new_part/new_assembly(scratch=True)), False when they write nothing (a copy, whose
+# relative component sources belong to the folder it was opened from).
+_SCRATCH_DOCS: dict = {}
+_SCRATCH_KEEP_S = 7 * 86400
+
+_THROWAWAY_NAME = re.compile(r"_*(scratch|tmp|throwaway)(?![a-z])", re.IGNORECASE)
+
+
+def scratch_workspace_dir() -> str:
+    """The scratch workspace, created on first use."""
+    from services import paths as _paths  # noqa: PLC0415
+
+    directory = _paths.scratch_workspace()
+    directory.mkdir(parents=True, exist_ok=True)
+    return str(directory)
+
+
+def _prune_scratch_workspace() -> None:
+    """Delete scratch files nothing has written for a week. Never raises."""
+    oldest = time.time() - _SCRATCH_KEEP_S
+    try:
+        with os.scandir(scratch_workspace_dir()) as entries:
+            stale = [e.path for e in entries if e.is_file(follow_symlinks=False)
+                     and e.stat(follow_symlinks=False).st_mtime < oldest]
+    except OSError:
+        return
+    for path in stale:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def throwaway_name_hint(name: Optional[str]) -> Optional[str]:
+    """A note for a part that is named like a trial but was created in the project."""
+    if not _THROWAWAY_NAME.match(name or ""):
+        return None
+    return (f'"{name}" is saved into the user\'s project folder. For a trial part pass '
+            "scratch=True (\"scratch\":true in the op), which keeps it out of the project.")
 
 
 def _scratch_key(doc_id: str) -> tuple:
@@ -2296,18 +2337,32 @@ def _scratch_key(doc_id: str) -> tuple:
     return owner, doc_id
 
 
-def mark_scratch_doc(doc_id: Optional[str]) -> None:
+def mark_scratch_doc(doc_id: Optional[str], *, autosave: bool = False) -> None:
     if doc_id:
-        _SCRATCH_DOCS.add(_scratch_key(doc_id))
+        _SCRATCH_DOCS[_scratch_key(doc_id)] = autosave
+        if autosave:
+            _prune_scratch_workspace()
 
 
 def forget_scratch_doc(doc_id: Optional[str]) -> None:
     if doc_id:
-        _SCRATCH_DOCS.discard(_scratch_key(doc_id))
+        _SCRATCH_DOCS.pop(_scratch_key(doc_id), None)
 
 
 def is_scratch_doc(doc_id: Optional[str]) -> bool:
     return bool(doc_id) and _scratch_key(doc_id) in _SCRATCH_DOCS
+
+
+def _in_scratch_workspace(path: str) -> bool:
+    return Path(path).resolve().is_relative_to(Path(scratch_workspace_dir()).resolve())
+
+
+def note_explicit_save(doc_id: Optional[str], written: str) -> None:
+    """`doc_id` was saved on purpose: its file is kept, and a scratch document saved outside
+    the scratch workspace is an ordinary one from then on."""
+    forget_minted_scratch_file(doc_id)
+    if is_scratch_doc(doc_id) and not _in_scratch_workspace(written):
+        forget_scratch_doc(doc_id)
 
 
 def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional[str]:
@@ -2337,7 +2392,9 @@ def _is_empty_entry(entry: dict) -> bool:
 def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional[str]:
     if not doc_id:
         return None
-    root = root_value("CHUDWARE_PROJECT_SAVE_DIR")
+    scratch_autosave = _SCRATCH_DOCS.get(_scratch_key(doc_id))  # None = not scratch
+    root = (scratch_workspace_dir() if scratch_autosave
+            else root_value("CHUDWARE_PROJECT_SAVE_DIR"))
     open_docs = (cb.call("doc_list", {}) or {}).get("docs", [])
     entry = next((e for e in open_docs
                   if isinstance(e, dict) and e.get("doc_id") == doc_id), None)
@@ -2348,7 +2405,10 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     current = _native_deliverable_path(entry)
     chosen_by_harness = False
-    if not current and is_scratch_doc(doc_id):
+    if current and scratch_autosave is not None and not _in_scratch_workspace(current):
+        forget_scratch_doc(doc_id)  # the app saved it into a real file: it is kept
+        scratch_autosave = None
+    if not current and scratch_autosave is False:
         raise CoreError("Scratch copy: not saved into the workspace. save_part(path=...) keeps "
                         "it; close_part discards it.", code="scratch_not_persisted",
                         detail={"doc_id": doc_id})
@@ -2392,6 +2452,8 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
         note_harness_saved_path(doc_id, written)
     _note_auto_saved(doc_id, written, stamp_before,
                      chosen_by_harness and stamp_before is None)
+    if scratch_autosave is not None:
+        return written  # no project history or cloud mirror for a trial part
     _note_session_saved(doc_id, written)
     try:
         from services.plm import box_mirror
@@ -2417,6 +2479,8 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
             raise CoreError("doc_save wrote nothing", code="save_failed")
         out["saved_path"] = written
         out["persisted"] = True
+        if is_scratch_doc(doc_id):
+            out["scratch"] = True
     except Exception as exc:  # noqa: BLE001
         out["persisted"] = False
         if getattr(exc, "code", None) == "scratch_not_persisted":
@@ -2942,7 +3006,10 @@ def save_touched_docs(run_id=None) -> dict:
             written = _project_save(did, e.get("name"))
             if not written:
                 raise CoreError("doc_save wrote nothing", code="save_failed")
-            out["saved"].append({**item, "path": written})
+            if is_scratch_doc(did):
+                out["skipped"].append({**item, "path": written, "reason": "scratch"})
+            else:
+                out["saved"].append({**item, "path": written})
             retire(did)
             for drawing in drawing_edits.get(did, ()):
                 retire(drawing)

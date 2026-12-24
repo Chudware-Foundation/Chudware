@@ -172,6 +172,8 @@ def project_context_block(root: str | Path | None, *, max_files: int = 40) -> st
             "  Native .step+ opens in place. Use copy=True only for a scratch copy.",
             "- request does not match any of them -> create the new part as usual.",
             "  That is expected; it is saved into this folder automatically.",
+            "- trial, probe or test part the user did not ask for ->",
+            "  new_part(name, scratch=True): it stays out of this folder.",
         ]
         body: list[str] = []
         for parent, entries in by_dir.items():
