@@ -3406,6 +3406,48 @@ std::string shell_diag(const std::vector<std::pair<std::string, std::string>>& t
     return d;
 }
 
+// Why `wall`, which `mk` made by offsetting `body` outward, is not a wall of thickness `t` around
+// it; empty when it is. Its volume cannot tell: a thin wall is smaller than the body and a thick
+// one larger. So every offset face has to be outside the body and its full thickness away from all
+// the faces kept. In a hole narrower than the wall is thick on each side the offset faces pass
+// through each other, and the kernel calls the result valid.
+std::string outward_wall_rejection(BRepOffsetAPI_MakeThickSolid& mk, const TopoDS_Shape& wall,
+                                   const TopoDS_Shape& body, double t,
+                                   const std::vector<TopoDS_Face>& remove) {
+    TopTools_IndexedMapOfShape opened, wall_faces, samples;
+    for (const TopoDS_Face& face : remove) opened.Add(face);
+    TopExp::MapShapes(wall, TopAbs_FACE, wall_faces);
+    const BRep_Builder builder;
+    TopoDS_Compound kept, points;
+    builder.MakeCompound(kept);
+    builder.MakeCompound(points);
+    BRepClass3d_SolidClassifier part(body);
+    const Handle(IntTools_Context) context = new IntTools_Context;
+    for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (opened.Contains(ex.Current())) continue;
+        builder.Add(kept, ex.Current());
+        for (TopTools_ListIteratorOfListOfShape it(mk.Generated(ex.Current())); it.More();
+             it.Next()) {
+            const TopoDS_Shape& offset = it.Value();
+            if (offset.ShapeType() != TopAbs_FACE || !wall_faces.Contains(offset)) continue;
+            TopExp::MapShapes(offset, TopAbs_VERTEX, samples);
+            gp_Pnt point;
+            gp_Pnt2d uv;
+            if (BOPTools_AlgoTools3D::PointInFace(TopoDS::Face(offset), point, uv, context) != 0)
+                continue;
+            part.Perform(point, Precision::Confusion());
+            if (part.State() != TopAbs_OUT) return "the wall is not outside the body";
+            samples.Add(BRepBuilderAPI_MakeVertex(point).Vertex());
+        }
+    }
+    if (samples.IsEmpty()) return "the offset made no wall";
+    for (int i = 1; i <= samples.Extent(); ++i) builder.Add(points, samples(i));
+    const BRepExtrema_DistShapeShape gap(points, kept);
+    if (!gap.IsDone() || gap.Value() < 0.99 * t)
+        return "the wall runs into itself, in a hole or gap too narrow for it";
+    return std::string();
+}
+
 // The flat and round chamfers of `body` up to `width` wide that break an outside corner. Those
 // next to a face of `remove` are left out: their offsets shape the rim of the opening.
 std::vector<TopoDS_Face> narrow_chamfers(const TopoDS_Shape& body, double width,
@@ -3674,12 +3716,20 @@ TopoDS_Shape shell_solid(const TopoDS_Shape& body, double t, bool outward,
             const std::string why = shell_brep_rejection(out);
             if (!why.empty()) { tried.emplace_back(label, why); continue; }
             const double vol_out = solid_volume(out);
+            if (outward) {
+                const std::string off = vol_out > eps
+                    ? outward_wall_rejection(mk, out, body, t, remove)
+                    : "the result encloses no volume";
+                if (off.empty()) return out;
+                tried.emplace_back(label, off);
+                continue;
+            }
             if (std::abs(vol_out - vol_in) <= eps) {
                 if (unchanged.IsNull()) unchanged = out;
                 tried.emplace_back(label, "the offset returned the body unchanged");
                 continue;
             }
-            if (!(vol_out > eps) || (outward ? vol_out < vol_in : vol_out > vol_in)) {
+            if (!(vol_out > eps) || vol_out > vol_in) {
                 tried.emplace_back(label, "the result's volume moved the wrong way");
                 continue;
             }

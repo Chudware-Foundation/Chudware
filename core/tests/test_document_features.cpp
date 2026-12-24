@@ -2184,6 +2184,38 @@ TEST_CASE("A-CLOSED: a closed shell (no face removed) hollows to a sealed wall, 
     }
 }
 
+// An OUTWARD shell leaves only the wall around the old body. Its volume says nothing against that
+// of the body: a thin wall is smaller and a thick one larger, sealed or not.
+TEST_CASE("an outward shell is the wall around the body, thinner or thicker than it") {
+    const double kPi = std::acos(-1.0), L = 100.0, W = 70.0, H = 30.0;
+    for (const bool open : {true, false}) {
+        for (const double t : {2.0, 20.0}) {
+            CAPTURE(open);
+            CAPTURE(t);
+            json doc;
+            doc["features"] = json::array({
+                json{{"id", "block"}, {"type", "box"}, {"length", L}, {"width", W}, {"height", H}},
+                json{{"id", "sh"}, {"type", "shell"}, {"body", "block"}, {"thickness", t},
+                     {"outward", true}},
+            });
+            if (open) doc["features"][1]["remove"] = json{{"of", "face"}, {"side", "bottom"}};
+            CompileResult r = compile_document(doc, json::object());
+            const chudware::doc::FeatureStatus* sh = status_of(r, "sh");
+            REQUIRE(sh != nullptr);
+            REQUIRE_MESSAGE(sh->ok, "outward shell failed: " << sh->error);
+            REQUIRE(r.shapes.size() == 1);
+            CHECK(genuine_free_edges(r.shapes.front()) == 0);
+            // Slabs on the faces, quarter rounds along the edges, eighths of a ball at the corners.
+            const double faces = 2 * H * (L + W) + (open ? 1 : 2) * L * W;
+            const double edges = 4 * H + (open ? 2 : 4) * (L + W), corners = open ? 4 : 8;
+            GProp_GProps wall;
+            BRepGProp::VolumeProperties(r.shapes.front(), wall);
+            CHECK(wall.Mass() == doctest::Approx(t * faces + kPi * t * t / 4 * edges +
+                                                 corners * kPi * t * t * t / 6).epsilon(1e-9));
+        }
+    }
+}
+
 // S1. SHELL ON A FREEFORM BODY must NEVER silently skip. A vase built by REVOLVING a
 //     spline meridian has SurfaceOfRevolution (freeform) faces, on which the OCCT
 //     thick-solid offset can fail or hand back an open shell. Before the fix the shell

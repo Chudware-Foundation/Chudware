@@ -4039,3 +4039,77 @@ TEST_CASE("a shell of a part with several small chamfers is exact") {
     CHECK(volume(box) == doctest::Approx(volume(lid) - cavity(0, 18.5)).epsilon(1e-9));
     CHECK(faces(box) == 15);
 }
+
+TEST_CASE("an outward shell with an opening is the exact wall around the part") {
+    const double kPi = std::acos(-1.0), L = 100, W = 70, H = 30;
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    const auto ends = [](const TopoDS_Shape& s, bool top, bool bottom) {
+        std::vector<TopoDS_Face> out;
+        Bnd_Box whole;
+        BRepBndLib::Add(s, whole);
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box box;
+            BRepBndLib::Add(ex.Current(), box);
+            if ((bottom && box.CornerMax().Z() < whole.CornerMin().Z() + 0.01) ||
+                (top && box.CornerMin().Z() > whole.CornerMax().Z() - 0.01))
+                out.push_back(TopoDS::Face(ex.Current()));
+        }
+        return out;
+    };
+    const auto check = [&](const TopoDS_Shape& body, double t,
+                           const std::vector<TopoDS_Face>& open, double expected) {
+        std::string why;
+        const TopoDS_Shape wall = geom::shell_solid(body, t, true, open, &why);
+        REQUIRE_MESSAGE(!wall.IsNull(), why);
+        CHECK(BRepCheck_Analyzer(wall).IsValid());
+        CHECK(volume(wall) == doctest::Approx(expected).epsilon(1e-9));
+        CHECK(volume(geom::common(wall, body)) == doctest::Approx(0.0));
+    };
+    const auto drilled = [&](double r, int holes) {
+        TopoDS_Shape body = BRepPrimAPI_MakeBox(L, W, H).Shape();
+        for (int i = 0; i < holes; ++i)
+            body = geom::cut(body, BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(20 + 20 * i, 35, -5), gp::DZ()), r, 40).Shape());
+        return TopExp_Explorer(body, TopAbs_SOLID).Current();
+    };
+
+    // The wall rounds the outside corners: quarter cylinders along the edges, and an eighth of a
+    // ball at each corner.
+    const auto box_wall = [&](double t) {
+        return t * (L * W + 2 * H * (L + W)) + kPi * t * t / 4 * (2 * (L + W) + 4 * H) +
+               2 * kPi * t * t * t / 3;
+    };
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(L, W, H).Shape();
+    for (const double t : {0.5, 2.0, 20.0})  // smaller and larger than the box itself
+        check(box, t, ends(box, false, true), box_wall(t));
+    check(box, 2, ends(box, true, true), 2 * 2 * H * (L + W) + kPi * 4 * H);
+
+    // A quarter round of radius t around a circle of radius r, on its outside or its inside.
+    const auto ring = [&](double r, double t, int side) {
+        return kPi * kPi * t * t * r / 2 + side * 2 * kPi * t * t * t / 3;
+    };
+    const double R = 20, h = 50, t = 2;
+    const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(R, h).Shape();
+    for (const bool top : {false, true})
+        check(cylinder, t, ends(cylinder, top, !top),
+              kPi * R * R * t + kPi * ((R + t) * (R + t) - R * R) * h + ring(R, t, 1));
+
+    // A wall inside each hole too, which narrows it.
+    for (const double r : {5.0, 2.5}) {
+        const TopoDS_Shape body = drilled(r, 4);
+        const double lining = kPi * (r * r - (r - t) * (r - t)) * H;
+        check(body, t, ends(body, false, true),
+              box_wall(t) + 4 * (lining - kPi * r * r * t + ring(r, t, -1)));
+    }
+
+    // Too narrow for a wall on every side, the kernel turns the lining inside out and calls the
+    // result valid.
+    const TopoDS_Shape narrow = drilled(1.5, 2);
+    std::string why;
+    CHECK(geom::shell_solid(narrow, t, true, ends(narrow, false, true), &why).IsNull());
+    CHECK(why.find("runs into itself") != std::string::npos);
+}

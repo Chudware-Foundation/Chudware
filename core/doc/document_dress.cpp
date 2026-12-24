@@ -2025,10 +2025,7 @@ void DocumentCompiler::build_shell(const json& feat, const std::string& id, Feat
     }
 
     // CLOSED shell = no faces opened (a fully-sealed hollow: a hollow ball, a
-    // sealed enclosure). Routes through geom::shell_solid's offset+cut path and
-    // needs a different volume guard below (a sealed wall is SMALLER than the
-    // original solid even when thickened OUTWARD — it's just the wall, no core).
-    const bool closed_shell = remove.empty();
+    // sealed enclosure). Routes through geom::shell_solid's offset+cut path.
     // REMOVE-ALL-FACES guard (Bug A3): opening EVERY face leaves no skin to
     // hollow — OCCT's BRepOffsetAPI_MakeThickSolid silently hands back the
     // ORIGINAL solid (ok=true, geometry unchanged). Count the body's faces and
@@ -2045,7 +2042,7 @@ void DocumentCompiler::build_shell(const json& feat, const std::string& id, Feat
 
     const bool outward = feat.value("outward", false);
     // Capture the input volume so we can prove the shell actually hollowed the
-    // part. An impossible shell (thickness >= the wall) and the remove-all case
+    // part. An impossible inward shell (thickness >= the wall) and the remove-all case
     // both make BRepOffsetAPI_MakeThickSolid return the ORIGINAL shape (a valid
     // solid) with ok=true — the volume is the tell-tale (Bug A2/A3).
     const double vol_in = volumes.mass(body);
@@ -2071,26 +2068,18 @@ void DocumentCompiler::build_shell(const json& feat, const std::string& id, Feat
                                  " — reduce the thickness or open a face");
     }
     // A VALID inward shell ALWAYS reduces the solid volume (it carves a
-    // cavity); a valid OUTWARD shell grows it. Either way the volume must
-    // CHANGE — when it doesn't, BRepOffsetAPI_MakeThickSolid handed back the
+    // cavity). When it doesn't, BRepOffsetAPI_MakeThickSolid handed back the
     // ORIGINAL solid because the wall is too thin for the requested thickness
     // (or every face was opened), and the "shell" is a silent no-op (Bug
     // A2/A3). The check is volume-essentially-unchanged within a tiny relative
     // epsilon so a real, material-moving shell is never wrongly rejected.
+    // An OUTWARD shell is just the wall around the old body, open or sealed: a
+    // thin one is smaller than the body and a thick one larger, so the volumes
+    // say nothing and shell_solid has checked the wall itself.
     {
         const double vol_out = volumes.mass(out);
         const double eps = 1e-6 * std::max(1.0, std::abs(vol_in));
-        // Inward (default): the result must be SMALLER than the input. Outward:
-        // it must be LARGER. Both reduce to "the volume essentially changed".
-        const bool reduced = vol_out < vol_in - eps;
-        const bool grew = vol_out > vol_in + eps;
-        // A CLOSED shell (offset+cut path) always yields just the sealed WALL —
-        // smaller than the original solid for BOTH inward and outward (outward
-        // grows the outer surface but the result is still the wall, not the full
-        // core), so the "grew" test never applies; it must simply be a real,
-        // positive, reduced-volume wall (a 40^3 box -> 17344, not the 64000 solid).
-        const bool ok_change = closed_shell ? reduced : (outward ? grew : reduced);
-        if (!(vol_out > eps) || !ok_change) {
+        if (!(vol_out > eps) || (!outward && !(vol_out < vol_in - eps))) {
             char buf[200];
             std::snprintf(buf, sizeof(buf),
                 "shell: thickness %.4g mm too large for the wall (would consume "
