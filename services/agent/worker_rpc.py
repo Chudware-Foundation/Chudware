@@ -3924,6 +3924,7 @@ def _run_agent_admin_turn(params: dict, _emit: Callable) -> dict:
     host_params: dict[str, Any] = {
         **launch_params,
         "request": prompt,
+        "user_text": request,
         "host_tools": host_tools,
         "attachments": attachments,
         "register_callbacks": register_callbacks,

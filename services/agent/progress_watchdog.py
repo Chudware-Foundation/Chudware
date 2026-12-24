@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -15,6 +16,14 @@ from services.mcp.tool_registry import RISK_READ, catalog, classify_risk
 _DEFAULT_RESEARCH_CALLS = 12
 _DEFAULT_STALL_SECONDS = 6 * 60
 _MAX_NUDGES = 2
+# Words of a user who wants something found, compared or bought: looking things up is then
+# the job itself, not a delay before the modelling.
+_RESEARCH_REQUEST = re.compile(
+    r"\b(?:research(?:ing)?|look(?:ing)? (?:up|into)|sourcing|source (?:the|a|an|some|parts?|"
+    r"components?|us|me)|buy(?:ing)?|bought|purchas\w*|shop(?:ping)?|pric(?:e|es|ed|ing|ey)|"
+    r"budget|cheap(?:er|est)|deals?|vendors?|suppliers?|in stock|datasheets?|"
+    r"recommend\w*|compar(?:e|ing|ison)|pick(?:ed)? (?:out|for (?:me|us))|"
+    r"(?:you|u) (?:pick|choose))\b", re.IGNORECASE)
 _TOOL_DONE = frozenset({
     "tool_end", "tool_complete", "tool_completed", "tool_result",
     "tool_call_end", "tool_call_completed", "tool_execution_end", "end",
@@ -77,11 +86,16 @@ class ProgressWatchdog:
 
     ``observe`` and ``due`` are called under the host's per-turn lock. The clock is
     injectable so timing and threshold behavior can be tested without sleeping.
+
+    ``request`` is what the user typed. No nudge comes while their newest wishes include
+    research or buying. Time inside other tools (a job wait, a render) is not research time.
     """
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, *, enabled: bool = True):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, *, enabled: bool = True,
+                 request: str = ""):
         self.clock = clock
         self.enabled = enabled
+        self.research_requested = bool(_RESEARCH_REQUEST.search(request))
         self.research_limit = _limit("CHUDWARE_PROGRESS_RESEARCH_CALLS", _DEFAULT_RESEARCH_CALLS)
         self.stall_seconds = _limit("CHUDWARE_PROGRESS_STALL_S", _DEFAULT_STALL_SECONDS)
         self.research_calls = 0
@@ -92,16 +106,31 @@ class ProgressWatchdog:
         self._completed: set[str] = set()
         self._recent_ids: deque[str] = deque()
         self._nudged_since_mutation = False
+        self._working: set[str] = set()  # running calls that are not research
+        self._work_started = 0.0
+        self._work_seconds = 0.0  # finished work since the stall clock started
+
+    def _stall_start(self) -> float:
+        """When the current stretch of research began, shifted by the other work in it."""
+        # Time spent before the first lookup (modelling, checking, thinking) is not research.
+        start = (self.last_progress if self.first_research is None
+                 else max(self.last_progress, self.first_research))
+        return start + self._work_seconds
+
+    def _restart_stall(self) -> None:
+        self._work_seconds = 0.0
+        self._work_started = self.clock()
 
     def deadline(self) -> float | None:
-        if (not self.enabled or not self.stall_seconds or self.first_research is None
+        if (not self.enabled or self.research_requested or not self.stall_seconds
+                or self.first_research is None or self._working
                 or self._nudged_since_mutation or self.nudges >= _MAX_NUDGES):
             return None
-        # Time spent before the first lookup (modelling, checking, thinking) is not research.
-        return max(self.last_progress, self.first_research) + self.stall_seconds
+        return self._stall_start() + self.stall_seconds
 
     def due(self) -> str | None:
-        if not self.enabled or self._nudged_since_mutation or self.nudges >= _MAX_NUDGES:
+        if (not self.enabled or self.research_requested or self._nudged_since_mutation
+                or self.nudges >= _MAX_NUDGES):
             return None
         now = self.clock()
         deadline = self.deadline()
@@ -110,9 +139,7 @@ class ProgressWatchdog:
             return None
         self._nudged_since_mutation = True
         self.nudges += 1
-        since = (self.last_progress if self.first_research is None
-                 else max(self.last_progress, self.first_research))
-        minutes = (now - since) / 60
+        minutes = max(0.0, now - self._stall_start()) / 60
         return (
             f"You have made {self.research_calls} research calls over {minutes:.1f} min "
             "without building anything. Commit to the best-supported dimensions now "
@@ -134,6 +161,7 @@ class ProgressWatchdog:
                 data.get("text") or data.get("delta")
             ):
                 self.last_progress = self.clock()
+                self._restart_stall()
             return self.due()
         if kind == "message_update":
             child = data.get("assistantMessageEvent")
@@ -148,8 +176,12 @@ class ProgressWatchdog:
                     data.get("args", data.get("arguments")),
                 )
                 name, args = self._starts[str(call_id)]
-                if self.first_research is None and _research_tool(name, args):
-                    self.first_research = self.clock()
+                if _research_tool(name, args):
+                    self._first_lookup()
+                else:
+                    if not self._working:
+                        self._work_started = self.clock()
+                    self._working.add(str(call_id))
             return self.due()
         if kind == "message":
             message = data.get("message")
@@ -167,6 +199,10 @@ class ProgressWatchdog:
         if call_id and str(call_id) in self._completed:
             return self.due()
         started_name, started_args = self._starts.pop(str(call_id), ("", None))
+        if str(call_id) in self._working:
+            self._working.remove(str(call_id))
+            if not self._working:
+                self._work_seconds += self.clock() - self._work_started
         name = str(data.get("toolName") or data.get("tool_name") or
                    data.get("tool") or data.get("name") or started_name)
         args = data.get("args", data.get("arguments", started_args))
@@ -178,8 +214,7 @@ class ProgressWatchdog:
             if len(self._recent_ids) > 512:
                 self._completed.remove(self._recent_ids.popleft())
         if _research_tool(name, args):
-            if self.first_research is None:
-                self.first_research = self.clock()
+            self._first_lookup()
             self.research_calls += 1
         elif (name in host_tools or name in catalog()
               or kind.startswith("host_tool_")) and (
@@ -187,11 +222,19 @@ class ProgressWatchdog:
             self._mark_progress()
         return self.due()
 
-    def user_input(self) -> None:
+    def user_input(self, text: str = "") -> None:
         """Waiting on the user, or starting on their new message, is not a research stall."""
+        if _RESEARCH_REQUEST.search(text):
+            self.research_requested = True
         self._mark_progress()
 
+    def _first_lookup(self) -> None:
+        if self.first_research is None:
+            self.first_research = self.clock()
+            self._restart_stall()
+
     def _mark_progress(self) -> None:
+        self._restart_stall()
         self.research_calls = 0
         self.first_research = None
         self.last_progress = self.clock()

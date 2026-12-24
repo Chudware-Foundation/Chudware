@@ -929,7 +929,10 @@ class OmpSessionHost:
             or chosen_mode in ("ask", "plan")
             or getattr(preferences, "mode", None) in ("ask", "plan")
         )
-        progress = ProgressWatchdog(self._clock, enabled=not readonly_turn)
+        progress = ProgressWatchdog(
+            self._clock, enabled=not readonly_turn,
+            # The prompt also carries Chudware's own notes; only the user's words count.
+            request=str(params.get("user_text") or prompt))
         progress_lock = threading.RLock()
         progress_timer: threading.Timer | None = None
         scheduled_deadline: float | None = None
@@ -1170,7 +1173,8 @@ class OmpSessionHost:
                             try:
                                 if delivered:
                                     # A new request: its research starts now.
-                                    progress.user_input()
+                                    progress.user_input(" ".join(
+                                        steer.text for steer in delivered if steer.from_user))
                                 nudge = progress.observe(observed, session.host_tool_names)
                                 schedule_progress_timer()
                                 reminder = take_budget_reminder()

@@ -299,6 +299,60 @@ def test_a_delivered_user_message_restarts_the_research_clock():
     assert watchdog.deadline() == 300 + watchdog.stall_seconds
 
 
+def test_waiting_for_a_job_is_not_research_time():
+    """Two quick searches, then 5.5 min in `wait` for a slow job, drew a research nudge."""
+    frames = tool("web_search", 1, seconds=10) + tool("web_search", 2, seconds=20)
+    frames += tool("wait", 3, seconds=330) + [ping(5, "after")]
+    _, calls, emitted = run(frames, FakeClock())
+    assert steers(calls) == nudges(emitted) == []
+
+
+def test_other_work_only_pauses_the_research_clock():
+    watchdog = ProgressWatchdog(clock := FakeClock())
+    def play(frames):
+        for seconds, frame in frames:
+            clock.now += seconds
+            watchdog.observe(frame, set())
+    play(tool("web_search", 1, seconds=60))
+    # Overlapping calls count once.
+    (_, first), (_, first_end) = tool("wait", 2)
+    (_, second), (_, second_end) = tool("bash", 3)
+    play([(0, first), (100, second)])
+    assert watchdog.deadline() is None and watchdog.due() is None
+    play([(100, first_end), (100, second_end)])
+    assert watchdog.deadline() == 300 + watchdog.stall_seconds
+    clock.now = 300 + watchdog.stall_seconds
+    assert "2 research" not in (text := watchdog.due()) and "6.0 min" in text
+
+
+@pytest.mark.parametrize("request_text", [
+    "you pick for me, my budget is $1000 for everything including the scope",
+    "honestly if its easier to find a better deal for the complete gun thats fine",
+    "look up the SG90 datasheet and tell me the horn spline",
+    "compare three stepper drivers I can buy this week",
+])
+def test_no_nudge_when_the_user_asked_for_research(request_text):
+    frames = [item for i in range(15) for item in tool("web_search", i, seconds=60)]
+    _, calls, emitted = run(frames, FakeClock(), request=request_text)
+    assert steers(calls) == nudges(emitted) == []
+
+
+def test_chudware_notes_in_the_prompt_are_not_the_user_asking_for_research():
+    frames = [item for i in range(15) for item in tool("web_search", i)]
+    _, calls, _ = run(frames, FakeClock(), user_text="design a robot arm",
+                      request="design a robot arm\n\nTURN BUDGET: this turn has a budget of 9 min")
+    assert len(steers(calls)) == 1
+
+
+def test_a_message_asking_to_buy_turns_the_nudge_off_for_the_turn():
+    watchdog = ProgressWatchdog(FakeClock(), request="model the mount")
+    watchdog.user_input("i should buy something nicer for this")
+    watchdog.user_input("and make it black")
+    for index in range(20):
+        for _, frame in tool("web_search", index):
+            assert watchdog.observe(frame, set()) is None
+
+
 def test_both_limits_disabled(monkeypatch):
     monkeypatch.setenv("CHUDWARE_PROGRESS_RESEARCH_CALLS", "0")
     monkeypatch.setenv("CHUDWARE_PROGRESS_STALL_S", "0")
