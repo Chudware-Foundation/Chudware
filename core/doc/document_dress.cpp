@@ -1016,8 +1016,10 @@ void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::stri
         }
         if (!src_is_surface && !sub_tolerance &&
             !(fillet_result && fillet_result->document_validated)) {
+            // The chamfer builders for picked edges return only bodies that passed BRepCheck.
+            const bool brep_checked = type == "chamfer" && picked && blend_type != "vertex";
             const std::string rejection =
-                dress_geometry_rejection(out, nullptr, false, &body);
+                dress_geometry_rejection(out, nullptr, brep_checked, &body);
             if (!rejection.empty())
                 throw std::runtime_error(
                     type + " at " + std::to_string(blend_size) +
@@ -1025,6 +1027,7 @@ void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::stri
                     ". Reduce the " + (type == "fillet" ? "radius" : "distance") +
                     " or revise the selected edges; the preceding body is unchanged.");
         }
+        if (!src_is_surface && !sub_tolerance) valid_bodies.Add(out);
     }
     if (fillet_result) {
         const auto& result = *fillet_result;

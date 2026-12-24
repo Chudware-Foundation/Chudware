@@ -24,6 +24,7 @@
 #include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
 #include <BRepMesh_ExtrusionRangeSplitter.hxx>
+#include <BRepMesh_EdgeDiscret.hxx>
 #include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepMesh_MeshAlgoFactory.hxx>
@@ -728,6 +729,19 @@ private:
     }
 };
 
+// Places the points on the edges on one thread. OCCT's threads all take them from one allocator
+// behind one lock, and on Windows waiting for it took up to half the time of a whole mesh.
+class EdgeDiscretOnOneThread : public BRepMesh_EdgeDiscret {
+protected:
+    Standard_Boolean performInternal(const Handle(IMeshData_Model)& model,
+                                     const IMeshTools_Parameters& params,
+                                     const Message_ProgressRange& range) override {
+        IMeshTools_Parameters alone = params;
+        alone.InParallel = Standard_False;
+        return BRepMesh_EdgeDiscret::performInternal(model, alone, range);
+    }
+};
+
 void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
     Handle(IMeshTools_MeshAlgoFactory) factory;
     // Delabella is chosen only where long double is wider (see below). Elsewhere it must not
@@ -740,6 +754,7 @@ void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) 
 #endif
         factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo>;
     Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
+    context->SetEdgeDiscret(new EdgeDiscretOnOneThread);
     context->SetFaceDiscret(new BRepMesh_FaceDiscret(factory));
     BRepMesh_IncrementalMesh mesher;
     mesher.SetShape(shape);

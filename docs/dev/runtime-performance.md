@@ -323,6 +323,37 @@ A 100 x 70 x 30 mm block, 0.5 mm chamfers, 1.5 mm wall, on the same laptop: with
 chamfered at top and foot the shell took 41 s and now takes 0.35 s (one run each), and a plain
 block with every edge chamfered went from 1.27 to 0.24 s (medians of three).
 
+### Chamfers on plates with many holes
+
+OCCT's chamfer builder and its self-intersection check go through every edge of a flat face for
+each hole in it, so their time grew with the square of the number of holes. A body with a flat
+face with more than 24 holes or bosses is now taken apart there (`geom::BodyParts`): each piece is
+a closed solid with a few of them, and the rest filled in. The pieces are chamfered one by one and
+joined in the face and edge order OCCT gives them on the whole body, which references depend on.
+Where the pieces do not fit together, or the result fails its checks, the whole body is chamfered
+as before. The self-intersection check works through such a body the same way, and checks it whole
+when a piece is not clear.
+
+A chamfered body also went through `BRepCheck` three times; now it goes through once. And the
+mesher places the points on a body's edges on one thread, because on Windows its threads spent
+that time waiting for one lock.
+
+Changing the chamfer on the top rims of a plate with n holes, milliseconds until the reply,
+the fastest of six alternating runs on a 22-thread Windows laptop that was also running other
+work:
+
+| Holes | Before | After |
+|---:|---:|---:|
+| 25 | 138 | 104 |
+| 49 | 279 | 175 |
+| 100 | 590 | 306 |
+| 196 | 1600 | 589 |
+| 400 | 4450 | 1248 |
+
+526 random plates gave the same volumes, faces, edges and owners, in the same order, unless the
+edges were picked in random order: then 7 of 240 list the loops of a face in another order. 860
+bodies, a part of them with real collisions, got the same self-intersection verdicts.
+
 ### Changing a fillet on Windows
 
 A fillet is built in a separate helper process, so that a kernel crash cannot end the app.

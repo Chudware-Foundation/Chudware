@@ -1,5 +1,6 @@
 #include "geom/dress.h"
 #include "geom/blend_sweep.h"
+#include "geom/body_parts.h"
 #include "geom/booleans.h"
 #include "geom/edge_analysis.h"
 #include "geom/fillet_runoff.h"
@@ -239,10 +240,61 @@ bool blend_tolerance_blown(double source_tolerance, double result_tolerance, dou
     return result_tolerance > std::max({10.0 * source_tolerance, 0.05 * size, 1e-3});
 }
 
+// Blends `edges` of a body that has a flat face with very many holes a few holes at a time, see
+// BodyParts. `add` gets the faces as the piece has them. Null when that does not work out.
+template <class Builder, class AddFn>
+TopoDS_Shape blend_in_parts(const TopoDS_Shape& shape, const std::vector<TopoDS_Edge>& edges,
+                            AddFn add, std::vector<Handle(BRepTools_History)>& histories) {
+    constexpr std::size_t kFewFeatures = 8;
+    try {
+        const BodyParts body(shape);
+        if (body.features().empty()) return {};
+        TopTools_IndexedMapOfShape faces;
+        for (const TopoDS_Face& face : body.faces()) faces.Add(face);
+        // The edges of each piece. The first also has those on none of the holes and bosses.
+        std::vector<int> touched, piece_of(body.features().size(), -1);
+        std::vector<std::vector<TopoDS_Edge>> chosen(1);
+        for (const TopoDS_Edge& edge : edges) {
+            const int feature = body.feature_of(edge);
+            if (feature != BodyParts::kRest && piece_of[feature] < 0) {
+                piece_of[feature] = static_cast<int>(touched.size() / kFewFeatures);
+                touched.push_back(feature);
+            }
+            const std::size_t piece = feature == BodyParts::kRest ? 0 : piece_of[feature];
+            if (piece == chosen.size()) chosen.emplace_back();
+            chosen[piece].push_back(edge);
+        }
+        std::vector<BodyParts::Piece> pieces;
+        std::vector<std::unique_ptr<Builder>> built;
+        std::vector<BRepBuilderAPI_MakeShape*> ops;
+        for (std::size_t p = 0; p < chosen.size(); ++p) {
+            const auto from = touched.begin() + static_cast<std::ptrdiff_t>(
+                                                    std::min(touched.size(), p * kFewFeatures));
+            const auto to = touched.begin() + static_cast<std::ptrdiff_t>(
+                                                  std::min(touched.size(), (p + 1) * kFewFeatures));
+            pieces.push_back(body.with({from, to}));
+            const BodyParts::Piece& piece = pieces.back();
+            Builder& mk = *built.emplace_back(std::make_unique<Builder>(piece.solid));
+            for (const TopoDS_Edge& edge : chosen[p])
+                add(mk, edge, [&](const TopoDS_Face& face) {
+                    const int at = faces.FindIndex(face);
+                    return at ? piece.faces[static_cast<std::size_t>(at - 1)] : face;
+                });
+            mk.Build();
+            if (!mk.IsDone()) return {};
+            ops.push_back(&mk);
+        }
+        return body.join(pieces, ops, edges, histories);
+    } catch (const Standard_Failure&) {
+        return {};
+    }
+}
+
 // Chamfers retain their established best-effort subset behavior. Fillets use a
 // separate all-selected-edge builder below and never enter this fallback. When the
 // kernel cannot build every edge, prismatic edges are first chamfered exactly as swept
-// cross-sections (blend_sweep.h) and the kernel builds the rest on that body.
+// cross-sections (blend_sweep.h) and the kernel builds the rest on that body. A returned body
+// has passed brep_valid.
 template <class Builder, class AddFn>
 TopoDS_Shape blend_drop_failing(
     const TopoDS_Shape& shape, const std::vector<TopoDS_Edge>& good, AddFn add, int* n_dropped,
@@ -250,6 +302,7 @@ TopoDS_Shape blend_drop_failing(
     if (n_dropped) *n_dropped = 0;
     if (good.empty()) return TopoDS_Shape();
     const double source_tolerance = max_tolerance(shape);
+    const auto same_face = [](const TopoDS_Face& face) { return face; };
 
     // A build that ran out of time says nothing about its edges: rather than drop edges by
     // how busy the machine is, the whole blend fails.
@@ -260,15 +313,23 @@ TopoDS_Shape blend_drop_failing(
         if (timed_out) return TopoDS_Shape();
         auto result = chudware::util::isolate_shape_build([&]() -> TopoDS_Shape {
             try {
+                const auto accepted = [&](const TopoDS_Shape& s) {
+                    return is_watertight(s) &&
+                           !blend_tolerance_blown(source_tolerance, max_tolerance(s), size) &&
+                           brep_valid(s);
+                };
+                std::vector<Handle(BRepTools_History)> histories;
+                const TopoDS_Shape joined = blend_in_parts<Builder>(shape, edges, add, histories);
+                if (!joined.IsNull() && accepted(joined)) {
+                    if (prov) *prov = op_provenance_encode(shape, joined, histories);
+                    return joined;
+                }
                 Builder mk(shape);
-                for (const TopoDS_Edge& e : edges) add(mk, e);
+                for (const TopoDS_Edge& e : edges) add(mk, e, same_face);
                 mk.Build();
                 if (!mk.IsDone()) return {};
                 TopoDS_Shape s = mk.Shape();
-                if (!is_watertight(s) ||
-                    blend_tolerance_blown(source_tolerance, max_tolerance(s), size) ||
-                    !BRepCheck_Analyzer(s).IsValid())
-                    return {};
+                if (!accepted(s)) return {};
                 if (prov) *prov = op_provenance_encode(shape, s, mk);
                 return s;
             } catch (const Standard_Failure&) {
@@ -318,7 +379,7 @@ TopoDS_Shape blend_drop_failing(
                     TopoDS_Shape s = run.shape;
                     if (!run.remaining.empty()) {
                         Builder mk(run.shape);
-                        for (const TopoDS_Edge& e : run.remaining) add(mk, e);
+                        for (const TopoDS_Edge& e : run.remaining) add(mk, e, same_face);
                         mk.Build();
                         if (!mk.IsDone()) return {};
                         s = mk.Shape();
@@ -329,7 +390,7 @@ TopoDS_Shape blend_drop_failing(
                             op_history_record(new BRepTools_History(args, mk));
                         }
                     }
-                    if (!is_watertight(s) || !BRepCheck_Analyzer(s).IsValid()) return {};
+                    if (!is_watertight(s) || !brep_valid(s)) return {};
                     if (sidecar) *sidecar = op_provenance_encode(shape, s, history.histories());
                     return s;
                 } catch (const Standard_Failure&) {
@@ -3071,7 +3132,8 @@ TopoDS_Shape chamfer_edges(const TopoDS_Shape& shape, double d,
     // Symmetric chamfer: the single-distance Add(d, edge) sets both legs to d.
     return blend_drop_failing<BRepFilletAPI_MakeChamfer>(
         shape, blendable_only(shape, edges),
-        [d](BRepFilletAPI_MakeChamfer& mk, const TopoDS_Edge& e) { mk.Add(d, e); }, n_dropped, d,
+        [d](BRepFilletAPI_MakeChamfer& mk, const TopoDS_Edge& e, const auto&) { mk.Add(d, e); },
+        n_dropped, d,
         [d](const TopoDS_Edge&) {
             SweepBlendProfile profile;
             profile.kind = SweepBlendProfile::Kind::chamfer;
@@ -3092,9 +3154,9 @@ TopoDS_Shape chamfer_edges_two_distance(const TopoDS_Shape& shape, double d1, do
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ef);
     return blend_drop_failing<BRepFilletAPI_MakeChamfer>(
         shape, blendable_only(shape, edges),
-        [d1, d2, &ef](BRepFilletAPI_MakeChamfer& mk, const TopoDS_Edge& e) {
+        [d1, d2, &ef](BRepFilletAPI_MakeChamfer& mk, const TopoDS_Edge& e, const auto& face_here) {
             if (ef.Contains(e) && !ef.FindFromKey(e).IsEmpty())
-                mk.Add(d1, d2, e, TopoDS::Face(ef.FindFromKey(e).First()));
+                mk.Add(d1, d2, e, face_here(TopoDS::Face(ef.FindFromKey(e).First())));
         },
         n_dropped, std::max(d1, d2), [d1, d2, &ef](const TopoDS_Edge& e) {
             SweepBlendProfile profile;
@@ -3119,11 +3181,12 @@ TopoDS_Shape chamfer_edges_distance_angle(const TopoDS_Shape& shape, double d,
     return blend_drop_failing<BRepFilletAPI_MakeChamfer>(
         shape, blendable_only(shape, edges),
         [d, angle_rad, &edge_faces, &reference_face](BRepFilletAPI_MakeChamfer& mk,
-                                                     const TopoDS_Edge& edge) {
+                                                     const TopoDS_Edge& edge,
+                                                     const auto& face_here) {
             if (!edge_faces.Contains(edge) || edge_faces.FindFromKey(edge).IsEmpty()) return;
             const TopoDS_Face& face = reference_face
                 ? *reference_face : TopoDS::Face(edge_faces.FindFromKey(edge).First());
-            mk.AddDA(d, angle_rad, edge, face);
+            mk.AddDA(d, angle_rad, edge, face_here(face));
         },
         n_dropped, d, [d, angle_rad, &edge_faces, &reference_face](const TopoDS_Edge& edge) {
             SweepBlendProfile profile;

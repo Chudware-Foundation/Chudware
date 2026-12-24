@@ -1,4 +1,5 @@
 #include "geom/self_check.h"
+#include "geom/body_parts.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
 
@@ -7,8 +8,10 @@
 #include <condition_variable>
 #include <functional>
 #include <locale>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -549,6 +552,91 @@ SelfCheckResult run_check(const TopoDS_Shape& shape, std::vector<PatchTurn> turn
     return out;
 }
 
+// The check of a body that has a flat face with very many holes, a few holes at a time (see
+// BodyParts). Holes and bosses in different pieces are out of reach of each other, and the flat
+// faces of a piece reach at least as far as the body's own, so the body is clear when every piece
+// is. Nothing when one is not, or when there is nothing to gain: then the whole body is checked.
+std::optional<SelfCheckResult> check_in_parts(const TopoDS_Shape& shape,
+                                              Clock::time_point deadline,
+                                              const FaceFocus& focus) try {
+    constexpr std::size_t kFewFeatures = 16;
+    const BodyParts body(shape);
+    const std::size_t count = body.features().size();
+    if (count <= kFewFeatures) return std::nullopt;
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    const bool focused = focus.size() == static_cast<std::size_t>(faces.Extent());
+    std::vector<char> look(body.faces().size(), 1);
+    bool look_at_all = false;  // a changed face outside the holes and bosses may meet any of them
+    std::vector<char> wanted(count, 0);
+    std::vector<Bnd_Box> boxes(count);
+    for (std::size_t i = 0; i < look.size(); ++i) {
+        const int at = faces.FindIndex(body.faces()[i]);
+        if (!at) return std::nullopt;
+        look[i] = !focused || focus[static_cast<std::size_t>(at - 1)];
+        const int feature = body.feature_of_face(i);
+        if (feature == BodyParts::kRest) {
+            look_at_all = look_at_all || look[i];
+        } else {
+            if (look[i]) wanted[feature] = 1;
+            BRepBndLib::Add(body.faces()[i], boxes[feature]);
+        }
+    }
+
+    // Holes and bosses whose boxes meet have to be in the same piece.
+    std::vector<int> group(count), by_x(count);
+    std::iota(group.begin(), group.end(), 0);
+    std::iota(by_x.begin(), by_x.end(), 0);
+    std::vector<double> x0(count), x1(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (boxes[i].IsVoid() || boxes[i].IsOpen()) return std::nullopt;
+        double y0, z0, y1, z1;
+        boxes[i].Get(x0[i], y0, z0, x1[i], y1, z1);
+    }
+    std::sort(by_x.begin(), by_x.end(), [&](int a, int b) { return x0[a] < x0[b]; });
+    const auto group_of = [&](int i) {
+        while (group[i] != i) i = group[i] = group[group[i]];
+        return i;
+    };
+    for (std::size_t a = 0; a < count; ++a)
+        for (std::size_t b = a + 1; b < count && x0[by_x[b]] <= x1[by_x[a]]; ++b)
+            if (!boxes[by_x[a]].IsOut(boxes[by_x[b]]))
+                group[group_of(by_x[b])] = group_of(by_x[a]);
+    std::map<int, std::pair<bool, std::vector<int>>> groups;
+    for (const int i : by_x) {
+        auto& [needed, members] = groups[group_of(i)];
+        needed = needed || look_at_all || wanted[i];
+        members.push_back(i);
+    }
+    std::vector<std::vector<int>> pieces(1);
+    for (const auto& [first, entry] : groups) {
+        if (!entry.first) continue;
+        if (pieces.back().size() >= kFewFeatures) pieces.emplace_back();
+        pieces.back().insert(pieces.back().end(), entry.second.begin(), entry.second.end());
+    }
+    if (pieces.front().size() == count) return std::nullopt;
+
+    for (std::size_t p = 0; p < pieces.size(); ++p) {
+        const BodyParts::Piece piece = body.with(std::move(pieces[p]));
+        TopTools_IndexedMapOfShape here;
+        TopExp::MapShapes(piece.solid, TopAbs_FACE, here);
+        FaceFocus part(static_cast<std::size_t>(here.Extent()), 0);
+        for (std::size_t i = 0; i < look.size(); ++i) {
+            if (piece.faces[i].IsNull()) continue;
+            // The rest of the body is checked against itself with the first piece only.
+            const bool feature = body.feature_of_face(i) != BodyParts::kRest;
+            part[static_cast<std::size_t>(here.FindIndex(piece.faces[i]) - 1)] =
+                feature ? look[i] || look_at_all : p == 0 && look[i];
+        }
+        const SelfCheckResult result = run_check(piece.solid, {}, deadline, part);
+        if (result.status == SelfCheckStatus::incomplete) return result;
+        if (result.status != SelfCheckStatus::clear) return std::nullopt;
+    }
+    return SelfCheckResult{SelfCheckStatus::clear, {}, {}};
+} catch (const Standard_Failure&) {
+    return std::nullopt;
+}
+
 bool has_reversible_patch(const TopoDS_Shape& shape) {
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
         if (!reversible_spline(TopoDS::Face(ex.Current())).IsNull()) return true;
@@ -823,6 +911,7 @@ SelfCheckResult check_self_intersection(const TopoDS_Shape& shape, Clock::time_p
             // No worker to ask: check here, as for any other body.
         }
     }
+    if (const auto answer = check_in_parts(shape, deadline, focus)) return *answer;
     return run_check(shape, {}, deadline, focus);
 }
 
