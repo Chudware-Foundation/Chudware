@@ -182,6 +182,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
   can make movement and stress far too low.
+  A free_motion warning gives how far a part can still spin or swing where it touches; that
+  motion is left out of the movement shown (contact.free_motion_mm).
   mesh_order defaults to 2 (quadratic elements), as in every other study. 1 (linear) is for
   trying out the setup: stress reads far too low, so it gives summary.draft and no safety
   factor. Fatigue and buckling refuse it. Quadratic contact takes minutes (10 to 20 on a slow
