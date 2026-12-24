@@ -323,16 +323,16 @@ A 100 x 70 x 30 mm block, 0.5 mm chamfers, 1.5 mm wall, on the same laptop: with
 chamfered at top and foot the shell took 41 s and now takes 0.35 s (one run each), and a plain
 block with every edge chamfered went from 1.27 to 0.24 s (medians of three).
 
-### Chamfers on plates with many holes
+### Chamfers and fillets on plates with many holes
 
-OCCT's chamfer builder and its self-intersection check go through every edge of a flat face for
-each hole in it, so their time grew with the square of the number of holes. A body with a flat
-face with more than 24 holes or bosses is now taken apart there (`geom::BodyParts`): each piece is
-a closed solid with a few of them, and the rest filled in. The pieces are chamfered one by one and
-joined in the face and edge order OCCT gives them on the whole body, which references depend on.
-Where the pieces do not fit together, or the result fails its checks, the whole body is chamfered
-as before. The self-intersection check works through such a body the same way, and checks it whole
-when a piece is not clear.
+OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
+hole in it, so their time grew with the square of the number of holes. A body with a flat face with
+more than 24 holes or bosses is now taken apart there (`geom::BodyParts`): each piece is a closed
+solid with a few of them, and the rest filled in. The pieces are blended one by one and joined in
+the face and edge order OCCT gives them on the whole body, which references depend on. Where the
+pieces do not fit together, or the result fails its checks, the whole body is blended as before;
+variable-radius fillets always are. The self-intersection check works through such a body the same
+way, and checks it whole when a piece is not clear.
 
 A chamfered body also went through `BRepCheck` three times; now it goes through once. And the
 mesher places the points on a body's edges on one thread, because on Windows its threads spent
@@ -350,12 +350,25 @@ work:
 | 196 | 1600 | 589 |
 | 400 | 4450 | 1248 |
 
-Where only some of the edges around a hole or boss are picked, the whole body is chamfered as
-before: OCCT then orders the loops of the flat face, and with them all faces and edges of the
-body, by more than the picks. The first version did not do this and numbered them differently.
-294 random plates with round, rectangular, L- and T-shaped pockets and sharp or rounded outlines,
-their edges picked in any order, gave the same volumes, faces, edges and owners, in the same
-order. 860 bodies, a part of them with real collisions, got the same self-intersection verdicts.
+Where only some of the edges around a hole or boss are picked, the whole body is blended as before:
+OCCT then orders the loops of the flat face, and with them all faces and edges of the body, by more
+than the picks. The first version did not do this and numbered them differently. 294 random plates
+with round, rectangular, L- and T-shaped pockets and sharp or rounded outlines, their edges picked
+in any order, gave the same volumes, faces, edges and owners, in the same order. 860 bodies, a part
+of them with real collisions, got the same self-intersection verdicts.
+
+Constant-radius fillets were added later. Changing the 0.3 mm fillet on the top rims of n holes,
+milliseconds, medians of three alternating runs on the same laptop, with the meshing described in
+the next section in both:
+
+| Holes | Before | After |
+|---:|---:|---:|
+| 25 | 160 | 158 |
+| 100 | 523 | 448 |
+| 196 | 1161 | 856 |
+| 400 | 3140 | 1693 |
+
+302 random plates as above gave the same result as OCCT on the whole body, in the same order.
 
 ### Showing bores, cones and rounded rims
 
