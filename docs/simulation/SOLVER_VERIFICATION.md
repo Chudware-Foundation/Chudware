@@ -432,7 +432,8 @@ sink into each other by a small, known amount.
 The solver accepts "settled" when all wrong pushes together are at most 0.01 % of the load, or of the
 contact pushes where those are larger, so step 3 holds to that band. A wrong push is the pull of a
 pair counted as touching, or the missing push of an overlapping pair counted as open. A body held only by contact needs enough
-touching pairs for step 2; the solver refuses a separated body. Friction is not modelled.
+touching pairs for step 2; the solver refuses a separated body. All of this is without friction, the
+default. What changes with it is at the end of this section.
 
 **When the search circles.** The usual search guesses which pairs touch, solves, and guesses again.
 It can circle between sets for ever, or stop with overlapping pairs left out. The second method steps down the energy of step 2 instead:
@@ -469,9 +470,52 @@ the face each. The peak is averaged over 1.5 element sizes, because a single nod
 noise at the mesh scale. One node pushes against a point between the nodes of the other face, and the
 report shares the push over those nodes exactly as the solve did. Section 4 compares it with Hertz's exact solution for a sphere.
 
+**With friction.** `contact.friction` adds Coulomb's law at every contact spring. A pair that touches
+sticks: its side force grows by `κ` per millimetre of sideways movement. The force never exceeds `μN`,
+friction coefficient times push. Once it is there the pair slides, and the force stays at `μN`
+against the movement. A pair that starts open sticks only over the last part of its way, after the
+faces have met. The way there is taken as a straight line.
+
+*What no longer holds.* This law has no energy. The limit `μN` changes with the push, and sliding
+turns work into heat. So steps 2 and 3 say nothing here: a settled state obeys the law, but we do not
+prove that it is the only one that does. With a large coefficient there can be several. The answer
+also depends on the order in which loads arrive.
+
+*What does.*
+1. Hold the pushes in `μN` at fixed values. Then there is an energy again: the one of step 2 plus, for
+   each pair, one that rises as a square up to the limit and as a straight line beyond it. Every term is
+   convex, so there is one minimum, and the descent above finds it.
+2. The solver then puts in the pushes it found and repeats, until the pushes used and the pushes found
+   agree. Such a state obeys the real law. Nothing guarantees that the repeats end, so it is checked:
+3. With each limit taken from the final push itself, the forces out of balance, summed over all nodes,
+   must be at most 0.01 % of the load, or of all pushes where those are larger. No pair may still have
+   moved more than 0.1 % of a contact element in the last pass. Without both after 200 passes there
+   is no result, only an error that says how much force is left over.
+
+*What it assumes.* The whole load goes on once, every part of it growing together from zero. Bolts are
+tightened first and the load comes after. A press followed by a side load is a different history
+and gives a different answer: the ball below slides at its rim in one and nowhere in the other. Loads
+that go back and forth are not modelled, so a fatigue study refuses friction. It cannot be combined
+with yielding (P15) either.
+
+*A part that slides away.* Before the solve, statics asks whether any set of pushes, each leaning by no
+more than the friction angle, balances the load on the parts that only contact holds. The cone is
+replaced by 32 flat sides that touch it from outside, at most 0.5 % too wide. If more than 1 % of the
+load is left over, the study is refused and the error names the part. A part that passes and still travels
+farther than the size of the model during the solve is refused the same way.
+
+*How close to sliding.* The reported share is the largest ratio, over all rigid motions that keep the
+faces together, of the work of the friction forces to the most work friction could do. For a block
+pushed straight along a flat face that is side load ÷ `μN`. The slip safety factor is its inverse.
+
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
 [C++] `contact: the made-up sideways stiffness does not move the stress of a quadratic pin`
+[C++] `friction: a block carries a side load up to friction times the push, and not beyond`
+[C++] `friction: partial slip under a pulled ball matches Cattaneo and Mindlin`
+[C++] `friction: a slanted load that grows in proportion slides nowhere below the limit`
+[C++] `friction: a belt round a drum holds back exp(mu theta)`
+[C++] `friction: a solve that has not settled is no answer`
 [algebra] `test_strain_energy_is_a_sum_of_two_squares`
 (step 2 rests on P1; contact behaviour itself is covered by
 [`test_fea_contact.cpp`](../../core/tests/test_fea_contact.cpp))
@@ -566,6 +610,50 @@ With tet10 the error shrinks with the elements, and the reading is low because i
 not settle, one more reason that it gives no safety factor. Until December 2026 the report booked each
 push on one node: finer unequal tet4 meshes read 44 and 56 % high, and the coarse unequal tet10 meshes
 looked better (+6 and +7 %) only because two errors cancelled. The solved movement and stress were not affected.
+
+**Friction against exact solutions.** All of these have `ν = 0`, where the exact answers hold for two
+elastic bodies. `μP` is the most friction the faces can give.
+
+*A block on a block*, 20 x 20 x 10 mm each, pressed evenly and pushed sideways through its faces. Elements
+of 5 mm above and 4 mm below, `μ = 0.3`:
+
+| Side load ÷ `μP` | Answer | Friction against the side load | Reported share of the limit |
+|---|---|---|---|
+| 0.5, 0.9, 0.99 | Holds | within 0.011 % | within 0.0001 |
+| 1.01, 1.5 | Refused, and the upper block is named | | |
+
+The top moves as if the two were one piece, `2Hτ/G`, plus the give of the contact springs, which is force ÷
+stiffness: 4.3 % with tet4 and 1.4 % with tet10. On top of that sum the solve moves 1.6 to 3.9 % farther
+with tet4 and 0.7 to 1.4 % with tet10. Forces balance to 4e-13 % and moments to 2e-11 %.
+
+*A ball pressed on a flat, then pulled sideways* (Cattaneo and Mindlin). A ring at the rim slides, the
+middle sticks, and the ball gives a little more than if it all stuck. The contact radius is 2 mm:
+
+| Elements across the pads | Element ÷ contact radius | Side load ÷ `μP` | Share of the push on the ring | Exact | Extra give |
+|---|---|---|---|---|---|
+| tet4, 24 on 24 | 0.12 | 0.3 / 0.6 / 0.9 | 0.056 / 0.327 / 0.732 | 0.097 / 0.309 / 0.695 | +1 / −4 / −5 % |
+| tet4, 24 on 16 | 0.12 and 0.19 | 0.3 / 0.6 / 0.9 | 0.083 / 0.367 / 0.736 | same | −67 / −32 / −17 % |
+| tet10, 12 on 8 | 0.25 and 0.37 | 0.3 / 0.6 / 0.9 | 0.043 / 0.302 / 0.680 | same | −7 / −23 / −12 % |
+| tet10, 12 on 12 | 0.25 | 0.3 / 0.6 / 0.9 | 0.042 / 0.275 / 0.664 | same | +104 / +29 / +11 % |
+| tet10, 14 on 10 | 0.21 and 0.30 | 0.3 / 0.6 / 0.9 | 0.063 / 0.328 / 0.688 | same | −7 / −6 / −3 % |
+| tet10, 14 on 14 | 0.21 | 0.3 / 0.6 / 0.9 | 0.090 / 0.304 / 0.678 | same | +1.5 / +0.4 / +0.3 % |
+
+The friction force equals the side load within 0.06 % on every mesh. The extra give is a small
+difference between two solves, 6 to 30 % of the stuck movement, so it is the most sensitive number here. It
+depends on the few points at the rim of the contact: refine until it settles before you use it.
+
+*The same ball with press and pull growing together* (Mindlin and Deresiewicz). The exact answer is that
+nothing slides below `μP`. At 0.6 and 0.9 no point slides, in one step or in three that each double
+the load, and both ways the ball moves the same within 0.02 %.
+
+*A belt round a drum* (Euler and Eytelwein), 1 mm thick on a radius of 50 mm, tet10, elements of about 2 mm. The
+exact share left at the held end is `exp(−μθ)`, with a small correction for the thickness:
+
+| Coefficient and angle | Held end, of 100 | Exact | Difference |
+|---|---|---|---|
+| 0.2, 90° | 73.61 | 73.27 | +0.5 % |
+| 0.3, 180° | 39.74 | 39.33 | +1.0 % |
+| 0.5, 180° | 21.59 | 21.11 | +2.3 % |
 
 **Against other programs and independent solutions.** The CalculiX, waveguide, pipe and laminate rows
 re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
@@ -1371,7 +1459,8 @@ How far each solver can be relied on today:
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14, one column benchmark | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
-| Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it; refine until it settles |
+| Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it; refine until it settles |
+| Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact read between a third and twice the exact value on coarse or unequal meshes |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |
 | Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |

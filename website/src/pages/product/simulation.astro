@@ -43,7 +43,7 @@ import '../../styles/product.css';
           <tbody>
             <tr><th scope="row">Static stress</th><td>Linear-elastic tet10 solve by default, with forces or pressures, picked fixtures, per-body materials, optional bonded interfaces, and factor-of-safety fields.</td></tr>
             <tr><th scope="row">Adaptive and convergence</th><td>Error-driven remesh-and-resolve passes, or an explicit coarse-to-fine size ladder with the monitored result and delta reported per leg.</td></tr>
-            <tr><th scope="row">Contact</th><td>Frictionless unilateral contact for separated bodies, with bonded, contact, and free pair policies, local interface refinement, active-set convergence, and contact diagnostics.</td></tr>
+            <tr><th scope="row">Contact</th><td>Unilateral contact for separated bodies, frictionless or with friction, and with bonded, contact, and free pair policies, local interface refinement, active-set convergence, and contact diagnostics.</td></tr>
             <tr><th scope="row">Modal and frequency response</th><td>Natural frequencies and mode shapes, followed by harmonic response through modal superposition with the supplied damping assumption.</td></tr>
             <tr><th scope="row">Thermal</th><td>Steady or transient conduction with fixed temperatures, heat flux, convection, and scheduled transient loads.</td></tr>
             <tr><th scope="row">Buckling</th><td>Linear eigenvalue buckling modes and load factors for a stated reference load.</td></tr>
@@ -139,7 +139,7 @@ import '../../styles/product.css';
           <h2>Know what each solver does not represent.</h2>
         </header>
         <p class="product-body">The default static path is small-displacement, isotropic linear elasticity. Optional small-strain J2 plasticity can redistribute load when explicitly enabled, but it is not a large-deformation or general nonlinear material solver.</p>
-        <p class="product-body">Contact is frictionless and pairs surfaces on the undeformed mesh. It models opening, compressive transfer, preloaded bolts and welds, not large sliding. For bolted joints the friction a joint needs is compared with the friction its clamp provides. The strength of metal beside a weld is a published value for common aluminum alloys and otherwise a labeled estimate. Linear buckling predicts eigenvalue load factors, not post-buckling collapse.</p>
+        <p class="product-body">Contact pairs surfaces on the undeformed mesh. It models opening, compressive transfer, preloaded bolts and welds, not large sliding. Faces slide freely unless you give a friction coefficient; the solver then finds where they stick and slide under a load applied once. For bolted joints the friction a joint needs is compared with the friction its clamp provides. The strength of metal beside a weld is a published value for common aluminum alloys and otherwise a labeled estimate. Linear buckling predicts eigenvalue load factors, not post-buckling collapse.</p>
         <p class="product-body">The built-in voxel-flow result is for directional comparison. Use the separately installed OpenFOAM path for higher-fidelity external-aerodynamics work, and still perform mesh and convergence review.</p>
       </div>
       <div class="product-note product-note-warning">

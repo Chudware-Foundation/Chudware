@@ -34,7 +34,8 @@ tables with the bolt calculators; `machine_elements.cpp` holds the rest. To add 
 seats (`FeaBolt` in `fea_static.h`), never a mesh. The preload solve has zero bolt stiffness and
 the service solve the real one, so the load share is a result. Contact in a bolted study grips
 tangentially, which is only valid while friction can supply it: the slip check is what makes
-that honest, so do not drop it. See [contracts/design_calc.md](../../contracts/design_calc.md).
+that honest, so do not drop it. With `contact.friction` the faces stick and slide by the friction law
+instead (`core/sim/fea_friction.h`), and the service solve goes on from the tightened state. See [contracts/design_calc.md](../../contracts/design_calc.md).
 
 ## DFM
 
