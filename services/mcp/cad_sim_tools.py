@@ -3394,7 +3394,7 @@ def _thread_job(job_id) -> Optional[dict]:
         "result": snap.get("result"),
         "error": snap.get("error"),
     }
-    out.update({key: snap[key] for key in ("code", "detail") if key in snap})
+    out.update({key: snap[key] for key in ("code", "detail", "doc_id") if snap.get(key)})
     return out
 
 
@@ -3515,9 +3515,31 @@ def _thread_job_status(job: dict) -> dict:
     return st
 
 
+def _document_job_cancel(job_id: str, doc_id: str) -> dict:
+    """Stop a document edit: one that still waits its turn never starts, one that is
+    rebuilding ends with a failed step and the document as it was before the edit."""
+    with _cad_jobs._JOB_LOCK:
+        job = _cad_jobs._JOBS.get(job_id) or {}
+        if job.get("queued_behind"):
+            job["cancelled"] = True
+            return {"ok": True, "job_id": job_id, "state": simjobs.CANCELLED,
+                    "note": "the edit was still queued and will not be applied"}
+    stopped = cb.call("doc_stop_edit", {"doc_id": doc_id}).get("stopped") or []
+    if not stopped:
+        return {"ok": False, "job_id": job_id, "state": simjobs.RUNNING,
+                "error": f"no rebuild of document {doc_id} is running right now, so nothing "
+                         "was cancelled. Read get_job for how the edit ended."}
+    return {"ok": True, "job_id": job_id, "state": "stopping", "stopped": stopped,
+            "note": f"the rebuild was told to stop. wait_job('{job_id}') returns within "
+                    "seconds: a refused edit leaves the document unchanged. An edit that had "
+                    "already finished rebuilding is applied instead."}
+
+
 def _thread_job_cancel(job: dict) -> dict:
     """sim_cancel for an in-process job: there is no solver process of its own to kill."""
     job_id, state = job["job_id"], job["state"]
+    if state == simjobs.RUNNING and job.get("doc_id"):
+        return _document_job_cancel(job_id, job["doc_id"])
     pid = job["progress"].get("solver_pid")
     if state == simjobs.RUNNING and pid:
         # A driver that waits on one outside program: the process is still held by its
@@ -5746,7 +5768,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def sim_cancel(job_id: str) -> str:
-        """Terminate a sim_run job's solver process (SIGTERM, then SIGKILL) and prove it died.
+        """Stop a background job: a simulation's solver process, or a document edit.
+
+        A sim_run job's solver is terminated (SIGTERM, then SIGKILL) and proven dead.
+        A document edit job (add_features) that hangs in the kernel is given up: wait_job
+        then returns the refused edit and the document is as it was before. Other parts and
+        sessions are not touched, so use this before restart_engine.
 
         The reply carries the evidence — `pid`, the `signals` sent, `pid_alive_after` and
         `group_alive_after` — and only reports state "cancelled" when the process (and its

@@ -1414,9 +1414,9 @@ def restart_daemon(*, force: bool = False) -> dict:
                 "message": (
                     "The engine answers, so it was not restarted. A restart ends every "
                     "session on it (the Chudware app's and other agents') and their "
-                    "in-flight edits. Retry your call; if an edit is stuck (wait_job "
-                    "overdue:true) or the engine keeps failing, call "
-                    "restart_engine(force=True)."),
+                    "in-flight edits. Retry your call. If an edit is stuck (wait_job "
+                    "overdue:true), sim_cancel(job_id) ends just that edit. If the engine "
+                    "keeps failing, call restart_engine(force=True)."),
                 "status": {k: status.get(k) for k in ("pid", "state", "clients", "inflight",
                                                       "draining", "drain_reason")
                            if k in status},

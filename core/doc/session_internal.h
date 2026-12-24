@@ -435,6 +435,7 @@ public:
     void force_release();
 
     bool holds_any() const { return !held_.empty(); }
+    void append_ids(std::vector<std::string>& ids) const;
     DocLock* previous() const { return prev_; }
 
 private:

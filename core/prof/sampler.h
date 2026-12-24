@@ -61,6 +61,9 @@ std::string mode();
 // RAII TargetScope below.
 void set_target();
 void clear_target();
+// True while the CURRENT thread is the sample target, so work it hands to another thread can
+// be sampled there.
+bool is_target();
 
 // RAII wrapper: TargetScope(true) registers the current thread for its lifetime. Construct
 // with engage=false to make it a no-op (lets the caller decide per-method without branching

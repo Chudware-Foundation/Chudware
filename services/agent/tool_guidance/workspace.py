@@ -42,8 +42,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "restart_engine": {
         "prompt_note": (
-            "For hostd_unavailable or daemon_draining failures; force=True only "
-            "when an edit is stuck. It ends every session on the daemon."
+            "For hostd_unavailable or daemon_draining failures. It ends every session "
+            "on the daemon, so a single stuck edit is ended with sim_cancel(job_id)."
         ),
     },
     "enable_tools": {

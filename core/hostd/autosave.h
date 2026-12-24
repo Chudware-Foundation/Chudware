@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -56,10 +57,19 @@ public:
     void setRegistryAnnotator(std::function<void(nlohmann::json&)> fn) {
         annotate_ = std::move(fn);
     }
+    // Runs a capture under the document's registry lock. Returns false, without running it,
+    // when that lock is still taken after `wait` (negative: waits as long as it takes).
+    using Wait = std::chrono::milliseconds;
     void setCaptureGuard(
-        std::function<void(const std::string&, const std::function<void()>&)> fn) {
+        std::function<bool(const std::string&, Wait, const std::function<void()>&)> fn) {
         captureGuard_ = std::move(fn);
     }
+    // The last thing before an emergency exit: snapshots every document nothing is using.
+    void saveIdleDocs() { saveDirtyDocs(false, Wait(500)); }
+    // Stops the rebuilds of documents in use, for when nobody is left to receive their edits.
+    void stopBusyEdits();
+    // A capture that never came back is still running inside the engine.
+    bool captureHung();
     bool isInternalDoc(const std::string& docId) const {
         return isInternal_ && isInternal_(docId);
     }
@@ -69,13 +79,17 @@ private:
     void recoverPriorSession();
     bool migrateSession(const std::string& dir);
     void autoRestoreOrphans();
-    bool saveDirtyDocs(bool force = false);
+    // A document in use is tried last, for `busyWait`. False when any snapshot failed; `busy`
+    // tells whether any document was left out for being in use.
+    bool saveDirtyDocs(bool force, Wait busyWait, bool* busy = nullptr);
     bool docRow(const std::string& id, nlohmann::json& row);
-    bool capture(const nlohmann::json& row, const std::string& directory,
-                 long& revision, long& metadataRevision, std::string& published);
-    bool captureGuarded(const nlohmann::json& row, const std::string& directory,
-                        long& revision, long& metadataRevision, std::string& published);
-    bool snapshotDoc(const nlohmann::json& row);
+    enum class Captured { No, Yes, Busy };
+    Captured capture(const nlohmann::json& row, const std::string& directory, Wait wait,
+                     long& revision, long& metadataRevision, std::string& published);
+    Captured captureGuarded(const nlohmann::json& row, const std::string& directory, Wait wait,
+                            long& revision, long& metadataRevision, std::string& published);
+    Captured snapshotDoc(const nlohmann::json& row, Wait wait);
+    Captured snapshotWithin(const nlohmann::json& row, Wait wait);
     void discardSessionSnapshot(const std::string& id);
     void supersedeOrphanLocked(const std::string& id);
     void snapshotFailure(const std::string& id, long revision, long metadataRevision,
@@ -88,7 +102,7 @@ private:
     double intervalS_ = 60.0;
     std::function<bool(const std::string&)> isInternal_;
     std::function<void(nlohmann::json&)> annotate_;
-    std::function<void(const std::string&, const std::function<void()>&)> captureGuard_;
+    std::function<bool(const std::string&, Wait, const std::function<void()>&)> captureGuard_;
 
     std::thread thread_;
     std::mutex mtx_;
@@ -114,6 +128,7 @@ private:
     std::map<std::string, std::pair<long, long>> failedRev_;
     std::map<std::string, unsigned long long> snapshotEpoch_;
     std::map<std::string, int> capturing_;  // snapshotDoc calls in flight per document
+    std::set<std::string> hung_;            // documents whose capture was left behind
     struct RecoveredSource {
         nlohmann::json meta;
         std::string orphanId;

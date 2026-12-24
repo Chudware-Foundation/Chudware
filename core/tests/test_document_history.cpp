@@ -5,6 +5,7 @@
 #include "doc/document.h"
 #include "doc/picks.h"
 #include "doc/session.h"
+#include "doc/build_watch.h"
 #include "doc/stepplus.h"
 #include "util/aicm_handoff.h"
 
@@ -1418,4 +1419,124 @@ TEST_CASE("doc_apply_ops rejection preserves the committed revision AICM") {
     CHECK(fresh.at("tess") == committed.at("tess"));
     CHECK(bytes_at(fresh.at("tess").at("aicm_path").get<std::string>()) == before);
     CHECK(doc_close(id));
+}
+
+// A step that hangs or crashes inside the geometry kernel. Such a step cost every open part and
+// every running agent its session: the daemon could only end itself an hour later.
+namespace {
+
+struct Setting {
+    const char* name;
+    Setting(const char* n, const std::string& value) : name(n) { set(value); }
+    ~Setting() { set(""); }
+    void set(const std::string& value) const {
+#ifdef _WIN32
+        _putenv_s(name, value.c_str());
+#else
+        if (value.empty()) unsetenv(name);
+        else setenv(name, value.c_str(), 1);
+#endif
+    }
+};
+
+json add_box(const char* name, double size) {
+    return json::array({{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", name},
+        {"params", {{"length", size}, {"width", size}, {"height", size}}}}}}});
+}
+
+std::string first_failure(const json& reply) {
+    for (const json& status : reply.at("rebuild").at("feature_status"))
+        if (!status.value("ok", true)) return status.value("error", std::string("(no error)"));
+    return {};
+}
+
+template <class F>
+bool within(std::chrono::seconds limit, F&& ready) {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
+bool nothing_left_running() {
+    return within(std::chrono::seconds(30), [] {
+        return chudware::doc::compile_progress().at("abandoned").get<int>() == 0;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("a step that hangs or crashes is refused and costs nothing else") {
+    using namespace chudware::doc;
+    bool crash = false;
+    SUBCASE("hangs") {}
+    SUBCASE("crashes") { crash = true; }
+    const double size = crash ? 40 : 30;  // the engine remembers a step it gave up
+    const std::string part = doc_new("part", "Bracket").at("doc_id");
+    const std::string other = doc_new("part", "Other").at("doc_id");
+    const json before = doc_apply_ops(part, -1, add_box("Base", 20), false);
+    const json tree = doc_tree(part);
+
+    const Setting limit("CHUDWARE_BUILD_STEP_S", "1");
+    const Setting fault("CHUDWARE_TEST_BUILD_FAULT", crash ? "crash:Stuck" : "hang:Stuck");
+    const json refused = doc_apply_ops(part, -1, add_box("Stuck", size), false);
+    const std::string why = first_failure(refused);
+    CAPTURE(why);
+    CHECK(why.find(crash ? "crashed on this step" : "did not finish within") != std::string::npos);
+    CHECK(refused.contains("rejected_tree"));
+    CHECK(doc_tree(part) == tree);
+
+    // Sent again it fails at once: the limit is not waited for, the crash not repeated.
+    limit.set("600");
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(first_failure(doc_apply_ops(part, -1, add_box("Stuck", size), false)) == why);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+
+    // This part and the others go on, also with another step of that name.
+    fault.set("");
+    CHECK(first_failure(doc_apply_ops(other, -1, add_box("Block", 5), false)).empty());
+    const json changed = doc_apply_ops(part, -1, add_box("Stuck", size + 1), false);
+    CHECK(first_failure(changed).empty());
+    CHECK(changed.at("revision").get<long>() > before.at("revision").get<long>());
+    CHECK(doc_undo(part).at("tree").at("features").size() == 1);
+
+    const json last = compile_progress().at("stopped").back();
+    CHECK(last.at("reason") == (crash ? "crashed" : "timed_out"));
+    CHECK(last.at("feature_name") == "Stuck");
+    CHECK(nothing_left_running());
+}
+
+TEST_CASE("a stuck edit can be stopped while other parts are edited") {
+    using namespace chudware::doc;
+    const std::string part = doc_new("part", "Held").at("doc_id");
+    const std::string other = doc_new("part", "Free").at("doc_id");
+    doc_apply_ops(part, -1, add_box("Base", 20), false);
+    const json tree = doc_tree(part);
+    CHECK(stop_builds(part).at("stopped").empty());
+
+    const Setting fault("CHUDWARE_TEST_BUILD_FAULT", "hang:Stuck");
+    auto edit = std::async(std::launch::async, [&] {
+        return doc_apply_ops(part, -1, add_box("Stuck", 50), false);
+    });
+    REQUIRE(within(std::chrono::seconds(20), [] {
+        const json progress = compile_progress();
+        for (const json& row : progress.at("compiles"))
+            if (row.value("feature_name", std::string()) == "Stuck") return true;
+        return false;
+    }));
+    CHECK(first_failure(doc_apply_ops(other, -1, add_box("Block", 5), false)).empty());
+    CHECK(stop_builds(other).at("stopped").empty());
+    CHECK(edit.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+
+    CHECK(stop_builds(part).at("stopped").size() == 1);
+    REQUIRE(edit.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+    CHECK(first_failure(edit.get()).find("stopped on request") != std::string::npos);
+    CHECK(doc_tree(part) == tree);
+
+    // Stopping says nothing about the step, so it may be tried again.
+    fault.set("");
+    CHECK(first_failure(doc_apply_ops(part, -1, add_box("Stuck", 50), false)).empty());
+    CHECK(nothing_left_running());
 }

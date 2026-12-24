@@ -327,10 +327,11 @@ get_job/wait_job status="done" means execution finished, NOT success. A complete
 result with ok:false also sets the polling reply's ok:false; error/code/reason/detail
 are exposed at the top level and the complete result remains under result.
 Both report elapsed_s. A running add_features/simplify_part job past 5 min sets
-overdue:true: the kernel is stuck on that edit and cannot be interrupted, and later edits
-to that document queue behind it. Stop waiting and continue on another document; if
-the stuck edit blocks your work, restart_engine(force=True) ends it (and every other
-session on the engine; unsaved work returns from autosave, then call list_parts()).
+overdue:true: the kernel is most likely stuck on that edit, and later edits to that document
+queue behind it. sim_cancel(job_id) gives it up: the edit comes back refused, the document
+is as it was, and every other document and session carries on. Then build that step another
+way; the same step fails at once if you send it again. The engine does this by itself for a
+step that runs longer than 20 min. restart_engine(force=True) is not needed for this.
 CAD calls failing with hostd_unavailable or daemon_draining mean the shared engine is
 wedged or draining: call restart_engine() yourself rather than asking the user.
 add_features can also hand off automatically with status="running", auto_backgrounded:true

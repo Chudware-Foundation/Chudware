@@ -314,7 +314,35 @@ def test_get_job_reports_elapsed_and_flags_an_overdue_rebuild(kind, age_s, overd
     assert out["status"] == "running"
     assert out["elapsed_s"] == pytest.approx(age_s, abs=5)
     assert out.get("overdue", False) is overdue
-    assert ("cannot interrupt" in out.get("note", "")) is overdue
+    assert ("sim_cancel('job-overduetest')" in out.get("note", "")) is overdue
+
+
+def test_sim_cancel_ends_a_stuck_edit_and_drops_a_queued_one(monkeypatch):
+    from services.mcp import cad_common as cc
+    from services.mcp import cad_sim_tools as sim
+
+    calls = []
+    stuck = threading.Event()
+
+    def engine(method, params):
+        calls.append((method, params))
+        if method == "doc_stop_edit":
+            stuck.set()
+            return {"ok": True, "stopped": [{"feature_id": "f2"}]}
+        raise AssertionError(method)
+    monkeypatch.setattr(sim.cb, "call", engine)
+    applied = []
+    first = cc._start_job("add_features", lambda: stuck.wait(20) and {"ok": False}, doc_id="d1")
+    second = cc._start_job("add_features", lambda: applied.append(1), doc_id="d1")
+
+    assert sim._thread_job_cancel(sim._thread_job(second))["ok"] is True
+    assert calls == []  # it never reached the engine, so there is nothing to stop there
+    assert sim._thread_job_cancel(sim._thread_job(first))["ok"] is True
+    assert calls == [("doc_stop_edit", {"doc_id": "d1"})]
+    deadline = time.monotonic() + 20
+    while cc.job_finished(second) is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert cc._JOBS[second]["code"] == "job_cancelled" and applied == []
 
 
 def test_a_document_gate_is_shared_while_in_use_then_released():

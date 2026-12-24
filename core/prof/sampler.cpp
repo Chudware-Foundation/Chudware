@@ -999,6 +999,18 @@ void clear_target() {
 #endif
 }
 
+bool is_target() {
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lk(g_target_mtx);
+    return g_target_depth > 0 && g_target_tid == GetCurrentThreadId();
+#elif defined(__linux__)
+    std::lock_guard<std::mutex> lk(g_target_mtx);
+    return g_target_depth > 0 && g_target_tid == static_cast<pid_t>(syscall(SYS_gettid));
+#else
+    return false;
+#endif
+}
+
 json report(const json& opts) {
 #if defined(_WIN32) || defined(__linux__)
     // Snapshot the aggregation (safe to read while the sampler runs; report is usually after

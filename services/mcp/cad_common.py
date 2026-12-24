@@ -3606,7 +3606,10 @@ def _start_job(kind: str, fn, progress: Optional[dict] = None, *,
         try:
             if previous is not None:
                 previous[1].wait()
-            if _lease_cancelled(lease):
+            with _JOB_LOCK:
+                cancelled = _JOBS[jid].get("cancelled")
+                _JOBS[jid]["queued_behind"] = None
+            if cancelled or _lease_cancelled(lease):
                 raise CoreError("cancelled before execution", code="job_cancelled")
             if lease is not None:
                 from .daemon_bridge import turn_connection_scope  # noqa: PLC0415

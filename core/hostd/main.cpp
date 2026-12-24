@@ -62,6 +62,7 @@
 #include "../../services/worker/cpp_core.h"
 #include "autosave.h"
 #include "build_info.h"
+#include "hard_exit.h"
 #include "hostd_log.h"
 #include "server.h"
 #include "tray_icon.h"
@@ -645,13 +646,10 @@ static void armShutdownDeadline(const std::string& pidFile) {
                           budgetSecs);
 #ifdef _WIN32
         removePidFile(pidFile);
-        // Not ExitProcess: DLL detach would run OCCT teardown under the loader lock while
-        // the stuck thread is still inside it.
-        TerminateProcess(GetCurrentProcess(), 3);
 #else
         (void)pidFile;
-        _exit(3);
 #endif
+        hostd::hardExit(3);
     }).detach();
 }
 
@@ -1042,6 +1040,17 @@ int main(int argc, char** argv) {
     // instance" instead of doing an OpenProcess probe on a dead pid.
     removePidFile(pidFile);
 #endif
-    hostd::log().line("hostd exiting");
-    return cell && server.status().engineState == 2 ? 1 : 0;
+    const int code = cell && server.status().engineState == 2 ? 1 : 0;
+    // A rebuild or snapshot that was given up may still be running. Nothing waits for it, but
+    // the engine cannot be taken down around it.
+    nlohmann::json progress;
+    std::string progressErr;
+    const bool leftBehind = autosave.captureHung() ||
+        (server.status().engineState == 1 &&
+         core::cpp_core().call("prof_compile_progress", nlohmann::json::object(), progress,
+                               progressErr) &&
+         progress.is_object() && progress.value("abandoned", 0) > 0);
+    hostd::log().line("hostd exiting%s", leftBehind ? " (an abandoned rebuild was still running)" : "");
+    if (leftBehind) hostd::hardExit(code);
+    return code;
 }

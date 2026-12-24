@@ -35,6 +35,7 @@
 // broad agent_/sim_ prefixes never confer cell read privileges.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -120,10 +121,12 @@ public:
 
     // Serialize document writes and guarded saves through their postCall bookkeeping.
     struct MutationGuard {
-        std::shared_ptr<std::recursive_mutex> mutex;
-        std::unique_lock<std::recursive_mutex> lock;
+        std::shared_ptr<std::recursive_timed_mutex> mutex;
+        std::unique_lock<std::recursive_timed_mutex> lock;
     };
-    MutationGuard lockMutation(const std::string& docId);
+    // `wait` >= 0 gives up after that long: check lock.owns_lock().
+    MutationGuard lockMutation(const std::string& docId,
+                               std::chrono::milliseconds wait = std::chrono::milliseconds(-1));
     static bool requiresMutationLock(const std::string& method);
     void notifyDiskConflict(const std::string& docId, const std::string& path,
                             const nlohmann::json& fileStamp);
@@ -316,7 +319,7 @@ private:
 
     mutable std::mutex mtx_;
     std::mutex mutationMtx_;
-    std::map<std::string, std::weak_ptr<std::recursive_mutex>> mutationLocks_;
+    std::map<std::string, std::weak_ptr<std::recursive_timed_mutex>> mutationLocks_;
     std::map<std::string, DocState> docs_;
     // The document presented last, and the presentation counter behind DocState::presentedSeq.
     // An AI edit presents its document only when it is not already this one, so a long build

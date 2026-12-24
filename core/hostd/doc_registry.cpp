@@ -73,17 +73,19 @@ static bool isStudyMutation(const std::string& method) {
 }
 
 bool DocRegistry::requiresMutationLock(const std::string& method) {
+    if (method == "doc_stop_edit") return false;  // must not queue behind the edit it stops
     return method == "doc_save" || isStudyMutation(method) || !isDocumentReadOnlyMethod(method);
 }
 
-DocRegistry::MutationGuard DocRegistry::lockMutation(const std::string& docId) {
-    std::shared_ptr<std::recursive_mutex> mutex;
+DocRegistry::MutationGuard DocRegistry::lockMutation(const std::string& docId,
+                                                     std::chrono::milliseconds wait) {
+    std::shared_ptr<std::recursive_timed_mutex> mutex;
     {
         std::lock_guard<std::mutex> lk(mutationMtx_);
         auto& weak = mutationLocks_[docId];
         mutex = weak.lock();
         if (!mutex) {
-            mutex = std::make_shared<std::recursive_mutex>();
+            mutex = std::make_shared<std::recursive_timed_mutex>();
             weak = mutex;
         }
         if (mutationLocks_.size() > 256) {
@@ -93,7 +95,9 @@ DocRegistry::MutationGuard DocRegistry::lockMutation(const std::string& docId) {
             }
         }
     }
-    return MutationGuard{mutex, std::unique_lock<std::recursive_mutex>(*mutex)};
+    if (wait.count() >= 0)
+        return MutationGuard{mutex, std::unique_lock<std::recursive_timed_mutex>(*mutex, wait)};
+    return MutationGuard{mutex, std::unique_lock<std::recursive_timed_mutex>(*mutex)};
 }
 
 bool DocRegistry::isReadOnlyMethod(const std::string& m) {

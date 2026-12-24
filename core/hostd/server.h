@@ -100,9 +100,12 @@ public:
         if (a) {
             a->setInternalFilter([this](const std::string& id) { return registry_.isInternal(id); });
             a->setRegistryAnnotator([this](nlohmann::json& rows) { registry_.annotateDocList(rows, -1); });
-            a->setCaptureGuard([this](const std::string& id, const std::function<void()>& capture) {
-                auto guard = registry_.lockMutation(id);
+            a->setCaptureGuard([this](const std::string& id, std::chrono::milliseconds wait,
+                                      const std::function<void()>& capture) {
+                const auto guard = registry_.lockMutation(id, wait);
+                if (!guard.lock.owns_lock()) return false;
                 capture();
+                return true;
             });
         }
     }
@@ -198,6 +201,8 @@ private:
     void beginInflight(int clientId, const std::string& method);
     void endInflight(int clientId);
     void watchdogLoop();
+    bool rebuildsRunning();
+    void saveBeforeExit();
     // Preserve authored abandoned work before closing, except on explicit
     // discard. Recheck attachment generation atomically before removal.
     // explicitDiscard: a discard that releaseForDiscard released. Read-only views do not
@@ -310,6 +315,7 @@ private:
     mutable std::mutex inflightMtx_;
     std::map<int, InflightCall> inflight_;   // clientId -> current engine call (absent = idle)
     std::thread watchdog_;
+    unsigned long long loggedStop_ = 0;  // watchdog thread only
     // Applies the engine's idle-cache budget every kCacheTrimPeriodMs. Inserts and
     // document closes already do, but memory pressure (another process's solve) can
     // arrive while the daemon sits idle with caches full.

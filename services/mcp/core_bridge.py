@@ -663,6 +663,8 @@ _HOSTD_READ_PREFIXES = (
 _LIFECYCLE_METHODS = frozenset({
     "attach_doc", "detach_doc", "doc_close", "doc_discard", "doc_open", "doc_reload",
     "doc_checkpoint", "ecad_close", "ecad_save", "ecad_reload",
+    # Ends an edit without applying it.
+    "doc_stop_edit",
 })
 _INTERNAL_DOCS: set[tuple] = set()
 _INTERNAL_DOCS_LOCK = threading.Lock()

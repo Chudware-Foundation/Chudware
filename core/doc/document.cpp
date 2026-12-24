@@ -498,87 +498,6 @@ std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source) {
     return std::make_shared<CompileCache>(source);
 }
 
-namespace {
-// Live compile progress, read by compile_progress() from another engine thread while a long
-// rebuild holds the session lock (get_job on a background add_features). One row per compile
-// in flight; a tiny mutex of its own, never the session lock.
-struct CompileProgressRow {
-    std::string doc_name;
-    std::size_t index = 0, count = 0;
-    std::string feature_id, feature_type, feature_name;
-    std::size_t body_index = 0;
-    std::string body_key;
-    std::chrono::steady_clock::time_point started, feature_started;
-};
-std::mutex g_progress_mtx;
-std::map<uint64_t, CompileProgressRow> g_progress;
-std::atomic<uint64_t> g_progress_next{1};
-
-class CompileProgressScope {
-public:
-    CompileProgressScope(std::string doc_name, std::size_t count)
-        : token_(g_progress_next.fetch_add(1, std::memory_order_relaxed)) {
-        CompileProgressRow row;
-        row.doc_name = std::move(doc_name);
-        row.count = count;
-        row.started = row.feature_started = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lock(g_progress_mtx);
-        g_progress.emplace(token_, std::move(row));
-    }
-    ~CompileProgressScope() {
-        std::lock_guard<std::mutex> lock(g_progress_mtx);
-        g_progress.erase(token_);
-    }
-    CompileProgressScope(const CompileProgressScope&) = delete;
-    CompileProgressScope& operator=(const CompileProgressScope&) = delete;
-    void feature(std::size_t index, const std::string& id, const std::string& type,
-                 const std::string& name) {
-        std::lock_guard<std::mutex> lock(g_progress_mtx);
-        auto it = g_progress.find(token_);
-        if (it == g_progress.end()) return;
-        it->second.index = index;
-        it->second.feature_id = id;
-        it->second.feature_type = type;
-        it->second.feature_name = name;
-        it->second.feature_started = std::chrono::steady_clock::now();
-    }
-    void tessellating(std::size_t index, const std::string& key) {
-        std::lock_guard<std::mutex> lock(g_progress_mtx);
-        auto& row = g_progress.at(token_);
-        row.body_index = index;
-        row.body_key = key;
-    }
-
-private:
-    uint64_t token_;
-};
-}  // namespace
-
-nlohmann::json compile_progress() {
-    const auto now = std::chrono::steady_clock::now();
-    auto secs = [&](std::chrono::steady_clock::time_point t) {
-        return std::round(std::chrono::duration<double>(now - t).count() * 10.0) / 10.0;
-    };
-    nlohmann::json rows = nlohmann::json::array();
-    std::lock_guard<std::mutex> lock(g_progress_mtx);
-    for (const auto& [token, row] : g_progress) {
-        rows.push_back({{"doc_name", row.doc_name},
-                        {"feature_index", row.index},
-                        {"feature_count", row.count},
-                        {"feature_id", row.feature_id},
-                        {"feature_type", row.feature_type},
-                        {"feature_name", row.feature_name},
-                        {"feature_elapsed_s", secs(row.feature_started)},
-                        {"compile_elapsed_s", secs(row.started)}});
-        if (row.body_index) {
-            rows.back()["phase"] = "tessellation";
-            rows.back()["body_index"] = row.body_index;
-            rows.back()["body_key"] = row.body_key;
-        }
-    }
-    return {{"ok", true}, {"compiles", rows}};
-}
-
 nlohmann::json compile_cache_stats() {
     return {{"compiles", g_cc_compiles.load(std::memory_order_relaxed)},
             {"full_hits", g_cc_full_hits.load(std::memory_order_relaxed)},
@@ -1253,16 +1172,175 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
 
 }  // namespace
 
+namespace {
+// Steps that hung or crashed. Building one again would only cost the same time or crash again,
+// so a build that reaches it with the same history gets the recorded error at once.
+struct StoppedStep {
+    std::string feature_id;
+    std::size_t history = 0;
+    std::string error;
+};
+std::mutex g_stopped_steps_mtx;
+std::vector<StoppedStep> g_stopped_steps;
+
+// Everything the feature at `index` is built from: the environment and the features up to it.
+std::size_t history_hash(const json& env, const json& features, std::size_t index) {
+    const auto add = [](std::size_t hash, const json& part) {
+        return hash * 1099511628211ull ^
+               std::hash<std::string>{}(part.dump(-1, ' ', false, json::error_handler_t::replace));
+    };
+    std::size_t hash = add(0, env);
+    for (std::size_t i = 0; i <= index && i < features.size(); ++i) hash = add(hash, features[i]);
+    return hash;
+}
+
+std::optional<std::size_t> feature_index(const json& features, const std::string& id) {
+    if (id.empty() || !features.is_array()) return std::nullopt;
+    for (std::size_t i = 0; i < features.size(); ++i)
+        if (features[i].is_object() && features[i].value("id", std::string()) == id) return i;
+    return std::nullopt;
+}
+
+std::map<std::string, std::string> known_stopped_steps(const json& env, const json& features) {
+    std::map<std::string, std::string> found;
+    std::lock_guard<std::mutex> lock(g_stopped_steps_mtx);
+    for (const StoppedStep& step : g_stopped_steps)
+        if (const auto index = feature_index(features, step.feature_id))
+            if (history_hash(env, features, *index) == step.history)
+                found.emplace(step.feature_id, step.error);
+    return found;
+}
+
+// The caller's cache, lent to a build. An abandoned build keeps the loan (it only reads it),
+// so the caller gets a copy; otherwise the contents come back as they are.
+struct CacheLoan {
+    CompileCache* const home;
+    const std::shared_ptr<CompileCache> lent;
+    enum class Return { Whole, Copy, Nothing } back = Return::Whole;
+    explicit CacheLoan(CompileCache* cache)
+        : home(cache), lent(cache ? std::make_shared<CompileCache>(std::move(*cache)) : nullptr) {}
+    ~CacheLoan() {
+        if (!home) return;
+        try {
+            if (back == Return::Whole) *home = std::move(*lent);
+            else if (back == Return::Copy) *home = CompileCache(*lent);
+            else *home = CompileCache();
+        } catch (...) {
+            // Without memory for the copy the next build starts cold.
+        }
+    }
+    CacheLoan(const CacheLoan&) = delete;
+    CacheLoan& operator=(const CacheLoan&) = delete;
+};
+}  // namespace
+
 CompileResult compile_document(const json& doc, const json& env_json, CompileCache* cache,
                                ::geom::DisplayQuality quality, bool with_display,
                                bool with_owners) {
-    return DocumentCompiler(doc, env_json, cache).compile(quality, with_display, with_owners);
+    // Every pass that has to be given up fails one more feature, so this ends.
+    std::map<std::string, std::string> stopped;
+    for (int timeouts = 0;;) {
+        CacheLoan loan(cache);
+        const auto compiler =
+            std::make_shared<DocumentCompiler>(doc, env_json, loan.lent, stopped);
+        if (auto unchanged = compiler->prepare(quality, with_display, with_owners))
+            return std::move(*unchanged);
+        const json& features = compiler->effective_features();
+        for (auto& known : known_stopped_steps(env_json, features))
+            compiler->stopped.insert(std::move(known));
+
+        const auto stop = run_watched(compiler->watch, [=] {
+            compiler->built.emplace(compiler->compile(quality, with_display, with_owners));
+        });
+        if (!stop) return std::move(*compiler->built);
+
+        loan.back = stop->reason != BuildStop::Reason::Crashed ? CacheLoan::Return::Copy
+                    : stop->publishing                         ? CacheLoan::Return::Nothing
+                                                               : CacheLoan::Return::Whole;
+        if (stop->reason == BuildStop::Reason::Requested && !stopped.count("*")) {
+            stopped.emplace("*", stop->message);
+            continue;
+        }
+        const auto index = feature_index(features, stop->feature_id);
+        if (!index || stopped.count(stop->feature_id) || stopped.count("*"))
+            throw OpError("build_stopped", "the rebuild could not be completed: " + stop->message);
+        stopped.emplace(stop->feature_id, stop->message);
+        {
+            std::lock_guard<std::mutex> lock(g_stopped_steps_mtx);
+            if (g_stopped_steps.size() >= 256) g_stopped_steps.erase(g_stopped_steps.begin());
+            g_stopped_steps.push_back({stop->feature_id,
+                                       history_hash(env_json, features, *index), stop->message});
+        }
+        if (stop->reason == BuildStop::Reason::TimedOut && ++timeouts == 2)
+            stopped.emplace("*", "not built, because two earlier steps did not finish");
+    }
 }
 
 DocumentCompiler::DocumentCompiler(const json& document, const json& environment,
-                                   CompileCache* cache)
-    : doc(document), env_json(environment), cache(cache), env(parse_env(environment)),
+                                   std::shared_ptr<CompileCache> lent,
+                                   std::map<std::string, std::string> stopped_features)
+    : stopped(std::move(stopped_features)), doc(document), env_json(environment),
+      cache(std::move(lent)), env(parse_env(environment)),
       volumes(cache ? &cache->volumes : nullptr) {}
+
+std::optional<CompileResult> DocumentCompiler::prepare(::geom::DisplayQuality quality,
+                                                       bool with_display, bool with_owners) {
+    // Configuration overlay: compile the ACTIVE config's effective features (param
+    // overrides + suppression). A config-less doc returns the base list unchanged.
+    const auto base = doc.find("features");
+    const bool has_features = base != doc.end() && base->is_array();
+    auto [active_cfg_name, active_cfg] = resolve_active_config(doc);
+    result.active_configuration = active_cfg_name;
+    if (has_features && !active_cfg) {
+        features_ = &*base;
+    } else {
+        configured_features_ = has_features ? config_effective_features(*base, active_cfg)
+                                            : json::array();
+        features_ = &configured_features_;
+    }
+    const json& features = *features_;
+
+    // ------------------------------------------ incremental-rebuild cache probe
+    // Hash compile inputs into a prefix chain (including refine's suffix dependency).
+    // An identical chain and appearance returns the whole previous result; otherwise
+    // compile restores the deepest matching prefix. Eligible downstream features are
+    // checked separately against their cached inputs before their loop iteration.
+    const std::size_t n_features = features.size();
+    active_features = n_features;
+    if (doc.contains("rollback_after") && doc["rollback_after"].is_string()) {
+        const std::string bar = doc["rollback_after"].get<std::string>();
+        if (bar == "start") active_features = 0;
+        else for (std::size_t i = 0; i < n_features; ++i) {
+            if (features[i].is_object() && features[i].value("id", std::string()) == bar) {
+                active_features = i + 1;
+                break;
+            }
+        }
+    }
+    g_cc_compiles.fetch_add(1, std::memory_order_relaxed);
+    if (cache && n_features > 0 && n_features <= kCompileCacheMaxFeatures) {
+        chain = cc_chain(doc, features, env_json, result.active_configuration, quality,
+                         with_display, with_owners);
+        // (a) FULL match — same env/config/features and same appearances (they bake into
+        // the post-loop AICM colors) -> serve the whole previous result.
+        const uint64_t full_key = cc_full_key(doc, chain.back());
+        if (cache->last_result && cache->full_key == full_key &&
+            cache->chain == chain &&
+            (!with_owners ||
+             cache->last_result->shape_face_owners.size() == cache->last_result->shapes.size())) {
+            CompileResult out = *cache->last_result;
+            for (FeatureStatus& fst : out.statuses)
+                fst.reused = !fst.rolled_back;
+            out.features_reused = static_cast<int>(active_features);
+            out.features_executed = 0;
+            g_cc_full_hits.fetch_add(1, std::memory_order_relaxed);
+            g_cc_features_reused.fetch_add(active_features, std::memory_order_relaxed);
+            return out;
+        }
+    }
+    watch = std::make_shared<BuildWatch>(doc.value("name", std::string()), active_features);
+    return std::nullopt;
+}
 
 CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
                                          bool with_display, bool with_owners) {
@@ -1336,43 +1414,17 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             std::to_string(v0) + " mm^3) — refusing to commit a corrupt B-rep");
     };
 
-    const json empty = json::array();
-    const json& base_features = doc.contains("features") ? doc.at("features") : empty;
-
-    // Configuration overlay: compile the ACTIVE config's effective features (param
-    // overrides + suppression). A config-less doc returns the base list unchanged.
-    auto [active_cfg_name, active_cfg] = resolve_active_config(doc);
-    result.active_configuration = active_cfg_name;
-    const json features = config_effective_features(base_features.is_array() ? base_features : empty,
-                                                    active_cfg);
-
     // Incremental owner maps — rebuilt only for solids produced by executed
     // features; restored from the checkpoint for the reused prefix.
     OwnerTopoMap face_owners, edge_owners;
     // Status chain as shared_ptrs so capture_ckpt does not re-copy prior statuses.
     std::vector<std::shared_ptr<const FeatureStatus>> status_ptrs;
 
-    // ------------------------------------------ incremental-rebuild cache probe
-    // Hash compile inputs into a prefix chain (including refine's suffix dependency).
-    // An identical chain and appearance returns the whole previous result; otherwise
-    // restore the deepest matching prefix. Eligible downstream features are checked
-    // separately against their cached inputs before their loop iteration.
-    const std::size_t n_features = features.is_array() ? features.size() : 0;
-    std::size_t active_features = n_features;
-    if (doc.contains("rollback_after") && doc["rollback_after"].is_string()) {
-        const std::string bar = doc["rollback_after"].get<std::string>();
-        if (bar == "start") active_features = 0;
-        else for (std::size_t i = 0; i < n_features; ++i) {
-            if (features[i].is_object() && features[i].value("id", std::string()) == bar) {
-                active_features = i + 1;
-                break;
-            }
-        }
-    }
-    const bool use_cache = cache != nullptr && n_features > 0 &&
-                           n_features <= kCompileCacheMaxFeatures;
-    g_cc_compiles.fetch_add(1, std::memory_order_relaxed);
-    std::vector<uint64_t> chain;
+    const json empty = json::array();
+    const json& features = *features_;
+    const std::size_t n_features = features.size();
+    const bool use_cache = !chain.empty();
+    BuildWatch& progress = *watch;
     std::size_t start_at = 0;
     // Content-addressed checkpoint lookup over the current history and its branch pool.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> snap_by_hash;
@@ -1387,24 +1439,6 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     };
     std::shared_ptr<const CompileCkpt> known_snap;
     if (use_cache) {
-        chain = cc_chain(doc, features, env_json, result.active_configuration, quality,
-                         with_display, with_owners);
-        // (a) FULL match — same env/config/features and same appearances (they bake into
-        // the post-loop AICM colors) -> serve the whole previous result.
-        const uint64_t full_key = cc_full_key(doc, chain.back());
-        if (cache->last_result && cache->full_key == full_key &&
-            cache->chain == chain &&
-            (!with_owners ||
-             cache->last_result->shape_face_owners.size() == cache->last_result->shapes.size())) {
-            CompileResult out = *cache->last_result;
-            for (FeatureStatus& fst : out.statuses)
-                fst.reused = !fst.rolled_back;
-            out.features_reused = static_cast<int>(active_features);
-            out.features_executed = 0;
-            g_cc_full_hits.fetch_add(1, std::memory_order_relaxed);
-            g_cc_features_reused.fetch_add(active_features, std::memory_order_relaxed);
-            return out;
-        }
         // (b) PREFIX match — the deepest i whose state chain[i] has a checkpoint, on the
         // current history or a recently left branch. The chain hash folds every earlier
         // input, so one equality proves the whole prefix.
@@ -1796,7 +1830,6 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     };
 
     const auto _loop_t0 = std::chrono::steady_clock::now();
-    CompileProgressScope progress(doc.value("name", std::string()), active_features);
     for (std::size_t _fi = start_at; _fi < active_features; ++_fi) {
         const json& raw = features[_fi];
         // Accept the host's canonical {params,refs} shape OR the simplified flat
@@ -1862,6 +1895,10 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // Per-feature compile wrapped so an OCCT/eval throw becomes an error status,
         // never a crash (compile_document never-raises contract).
         try {
+            for (const char* key : {id.c_str(), "*"})
+                if (const auto stop = stopped.find(key); stop != stopped.end())
+                    throw std::runtime_error(stop->second);
+            progress.fault_for_testing();
             resolve_near_exprs(feat, env);
             if (type == "scad") {
                 build_scad(raw, id, st);
@@ -2294,6 +2331,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         if (clean_prefix) capture_ckpt(_fi + 1);
         else if (use_cache && _fi + 1 < new_snaps.size()) new_snaps[_fi + 1].reset();
     }
+    progress.meshing(0, {});  // no feature is at work from here
     g_cc_features_reused.fetch_add(result.features_reused, std::memory_order_relaxed);
     g_cc_features_executed.fetch_add(result.features_executed, std::memory_order_relaxed);
     for (std::size_t i = active_features; i < n_features; ++i) {
@@ -2334,7 +2372,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     }();
     // With owners, with_display only chose which saved checkpoints match.
     if (with_owners) with_display = false;
-    CompileCache* bc = (use_cache && tess_cache_on && with_display) ? cache : nullptr;
+    CompileCache* bc = (use_cache && tess_cache_on && with_display) ? cache.get() : nullptr;
     std::map<std::tuple<const void*, bool, uint64_t>,
              std::shared_ptr<const CachedBody>> new_body_cache;
     // with_owners: per-shape owner maps, index-aligned with result.shapes.
@@ -2351,7 +2389,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         if (consumed.count(sid)) continue;
         const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(sid)).shape;
         if (shape.IsNull()) continue;
-        progress.tessellating(body_num, sid);
+        progress.meshing(body_num, sid);
         try {
             if (!with_display) {
                 // Components need the same per-body Fine triangulation as the
@@ -2514,14 +2552,16 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
-    progress.tessellating(0, {});
+    progress.publishing();
+    // A build that was told to stop says nothing about the document.
+    const bool publish = use_cache && !stopped.count("*");
     for (const TopoDS_Shape& shape : result.shapes) {
         if (shape.IsNull()) continue;
         if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
         if (valid_bodies.Contains(shape)) result.valid_given.Bind(shape, TopoDS_Shape());
         else if (const TopoDS_Shape* base = valid_given.Seek(shape)) result.valid_given.Bind(shape, *base);
     }
-    if (bc) {
+    if (bc && publish) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent
         // downstream meshes survive for the next full rebuild; a full compile still
@@ -2668,7 +2708,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     // are scrubbed of `reused` so a later compile marks its own cache hits.
     // Truncated compiles must not publish their rolled-back mesh as last_result
     // or reindex body_cache from it — that is what made sketch_exit rebuild cold.
-    if (use_cache) {
+    if (publish) {
         const bool truncated = active_features < n_features;
         if (truncated) {
             // Never publish a rolled-back mesh as the full-doc last_result.

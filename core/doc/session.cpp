@@ -8,6 +8,7 @@
 #include "doc/session_tasks.h"
 
 #include "doc/drawing_session.h"
+#include "doc/build_watch.h"
 #include "doc/request_cancel.h"
 #include "util/readable_id.h"
 #include "geom/dress.h"
@@ -724,6 +725,10 @@ Session* DocLock::find_held(const std::string& doc_id) {
     return nullptr;
 }
 
+void DocLock::append_ids(std::vector<std::string>& ids) const {
+    for (const auto& h : held_) ids.push_back(h.id);
+}
+
 void DocLock::defer_refresh(const std::string& id, json response) {
     refreshes_.emplace_back(id, std::move(response));
 }
@@ -996,6 +1001,13 @@ static void flush_assembly_source_changes(std::vector<std::string> paths) {
 }
 
 }  // namespace session_detail
+
+std::vector<std::string> held_doc_ids() {
+    std::vector<std::string> ids;
+    for (const DocLock* lock = t_current_doc_lock; lock; lock = lock->previous())
+        lock->append_ids(ids);
+    return ids;
+}
 
 std::shared_ptr<const AssemblyLiveSource> assembly_live_source(const std::string& canonical_path) {
     return find_assembly_live_source(canonical_path);

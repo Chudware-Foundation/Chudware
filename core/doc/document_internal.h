@@ -2,6 +2,7 @@
 
 // Private to the feature compiler. The document API and snapshots exposed to
 // callers remain in document.h.
+#include "doc/build_watch.h"
 #include "doc/document.h"
 #include "geom/exact_volume.h"
 #include "geom/plane.h"
@@ -199,15 +200,33 @@ private:
 
 // The lifetime of this state is exactly one compile_document call, including
 // any restored prefix. Each feature updates the same maps and status record.
+// It owns its inputs, because an abandoned build outlives that call (build_watch.h).
 class DocumentCompiler {
 public:
-    DocumentCompiler(const json& document, const json& environment, CompileCache* cache);
+    // `stopped`: features this build must not run, with the error each gets instead. The key
+    // "*" stands for every feature.
+    DocumentCompiler(const json& document, const json& environment,
+                     std::shared_ptr<CompileCache> cache, std::map<std::string, std::string> stopped);
+    // Reads the inputs against the cache. Returns the previous result when nothing changed.
+    std::optional<CompileResult> prepare(::geom::DisplayQuality quality, bool with_display,
+                                         bool with_owners);
     CompileResult compile(::geom::DisplayQuality quality, bool with_display, bool with_owners);
 
+    // The features as built (active configuration applied), and how many the rollback bar keeps.
+    const json& effective_features() const { return *features_; }
+
+    std::map<std::string, std::string> stopped;
+    std::shared_ptr<BuildWatch> watch;    // set by prepare
+    std::optional<CompileResult> built;   // what compile returned, on the build's thread
+
 private:
-    const json& doc;
-    const json& env_json;
-    CompileCache* const cache;
+    const json doc;
+    const json env_json;
+    const std::shared_ptr<CompileCache> cache;
+    const json* features_ = nullptr;
+    json configured_features_;
+    std::size_t active_features = 0;
+    std::vector<uint64_t> chain;
     CompileResult result;
     const EnvMap env;
 

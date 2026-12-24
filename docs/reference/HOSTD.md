@@ -190,7 +190,9 @@ user/SYSTEM ACL, including elevated launches.
 | `CHUDWARE_DOC_GC_GRACE_S` | Base unattached-document grace, default 90 s. |
 | `CHUDWARE_DOC_GC_AGENT_GRACE_S` | Agent/MCP-origin grace floor, default 1800 s. |
 | `CHUDWARE_DOC_GC` | `0` disables doc GC, not daemon idle-exit. |
-| `CHUDWARE_AUTOSAVE_INTERVAL_S` | Dirty-document snapshot interval, default 60 s; `0` disables periodic snapshots. |
+| `CHUDWARE_AUTOSAVE_INTERVAL_S` | Dirty-document snapshot interval, default 60 s; `0` disables periodic snapshots. Documents in use are tried last and do not delay the others. |
+| `CHUDWARE_BUILD_STEP_S` | How long one step of a rebuild may run before the engine gives it up and refuses the edit, default 1200 s, `0` = no limit. |
+| `CHUDWARE_HOSTD_ENGINE_WATCHDOG_LONG_S` | Last resort: how long any other engine call may run before the daemon snapshots every free document and restarts, default 3600 s, `0` = never. Restarts from zero while rebuilds run, and time asleep does not count. |
 | `CHUDWARE_LIBCHUDWARE` | Engine .so/.dll the daemon loads (same variable the in-process path uses). |
 
 ## Paths (per platform)
@@ -393,6 +395,10 @@ Drains refuse independent newcomers by name: `stale_binary` (soft, above),
   does this). The daemon still starts but dies with that job; work-loss is
   bounded by autosave and the next client respawns it. Durable fix: start the
   GUI (never jobbed) first so IT owns the daemon.
+- **"build step given up" in hostd.log** — one step of a part hung or crashed in the geometry
+  kernel. The edit was refused and the part left as it was. The daemon, the other parts and the
+  agent runs carried on. `doc_stop_edit {doc_id}` (for agents: `sim_cancel(job_id)`) ends such
+  an edit before the limit.
 - **Daemon exits "too soon" during tests** — you inherited a small
   `CHUDWARE_HOSTD_LINGER_SECS`; unset it (default 120 s).
 - **Engine load FAILED in hostd.log** — inspect the resolved engine path and build

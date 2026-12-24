@@ -9258,7 +9258,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 persist_result(d, out)
                 return out
 
-            result = _solve_sync_or_handoff("simplify_part", _apply_simplification)
+            result = _solve_sync_or_handoff("simplify_part", _apply_simplification, doc_id=d)
             if result.get("status") == "running":
                 result.update(doc_id=d, base_revision=revision, applied=None)
             return _dumps(result)
@@ -11164,7 +11164,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         """Poll a background job including a long STEP import_part or simulation.
 
         Returns {status: "running"|"done"|"error", elapsed_s}; when done, the solve `result`
-        is included. A document edit job still running after 5 min sets overdue:true.
+        is included. A document edit job still running after 5 min sets overdue:true;
+        sim_cancel(job_id) gives such an edit up and leaves the document unchanged.
         A running STEP import reports progress.source_bytes and rebuild rows for active
         compiles, including body_index and body_key during display tessellation.
         A running add_features/simplify_part job reports rebuild: the engine's live position
@@ -11211,11 +11212,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 out["overdue"] = True
                 out["note"] = (
                     f"This document rebuild has run {out['elapsed_s'] / 60:.0f} min; rebuilds "
-                    "normally take seconds. The engine cannot interrupt a kernel operation, so "
-                    "waiting longer rarely helps, and later edits to this document queue "
-                    "behind it. Tell the user which edit is stuck (restarting Chudware ends "
-                    "it); meanwhile work on another document, e.g. import_part(copy=True) of "
-                    "the last saved file.")
+                    "normally take seconds. Waiting longer rarely helps, and later edits to "
+                    f"this document queue behind it. sim_cancel('{job_id}') gives the edit up "
+                    "and leaves the document as it was; then build that step another way. The "
+                    "engine gives up by itself on a step that takes longer than 20 min.")
         if snap["status"] == "running" and (snap["kind"] in _DOC_REBUILD_JOBS
                                              or snap["kind"] == "import_part"):
             rebuild = _rebuild_progress()

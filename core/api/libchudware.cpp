@@ -17,6 +17,7 @@
 
 #include "api/libchudware.h"
 #include "geom/booleans.h"
+#include "doc/build_watch.h"
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
@@ -59,6 +60,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 // leaving the session mutex held => "resource deadlock would occur" on the next call.
 #define NOMINMAX          // <windows.h>'s min/max macros clobber std::min/std::max (used below); no-op on Linux
 #include <windows.h>
+#include "util/hardware_fault.h"
 #include <excpt.h>
 #else
 #include <fcntl.h>
@@ -1585,6 +1587,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         // Takes no session lock: it answers while a long rebuild holds one.
         if (m == "prof_compile_progress") {
             return emit(chudware::doc::compile_progress(), out_json, 0);
+        }
+        // doc_stop_edit {doc_id} -> {ok, stopped:[row, ...]}: stop the rebuild running for this
+        // document. Its edit then ends with a failed step and the document as it was before.
+        if (m == "doc_stop_edit") {
+            const std::string id = params.value("doc_id", std::string());
+            if (id.empty()) return emit_error("doc_stop_edit needs a doc_id", out_json);
+            return emit(chudware::doc::stop_builds(id), out_json, 0);
         }
         if (m == "prof_contention") {
             return emit(chudware::doc::contention_report(params.value("reset", false)), out_json, 0);
@@ -4516,30 +4525,6 @@ static int chudware_call_inner(const char* method, const char* params_json, char
 }
 
 #ifdef _WIN32
-// SEH filter for the dispatch boundary: only catch HARDWARE faults that would otherwise
-// escape as an unhandled structured exception and leave the session lock orphaned (the
-// P0 "resource deadlock would occur" bug). Access violation (the reported 0x60 null
-// deref), stack/array overrun, misalignment, page faults, illegal instruction. Real C++
-// exceptions are NOT routed here — they're already handled inside chudware_call_inner's
-// try/catch and unwind their locks normally — so we EXCEPTION_CONTINUE_SEARCH anything
-// that isn't a hardware fault (a C++ throw surfaces to MSVC as code 0xE06D7363).
-static int chudware_seh_filter(unsigned int code) {
-    switch (code) {
-        case EXCEPTION_ACCESS_VIOLATION:
-        case EXCEPTION_DATATYPE_MISALIGNMENT:
-        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
-        case EXCEPTION_STACK_OVERFLOW:
-        case EXCEPTION_IN_PAGE_ERROR:
-        case EXCEPTION_ILLEGAL_INSTRUCTION:
-        case EXCEPTION_PRIV_INSTRUCTION:
-        case EXCEPTION_INT_DIVIDE_BY_ZERO:
-        case EXCEPTION_FLT_DIVIDE_BY_ZERO:
-            return EXCEPTION_EXECUTE_HANDLER;
-        default:
-            return EXCEPTION_CONTINUE_SEARCH;
-    }
-}
-
 // malloc a fixed C error string for the SEH path (no C++ objects: this lives in the
 // __except function, which must not require C++ object unwinding).
 static char* dup_seh_error(const char* msg) {
@@ -4551,7 +4536,8 @@ static char* dup_seh_error(const char* msg) {
 
 // Public entry. Thin SEH wrapper around chudware_call_inner. A hardware fault (e.g. an
 // access violation deep inside compile_document while the session mutex is held) is
-// caught HERE so that: (1) we drop the orphaned doc lock left by the skipped DocLock
+// caught HERE (one inside a document build is caught on the build's own thread,
+// doc/build_watch.h) so that: (1) we drop the orphaned doc lock left by the skipped DocLock
 // destructor — without this, the SAME worker thread re-locks the still-held mutex on
 // its next call and gets std::system_error EDEADLK "resource deadlock would occur",
 // bricking every document; (2) we return a clean JSON error instead of crashing the
@@ -4560,7 +4546,7 @@ static char* dup_seh_error(const char* msg) {
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
     __try {
         return chudware_call_inner(method, params_json, out_json);
-    } __except (chudware_seh_filter(GetExceptionCode())) {
+    } __except (chudware::util::hardware_fault_filter(GetExceptionCode())) {
         // The structured-exception unwind skipped chudware_call_inner's C++ destructors,
         // so any registry lock (doc / drawing / ecad) taken on this thread is still held
         // by it. Drop all three now (each call is a no-op if that registry's lock is not

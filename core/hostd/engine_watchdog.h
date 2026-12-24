@@ -1,12 +1,16 @@
 // Engine-call watchdog policy (pure, header-only, dependency-free so it unit-tests trivially).
 //
 // The daemon runs OCCT engine calls per-client-thread; a doc is serialised by its own per-doc
-// mutex (DocLock), so a single pathological rebuild wedges only THAT doc's thread — the
-// daemon keeps serving other docs/clients. But an OCCT call is non-interruptible in-process, so
-// a genuinely-hung call can never be reclaimed without ending the process. The watchdog bounds
-// exactly that: if a call runs past its ceiling the daemon force-restarts (systemd
-// Restart=on-failure) and docs recover from autosave (explicit, user-gated, so no auto-replay
-// loop).
+// mutex (DocLock), so a single pathological call wedges only THAT doc's thread — the
+// daemon keeps serving other docs/clients. A rebuild that hangs is handled inside the engine
+// (core/doc/build_watch.h): it fails that one step, and nothing here is involved. What is left
+// is a call that hangs elsewhere. It cannot be reclaimed without ending the process, which ends
+// every session, so that is the last resort: past its ceiling the daemon snapshots every
+// document that is not in use and exits; the next start recovers them.
+//
+// A ceiling is about calls that stopped getting anywhere. The clock starts again while rebuilds
+// are running (an edit may queue behind a long one, and the engine limits each step itself),
+// and it does not count time the computer was asleep.
 //
 // Two disjoint engine-call tiers. Agent/OMP calls have their own transport
 // silence/absolute limits, so elapsed wall time cannot diagnose a stuck turn.

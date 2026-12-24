@@ -71,7 +71,7 @@ REFUSED_EXACT = {
 # actor state. Its broad agent_/sim_/export/prof_ prefixes are not viewer rights.
 NON_READ_EXACT = {
     "doc_save", "doc_export_step", "doc_clear_history", "doc_compile_cpp",
-    "doc_checkpoint", "doc_new", "doc_close", "doc_discard", "doc_present",
+    "doc_checkpoint", "doc_new", "doc_close", "doc_discard", "doc_present", "doc_stop_edit",
     "doc_set_display_quality", "doc_set_explode_state", "doc_file_operations",
     "import_file",
     "doc_apply_ops", "doc_undo", "doc_redo", "doc_revert", "doc_push_pull",

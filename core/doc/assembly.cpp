@@ -62,6 +62,7 @@
 #include <GProp_GProps.hxx>
 #include <TopoDS_Iterator.hxx>
 
+#include "doc/build_watch.h"
 #include "doc/byte_budget.h"
 #include "doc/document.h"
 #include "doc/formats.h"
@@ -2170,7 +2171,10 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             std::atomic<std::size_t> next{0};
             const bool recomputing_cache = native_policy::recomputing_cache;
             const auto source_snapshots = AssemblySourceScope::current();
-            auto load_paths = [&] {
+            const auto owners = build_owners();
+            auto load_paths = [&](bool helper) {
+                std::optional<BuildOwnerScope> owner_scope;
+                if (helper) owner_scope.emplace(owners);
                 AssemblySourceScope source_scope(source_snapshots);
                 std::optional<native_policy::CacheRecomputeScope> verification_scope;
                 if (recomputing_cache) verification_scope.emplace();
@@ -2187,12 +2191,12 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             };
             std::vector<std::thread> pool;
             try {
-                for (std::size_t w = 1; w < n_workers; ++w) pool.emplace_back(load_paths);
+                for (std::size_t w = 1; w < n_workers; ++w) pool.emplace_back(load_paths, true);
             } catch (...) {
                 // A thread or memory limit can stop a partial launch. The caller
                 // drains the same queue, then joins every worker that did start.
             }
-            load_paths();
+            load_paths(false);
             for (std::thread& t : pool) t.join();
             for (std::size_t i = 0; i < paths.size(); ++i) {
                 if (pins[i]) prefetched.emplace(paths[i], std::move(pins[i]));

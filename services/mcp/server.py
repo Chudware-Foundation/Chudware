@@ -361,7 +361,7 @@ _LITE_INSTRUCTIONS = (
     + GEOMETRY_PITFALLS
     + "wait_job returns still_running "
     "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
-    "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
+    "in the kernel; sim_cancel(job_id) gives it up and leaves the part unchanged). A call that timed out may still have applied: "
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
     "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
@@ -501,7 +501,7 @@ _FULL_INSTRUCTIONS = (
         "material until given one), and measure_part never weighs a body without a material "
         "density: read mass.mass_complete and its warnings. wait_job returns still_running "
         "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
-        "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
+        "in the kernel; sim_cancel(job_id) gives it up and leaves the part unchanged). A call that timed out may still have applied: "
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "

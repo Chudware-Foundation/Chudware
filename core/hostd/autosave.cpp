@@ -8,6 +8,8 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <vector>
 
 #ifdef _WIN32
@@ -28,6 +30,9 @@
 
 namespace hostd {
 namespace fs = std::filesystem;
+
+// How long one document's snapshot may take before the others go on without it.
+static constexpr auto kCaptureLimit = std::chrono::minutes(10);
 using nlohmann::json;
 using chudware::doc::native_policy::path_utf8;
 
@@ -219,8 +224,14 @@ void Autosave::stop(bool keepForRecovery) {
         // earlier snapshots in the session dir are still migrated for recovery below.
         constexpr int kMaxShutdownPasses = 10;
         bool saved = false;
-        for (int pass = 0; pass < kMaxShutdownPasses && !(saved = saveDirtyDocs(pass == 0)); ++pass)
+        for (int pass = 0; pass < kMaxShutdownPasses; ++pass) {
+            bool busy = false;
+            saved = saveDirtyDocs(pass == 0, Wait(2000), &busy) && !busy;
+            if (saved) break;
+            // Stopped, a rebuild leaves the document as it was, and that can be saved.
+            if (busy && pass >= 2) stopBusyEdits();
             std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
         if (!saved)
             log().line("autosave: final snapshot still failing after %d passes — exiting "
                        "with the last good snapshots", kMaxShutdownPasses);
@@ -228,6 +239,17 @@ void Autosave::stop(bool keepForRecovery) {
     }
     log().line("autosave: %s shutdown preserved non-discarded work",
                keepForRecovery ? "external" : "clean");
+}
+
+void Autosave::stopBusyEdits() {
+    json docs, result;
+    std::string err;
+    if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
+        !docs.contains("docs") || !docs["docs"].is_array()) return;
+    for (const auto& row : docs["docs"])
+        if (row.is_object() && row.value("busy", false))
+            core::cpp_core().call("doc_stop_edit", json{{"doc_id", stringField(row, "doc_id")}},
+                                  result, err);
 }
 
 json Autosave::idRemap() {
@@ -267,7 +289,7 @@ void Autosave::loop() {
         cv_.wait_for(lk, std::chrono::duration<double>(ok ? intervalS_ : 1.0),
                      [this] { return stopping_.load(); });
         lk.unlock();
-        if (!stopping_) ok = saveDirtyDocs();
+        if (!stopping_) ok = saveDirtyDocs(false, Wait(10000));
     }
 }
 
@@ -446,7 +468,7 @@ bool Autosave::docRow(const std::string& id, json& row) {
     return false;
 }
 
-bool Autosave::saveDirtyDocs(bool force) try {
+bool Autosave::saveDirtyDocs(bool force, Wait busyWait, bool* busy) try {
     json docs;
     std::string err;
     if (!listSnapshotSources(docs, err)) {
@@ -456,7 +478,12 @@ bool Autosave::saveDirtyDocs(bool force) try {
     }
     if (annotate_) annotate_(docs);
     bool ok = true;
-    for (const auto& d : docs["docs"]) {
+    // One document can be in use for as long as its rebuild takes. The others must not wait.
+    auto& rows = docs["docs"].get_ref<json::array_t&>();
+    std::stable_partition(rows.begin(), rows.end(), [](const json& d) {
+        return !d.is_object() || !d.value("busy", false);
+    });
+    for (const auto& d : rows) {
         if (!d.is_object()) continue;
         const std::string id = stringField(d, "doc_id");
         if (id.empty() || isInternalDoc(id)) continue;
@@ -476,7 +503,9 @@ bool Autosave::saveDirtyDocs(bool force) try {
                 fs::is_regular_file(fs::u8path(path->second), ec)) continue;
         }
         try {
-            if (!snapshotDoc(d)) ok = false;
+            const Captured captured = snapshotWithin(d, busyWait);
+            if (captured == Captured::No) ok = false;
+            if (captured == Captured::Busy && busy) *busy = true;
         } catch (const std::exception& e) {
             snapshotFailure(id, rev, metaRev, e.what());
             ok = false;
@@ -511,34 +540,37 @@ void Autosave::snapshotFailure(const std::string& id, long revision, long metada
     }
 }
 
-bool Autosave::capture(const json& row, const std::string& directory,
-                       long& revision, long& metadataRevision, std::string& published) {
+Autosave::Captured Autosave::capture(const json& row, const std::string& directory, Wait wait,
+                                     long& revision, long& metadataRevision,
+                                     std::string& published) {
     struct Context {
         Autosave* self;
         const json& row;
         const std::string& directory;
+        const Wait wait;
         long& revision;
         long& metadataRevision;
         std::string& published;
-        bool ok = false;
-    } context{this, row, directory, revision, metadataRevision, published};
+        Captured captured = Captured::Busy;
+    } context{this, row, directory, wait, revision, metadataRevision, published};
     const auto work = [state = &context] {
-        state->ok = state->self->captureGuarded(state->row, state->directory,
+        state->captured = state->self->captureGuarded(state->row, state->directory, state->wait,
                      state->revision, state->metadataRevision, state->published);
     };
-    if (captureGuard_) captureGuard_(stringField(row, "doc_id"), work);
+    if (captureGuard_) captureGuard_(stringField(row, "doc_id"), wait, work);
     else work();
-    return context.ok;
+    return context.captured;
 }
 
-bool Autosave::captureGuarded(const json& initial, const std::string& directory,
-                       long& revision, long& metadataRevision, std::string& published) {
+Autosave::Captured Autosave::captureGuarded(const json& initial, const std::string& directory,
+                                            Wait wait, long& revision, long& metadataRevision,
+                                            std::string& published) {
     const std::string id = stringField(initial, "doc_id");
     json row;
     if (!docRow(id, row)) {
         snapshotFailure(id, numberField(initial, "revision"), numberField(initial, "metadata_revision"),
                         "document state unavailable");
-        return false;
+        return Captured::No;
     }
     revision = numberField(row, "revision");
     metadataRevision = numberField(row, "metadata_revision");
@@ -546,10 +578,10 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
     // A real save may have completed while this capture waited for the guard.
     // Do not publish a stale recovery artifact after that save's prune.
     if (!row.value("dirty", false) && !row.value("human_dirty", false) &&
-        !row.contains("drawing_revisions") && !boundPath.empty() && !isAutosavePath(boundPath)) return false;
+        !row.contains("drawing_revisions") && !boundPath.empty() && !isAutosavePath(boundPath)) return Captured::No;
     if (!validId(id) || !chudware_ipc::privateDir(directory)) {
         snapshotFailure(id, revision, metadataRevision, "invalid id or private directory unavailable");
-        return false;
+        return Captured::No;
     }
     const std::string stem = std::to_string(nowMs()) + "-" + std::to_string(CHUDWARE_GETPID()) +
         "-" + std::to_string(snapshotSerial_.fetch_add(1, std::memory_order_relaxed));
@@ -557,10 +589,21 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
     const std::string stage = directory + "/." + stem + ".tmp";
     json result;
     std::string err;
+    // The engine's own lock on the document: give up on it after `wait` too.
+    struct Deadline {
+        std::chrono::steady_clock::time_point at;
+        const bool set;
+        static int check(void* self) {
+            return std::chrono::steady_clock::now() >= static_cast<Deadline*>(self)->at ? 2 : 0;
+        }
+        ~Deadline() { if (set) core::cpp_core().setRequestCancel(nullptr, nullptr); }
+    } deadline{std::chrono::steady_clock::now() + wait, wait.count() >= 0};
+    if (deadline.set) core::cpp_core().setRequestCancel(&Deadline::check, &deadline);
     if (!core::cpp_core().call("doc_save", json{{"doc_id", id}, {"path", stage},
                                                 {"preserve_path", true}}, result, err)) {
+        if (result.is_object() && stringField(result, "code") == "doc_busy") return Captured::Busy;
         snapshotFailure(id, revision, metadataRevision, err);
-        return false;
+        return Captured::No;
     }
     revision = numberField(result, "saved_revision", numberField(result, "revision", revision));
     metadataRevision = numberField(result, "metadata_revision", metadataRevision);
@@ -593,13 +636,50 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
     if (!syncExisting(stage) || !durableMeta(base + ".json", meta) ||
         !chudware_ipc::publishPrivateFile(stage, base + ".step+")) {
         snapshotFailure(id, revision, metadataRevision, "could not durably publish snapshot and metadata");
-        return false;
+        return Captured::No;
     }
     published = base;
-    return true;
+    return Captured::Yes;
 }
 
-bool Autosave::snapshotDoc(const json& row) {
+// Writing a document can hang in the geometry kernel as well. That may cost this document its
+// snapshots, never the others theirs: past the limit the capture is left to itself.
+Autosave::Captured Autosave::snapshotWithin(const json& row, Wait wait) {
+    const std::string id = stringField(row, "doc_id");
+    {
+        std::lock_guard<std::mutex> lk(revMtx_);
+        if (hung_.count(id)) return Captured::Busy;
+    }
+    auto work = std::make_shared<std::packaged_task<Captured()>>(
+        [this, row, wait] { return snapshotDoc(row, wait); });
+    auto result = work->get_future();
+    std::thread thread([this, work, id] {
+        (*work)();
+        std::lock_guard<std::mutex> lk(revMtx_);
+        hung_.erase(id);
+    });
+    if (result.wait_for(kCaptureLimit) == std::future_status::ready) {
+        thread.join();
+        return result.get();
+    }
+    {
+        std::lock_guard<std::mutex> lk(revMtx_);
+        // Checked under the lock its thread takes to leave the set again.
+        if (result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) hung_.insert(id);
+    }
+    log().line("autosave: writing a snapshot of %s has not finished after %lld min; the other "
+               "documents go on being saved without it", id.c_str(),
+               (long long)std::chrono::duration_cast<std::chrono::minutes>(kCaptureLimit).count());
+    thread.detach();
+    return Captured::Busy;
+}
+
+bool Autosave::captureHung() {
+    std::lock_guard<std::mutex> lk(revMtx_);
+    return !hung_.empty();
+}
+
+Autosave::Captured Autosave::snapshotDoc(const json& row, Wait wait) {
     const std::string id = stringField(row, "doc_id");
     unsigned long long epoch;
     {
@@ -617,7 +697,8 @@ bool Autosave::snapshotDoc(const json& row) {
     } capturing{*this, id};
     long rev, metaRev;
     std::string base;
-    if (!capture(row, sessionDir_, rev, metaRev, base)) return false;
+    if (const auto captured = capture(row, sessionDir_, wait, rev, metaRev, base);
+        captured != Captured::Yes) return captured;
     std::lock_guard<std::mutex> lk(revMtx_);
     auto prior = lastSavedRev_.find(id);
     if (snapshotEpoch_[id] != epoch ||
@@ -638,7 +719,7 @@ bool Autosave::snapshotDoc(const json& row) {
             std::error_code ec;
             if (fs::remove(base + ".step+", ec) && !ec) fs::remove(base + ".json", ec);
         }
-        return false;
+        return Captured::No;
     }
     // Use the revisions seen before capture. A concurrent annotation must
     // cause another pass even if the part itself did not change.
@@ -656,12 +737,12 @@ bool Autosave::snapshotDoc(const json& row) {
             if (fs::remove(entry.path(), ec) && !ec) fs::remove(fs::u8path(sidecar), ec);
         }
     }
-    return true;
+    return Captured::Yes;
 }
 
 bool Autosave::snapshotNow(const std::string& docId) {
     json row;
-    return docRow(docId, row) && snapshotDoc(row);
+    return docRow(docId, row) && snapshotDoc(row, Wait(-1)) == Captured::Yes;
 }
 
 void Autosave::discardSessionSnapshot(const std::string& id) {
@@ -759,7 +840,7 @@ bool Autosave::retireDoc(const std::string& docId, const std::string& name,
     if (docId.empty() || !docRow(docId, row)) return false;
     if (!row.contains("name")) row["name"] = name;
     std::string base;
-    return capture(row, orphanDir_, revision, metadataRevision, base);
+    return capture(row, orphanDir_, Wait(-1), revision, metadataRevision, base) == Captured::Yes;
 }
 
 json Autosave::recoveryList(const std::string& scope) {

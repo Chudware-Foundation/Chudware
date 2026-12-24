@@ -8,6 +8,7 @@ Skips when no chudware-hostd binary is built (mirrors test_daemon_bridge.py).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -1764,7 +1765,9 @@ def test_instance_key_parity_with_cpp(monkeypatch, tmp_path, scratch_hostd_state
         try:
             c.connect()  # spawns hostd; connect only succeeds if the keys agree
             pid = int(c.call("daemon_status", {})["pid"])
-            assert c.server_info.get("state") in ("ready", "loading")
+            # The Windows copy has no engine beside it, so its load may already have failed.
+            assert c.server_info.get("state") in (
+                ("loading", "failed") if os.name == "nt" else ("ready", "loading"))
             sock = c._sock_path
             if os.name == "nt":
                 assert sock and sock.startswith("\\\\.\\pipe\\chudware-hostd-"), sock
@@ -2342,3 +2345,123 @@ def test_daemon_start_identity_changes_on_restart(scratch_daemon):
     assert _wait_daemon_gone(old["pid"])
     b = _recovered_daemon(scratch_daemon, old["pid"])
     assert b.call("daemon_status", {})["daemon_start_id"] != old["daemon_start_id"]
+
+
+# ------------------------------------------------------ a part that hangs
+
+
+def _until(ready, timeout: float = 30.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = ready()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError("timed out waiting")
+
+
+def _named_box(name: str, size: int) -> list:
+    return [{"op": "add_feature", "feature": {
+        "type": "box", "name": name, "refs": {},
+        "params": {"length": size, "width": size, "height": size}}}]
+
+
+def _doc_row(c: DaemonClient, doc: str) -> dict:
+    return next(row for row in c.call("doc_list", {})["docs"] if row["doc_id"] == doc)
+
+
+def test_a_stuck_edit_ends_neither_the_daemon_nor_the_other_parts(
+        scratch_daemon, monkeypatch, tmp_path):
+    """One hung rebuild used to end the daemon, and every session with it, an hour later.
+    Until then no part was autosaved."""
+    monkeypatch.setenv("CHUDWARE_TEST_BUILD_FAULT", "hang:Stuck")
+    monkeypatch.setenv("CHUDWARE_HOSTD_ENGINE_WATCHDOG_LONG_S", "3")
+    owner, other, viewer = DaemonClient(), DaemonClient(), DaemonClient()
+    owner.connect()
+    pid = _pid(owner)
+    scratch_daemon.append(pid)
+    other.connect()
+    viewer.connect()
+    held = owner.call("doc_new", {"name": "held"})["doc_id"]
+    owner.call("doc_apply_ops", {"doc_id": held, "ops": _named_box("Base", 10)})
+    free = other.call("doc_new", {"name": "free"})["doc_id"]
+    before = _doc_row(owner, held)["revision"]
+    viewer.call("attach_doc", {"doc_id": held, "mode": "ro"})
+
+    replies: list = []
+    edit = threading.Thread(target=lambda: replies.append(
+        owner.call("doc_apply_ops", {"doc_id": held, "ops": _named_box("Stuck", 20)})))
+    edit.start()
+    started = time.monotonic()
+    _until(lambda: any(row.get("feature_name") == "Stuck"
+                       for row in other.call("prof_compile_progress", {})["compiles"]))
+
+    # The other part is edited and autosaved meanwhile.
+    revision = other.call("doc_apply_ops", {"doc_id": free, "ops": _named_box("Lid", 5)})["revision"]
+    root = tmp_path / "state" / "Chudware" / "hostd_autosave" / os.environ["CHUDWARE_INSTANCE_KEY"]
+
+    def saved() -> bool:
+        for sidecar in root.rglob("*.json"):
+            try:
+                meta = json.loads(sidecar.read_text())
+            except (OSError, ValueError):
+                continue
+            if meta.get("doc_id") == free and meta.get("revision") == revision:
+                return True
+        return False
+    _until(saved, 15.0)
+
+    # Well past the limit after which the daemon used to end itself.
+    time.sleep(max(0.0, 8.0 - (time.monotonic() - started)))
+    assert _pid(other) == pid and edit.is_alive()
+
+    # A view-only client may not stop someone's edit.
+    assert viewer.call("doc_stop_edit", {"doc_id": held}).get("code") == "read_only"
+    assert edit.is_alive()
+    stopped = other.call("doc_stop_edit", {"doc_id": held})["stopped"]
+    assert [row["feature_name"] for row in stopped] == ["Stuck"]
+    edit.join(20)
+    assert not edit.is_alive() and "rejected_tree" in replies[0]
+    assert _doc_row(other, held)["revision"] == before
+    assert _pid(owner) == pid
+    owner.call("doc_apply_ops", {"doc_id": held, "ops": _named_box("Lid", 30)})
+
+
+def test_the_daemon_exits_while_a_stuck_step_still_runs(scratch_daemon, monkeypatch):
+    monkeypatch.setenv("CHUDWARE_TEST_BUILD_FAULT", "hang:Stuck")
+    a, b = DaemonClient(), DaemonClient()
+    a.connect()
+    pid = _pid(a)
+    scratch_daemon.append(pid)
+    b.connect()
+    doc = a.call("doc_new", {"name": "leaving"})["doc_id"]
+    a.call("doc_apply_ops", {"doc_id": doc, "ops": _named_box("Base", 10)})
+
+    def edit() -> None:
+        with contextlib.suppress(Exception):
+            a.call("doc_apply_ops", {"doc_id": doc, "ops": _named_box("Stuck", 20)})
+    threading.Thread(target=edit, daemon=True).start()
+    _until(lambda: b.call("prof_compile_progress", {})["compiles"])
+    subprocess.run([str(HOSTD), "--stop", "--force"], timeout=60, capture_output=True)
+    assert _wait_daemon_gone(pid, 40), "the daemon waited for a step that never ends"
+    after = _recovered_daemon(scratch_daemon, pid)
+    assert "leaving" in {e["name"] for e in after.call("recovery_list", {})["entries"]}
+
+
+def test_a_last_resort_restart_saves_open_parts_first(scratch_daemon, monkeypatch):
+    monkeypatch.setenv("CHUDWARE_AUTOSAVE_INTERVAL_S", "3600")
+    monkeypatch.setenv("CHUDWARE_HOSTD_ENGINE_WATCHDOG_S", "2")
+    monkeypatch.setenv("CHUDWARE_HOSTD_TEST_STALL_MS", "60000")
+    a, b = DaemonClient(), DaemonClient()
+    a.connect()
+    pid = _pid(a)
+    scratch_daemon.append(pid)
+    b.connect()
+    doc = a.call("doc_new", {"name": "saved-in-time"})["doc_id"]
+    a.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    with pytest.raises(Exception):
+        b.call("__hostd_test_stall", {})
+    assert _wait_daemon_gone(pid, 40)
+    monkeypatch.delenv("CHUDWARE_HOSTD_TEST_STALL_MS")
+    after = _recovered_daemon(scratch_daemon, pid)
+    assert "saved-in-time" in {e["name"] for e in after.call("recovery_list", {})["entries"]}

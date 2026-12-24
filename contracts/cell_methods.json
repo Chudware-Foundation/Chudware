@@ -899,6 +899,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "doc_stop_edit": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
   "doc_solve_mates": {
     "cell": "allow",
     "right": "write",

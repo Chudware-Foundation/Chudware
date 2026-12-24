@@ -56,9 +56,11 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "save_part",
         "show_in_app",
         "close_part",
-        # Named by hostd_unavailable / daemon_draining / overdue-edit guidance. An
+        # Named by hostd_unavailable / daemon_draining guidance. An
         # in-app turn gets a refusal (hostd hosts it); external MCP sessions recover.
         "restart_engine",
+        # Named by get_job/wait_job for a document edit that is stuck.
+        "sim_cancel",
         # Named when workspace_status shows the wrong project folder; same split as above.
         "set_project",
         "import_part",

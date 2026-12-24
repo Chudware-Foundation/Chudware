@@ -1272,6 +1272,19 @@ the feature parameters. Other formats and the default reply are unchanged.
 While the compiler tessellates bodies, `prof_compile_progress` rows also report
 `phase: "tessellation"`, a one-based `body_index` and the current `body_key`.
 
+### Rebuild steps that hang or crash (append-only)
+
+A step that runs longer than `CHUDWARE_BUILD_STEP_S` (seconds, default 1200; 0 turns the
+limit off) or crashes fails like any other feature: an edit that adds or changes it is
+refused and the document is as it was, an opened file shows the failed step. The daemon and
+every other document carry on. `doc_stop_edit {doc_id}` stops the rebuild running for a
+document at once and replies `{ok, stopped: [row]}`. It never waits for the edit it stops.
+A step is also given up once it has run 5 minutes and the client that asked for it is gone.
+
+`prof_compile_progress` adds `stopped`, the last 16 steps given up (the row fields plus
+`reason`: `timed_out`, `crashed` or `requested`, `fault` for a crash, and an increasing
+`serial`), and `abandoned`, how many of them still run in the background.
+
 For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fine")`
 sets the initial display tessellation tier. The optional flag keeps the engine
 default when omitted and is rejected with `into` on STEP. Compact STEP replies

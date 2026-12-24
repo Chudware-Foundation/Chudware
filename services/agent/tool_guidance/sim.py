@@ -86,7 +86,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "sim_cancel": {
         "prompt_note": (
-            "job_id from sim_run. Really terminates the solver process, not "
+            "job_id from sim_run, or of an add_features job that is stuck "
+            "(overdue:true). Really terminates the solver process, not "
             "a flag flip; sim_status then reports cancelled. The last "
             "partial snapshot survives, so sim_results(partial=True) may "
             "still have something."

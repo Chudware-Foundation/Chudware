@@ -2424,8 +2424,24 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
     s.revision += 1;
     s.dirty = true;
     if (history_registry_lock.owns_lock()) history_registry_lock.unlock();
+    // A rebuild that throws, instead of reporting a failed feature, must not leave the
+    // candidate behind as the document.
+    struct Unwind {
+        Session& s;
+        json& doc;
+        const long revision;
+        const bool dirty;
+        bool armed = true;
+        ~Unwind() {
+            if (!armed) return;
+            s.doc = std::move(doc);
+            s.revision = revision;
+            s.dirty = dirty;
+        }
+    } unwind{s, rollback_doc, rollback_revision, rollback_dirty};
     if (s.is_assembly()) {
         rebuild_assembly(s);
+        unwind.armed = false;
         if (!coalesce) push_undo_document(s, rollback_doc);
         json response = ops_response_assembly(s, id_map, with_tess);
         response["pose_transport"] = pose_transport;
@@ -2615,6 +2631,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
         // `r` retains the rejected tree's feature failures for the in-band response;
         // restore the live document by move and leave both history stacks untouched.
         json rejected_tree = std::move(s.doc);
+        unwind.armed = false;
         s.doc = std::move(rollback_doc);
         s.revision = rollback_revision;
         s.dirty = rollback_dirty;
@@ -2631,6 +2648,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
         if (!rejected_cause.empty()) response["rejected_cause"] = std::move(rejected_cause);
         return response;
     }
+    unwind.armed = false;
     if (!coalesce || !removed_history_tokens.empty()) push_undo_document(s, rollback_doc);
     history_guard.reset();
     json response = rolled_back_view

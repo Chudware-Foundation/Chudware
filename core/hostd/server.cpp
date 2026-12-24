@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -33,6 +34,7 @@
 #include "../../services/ipc/line_buffer.h"
 #include "../util/sha256.h"
 #include "file_watch.h"
+#include "hard_exit.h"
 #include "hostd_log.h"
 #include "mfg_lane.h"
 #include "worker_bridge.h"
@@ -1359,8 +1361,15 @@ void Server::run(int lingerSecs) {
     stopping_ = true;
     if (onStopAccepting_) onStopAccepting_();
     WorkerBridge::shutdownIfCreated();
-    while (status_.inflight.load() > 0 || controlRepliesPending_.load() > 0)
+    // An edit still rebuilding after this long is stopped, which leaves its document as it was:
+    // the final autosave of every document comes after it, and the whole shutdown is limited.
+    long long stopEditsAt = monoMs() + 10000;
+    while (status_.inflight.load() > 0 || controlRepliesPending_.load() > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (monoMs() < stopEditsAt) continue;
+        stopEditsAt = monoMs() + 2000;
+        if (autosave_ && status_.engineState.load() == 1) autosave_->stopBusyEdits();
+    }
     disconnectAllClients();
     fileWatch.reset();
     // Every exit path (drain / idle / SIGTERM via stop()): stop the children
@@ -2664,12 +2673,68 @@ void Server::cacheJanitorLoop() {
     }
 }
 
+// Writes down the build steps the engine gave up on, and says whether rebuilds are running.
+bool Server::rebuildsRunning() {
+    if (status_.engineState.load() != 1) return false;
+    json progress;
+    std::string err;
+    if (!core::cpp_core().call("prof_compile_progress", json::object(), progress, err) ||
+        !progress.is_object())
+        return false;
+    const auto stopped = progress.find("stopped");
+    if (stopped != progress.end() && stopped->is_array())
+        for (const auto& row : *stopped) {
+            const auto serial = row.value("serial", 0ULL);
+            if (serial <= loggedStop_) continue;
+            loggedStop_ = serial;
+            const std::string fault = row.value("fault", std::string());
+            log().line("build step given up (%s): %s %s after %.0f s%s%s%s; other documents are "
+                       "unaffected",
+                       row.value("reason", std::string()).c_str(),
+                       row.value("feature_id", std::string()).c_str(),
+                       row.value("feature_type", std::string()).c_str(),
+                       row.value("feature_elapsed_s", 0.0),
+                       row.contains("body_index") ? " of meshing its body" : "",
+                       fault.empty() ? "" : ", ", fault.c_str());
+        }
+    const auto compiles = progress.find("compiles");
+    return compiles != progress.end() && compiles->is_array() && !compiles->empty();
+}
+
+// Snapshots what can be snapshotted before the process ends, for at most half a minute.
+void Server::saveBeforeExit() {
+    if (!autosave_ || status_.engineState.load() != 1) return;
+    auto saved = std::make_shared<std::promise<void>>();
+    auto done = saved->get_future();
+    std::thread([this, saved] {
+        autosave_->saveIdleDocs();
+        saved->set_value();
+    }).detach();
+    if (done.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+        log().line("autosave: the last snapshots before the restart did not finish in time");
+}
+
 void Server::watchdogLoop() {
     const long long longCeilingMs = engineWatchdogLongMs();
+    long long lastTick = monoMs(), lastLook = lastTick;
     while (!stopping_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (stopping_.load()) break;
         const long long now = monoMs();
+        const long long slept = now - lastTick > 10000 ? now - lastTick : 0;
+        lastTick = now;
+        bool rebuilding = false;
+        if (now - lastLook >= 2000) {
+            lastLook = now;
+            rebuilding = rebuildsRunning();
+        }
+        if (slept || rebuilding) {
+            std::lock_guard<std::mutex> lk(inflightMtx_);
+            for (auto& [cid, call] : inflight_) {
+                if (rebuilding && !engineMethodWatchdogged(call.method)) call.startMs = now;
+                else call.startMs += slept;
+            }
+        }
         std::string method;
         const char* tier = nullptr;
         long long elapsed = 0;
@@ -2698,9 +2763,10 @@ void Server::watchdogLoop() {
             log().line("FATAL: %s engine call '%s' (client #%d) stuck %lldms > %lldms ceiling — "
                        "self-healing via restart; docs recover from autosave on next start",
                        tier, method.c_str(), clientId, elapsed, ceiling);
+            saveBeforeExit();
             std::fflush(stdout);
             std::fflush(stderr);
-            std::_Exit(70);
+            hardExit(70);
         }
     }
 }
