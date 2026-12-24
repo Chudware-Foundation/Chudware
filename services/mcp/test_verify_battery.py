@@ -762,6 +762,49 @@ def test_extract_score_reads_min_fos_nested_under_summary():
     assert score < 1.0, "a part below FoS 2.0 must not score a clean 1.0"
 
 
+@pytest.mark.parametrize("name", ["run_fea_static", "run_fea_modal", "run_cfd_flow"])
+def test_a_solve_that_is_still_running_is_not_a_pass(monkeypatch, name):
+    """Its reply says ok:true with a job number and no result. It once scored a perfect 1.0."""
+    from services.mcp.cad_common import durable_handoff
+    from services.verify import battery
+
+    monkeypatch.setattr(battery, "_study_only_kinds", lambda doc_id: [])
+    monkeypatch.setattr(battery, "_get_fn", lambda module, fn: (
+        lambda doc_id=None, material=None: json.dumps(durable_handoff("sim-7", 45))))
+    out = battery.verify("d1", [name], material="steel")
+    assert out["scores"] == {} and out["informational"] == {}
+    assert out["skipped"] == [name]
+    assert out["findings"][0]["reason"] == "still_solving"
+    assert out["findings"][0]["job_id"] == "sim-7"
+    assert battery._extract_score(name, "scalar", durable_handoff("sim-7", 45))[0] == 0.0
+
+    from mcp.server.fastmcp import FastMCP
+    from services.mcp.verify_tools import register_verify_tools
+
+    server = FastMCP("t")
+    register_verify_tools(server)
+    monkeypatch.setitem(battery.GAP_FNS, "is_manifold", lambda **_: json.dumps({"ok": True}))
+    reply = json.loads(server._tool_manager._tools["verify_battery"].fn(
+        doc_id="d1", checks=[name, "is_manifold"], material="steel"))
+    assert reply["scores"] == {"is_manifold": 1.0}
+    assert reply["verdict"] == "still_solving"
+
+
+@pytest.mark.parametrize("name,reply", [
+    ("run_fea_modal", {"freqs_hz": [12.0, 80.0]}),
+    ("run_cfd_flow", {"cd": 1.2}),
+])
+def test_a_finished_run_without_a_limit_is_a_reading_not_a_pass(monkeypatch, name, reply):
+    from services.verify import battery
+
+    monkeypatch.setattr(battery, "_study_only_kinds", lambda doc_id: [])
+    monkeypatch.setattr(battery, "_get_fn", lambda module, fn: (
+        lambda doc_id=None, material=None: json.dumps({"ok": True, **reply})))
+    out = battery.verify("d1", [name], material="steel")
+    assert out["scores"] == {}
+    assert out["informational"] == {name: reply}
+
+
 def test_extract_score_top_level_metric_still_wins():
     """Top level keeps precedence — tools that already flatten are untouched."""
     from services.verify.battery import _extract_score

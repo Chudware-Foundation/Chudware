@@ -63,6 +63,10 @@ def _tool_err(**fields) -> str:
     return json.dumps({"ok": False, "reason": "tool said no", **fields})
 
 
+def _contact_ok(min_fos, **joints) -> str:
+    return _tool_ok(contact={"converged": True, "active_pairs": 40}, summary={"min_fos": min_fos}, **joints)
+
+
 # ---------------------------------------------------------------------------
 # DISPATCH_TABLE contract (design_review reuse)
 # ---------------------------------------------------------------------------
@@ -100,6 +104,11 @@ def test_dispatch_table_entries_are_3_tuples():
     ("dc_ratio",     _tool_ok(results=[{"element_id": "B1", "dc_ratio": 0.72, "passed": True}])),
     ("budget",       _tool_ok(unit_cost=45.0)),
     ("buckling",     _tool_ok(critical_load_factor=1.0)),
+    ("contact",      _tool_ok(contact={"converged": True, "active_pairs": 40}, summary={"min_fos": 1.4},
+                              bolts={"verdict": "marginal"})),
+    # A joint held by welds alone needs no pressing face.
+    ("contact",      _tool_ok(contact={"converged": True, "active_pairs": 0}, summary={"min_fos": 1.4},
+                              welds={"verdict": "pass"})),
 ])
 def test_verify_pass(check_type, tool_result):
     node = _node(check_type)
@@ -132,6 +141,11 @@ def test_verify_pass(check_type, tool_result):
     ("fatigue",      _tool_ok(regime="yields_first_cycle", fos_endurance=1.67)),
     ("fatigue",      _tool_ok(regime="infinite", inner_corner={"note": "no verdict"})),
     ("buckling",     _tool_ok(critical_load_factor=None)),
+    ("contact",      _contact_ok(min_fos=0.8)),
+    ("contact",      _contact_ok(min_fos=None)),  # loose elements or linear elements: no verdict
+    ("contact",      _contact_ok(min_fos=3.0, bolts={"verdict": "fail"})),
+    ("contact",      _contact_ok(min_fos=3.0, welds={"verdict": "draft"})),
+    ("contact",      _tool_ok(contact={"converged": True, "active_pairs": 0}, summary={"min_fos": 3.0})),
 ])
 def test_verify_fail_with_budget_gives_retry(check_type, tool_result):
     node = _node(check_type)
@@ -141,6 +155,61 @@ def test_verify_fail_with_budget_gives_retry(check_type, tool_result):
     assert out["status"] == "running"
     assert out["data"]["passed"] is False
     assert out["retry_remaining"] == 1  # budget decremented
+
+
+@pytest.mark.parametrize("check_type,tool_result", [
+    ("thermal", _tool_ok(summary={"max_temp_c": 180.0})),
+    ("vibration", _tool_ok(verdict=None)),
+])
+def test_a_solve_without_a_stated_limit_gives_no_verdict(check_type, tool_result):
+    """Neither a pass nor a failed design: a redesign cannot supply the missing limit."""
+    node = _node(check_type)
+    verdict, out = verify_run(node, _pack(node, retry_remaining=3), tool_fn_override=lambda **_: tool_result)
+    assert verdict == VERDICT_ESCALATE
+    assert out["data"]["reason"] == "no_criterion"
+    assert out["data"]["passed"] is False
+
+
+@pytest.mark.parametrize("limit_c,expected", [(200, VERDICT_DONE), (150, VERDICT_RETRY)])
+def test_a_temperature_is_held_against_the_stated_limit(limit_c, expected):
+    node = _node("thermal", end_condition=f"result['summary']['max_temp_c'] <= {limit_c}")
+    verdict, _ = verify_run(node, {**_pack(node, retry_remaining=2), "end_condition": node["end_condition"]},
+                            tool_fn_override=lambda **_: _tool_ok(summary={"max_temp_c": 180.0}))
+    assert verdict == expected
+
+
+@pytest.mark.parametrize("check_type,given", [
+    ("fatigue", {"fixtures": ["left"], "loads": [{"face": "right"}], "kf": 2.0}),
+    ("thermal", {"hot_faces": [{"face": "left", "temp_c": 90}], "loads": [{"face": "right"}]}),
+    ("buckling", {"fixtures": ["bottom"], "load": {"face": "top"}, "max_load_factor": 50.0}),
+    ("contact", {"fixtures": ["bottom"], "load": {"face": "top"}, "bolts": [{"size": "M8"}]}),
+    ("vibration", {"fixtures": ["left"], "vibration_spec": {"max_grms": 5}}),
+])
+def test_a_solve_gets_every_input_its_tool_takes(check_type, given):
+    seen = {}
+    node = _node(check_type, doc_id="d1", request="prose for people", background=True, **given)
+    verify_run(node, _pack(node), tool_fn_override=lambda **kw: seen.update(kw) or _tool_err())
+    assert seen == {"doc_id": "d1", **given}
+
+
+@pytest.mark.parametrize("ended,expected", [
+    ({"status": "done"}, VERDICT_DONE),
+    ({"status": "running", "still_running": True, "progress": {"stalled": True}}, VERDICT_ESCALATE),
+])
+def test_a_solve_that_outlasts_the_call_is_waited_for(monkeypatch, ended, expected):
+    from services.dag import verify
+
+    waits = iter([{"status": "running", "still_running": True}, ended])
+    tools = {
+        "wait_job": lambda job_id, timeout_s: json.dumps(next(waits)),
+        "sim_results": lambda job_id: _tool_ok(critical_load_factor=4.0),
+    }
+    real = verify._get_fn
+    monkeypatch.setattr(verify, "_get_fn", lambda module, name: tools.get(name) or real(module, name))
+    node = _node("buckling")
+    verdict, _ = verify_run(node, _pack(node), tool_fn_override=lambda **_: _tool_ok(
+        job_id="sim-1", status="running", state="running"))
+    assert verdict == expected
 
 
 def test_verify_fail_budget_exhausted_gives_escalate():

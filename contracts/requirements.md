@@ -124,6 +124,10 @@ Transition rules:
 - `user_confirmed` → `verified` | `failed`: only when a verifier runs and returns evidence.
 - Any status → `waived`: only on explicit user action.
 - Agents MUST NOT set `user_confirmed` or `waived` autonomously.
+- With several `verify_by` entries, `verified` needs every one that the battery can run to pass. One that
+  fails or crashes makes the requirement `failed`.
+- `measure_part`, `measure_between`, `query_geometry`, `run_fea_modal`, `run_cfd_flow` and `run_cfd_accurate`
+  give a reading, not a verdict, so on their own they never make a requirement `verified`.
 
 ### 2.4 `audit`
 

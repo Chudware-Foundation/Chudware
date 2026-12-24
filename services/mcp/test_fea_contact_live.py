@@ -186,6 +186,20 @@ def test_compression_closes_the_gap_and_carries_the_load_into_the_fixture(tools,
     assert Path(vtu).stat().st_size > 0, "contact run wrote no field file"
 
 
+def test_the_contact_check_runs_the_real_tool_and_fails_a_part_that_yields(tools):
+    from services.dag.verify import run
+
+    doc = _stacked_boxes(tools, "contact_check_live")
+    for fz, expected in ((-2.0e3, "done"), (-4.0e5, "retry")):
+        inputs = {"check_type": "contact", "doc_id": doc, "fixtures": ["bottom"], "material": "steel",
+                  "load": {"face": "top", "force": [0.0, 0.0, fz]}, "max_gap_mm": 0.2, "mesh_size_mm": 6.0}
+        node = {"id": "v", "type": "verify", "name": "seat", "inputs": inputs}
+        verdict, out = run(node, {"node_inputs": inputs, "retry_remaining": 2})
+        result = out["data"]["tool_result"]
+        assert result["contact"]["converged"], out["summary"]
+        assert verdict == expected, (fz, result["summary"]["min_fos"], out["summary"])
+
+
 def test_pull_apart_is_refused_as_a_mechanism(tools):
     out = _contact_result(tools, _contact(
         tools, _stacked_boxes(tools, "contact_live_pull"), FORCE_N))

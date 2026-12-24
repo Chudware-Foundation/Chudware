@@ -211,7 +211,7 @@ def test_dag_dispatch_table_has_vibration():
     assert tool_name == "run_fea_frequency_response"
     # Fail-closed behaviour:
     assert predicate({"ok": False}) is False
-    assert predicate({"ok": True, "verdict": None}) is False       # no spec -> not a pass
+    assert predicate({"ok": True, "verdict": None}) is None        # no spec -> no verdict
     assert predicate({"ok": True, "verdict": {"passed": False}}) is False
     assert predicate({"ok": True, "verdict": {"passed": True}}) is True
     assert predicate is _check_vibration_default

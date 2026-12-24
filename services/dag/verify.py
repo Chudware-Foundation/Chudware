@@ -15,6 +15,7 @@ FAIL-CLOSED policy (mandatory — never fabricate pass verdicts):
   - Tool returns ``{"ok": false}``               → ESCALATE (reason: "tool_error")
   - Predicate evaluation error                   → ESCALATE (reason: "predicate_error")
   - Predicate evaluates False / default check fails → RETRY (count against budget)
+  - Default check returns None: the node states no limit → ESCALATE (reason: "no_criterion")
   - All clear                                    → DONE
 
 Mapping (check_type → MCP tool name, module_key for battery._get_fn):
@@ -25,15 +26,17 @@ Mapping (check_type → MCP tool name, module_key for battery._get_fn):
   dc_ratio       → struct_check           (structural) [~] may be absent on base
   budget         → bom_price             (sourcing)   [~] may be absent on base
   fatigue        → run_fea_fatigue        (cad)       infinite-life gate
-  thermal        → run_fea_thermal        (cad)       ccx subprocess
-  buckling       → run_fea_buckling       (cad)       load-factor≥1 gate
-  contact        → run_fea_contact        (cad)       engine unilateral-contact gate
+  thermal        → run_fea_thermal        (cad)       needs an end_condition with the limit
+  buckling       → run_fea_buckling       (cad)       load-factor≥1 gate, for buckling and yield
+  contact        → run_fea_contact        (cad)       contact, yield, bolt and weld gate
+  vibration      → run_fea_frequency_response (cad)   the node's own vibration_spec
 
 [~] = backend may be absent on non-merged base branches; calls degrade to ESCALATE
       with reason "backend_unavailable" (never a silent pass).
 """
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import time
@@ -43,6 +46,7 @@ from typing import Any, Callable, Optional
 # Re-use the battery's private MCP singleton (one registry per module_key, built once).
 # This keeps design_review from building a second, divergent registry.
 from services.verify.battery import _get_fn as _battery_get_fn
+from services.verify.battery import still_solving
 
 # Verdicts (same names as node_runner so graph_loader routes identically).
 VERDICT_DONE = "done"
@@ -57,9 +61,10 @@ EmitFn = Optional[Callable[[str, dict[str, Any]], None]]
 # Each entry:
 #   check_type → (module_key, tool_fn_name, default_predicate_fn)
 #
-# default_predicate_fn(result_dict) → bool
+# default_predicate_fn(result_dict) → bool | None
 #   Called when no end_condition is supplied.  Must be conservative (fail-closed):
-#   if the result dict lacks the expected key, return False.
+#   if the result dict lacks the expected key, return False.  None: the solve ran, but
+#   nothing states what it must meet, so there is no verdict and no point in a redesign.
 # ---------------------------------------------------------------------------
 
 def _check_interference_default(r: dict) -> bool:
@@ -100,7 +105,7 @@ def _check_budget_default(r: dict) -> bool:
     """
     return bool(r.get("ok", False))
 
-def _check_vibration_default(r: dict) -> bool:
+def _check_vibration_default(r: dict) -> Optional[bool]:
     """Pass when ok=True AND the tool's own spec verdict passed.
 
     run_fea_frequency_response returns verdict=None when the node supplied no
@@ -110,6 +115,8 @@ def _check_vibration_default(r: dict) -> bool:
     if not r.get("ok", False):
         return False
     verdict = r.get("verdict")
+    if verdict is None:
+        return None
     if not isinstance(verdict, dict):
         return False
     return bool(verdict.get("passed", False))
@@ -126,11 +133,9 @@ def _check_fatigue_default(r: dict) -> bool:
         return False
     return r.get("regime") == "infinite" and "inner_corner" not in r
 
-def _check_thermal_default(r: dict) -> bool:
-    """Pass when the thermal solve ran and returned a mid-plane temperature."""
-    if not r.get("ok", False) or r.get("skipped"):
-        return False
-    return r.get("mid_plane_T_c") is not None
+def _check_thermal_default(r: dict) -> Optional[bool]:
+    """A temperature is neither good nor bad until the node states its limit."""
+    return None if r.get("ok") is True and not r.get("skipped") else False
 
 def _check_buckling_default(r: dict) -> bool:
     """Pass when the buckling solve ran and the lowest load factor ≥ 1.0
@@ -146,7 +151,8 @@ def _check_buckling_default(r: dict) -> bool:
             and math.isfinite(factor) and factor >= 1.0)
 
 def _check_contact_default(r: dict) -> bool:
-    """Pass when a real contact solve converged with load actually crossing an interface.
+    """Pass when a real contact solve converged with load actually crossing an interface,
+    nothing yields, and every bolt and weld in it holds.
 
     run_fea_contact solves unilateral contact on the document's own bodies now, so the
     gate is the contact block itself: the active set settled and at least one pair is
@@ -158,7 +164,14 @@ def _check_contact_default(r: dict) -> bool:
     if not isinstance(contact, dict) or not contact.get("converged"):
         return False
     active = contact.get("active_pairs")
-    return isinstance(active, int) and active > 0
+    if not (isinstance(active, int) and active > 0) and not r.get("welds"):
+        return False
+    # "draft" (linear elements) judges nothing, so only a real verdict counts.
+    if any(r[joint].get("verdict") not in ("pass", "marginal")
+           for joint in ("bolts", "welds") if r.get(joint)):
+        return False
+    fos = (r.get("summary") or {}).get("min_fos")  # null: the result has no safety factor
+    return isinstance(fos, (int, float)) and not isinstance(fos, bool) and fos >= 1.0
 
 
 def _check_reveng_deviation_default(r: dict) -> bool:
@@ -296,6 +309,24 @@ def _eval_predicate(
 # Build tool kwargs from node inputs
 # ---------------------------------------------------------------------------
 
+_SOLVES = ("fatigue", "thermal", "buckling", "contact", "vibration")
+_LIMIT_HINT = {
+    "thermal": "Give it in end_condition, for example \"result['summary']['max_temp_c'] <= 80\".",
+    "vibration": "Give it in the input vibration_spec, for example {\"max_grms\": 5}.",
+}
+
+
+def _finished(result: dict) -> dict:
+    """The result itself, once a solve that outlasted the tool call has ended."""
+    while job := still_solving(result):
+        waited = json.loads(_get_fn("cad", "wait_job")(job_id=job, timeout_s=900))
+        if (waited.get("progress") or {}).get("stalled"):
+            return {"ok": False, "job_id": job, "error": f"the solver of job {job} makes no progress"}
+        if not waited.get("still_running"):
+            return json.loads(_get_fn("cad", "sim_results")(job_id=job))
+    return result
+
+
 def _build_tool_kwargs(check_type: str, node_inputs: dict[str, Any]) -> dict[str, Any]:
     """Extract the correct keyword arguments for each tool from node inputs."""
     if check_type == "interference":
@@ -324,23 +355,12 @@ def _build_tool_kwargs(check_type: str, node_inputs: dict[str, Any]) -> dict[str
         if "doc_path" in node_inputs:
             kwargs["doc_path"] = node_inputs["doc_path"]
         return kwargs
-    # Advanced FEA verify nodes — pass through the tool's own kwargs.
-    if check_type == "fatigue":
-        return {k: node_inputs[k] for k in (
-            "fixtures", "loads", "material", "load_type", "load_ratio", "surface",
-            "reliability_pct", "temperature_c", "theory", "mesh_fineness", "doc_id")
-            if k in node_inputs}
-    if check_type == "thermal":
-        return {k: node_inputs[k] for k in (
-            "hot_faces", "cold_faces", "material", "conductivity_w_mk", "doc_id")
-            if k in node_inputs}
-    if check_type == "buckling":
-        return {k: node_inputs[k] for k in (
-            "fixtures", "load", "material", "n_modes", "size_mm", "vtu_path", "doc_id")
-            if k in node_inputs}
-    if check_type == "contact":
-        return {k: node_inputs[k] for k in (
-            "pressure_mpa", "material", "doc_id") if k in node_inputs}
+    if check_type in _SOLVES:
+        # Every argument the tool takes: one left out here would be ignored without a word.
+        # The runner waits for the result, so a node cannot ask for a background job.
+        module_key, fn_name, _ = DISPATCH_TABLE[check_type]
+        accepted = inspect.signature(_get_fn(module_key, fn_name)).parameters
+        return {k: v for k, v in node_inputs.items() if k in accepted and k != "background"}
     if check_type == "reveng_deviation":
         return {k: node_inputs[k] for k in (
             "session_id", "ref_path", "brep_doc_id", "n_samples") if k in node_inputs}
@@ -496,6 +516,8 @@ def run(
                  {"node_id": node_id, "error": output_state["summary"]})
         return verdict, output_state
 
+    result_dict = _finished(result_dict)
+
     # -- Check tool-level ok --------------------------------------------------
     if not result_dict.get("ok", True):
         # Tool reported its own error (e.g. solver_unavailable, doc not found).
@@ -535,6 +557,19 @@ def run(
             return verdict, output_state
     else:
         passed = default_pred(result_dict)
+        if passed is None:
+            verdict = VERDICT_ESCALATE
+            output_state = _make_output(
+                verdict, node_inputs, retry_remaining, check_type,
+                result=result_dict, passed=False,
+                reason="no_criterion",
+                summary=(f"Verify node {node_name!r}: the {check_type} solve ran, but the node "
+                         f"states no limit, so there is no verdict. {_LIMIT_HINT[check_type]}"),
+                elapsed_ms=(time.monotonic() - t0) * 1000.0,
+            )
+            _emit_ev(emit, "dag.node.failed",
+                     {"node_id": node_id, "error": output_state["summary"]})
+            return verdict, output_state
 
     elapsed_ms = (time.monotonic() - t0) * 1000.0
 
@@ -639,7 +674,7 @@ def _run_requirement_verify(
       doc_id      — (optional) geometry doc the verifiers run against
 
     Fail-closed: any exception / missing req → ESCALATE.
-    At least one verify_by verifier must pass (score >= 0.5) to flip to verified.
+    Every verify_by verifier the battery supports must pass (score >= 0.5) to flip to verified.
     VALID_VERIFIERS not in battery.CHECKS are skipped (v1 limitation, not a failure).
     """
     from services.verify.battery import CHECKS as _BATTERY_CHECKS
@@ -705,9 +740,8 @@ def _run_requirement_verify(
                          f"supported by the battery (v1 limitation). "
                          f"Unsupported: {unsupported}")
 
-    # Run verifiers — at least one must pass
+    # Run verifiers — every one must pass: a failed or crashed one is not outvoted
     verifier_results: list[dict[str, Any]] = []
-    any_passed = False
     elapsed_ms = 0.0
 
     for vr_entry in supported:
@@ -770,9 +804,9 @@ def _run_requirement_verify(
             "findings": findings,
             "source": "battery",
         })
-        if passed_this:
-            any_passed = True
 
+    ran = [r for r in verifier_results if not r.get("skipped")]
+    all_passed = bool(ran) and all(r["passed"] for r in ran)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
 
     # Build evidence list for writeback
@@ -797,7 +831,7 @@ def _run_requirement_verify(
         try:
             _record_req_result(
                 req_id=req_id,
-                passed=any_passed,
+                passed=all_passed,
                 evidence=evidence_list,
                 req_path=req_path,
                 req_doc_id=req_doc_id,
@@ -806,18 +840,18 @@ def _run_requirement_verify(
             return _escalate(
                 "req_writeback_error",
                 f"Verify node {node_name!r}: verifier(s) ran for {req_id!r} "
-                f"(passed={any_passed}) but the requirements-doc writeback failed: {exc}",
+                f"(passed={all_passed}) but the requirements-doc writeback failed: {exc}",
             )
 
     result_summary = {
         "req_id": req_id,
         "verifiers_run": verifier_results,
         "unsupported": unsupported,
-        "any_passed": any_passed,
+        "all_passed": all_passed,
         "evidence_count": len(evidence_list),
     }
 
-    if any_passed:
+    if all_passed:
         verdict = VERDICT_DONE
         summary = (
             f"Verify node {node_name!r}: requirement {req_id!r} VERIFIED "
@@ -835,7 +869,7 @@ def _run_requirement_verify(
         verdict = VERDICT_ESCALATE if new_budget == 0 else VERDICT_RETRY
         summary = (
             f"Verify node {node_name!r}: requirement {req_id!r} FAILED "
-            f"({len(verifier_results)} verifier(s) run, none passed) "
+            f"({len(verifier_results)} verifier(s) run, {sum(not r["passed"] for r in ran)} not passed) "
             + ("escalating (budget exhausted)" if verdict == VERDICT_ESCALATE
                else f"retrying (budget remaining: {new_budget})")
             + f" in {elapsed_ms / 1000:.1f}s."

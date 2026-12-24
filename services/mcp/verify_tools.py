@@ -36,8 +36,11 @@ def register_verify_tools(mcp: FastMCP) -> None:
 
         Returns stable scores/findings plus coverage and limitations. A PASS covers ONLY
         checks named in scores. Names in skipped did not run and are not passes; names in
-        informational (measure_part, measure_between, query_geometry) completed a reading
-        that has no pass criterion, so they are neither. In particular,
+        informational (measure_part, measure_between, query_geometry, run_fea_modal,
+        run_cfd_flow, run_cfd_accurate) completed a reading that has no pass criterion, so
+        they are neither. A simulation that outlasts the call is skipped with reason
+        still_solving and its job_id, and the verdict is then "still_solving" unless another
+        check failed: wait_job, then read sim_results. In particular,
         a battery on a 3D part does not verify a separate drawing, assembly interfaces/fits,
         load capacity, material intent, tolerances, or manufacturability; invoke those domain
         tools/documents separately before claiming the delivered design is verified.
@@ -90,6 +93,8 @@ def register_verify_tools(mcp: FastMCP) -> None:
             skipped = result.get("skipped") or []
             result["verdict"] = (
                 "fail" if any(float(score) < 1.0 for score in scores.values())
+                else "still_solving" if any(f.get("reason") == "still_solving"
+                                            for f in result.get("findings") or [])
                 else "pass" if scores else "no_checks_ran"
             )
             result["coverage"] = {

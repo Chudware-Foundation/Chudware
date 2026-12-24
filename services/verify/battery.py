@@ -729,9 +729,10 @@ CHECKS: dict[str, tuple[str, str, str, str, str]] = {
     "review_drawing":            ("cad",  "review_drawing",            "seconds",   "any",   "binary"),
     # --- simulation
     "run_fea_static":            ("cad",  "run_fea_static",            "minutes",   "any",   "scalar"),
-    "run_fea_modal":             ("cad",  "run_fea_modal",             "minutes",   "any",   "scalar"),
-    "run_cfd_flow":              ("cad",  "run_cfd_flow",              "minutes",   "any",   "scalar"),
-    "run_cfd_accurate":          ("cad",  "run_cfd_accurate",          "minutes",   "posix", "scalar"),
+    # Frequencies and drag have no limit of their own, so finishing the run proves nothing.
+    "run_fea_modal":             ("cad",  "run_fea_modal",             "minutes",   "any",   "info"),
+    "run_cfd_flow":              ("cad",  "run_cfd_flow",              "minutes",   "any",   "info"),
+    "run_cfd_accurate":          ("cad",  "run_cfd_accurate",          "minutes",   "posix", "info"),
     # --- recon
     "compare_parts":             ("recon","compare_parts",             "seconds",   "any",   "scalar"),
     # --- ecad
@@ -1384,7 +1385,18 @@ def _info_readout(check_name: str, r: dict) -> dict:
         return {key: r[key] for key in ("distance", "summary") if key in r}
     if check_name == "query_geometry":
         return {key: r[key] for key in ("matches", "summary") if key in r}
+    if check_name in ("run_fea_modal", "run_cfd_flow", "run_cfd_accurate"):
+        return {key: r[key] for key in ("freqs_hz", "cd", "drag_n", "converged", "warnings")
+                if key in r}
     return {}
+
+
+def still_solving(r: Any) -> str:
+    """The job number of a solve that outlasted the call, or "". Such a reply says ok:true
+    and holds no result yet, so nobody may read a verdict from it."""
+    if isinstance(r, dict) and r.get("status") == "running" and r.get("job_id"):
+        return str(r["job_id"])
+    return ""
 
 
 def _extract_score(check_name: str, reward_shape: str,
@@ -1401,6 +1413,8 @@ def _extract_score(check_name: str, reward_shape: str,
             raise ValueError("check result is not a JSON object")
     except Exception:
         return 0.0, [{"check": check_name, "error": "parse_error", "raw": str(result_json)[:200]}]
+    if job := still_solving(r):
+        return 0.0, [{"check": check_name, "ok": False, "detail": f"job {job} is still solving"}]
 
     findings: list[dict] = []
     if check_name == "check_sketch":
@@ -1741,6 +1755,21 @@ def verify(doc_id: Optional[str], checks: list[str], **kwargs) -> dict:
                 "detail": parsed_early.get("skip_reason")
                 or parsed_early.get("summary")
                 or "skipped",
+            })
+            continue
+
+        if job := still_solving(parsed_early):
+            skipped.append(name)
+            findings.append({
+                "check": name,
+                "ok": True,
+                "skipped": True,
+                "not_evaluated": True,
+                "reason": "still_solving",
+                "job_id": job,
+                "detail": f"Not evaluated: the solve is still running as job {job}. This is "
+                          f"not a pass. Wait with wait_job('{job}'), then read "
+                          f"sim_results('{job}').",
             })
             continue
 

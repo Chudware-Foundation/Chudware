@@ -164,6 +164,22 @@ class TestReqVerifyWiring:
         ev = req["trace"]["evidence"][0]
         assert ev.get("source") == "battery"
 
+    def test_one_passing_check_does_not_outvote_a_failing_one(self, req_file):
+        from services.dag.verify import run as dag_run
+
+        _build_req_doc(req_file)
+        data = json.loads(Path(req_file).read_text())
+        data["requirements"][0]["verify_by"] = [{"verifier": "run_fea_static"}, {"verifier": "check_interference"}]
+        Path(req_file).write_text(json.dumps(data))
+        replies = iter([json.dumps({"ok": True, "min_fos": 2.5}), json.dumps({"ok": True, "clear": False})])
+
+        verdict, output = dag_run(_make_node(), _make_context("R1", req_file), tool_fn_override=lambda **_: next(replies))
+
+        assert verdict == "retry", output["summary"]
+        requirement = json.loads(Path(req_file).read_text())["requirements"][0]
+        assert requirement["status"] == "failed"
+        assert [e["passed"] for e in requirement["trace"]["evidence"]] == [True, False]
+
     def test_req_report_shows_battery_evidence_distinct(self, req_file):
         """req_report must distinguish battery evidence from hand-entered."""
         from services.dag.verify import run as dag_run
