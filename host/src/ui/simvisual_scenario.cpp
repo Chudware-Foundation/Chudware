@@ -795,6 +795,7 @@ State::Step flowPictures(AppState& st, int step) {
 // ---- parts that touch ----
 
 constexpr double kWeldLeg = 5.0;  // mm
+constexpr double kFriction = 0.3, kSidePush = 60.0;  // N, on the resting block of the second study
 
 // The two blocks stand on the plate at z = 6, 24 x 20 mm each, and touch nothing else: Body2 at
 // y = 15, glued in the first study and resting in the second; Body3 at y = -15, resting in the first
@@ -832,6 +833,20 @@ State::Step contactPictures(AppState& st, int step) {
                 press["ok"] = std::fabs(pair.value("contact_force_n", 0.0) - load) < 0.01 * load &&
                               pair.value("contact_area_mm2", 1e9) < 24.0 * 20.0 * 1.001;
         record("press", press, "the resting block does not press with the load on it");
+
+        if (welded) {
+            // Friction carries the side push, and could carry 0.3 x 400 N.
+            json grip = {{"ok", false}, {"side_push_n", kSidePush}, {"slip_safety", kFriction * load / kSidePush}};
+            for (const auto& pair : press["pairs"]) {
+                if (pair.value("bodies", json()) != json::array({0, 1})) continue;
+                const json f = grip["friction"] = pair.value("friction", json::object());
+                const json safety = f.value("slip_safety_factor", json());
+                grip["ok"] = std::fabs(f.value("force_n", 0.0) - kSidePush) < 0.01 * kSidePush && safety.is_number() &&
+                             std::fabs(safety.get<double>() - grip["slip_safety"].get<double>()) < 0.04 &&
+                             f.value("state", "slides") != "slides";
+            }
+            record("friction", grip, "friction does not carry the side push on the resting block");
+        }
 
         if (welded) {
             std::vector<float> lines;
@@ -1405,10 +1420,11 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, contactPictures});
-    // The same blocks in a contact study: one rests on the plate, two welds hold the other.
+    // The same blocks in a contact study: friction alone keeps one from sliding, two welds hold the other.
     s.push_back({"contact", "sim_new_contact", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
-        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 15, 21}), 0, 0, -400),
+        d["contact"]["friction"] = kFriction;
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 15, 21}), kSidePush, 0, -400),
                                   force(flat(st, {0, 0, 1}, {0, -15, 21}), 300, 0, -200)});
         d["welds"] = json::array();
         for (const int y : {-25, -5})

@@ -72,19 +72,24 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
     const float numberW = ImGui::CalcTextSize(std::to_string(rows.size()).c_str()).x + gap;
     const float room = ImGui::GetContentRegionAvail().x - numberW - button;
-    const auto cellWidth = [&](std::size_t n) {
+    struct Cell { float x, width; };
+    const auto cellAt = [&](std::size_t n, std::size_t c) {
         const float k = static_cast<float>(std::max<std::size_t>(n, 1));
-        return std::max(room / k - gap, button);
+        float width = std::max(room / k - gap, button), last = width;
+        if (s.valueLast && !s.choices.empty() && n > 1) {  // names need the room more than a short number
+            last = std::min(width, ImGui::CalcTextSize("0.0000").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+            width += (width - last) / (k - 1.0f);
+        }
+        return Cell{static_cast<float>(c) * (width + gap), c + 1 == n ? last : width};
     };
     const ImVec2 left = ImGui::GetCursorScreenPos();
     if (!rows.empty() && !captions.empty()) {
-        const float cell = cellWidth(captions.size());
         for (std::size_t c = 0; c < captions.size(); ++c) {
+            const Cell cell = cellAt(captions.size(), c);
             if (c) ImGui::SameLine(0.0f, 0.0f);
-            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + static_cast<float>(c) * (cell + gap),
-                                             ImGui::GetCursorScreenPos().y));
+            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + cell.x, ImGui::GetCursorScreenPos().y));
             ImGui::BeginGroup();
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cell);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cell.width);
             kit::dimText(captions[c].c_str());
             ImGui::PopTextWrapPos();
             ImGui::EndGroup();
@@ -98,21 +103,20 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
         ImGui::AlignTextToFramePadding();
         kit::dimText(std::to_string(row + 1).c_str());
         const std::size_t n = rows[r].is_array() ? rows[r].size() : 0;
-        const float cell = cellWidth(n);
         for (std::size_t c = 0; c < n; ++c) {
+            const Cell cell = cellAt(n, c);
             ImGui::SameLine(0.0f, 0.0f);
-            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + static_cast<float>(c) * (cell + gap),
-                                             ImGui::GetCursorScreenPos().y));
+            ImGui::SetCursorScreenPos(ImVec2(left.x + numberW + cell.x, ImGui::GetCursorScreenPos().y));
             ImGui::PushID(static_cast<int>(c));
             const char* tip = c < s.columns.size() ? s.columns[c].c_str() : nullptr;
-            if (!s.choices.empty()) {
+            if (!s.choices.empty() && !(s.valueLast && c + 1 == n)) {
                 const auto now = std::find_if(s.choices.begin(), s.choices.end(),
                                               [&](const Choice& x) { return x.value == rows[r][c]; });
                 int sel = static_cast<int>(now - s.choices.begin());
                 std::vector<const char*> items = labels;
                 const std::string unlisted = now == s.choices.end() ? valueText(rows[r][c]) : std::string();
                 if (now == s.choices.end()) items.push_back(unlisted.c_str());
-                if (kit::enumCombo("cell", &sel, items.data(), static_cast<int>(items.size()), cell) &&
+                if (kit::enumCombo("cell", &sel, items.data(), static_cast<int>(items.size()), cell.width) &&
                     sel < static_cast<int>(s.choices.size())) {
                     rows[r][c] = s.choices[static_cast<std::size_t>(sel)].value;
                     changed = true;
@@ -120,7 +124,7 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
             } else {
                 const ImGuiID gid = ImGui::GetID("##cell");
                 double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
-                if (kit::numberInput("##cell", &v, cell, tip)) {
+                if (kit::numberInput("##cell", &v, cell.width, tip)) {
                     rows[r][c] = v;
                     changed = true;
                 }
@@ -142,6 +146,11 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
     if (add) {
         json row = json::array();
         for (std::size_t c = 0; c < cells; ++c) {
+            if (s.valueLast && c + 1 == cells) {
+                row.push_back(!rows.empty() && rows.back().is_array() && rows.back().size() == cells
+                                  ? rows.back()[c] : s.fallback);
+                continue;
+            }
             if (!s.choices.empty()) {  // two different entries to start with
                 row.push_back(s.choices[std::min(c, s.choices.size() - 1)].value);
                 continue;

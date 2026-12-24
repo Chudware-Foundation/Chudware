@@ -288,6 +288,21 @@ inline bool finiteNumber(const nlohmann::json &j, const char *key, double &out) 
   return std::isfinite(out);
 }
 
+// Whether the study's own friction coefficients make its contact faces stick and slide.
+inline bool solvesFriction(const nlohmann::json &study) {
+  const auto contact = study.find("contact");
+  if (contact == study.end() || !contact->is_object())
+    return false;
+  double all = 0.0;
+  if (finiteNumber(*contact, "friction", all) && all > 0.0)
+    return true;
+  const auto pairs = contact->find("friction_pairs");
+  return pairs != contact->end() && pairs->is_array() &&
+         std::any_of(pairs->begin(), pairs->end(), [](const nlohmann::json &row) {
+           return row.is_array() && row.size() == 3 && row[2].is_number() && row[2] > 0.0;
+         });
+}
+
 // Group digits so six- and seven-figure counts read at a glance in a narrow pane.
 inline std::string groupedCount(uint64_t n) {
   const std::string d = std::to_string(n);

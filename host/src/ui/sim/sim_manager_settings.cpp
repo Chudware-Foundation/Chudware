@@ -97,9 +97,10 @@ std::string bodyName(const std::vector<form::Choice> &bodies, const std::string 
   return "Body " + number;
 }
 
-// `study`: a Contact study, where contact is always on and its own page has the largest gap.
-void addContact(const json &record, const std::vector<form::Choice> &bodies, bool study,
+// In a Contact study contact is always on and its own page has the largest gap.
+void addContact(const json &record, const std::vector<form::Choice> &bodies, StudyType type,
                 std::vector<Setting> &out) {
+  const bool study = type == StudyType::Contact;
   const char *group = "Contact between bodies";
   if (!study)
     out.push_back(form::toggle("/contact/enabled", "Let bodies press on each other",
@@ -111,6 +112,18 @@ void addContact(const json &record, const std::vector<form::Choice> &bodies, boo
       out.push_back(form::number("/contact/max_gap_mm", "Largest gap", "mm")
                         .in(group).range(1e-6, 1e4).usually(0.5)
                         .tip("Faces further apart than this are not checked for contact."));
+    if (type != StudyType::Fatigue) { // the solver takes friction for a load applied once
+      out.push_back(form::number("/contact/friction", "Friction coefficient")
+                        .in(group).range(0.0, 2.0).empty("No friction")
+                        .tip("How strongly touching faces resist sliding: about 0.15 for dry "
+                             "machined steel, 0.1 when oiled. Without it they slide freely."));
+      Setting single = form::table("/contact/friction_pairs", "Friction of single pairs",
+                                   {"First body", "Second body", "Friction"});
+      single.wholeNumbers = single.valueLast = true;
+      single.choices = bodies;
+      out.push_back(single.in(group).range(0.0, 2.0).usually(0.15).empty("None")
+                        .tip("Pairs of bodies with a friction coefficient of their own."));
+    }
     out.push_back(form::number("/contact/interface_size_mm", "Element size at contact", "mm")
                       .in(group).range(1e-4, 1e4).empty("Same as the part")
                       .tip("Refines the mesh only where bodies meet."));
@@ -206,7 +219,7 @@ std::vector<Setting> studySettings(const Study &s, const json &record,
   std::vector<Setting> out;
   const bool solid = s.type != T::Motion && s.type != T::Topology && !isFlowFamily(s.type);
   if (s.type == T::Static || s.type == T::Fatigue || s.type == T::Contact)
-    addContact(record, bodies, s.type == T::Contact, out);
+    addContact(record, bodies, s.type, out);
   if (s.type == T::ThermalFea)
     addThermal(s, record, out);
   if (s.type == T::FreqResponse)

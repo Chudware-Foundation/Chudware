@@ -398,7 +398,9 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
         kit::FieldOpts().withUnit(lenU).withScale(u.lenFromMm).withRange(0.001, 100.0).withTip(
             "Faces up to this far apart can touch under load. It must be a little more than the "
             "real clearance."));
-    if (!s.bolts.empty())
+    if (solvesFriction(studyToJson(s)))
+      kit::fieldReadout("friction", "Friction", "Under Advanced parameters");
+    else if (!s.bolts.empty())
       changed |= kit::fieldNumber(
           "friction", "Friction", &s.boltFriction,
           kit::FieldOpts().withRange(0.01, 1.0).withTip(
@@ -550,8 +552,11 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   if (s.advResult.is_object() && s.advResult.contains("contact") &&
       s.advResult["contact"].is_object()) {
     const json pairs = rowsOf(s.advResult["contact"], "pairs");
+    const bool friction = std::any_of(pairs.begin(), pairs.end(),
+                                      [](const json &p) { return p.contains("friction"); });
     if (!pairs.empty() && kit::cardBegin("contact_results", "Between the parts", "study_contact"))
-      table("pairs", pairs, "contact_force_n", {"Pressed with", "Touching area"}, "Parts",
+      table("pairs", pairs, "contact_force_n",
+            {"Pressed with", friction ? "Slip safety" : "Touching area"}, "Parts",
             [&](const json &p, kit::MetricRow &row, std::string &tip) {
               const json bodies = rowsOf(p, "bodies");
               row.metric = bodies.size() == 2 && bodies[0].is_number_integer() &&
@@ -559,11 +564,29 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                                ? std::to_string(bodies[0].get<int>() + 1) + " and " +
                                      std::to_string(bodies[1].get<int>() + 1)
                                : "Pair";
-              row.values = {{force(numberOf(p, "contact_force_n", 0.0))},
-                            {kit::fmtQuantity(numberOf(p, "contact_area_mm2", 0.0) * u.lenFromMm *
-                                                  u.lenFromMm,
-                                              u.us ? "in\xc2\xb2" : "mm\xc2\xb2")}};
-              tip = "Average pressure " +
+              const std::string area = kit::fmtQuantity(
+                  numberOf(p, "contact_area_mm2", 0.0) * u.lenFromMm * u.lenFromMm,
+                  u.us ? "in\xc2\xb2" : "mm\xc2\xb2");
+              row.values = {{force(numberOf(p, "contact_force_n", 0.0))}, {area}};
+              const json f = p.value("friction", json::object());
+              const std::string state = textOf(f, "state", "open");
+              if (friction && state == "open") {
+                row.values[1] = {"Not touching"};
+              } else if (friction) {
+                double slip = 0.0, used = 0.0;
+                const bool haveSlip = finiteNumber(f, "slip_safety_factor", slip);
+                row.values[1] = {haveSlip                                 ? kit::fmtValue(slip, 3)
+                                 : numberOf(f, "coefficient", 0.0) <= 0.0 ? "No friction"
+                                 : finiteNumber(f, "used", used)          ? "No side load"
+                                                                          : "Held by shape",
+                                 haveSlip && slip <= 1.0  ? kit::Tone::Err
+                                 : haveSlip && slip < 1.5 ? kit::Tone::Warn
+                                                          : kit::Tone::Neutral};
+                tip = "Touching area " + area + ", which " + state + ". Friction holds " +
+                      force(numberOf(f, "force_n", 0.0)) + " sideways and can hold " +
+                      force(numberOf(f, "limit_n", 0.0)) + ". ";
+              }
+              tip += "Average pressure " +
                     kit::fmtQuantity(numberOf(p, "mean_contact_pressure_mpa", 0.0) *
                                          u.pressFromMpa,
                                      kit::unitText(u.press)) +

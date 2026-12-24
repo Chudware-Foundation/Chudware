@@ -1131,7 +1131,8 @@ void SimManager::finishStaticModalPrep(
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
     if (isStaticFamily(prep->type) || prep->type == StudyType::Fatigue) {
-      copyNativeKeys(study, record, {"bolt_friction"});
+      if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
+        copyNativeKeys(study, record, {"bolt_friction"});
       for (const char *key : {"bolts", "welds"})
         if ((key[0] == 'b' || isStaticFamily(prep->type)) && record.contains(key) &&
             record[key].is_array() && !record[key].empty())

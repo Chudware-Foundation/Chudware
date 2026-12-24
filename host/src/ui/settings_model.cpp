@@ -529,14 +529,17 @@ bool checkValue(const Setting& s, const json& record, json& value, std::string& 
                 error = "Fill in every column.";
                 return false;
             }
-            for (json& v : row) {
+            for (std::size_t c = 0; c < row.size(); ++c) {
+                json& v = row[c];
+                const bool isValue = s.valueLast && c + 1 == row.size();
                 if (!finite(v)) { error = "Enter a number in every column."; return false; }
-                if (s.wholeNumbers) {
-                    if (v.get<double>() != std::floor(v.get<double>())) {
-                        error = "Enter whole numbers.";
+                if (s.wholeNumbers && !isValue) {
+                    if (v.get<double>() != std::floor(v.get<double>()) || (s.valueLast && v.get<double>() < 1.0)) {
+                        error = s.valueLast ? "Enter whole numbers from 1." : "Enter whole numbers.";
                         return false;
                     }
                     v = v.get<long long>();
+                    if (s.valueLast) continue;
                 }
                 if (!inRange(s, v.get<double>(), error)) return false;
             }

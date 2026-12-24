@@ -59,6 +59,8 @@ struct Setting {
     std::vector<Choice> choices;       // Choice; Table: a menu in every cell instead of a number
     std::vector<std::string> columns;  // Table: "Frequency (Hz)"
     bool wholeNumbers = false;         // Table: body numbers and other counts
+    bool valueLast = false;            // Table: `choices`, whole numbers from 1 and the like are
+                                       // for the first columns; the last is a number in the range
     std::string entryName;  // List: what one entry is called ("Nozzle")
     json newEntry;          // List: what an added entry starts as
     json seed;              // a missing parent block starts as this before the value is set

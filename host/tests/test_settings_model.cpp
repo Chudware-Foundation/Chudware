@@ -213,6 +213,20 @@ void validation() {
     v = json::array({json::array({1.0})});
     CHECK(!checkValue(pairs, record, v, error));
 
+    const Setting friction = [] {  // two bodies, then a value of its own
+        Setting s = table("/contact/friction_pairs", "Friction", {"Body", "Body", "Friction"}).range(0.0, 2.0);
+        s.wholeNumbers = s.valueLast = true;
+        return s;
+    }();
+    v = json::array({json::array({1.0, 7.0, 0.15})});
+    CHECK(checkValue(friction, record, v, error) && v == json::array({json::array({1, 7, 0.15})}) &&
+          v[0][1].is_number_integer());
+    for (const json& bad : {json::array({1.0, 2.5, 0.1}), json::array({0.0, 2.0, 0.1}),
+                            json::array({1.0, 2.0, 2.5}), json::array({1.0, 2.0, -0.1})}) {
+        v = json::array({bad});
+        CHECK(!checkValue(friction, record, v, error));
+    }
+
     const Setting mode = choice("/interfaces/default", "Touching bodies",
                                 {{json(), "Automatic"}, {"free", "Free"}});
     v = "glued";

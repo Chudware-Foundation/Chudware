@@ -605,7 +605,8 @@ static void saBuildSteps(SimAuditShot& A) {
     const nlohmann::json ownMaterial = {{"name", "Test steel"}, {"E_mpa", 210000.0}, {"nu", 0.3},
         {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}, {"plasticity", {{"enabled", true}}}};
     filled("static_filled_parameters", kSaTabStatic, "sim_parameters",
-           {{"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}},
+           {{"contact", {{"enabled", true}, {"max_gap_mm", 0.2}, {"friction", 0.15},
+                         {"friction_pairs", nlohmann::json::array({nlohmann::json::array({1, 2, 0.3})})}}},
             {"metadata", {{"owner", "agent"}, {"probe_depth_mm", 4.5}, {"checked", true}}}});
     filled("static_filled_material", kSaTabStatic, "sim_material", {{"material", ownMaterial}});
 
