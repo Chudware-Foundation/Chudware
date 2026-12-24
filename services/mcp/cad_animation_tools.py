@@ -5,7 +5,7 @@ the artifact a design review, a poster session or a launch page actually plays. 
 is the one animation implementation:
 
   turntable  360 degree orbit of a document               (read-only)
-  explode    components translate outward from the assembly centroid, ramp 0 -> factor
+  explode    the engine's exploded view, step by step
   motion     one mate driven through simulate_motion's own solved trajectory
   fea        a solved .vtu: von Mises + displacement warp ramp over the undeformed outline
 
@@ -551,6 +551,11 @@ def _apply_poses(doc_id: str, poses: dict) -> None:
         raise ValueError(f"Animation component pose failed: {result.get('error') or result}")
 
 
+def _path_offset(legs: list, done: float) -> list:
+    """Where a component is after `done` steps of its [(step, vector)] way out."""
+    return [sum(v[i] * min(max(done - stage, 0.0), 1.0) for stage, v in legs) for i in range(3)]
+
+
 def _mat_mul(a: list, b: list) -> list:
     """Row-major 4x4 product a@b."""
     out = [0.0] * 16
@@ -983,12 +988,15 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
         kind:
           "turntable" — a full 360 degree orbit of the document at the requested elevation.
                         Read-only: renders a detached clone if display_quality is supplied.
-          "explode"   — every non-grounded component translates radially outward from the
-                        assembly centroid, ramping 0 -> `factor` x the component's own
-                        distance from that centroid. Needs an ASSEMBLY (components); the
-                        poses are applied to a detached clone of the current revision, so
-                        your document is never touched. `components` selects component IDs
-                        or unambiguous names; unknown components are refused.
+          "explode"   — the assembly comes apart step by step, as in the app: the steps
+                        saved in it (asm_explode_step), else the automatic plan, in which
+                        no part passes through another. `factor` scales the room left
+                        between the parts. Needs an ASSEMBLY (components); the poses are
+                        applied to a detached clone of the current revision, so your
+                        document is never touched. `components` moves only these component
+                        IDs or unambiguous names (the others hold still, so they may be in
+                        the way); unknown components are refused. The caption lists parts
+                        that stayed in place because they have no clear way out.
                         `reverse=True` plays the same move as an ASSEMBLE.
           "motion"    — a SOLVED trajectory, filmed one frame per sample: the engine's own
                         poses, never a second interpolation. Each sample is held on screen
@@ -1221,18 +1229,14 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                             "no components to move — build it with new_assembly + "
                             "asm_add_component (or animate kind='turntable').")
                     bodies = _world_bodies(clone)
-                    centre, diag = _scene_bbox(bodies)
+                    _centre, diag = _scene_bbox(bodies)
                     base = {c["id"]: list(c.get("transform")
                                           or _translation((0, 0, 0))) for c in comps}
-                    body_centre: dict = {}
-                    for b in bodies:
-                        cid = b.get("component")
-                        if cid in base and cid not in body_centre:
-                            body_centre[cid] = _bbox_centre(b.get("bbox") or {})
+                    want = set(base)
                     if components is not None:
-                        requested = require_list(components, "components", "component IDs or names")
                         want = set()
-                        for token in requested:
+                        for token in require_list(components, "components",
+                                                  "component IDs or names"):
                             matches = [c["id"] for c in comps if c["id"] == token]
                             if not matches:
                                 matches = [c["id"] for c in comps if c.get("name") == token]
@@ -1241,37 +1245,39 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                                     f"render_animation(kind='explode'): component {token!r} "
                                     + ("is ambiguous." if matches else "is not in the assembly."))
                             want.add(matches[0])
-                    else:
-                        want = {c["id"] for c in comps if not c.get("fixed")}
-                        if not want:
-                            want = {c["id"] for c in comps[1:]}
-                    offsets: dict = {}
-                    for cid in sorted(want):
-                        bc = body_centre.get(cid)
-                        if bc is None:
-                            raise ValueError(f"render_animation(kind='explode'): component "
-                                             f"{cid!r} has no world body to move.")
-                        vec = [bc[i] - centre[i] for i in range(3)]
-                        n = math.sqrt(sum(v * v for v in vec))
-                        if n < 1e-9:
-                            continue
-                        offsets[cid] = [v * float(factor) for v in vec]
-                    if not offsets:
+                    # The engine's own plan (or the steps saved in the document): the film shows
+                    # the same way apart as the app and render_part(exploded=True).
+                    cb.call("doc_set_explode_state", {"doc_id": clone, "active": False,
+                                                      "factor": 0.0, "spacing": float(factor)})
+                    plan = cb.call("doc_set_render_explode", {"doc_id": clone}) or {}
+                    stages = max(1, int(plan.get("stages") or 1))
+                    automatic = bool(plan.get("automatic"))
+                    scale = 1.0 if automatic else float(factor)
+                    paths = {c["component"]: [(int(leg["stage"]),
+                                               [scale * float(v) for v in leg["vector"]])
+                                              for leg in c["path"]]
+                             for c in plan.get("components") or [] if c["component"] in want}
+                    if not paths:
                         raise ValueError(
-                            "render_animation(kind='explode'): every movable component sits "
-                            "on the assembly centroid, so there is no outward direction to "
-                            "explode along. Pass `components` explicitly.")
+                            "render_animation(kind='explode'): none of the chosen components "
+                            "can leave in a straight line without hitting another one. Author "
+                            "the way out with add_features asm_explode_step.")
                     for i in range(frames):
                         t = i / (frames - 1)
-                        t = 0.5 - 0.5 * math.cos(math.pi * t)          # ease in/out
-                        if reverse:
-                            t = 1.0 - t
-                        poses_per_frame.append(
-                            {cid: _mat_mul(_translation([o * t for o in off]), base[cid])
-                             for cid, off in offsets.items()})
+                        done = (1.0 - t if reverse else t) * stages
+                        whole = min(int(done), stages - 1)
+                        part = done - whole
+                        done = whole + part * part * (3.0 - 2.0 * part)  # ease each step
+                        poses_per_frame.append({
+                            cid: _mat_mul(_translation(_path_offset(legs, done)), base[cid])
+                            for cid, legs in paths.items()})
+                    offsets = {cid: _path_offset(legs, stages) for cid, legs in paths.items()}
                     measured = {"components": len(comps), "moved": len(offsets),
-                                "factor": float(factor),
-                                "assembly_centroid_mm": [round(c, 3) for c in centre],
+                                "factor": float(factor), "steps": stages,
+                                "automatic": automatic,
+                                "collision_free": automatic and components is None,
+                                "stayed_in_place": plan.get("stuck") or [],
+                                "past_a_thread_or_snap": plan.get("tight") or [],
                                 "bbox_diag_mm": round(diag, 3),
                                 "max_offset_mm": round(max(
                                     math.sqrt(sum(v * v for v in off))
@@ -1280,7 +1286,7 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                                                for cid, off in offsets.items()},
                                 "direction": "assemble (reverse)" if reverse else "explode"}
                     foot_right = (("assemble" if reverse else "explode")
-                                  + f" x{float(factor):g} | {len(offsets)} components")
+                                  + f" | {len(offsets)} components, {stages} steps")
                     az, el = _view_angles(view)
                     dirs = [_dir_from_angles(az, el)] * frames
                 else:  # motion

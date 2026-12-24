@@ -152,7 +152,7 @@ struct AssemblyDisplay {
     long revision = -1;
     ::geom::DisplayQuality quality = ::geom::default_display_quality();
     bool exploded = false;
-    double factor = 0.0;
+    double factor = 0.0, spacing = 1.0;
     std::string path;
     json bodies;
 };
@@ -358,13 +358,15 @@ struct Session {
     std::shared_ptr<InterferenceMemo> interference_memo;  // pairs of the last checks
     bool explode_active = false;
     double explode_factor = 1.0;
+    double explode_spacing = 1.0;
     // Agent renders (doc_render_png / _view / _contact_sheet / doc_view_metrics) show the full
     // explode view while set; independent of the app's explode toggle above.
     bool render_explode = false;
-    // Automatic explode plan (factor-1 vectors) for explode_plan_source; recomputed only when
-    // the assembly result changes. Unused while the doc carries authored explode steps.
+    // Automatic explode plan for explode_plan_source; recomputed only when the assembly result
+    // or the spacing changes. Unused while the doc carries authored explode steps.
     std::weak_ptr<AssemblyResult> explode_plan_source;
-    std::map<std::string, Eigen::Vector3d> explode_plan;
+    double explode_plan_spacing = 1.0;
+    ExplodePlan explode_plan;
 
     // Display tessellation tier for THIS document's AICM meshes (geom::DisplayQuality).
     // Defaults from CHUDWARE_DISPLAY_QUALITY / Fine so headless renders and the GUI agree.
@@ -542,7 +544,7 @@ bool component_is_mated(const json& doc, const std::string& cid);
 bool component_is_fixed(const json& doc, const std::string& cid);
 json transport_carried_poses(Session& s, const json& after, const json& ops);
 void invalidate_warm_for_authored_poses(Session& s, const json& doc_after, const json& ops);
-std::map<std::string, Eigen::Vector3d> session_explode_vectors(Session& s, bool* automatic = nullptr);
+ExplodePlan session_explode_plan(Session& s, bool* automatic = nullptr);
 // Filtered views and the full display must mesh nested children at the same deflections.
 std::shared_ptr<const aicm::AicmBody> assembly_local_mesh(
     const AsmBodyOut& body, ::geom::DisplayQuality quality);

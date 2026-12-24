@@ -28,6 +28,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -42,6 +43,7 @@
 #include "mate/mate.h"
 #include "geom/aicm.h"
 #include "doc/document.h"
+#include "doc/explode_plan.h"
 
 namespace chudware::doc {
 
@@ -253,17 +255,15 @@ CompileResult compile_component_with_build_state(const std::string& path,
                                                  const NativeFileStamp& stamp,
                                                  nlohmann::json& build_state);
 
-// Per-component explode offset vector (mm) from the doc's ``explode`` steps, scaled by
-// factor (port of assembly.py::explode_offsets).
-std::map<std::string, Eigen::Vector3d> explode_offsets(const nlohmann::json& doc, double factor);
+// The document's own ``explode`` steps as a plan. Steps without a ``stage`` all run together
+// over the whole factor range, and steps on one component add up.
+ExplodePlan authored_explode_plan(const nlohmann::json& doc);
 
-// Automatic explode vectors (mm, the factor-1 offset) for an assembly without authored
-// ``explode`` steps. The largest component stays put; every other component leaves the
-// smallest bigger component its box sits in (its parent) through the cheapest exit — its
-// mate insertion axis when it has one, else a world axis cleared against the parent's
-// face boxes — and rides along with that parent. Siblings stack so exploded parts never
-// land inside each other. Components that stay put are omitted.
-std::map<std::string, Eigen::Vector3d> auto_explode_vectors(const AssemblyResult& r);
+// The automatic plan (explode_plan.h) for an assembly without authored steps. `mesh` gives
+// one component body's local-frame triangles.
+ExplodePlan auto_explode_plan(
+    const AssemblyResult& r, double spacing,
+    const std::function<std::shared_ptr<const aicm::AicmBody>(const AsmBodyOut&)>& mesh);
 
 // World-place a component body: apply the solved 16-float transform (+ optional explode
 // offset) to its local shape. Port of assembly.py::placed_world_shape.

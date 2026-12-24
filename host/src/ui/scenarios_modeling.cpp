@@ -1285,18 +1285,19 @@ bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 
 // ---------- exploded-view scenario (CHUDWARE_SHOT=explode) ----------
 // Opens $CHUDWARE_SHOT_DOC (an assembly, opened in place: point it at a scratch copy) and the
-// Exploded View form, drags the factor slider to 0.6 and releases, then eases to exploded and back
-// with the Collapse/Exploded buttons' animation path. Proves a slider drag slides parts on GPU
+// Exploded View form, drags the slider to 0.6 and releases, then eases to exploded and back with the
+// Explode/Collapse buttons' animation path. Proves a slider drag slides parts on GPU
 // body offsets with no engine round trip, that one release bakes the gesture (the baked mesh
-// replaces the offsets), and that the camera framing never moves. Captures collapsed / drag
-// preview / baked / exploded / collapsed again plus explode_report.json beside --ui-screenshot;
+// replaces the offsets), that a click on a step goes there, and that the camera framing never
+// moves. Captures collapsed / drag preview / baked / exploded / one step / collapsed again plus
+// explode_report.json beside --ui-screenshot;
 // exits non-zero on failure. CHUDWARE_SHOT=docview stops after the collapsed capture (any document,
 // parts too), with a 30-minute open allowance for large assemblies.
 struct ExplodeShot {
     bool init = false, want = false, done = false, failed = false, viewOnly = false;
     SceneShotInput input;
     bool savedCollapse = false;
-    int step = 0, settle = 0, captureWait = 0, shotNo = 0;
+    int step = 0, settle = 0, captureWait = 0, shotNo = 0, row = 0;
     double started = 0.0, stepStart = 0.0;
     std::string dir, capture, pendingShot;
     Vec3 center0;
@@ -1463,6 +1464,7 @@ void explodeTick(AppState& st) {
         if (!check("vectors", ap.explodeComponentCount() > 0,
                    {{"components", ap.explodeComponentCount()}})) return;
         E.report["components"] = ap.explodeComponentCount();
+        E.report["stages"] = ap.explodeStageCount();
         E.report["mesh_generation_before"] = r.meshGeneration();
         ap.previewExplode(0.6f);
         next(4);
@@ -1501,6 +1503,21 @@ void explodeTick(AppState& st) {
     case 8:
         if (!settled()) return;
         shoot("exploded");
+        next(12);
+        return;
+    case 12: {  // a click on a step goes there, and pointing at it lights its parts up
+        const Vec3 row = ap.explodeRowPoint();
+        if (E.input.phase == 0) E.row = ap.explodeRowStep();
+        if (!E.input.click({row.x, row.y})) return;
+        next(13);
+        return;
+    }
+    case 13:
+        if (!settled()) return;
+        if (!check("click_goes_to_step",
+                   std::fabs(ap.explodeShown() * ap.explodeStageCount() - (E.row + 1)) < 1e-3f,
+                   {{"shown", ap.explodeShown()}, {"step", E.row + 1}, {"stages", ap.explodeStageCount()}})) return;
+        shoot("one_step");
         next(9);
         return;
     case 9:

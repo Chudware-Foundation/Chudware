@@ -178,7 +178,10 @@ def test_explode_resolves_names_and_refuses_unknown_components(
         animation_tool, monkeypatch, tmp_path, components, accepted):
     path = _mock_animation_document(monkeypatch, tmp_path)
     monkeypatch.setattr(anim, "_clone_detached", lambda *_: "clone")
-    monkeypatch.setattr(anim.cb, "call", lambda *_args, **_kwargs: {})
+    plan = {"automatic": True, "stages": 1, "components": [
+        {"component": "a", "vector": [0, 0, 9], "path": [{"stage": 0, "vector": [0, 0, 9]}]}]}
+    monkeypatch.setattr(anim.cb, "call", lambda method, *_args, **_kwargs:
+                        plan if method == "doc_set_render_explode" else {})
     monkeypatch.setattr(anim, "_world_bodies", lambda _doc: [
         {"component": "a", "bbox": {"min": [0, 0, 0], "max": [2, 2, 2]}},
         {"component": "b", "bbox": {"min": [10, 0, 0], "max": [12, 2, 2]}}])
@@ -190,6 +193,13 @@ def test_explode_resolves_names_and_refuses_unknown_components(
     result = animation_tool(kind="explode", save_path=path, components=components)
     error = json.loads(result[0])["error"]
     assert ("resolved component" if accepted else "not in the assembly") in error
+
+
+def test_explode_parts_take_turns():
+    legs = [(0, [0, 0, 10]), (2, [5, 0, 0])]
+    assert anim._path_offset(legs, 0.5) == [0, 0, 5]
+    assert anim._path_offset(legs, 2.0) == [0, 0, 10]
+    assert anim._path_offset(legs, 3) == [5, 0, 10]
 
 
 @pytest.mark.parametrize("kind", ["turntable", "explode", "motion"])

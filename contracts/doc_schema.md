@@ -886,3 +886,20 @@ onto the curve with its shape held and moves only that end's parameter (`start`
 or `end`, `a0` or `a1`, `t0` or `t1`). The centre, vertex, focus, radii and
 rotation do not follow the cursor. Conic `start`, `end` and `apex` are the
 entity's own points and still move directly.
+
+## Exploded view steps (append-only, 2026-12-23)
+
+Replaces the way the automatic plan of "Automatic exploded view" is made; when it applies, and
+that it stores nothing, is unchanged. The engine now takes the assembly apart the way it could
+come apart. Parts leave one after another in straight lines, and every move is checked against
+the triangles of all other parts along its whole length, so no part passes through another at
+any position. Candidate directions are the axes of the part's round faces, the normals of its
+flat faces and the world axes. A part already off its seat travels with the part it was fitted
+to (a cover carries its screws), copies of one part leave together, and a part with no straight
+way out stays where it is. Parts that already overlap in the assembled position may slide out of
+each other, but no deeper into each other.
+
+An `explode` step may carry `stage` (integer, 0 to 9999, default 0):
+`{"component", "vector", "distance", "stage"}`. With n the highest stage plus one, a step at
+stage k runs while the explode factor goes from k/n to (k+1)/n. Steps without `stage` all share
+stage 0 and move together over the whole factor range, as before.

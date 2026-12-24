@@ -198,7 +198,9 @@ nlohmann::json doc_asm_source_status(const std::string& doc_id);
 // Read-only first-order per-component free motion from the solved mate Jacobian.
 nlohmann::json doc_eval_assembly_dof(const std::string& doc_id, const nlohmann::json& params);
 // Toggle the exploded-view state and re-tessellate (no revision bump — view-only).
-nlohmann::json doc_set_explode_state(const std::string& doc_id, bool active, double factor);
+// `spacing` scales the free gaps the automatic plan leaves between parts (kept until changed).
+nlohmann::json doc_set_explode_state(const std::string& doc_id, bool active, double factor,
+                                     std::optional<double> spacing = std::nullopt);
 // doc_set_render_explode: while on, the agent renders of this assembly (doc_render_png,
 // doc_render_view, doc_render_contact_sheet, doc_view_metrics) show the full explode view
 // (authored steps, else the automatic plan) on top of the solved poses. View-only: no

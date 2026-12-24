@@ -1196,10 +1196,17 @@ static void op_asm_explode_step(json& doc, const json& op, std::size_t idx) {
         throw OpError("invalid_op", "asm_explode_step requires a finite 'distance' in mm",
                       {{"index", idx}});
     const double distance = op["distance"].get<double>();
+    const bool staged = op.contains("stage") && !op["stage"].is_null();
+    if (staged && (!op["stage"].is_number_integer() || op["stage"].get<int64_t>() < 0 ||
+                   op["stage"].get<int64_t>() > 9999))
+        throw OpError("invalid_op", "asm_explode_step: stage must be a whole number, 0 to 9999",
+                      {{"index", idx}});
     if (!doc.contains("explode") || !doc["explode"].is_array()) doc["explode"] = json::array();
-    for (const json& t : targets)
+    for (const json& t : targets) {
         doc["explode"].push_back({{"component", t}, {"vector", {dir.x(), dir.y(), dir.z()}},
                                   {"distance", distance}});
+        if (staged) doc["explode"].back()["stage"] = op["stage"];
+    }
 }
 
 static void op_asm_explode_auto(json& doc, const json& op, std::size_t idx) {
@@ -1213,14 +1220,19 @@ static void op_asm_explode_auto(json& doc, const json& op, std::size_t idx) {
     json probe = doc;
     probe["explode"] = json::array();
     const AssemblyResult solved = compile_assembly(probe, component_source_base(*apply_session));
-    const auto vectors = auto_explode_vectors(solved);
+    const ExplodePlan plan = auto_explode_plan(solved, scale, [&](const AsmBodyOut& body) {
+        return assembly_local_mesh(body, apply_session->display_quality);
+    });
     json steps = json::array();
-    for (const auto& [cid, v] : vectors) {
-        const double length = v.norm();
-        if (length <= 1e-9) continue;
-        steps.push_back({{"component", cid}, {"vector", {v.x(), v.y(), v.z()}},
-                         {"distance", length * scale}});
-    }
+    for (int stage = 0; stage < plan.stages; ++stage)
+        for (const auto& [cid, legs] : plan.parts)
+            for (const ExplodeLeg& leg : legs) {
+                if (leg.stage != stage) continue;
+                const double length = leg.vector.norm();
+                const Eigen::Vector3d d = leg.vector / length;
+                steps.push_back({{"component", cid}, {"vector", {d.x(), d.y(), d.z()}},
+                                 {"distance", length}, {"stage", stage}});
+            }
     if (steps.empty())
         throw OpError("invalid_op",
                       "asm_explode_auto: nothing to explode (it needs two or more placed "

@@ -450,28 +450,28 @@ static bool assembly_display_chunk_matches(const Session& s, const AssemblyDispl
     return true;
 }
 
-// Factor-1 explode vectors: the doc's authored steps when it has any, else the automatic
-// plan (cached per assembly result — it depends only on the solved geometry).
-std::map<std::string, Eigen::Vector3d> session_explode_vectors(Session& s, bool* automatic) {
+// How this assembly comes apart: the doc's authored steps when it has any, else the
+// automatic plan (cached per assembly result: it depends only on the solved geometry).
+ExplodePlan session_explode_plan(Session& s, bool* automatic) {
     const auto steps = s.doc.find("explode");
     const bool authored = steps != s.doc.end() && steps->is_array() && !steps->empty();
     if (automatic) *automatic = !authored;
-    if (authored) return explode_offsets(s.doc, 1.0);
+    if (authored) return authored_explode_plan(s.doc);
     if (!s.asm_result) return {};
-    if (s.explode_plan_source.lock() != s.asm_result) {
-        s.explode_plan = auto_explode_vectors(*s.asm_result);
+    if (s.explode_plan_source.lock() != s.asm_result || s.explode_plan_spacing != s.explode_spacing) {
+        s.explode_plan = auto_explode_plan(*s.asm_result, s.explode_spacing, [&](const AsmBodyOut& body) {
+            return assembly_local_mesh(body, s.display_quality);
+        });
         s.explode_plan_source = s.asm_result;
+        s.explode_plan_spacing = s.explode_spacing;
     }
     return s.explode_plan;
 }
 
 // The explode offsets the display applies right now (empty while collapsed).
 static std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s) {
-    std::map<std::string, Eigen::Vector3d> offsets;
-    if (!s.explode_active) return offsets;
-    offsets = session_explode_vectors(s);
-    for (auto& [id, v] : offsets) v *= s.explode_factor;
-    return offsets;
+    if (!s.explode_active || s.explode_factor <= 0.0) return {};
+    return session_explode_plan(s).offsets(s.explode_factor);
 }
 
 // A mate solve can replace the result object without moving any component.
@@ -480,7 +480,8 @@ static std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s
 static bool assembly_display_matches(const Session& s) {
     const auto& display = s.asm_display;
     if (!s.asm_result || display.revision != s.revision || display.quality != s.display_quality ||
-        display.exploded != s.explode_active || (s.explode_active && display.factor != s.explode_factor))
+        display.exploded != s.explode_active ||
+        (s.explode_active && (display.factor != s.explode_factor || display.spacing != s.explode_spacing)))
         return false;
     const auto previous = display.source.lock();
     if (previous == s.asm_result) return true;
@@ -892,7 +893,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
         chudware::aicm_handoff::publish_ranges(key, ranges, chudware::governor::budget_bytes() / 8));
     if (!path.empty() && s.asm_result) {
         display = {s.asm_result, s.revision, s.display_quality, s.explode_active,
-                   s.explode_factor, path, bodies_meta};
+                   s.explode_factor, s.explode_spacing, path, bodies_meta};
         s.asm_display_chunks = std::move(next_chunks);
         s.asm_display_chunks_source = s.asm_result;
     }
@@ -1238,6 +1239,13 @@ json doc_solve_mates(const std::string& doc_id, const json& drag, long expect_re
     return ops_response_assembly(s, json::object());
 }
 
+static json explode_path_json(const std::vector<ExplodeLeg>& legs) {
+    json path = json::array();
+    for (const ExplodeLeg& leg : legs)
+        path.push_back({{"stage", leg.stage}, {"vector", {leg.vector.x(), leg.vector.y(), leg.vector.z()}}});
+    return path;
+}
+
 json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -1246,17 +1254,22 @@ json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on) {
                       {{"reason", "not an assembly"}});
     ensure_assembly_current(s);
     bool automatic = false;
-    const auto vectors = session_explode_vectors(s, &automatic);
+    const ExplodePlan plan = session_explode_plan(s, &automatic);
     if (on) s.render_explode = *on;
     json moving = json::array();
-    for (const auto& [id, v] : vectors)
+    for (const auto& [id, legs] : plan.parts) {
+        const Eigen::Vector3d v = plan.offset(id, 1.0);
         if (v.norm() > 1e-9)
-            moving.push_back({{"component", id}, {"vector", {v.x(), v.y(), v.z()}}});
+            moving.push_back({{"component", id}, {"vector", {v.x(), v.y(), v.z()}},
+                              {"path", explode_path_json(legs)}});
+    }
     return {{"ok", true}, {"render_explode", s.render_explode}, {"automatic", automatic},
+            {"stages", plan.stages}, {"stuck", plan.stuck}, {"tight", plan.tight},
             {"components", std::move(moving)}};
 }
 
-json doc_set_explode_state(const std::string& doc_id, bool active, double factor) {
+json doc_set_explode_state(const std::string& doc_id, bool active, double factor,
+                           std::optional<double> spacing) {
     DocLock lk;
     Session& s = require_session(doc_id);
     if (!s.is_assembly())
@@ -1264,14 +1277,16 @@ json doc_set_explode_state(const std::string& doc_id, bool active, double factor
                       {{"reason", "not an assembly"}});
     s.explode_active = active;
     s.explode_factor = std::max(0.0, std::min(1.0, factor));
+    if (spacing) s.explode_spacing = std::clamp(*spacing, 0.1, 10.0);
     ensure_assembly_current(s);
     json response = ops_response_assembly(s, json::object());  // view-only: no revision bump
-    // The factor-1 vector of every moving component plus its collapsed box center, so a
-    // client can animate the explode on the GPU between factor commits and draw explode
-    // lines without another round trip; the collapsed and fully exploded boxes let it frame
-    // the motion before it starts.
+    // The way out of every moving component plus its collapsed box center, so a client can
+    // animate the explode on the GPU between factor commits and draw explode lines without
+    // another round trip; the collapsed and fully exploded boxes let it frame the motion
+    // before it starts.
     bool automatic = false;
-    const auto vectors = session_explode_vectors(s, &automatic);
+    const ExplodePlan plan = session_explode_plan(s, &automatic);
+    const auto vectors = plan.offsets(1.0);
     struct Row { json body_ids = json::array(); Bnd_Box box; };
     std::map<std::string, Row> rows;
     Bnd_Box collapsed, exploded;
@@ -1304,10 +1319,13 @@ json doc_set_explode_state(const std::string& doc_id, bool active, double factor
         row.box.Get(xa, ya, za, xb, yb, zb);
         components.push_back({{"component", id}, {"body_ids", std::move(row.body_ids)},
                               {"vector", {v.x(), v.y(), v.z()}},
+                              {"path", explode_path_json(plan.parts.at(id))}, {"parent", plan.parents.at(id)},
                               {"center", {0.5 * (xa + xb), 0.5 * (ya + yb), 0.5 * (za + zb)}}});
     }
     response["explode"] = {{"active", s.explode_active}, {"factor", s.explode_factor},
-                           {"automatic", automatic}, {"components", std::move(components)},
+                           {"automatic", automatic}, {"spacing", s.explode_spacing},
+                           {"stages", plan.stages}, {"stuck", plan.stuck}, {"tight", plan.tight},
+                           {"components", std::move(components)},
                            {"bounds", {{"collapsed", box_json(collapsed)},
                                        {"exploded", box_json(exploded)}}}};
     return response;

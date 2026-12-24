@@ -2474,6 +2474,10 @@ vector<string> validate_assembly(const json& doc, bool reject_unknown_refs) {
                                    (cj.is_string() ? cj.get<string>() : cj.dump()) + "'");
                 if (!is_vec(get(st, "vector"), 3)) errs.push_back(loc + ".vector: must be [x,y,z]");
                 if (!is_num(get(st, "distance"))) errs.push_back(loc + ".distance: must be a number");
+                const json& stage = get(st, "stage");
+                if (!stage.is_null() && (!stage.is_number_integer() || stage.get<int64_t>() < 0 ||
+                                         stage.get<int64_t>() > 9999))
+                    errs.push_back(loc + ".stage: must be a whole number, 0 to 9999");
             }
         }
     }

@@ -10,6 +10,7 @@
 #define _USE_MATH_DEFINES
 #include "doc/asm_disk_cache.h"
 #include "util/portable_ref.h"
+#include "util/thread_pool.h"
 #include "util/sha256.h"
 
 #include <algorithm>
@@ -53,6 +54,8 @@
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Pnt.hxx>
 #include <BRepGProp.hxx>
@@ -2635,243 +2638,154 @@ bool asm_live_fingerprints_match(const json& doc, const std::string& base_dir, c
     }
 }
 
-std::map<std::string, Eigen::Vector3d> explode_offsets(const json& doc, double factor) {
-    std::map<std::string, Eigen::Vector3d> out;
-    if (!doc.contains("explode") || !doc["explode"].is_array()) return out;
+ExplodePlan authored_explode_plan(const json& doc) {
+    ExplodePlan plan;
+    if (!doc.contains("explode") || !doc["explode"].is_array()) return plan;
     for (const json& step : doc["explode"]) {
-        const std::string cid = step.value("component", std::string());
         Eigen::Vector3d vec(0, 0, 0);
         if (step.contains("vector") && step["vector"].is_array() && step["vector"].size() == 3)
             vec = Eigen::Vector3d(step["vector"][0].get<double>(), step["vector"][1].get<double>(),
                                   step["vector"][2].get<double>());
-        double dist = step.value("distance", 0.0);
-        double n = vec.norm();
-        Eigen::Vector3d unit = n > 1e-9 ? (vec / n) : vec;
-        // Steps on one component accumulate, as sequential explode steps do.
-        auto it = out.emplace(cid, Eigen::Vector3d::Zero()).first;
-        it->second += unit * dist * factor;
+        const double n = vec.norm();
+        if (n > 1e-9) vec *= step.value("distance", 0.0) / n;
+        const int stage = std::clamp(step.value("stage", 0), 0, 9999);
+        plan.stages = std::max(plan.stages, stage + 1);
+        plan.parts[step.value("component", std::string())].push_back({stage, vec});
     }
-    return out;
+    plan.parents = explode_parents(plan.parts);
+    return plan;
 }
 
 namespace {
-// One component as the auto-explode planner sees it: world AABB of all its bodies, the
-// world insertion axes its axis-kind mate refs resolved to, and (lazily) per-face AABBs
-// used as its occupancy when it is a parent other components are pulled out of.
-struct ExplodeComp {
-    std::string id;
-    std::vector<TopoDS_Shape> world;  // placed (Moved, no copy) bodies
-    Eigen::Vector3d lo{0, 0, 0}, hi{0, 0, 0};
-    double volume = 0.0;
-    std::vector<Eigen::Vector3d> axes;
-    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> faces;
-    bool faces_ready = false;
-    int parent = -1;
-    Eigen::Vector3d offset{0, 0, 0};
-};
-
-bool box_of(const TopoDS_Shape& shape, Eigen::Vector3d& lo, Eigen::Vector3d& hi) {
-    Bnd_Box box;
-    BRepBndLib::Add(shape, box, /*useTriangulation=*/true);
-    if (box.IsVoid()) return false;
-    double xa, ya, za, xb, yb, zb;
-    box.Get(xa, ya, za, xb, yb, zb);
-    lo = Eigen::Vector3d(xa, ya, za);
-    hi = Eigen::Vector3d(xb, yb, zb);
-    return true;
-}
-
-// Projected interval of an AABB onto unit direction d.
-std::pair<double, double> box_interval(const Eigen::Vector3d& lo, const Eigen::Vector3d& hi,
-                                       const Eigen::Vector3d& d) {
-    const Eigen::Vector3d c = 0.5 * (lo + hi), h = 0.5 * (hi - lo);
-    const double mid = c.dot(d), r = h.dot(d.cwiseAbs());
-    return {mid - r, mid + r};
-}
-
-double box_overlap_volume(const Eigen::Vector3d& alo, const Eigen::Vector3d& ahi,
-                          const Eigen::Vector3d& blo, const Eigen::Vector3d& bhi) {
-    double v = 1.0;
-    for (int k = 0; k < 3; ++k) {
-        const double e = std::min(ahi[k], bhi[k]) - std::max(alo[k], blo[k]);
-        if (e <= 0.0) return 0.0;
-        v *= e;
-    }
-    return v;
-}
-
-void ensure_faces(ExplodeComp& c) {
-    if (c.faces_ready) return;
-    c.faces_ready = true;
-    for (const TopoDS_Shape& shape : c.world)
-        for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-            Eigen::Vector3d lo, hi;
-            if (box_of(ex.Current(), lo, hi)) c.faces.emplace_back(lo, hi);
+// The directions a part's faces suggest: axes of its round faces, normals of its flat faces
+// that no world axis already covers. Local frame, one per distinct line or plane.
+std::vector<ExplodeGuide> explode_guides(const TopoDS_Shape& shape) {
+    constexpr std::size_t kLimit = 256;
+    std::vector<ExplodeGuide> out;
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent() && out.size() < kLimit; ++i) {
+        const TopoDS_Face face = TopoDS::Face(faces(i));
+        ExplodeGuide g;
+        gp_Pnt p;
+        gp_Dir d;
+        try {
+            const BRepAdaptor_Surface surf(face, Standard_False);
+            switch (surf.GetType()) {
+                case GeomAbs_Cylinder:
+                    p = surf.Cylinder().Location();
+                    d = surf.Cylinder().Axis().Direction();
+                    g.radius = surf.Cylinder().Radius();
+                    break;
+                case GeomAbs_Cone:
+                    p = surf.Cone().Location();
+                    d = surf.Cone().Axis().Direction();
+                    g.radius = std::max(surf.Cone().RefRadius(), 1e-3);
+                    break;
+                case GeomAbs_Torus:
+                    p = surf.Torus().Location();
+                    d = surf.Torus().Axis().Direction();
+                    g.radius = surf.Torus().MajorRadius();
+                    break;
+                case GeomAbs_Plane:
+                    p = surf.Plane().Location();
+                    d = surf.Plane().Axis().Direction();
+                    if (!surf.Plane().Direct()) d.Reverse();
+                    if (face.Orientation() == TopAbs_REVERSED) d.Reverse();
+                    break;
+                default: continue;
+            }
+        } catch (const Standard_Failure&) {
+            continue;
         }
-    if (c.faces.empty()) c.faces.emplace_back(c.lo, c.hi);
-}
-
-// Distance `moving` must travel along unit u (moving.offset already applied by the caller
-// through `shift`) until no face box of `parent` lies in its swept footprint ahead of it.
-// Face boxes, not the parent's single AABB: a part under a long barrel is only blocked by
-// the faces actually above/below it, not by the stock at the other end of the gun.
-double clearance_along(ExplodeComp& parent, const ExplodeComp& moving,
-                       const Eigen::Vector3d& shift, const Eigen::Vector3d& u) {
-    ensure_faces(parent);
-    Eigen::Vector3d v = u.unitOrthogonal(), w = u.cross(v);
-    const Eigen::Vector3d mlo = moving.lo + shift, mhi = moving.hi + shift;
-    const auto mu = box_interval(mlo, mhi, u);
-    const auto mv = box_interval(mlo, mhi, v);
-    const auto mw = box_interval(mlo, mhi, w);
-    const double eps = 1e-6 * (1.0 + (mhi - mlo).norm());
-    double t = 0.0;
-    for (const auto& [flo, fhi] : parent.faces) {
-        const Eigen::Vector3d plo = flo + parent.offset, phi = fhi + parent.offset;
-        const auto fv = box_interval(plo, phi, v);
-        if (fv.second <= mv.first + eps || fv.first >= mv.second - eps) continue;
-        const auto fw = box_interval(plo, phi, w);
-        if (fw.second <= mw.first + eps || fw.first >= mw.second - eps) continue;
-        const auto fu = box_interval(plo, phi, u);
-        if (fu.second <= mu.first + eps) continue;  // behind the moving part
-        t = std::max(t, fu.second - mu.first);
+        g.point = Eigen::Vector3d(p.X(), p.Y(), p.Z());
+        g.direction = Eigen::Vector3d(d.X(), d.Y(), d.Z());
+        const bool known = std::any_of(out.begin(), out.end(), [&](const ExplodeGuide& o) {
+            const double c = o.direction.dot(g.direction);
+            const Eigen::Vector3d between = g.point - o.point;
+            return g.radius > 0.0 ? std::abs(o.radius - g.radius) < 1e-6 && std::abs(c) > 1.0 - 1e-9 &&
+                                        between.cross(o.direction).norm() < 1e-6
+                                  : o.radius <= 0.0 && c > 1.0 - 1e-9 && std::abs(between.dot(o.direction)) < 1e-6;
+        });
+        if (!known) out.push_back(g);
     }
-    return t;
+    return out;
 }
 }  // namespace
 
-std::map<std::string, Eigen::Vector3d> auto_explode_vectors(const AssemblyResult& r) {
-    std::vector<ExplodeComp> comps;
+ExplodePlan auto_explode_plan(
+    const AssemblyResult& r, double spacing,
+    const std::function<std::shared_ptr<const aicm::AicmBody>(const AsmBodyOut&)>& mesh) {
+    std::vector<ExplodeInput> parts;
     std::map<std::string, std::size_t> index;
+    std::map<const void*, std::vector<ExplodeGuide>> guides;
     for (const AsmBodyOut& body : r.bodies) {
         if (body.shape_local.IsNull()) continue;
-        const TopoDS_Shape world = placed_world_shape(body);
-        Eigen::Vector3d lo, hi;
-        if (!box_of(world, lo, hi)) continue;
-        auto [it, added] = index.emplace(body.component_id, comps.size());
-        if (added) {
-            comps.emplace_back();
-            comps.back().id = body.component_id;
-            comps.back().lo = lo;
-            comps.back().hi = hi;
+        std::shared_ptr<const aicm::AicmBody> local;
+        try {
+            local = mesh(body);
+        } catch (...) {  // a body that cannot be meshed is not on screen either
         }
-        ExplodeComp& c = comps[it->second];
-        c.world.push_back(world);
-        c.lo = c.lo.cwiseMin(lo);
-        c.hi = c.hi.cwiseMax(hi);
+        if (!local || local->idx.empty()) continue;
+        const auto [it, added] = index.emplace(body.component_id, parts.size());
+        if (added) {
+            parts.emplace_back();
+            parts.back().id = body.component_id;
+        }
+        ExplodeInput& part = parts[it->second];
+        const gp_Trsf t = placed_world_trsf(body);
+        ExplodePiece piece;
+        piece.pos = local->pos.shared();
+        piece.idx = local->idx.shared();
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) piece.linear(row, col) = t.Value(row + 1, col + 1);
+            piece.origin[row] = t.Value(row + 1, 4);
+        }
+        // Two placements of one part share its topology.
+        const void* source = body.shape_local.TShape().get();
+        part.kind += std::to_string(reinterpret_cast<std::uintptr_t>(source)) + ";";
+        const auto found = guides.find(source);
+        const auto& own = found != guides.end()
+            ? found->second : guides.emplace(source, explode_guides(body.shape_local)).first->second;
+        const double scale = std::abs(t.ScaleFactor());
+        for (ExplodeGuide g : own) {
+            g.point = piece.linear * g.point + piece.origin;
+            g.direction = (piece.linear * g.direction).normalized();
+            g.radius *= scale;
+            if (g.radius > 0.0 || g.direction.cwiseAbs().maxCoeff() < 1.0 - 1e-6) part.guides.push_back(g);
+        }
+        part.pieces.push_back(std::move(piece));
     }
-    std::map<std::string, Eigen::Vector3d> out;
-    if (comps.size() < 2) return out;
-
-    Eigen::Vector3d alo = comps[0].lo, ahi = comps[0].hi;
-    for (const ExplodeComp& c : comps) { alo = alo.cwiseMin(c.lo); ahi = ahi.cwiseMax(c.hi); }
-    const double L = std::max((ahi - alo).norm(), 1e-6);
-    const double tol = 1e-3 * L;
-    for (ExplodeComp& c : comps) {
-        const Eigen::Vector3d e = (c.hi - c.lo).cwiseMax(Eigen::Vector3d::Constant(tol));
-        c.volume = e.prod();
-    }
-
-    // World insertion axes from the resolved axis refs (local frame -> solved placement).
+    // Axes the mates name, wherever a face does not already say so.
     for (const auto& [mate_id, refs] : r.mate_geometry) {
         (void)mate_id;
+        std::vector<std::pair<std::size_t, ExplodeGuide>> pair;
         for (const AsmMateRefGeom& ref : refs) {
-            if (ref.geom.kind != "axis") continue;
-            const auto ci = index.find(ref.component);
-            const auto xf = r.transforms.find(ref.component);
-            if (ci == index.end() || xf == r.transforms.end() || xf->second.size() != 16) continue;
-            const auto& m = xf->second;
-            const Eigen::Vector3d d = ref.geom.direction;
-            Eigen::Vector3d wd(m[0] * d.x() + m[1] * d.y() + m[2] * d.z(),
-                               m[4] * d.x() + m[5] * d.y() + m[6] * d.z(),
-                               m[8] * d.x() + m[9] * d.y() + m[10] * d.z());
-            if (wd.norm() < 1e-9) continue;
-            wd.normalize();
-            // Snap near-world-aligned axes so stacked fasteners read as clean rails.
-            int k;
-            if (wd.cwiseAbs().maxCoeff(&k) > 0.985) wd = Eigen::Vector3d::Unit(k) * (wd[k] > 0 ? 1 : -1);
-            comps[ci->second].axes.push_back(wd);
+            const auto part = index.find(ref.component);
+            const auto at = r.transforms.find(ref.component);
+            if (ref.geom.kind != "axis" || part == index.end() || at == r.transforms.end() ||
+                at->second.size() != 16)
+                continue;
+            const auto& m = at->second;
+            const auto turn = [&](const Eigen::Vector3d& v, double w) {
+                return Eigen::Vector3d(m[0] * v.x() + m[1] * v.y() + m[2] * v.z() + w * m[3],
+                                       m[4] * v.x() + m[5] * v.y() + m[6] * v.z() + w * m[7],
+                                       m[8] * v.x() + m[9] * v.y() + m[10] * v.z() + w * m[11]);
+            };
+            ExplodeGuide g;
+            g.point = turn(ref.geom.point, 1.0);
+            g.direction = turn(ref.geom.direction, 0.0);
+            if (g.direction.norm() < 1e-9) continue;
+            g.direction.normalize();
+            g.radius = 1.0;
+            pair.emplace_back(part->second, g);
         }
+        if (pair.size() == 2)
+            for (const auto& [part, g] : pair) parts[part].guides.push_back(g);
     }
-
-    // Biggest first: the anchor (largest) stays put; every other component is pulled out of
-    // the most specific bigger component it sits in and then rides along with that parent,
-    // so fasteners stay grouped with the bracket they hold instead of scattering.
-    std::vector<std::size_t> order(comps.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return comps[a].volume > comps[b].volume;
+    return plan_explode(parts, spacing, [](int n, const std::function<void(int)>& body) {
+        pool::shared().parallel_for(n, body);
     });
-    const std::size_t anchor = order[0];
-    const Eigen::Vector3d axis_dirs[6] = {Eigen::Vector3d::UnitZ(), -Eigen::Vector3d::UnitZ(),
-                                          Eigen::Vector3d::UnitY(), -Eigen::Vector3d::UnitY(),
-                                          Eigen::Vector3d::UnitX(), -Eigen::Vector3d::UnitX()};
-    for (std::size_t oi = 1; oi < order.size(); ++oi) {
-        ExplodeComp& c = comps[order[oi]];
-        const Eigen::Vector3d grow = Eigen::Vector3d::Constant(tol + 0.01 * (c.hi - c.lo).norm());
-        const Eigen::Vector3d clo = c.lo - grow, chi = c.hi + grow;
-        const double cvol = (chi - clo).prod();
-        double best = 0.0;
-        std::vector<std::pair<double, std::size_t>> overlaps;
-        for (std::size_t pj = 0; pj < oi; ++pj) {
-            const std::size_t j = order[pj];
-            const double f = box_overlap_volume(clo, chi, comps[j].lo, comps[j].hi) / cvol;
-            if (f <= 0.0) continue;
-            overlaps.emplace_back(f, j);
-            best = std::max(best, f);
-        }
-        std::size_t parent = anchor;
-        double parent_volume = std::numeric_limits<double>::max();
-        for (const auto& [f, j] : overlaps)
-            if (f >= 0.6 * best && comps[j].volume < parent_volume) {
-                parent = j;
-                parent_volume = comps[j].volume;
-            }
-        c.parent = static_cast<int>(parent);
-        ExplodeComp& p = comps[parent];
-        const double pdiag = (p.hi - p.lo).norm();
-        const Eigen::Vector3d rel = 0.5 * (c.lo + c.hi) - 0.5 * (p.lo + p.hi);
-
-        std::vector<Eigen::Vector3d> candidates;
-        if (!c.axes.empty()) {
-            candidates = {c.axes.front(), -c.axes.front()};
-        } else {
-            candidates.assign(std::begin(axis_dirs), std::end(axis_dirs));
-        }
-        Eigen::Vector3d u = candidates.front();
-        double travel = 0.0, score = std::numeric_limits<double>::max();
-        for (const Eigen::Vector3d& d : candidates) {
-            const double t = clearance_along(p, c, p.offset, d);
-            // Ties go to the side the part already sits on, so it leaves through the near face.
-            const double s = t - 0.25 * rel.dot(d);
-            if (s < score - 1e-9) { score = s; u = d; travel = t; }
-        }
-        const auto ext = box_interval(c.lo, c.hi, u);
-        const double gap = 0.5 * (ext.second - ext.first) + std::min(0.12 * pdiag, 0.06 * L);
-        travel += gap;
-
-        // Stack against already-placed siblings so parts leaving the same parent never land
-        // inside one another; push further out along u until the exploded boxes are clear.
-        const double spacing = 0.25 * gap;
-        for (int pass = 0; pass < static_cast<int>(oi) + 1; ++pass) {
-            bool moved = false;
-            const Eigen::Vector3d shift = p.offset + u * travel;
-            const Eigen::Vector3d mlo = c.lo + shift, mhi = c.hi + shift;
-            for (std::size_t pj = 1; pj < oi; ++pj) {
-                const ExplodeComp& s = comps[order[pj]];
-                if (s.parent != c.parent) continue;
-                const Eigen::Vector3d slo = s.lo + s.offset, shi = s.hi + s.offset;
-                if (box_overlap_volume(mlo, mhi, slo, shi) <= 0.0) continue;
-                const double need = box_interval(slo, shi, u).second -
-                                    box_interval(mlo, mhi, u).first + spacing;
-                if (need > 0.0) { travel += need; moved = true; break; }
-            }
-            if (!moved) break;
-        }
-        c.offset = p.offset + u * travel;
-    }
-    for (const ExplodeComp& c : comps)
-        if (c.offset.cwiseAbs().maxCoeff() > 1e-9) out[c.id] = c.offset;
-    return out;
 }
 
 gp_Trsf placed_world_trsf(const AsmBodyOut& body,

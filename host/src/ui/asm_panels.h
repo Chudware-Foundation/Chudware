@@ -13,11 +13,12 @@
 //                        coincident/parallel/distance, cyl+cyl -> concentric). An Align (Aligned /
 //                        Anti-Aligned) flip toggle, SolidWorks-labelled. A distance/angle DimField
 //                        for the dimension mates. "Add" emits asm_add_mate then doc_solve_mates.
-//   - Exploded View:     a factor slider + Collapse/Exploded (eased) buttons. The engine returns
-//                        each moving component's factor-1 vector (authored steps, else its
-//                        automatic plan); the viewport slides bodies on the GPU at frame rate and
+//   - Exploded View:     one Explode/Collapse button, a slider from assembled to exploded, and the
+//                        steps in between (what moves, which way, how far; a click goes there).
+//                        The engine plans the way apart (doc_set_explode_state) and returns each
+//                        component's legs; the GUI slides bodies on GPU offsets every frame and
 //                        commits doc_set_explode_state once per gesture. Dashed explode lines
-//                        run from each part's home to its current position.
+//                        connect each part to the place it came out of.
 //   - Interference:      eval_interference -> a window listing pairs; red statusErr rows on overlap,
 //                        clearance rows otherwise.
 //   - BOM:               components from the doc tree (name, source path, qty rollup by source,
@@ -31,11 +32,14 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 struct AppState;
+
+#include "../vec_math.h"
 
 namespace ui {
 
@@ -112,7 +116,7 @@ public:
         insertOpen_ = false; insertSel_ = -1; insertChosenPath_.clear(); insertNote_.clear();
     }
     void closeExplode() { explodeOpen_ = false; }
-    // Ease the explode view to `target` (the Collapse/Exploded buttons), framing the camera on
+    // Ease the explode view to `target` (the Explode/Collapse buttons and the steps), framing the camera on
     // where the parts are heading while they move; bakes when it settles.
     void animateExplodeTo(AppState& st, float target);
     // Slider drag: show `factor` on the GPU without an engine call; releaseExplode bakes it.
@@ -120,6 +124,11 @@ public:
     void releaseExplode(AppState& st) { commitExplode(st, explodeShown_); }
     bool explodeAnimating() const { return explodeAnimating_; }
     size_t explodeComponentCount() const { return explodeComps_.size(); }
+    int explodeStageCount() const { return explodeStages_; }
+    float explodeShown() const { return explodeShown_; }
+    // The first step in view and a screen point on its row, for the scenario that clicks it.
+    int explodeRowStep() const { return explodeRowStep_; }
+    Vec3 explodeRowPoint() const { return explodeRowPoint_; }
     // Per frame (from draw): advance the explode animation, track which factor the uploaded mesh
     // carries, and feed the renderer the GPU offsets that bridge it to the factor on screen.
     void tickExplode(AppState& st);
@@ -223,15 +232,41 @@ private:
     bool explodeAwaitMesh_ = false;  // confirmed factor's mesh not yet uploaded
     uint64_t explodeAwaitGen_ = 0;   // renderer meshGeneration() when the commit returned
     bool explodeOffsetsSet_ = false; // this panel owns the renderer's current body offsets
-    bool explodeAuto_ = false;       // vectors come from the automatic plan, not authored steps
+    bool explodeAuto_ = false;       // the engine planned the steps; they are not saved in the file
     bool explodeLines_ = true;
-    std::string explodeDocId_;       // document the vectors/bake state below belong to
+    bool explodePlanned_ = false;    // the engine has answered for explodeDocId_
+    int  explodeRev_ = -1;           // document revision the last request was made for
+    std::string explodeError_;
+    std::string explodeDocId_;       // document the plan/bake state below belong to
+    int  explodeSpacing_ = 1;        // compact / normal / wide
+    struct ExplodeLeg { int stage = 0; Vec3 v; };  // stage k of n runs over factors [k/n, (k+1)/n]
     struct ExplodeComp {
+        std::string id;
+        int parent = -1;              // index of the component it was fitted to; -1: one that stays
         std::vector<uint32_t> bodyIds;
-        float vec[3] = {0, 0, 0};     // factor-1 offset (mm)
-        float center[3] = {0, 0, 0};  // collapsed world box center
+        std::vector<ExplodeLeg> legs;
+        Vec3 center;                  // collapsed world box center
+    };
+    struct ExplodeStep {              // one row of the step list
+        std::string title, detail, tooltip;
+        std::vector<int> comps;       // indices into explodeComps_
     };
     std::vector<ExplodeComp> explodeComps_;
+    std::vector<ExplodeStep> explodeSteps_;
+    std::vector<std::string> explodeStuck_, explodeTight_;  // component names
+    int explodeStages_ = 1;
+    int explodeHover_ = -1;          // step under the mouse: its parts light up in the viewport
+    int explodeListStep_ = -1;       // step last scrolled into view
+    int explodeRowStep_ = -1;
+    Vec3 explodeRowPoint_;
+    // Offsets the uploaded mesh carries, and the ones the mesh now loading will carry. Kept
+    // apart from explodeComps_: a new plan arrives before the mesh that was made with it.
+    using ExplodeOffsets = std::unordered_map<uint32_t, Vec3>;
+    ExplodeOffsets explodeBakedAt_, explodeConfirmedAt_;
+    Vec3 explodeOffset(const ExplodeComp& c, float factor) const;
+    ExplodeOffsets explodeOffsets(float factor) const;
+    void readExplodePlan(AppState& st, const nlohmann::json& ex);
+    void drawExplodeSteps(AppState& st);
     std::vector<float> explodeLineXyz_;  // reused dashed-line scratch
     // World boxes of the assembly collapsed and fully exploded (engine-reported), for framing.
     bool explodeBoundsValid_ = false;

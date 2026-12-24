@@ -1966,6 +1966,7 @@ if(CHUDWARE_WITH_OCCT)
     doc/motion_dynamics.cpp
     doc/recon.cpp
     doc/assembly.cpp
+    doc/explode_plan.cpp
     doc/asm_disk_cache.cpp
     doc/sketch_geom.cpp
     doc/stepplus.cpp
@@ -2135,6 +2136,15 @@ if(CHUDWARE_WITH_OCCT)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME cam_extract COMMAND test_cam_extract)
   set_tests_properties(cam_extract PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
+  # The exploded-view planner alone: meshes in, a collision-free way apart out.
+  add_executable(test_explode_plan tests/test_explode_plan.cpp doc/explode_plan.cpp)
+  target_include_directories(test_explode_plan PRIVATE
+    ${doctest_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(test_explode_plan PRIVATE Eigen3::Eigen chudware_doctest_main)
+  set_target_properties(test_explode_plan PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME explode_plan COMMAND test_explode_plan)
 
   add_executable(test_assembly_clearance tests/test_assembly_clearance.cpp)
   target_include_directories(test_assembly_clearance PRIVATE

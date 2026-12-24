@@ -1991,7 +1991,7 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
         }
         const bool reuse = current();
         const auto offsets = view_explode && s.render_explode
-            ? session_explode_vectors(s) : std::map<std::string, Eigen::Vector3d>();
+            ? session_explode_plan(s).offsets(1.0) : std::map<std::string, Eigen::Vector3d>();
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
                 if (filtered && !requested.count(body.body_id)) continue;

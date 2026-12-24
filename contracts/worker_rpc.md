@@ -4604,3 +4604,24 @@ the model origin lies on the sheet, in mm).
 
 `drawing_open_standalone` opens the assembly embedded in a drawing with the folder of the assembly's
 file, or of the drawing when that file is gone, so its relative component paths are found.
+
+## Exploded view steps (append-only, 2026-12-23)
+
+`doc_set_explode_state` takes an optional `spacing` (number, kept between 0.1 and 10; 1 at
+first). It scales the free room the automatic plan leaves between parts, not the distances
+needed to clear them, has no effect on authored steps, and holds for the session until it is
+sent again.
+
+The `explode` object of its reply adds:
+
+- `spacing`: the value in use.
+- `stages`: the number of steps n, at least 1.
+- `stuck`: component ids the automatic plan left in place because they have no straight way out.
+- `tight`: component ids that only came out past a thread, a snap lip or the like.
+- per component `path: [{stage, vector:[3]}]`: its legs in world mm. At factor f the component is
+  offset by the sum of `vector * clamp(f * n - stage, 0, 1)`. `vector` on the component is still
+  its full (factor 1) offset, but `vector * factor` is no longer its position in between.
+- per component `parent`: the component it was fitted to, whose motion it shares before adding
+  its own, or `""` when it left a part that stays put.
+
+`doc_set_render_explode` adds `stages`, `stuck` and `tight`, and `path` per component.

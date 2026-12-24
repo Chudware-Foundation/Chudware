@@ -1391,3 +1391,11 @@ A nonzero distance mate does not request contact. An inferred flush datum withou
 evidence of touching, missing measurements and gaps within tolerance that do not
 establish contact return `skip`. Read the pair's contact status independently of the
 overall result. A skipped check supplies no evidence of contact.
+
+## 47. Steps in exploded views (append-only, 2026-12-23)
+
+`asm_explode_step` and each entry of `asm_set_explode` accept `stage` (integer, 0 to 9999,
+default 0), the turn in which the step plays (doc_schema.md "Exploded view steps").
+`asm_explode_auto` writes the automatic plan with its stages. Its `scale` now scales the free
+room left between parts instead of every distance, so a small value no longer leaves parts inside
+each other.

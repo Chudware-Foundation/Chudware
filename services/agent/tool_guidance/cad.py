@@ -823,8 +823,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "render_animation": {
         "prompt_note": (
             "The moving deliverable — a .gif/.mp4 a review PLAYS, not a still: "
-            "kind='turntable' orbits a part, 'explode' flies an assembly's components "
-            "apart (factor), 'motion' films a SOLVED trajectory, 'fea' warps a solved "
+            "kind='turntable' orbits a part, 'explode' takes an assembly apart step by step "
+            "(factor = room between parts), 'motion' films a SOLVED trajectory, 'fea' warps a solved "
             "vtu_path by field. A motion film takes exactly one drive: mate_id "
             "(+start/stop) sweeps a dimensional mate, steer={'components':[...],"
             "'axis':{'point':[..],'dir':[..]},'angle_deg':N} (+rear_steer) ramps a steer "

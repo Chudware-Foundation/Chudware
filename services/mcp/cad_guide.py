@@ -924,8 +924,11 @@ TRUE-ASSEMBLY WORKFLOW
        add_features([{"op":"asm_explode_step","components":["k3","k4"],
                       "direction":[0,0,1],"distance":40}])
      appends one offset per component (direction is normalised; "+z"/"-x" also work; steps
-     on the same component add up). asm_explode_auto {"scale":1.0} replaces the steps with
-     the automatic plan (parts pulled out along their stacking axis); asm_set_explode
+     on the same component add up; "stage":0,1,2… makes steps take turns instead of moving
+     together). Without steps the engine plans the view itself: parts leave one after another
+     along their bores, faces or the world axes, and none passes through another. Prefer
+     that plan; your own steps are not checked for collisions. asm_explode_auto {"scale":1.0}
+     stores it as steps to edit (scale = room between parts); asm_set_explode
      {"steps":[]} clears them. Offsets apply on top of the solved poses: mates, transforms
      and the BOM are unchanged, and a mate-driven component explodes like any other.
      Hide a top-level component for previews and the saved viewport with add_features

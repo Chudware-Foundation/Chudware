@@ -1359,6 +1359,157 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
 // Exploded View
 // ===========================================================================
 
+namespace {
+constexpr float kExplodeSpacing[3] = {0.4f, 1.0f, 2.2f};
+
+// "Hex bolt-3" -> "Hex bolt": what copies of one part are called together.
+std::string withoutCopyNumber(const std::string& name) {
+    size_t end = name.size();
+    while (end > 0 && (std::isdigit(static_cast<unsigned char>(name[end - 1])) ||
+                       std::strchr("<>()", name[end - 1]))) --end;
+    if (end == name.size() || end == 0) return name;
+    if (!std::strchr("-_ .:", name[end - 1]) && name.back() != '>' && name.back() != ')') return name;
+    while (end > 0 && std::strchr("-_ .:", name[end - 1])) --end;
+    return end > 0 ? name.substr(0, end) : name;
+}
+
+// "+Z", or "" when the direction follows no world axis.
+std::string axisName(const Vec3& v) {
+    const float n = ::length(v), c[3] = {v.x, v.y, v.z};
+    for (int k = 0; k < 3; ++k)
+        if (std::fabs(c[k]) > 0.9995f * n) return std::string(c[k] > 0 ? "+" : "-") + "XYZ"[k];
+    return {};
+}
+
+// The motion eases in and out of every step. These two map the slider's position (in steps) from
+// even time and back, so an animation can start and stop anywhere inside a step.
+double explodeEase(double x) {
+    const double k = std::floor(x), t = x - k;
+    return k + t * t * (3.0 - 2.0 * t);
+}
+double explodeUnease(double x) {
+    const double k = std::floor(x), t = x - k;
+    return k + 0.5 - std::sin(std::asin(1.0 - 2.0 * t) / 3.0);
+}
+}  // namespace
+
+Vec3 AsmPanels::explodeOffset(const ExplodeComp& c, float factor) const {
+    Vec3 out(0, 0, 0);
+    for (const ExplodeLeg& leg : c.legs)
+        out = out + leg.v * std::clamp(factor * explodeStages_ - leg.stage, 0.0f, 1.0f);
+    return out;
+}
+
+AsmPanels::ExplodeOffsets AsmPanels::explodeOffsets(float factor) const {
+    ExplodeOffsets out;
+    if (factor > 0.0f)
+        for (const ExplodeComp& c : explodeComps_)
+            for (uint32_t id : c.bodyIds) out[id] = explodeOffset(c, factor);
+    return out;
+}
+
+void AsmPanels::readExplodePlan(AppState& st, const nlohmann::json& ex) {
+    const auto none = nlohmann::json::array();
+    auto vec = [](const nlohmann::json& v, Vec3& out) {
+        if (!v.is_array() || v.size() != 3) return false;
+        out = Vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+        return true;
+    };
+    explodePlanned_ = true;
+    explodeAuto_ = ex.value("automatic", false);
+    explodeStages_ = std::max(1, ex.value("stages", 1));
+    explodeComps_.clear();
+    explodeSteps_.assign(explodeStages_, {});
+    explodeHover_ = -1;
+    std::unordered_map<std::string, int> index;
+    std::vector<std::string> parents;
+    for (const auto& c : ex.value("components", none)) {
+        ExplodeComp comp;
+        comp.id = c.value("component", std::string());
+        vec(c.value("center", nlohmann::json()), comp.center);
+        for (const auto& l : c.value("path", none)) {
+            ExplodeLeg leg;
+            leg.stage = std::clamp(l.value("stage", 0), 0, explodeStages_ - 1);
+            if (vec(l.value("vector", nlohmann::json()), leg.v)) comp.legs.push_back(leg);
+        }
+        for (const auto& id : c.value("body_ids", none))
+            if (id.is_number_unsigned()) comp.bodyIds.push_back(id.get<uint32_t>());
+        index[comp.id] = static_cast<int>(explodeComps_.size());
+        parents.push_back(c.value("parent", std::string()));
+        explodeComps_.push_back(std::move(comp));
+    }
+    for (size_t i = 0; i < explodeComps_.size(); ++i) {
+        const auto p = index.find(parents[i]);
+        if (p != index.end()) explodeComps_[i].parent = p->second;
+    }
+    auto names = [&](const char* key) {
+        std::vector<std::string> out;
+        for (const auto& id : ex.value(key, none))
+            if (id.is_string()) out.push_back(componentName(st, id.get<std::string>()));
+        return out;
+    };
+    explodeStuck_ = names("stuck");
+    explodeTight_ = names("tight");
+
+    // The step list: who moves, which way, how far. Copies of one part share one entry.
+    for (int s = 0; s < explodeStages_; ++s) {
+        ExplodeStep& step = explodeSteps_[s];
+        std::vector<Vec3> moves(explodeComps_.size());
+        std::vector<char> in(explodeComps_.size(), 0);
+        for (size_t i = 0; i < explodeComps_.size(); ++i)
+            for (const ExplodeLeg& leg : explodeComps_[i].legs)
+                if (leg.stage == s && !in[i]) {
+                    in[i] = 1;
+                    moves[i] = leg.v;
+                    step.comps.push_back(static_cast<int>(i));
+                }
+        std::vector<std::pair<std::string, int>> groups;
+        std::vector<std::string> ways;
+        int carried = 0;
+        float reach = 0.0f;
+        for (int i : step.comps) {
+            const std::string name = componentName(st, explodeComps_[i].id);
+            step.tooltip += (step.tooltip.empty() ? "" : "\n") + name;
+            const int p = explodeComps_[i].parent;
+            if (p >= 0 && in[p] && ::length(moves[i] - moves[p]) < 1e-3f) {
+                ++carried;  // rides on a part that is listed
+                continue;
+            }
+            const std::string stem = withoutCopyNumber(name);
+            auto g = std::find_if(groups.begin(), groups.end(), [&](const auto& e) {
+                return withoutCopyNumber(e.first) == stem;
+            });
+            if (g == groups.end()) groups.push_back({name, 1});
+            else { g->first = stem; ++g->second; }
+            reach = std::max(reach, ::length(moves[i]));
+            const std::string axis = axisName(moves[i]);
+            if (std::find(ways.begin(), ways.end(), axis) == ways.end()) ways.push_back(axis);
+        }
+        for (const auto& [name, count] : groups)
+            step.title += (step.title.empty() ? "" : ", ") +
+                          (count > 1 ? std::to_string(count) + " \xc3\x97 " : std::string()) + name;
+        const bool inches = st.ips();
+        step.detail = kit::fmtQuantity(inches ? reach / 25.4 : reach, inches ? "in" : "mm", 3);
+        if (ways.size() == 1 && !ways[0].empty()) step.detail += " along " + ways[0];
+        else if (ways.size() > 1) step.detail += " in " + std::to_string(ways.size()) + " directions";
+        if (carried)
+            step.detail += ", carrying " + std::to_string(carried) + (carried == 1 ? " part" : " parts");
+    }
+
+    const auto bounds = ex.value("bounds", nlohmann::json());
+    auto readBox = [&](const char* key, float out[6]) {
+        const auto b = bounds.is_object() ? bounds.value(key, nlohmann::json()) : nlohmann::json();
+        Vec3 lo, hi;
+        if (!b.is_object() || !vec(b.value("min", nlohmann::json()), lo) ||
+            !vec(b.value("max", nlohmann::json()), hi)) return false;
+        const float v[6] = {lo.x, lo.y, lo.z, hi.x, hi.y, hi.z};
+        std::copy(v, v + 6, out);
+        return true;
+    };
+    explodeBoundsValid_ = readBox("collapsed", explodeCollapsedBox_) &&
+                          readBox("exploded", explodeExplodedBox_);
+}
+
 void AsmPanels::kickExplodeAsync(AppState& st) {
     if (explodeInFlight_ || !explodePending_) return;
     if (!st.docMirror.hasDoc() || !st.workerStarted) return;
@@ -1369,7 +1520,10 @@ void AsmPanels::kickExplodeAsync(AppState& st) {
     const float factor = explodePendingFactor_;
     const std::string docId = st.docMirror.docId();
     nlohmann::json params = {{"doc_id", docId}, {"origin", "system"},
-                             {"active", active}, {"factor", factor}};
+                             {"active", active}, {"factor", factor},
+                             {"spacing", kExplodeSpacing[explodeSpacing_]}};
+    explodeRev_ = st.docMirror.revision();
+    explodeError_.clear();
     st.rpc.call("doc_set_explode_state", std::move(params),
                 [this, &st, gen, active, factor, docId](const core::RpcResult& r) {
                     explodeInFlight_ = false;
@@ -1378,50 +1532,17 @@ void AsmPanels::kickExplodeAsync(AppState& st) {
                         return;
                     }
                     if (!r.ok) {
+                        explodeError_ = r.err;
                         st.addLog("[err] explode: " + r.err);
                     } else if (r.result.is_object() && r.result.contains("code")) {
-                        st.addLog("[err] explode: " +
-                                  r.result.value("message", std::string()));
+                        explodeError_ = r.result.value("message", std::string("Unknown error"));
+                        st.addLog("[err] explode: " + explodeError_);
                     } else if (docId == explodeDocId_) {
                         const nlohmann::json& ex = r.result.contains("explode")
                             ? r.result["explode"] : nlohmann::json();
-                        if (ex.is_object()) {
-                            explodeAuto_ = ex.value("automatic", false);
-                            explodeComps_.clear();
-                            for (const auto& c : ex.value("components", nlohmann::json::array())) {
-                                const auto& v = c.value("vector", nlohmann::json());
-                                const auto& ctr = c.value("center", nlohmann::json());
-                                if (!v.is_array() || v.size() != 3) continue;
-                                ExplodeComp comp;
-                                for (int k = 0; k < 3; ++k) {
-                                    comp.vec[k] = v[k].get<float>();
-                                    comp.center[k] = ctr.is_array() && ctr.size() == 3
-                                        ? ctr[k].get<float>() : 0.0f;
-                                }
-                                for (const auto& id : c.value("body_ids", nlohmann::json::array()))
-                                    if (id.is_number_unsigned()) comp.bodyIds.push_back(id.get<uint32_t>());
-                                explodeComps_.push_back(std::move(comp));
-                            }
-                            explodeBoundsValid_ = false;
-                            const auto& bounds = ex.value("bounds", nlohmann::json());
-                            auto readBox = [&](const char* key, float out[6]) {
-                                const auto& b = bounds.is_object() ? bounds.value(key, nlohmann::json())
-                                                                   : nlohmann::json();
-                                if (!b.is_object()) return false;
-                                const auto& lo = b.value("min", nlohmann::json());
-                                const auto& hi = b.value("max", nlohmann::json());
-                                if (!lo.is_array() || !hi.is_array() || lo.size() != 3 || hi.size() != 3)
-                                    return false;
-                                for (int k = 0; k < 3; ++k) {
-                                    out[k] = lo[k].get<float>();
-                                    out[k + 3] = hi[k].get<float>();
-                                }
-                                return true;
-                            };
-                            explodeBoundsValid_ = readBox("collapsed", explodeCollapsedBox_) &&
-                                                  readBox("exploded", explodeExplodedBox_);
-                        }
+                        if (ex.is_object()) readExplodePlan(st, ex);
                         explodeConfirmed_ = active ? factor : 0.0f;
+                        explodeConfirmedAt_ = explodeOffsets(explodeConfirmed_);
                         std::string aicm;
                         if (r.result.contains("tess") && r.result["tess"].is_object())
                             aicm = r.result["tess"].value("aicm_path", std::string());
@@ -1458,6 +1579,15 @@ void AsmPanels::syncExplodeDoc(AppState& st) {
     if (docId == explodeDocId_) return;
     explodeDocId_ = docId;
     explodeComps_.clear();
+    explodeSteps_.clear();
+    explodeStuck_.clear();
+    explodeTight_.clear();
+    explodeBakedAt_.clear();
+    explodeConfirmedAt_.clear();
+    explodeError_.clear();
+    explodeStages_ = 1;
+    explodeHover_ = explodeListStep_ = explodeRev_ = -1;
+    explodePlanned_ = false;
     explodeBoundsValid_ = false;
     explodeAnimating_ = false;
     explodeAwaitMesh_ = false;
@@ -1493,7 +1623,8 @@ void AsmPanels::animateExplodeTo(AppState& st, float target) {
     explodeAnimFrom_ = explodeShown_;
     explodeAnimTo_ = target;
     explodeAnimT0_ = ImGui::GetTime();
-    explodeAnimDur_ = 0.35 + 0.55 * span;  // a full explode reads in ~0.9 s
+    // Every step stays readable, and a long list still comes apart in a few seconds.
+    explodeAnimDur_ = std::min(0.55 + 0.35 * span * explodeStages_, 5.0);
     explodeAnimating_ = true;
     // The camera eases onto where the parts are heading in step with them, so an explode never
     // flies parts out of view and a collapse closes back in on the assembly.
@@ -1531,9 +1662,10 @@ void AsmPanels::tickExplode(AppState& st) {
     if (explodeAnimating_) {
         const double p = explodeAnimDur_ > 0.0
             ? std::clamp((ImGui::GetTime() - explodeAnimT0_) / explodeAnimDur_, 0.0, 1.0) : 1.0;
-        const double e = p < 0.5 ? 4.0 * p * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 3.0) / 2.0;
-        explodeShown_ = explodeFactor_ =
-            explodeAnimFrom_ + (explodeAnimTo_ - explodeAnimFrom_) * static_cast<float>(e);
+        const double a = explodeUnease(explodeAnimFrom_ * explodeStages_);
+        const double b = explodeUnease(explodeAnimTo_ * explodeStages_);
+        explodeShown_ = explodeFactor_ = std::clamp(
+            static_cast<float>(explodeEase(a + (b - a) * p) / explodeStages_), 0.0f, 1.0f);
         if (p >= 1.0) {
             explodeAnimating_ = false;
             explodeShown_ = explodeFactor_ = explodeAnimTo_;
@@ -1543,76 +1675,209 @@ void AsmPanels::tickExplode(AppState& st) {
     }
     if (explodeAwaitMesh_ && r->meshGeneration() != explodeAwaitGen_) {
         explodeBaked_ = explodeConfirmed_;
+        explodeBakedAt_ = explodeConfirmedAt_;
         explodeAwaitMesh_ = false;
     }
-    const float delta = explodeShown_ - explodeBaked_;
-    if (std::fabs(delta) < 1e-4f || explodeComps_.empty()) {
+    // The assembly was edited while its exploded view is open: plan again.
+    if (explodeOpen_ && explodePlanned_ && !explodeInFlight_ && !explodePending_ &&
+        !explodeAnimating_ && explodeRev_ != st.docMirror.revision())
+        commitExplode(st, explodeShown_);
+
+    ExplodeOffsets offsets = explodeOffsets(explodeShown_);
+    for (const auto& [id, at] : explodeBakedAt_) offsets[id] = offsets[id] - at;
+    const bool moved = std::any_of(offsets.begin(), offsets.end(),
+                                   [](const auto& o) { return ::length(o.second) > 1e-4f; });
+    if (!moved) {
         if (explodeOffsetsSet_) r->setBodyOffsets({});
         explodeOffsetsSet_ = false;
         return;
-    }
-    std::unordered_map<uint32_t, Vec3> offsets;
-    for (const ExplodeComp& c : explodeComps_) {
-        const Vec3 v(c.vec[0] * delta, c.vec[1] * delta, c.vec[2] * delta);
-        for (uint32_t id : c.bodyIds) offsets[id] = v;
     }
     r->setBodyOffsets(std::move(offsets));
     explodeOffsetsSet_ = true;
 }
 
 void AsmPanels::drawExplodeLines(AppState& st) {
-    if (!explodeLines_ || !(explodeOpen_ || explodeAnimating_) || !st.overlays || !st.renderer)
-        return;
-    if (!st.docMirror.hasDoc() || st.docMirror.docId() != explodeDocId_ || explodeShown_ < 1e-3f)
-        return;
+    if (!(explodeOpen_ || explodeAnimating_) || !st.overlays || !st.renderer) return;
+    if (!st.docMirror.hasDoc() || st.docMirror.docId() != explodeDocId_) return;
+    const auto& pal = ui::palette;
+    const auto cam = st.renderer->camera();
+    const float f = explodeShown_;
+
+    // The parts of the step under the mouse light up where they are now.
+    if (explodeOpen_ && explodeHover_ >= 0 && explodeHover_ < static_cast<int>(explodeSteps_.size())) {
+        const float wash[4] = {pal.accent[0], pal.accent[1], pal.accent[2], 0.45f};
+        for (int i : explodeSteps_[explodeHover_].comps)
+            for (uint32_t id : explodeComps_[i].bodyIds) {
+                Vec3 v = explodeOffset(explodeComps_[i], f);
+                const auto at = explodeBakedAt_.find(id);
+                if (at != explodeBakedAt_.end()) v = v - at->second;
+                Mat4 shift;
+                shift.m[12] = v.x;
+                shift.m[13] = v.y;
+                shift.m[14] = v.z;
+                auto moved = cam;
+                moved.mvp = mul(cam.mvp, shift);
+                st.overlays->drawBodyWash(moved, id, wash);
+            }
+    }
+    if (!explodeLines_ || f < 1e-3f) return;
+
+    // Each part's way from its seat, which moves with the part it was fitted to.
     // Dashes sized to the scene so they read the same on a pin and on a vehicle.
     const float dash = std::max(st.renderer->modelRadius(), 1.0f) * 0.01f;
     explodeLineXyz_.clear();
     for (const ExplodeComp& c : explodeComps_) {
-        const float d[3] = {c.vec[0] * explodeShown_, c.vec[1] * explodeShown_,
-                            c.vec[2] * explodeShown_};
-        const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (len < 2.0f * dash) continue;
-        const int dashes = std::min(96, static_cast<int>(len / (2.0f * dash)));
-        for (int i = 0; i < dashes; ++i) {
-            const float t0 = (2.0f * i * dash) / len;
-            const float t1 = std::min(1.0f, ((2.0f * i + 1.0f) * dash) / len);
-            for (float t : {t0, t1})
-                for (int k = 0; k < 3; ++k) explodeLineXyz_.push_back(c.center[k] + d[k] * t);
+        const ExplodeComp* p = c.parent >= 0 ? &explodeComps_[c.parent] : nullptr;
+        const Vec3 seat = p ? explodeOffset(*p, f) : Vec3(0, 0, 0);
+        std::vector<float> stops = {f};
+        for (const ExplodeComp* who : {&c, p})
+            if (who)
+                for (const ExplodeLeg& leg : who->legs)
+                    for (int s : {leg.stage, leg.stage + 1})
+                        if (s < f * explodeStages_) stops.push_back(static_cast<float>(s) / explodeStages_);
+        std::sort(stops.begin(), stops.end());
+        auto at = [&](float factor) {
+            const Vec3 carried = p ? explodeOffset(*p, factor) : Vec3(0, 0, 0);
+            return c.center + seat + explodeOffset(c, factor) - carried;
+        };
+        Vec3 from = at(stops.front());
+        for (size_t s = 1; s < stops.size(); ++s) {
+            const Vec3 to = at(stops[s]), d = to - from;
+            const float len = ::length(d);
+            if (len < 2.0f * dash) continue;  // `from` stays: short moves add up
+            const int dashes = std::min(96, static_cast<int>(len / (2.0f * dash)));
+            for (int i = 0; i < dashes; ++i)
+                for (float t : {static_cast<float>(i) / dashes, (i + 0.5f) / dashes})
+                    for (float x : {from.x + d.x * t, from.y + d.y * t, from.z + d.z * t})
+                        explodeLineXyz_.push_back(x);
+            from = to;
         }
     }
-    const auto& pal = ui::palette;
     const float rgba[4] = {pal.accent[0], pal.accent[1], pal.accent[2], 0.85f};
-    st.overlays->drawSegments(st.renderer->camera(), explodeLineXyz_, rgba, 1.4f, false);
+    st.overlays->drawSegments(cam, explodeLineXyz_, rgba, 1.4f, false);
+}
+
+void AsmPanels::drawExplodeSteps(AppState& st) {
+    const int count = static_cast<int>(explodeSteps_.size());
+    kit::sectionHeader("Steps", nullptr, nullptr, count);
+    // The step the slider is in; none while assembled.
+    const int now = explodeShown_ < 1e-3f ? -1
+        : std::clamp(static_cast<int>(std::ceil(explodeShown_ * count - 1e-3f)) - 1, 0, count - 1);
+    const float rowH = ImGui::GetTextLineHeight() * 2.0f + kit::padY() * 2.0f +
+                       ImGui::GetStyle().ItemSpacing.y;
+    // A long list scrolls by itself in the room the panel has left, so the step on now stays in view.
+    const float room = std::max(ImGui::GetContentRegionAvail().y, rowH * 3.5f);
+    const bool scrolls = rowH * count > room;
+    if (scrolls) ImGui::BeginChild("##explode_steps", ImVec2(0, room));
+    explodeRowStep_ = -1;
+    int hover = -1;
+    for (int s = 0; s < count; ++s) {
+        const ExplodeStep& step = explodeSteps_[s];
+        ImGui::PushID(s);
+        const std::string title = std::to_string(s + 1) + ". " + step.title;
+        kit::RowStyle style;
+        style.secondary = step.detail.c_str();
+        style.selected = s == now;
+        style.tooltip = step.tooltip.c_str();
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        const float right = top.x + ImGui::GetContentRegionAvail().x;
+        if (kit::row("step", title.c_str(), style))
+            animateExplodeTo(st, static_cast<float>(s + 1) / count);
+        const ImVec2 end(right, ImGui::GetCursorScreenPos().y);
+        if (explodeRowStep_ < 0 && ImGui::IsRectVisible(top, ImVec2(end.x, top.y + 1.0f)) &&
+            ImGui::IsRectVisible(ImVec2(top.x, end.y - 1.0f), end)) {
+            explodeRowStep_ = s;
+            explodeRowPoint_ = Vec3((top.x + end.x) * 0.5f, (top.y + end.y) * 0.5f, 0.0f);
+        }
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(top, end)) hover = s;
+        if (scrolls && s == now && now != explodeListStep_) ImGui::SetScrollHereY(0.5f);
+        ImGui::PopID();
+    }
+    explodeListStep_ = now;
+    if (scrolls) ImGui::EndChild();
+    if (hover != explodeHover_) ui::anim::requestFrames();
+    explodeHover_ = hover;
 }
 
 void AsmPanels::drawExplodeBody(AppState& st) {
     if (!explodeOpen_) return;
     explodeFocus_ = false;
-    ImGui::TextUnformatted("Explode factor");
-    ImGui::Spacing();
-    ImGui::SetNextItemWidth(-1);
-    // Dragging slides parts on the GPU every frame; the engine bakes once on release.
-    float slider = explodeFactor_;
-    if (ImGui::SliderFloat("##explode_factor", &slider, 0.0f, 1.0f, "%.2f")) previewExplode(slider);
-    if (ImGui::IsItemDeactivatedAfterEdit()) releaseExplode(st);
-    pushText(ui::palette.textDim);
-    if (explodeComps_.empty() && explodeInFlight_)
-        ImGui::TextWrapped("Planning explode…");
-    else if (explodeComps_.empty())
-        ImGui::TextWrapped("Nothing to explode: every component stays in place.");
-    else if (explodeAuto_)
-        ImGui::TextWrapped("Automatic layout: each part leaves the part it sits in along its "
-                           "mate axis or nearest open side. View-only.");
-    else
-        ImGui::TextWrapped("Authored explode steps. View-only.");
-    ImGui::PopStyleColor();
-    ImGui::Spacing();
-    if (ImGui::Button("Collapse", ImVec2(ui::metrics::asmBtnW(), 0))) animateExplodeTo(st, 0.0f);
-    ImGui::SameLine();
-    if (ImGui::Button("Exploded", ImVec2(ui::metrics::asmBtnW(), 0))) animateExplodeTo(st, 1.0f);
-    ImGui::Spacing();
-    ImGui::Checkbox("Explode lines", &explodeLines_);
+    if (!explodeError_.empty()) {
+        if (kit::blockedState("The exploded view could not be made", explodeError_.c_str(), nullptr,
+                              "Try again"))
+            commitExplode(st, explodeShown_);
+        return;
+    }
+    if (!explodePlanned_) {
+        kit::spinner("Working out how it comes apart");
+        return;
+    }
+    if (explodeComps_.empty()) {
+        kit::emptyState("exploded_view", "Nothing comes apart",
+                        explodeStuck_.empty()
+                            ? "An exploded view needs at least two parts."
+                            : "No part can leave in a straight line without hitting another one.");
+        return;
+    }
+
+    // One button that does the other thing; part way, both directions are on offer.
+    const float goal = explodeAnimating_ ? explodeAnimTo_ : explodeShown_;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const bool between = goal > 1e-3f && goal < 0.999f;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const ImVec2 size(between ? (width - gap) * 0.5f : width, 0);
+    if (goal < 0.999f) {
+        if (kit::primaryButton("Explode", true, nullptr, size)) animateExplodeTo(st, 1.0f);
+        if (between) ImGui::SameLine(0.0f, gap);
+    }
+    if (goal > 1e-3f && kit::secondaryButton("Collapse", true, nullptr, size))
+        animateExplodeTo(st, 0.0f);
+    kit::gapSection();
+
+    {
+        kit::FieldGroup group("explode");
+        // Dragging slides parts on the GPU every frame; the engine bakes once on release.
+        const float percent = std::round(explodeFactor_ * 100.0f) / 100.0f;  // a step may end between two
+        float amount = percent;
+        const bool released = kit::fieldSlider(
+            "amount", "Exploded", &amount, 0.0f, 1.0f,
+            kit::FieldOpts().withScale(100).withSigFigs(3).withUnit(kit::Unit::Percent)
+                .withTip("Slide from assembled to fully exploded."));
+        if (amount != percent) previewExplode(amount);
+        if (released) releaseExplode(st);
+        static const char* const kSpacing[] = {"Compact", "Normal", "Wide"};
+        if (explodeAuto_ &&
+            kit::fieldEnum("spacing", "Spacing", &explodeSpacing_, kSpacing, 3,
+                           kit::FieldOpts().withTip("How much room to leave between the parts.")))
+            commitExplode(st, explodeShown_);
+        kit::fieldCheckbox("lines", "Show where each part came from", &explodeLines_);
+    }
+
+    if (!explodeAuto_) {
+        kit::dimText("These steps are saved in the assembly. They were not checked for collisions.");
+        if (kit::secondaryButton("Use automatic steps")) {
+            const auto r = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+                {{"op", "asm_set_explode"}, {"steps", nlohmann::json::array()}}}));
+            if (!r.ok) explodeError_ = r.error_message;
+            else commitExplode(st, explodeShown_);
+        }
+        kit::itemTooltip("Removes the saved steps from the assembly. Undo brings them back.");
+    }
+    // "2 parts <many>" / "1 part <one>", with the names on hover.
+    auto note = [](const std::vector<std::string>& names, const char* one, const char* many, kit::Tone tone) {
+        if (names.empty()) return;
+        std::string list;
+        for (const auto& n : names) list += (list.empty() ? "" : "\n") + n;
+        kit::inlineStatus((std::to_string(names.size()) + (names.size() == 1 ? one : many)).c_str(), tone);
+        kit::itemTooltip(list.c_str());
+    };
+    if (explodeAuto_ && explodeStuck_.empty()) kit::inlineStatus("No part passes through another.", kit::Tone::Ok);
+    note(explodeStuck_, " part stays in place: no clear way out.",
+         " parts stay in place: no clear way out.", kit::Tone::Warn);
+    note(explodeTight_, " part slides out past a thread or a snap fit.",
+         " parts slide out past a thread or a snap fit.", kit::Tone::Neutral);
+
+    drawExplodeSteps(st);
 }
 
 // ===========================================================================

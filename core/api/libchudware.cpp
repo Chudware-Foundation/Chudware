@@ -2575,7 +2575,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("doc_id", std::string()),
                                 params.value("active", false),
                                 params.contains("factor") && params["factor"].is_number()
-                                    ? params["factor"].get<double>() : 1.0),
+                                    ? params["factor"].get<double>() : 1.0,
+                                params.contains("spacing") && params["spacing"].is_number()
+                                    ? std::optional<double>(params["spacing"].get<double>())
+                                    : std::nullopt),
                             out_json, 0);
             if (m == "doc_set_display_quality")
                 return emit(chudware::doc::doc_set_display_quality(

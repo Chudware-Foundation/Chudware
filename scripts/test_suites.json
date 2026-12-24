@@ -66,6 +66,7 @@
     ],
     "assembly": [
       "assembly_clearance",
+      "explode_plan",
       "insert_component",
       "interference",
       "mate",

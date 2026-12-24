@@ -1182,17 +1182,32 @@ TEST_CASE("assembly without explode steps explodes automatically out of its pare
     for (const json& b : world.at("bodies"))
         if (b.at("component") != "base")
             CHECK(b.at("bbox").at("min")[2].get<double>() > 20.0);
-    // The factor scales the same plan linearly; collapsed returns every body home.
+    // The parts take turns: half way, each has made the moves of the steps that are done.
+    // Collapsed returns every body home.
+    REQUIRE(ex.at("stages").get<int>() >= 1);
+    CHECK(ex.at("stuck").empty());
+    double half_z = 0.0;
+    for (const json& c : ex.at("components"))
+        if (c.at("component") == "pin_a")
+            for (const json& leg : c.at("path"))
+                half_z += leg.at("vector")[2].get<double>() *
+                          std::clamp(0.5 * ex.at("stages").get<int>() - leg.at("stage").get<int>(), 0.0, 1.0);
     doc_set_explode_state(id, true, 0.5);
     const json half = doc_asm_world_bodies(id, true, false);  // a loop over a temporary's member dangles
     for (const json& b : half.at("bodies"))
         if (b.at("component") == "pin_a")
-            CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0 + 0.5 * vec["pin_a"][2]));
+            CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0 + half_z));
     doc_set_explode_state(id, false, 1.0);
     const json collapsed = doc_asm_world_bodies(id, true, false);
     for (const json& b : collapsed.at("bodies"))
         if (b.at("component") != "base")
             CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0));
+    // A wider spacing moves the parts further apart; the setting stays until it is changed.
+    const json wide = doc_set_explode_state(id, true, 1.0, 2.0).at("explode");
+    CHECK(wide.at("spacing") == 2.0);
+    CHECK(wide.at("bounds").at("exploded").at("max")[2].get<double>() >
+          bounds.at("exploded").at("max")[2].get<double>() + 1.0);
+    CHECK(doc_set_explode_state(id, true, 1.0).at("explode").at("spacing") == 2.0);
     doc_close(id);
     doc_close(seed);
 }

@@ -1687,7 +1687,11 @@ TEST_CASE("explode steps offset a mate-driven component without touching the sol
                   {"distance", 5}},
              json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}},
                   {"direction", {0, 0, 0}}, {"distance", 5}},
-             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"}}}) {
+             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"}},
+             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"},
+                  {"distance", 5}, {"stage", -1}},
+             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"},
+                  {"distance", 5}, {"stage", 0.5}}}) {
         CAPTURE(bad.dump());
         CHECK_THROWS_AS(doc::doc_apply_ops(asm_.doc_id, -1, json::array({bad}), false),
                         doc::OpError);
@@ -1738,6 +1742,22 @@ TEST_CASE("explode steps offset a mate-driven component without touching the sol
     CHECK(min_z(doc::doc_asm_world_bodies(asm_.doc_id, true, false), asm_.cid_b) ==
           doctest::Approx(z0 + 40.0));
     doc::doc_set_explode_state(asm_.doc_id, false, 1.0);
+
+    // Steps with a stage take turns: half way the first is done and the second not begun.
+    const auto step = [&](double distance, int stage) {
+        return json{{"component", asm_.cid_b}, {"vector", {0, 0, 1}}, {"distance", distance}, {"stage", stage}};
+    };
+    const auto set_steps = [&](const json& steps) {
+        const json op{{"op", "asm_set_explode"}, {"steps", steps}};
+        return doc::doc_apply_ops(asm_.doc_id, -1, json::array({op}), false);
+    };
+    REQUIRE(!set_steps(json::array({step(30.0, 0), step(10.0, 1)})).contains("code"));
+    CHECK(doc::doc_set_explode_state(asm_.doc_id, true, 0.5).at("explode").at("stages") == 2);
+    CHECK(min_z(doc::doc_asm_world_bodies(asm_.doc_id, true, false), asm_.cid_b) ==
+          doctest::Approx(z0 + 30.0));
+    doc::doc_set_explode_state(asm_.doc_id, false, 1.0);
+    CHECK_THROWS(set_steps(json::array({step(5.0, 10000)})));
+    CHECK(doc::doc_tree(asm_.doc_id).at("tree").at("explode").size() == 2);
 
     // asm_explode_auto replaces the steps with the automatic plan; deleting the component
     // (and its mate) drops its steps.
