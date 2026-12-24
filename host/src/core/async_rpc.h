@@ -21,6 +21,8 @@
 //     status query another worker answers. They may complete before earlier document
 //     calls, and before earlier queries of another lane; callers that read after a write
 //     already queue the read from the write's callback.
+//   - So do messages to a running turn (agent_steer) and the sub-agent calls: a message must
+//     not wait for the rebuild or save queued ahead of it (chudware_ipc::leavesDocumentQueue).
 //   - A SYNC call made from the GL thread while an async call is in flight still blocks on
 //     the WorkerClient mutex until that call finishes. Keep latency-critical sync paths
 //     (sketch_drag) clear of long async work, or check busy() first.

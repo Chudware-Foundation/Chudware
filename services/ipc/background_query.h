@@ -15,8 +15,10 @@ namespace chudware_ipc {
 // starts the agent runtime and can take tens of seconds) never holds back a query that
 // another worker would have answered at once. A name filed under the wrong worker only
 // waits longer than it had to.
-enum class BackgroundLane { None, General, Service, Agent };
-inline constexpr int kBackgroundLanes = 3;
+// Control is a message or stop for a running turn. WorkerClient already sends it over its own
+// short-lived connection and no worker queue holds it, so it needs only a FIFO of its own.
+enum class BackgroundLane { None, General, Service, Agent, Control };
+inline constexpr int kBackgroundLanes = 4;
 
 // By name alone. Server::clientLoop dispatches synchronously: sharing one socket would
 // still queue the GUI behind cold worker/provider calls even without a client mutex.
@@ -33,6 +35,10 @@ inline constexpr int kBackgroundLanes = 3;
 // the gh repo/PR/issue/auth lookups, which go over the network) are the same kind of call.
 // Git writes (stage, commit, push, pull, fetch, checkout, init, login) stay on the primary
 // client.
+// The subagent_* methods work on a project folder's on-disk registry (WorkerBridge::isAgentMethod
+// says why that is safe on the general worker). Behind a rebuild a message to a sub-agent sat on
+// "Sending...", and the roster poll in turn held document calls while that worker was busy. All
+// five stay together so a message, a stop and the reads that show them keep their order.
 // ai_roles_get reads the role assignments from config.json; the composer polls it every
 // 2 s and the first call cold-starts hostd's service worker (held a bootstrap ~1.4 s).
 inline BackgroundLane backgroundLane(const std::string& method) {
@@ -42,7 +48,9 @@ inline BackgroundLane backgroundLane(const std::string& method) {
         "plm_branch_list", "plm_item_list", "plm_status",
         "git_status", "git_log", "git_branches", "git_remotes", "git_tree", "git_show",
         "git_diff", "git_is_repo", "git_repo_info", "git_pr_list", "git_issue_list",
-        "git_gh_auth_status"
+        "git_gh_auth_status",
+        "subagent_list", "subagent_transcript", "subagent_steer", "subagent_control",
+        "subagent_terminate"
     };
     static constexpr const char* service[] = {
         "subscription_accounts", "subscription_status", "subscription_usage",
@@ -54,6 +62,7 @@ inline BackgroundLane backgroundLane(const std::string& method) {
         "worker_control_info", "agent_list_models", "omp_session_stats",
         "ai_prompt_baseline", "ai_tool_catalog"
     };
+    if (method == "agent_steer") return BackgroundLane::Control;
     for (const char* name : general)
         if (method == name) return BackgroundLane::General;
     for (const char* name : service)
@@ -63,9 +72,16 @@ inline BackgroundLane backgroundLane(const std::string& method) {
     return BackgroundLane::None;
 }
 
-inline bool isBackgroundQuery(const std::string& method, const nlohmann::json& params) {
+// Whether AsyncRpc runs the call beside the document queue.
+inline bool leavesDocumentQueue(const std::string& method, const nlohmann::json& params) {
     if (params.is_object() && params.contains("doc_id")) return false;
     return backgroundLane(method) != BackgroundLane::None;
+}
+
+// Whether EngineClient gives the call its private per-thread connection.
+inline bool isBackgroundQuery(const std::string& method, const nlohmann::json& params) {
+    return leavesDocumentQueue(method, params) &&
+           backgroundLane(method) != BackgroundLane::Control;
 }
 
 }  // namespace chudware_ipc
