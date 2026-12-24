@@ -38,6 +38,10 @@ _LATTICE_TILTS = (20, 35, 55, 70)
 # Past this visible/projected fraction some plain view "sees" the target; below it a cut
 # through the target is the only picture that shows it.
 _SEE_ENOUGH = 0.5
+# A camera the caller named keeps the part whole while it sees this share of the target, and
+# a cut has to show at least the second share: less is slivers of a feature facing away.
+_NAMED_SEE_ENOUGH = 0.2
+_CUT_SHOWS_ENOUGH = 0.3
 # Share of the limiting tile dimension the subject's PROJECTED extent fills once centred. The
 # subject is the part's own tessellation (its hull points), or the target's surface points — a
 # target fills less so a ring of its surroundings stays in frame to place it.
@@ -162,6 +166,7 @@ def _fit_camera(points, d, width: int, height: int, fill: float, part_bbox: dict
     camera-basis offset (x, y, z) projects to x / (D - z); the fit is D = max(z + |x| /
     (tan_x * fill), z + |y| / (tan_y * fill)), then c moves in the image plane to the middle
     of the projected extent and D is refitted (three passes converge to well under a pixel).
+    The camera never stands inside `part_bbox`: it moves out along `d` and narrows its lens.
     Same camera_pose.v1 dict as cad_viewpoint.perspective_camera, near/far sized the same way."""
     import numpy as np  # noqa: PLC0415
     P = np.asarray(points, dtype=np.float64).reshape(-1, 3)
@@ -198,6 +203,17 @@ def _fit_camera(points, d, width: int, height: int, fill: float, part_bbox: dict
         cr += 0.5 * float(sx.max() + sx.min()) * fit
         cu += 0.5 * float(sy.max() + sy.min()) * fit
     center = cr * right + cu * up + cz * d
+    clear = _vp.outside_distance(center.tolist(), d.tolist(), part_bbox)
+    if fit < clear:
+        fit = clear
+        for _ in range(3):
+            depth = fit - (Z - cz)
+            sx, sy = (R - cr) / depth, (U - cu) / depth
+            cr += 0.5 * float(sx.max() + sx.min()) * fit
+            cu += 0.5 * float(sy.max() + sy.min()) * fit
+        half = 0.5 * max(float(np.ptp(sx)) * height / max(width, 1), float(np.ptp(sy)))
+        fov = math.degrees(2.0 * math.atan(half / fill))
+        center = cr * right + cu * up + cz * d
     position = center + d * fit
     near = max(1e-3 * fit, 1e-4)
     corners = np.asarray(_vp._box_corners(part_bbox), dtype=np.float64) if part_bbox else P
@@ -1307,6 +1323,76 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
         "part_bbox": part_bb,
         "metrics": metrics,
     }
+
+
+def sections_for_views(doc_id: str, matches: list, target_bbox: dict, dirs: list,
+                       part_bbox: dict, *, force: bool = False) -> list:
+    """For each camera direction the caller named: the {"point", "normal"} cut that shows the
+    target from there, or None to draw the part whole.
+
+    A part is opened only when the engine measures that the camera cannot see the target
+    (`force` opens it anyway). The shape of the target says nothing about that: a groove on
+    the outside is concave and in plain sight. The cuts tried face the camera and pass through
+    the target's middle or just in front of it, and the one showing the most target pixels
+    wins. When even that shows only slivers the part stays whole and the caption says the
+    target is not visible from there."""
+    if not matches or not dirs:
+        return [None] * len(dirs)
+    normals = [n for n in (m.get("axis") or m.get("normal") for m in matches)
+               if isinstance(n, (list, tuple))]
+    planes = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+    dom = _dominant_normal(normals)
+    for n in ([dom, *_tangents(dom)] if dom is not None else []):
+        if all(abs(_dot(n, p)) < 0.985 for p in planes):
+            planes.append(n)
+    subject = _subject(target_points(doc_id, matches), target_bbox)
+    center = _bbox_center(target_bbox)
+    gap = 0.01 * math.dist(target_bbox["min"][:3], target_bbox["max"][:3])
+    cands, groups = [], []
+    for d in map(_unit, dirs):
+        cam = _fit_camera(subject, d, METRICS_W, METRICS_H, _TARGET_FILL, part_bbox)
+        cuts = [None]
+        for p in planes:
+            facing = _dot(p, d)
+            if abs(facing) < 0.25:              # nearly edge-on: the cut face would not show
+                continue
+            n = [math.copysign(1.0, facing) * c for c in p]
+            front = max(_dot(q, n) for q in subject) - _dot(center, n) + gap
+            cuts += [{"point": [center[k] + off * n[k] for k in range(3)], "normal": n}
+                     for off in (0.0, front)]
+        # Seen from behind too: a view's projected pixels leave out faces turned away from it.
+        back = tuple(-c for c in d)
+        cands.append({"camera": _fit_camera(subject, back, METRICS_W, METRICS_H, _TARGET_FILL,
+                                            part_bbox), "dir": back, "label": "behind"})
+        groups.append(range(len(cands), len(cands) + len(cuts)))
+        cands += [{"camera": cam, "dir": d, "label": "named", "section": c} for c in cuts]
+    try:
+        metrics = view_metrics(doc_id, cands)
+    except ValueError:                          # unmeasurable: draw the view as it was asked for
+        return [None] * len(dirs)
+    roles = _roles(metrics, matches, None)
+    target = {i for i, f in enumerate(metrics.get("faces") or [])
+              if f.get("ordinal") in roles["target"]}
+
+    def pixels(v: int, column: int) -> float:
+        return sum(float(row[column]) for row in metrics["views"][v].get("face_vis") or []
+                   if int(row[0]) in target)
+
+    def shown(v: int) -> float:
+        return pixels(v, 1)
+
+    out = []
+    for group in groups:
+        whole, cuts = group[0], group[1:]
+        if not force and (_uf.target_visible_fraction(metrics, whole, roles)
+                          or 0.0) >= _NAMED_SEE_ENOUGH:
+            out.append(None)
+            continue
+        best = max(cuts, key=shown)
+        footprint = max(pixels(whole, 4), pixels(whole - 1, 4))
+        least = 0.0 if force else max(shown(whole), _CUT_SHOWS_ENOUGH * footprint)
+        out.append(cands[best]["section"] if shown(best) > least else None)
+    return out
 
 
 # ------------------------------------------------------------------------------ rendering

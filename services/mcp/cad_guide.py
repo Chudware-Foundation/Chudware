@@ -1416,7 +1416,10 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          plate is RENDERED at 5 mm scale, not cropped out of a whole-part shot.
                          view="auto" is the shot planner's single best MEASURED camera (every
                          candidate is measured in the engine); for an internal target that is
-                         a SECTION or X-ray through it.
+                         a SECTION or X-ray through it. The camera always stands outside the
+                         part. A view you NAME is cut only when it cannot see the target and a
+                         cut would show it; a target that faces away stays hidden and the
+                         caption says so (use view="auto").
                          section= (render_part / inspect_part / contact_sheet) is YOUR cut
                          instead: "top"/"front"/"right" (XY/XZ/YZ), {"plane":name,"offset":mm}
                          or {"origin":[x,y,z],"normal":[nx,ny,nz]}, optional "flip":true. The
