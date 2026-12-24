@@ -191,13 +191,14 @@ static void contactJointsTick(AppState& st) {
         if (clickModel({0.0f, -40.0f, 6.0f}, render::PickKind::Face, 35)) next(60);
         return;
     case 31:
-        if (clickModel({0.0f, -35.0f, 4.0f}, render::PickKind::Face, 35)) next(60);
+        // Off the middle, where the label of the contact stands.
+        if (clickModel({-40.0f, -35.0f, 4.0f}, render::PickKind::Face, 35)) next(60);
         return;
     case 12:
         if (clickModel({0.0f, 40.0f, 6.0f}, render::PickKind::Face, 215)) next(60);
         return;
     case 32:
-        if (clickModel({0.0f, 35.0f, 4.0f}, render::PickKind::Face, 215)) next(60);
+        if (clickModel({40.0f, 35.0f, 4.0f}, render::PickKind::Face, 215)) next(60);
         return;
     case 13:
     case 33:
