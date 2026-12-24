@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
+#include <Message_ProgressRange.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Face.hxx>
@@ -64,12 +65,15 @@ TopoDS_Shape common(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // BRepAlgoAPI_Common/Cut calls each re-intersect the pair from scratch, and the
 // intersection is nearly all of a boolean's cost. `fuzzy` > 0 sets the fuzzy value.
 // Each result is null when its op failed (or the intersection did); the inputs are
-// never modified. Kernel exceptions propagate to the caller.
+// never modified. Kernel exceptions propagate to the caller. `progress` can stop the work
+// early. The kernel reports no error then, so a caller whose indicator broke must discard
+// the result.
 struct PairSplit {
     TopoDS_Shape common, a_minus_b, b_minus_a;
 };
 PairSplit split_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
-                     bool want_b_minus_a);
+                     bool want_b_minus_a,
+                     const Message_ProgressRange& progress = Message_ProgressRange());
 
 // A box that certainly holds `shape`, so a pair whose boxes miss cannot interfere.
 // BRepBndLib samples revolved, swept and other free-form surfaces, and its box can end

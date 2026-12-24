@@ -35,6 +35,7 @@
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_ToroidalSurface.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <Message_ProgressScope.hxx>
 #include <Precision.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -333,9 +334,10 @@ TopoDS_Shape common(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 PairSplit split_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
-                     bool want_b_minus_a) {
+                     bool want_b_minus_a, const Message_ProgressRange& progress) {
     PairSplit out;
     if (a.IsNull() || b.IsNull()) return out;
+    Message_ProgressScope steps(progress, nullptr, want_b_minus_a ? 4 : 3);
     TopTools_ListOfShape args;
     args.Append(a);
     args.Append(b);
@@ -343,14 +345,14 @@ PairSplit split_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
     filler.SetArguments(args);
     if (fuzzy > 0.0) filler.SetFuzzyValue(fuzzy);
     filler.SetNonDestructive(Standard_True);  // never mutate cached argument TShapes
-    filler.Perform();
-    if (filler.HasErrors()) return out;
-    BRepAlgoAPI_Common common_op(a, b, filler);
+    filler.Perform(steps.Next());
+    if (filler.HasErrors() || steps.UserBreak()) return out;
+    BRepAlgoAPI_Common common_op(a, b, filler, steps.Next());
     if (common_op.IsDone()) out.common = common_op.Shape();
-    BRepAlgoAPI_Cut cut_ab(a, b, filler);
+    BRepAlgoAPI_Cut cut_ab(a, b, filler, /*bFWD=*/Standard_True, steps.Next());
     if (cut_ab.IsDone()) out.a_minus_b = cut_ab.Shape();
     if (want_b_minus_a) {
-        BRepAlgoAPI_Cut cut_ba(a, b, filler, /*bFWD=*/Standard_False);
+        BRepAlgoAPI_Cut cut_ba(a, b, filler, /*bFWD=*/Standard_False, steps.Next());
         if (cut_ba.IsDone()) out.b_minus_a = cut_ba.Shape();
     }
     return out;

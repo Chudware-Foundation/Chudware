@@ -2115,6 +2115,13 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
     const double overhang_tol = num_param("overhang_frac", 0.05, 0.0, 1.0);
     const double min_contact_frac = num_param("min_contact_frac", 0.02, 0.0, 1.0);
     const double budget_s = num_param("budget_s", 10.0, 0.1, 120.0);
+    const auto seconds_left = [&] {
+        return budget_s - std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t_start).count();
+    };
+    // Set when face sampling stopped before it finished: nothing may be concluded from its
+    // points. A stage that finished counts even if the time ran out meanwhile.
+    std::atomic<bool> cut_short{false};
 
     // Most faces of the rest of the part are the part's own, whichever feature is split off.
     NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> face_areas;
@@ -2318,6 +2325,10 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 ThreadSampler& ts = samplers.mine();
                 ts.bind(f);
                 for (int j = 0; j < n; ++j, ++index) {
+                    if (cut_short || seconds_left() <= 0.0) {
+                        cut_short = true;
+                        return;
+                    }
                     const double u = u0 + (i + 0.5) / n * (u1 - u0);
                     const double v = v0 + (j + 0.5) / n * (v1 - v0);
                     if (ts.inside->Perform(gp_Pnt2d(u, v)) != TopAbs_IN) continue;
@@ -2361,6 +2372,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         if (not_checked_ids.insert(fid).second) out["not_checked"].push_back(fid);
         out["not_checked_reasons"][fid] = why;
     };
+    const char* const kOutOfTime = "the check's time budget was exhausted";
     for (const ToolRec& tr : r.tool_recs) {
         if (tr.role != "add") continue;
         if (has_filter && !filter.count(tr.feature_id)) continue;
@@ -2372,18 +2384,21 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         }
         const std::vector<TopoDS_Shape> instances = solids_of(tr.tool);
         for (std::size_t inst = 0; inst < instances.size(); ++inst) {
-            const double elapsed = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - t_start).count();
-            if (elapsed > budget_s) {
-                mark_not_checked(tr.feature_id, "the check's time budget was exhausted");
+            if (cut_short || seconds_left() <= 0.0) {
+                mark_not_checked(tr.feature_id, kOutOfTime);
                 break;
             }
             const TopoDS_Shape& t = instances[inst];
             const double tool_vol = eval_vol_or_zero(t);
             TopoDS_Shape X, Y;
             try {
-                ::geom::PairSplit split = ::geom::split_pair(part, t, /*fuzzy=*/0.0,
-                                                         /*want_b_minus_a=*/false);
+                Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(seconds_left());
+                ::geom::PairSplit split = ::geom::split_pair(
+                    part, t, /*fuzzy=*/0.0, /*want_b_minus_a=*/false, limit->Start());
+                if (limit->broke()) {
+                    mark_not_checked(tr.feature_id, kOutOfTime);
+                    break;
+                }
                 if (split.common.IsNull() || split.a_minus_b.IsNull()) {
                     mark_not_checked(tr.feature_id,
                                      "the boolean common/cut of the part with this feature's "
@@ -2428,7 +2443,14 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     }
             }
             std::optional<BRepExtrema_DistShapeShape> dss;
-            if (!touching) dss.emplace(X, Y);
+            if (!touching) {
+                Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(seconds_left());
+                dss.emplace(X, Y, Extrema_ExtFlag_MINMAX, Extrema_ExtAlgo_Grad, limit->Start());
+                if (limit->broke()) {
+                    mark_not_checked(tr.feature_id, kOutOfTime);
+                    break;
+                }
+            }
             const bool dist_ok = touching || (dss->IsDone() && dss->NbSolution() > 0);
             const double gap = touching ? 0.0 : dist_ok ? dss->Value() : 0.0;
             char buf[512];
@@ -2491,7 +2513,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             auto measure_support = [&](int grid) {
                 faces.clear();
                 base_sup = 0.0;
-                for (TopExp_Explorer fx(t, TopAbs_FACE); fx.More(); fx.Next()) {
+                for (TopExp_Explorer fx(t, TopAbs_FACE); fx.More() && !cut_short; fx.Next()) {
                     FaceSupport fs;
                     fs.face = TopoDS::Face(fx.Current());
                     try {
@@ -2528,6 +2550,10 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             const bool retry = base_sup < min_contact &&
                                e["contact_area_mm2"].get<double>() >= min_contact;
             if (retry) measure_support(fine_grid);
+            if (cut_short) {
+                mark_not_checked(tr.feature_id, kOutOfTime);
+                break;
+            }
             // A near-tie on the fine pass: within the grid's sampling noise (0.02 of the
             // share), then within 1 % of the supported area.
             constexpr double kFracTie = 0.02, kAreaTie = 0.01;
@@ -2585,6 +2611,10 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 fs.fine_frac = double(sup) / double(fs.fine.size());
                 fs.fine_sup_area = fs.area * double(sup) / double(fs.fine_in_face);
                 if (!chosen || ranks_above(fs, *chosen)) chosen = &fs;
+            }
+            if (cut_short) {
+                mark_not_checked(tr.feature_id, kOutOfTime);
+                break;
             }
             if (!chosen) {
                 // The fine grid found no kept sample on any candidate: use the best
@@ -2746,10 +2776,16 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 }
                 return two_sided > 0 && one_sided <= 1;
             };
-            if (1.0 - frac > overhang_tol && over_area > std::max(0.25, 1e-6 * diag * diag) &&
+            const bool overhangs =
+                1.0 - frac > overhang_tol && over_area > std::max(0.25, 1e-6 * diag * diag) &&
                 // If the coarse grid missed the joint, require actual backing. A thin
                 // rim with a missing side can otherwise resemble a flush side joint.
-                !sup_pts.empty() && (retry || (!embedded() && !straddles()))) {
+                !sup_pts.empty() && (retry || (!straddles() && !embedded()));
+            if (cut_short) {
+                mark_not_checked(tr.feature_id, kOutOfTime);
+                break;
+            }
+            if (overhangs) {
                 double cx = 0, cy = 0, cz = 0, reach = 0.0;
                 Bnd_Box region;
                 for (const gp_Pnt& p : un_pts) {

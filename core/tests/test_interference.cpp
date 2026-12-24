@@ -17,6 +17,7 @@
 
 #include <string>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <vector>
@@ -2295,6 +2296,85 @@ TEST_CASE("eval_feature_attachment: a proud boss whose foot sits on solid is att
     CHECK(o.at("base_face_normal").at(2).get<double>() == doctest::Approx(-1.0).epsilon(1e-6));
     CHECK(o.at("base_face_center").at(2).get<double>() == doctest::Approx(309.2).epsilon(1e-6));
     CHECK(o.at("detail").get<std::string>().find("foot face") != std::string::npos);
+    chudware::doc::doc_close(b.id);
+}
+
+// A tube with two crossing cylinders: every face of a boss is curved and partly buried, which
+// is the slowest kind of part to sample (a close-up of "Windage" once waited 42 s).
+TEST_CASE("eval_feature_attachment: bosses crossing a bored tube are attached") {
+    const json along_x{{"axis", {1, 0, 0}}}, along_y{{"axis", {0, 1, 0}}};
+    json bore = along_x;
+    bore["mode"] = "cut";
+    const Built b = build("attach_tube", json::array({
+        cyl("Tube", 18, 130, {-65, 0, 68}, along_x),
+        cyl("Bore", 15, 130, {-65, 0, 68}, bore),
+        box("Mount", 40, 20, 20, {-20, -10, 33}),
+        cyl("Turret", 11, 22, {0, 0, 81}),
+        cyl("Windage", 11, 24, {0, 14, 68}, along_y),
+    }));
+    const json res = chudware::doc::doc_eval_feature_attachment(b.id, {{"budget_s", 60.0}});
+    INFO(res.dump(2));
+    CHECK(res.at("ok") == true);
+    CHECK(res.at("attached_count") == 3);
+    chudware::doc::doc_close(b.id);
+}
+
+// The budget holds inside a feature too, not only between features: on a perforated plate the
+// boolean, the distance and the face sampling can each outlast it. However early the check
+// stops, a feature is either judged as an unhurried check judges it or listed as not checked.
+TEST_CASE("eval_feature_attachment: a small budget is respected and never guesses") {
+    json holes = json::array();
+    for (int i = 0; i < 16; ++i)
+        for (int j = 0; j < 16; ++j)
+            holes.push_back({{"id", "e" + std::to_string(i * 16 + j)}, {"type", "circle"},
+                             {"construction", false}, {"radius", 0.6},
+                             {"center", {5.0 + 6.0 * i, 5.0 + 6.0 * j}}});
+    json drill = extrude_boss("Holes", "$1", 4);
+    drill["feature"]["params"]["mode"] = "cut";
+    const Built b = build("attach_budget", json::array({
+        box("Plate", 100, 100, 4, {0, 0, 0}),
+        json{{"op", "add_feature"}, {"feature",
+            {{"type", "sketch"}, {"name", "HoleSk"},
+             {"params", {{"entities", holes}, {"constraints", json::array()}, {"offset", 0}}},
+             {"refs", {{"plane", "plane.top"}}}}}},
+        drill,
+        box("Lid", 97, 97, 6, {1, 1, 4}),
+        box("Loose", 97, 97, 2, {1, 1, 14}),
+        box("Hanging", 40, 97, 2, {80, 1, -2}),
+    }));
+    const auto verdict = [](const json& res, const std::string& id) -> std::string {
+        if (in_list(res.at("not_checked"), id)) {
+            CHECK(res.at("not_checked_reasons").at(id) == "the check's time budget was exhausted");
+            CHECK(res.at("complete") == false);
+            CHECK(res.at("ok") == false);
+            CHECK_FALSE(in_list(res.at("attached"), id));
+            return "not_checked";
+        }
+        for (const json& e : res.at("features"))
+            if (e.at("feature_id") == id) return e.at("verdict").get<std::string>();
+        return in_list(res.at("attached"), id) ? "attached" : "missing";
+    };
+    const std::map<std::string, std::string> expected{
+        {fid(b, 3), "attached"}, {fid(b, 4), "floating"}, {fid(b, 5), "overhang"}};
+    int stopped = 0;
+    for (const auto& [id, truth] : expected) {
+        for (const double budget : {0.1, 0.3, 60.0}) {
+            const auto start = std::chrono::steady_clock::now();
+            const json res = chudware::doc::doc_eval_feature_attachment(
+                b.id, {{"features", json::array({id})}, {"budget_s", budget}});
+            const double took = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - start).count();
+            const std::string got = verdict(res, id);
+            MESSAGE(truth << " budget " << budget << " s: " << got << " in " << took << " s");
+            if (budget == 60.0) {
+                CHECK(got == truth);
+                continue;
+            }
+            CHECK((got == truth || got == "not_checked"));
+            stopped += got == "not_checked";
+        }
+    }
+    CHECK(stopped > 0);
     chudware::doc::doc_close(b.id);
 }
 
