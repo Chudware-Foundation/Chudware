@@ -1116,7 +1116,7 @@ void AsmPanels::drawMateFormBody(AppState& st) {
 
     ImGui::Spacing();
     pushText(pal.textDim);
-    ImGui::TextUnformatted("OK adds the mate (form stays open) \xc2\xb7 Cancel closes.");
+    ImGui::TextWrapped("OK adds the mate (form stays open) \xc2\xb7 Cancel closes.");
     ImGui::PopStyleColor();
 }
 
@@ -1267,8 +1267,7 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
         } else if (patternComps_.size() == 1) {
             chip = componentName(st, patternComps_[0]);
         } else {
-            chip = componentName(st, patternComps_[0]) + " x" +
-                   std::to_string(patternComps_.size());
+            chip = std::to_string(patternComps_.size()) + " components";
         }
         auto wr = pmDrawSelectionWell("##asm_pat_comps", "Seed components",
                                       chip.c_str(), /*active=*/true);
@@ -1280,7 +1279,9 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
             ImGui::Bullet();
             ImGui::TextUnformatted(componentName(st, patternComps_[i]).c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton(("x##pc" + std::to_string(i)).c_str())) {
+            if (ui::kit::iconButton(("pc" + std::to_string(i)).c_str(), "cancel_x",
+                                    "Remove from the pattern", true,
+                                    ui::kit::Tone::Neutral, ImGui::GetTextLineHeight())) {
                 patternComps_.erase(patternComps_.begin() + i);
                 break;
             }
@@ -1296,7 +1297,7 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
 
     ImGui::Spacing();
     pushText(pal.textDim);
-    ImGui::TextUnformatted("OK adds the pattern (form stays open) \xc2\xb7 Cancel closes.");
+    ImGui::TextWrapped("OK adds the pattern (form stays open) \xc2\xb7 Cancel closes.");
     ImGui::PopStyleColor();
 }
 

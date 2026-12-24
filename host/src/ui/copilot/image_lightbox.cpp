@@ -33,6 +33,7 @@
 #include "imgui_internal.h"      // ImRect (adaptivePanel/glassPanel) + GetKeyData (Esc swallow)
 
 #include "core/app_state.h"      // ::Tex / AppState (fonts)
+#include "ui/icons.h"            // drawIconFitted (the close button)
 #include "ui_theme.h"            // ui::palette / uiScale / adaptivePanel / glassPanel
 #include "ui/metrics.h"          // px / rounding / stroke — DPI-aware sizes
 #include "ui/clipboard_image.h"  // ui::isImageAttachment — is this attachment a raster image?
@@ -596,10 +597,11 @@ void drawImageLightbox(AppState& st) {
 
         ImGui::SetCursorScreenPos(ImVec2(cap1.x - pad * 0.5f - btn, cap0.y + pad * 0.5f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, metrics::rounding(4.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-        if (ImGui::Button("\xc3\x97", ImVec2(btn, btn))) close = true;   // ×
-        ImGui::PopStyleColor();
+        if (ImGui::Button("##close", ImVec2(btn, btn))) close = true;
         ImGui::PopStyleVar();
+        const ImVec2 b0 = ImGui::GetItemRectMin();
+        drawIconFitted(dl, "cancel_x", ImVec2(b0.x + btn * 0.5f, b0.y + btn * 0.5f),
+                       ImGui::GetFontSize(), ImGui::ColorConvertFloat4ToU32(surf.textPrimary));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close (Esc)");
 
         // ---- click on the scrim OUTSIDE the image closes; inside must NOT ----

@@ -4876,8 +4876,9 @@ void drawComposer(AppState& st, bool busy, bool canRun) {
             }
             ImGui::SameLine(0, 6 * sc);
             ImGui::SetCursorPosY(rowTop + (rowH - lineH) * 0.5f);
-            if (ImGui::SmallButton("\xC3\x97")) detach = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Detach");
+            if (ui::kit::iconButton("detach", "cancel_x", "Detach", true, ui::kit::Tone::Neutral,
+                                    lineH))
+                detach = true;
             ImGui::EndGroup();
             {
                 const ImVec2 gmn = ImGui::GetItemRectMin(), gmx = ImGui::GetItemRectMax();

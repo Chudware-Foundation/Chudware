@@ -101,11 +101,12 @@ def test_stock_widgets_point_at_their_kit_replacement(tmp_path):
         "ImGui::ProgressBar(f, size, label);",
         'if (ImGui::SmallButton(open ? "v" : "^")) open = !open;',
         'if (ImGui::Button(">##next", size)) ++page;',
+        'if (ImGui::SmallButton("\\xc3\\x97")) close();',
         'if (ui::kit::disclosure("Advanced")) ui::kit::tableHeaders();',
         'ImGui::ArrowButton("##next", ImGuiDir_Right);',
         'ImGui::Button("View");',
         "const bool open = ImGui::CollapsingHeader(label);  // gui-lint: allow (own row)",
-    ]), {"stock"}) == {(n, "stock") for n in range(1, 7)}
+    ]), {"stock"}) == {(n, "stock") for n in range(1, 8)}
 
 
 def test_empty_scan_cannot_pass_or_erase_baseline(tmp_path):

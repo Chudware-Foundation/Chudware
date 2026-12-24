@@ -263,12 +263,8 @@ STOCK_WIDGETS = {
 }
 STOCK_WIDGET_RE = re.compile(r"\bImGui::(" + "|".join(STOCK_WIDGETS) + r")\s*\(")
 TYPED_ARROW_RE = re.compile(r'\bImGui::(?:Small)?Button\s*\([^;"]*"(?:<|>|\^|v|<<|>>)(?:##[^"]*)?"')
-# The AI workspace is being rebuilt on its own branch; its widgets move to the kit there.
-STOCK_PENDING = {
-    "host/src/ui/ai/docs_panel.cpp",
-    "host/src/ui/ai/metrics_view.cpp",
-    "host/src/ui/ai/plan_board.cpp",
-}
+TYPED_CROSS_RE = re.compile(
+    r'\bImGui::(?:Small)?Button\s*\([^;"]*"(?:[xX]|\\x[cC]3\\x97|\u00d7)(?:##[^"]*)?"')
 
 # ---- rule "glyph": codepoints the UI font does not carry ------------------------------------------
 # This is an ALLOWLIST parsed from the source of truth, host/src/ui/glyph_ranges.h (kBody +
@@ -472,7 +468,7 @@ def lint_file(path: str, atlas: set[str], rules: set[str], findings: list):
                                  "GetStyleColorVec4 — reads ImGui state, not the palette role; "
                                  "ignores the adaptive-surface ink", line.strip()))
 
-        if "stock" in rules and not suppressed and rel not in STOCK_PENDING:
+        if "stock" in rules and not suppressed:
             for m in STOCK_WIDGET_RE.finditer(code):
                 findings.append((rel, n, "stock",
                                  f"ImGui::{m.group(1)} — use {STOCK_WIDGETS[m.group(1)]}",
@@ -481,6 +477,10 @@ def lint_file(path: str, atlas: set[str], rules: set[str], findings: list):
                 findings.append((rel, n, "stock",
                                  "a typed character as an arrow — use ImGui::ArrowButton, which "
                                  "draws the app's chevron", line.strip()))
+            if TYPED_CROSS_RE.search(code):
+                findings.append((rel, n, "stock",
+                                 "a typed character as a close button — use ui::kit::iconButton "
+                                 "with the cancel_x icon", line.strip()))
 
         if ("glyph" in rules and not suppressed and rel not in GLYPH_NONUI_FILES
                 and not GLYPH_NONUI_RE.search(code)):

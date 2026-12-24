@@ -43,6 +43,8 @@ bool setupDropPending();
 
 // View actions for other surfaces (command search): the same ones the viewport's own menu runs.
 void toggleSectionView(AppState& st);
+// The first section cut's arrow on screen, for scenarios. False when none is drawn.
+bool sectionArrow(ImVec2& tail, ImVec2& head);
 void normalToView(AppState& st);
 // The 3D model view fills the center, so the view keys (Ctrl+1 to 8) act on it.
 bool modelViewShown(const AppState& st);

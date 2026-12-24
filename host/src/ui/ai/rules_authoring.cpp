@@ -610,9 +610,10 @@ void drawRulesAuthoringPopup(AppState& st, bool* open) {
     ImGui::TextUnformatted(kindLabel(A.kind));
     ImGui::PopStyleColor();
     {
-        const float closeW = ui::metrics::px(24.0f);
+        const float closeW = ImGui::GetTextLineHeight();
         ImGui::SameLine(ImGui::GetContentRegionMax().x - closeW);
-        if (ImGui::SmallButton("\xc3\x97")) {
+        if (ui::kit::iconButton("close", "cancel_x", "Close", true, ui::kit::Tone::Neutral,
+                                closeW)) {
             A.opened = false;
             *open = false;
             ImGui::CloseCurrentPopup();
