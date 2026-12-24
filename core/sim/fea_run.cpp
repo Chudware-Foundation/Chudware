@@ -7162,6 +7162,37 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         const double critical_load_n = result.load_factors.front() * reference_load_n;
         if (!std::isfinite(critical_load_n))
             return fail("fea_buckling: critical resultant magnitude overflows");
+        // The factors hold only while the part stays elastic, and a stocky part yields first. As in a
+        // static study, the stress is read clear of fixtures, loose elements and sharp inner corners.
+        const auto loose =
+            chudware::sim::loose_zone(mesh_quality.loose_tets, tets, nodes_per_elem, n_nodes);
+        const auto corner = chudware::sim::inner_corner_zone(
+            mesh_quality.inner_edges, points, tets, nodes_per_elem, result.reference_von_mises);
+        double stress = 0.0;
+        for (std::size_t i = 0; i < n_nodes; ++i)
+            if (result.summary_node[i] && (loose.empty() || !loose[i]) &&
+                (corner.edge.empty() || corner.edge[i] < 0))
+                stress = std::max(stress, result.reference_von_mises[i]);
+        out["reference_max_von_mises_mpa"] = stress;
+        out["yield_load_factor"] = nullptr;
+        const double yield_mpa = material.contains("yield_mpa") && material["yield_mpa"].is_number()
+                                     ? material["yield_mpa"].get<double>() : 0.0;
+        if (yield_mpa > 0.0 && stress > 0.0 && loose_at.no_verdict.empty()) {
+            const double yields_at = yield_mpa / stress;
+            out["yield_load_factor"] = yields_at;
+            if (yields_at < result.load_factors.front()) {
+                char text[320];
+                std::snprintf(text, sizeof text,
+                              "yields_before_buckling: the part yields at %.3g times the load, before it "
+                              "buckles at %.3g times. A buckling factor holds only for a part that stays "
+                              "elastic, so the part carries less than that. Check its strength with a "
+                              "static study.",
+                              yields_at, result.load_factors.front());
+                if (!out.contains("warnings") || !out["warnings"].is_array())
+                    out["warnings"] = json::array();
+                out["warnings"].push_back(text);
+            }
+        }
         out["modes"] = std::move(modes);
         out["critical_load_factor"] = result.load_factors.front();
         if (!loose_at.no_verdict.empty()) out["fos_note"] = loose_at.no_verdict;

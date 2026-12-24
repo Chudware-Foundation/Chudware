@@ -173,6 +173,8 @@ FeaBucklingResult fea_buckling_solve(
                           std::to_string(values.minCoeff()));
         result.n_modes = static_cast<int>(result.load_factors.size());
         result.reference_displacement = reference.displacement;
+        result.reference_von_mises = reference.von_mises;
+        result.summary_node = reference.summary_node;
         result.ok = true;
         return result;
     } catch (const std::exception& e) {

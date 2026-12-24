@@ -175,6 +175,8 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=8, vtu_path=None,
   linear eigenvalue BUCKLING on the real CAD tet10 mesh, with static face/load syntax.
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
+  yield_load_factor is the multiple at which the part yields; when it is the lower one it is the limit,
+  because a buckling factor holds only for an elastic part.
   No mode below max_load_factor is refused, not infinite strength. Refine size_mm
   for convergence; VTU carries mode shapes.
 

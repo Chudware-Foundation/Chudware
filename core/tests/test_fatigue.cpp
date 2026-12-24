@@ -622,6 +622,42 @@ TEST_CASE("a part that yields on the first load gets no fatigue life") {
     CHECK(unknown["solver_notes"].dump().find("not checked whether the part yields") != std::string::npos);
 }
 
+TEST_CASE("a column that yields before it buckles says so") {
+    // 1000 N on 10 x 10 mm is 10 MPa, and Euler gives 10.28 times that load for 200 mm.
+    const Tet10Box column = make_tet10_box(3, 3, 50, 10.0, 10.0, 200.0);
+    const auto end = [&](double z) {
+        json points = json::array();
+        for (size_t n = 0; n < column.points.size() / 3; ++n)
+            if (column.points[3 * n + 2] == z)
+                points.push_back({column.points[3 * n], column.points[3 * n + 1], z});
+        return json{{"points", points}, {"tol_mm", 0.01}};
+    };
+    json study = {{"points", column.points}, {"tets", column.tets}, {"nodes_per_elem", 10},
+                  {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}}},
+                  {"fixtures", json::array({end(0.0)})},
+                  {"loads", {{{"type", "pressure"}, {"magnitude", 10.0}, {"faces", end(200.0)}}}}};
+    const auto run = [&](double yield_mpa) {
+        if (yield_mpa > 0.0) study["material"]["yield_mpa"] = yield_mpa;
+        const json out = chudware::sim::fea_run_buckling(study, 1);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        CHECK(out["critical_load_factor"].get<double>() == doctest::Approx(10.28).epsilon(0.05));
+        CHECK(out["reference_max_von_mises_mpa"].get<double>() == doctest::Approx(10.0).epsilon(0.03));
+        return out;
+    };
+    const auto warned = [](const json& out) {
+        return out.value("warnings", json::array()).dump().find("yields_before_buckling") != std::string::npos;
+    };
+    const json unknown = run(0.0);
+    CHECK(unknown["yield_load_factor"].is_null());
+    CHECK_FALSE(warned(unknown));
+    const json stocky = run(50.0);
+    CHECK(stocky["yield_load_factor"].get<double>() == doctest::Approx(5.0).epsilon(0.03));
+    CHECK(warned(stocky));
+    const json slender = run(250.0);
+    CHECK(slender["yield_load_factor"].get<double>() == doctest::Approx(25.0).epsilon(0.03));
+    CHECK_FALSE(warned(slender));
+}
+
 TEST_CASE("legacy load_type fallback: zero_based derives lmin=0,lmax=1") {
     json res = fea_run_fatigue(cube_study(json{{"se_corrected_mpa", 200.0},
                                                {"ultimate_mpa", 440.0},

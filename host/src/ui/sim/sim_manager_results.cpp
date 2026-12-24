@@ -1770,6 +1770,20 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
           chips.push_back({"Shown: mode " + std::to_string(shown), "factor " + kit::fmtValue(factor, 4)});
         verdict = buckles ? "Buckles before the applied load is reached."
                           : "Stable at the applied load.";
+        if (double yieldsAt = 0.0; finiteNumber(res, "yield_load_factor", yieldsAt)) {
+          const bool first = yieldsAt < f1, now = yieldsAt < 1.0;
+          chips.push_back({"Yield load factor", kit::fmtValue(yieldsAt, 3),
+                           now ? kit::Tone::Err : first ? kit::Tone::Warn : kit::Tone::Ok,
+                           "The part yields at this many times the applied load. A buckling factor "
+                           "above it does not hold, because it is that of a part that stays elastic."});
+          if (now) {
+            status = kit::Status::Failed;
+            verdict = "Yields before the applied load is reached.";
+          } else if (first) {
+            verdict = "Stable at the applied load. With more load the part yields before it buckles, "
+                      "so yielding sets the limit.";
+          }
+        }
         if (const std::string noVerdict = loosenote::noSafetyFactor(res); !noVerdict.empty()) {
           status = kit::Status::Failed;
           chips[0].tone = kit::Tone::Warn;

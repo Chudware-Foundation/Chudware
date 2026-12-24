@@ -1759,11 +1759,13 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult = nlohmann::json::object();
       for (const char *key : {"modes", "critical_load_factor", "critical_load_n",
                               "reference_load_n", "mesh_quality", "provenance",
-                              "fos_note", "vtu_path"})
+                              "fos_note", "vtu_path", "yield_load_factor"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3) + " \xc2\xb7 critical load " +
                   kit::fmtQuantityScaled(critical, "N", 4);
+      if (double yieldsAt = 0.0; finiteNumber(res, "yield_load_factor", yieldsAt) && yieldsAt < factor)
+        s.summary += " \xc2\xb7 yields first, at factor " + kit::fmtValue(yieldsAt, 3);
       s.hasResult = true;
       st.addLog("[sim] buckling done: " + s.summary);
       showSolvedField(st, s, res, "buckling_mode", uiActive);

@@ -134,10 +134,12 @@ def _check_thermal_default(r: dict) -> bool:
 
 def _check_buckling_default(r: dict) -> bool:
     """Pass when the buckling solve ran and the lowest load factor ≥ 1.0
-    (the part does NOT buckle below the applied load)."""
+    (the part does NOT buckle below the applied load) and it does not yield there either."""
     if not r.get("ok", False) or r.get("skipped"):
         return False
     if r.get("fos_note"):  # a face hangs on loose mesh elements: a number, but no verdict
+        return False
+    if (yields_at := r.get("yield_load_factor")) is not None and yields_at < 1.0:
         return False
     factor = r.get("critical_load_factor")
     return (isinstance(factor, (int, float)) and not isinstance(factor, bool)

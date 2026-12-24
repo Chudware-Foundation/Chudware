@@ -396,6 +396,19 @@ def test_buckling_real_column_matches_euler_without_ccx(
         assert max(abs(value) for value in values) == pytest.approx(1.0)
 
 
+def test_buckling_names_the_load_at_which_the_column_yields(buckling_column_doc):
+    """1000 N on 10x10 mm is 10 MPa: a yield strength of 50 MPa is reached at 5 times the load,
+    before Euler's 10.3 times."""
+    out = json.loads(_dispatch()("run_fea_buckling")(
+        fixtures=[{"faces": ["bottom"], "type": "fixed"}],
+        load=[{"faces": ["top"], "magnitude": 1000, "direction": [0, 0, -1]}],
+        material={"E_mpa": 200000, "nu": 0.3, "yield_mpa": 50}, doc_id=buckling_column_doc))
+    assert out.get("ok") is True, out
+    assert out["yield_load_factor"] == pytest.approx(5.0, rel=0.05), out
+    assert out["yield_load_factor"] < out["critical_load_factor"]
+    assert any(w.startswith("yields_before_buckling:") for w in out["warnings"]), out
+
+
 def test_buckling_refuses_tension(buckling_column_doc, monkeypatch):
     """A tensile prestress must not be reported as a positive buckling capacity."""
     from services.mcp import fea_advanced

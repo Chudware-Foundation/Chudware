@@ -127,6 +127,7 @@ def test_verify_pass(check_type, tool_result):
         {"element_id": "B1", "dc_ratio": 0.4, "passed": True}])),
     ("buckling",     _tool_ok(critical_load_factor=0.99)),
     ("buckling",     _tool_ok(critical_load_factor=2.0, fos_note="Not valid: loose elements")),
+    ("buckling",     _tool_ok(critical_load_factor=5.0, yield_load_factor=0.8)),
     ("fatigue",      _tool_ok(regime="not_valid")),
     ("fatigue",      _tool_ok(regime="yields_first_cycle", fos_endurance=1.67)),
     ("fatigue",      _tool_ok(regime="infinite", inner_corner={"note": "no verdict"})),

@@ -9,6 +9,8 @@ struct FeaBucklingResult {
     std::vector<double> load_factors;
     std::vector<double> mode_shapes;
     std::vector<double> reference_displacement;  // at the reference load, three per node
+    std::vector<double> reference_von_mises;     // at the reference load, one per node
+    std::vector<unsigned char> summary_node;     // 0 beside a fixture, as in a static study
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;

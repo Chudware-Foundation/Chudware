@@ -4656,6 +4656,14 @@ mean-stress theory and still yield the part the first time the load is applied.
   `first_cycle_yield:`. The theories keep their numbers, but no life may be read from them: the tool
   `run_fea_fatigue` answers `regime: "yields_first_cycle"` with `cycles: null`.
 
+## Yielding in a buckling study (2026-12-24, additive)
+
+`sim_run_buckling` returns `reference_max_von_mises_mpa`, the highest von Mises stress at the reference
+load clear of fixtures, loose elements and sharp inner corners, and `yield_load_factor`, the yield
+strength over it. The factor is null without a yield strength, or when `fos_note` is set. When it is
+below `critical_load_factor`, a warning starts with `yields_before_buckling:`: the buckling factor holds
+only for a part that stays elastic.
+
 ## Movement larger than the part (2026-12-23)
 
 The solves are linear and assume small movements. `plausibility.max_disp_over_bbox_diag` is the

@@ -7294,6 +7294,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         critical_load_factor scales the reference load; critical_load_n reports
         its critical magnitude.
         A factor below one predicts instability below the applied reference load.
+        yield_load_factor is the multiple of the load at which the part yields. When it is the
+        lower of the two, it is the limit: a buckling factor holds only for an elastic part.
         The engine refuses when no positive mode is below max_load_factor, including
         non-compressive prestress. This is linear elastic buckling, not nonlinear collapse.
         Read mesh_quality and provenance, and refine before relying on a margin.
