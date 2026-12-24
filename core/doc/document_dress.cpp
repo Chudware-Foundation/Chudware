@@ -397,7 +397,8 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out,
                 source ? ::geom::changed_faces(solids(si), *source) : ::geom::FaceFocus());
             if (check.status == ::geom::SelfCheckStatus::incomplete) {
                 if (timed_out) *timed_out = true;
-                return "self-intersection validation incomplete (20 s budget exceeded)";
+                return "self-intersection validation incomplete (" +
+                       std::to_string(kDressValidityBudget.count()) + " s budget exceeded)";
             }
             if (check.status == ::geom::SelfCheckStatus::failed)
                 return "self-intersection validation failed: " + check.error;

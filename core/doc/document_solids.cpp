@@ -2061,7 +2061,7 @@ void DocumentCompiler::build_sweep(const json& feat, const std::string& id, Feat
         // 20 mm bend (HERC BOM07f harness, 2026-11-15). Other CAD refuses to build
         // it and it meshes badly, so run the full self-intersection check.
         const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
-            solid, std::chrono::steady_clock::now() + kDressValidityBudget);
+            solid, std::chrono::steady_clock::now() + kSweepValidityBudget);
         const std::size_t si = check.found.size();
         if (si > 0)
             st.warning =
