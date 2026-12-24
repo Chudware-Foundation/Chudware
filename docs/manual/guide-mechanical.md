@@ -11,12 +11,19 @@ Never quote a bolt size, torque or safety factor from memory: run the calculator
     the whole joint. more={...} takes the rest: tilt_nm, twist_nm, pattern,
     load_type 'repeated', service 'permanent', lubrication, series 'inch', count.
 
-  machine_calc()                 lists the 18 calculators
+  machine_calc()                 lists the 21 calculators
   machine_calc('shaft')          lists its inputs, units, choices and defaults
   machine_calc('shaft', {...})   runs it
     bolted_joint checks a joint that exists: yield, separation, slip, bolt shear,
     bearing, tear-out, crushing, fatigue, thread stripping, tightening scatter.
     bolt_torque turns torque into preload and back.
+
+WELDS
+  fillet_weld sizes a corner weld, butt_weld checks plates welded edge to edge,
+  weld_fatigue gives the life under repeated load. All of them use the strength that
+  is left beside the weld. weld_haz shows it: 6061-T6 aluminum keeps about 40 %, mild
+  steel all of it. Where it is an estimate the result says so; pass that on.
+  On the real parts: run_fea_contact(welds=...).
 
 HOW TO WORK
   1. Get the load. If the user cannot say, estimate it from weights, pressure or

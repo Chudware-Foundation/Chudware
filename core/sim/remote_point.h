@@ -27,11 +27,12 @@ struct RemotePoint {
     // nullopt when the nodes lie on one line: they cannot carry a moment about it.
     static std::optional<RemotePoint> build(const std::vector<double>& points,
                                             const std::vector<int>& nodes,
-                                            const std::vector<double>& weights) {
+                                            const std::vector<double>& weights,
+                                            bool keep_negative = false) {
         RemotePoint rp;
         double total = 0.0;
         for (std::size_t i = 0; i < nodes.size(); ++i) {
-            if (!(weights[i] > 0.0)) continue;  // flat tri6 corners carry no area
+            if (!(weights[i] > 0.0) && !keep_negative) continue;  // flat tri6 corners carry no area
             rp.nodes.push_back(nodes[i]);
             rp.share.push_back(weights[i]);
             total += weights[i];

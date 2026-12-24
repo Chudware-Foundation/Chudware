@@ -81,7 +81,7 @@ static int             s_uiHoverFrame = -10;
 // is on screen: the topology ids under the pointer at the time belong to the model before the
 // rebuild.
 struct QueuedPick {
-    bool armed = false, ctrl = false, vertices = true, facesOnly = false;
+    bool armed = false, ctrl = false, vertices = true, smallFaces = false, facesOnly = false;
     std::string docId;
     int px = 0, py = 0, vw = 0, vh = 0, radius = 0;
     float yaw = 0, pitch = 0, zoom = 0, pan[3] = {0, 0, 0};
@@ -2717,6 +2717,7 @@ static bool dimHandleGeometry(AppState& st, const Renderer& renderer, const ImVe
 // owns the live preview and the single OK/Cancel commit, so there is no separate doc op to manage.)
 
 void toggleSectionView(AppState& st) { s_sectionTool.toggle(st); }
+bool sectionArrow(ImVec2& tail, ImVec2& head) { return s_sectionTool.arrow(tail, head); }
 
 bool modelViewShown(const AppState& st) {
     using WS = AppState::Workspace;
@@ -3612,11 +3613,12 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool flowResult = inSimulation && st.simManager->flowResultLinesActive(st);
             const bool conditions = inSimulation && st.simManager->conditionsShown(st);
             std::vector<float> topoPreserveBox, topoExcludeBox;
-            std::vector<float> arrowSegs, inletSegs, outletSegs, arrowTris;
+            std::vector<float> arrowSegs, inletSegs, outletSegs, arrowTris, weldSegs;
             std::vector<ui::SimManager::FlowLineBatch> flowBatches;
             bool meshPreview = false;
             if (simPreview) {
                 st.simManager->collectTopologyBoxes(topoPreserveBox, topoExcludeBox);
+                st.simManager->collectWeldSegments(weldSegs);
                 meshPreview = st.simManager->hasMeshPreview(st);
             }
             if (flowSetup)
@@ -3640,6 +3642,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             }
 
             constexpr uint64_t kSimMeshSegments = 5;
+            constexpr uint64_t kSimWeldSegments = 6;
             constexpr uint64_t kSimFlowInletSegments = 7;
             constexpr uint64_t kSimFlowArrowSegments = 8;
             constexpr uint64_t kSimFlowArrowTriangles = 9;
@@ -3693,6 +3696,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (!topoExcludeBox.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(), kSimTopoExcludeBox,
                                                         topoExcludeBox, vpal.flowDomain, 2.0f);
+                if (!weldSegs.empty())
+                    st.overlays->drawSimulationSegments(renderer.camera(), kSimWeldSegments,
+                                                        weldSegs, vpal.accent, 2.0f);
                 if (meshPreview)
                     st.overlays->drawSimulationSegments(
                         renderer.camera(), kSimMeshSegments,
@@ -4025,7 +4031,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const bool overCallout = st.simManager &&
             st.activeWorkspace == AppState::Workspace::Simulate &&
             st.simManager->overCallout(io.MousePos);
-        const bool overToolbar = (overLegend || overCallout ||
+        // And a section cut's arrow.
+        const bool overToolbar = (overLegend || overCallout || s_sectionTool.overArrow(io.MousePos) ||
             (!inSketch && hudStripUsable && toolbar.Contains(io.MousePos))) &&
             ImGui::GetActiveID() != ImGui::GetID("##viewport3d");
         const ImVec2 surfaceSize(ImMax(1.0f, avail.x), ImMax(1.0f, avail.y));
@@ -4072,7 +4079,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const auto previousHover = st.hover;
             st.hover = st.idPass->pickFinalPreferEdge((int)(io.MousePos.x - vr0.x),
                 (int)(io.MousePos.y - vr0.y), vw, vh,
-                (int)((preferEdge ? 14.0f : 7.0f) * ui::uiScale), vertices);
+                (int)((preferEdge ? 14.0f : 7.0f) * ui::uiScale), vertices, !preferEdge);
             if (st.hover != previousHover) ui::anim::requestFrames();
         }
         // Capture the actual press face before hover can move into an overlay column. Left-drag
@@ -5166,10 +5173,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool pickingPress = ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                                       viewportRightClick;
             int pickRadius = 0;          // this frame's hover pick, for a click held in s_queuedPick
-            bool pickVertices = true;
+            bool pickVertices = true, pickSmallFaces = false;
             // Simulation setup tools take faces only, so an edge or corner under the pointer
-            // never steals the click from its face.
-            const bool facesOnly = !inAnySketch && st.simManager &&
+            // never steals the click from its face. The Bolt and Weld tools take edges too.
+            const bool jointPick = !inAnySketch && st.simManager && st.simManager->wantsJointPick(st);
+            const bool facesOnly = !inAnySketch && !jointPick && st.simManager &&
                                    !(st.propertyManager && st.propertyManager->active()) &&
                                    st.simManager->wantsViewportFacePick(st);
             if (imgHovered && (!navigating() || pickingPress) &&
@@ -5189,12 +5197,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     st.propertyManager->activeWellPrefersEdge();
                 const bool preferEdge = inAnySketch || wellPrefersEdge;
                 // An edge-only well rejects vertices: a corner must not steal a click on its edge.
-                const bool vertices = !wellPrefersEdge || st.propertyManager->activeWellWantsVertex();
+                const bool vertices = !jointPick &&
+                    (!wellPrefersEdge || st.propertyManager->activeWellWantsVertex());
                 // General viewport hover ALSO snaps to nearby edges/vertices (SolidWorks/Fusion pick
                 // feel): points and edges are tiny targets, so an exact single-pixel pick almost
                 // always lands on a face interior and thin geometry becomes unclickable. Use a modest
-                // radius here so faces stay pickable in their interiors, and the larger reference
-                // radius for the tools that explicitly hunt edges (Convert Entities, edge wells).
+                // radius here, shortened over a small face so its middle stays pickable, and the
+                // larger reference radius for the tools that explicitly hunt edges (edge wells).
                 // pickFinalPreferEdge falls back to the exact-pixel face when nothing thin is in range.
                 const float snapRadius = preferEdge ? 14.0f : 7.0f;
                 ensurePickFresh(facesOnly, pickingPress);
@@ -5202,6 +5211,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const int radius = (int)(snapRadius * ui::uiScale);
                 pickRadius = radius;
                 pickVertices = vertices;
+                pickSmallFaces = !preferEdge;
                 const bool sameFramePick = inAnySketch ||
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                     viewportRightClick ||
@@ -5209,9 +5219,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (facesOnly)
                     st.hover = st.idPass->pickFinal(px, py, vw, vh);
                 else if (sameFramePick)
-                    st.hover = st.idPass->pickFinalPreferEdge(px, py, vw, vh, radius, vertices);
+                    st.hover = st.idPass->pickFinalPreferEdge(px, py, vw, vh, radius, vertices,
+                                                              pickSmallFaces);
                 else
-                    st.hover = st.idPass->pickFinalPreferEdgeAsync(px, py, vw, vh, radius, vertices);
+                    st.hover = st.idPass->pickFinalPreferEdgeAsync(px, py, vw, vh, radius, vertices,
+                                                                   pickSmallFaces);
                 if (st.idPass->hoverPickPending()) ui::anim::requestFramesAt(60.0f);
                 // Highlights are drawn before this read; publish a changed hover next frame.
                 if (st.hover != previousHover) ui::anim::requestFrames();
@@ -5238,7 +5250,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     ensurePickFresh(q.facesOnly, /*immediate=*/true);
                     hit = q.facesOnly ? st.idPass->pickFinal(q.px, q.py, vw, vh)
                                       : st.idPass->pickFinalPreferEdge(q.px, q.py, vw, vh, q.radius,
-                                                                       q.vertices);
+                                                                       q.vertices, q.smallFaces);
                 }
                 if (!hit.valid()) {
                     if (q.docId == st.docMirror.docId() && routedPickActive(st))
@@ -5266,7 +5278,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (st.contextPickActive && st.hover.valid()) addPickContextRef(st, st.hover);
                 if (st.hover.valid() && !st.contextPickActive && pickRadius > 0 &&
                     routedPickActive(st) && syncEngineCallWouldQueue(st)) {
-                    s_queuedPick = {true, io.KeyCtrl, pickVertices, facesOnly, st.docMirror.docId(),
+                    s_queuedPick = {true, io.KeyCtrl, pickVertices, pickSmallFaces, facesOnly,
+                                    st.docMirror.docId(),
                                     (int)(io.MousePos.x - vr0.x), (int)(io.MousePos.y - vr0.y),
                                     vw, vh, pickRadius, st.yaw, st.pitch, st.zoom,
                                     {st.pan[0], st.pan[1], st.pan[2]}};
@@ -6031,8 +6044,12 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         s_viewSelector.draw(st, ImGui::GetWindowDrawList(), vr0, vr1);
 
         // ---- C25 W3-I: Section View tool. Pushes the clip plane to the renderer each frame and
-        // draws the PM panel + in-viewport plane/arrow manipulator. Auto-suspends while sketching.
-        s_sectionTool.updateAndDraw(st, renderer, imgHovered, inSketch, vr0, vr1);
+        // draws its panel under the view toolbar + in-viewport plane/arrow manipulator.
+        // Auto-suspends while sketching.
+        const float underToolbar = huTop + huHeight + ui::metrics::px(6.0f);
+        s_sectionTool.updateAndDraw(st, renderer, imgHovered, inSketch, vr0, vr1,
+                                    ImRect(hudLeft, underToolbar, hudRight - huMargin,
+                                           cr1.y - huMargin));
 
         // ---- overlays on the 3D view ----
         ImDrawList* vdl = ImGui::GetWindowDrawList();
@@ -6123,10 +6140,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const float e = ui::overlayColumnEdge(1);
                 if (e > cr0.x + ts.x + 60.0f * s2 && e < cr1.x) pickRight = e;
             }
-            // Below the heads-up toolbar when it is drawn, else at the top inset: the two share a
-            // corner, and the readout must not cover the toolbar's icons.
+            // Below the heads-up toolbar and the section panel when they are drawn, else at the top
+            // inset: they share a corner, and the readout must not cover them.
             ImVec2 p1(pickRight - 8 * s2, !inSketch && hudStripUsable
-                                              ? huTop + huHeight + 6.0f * s2
+                                              ? s_sectionTool.panelBottom(huTop + huHeight) + 6.0f * s2
                                               : cr0.y + (inSketch ? 8.0f : 40.0f) * s2);
             ImVec2 p0(p1.x - ts.x - 14.0f * s2, p1.y);
             ImVec2 p1b(p1.x, p1.y + ts.y + 8.0f * s2);

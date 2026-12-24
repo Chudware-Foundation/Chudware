@@ -956,9 +956,11 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "ribbon_choices") == 0 ||
                                       std::strcmp(shot, "left_column") == 0 ||
                                       std::strcmp(shot, "controls") == 0 ||
+                                      std::strcmp(shot, "section") == 0 ||
                                       std::strcmp(shot, "nothing_open") == 0 ||
                                       std::strcmp(shot, "ai_page") == 0 ||
                                       std::strcmp(shot, "design_calc") == 0 ||
+                                      std::strcmp(shot, "contact_joints") == 0 ||
                                       std::strcmp(shot, "model_settings") == 0 ||
                                       std::strcmp(shot, "model_history") == 0 ||
                                       std::strcmp(shot, "toolnest") == 0 ||

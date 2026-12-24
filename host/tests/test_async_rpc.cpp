@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -252,6 +253,64 @@ void test_slow_provider_query_does_not_hold_other_workers_queries() {
     drainUntil(rpc, rolesDone);
     drainUntil(rpc, baselineDone);
     assert(!rpc.busy());
+    rpc.shutdown();
+}
+
+// A message to a sub-agent queued behind a rebuild stayed on "Sending..." until the rebuild
+// ended. Messages and stops now leave at once, in the order they were given, and a busy general
+// worker holds only the calls it answers itself.
+void test_messages_to_a_run_do_not_wait_for_document_or_worker_calls() {
+    // Only the registry calls share EngineClient's private connection; WorkerClient opens one of
+    // its own for a message to a run.
+    assert(chudware_ipc::isBackgroundQuery("subagent_steer", {{"subagent_id", "s"}}));
+    assert(!chudware_ipc::isBackgroundQuery("agent_steer", {{"run_id", "r"}}));
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    std::atomic<int> held{0};
+    std::atomic<bool> release{false};
+    std::mutex orderMtx;
+    std::vector<std::string> order;
+    g_fakeCall = [&](const std::string& method, const json& params, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "doc_rebuild" || method == "omp_models_list" || method == "git_status") {
+            held.fetch_add(1);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (params.contains("text")) {
+            std::lock_guard<std::mutex> lk(orderMtx);
+            order.push_back(params["text"].get<std::string>());
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    bool rebuilt = false, listed = false, gitDone = false, stopped = false, steered = false,
+         read = false;
+    rpc.call("doc_rebuild", {{"doc_id", "D"}},
+             [&](const core::RpcResult&) { rebuilt = true; });
+    rpc.call("omp_models_list", json::object(),
+             [&](const core::RpcResult&) { listed = true; });
+    rpc.call("git_status", {{"path", "p"}}, [&](const core::RpcResult&) { gitDone = true; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (held.load() < 3) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    rpc.call("agent_steer", {{"run_id", "r"}, {"text", "first"}}, [](const core::RpcResult&) {});
+    rpc.call("agent_steer", {{"run_id", "r"}, {"text", "second"}, {"stop", true}},
+             [&](const core::RpcResult& r) { assert(r.ok); stopped = true; });
+    drainUntil(rpc, stopped);
+    assert((order == std::vector<std::string>{"first", "second"}));
+    // The registry's calls share the general worker with git, so they wait for that one only.
+    rpc.call("subagent_steer", {{"subagent_id", "s"}, {"text", "third"}},
+             [&](const core::RpcResult& r) { assert(r.ok); steered = true; });
+    rpc.call("subagent_transcript", {{"subagent_id", "s"}},
+             [&](const core::RpcResult& r) { assert(r.ok && steered); read = true; });
+    assert(!rebuilt && !listed && !gitDone && !steered);
+    release.store(true);
+    drainUntil(rpc, read);
+    drainUntil(rpc, rebuilt);
+    drainUntil(rpc, listed);
+    assert(gitDone && !rpc.busy());
     rpc.shutdown();
 }
 
@@ -1420,6 +1479,7 @@ int main() {
     test_background_queries_do_not_delay_document_calls();
     test_role_assignment_poll_is_background();
     test_slow_provider_query_does_not_hold_other_workers_queries();
+    test_messages_to_a_run_do_not_wait_for_document_or_worker_calls();
     test_events_deliver_on_drain_thread_in_order_before_done();
     test_shutdown_drops_undelivered_events();
     test_mirror_async_completion_does_not_modify_another_document();

@@ -1239,7 +1239,7 @@
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
   "run_fea_composite": "Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.",
-  "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.",
+  "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies, with preloaded bolts and welds.",
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
   "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation.",

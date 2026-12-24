@@ -109,6 +109,19 @@ int main() {
     CHECK(sr::indicative("\xc2\xb1" "12%", coarse, neutral));
     CHECK(sr::indicative("\xc2\xb1" "12%", {}, {neutral[0], "The boundary-layer mesh reached only 40 % of its "
                          "intended thickness, so skin friction and separation are less reliable."}));
+    // A failed joint stands beside the parts' safety factor, once; a plain pass adds nothing.
+    const std::string slips = "The bolted joint does not hold: the parts slip.";
+    const json joints = {{"bolts", {{"verdict", "fail"}, {"headline", slips}, {"warnings", said}}},
+                         {"welds", {{"verdict", "pass"}, {"headline", "The welds hold."}}}};
+    std::vector<std::string> list = said;
+    sr::addJoints(list, joints);
+    sr::addJoints(list, joints);
+    std::vector<std::string> expected = said;
+    expected.push_back(slips);
+    CHECK(list == expected);
+    sr::addJoints(list, json());
+    sr::addJoints(list, {{"bolts", json::array()}, {"welds", {{"warnings", 1}}}});
+    CHECK(list == expected);
     // A force stands beside its own error: a cube square to the flow, a small lift that is real,
     // one inside its error, one whose error is not known.
     CHECK(sr::likeZero(-1.359e-15, 9.8e-10) && sr::toError(-1.359e-15, 9.8e-10) == 0.0);

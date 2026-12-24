@@ -3458,5 +3458,10 @@
     "cell": "allow",
     "right": "read",
     "scope": "workspace"
+  },
+  "doc_joint_at": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
   }
 }

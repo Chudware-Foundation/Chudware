@@ -71,6 +71,7 @@
 #include "doc/stepplus.h"
 #include "doc/op_error.h"
 #include "util/expr.h"
+#include "util/hardware_fault.h"
 #include "util/resource_governor.h"
 #include "util/sha256.h"
 
@@ -2180,12 +2181,14 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                 if (recomputing_cache) verification_scope.emplace();
                 for (std::size_t i = next.fetch_add(1); i < paths.size(); i = next.fetch_add(1)) {
                     try {
-                        auto component = load_component(paths[i], base_dir);
-                        const auto needed = mate_paths.find(paths[i]);
-                        if (needed != mate_paths.end())
-                            for (const auto& kind : needed->second)
-                                ensure_component_topology(*component, kind);
-                        pins[i] = std::move(component);
+                        util::guarded([&] {
+                            auto component = load_component(paths[i], base_dir);
+                            const auto needed = mate_paths.find(paths[i]);
+                            if (needed != mate_paths.end())
+                                for (const auto& kind : needed->second)
+                                    ensure_component_topology(*component, kind);
+                            pins[i] = std::move(component);
+                        });
                     } catch (...) { errors[i] = std::current_exception(); }
                 }
             };

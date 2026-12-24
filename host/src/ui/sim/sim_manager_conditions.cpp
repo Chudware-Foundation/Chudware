@@ -132,34 +132,6 @@ std::optional<P3> middleOf(const json &faces) {
 
 const char *degC() { return kit::unitText(kit::Unit::DegC); }
 
-// One face of a box, as points a sign can stand on.
-render::FaceSamples boxFace(const float lo[3], const float hi[3], int axis, bool top) {
-  render::FaceSamples out;
-  const int u = (axis + 1) % 3, v = (axis + 2) % 3;
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      render::FaceSample at;
-      at.clearance = FLT_MAX;
-      at.normal[axis] = top ? 1.0f : -1.0f;
-      at.point[axis] = top ? hi[axis] : lo[axis];
-      at.point[u] = lo[u] + (hi[u] - lo[u]) * (float(i) + 0.5f) / 3.0f;
-      at.point[v] = lo[v] + (hi[v] - lo[v]) * (float(j) + 0.5f) / 3.0f;
-      out.points.push_back(at);
-    }
-  out.spacing = std::min(hi[u] - lo[u], hi[v] - lo[v]) / 3.0f;
-  return out;
-}
-
-void boxEdges(const float lo[3], const float hi[3], std::vector<float> &segs) {
-  for (int a = 0; a < 8; ++a)
-    for (int k = 0; k < 3; ++k) {
-      if (a >> k & 1) continue;
-      const int b = a | 1 << k;
-      for (int corner : {a, b})
-        for (int c = 0; c < 3; ++c) segs.push_back(corner >> c & 1 ? hi[c] : lo[c]);
-    }
-}
-
 bool boundsOf(const render::DocMesh &mesh, float lo[3], float hi[3]) {
   for (int k = 0; k < 3; ++k) {
     lo[k] = FLT_MAX;
@@ -441,46 +413,6 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     return out;
   }
 
-  if (s.type == StudyType::Contact) {
-    // The solver works on two blocks the size of the part, one on the other: show those.
-    float lo[3], hi[3];
-    if (!mesh || !boundsOf(*mesh, lo, hi)) return out;
-    const char *const keys[] = {"L_mm", "b_mm", "h_mm"};
-    for (int k = 0; k < 3; ++k) {
-      double size = std::max(1.0f, hi[k] - lo[k]);
-      finiteNumber(s.definition, keys[k], size);
-      hi[k] = lo[k] + float(size);
-    }
-    float lo2[3], hi2[3];
-    std::copy(lo, lo + 3, lo2);
-    std::copy(hi, hi + 3, hi2);
-    lo2[2] = hi[2];
-    hi2[2] = hi[2] + (hi[2] - lo[2]);
-    const bool open = node_ == SimNode::Study;
-    Condition base;
-    base.sign.kind = BcKind::Fixed;
-    base.title = "Lower block";
-    base.value = "fixed at its base";
-    base.patch = boxFace(lo, hi, 2, false);
-    boxEdges(lo, hi, base.outline);
-    Condition joint;
-    joint.sign.kind = BcKind::Contact;
-    joint.title = "Contact";
-    joint.value = "two stand-in blocks, not the part itself";
-    joint.patch = boxFace(lo, hi, 2, true);
-    Condition push;
-    push.sign.kind = BcKind::Pressure;
-    push.title = "Pressure";
-    push.selected = open;
-    push.patch = boxFace(lo2, hi2, 2, true);
-    boxEdges(lo2, hi2, push.outline);
-    if (std::isfinite(s.contactPressureMpa) && s.contactPressureMpa > 0.0f)
-      push.value = pressureText(s.contactPressureMpa);
-    else push.missing = "No pressure set";
-    out = {std::move(base), std::move(joint), std::move(push)};
-    return out;
-  }
-
   if (isFlowFamily(s.type)) {
     std::vector<float> arrows, inlet, outlet, heads;
     collectFlowSetup(st, arrows, inlet, outlet, &heads);
@@ -581,7 +513,7 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     if (load.pressure) maxPressure = std::max(maxPressure, std::fabs(load.pressureMpa));
     else maxForce = std::max(maxForce, length3({load.vec[0], load.vec[1], load.vec[2]}));
   }
-  const bool loaded = s.type == StudyType::Static || s.type == StudyType::Buckling ||
+  const bool loaded = isStaticFamily(s.type) || s.type == StudyType::Buckling ||
                       s.type == StudyType::Fatigue || thermal;
   for (int i = 0; loaded && i < (int)s.loads.size(); ++i) {
     const SimLoad &load = s.loads[i];
@@ -692,8 +624,8 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       if (!c.point && c.faces.empty()) c.point = middleOf(faces);
       out.push_back(std::move(c));
     }
-  if (s.type == StudyType::Static || s.type == StudyType::Fatigue)
-    for (const auto &bolt : list("bolts")) {
+  if (isStaticFamily(s.type) || s.type == StudyType::Fatigue)
+    for (const auto &bolt : s.type == StudyType::Contact ? s.bolts : list("bolts")) {
       Condition c;
       c.sign.kind = BcKind::Bolt;
       if (!bolt.is_object()) continue;
@@ -713,20 +645,21 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       if (!c.point || !c.end) c.missing = "Head or nut position not set";
       out.push_back(std::move(c));
     }
-  const bool joins = s.type == StudyType::Static || s.type == StudyType::Fatigue ||
+  const bool joins = isStaticFamily(s.type) || s.type == StudyType::Fatigue ||
                      s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
   const std::size_t bodies = mesh ? mesh->bodies.size() : 0;
   if (joins && bodies >= 2 && bodies <= 24) {
     const json &d = s.definition;
-    const bool hasContact = d.is_object() && d.contains("contact") && d["contact"].is_object() &&
-                            d["contact"].value("enabled", json(true)) != json(false);
+    const bool hasContact = s.type == StudyType::Contact ||
+                            (d.is_object() && d.contains("contact") && d["contact"].is_object() &&
+                             d["contact"].value("enabled", json(true)) != json(false));
     const json rules = d.is_object() && d.contains("interfaces") && d["interfaces"].is_object()
                            ? d["interfaces"] : json();
     double glue = 0.0, gap = 0.0;
     finiteNumber(d, "bond_gap_mm", glue);
     if (hasContact) {
-      gap = 0.5;
-      finiteNumber(d["contact"], "max_gap_mm", gap);
+      gap = s.contactGapMm;  // 0.5 unless a contact study sets it
+      if (s.type != StudyType::Contact) finiteNumber(d["contact"], "max_gap_mm", gap);
     }
     const float reach = float(std::max({glue, gap, 0.02}));
     const auto listed = [&](const char *key, std::size_t a, std::size_t b) {

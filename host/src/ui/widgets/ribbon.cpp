@@ -865,8 +865,8 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"sim_new_buckling",  "Linear buckling study: critical load factors and buckled mode shapes."},
         {"sim_new_fatigue",   "Fatigue study: cycles to failure from a static stress state, an S-N "
                               "curve and Marin factors."},
-        {"sim_new_contact",   "Contact study: two blocks pressed together, on a proxy sized to the "
-                              "part (CalculiX) — contact pressure and reaction balance."},
+        {"sim_new_contact",   "Contact study: stress in parts that press on each other, held by "
+                              "tightened bolts and welds — checks the bolts, the clamp and the welds."},
         {"sim_new_freqresp",  "Vibration study: steady response to base excitation across a frequency "
                               "band, with modal damping."},
         {"sim_new_thermal_fea", "Thermal FEA study: steady or transient conduction in the solid — "
@@ -891,7 +891,7 @@ static const char* ribbon_tipFor(const char* cmd_id) {
                               "field (a motion study plays back here)."},
         {"sim_modal_options", "Set how many natural frequencies and mode shapes to solve."},
         {"sim_buckling_options", "Set how many buckling modes (critical load factors) to solve."},
-        {"sim_contact_options", "Set the contact pressure on the proxy blocks."},
+        {"sim_contact_options", "Add bolts and welds, and set how close faces must be to touch."},
         {"sim_freqresp_options", "Set the base-excitation axis and amplitude, the modal damping and "
                                  "the modes in the superposition."},
         {"sim_thermal_fea_options", "Set the solid's conductivity and initial temperature, and the "

@@ -10004,7 +10004,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             // Edge-priority pick: a model edge on a coplanar face (normal-to a sketched face) is
             // 1 px wide and otherwise loses the center pixel to the face. ~7 px grab radius (scaled).
             int grab = (int)std::lround(7.0f * ui::uiScale);
-            render::PickHit h = st.idPass->pickFinalPreferEdge(px, py, vw, vh, grab);
+            // Faces convert too, so a small face keeps a middle to click.
+            render::PickHit h = st.idPass->pickFinalPreferEdge(px, py, vw, vh, grab,
+                                                               /*vertices=*/true, /*smallFaces=*/true);
             if (h.valid() && modelPickKind(h.kind))
                 extHit = h;
         }

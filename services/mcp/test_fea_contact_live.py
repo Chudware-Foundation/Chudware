@@ -552,6 +552,38 @@ def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     assert out["freqs_hz"][0] == pytest.approx(4215.0, rel=0.07), out["freqs_hz"]
 
 
+@pytest.mark.parametrize("width_mm", [20, 40], ids=["narrower", "flush"])
+def test_a_fixture_beside_the_contact_holds_only_its_own_body(tools, width_mm):
+    """The lower edge of the upper block's side also lies on the lower block."""
+    doc = json.loads(tools["new_part"](name=f"contact_live_beside_{width_mm}"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Lower", "at": [0, 0, 5],
+            "params": {"length": 40, "width": 40, "height": 10}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Upper", "mode": "new", "at": [0, 0, 20],
+            "params": {"length": width_mm, "width": 40, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+    side = {"of": "face", "surf": "flat", "near": [width_mm / 2, 0, 20], "count": 1}
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom", side], load={"face": "top", "force": [0.0, 0.0, -FORCE_N]},
+        max_gap_mm=0.2, mesh_size_mm=5.0, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["contact"]["active_pairs"] > 0, out["contact"]
+    if width_mm != 40:
+        return
+    # Only the upper block is held. The edge the two sides share must not hold the lower one.
+    def lower(force_z):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[side], load={"face": "bottom", "force": [0.0, 0.0, force_z]},
+            max_gap_mm=0.2, mesh_size_mm=3.0, doc_id=doc)))
+    pushed = lower(FORCE_N)
+    assert pushed.get("ok"), json.dumps(pushed)
+    assert pushed["contact"]["pairs"][0]["contact_force_n"] == pytest.approx(FORCE_N, rel=1e-3)
+    assert not lower(-FORCE_N).get("ok")
+
+
 @pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
 def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance_mm):
     """The two meshes leave small gaps and overlaps there; the fit must still hold the pin."""
@@ -819,10 +851,6 @@ def test_real_stack_open_saddle_refuses_missing_normal_reaction(tools, tmp_path)
         "mesh_quality": out["mesh_quality"], "provenance": out["provenance"]}))
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))
-
-
 def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
     """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
     from services.mcp.mechanical_tools import register_mechanical_tools
@@ -837,26 +865,40 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
 
     doc = json.loads(tools["new_part"](name="bolted_plates_live"))["doc_id"]
     hole = picked["data"]["drawing"]["hole_mm"] / 2
+
+    def drill(name):  # a cut goes through the newest body only
+        return {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": name, "mode": "cut", "centered": True,
+            "params": {"radius": hole, "height": 80}}}
+
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Lower", "at": [0, 0, 7.5], "centered": True,
             "params": {"length": 60, "width": 60, "height": 15}}},
+        drill("Lower hole"),
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Upper", "at": [0, 0, 21], "centered": True, "merge": False,
             "params": {"length": 60, "width": 60, "height": 12}}},
-        {"op": "add_feature", "feature": {
-            "type": "cylinder", "name": "Hole", "mode": "cut", "centered": True,
-            "params": {"radius": hole, "height": 80}}},
+        drill("Upper hole"),
     ]))
     assert built.get("ok"), built
 
-    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-        mesh_order=1,
-        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
-                  {"of": "face", "side": "right", "pick": "largest"}],
-        load={"face": "top", "force": [0.0, 0.0, pull]}, material="steel",
-        mesh_size_mm=5.0, doc_id=doc, vtu_path=str(tmp_path / "bolted.vtu"), bolts=[bolt])))
-    assert out.get("ok"), out.get("error")
+    def solve(**load):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                      {"of": "face", "side": "right", "pick": "largest"}], material="steel",
+            mesh_order=1, mesh_size_mm=5.0, doc_id=doc, vtu_path=str(tmp_path / "bolted.vtu"), bolts=[bolt], **load)))
+        assert out.get("ok"), out.get("error")
+        return out
+
+    # Without a load the study shows the joint as tightened.
+    alone = solve()
+    assert "moment_error" not in json.dumps(alone.get("warnings") or []), alone["warnings"]
+    tightened = alone["bolts"]
+    for force in (tightened["bolts"][0]["bolt_force_n"], tightened["clamped_faces"][0]["clamp_in_service_n"]):
+        assert force == pytest.approx(bolt["preload_n"], rel=0.01), tightened
+
+    out = solve(load={"face": "top", "force": [0.0, 0.0, pull]})
 
     joint = out["bolts"]
     assert joint["verdict"] == "draft", joint  # linear elements: no pass from this mesh
@@ -869,3 +911,151 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     share = next(r["value"] for r in picked["results"] if r["key"] == "load_share")
     assert 0.0 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
+
+
+def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
+    """{"face": ...} finds the points and sizes; the saved study keeps them as setup."""
+    doc = json.loads(tools["new_part"](name="joints_by_face_live"))["doc_id"]
+
+    def drill(plate):  # a cut goes through the newest body only
+        return [{"op": "add_feature", "feature": {
+            "type": "cylinder", "name": f"{plate} hole {x}", "at": [x, 0, 0], "mode": "cut", "centered": True,
+            "params": {"radius": 4.5, "height": 80}}} for x in (-25, 25)]
+
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Lower", "at": [0, 0, 6], "centered": True,
+            "params": {"length": 100, "width": 60, "height": 12}}},
+        *drill("Lower"),
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Upper", "at": [0, 0, 17], "centered": True, "merge": False,
+            "params": {"length": 100, "width": 60, "height": 10}}},
+        *drill("Upper"),
+    ]))
+    assert built.get("ok"), built
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "cylinder"}})["matches"]
+    wall = next(f for f in faces if f["kind"] == "face")
+    found = cb.call("doc_joint_at", {"doc_id": doc, "kind": "bolt", "selector": wall})
+    assert found["ok"] and found["hole_diameter_mm"] == pytest.approx(9), found
+    assert [b["size"] for b in found["bolts"]] == ["M8", "M8"], found
+    assert sorted({round(p) for b in found["bolts"] for p in (b["head"][2], b["nut"][2])}) == [0, 22], found
+    flat = cb.call("doc_query", {"doc_id": doc, "query": "top"})["matches"][0]
+    refused = cb.call("doc_joint_at", {"doc_id": doc, "kind": "bolt", "selector": flat})
+    assert refused["ok"] is False and refused["error"], refused
+
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                  {"of": "face", "side": "right", "pick": "largest"}],
+        load={"face": "top", "force": [0.0, 0.0, 3000.0]}, material="steel", mesh_size_mm=6.0, doc_id=doc,
+        vtu_path=str(tmp_path / "by_face.vtu"),
+        bolts=[{"face": {"of": "face", "surf": "cylinder"}, "grade": "10.9"}])))
+    assert out.get("ok"), out.get("error")
+    assert len(out["bolts"]["bolts"]) == 2 and {b["grade"] for b in out["bolts"]["bolts"]} == {"10.9"}, out["bolts"]
+    studies = cb.call("sim_study_list", {"doc_id": doc})["studies"]
+    saved = next(s for s in studies if s["id"] == out["study_id"])
+    assert len(saved["bolts"]) == 2 and saved["bolts"][0]["grade"] == "10.9", saved["bolts"]
+    assert saved["joint_results"]["bolts"]["verdict"] == out["bolts"]["verdict"]
+
+
+def test_a_welded_rib_is_checked_with_its_softened_metal(tools, tmp_path):
+    """Two fillets from one face, on 6061: published heat-affected strength, and statics at the seam."""
+    doc = json.loads(tools["new_part"](name="welded_rib_live"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Plate", "at": [0, 0, 4], "centered": True,
+            "params": {"length": 80, "width": 60, "height": 8}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Rib", "at": [0, 0, 23], "centered": True, "merge": False,
+            "params": {"length": 50, "width": 8, "height": 30}}},
+    ]))
+    assert built.get("ok"), built
+    sides = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "plane"}})["matches"]
+             if abs(abs(f["centroid"][1]) - 4) < 1e-6]
+    assert len(sides) == 2, sides
+    welds = []
+    for side in sides:
+        found = cb.call("doc_joint_at", {"doc_id": doc, "kind": "weld", "selector": side})
+        assert found["ok"] and len(found["welds"]) == 1 and found["welds"][0]["type"] == "fillet", found
+        assert all(p[2] == pytest.approx(8) for p in found["welds"][0]["path"]), found
+        welds += found["welds"]
+    pull = 4000.0
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"], load={"face": "top", "force": [0.0, 0.0, pull]}, material="6061-T6",
+        mesh_size_mm=4.0, doc_id=doc, vtu_path=str(tmp_path / "welded.vtu"), welds=welds)))
+    assert out.get("ok"), out.get("error")
+    rows = out["welds"]["welds"]
+    assert len(rows) == 2, out["welds"]
+    # Symmetry and statics: each weld carries half of the pull.
+    for row in rows:
+        assert row["force_n"] == pytest.approx(pull / 2, rel=0.1), row
+        assert row["length_mm"] == pytest.approx(50), row
+        assert row["haz_yield_mpa"] < 0.7 * row["base_yield_mpa"] and not row["haz_is_estimate"], row
+    assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
+
+
+def _drilled(tools, name, boxes, holes, radius=4.5):
+    """Centred boxes (length, width, height, middle height), each drilled at every hole."""
+    doc = json.loads(tools["new_part"](name=name))["doc_id"]
+    ops = []
+    for i, (length, width, height, z) in enumerate(boxes):
+        ops.append({"op": "add_feature", "feature": {
+            "type": "box", "name": f"Box {i}", "at": [0, 0, z], "centered": True, "merge": i == 0,
+            "params": {"length": length, "width": width, "height": height}}})
+        ops += [{"op": "add_feature", "feature": {
+            "type": "cylinder", "name": f"Hole {i} {j}", "mode": "cut", "centered": True, "at": [x, y, 0],
+            "params": {"radius": radius, "height": 80}}} for j, (x, y) in enumerate(holes)]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=ops))
+    assert built.get("ok"), built
+    return doc
+
+
+def _face_at(doc, axis, value):
+    faces = [f for f in cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", "surf": "plane"}})["matches"]
+             if abs(f["centroid"][axis] - value) < 1e-6]
+    assert len(faces) == 1, faces
+    return faces[0]
+
+
+def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
+    """A 40 x 5 mm strip with two 9 mm holes side by side keeps 110 of its 200 mm2 there."""
+    doc = _drilled(tools, "net_section_live", [(160, 40, 5, 2.5), (30, 40, 5, 7.5)], [(0, -10), (0, 10)])
+    bolts = [{"head": [0, y, 10], "nut": [0, y, 0], "size": "M8", "grade": "8.8"} for y in (-10, 10)]
+    peaks = {}
+    for pull in (9000.0, 36000.0):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[_face_at(doc, 0, -80)], load={"face": _face_at(doc, 0, 80), "force": [pull, 0, 0]},
+            material={"name": "steel_a36", "E_mpa": 200000, "nu": 0.3, "yield_mpa": 250}, mesh_size_mm=4.0,
+            doc_id=doc, vtu_path=str(tmp_path / f"net_{pull:.0f}.vtu"), bolts=bolts)))
+        assert out.get("ok"), out.get("error")
+        peaks[pull] = out["summary"]
+    # 82 MPa between the holes is safe, also with the peak at the edge of a hole. 327 MPa is not,
+    # although the full strip beside it carries only 180.
+    assert peaks[9000.0]["min_fos"] > 1.0, peaks
+    assert peaks[36000.0]["max_von_mises_mpa"] > 36000.0 / 110, peaks
+    assert peaks[36000.0]["min_fos"] < 1.0, peaks
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_a_rib_pushed_sideways_reads_the_hand_stress_beside_its_welds(tools, tmp_path, order):
+    doc = _drilled(tools, f"pushed_rib_live_{order}", [(100, 70, 8, 4), (60, 8, 40, 28)], [])
+    welds = [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5.5, "thickness_mm": 8} for y in (-4, 4)]
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[_face_at(doc, 1, -35), _face_at(doc, 1, 35)],
+        load={"face": _face_at(doc, 2, 48), "force": [0, 900, 0]}, material="6061-T6", mesh_size_mm=4.0,
+        mesh_order=order, doc_id=doc, vtu_path=str(tmp_path / "rib.vtu"), welds=welds)))
+    assert out.get("ok"), out.get("error")
+    # Bending at the edge of the bead: 900 N x 34.5 mm / (60 x 8^2 / 6 mm3).
+    hand = 900 * 34.5 / 640
+    for row in out["welds"]["welds"]:
+        assert 0.75 * hand < row["beside_stress_mpa"] < 1.25 * hand, row
+    summary = out["summary"]
+    assert summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_and_weld_bead", summary
+    assert 0.75 * hand < summary["max_von_mises_mpa"] < 1.4 * hand, summary
+    if order == 1:  # linear elements: no safety factor and no pass
+        assert "min_fos" not in summary and out["welds"]["verdict"] == "draft", (summary, out["welds"])
+    else:
+        assert summary["min_fos"] > 1.0 and out["welds"]["verdict"] == "pass", (summary, out["welds"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

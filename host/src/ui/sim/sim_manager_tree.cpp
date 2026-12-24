@@ -63,8 +63,7 @@ StudyStatusView studyStatusView(const Study &s, bool running, const std::string 
     return v;
   }
   const bool cancelled = s.summary.find("cancelled") != std::string::npos;
-  const bool failed = s.summary.find("failed") != std::string::npos ||
-                      s.summary.rfind("Contact:", 0) == 0;
+  const bool failed = s.summary.find("failed") != std::string::npos;
   if (cancelled) {
     v.status = kit::Status::Retry;
     v.chip = "Cancelled";
@@ -373,7 +372,7 @@ void SimManager::drawNewStudyPicker(AppState &st) {
                "sim_new_buckling");
     addCommand(GStruct, "study_fatigue", "Fatigue", "Cyclic-load life and safety factor.",
                "sim_new_fatigue");
-    addCommand(GStruct, "study_contact", "Contact", "Nonlinear contact check (CalculiX).",
+    addCommand(GStruct, "study_contact", "Contact", "Parts that touch, with bolts and welds.",
                "sim_new_contact");
     addCommand(GStruct, "study_vibration", "Vibration", "Response to harmonic base shaking.",
                "sim_new_freqresp");

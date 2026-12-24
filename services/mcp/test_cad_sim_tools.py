@@ -2413,6 +2413,23 @@ def test_collect_static_forwards_the_engines_mechanism_and_plausibility_evidence
     assert persisted[0]["warnings"] == [warning], persisted[0]
 
 
+def test_bolts_stay_setup_in_the_saved_study_after_a_job(monkeypatch):
+    """The job drops the study, yet the record keeps the bolts and puts their results apart."""
+    persisted: list = []
+    monkeypatch.setattr(sim_tools, "_persist_study",
+                        lambda doc, record: persisted.append(record) or "study-11")
+    bolts = [{"head": [0, 0, 20], "nut": [0, 0, 0], "size": "M8", "grade": "10.9"}]
+    ctx = {"doc": "doc-11", "material": _MATERIAL, "material_arg": "steel",
+           "study": {"bolts": bolts, "bolt_friction": 0.2, "fixtures": [[0, 0, 0]] * 1000}}
+    meta = sim_tools._job_meta(ctx, [])
+    assert "study" not in meta
+    report = {"verdict": "pass", "bolts": [{"name": "Bolt 1"}]}
+    out = sim_tools._collect_static(json.loads(json.dumps(meta)), {**_STATIC_RAW, "bolts": report}, [])
+    assert out["ok"] is True and out["bolts"] == report, out
+    assert persisted[0]["bolts"] == bolts and persisted[0]["bolt_friction"] == 0.2, persisted[0]
+    assert persisted[0]["joint_results"] == {"bolts": report}, persisted[0]
+
+
 def test_collect_static_omits_plausibility_when_the_engine_sent_none(monkeypatch):
     """A key the engine did not send stays ABSENT, not a null the reader must interpret."""
     monkeypatch.setattr(sim_tools, "_persist_study", lambda doc, record: "study-10")
@@ -2593,6 +2610,32 @@ def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monke
         sim_tools._build_modal_study(
             ["a"], {"per_body": {"1": {"E_mpa": 2100, "nu": 0.37}, "2": light}},
             sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
+
+
+def test_joints_from_faces_use_the_picked_part_and_refuse_vague_records(monkeypatch):
+    """Clamped plates touch, so both can carry a face with the same sid."""
+    asked = []
+
+    def call(method, params):
+        if method == "doc_query":
+            return {"matches": [{"kind": "face", "sid": "Fabc123", "body": b} for b in (0, 1)]}
+        assert method == "doc_joint_at"
+        asked.append(params["selector"])
+        return {"ok": True, "hole_diameter_mm": 9.0,
+                "bolts": [{"head": [0, 0, 20], "nut": [0, 0, 0], "tapped": False, "size": "M8"}],
+                "welds": [{"path": [[0, 0, 0], [9, 0, 0]], "type": "butt", "depth_mm": 6}]}
+
+    monkeypatch.setattr(sim_tools.cb, "call", call)
+    given = {"head": [1, 1, 1], "nut": [1, 1, 0], "size": "M6"}
+    bolts = sim_tools._joints_from_faces(
+        "d", "bolt", [given, {"face": {"sid": "Fabc123", "body": 1}, "grade": "10.9"}], 0.5)
+    assert asked == [{"kind": "face", "sid": "Fabc123", "body": 1}]
+    assert bolts[0] == given and bolts[1]["size"] == "M8" and bolts[1]["grade"] == "10.9"
+    welds = sim_tools._joints_from_faces("d", "weld", [{"face": {"sid": "Fabc123", "body": 0}, "leg_mm": 5}], 0.5)
+    assert welds == [{"path": [[0, 0, 0], [9, 0, 0]], "type": "fillet", "leg_mm": 5}]
+    for bad in ({"face": {"area_or_len": 12}}, {"face": "top", "head": [0, 0, 0]}):
+        with pytest.raises(ValueError):
+            sim_tools._joints_from_faces("d", "bolt", [bad], 0.5)
 
 
 def test_a_coarse_mesh_solve_scores_zero_in_a_mission():

@@ -70,6 +70,7 @@
 #include <vector>
 
 #include "geom/op_history.h"
+#include "util/hardware_fault.h"
 #include "util/thread_pool.h"
 
 namespace geom {
@@ -1067,7 +1068,9 @@ TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box) {
 }
 
 void install_kernel_signal_handlers() {
-#ifndef _WIN32
+#ifdef _WIN32
+    chudware::util::install_crash_rescue();
+#else
     static std::once_flag once;
     std::call_once(once, [] {
         // OSD::SetSignal also claims these; they stay the process's own.

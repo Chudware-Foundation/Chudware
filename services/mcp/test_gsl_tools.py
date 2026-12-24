@@ -474,6 +474,17 @@ def test_describe_results_states_the_saved_warnings(monkeypatch):
     assert "Material: steel_1018" in text, text
 
 
+def test_describe_results_states_a_failed_joint(monkeypatch):
+    """The parts' safety factor does not cover the bolts, so a failed joint is said beside it."""
+    from services.mcp import gsl_tools
+    slips, why = "The bolted joint does not hold: the parts slip.", "Little clamp is left."
+    record = {"type": "fea_contact", "name": "a", "results": {"min_fos": 3.0}, "joint_results": {
+        "bolts": {"verdict": "fail", "headline": slips, "warnings": [why]}}}
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [record]})
+    text = json.loads(gsl_tools._describe_results_text("doc", "a"))["text"]
+    assert f"Joint verdict, fail: {slips}" in text and f"  - {why}" in text, text
+
+
 def test_describe_results_gives_a_coarse_mesh_no_safety_factor(monkeypatch):
     """Linear elements read stress too low: say so, and give no factor, margin or pass."""
     from services.mcp import gsl_tools

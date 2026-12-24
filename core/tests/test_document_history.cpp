@@ -7,10 +7,14 @@
 #include "doc/session.h"
 #include "doc/build_watch.h"
 #include "doc/stepplus.h"
+#include "geom/booleans.h"
 #include "util/aicm_handoff.h"
+#include "util/thread_pool.h"
 
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepTools.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_BSplineCurve.hxx>
 
 #include <algorithm>
 #include <atomic>
@@ -1507,6 +1511,52 @@ TEST_CASE("a step that hangs or crashes is refused and costs nothing else") {
     CHECK(last.at("feature_name") == "Stuck");
     CHECK(nothing_left_running());
 }
+
+TEST_CASE("a crash among the kernel's helper threads fails only that step") {
+    using namespace chudware::doc;
+    const char* kind = "crash-helper:Stuck";
+    double size = 60;
+    SUBCASE("on a helper") {}
+    SUBCASE("on the build's own thread, beside helpers") { kind = "crash-beside:Stuck"; size = 70; }
+    const std::string part = doc_new("part", "Shared").at("doc_id");
+    const std::string other = doc_new("part", "Apart").at("doc_id");
+    doc_apply_ops(part, -1, add_box("Base", 20), false);
+    const json tree = doc_tree(part);
+
+    // More often than there are helpers: a crash must not use one up.
+    for (int i = 0; i < 40; ++i) {
+        const Setting fault("CHUDWARE_TEST_BUILD_FAULT", kind);
+        const std::string why =
+            first_failure(doc_apply_ops(part, -1, add_box("Stuck", size), false));
+        CAPTURE(why);
+        REQUIRE(why.find("the geometry kernel crashed on this step") != std::string::npos);
+    }
+    CHECK(doc_tree(part) == tree);
+    CHECK(first_failure(doc_apply_ops(other, -1, add_box("Block", 5), false)).empty());
+    CHECK(first_failure(doc_apply_ops(part, -1, add_box("Stuck", size), false)).empty());
+    CHECK(nothing_left_running());
+}
+
+#ifdef _WIN32
+TEST_CASE("a kernel crash on a pool thread is an error like any other") {
+    std::atomic<int> unwound{0}, calls{0};
+    struct Noted {
+        std::atomic<int>& count;
+        ~Noted() { ++count; }
+    };
+    const auto convert = [&](int i) {
+        const Noted noted{unwound};
+        if (i == 3) GeomConvert::CurveToBSplineCurve(Handle(Geom_Curve)());  // reads the null curve
+        ++calls;
+    };
+    geom::install_kernel_signal_handlers();
+    chudware::pool::ThreadPool pool(4);
+    CHECK_THROWS_WITH_AS(pool.parallel_for(16, convert), doctest::Contains("in TK"),
+                         std::runtime_error);
+    CHECK(unwound == calls + 1);
+    pool.parallel_for(3, convert);
+}
+#endif
 
 TEST_CASE("a stuck edit can be stopped while other parts are edited") {
     using namespace chudware::doc;

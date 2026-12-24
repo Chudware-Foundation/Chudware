@@ -1921,7 +1921,7 @@ static constexpr SiToolShot kSiToolShots[] = {
     {"sim_new_freqresp", "Fixture", "tool_freqresp"},
     {"sim_new_thermal_fea", "Fixed temperature", "tool_thermal_temperature"},
     {"sim_new_thermal_fea", "Convection", "tool_thermal_convection"},
-    {"sim_new_contact", nullptr, "tool_contact"},
+    {"sim_new_contact", "Fixture", "tool_contact"},
     {"sim_new_topology", nullptr, "tool_topology"},
     {"sim_new_flow", nullptr, "tool_flow"},
 };

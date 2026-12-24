@@ -334,6 +334,74 @@ TEST_CASE("selected face finish: queried bores and bosses match viewport picks i
     CHECK(doc_tessellate_bodies(id).at(1).appearance_regions.empty());
 }
 
+TEST_CASE("selected face finish: every queried face of a moved turned part takes a finish by sid and by selector") {
+    using namespace chudware::doc;
+    const auto id = doc_new("part", "TurnedAppearance").at("doc_id").get<std::string>();
+    AppearanceFiles files(id);
+    auto line = [](const char* name, double r1, double z1, double r2, double z2) {
+        return json{{"id", name}, {"type", "line"}, {"p1", {r1, z1}}, {"p2", {r2, z2}}};
+    };
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Profile"},
+            {"refs", {{"plane", "plane.front"}}}, {"params", {
+            {"entities", json::array({line("e1", 0, 0, 10, 0), line("e2", 10, 0, 10, 20),
+                                      line("e3", 10, 20, 6, 32), line("e4", 6, 32, 6, 40),
+                                      line("e5", 6, 40, 0, 40), line("e6", 0, 40, 0, 0)})},
+            {"constraints", json::array()}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "revolve"}, {"name", "Barrel"},
+            {"refs", {{"profile", {"$0"}}, {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}}},
+            {"params", {{"mode", "new"}, {"angle", 360.0}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "transform"}, {"name", "Shift"}, {"params", {
+            {"body", "$1"}, {"translate", {50.0, 7.0, -3.0}}}}}}},
+    }), false);
+    const auto queried = [](const std::string& doc) {
+        return doc_query(doc, {{"of", "face"}, {"body_id", 1}}).at("matches");
+    };
+    const auto faces = queried(id);
+    REQUIRE(faces.size() == 5);
+    REQUIRE(std::count_if(faces.begin(), faces.end(),
+                          [](const json& face) { return face.at("surf") == "cone"; }) == 1);
+    auto painted = [](const std::string& doc) {
+        const auto bodies = doc_tessellate_bodies(doc);
+        REQUIRE(bodies.size() == 1);
+        size_t count = 0;
+        for (const auto& face : bodies[0].faces.vec())
+            count += face_appearance(bodies[0], face.face_id).color[0] == Approx(0.9);
+        return count;
+    };
+    for (const auto& face : faces)
+        for (const json& name : {face.at("sid"), face}) {
+            CAPTURE(name.dump());
+            const auto tree = set_appearance(id, {{"faces", {name}}, {"color", {0.9, 0.05, 0.1}}}).at("tree");
+            CHECK(tree.at("face_appearances").at("b1").size() == 1);
+            CHECK(painted(id) == 1);
+            // A second name for the same face changes its finish instead of adding one.
+            CHECK(set_appearance(id, {{"faces", {face}}, {"color", {0.9, 0.1, 0.1}}})
+                      .at("tree").at("face_appearances").at("b1").size() == 1);
+            CHECK_FALSE(set_appearance(id, {{"faces", {name}}, {"color", nullptr}})
+                            .at("tree").contains("face_appearances"));
+            CHECK(painted(id) == 0);
+        }
+    json all = json::array();
+    for (const auto& face : faces) all.push_back(face.at("sid"));
+    set_appearance(id, {{"faces", all}, {"color", {0.9, 0.05, 0.1}}});
+    const auto path = files.dir / "turned.step+";
+    doc_save(id, path.string());
+    doc_close(id);
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    CHECK(painted(reopened) == faces.size());
+    for (const auto& face : queried(reopened)) {
+        set_appearance(reopened, {{"faces", {face.at("sid")}}, {"color", {0.9, 0.1, 0.1}}});
+        CHECK(painted(reopened) == faces.size());
+    }
+    const auto before = doc_tree(reopened);
+    json moved = faces.front();
+    moved["centroid"][0] = moved["centroid"][0].get<double>() + 1.0;
+    CHECK_THROWS_AS(set_appearance(reopened, {{"faces", {moved}}, {"color", {1, 0, 0}}}), OpError);
+    CHECK_THROWS_AS(set_appearance(reopened, {{"faces", {"Fffffff"}}, {"color", {1, 0, 0}}}), OpError);
+    CHECK(doc_tree(reopened) == before);
+}
+
 TEST_CASE("selected face finish: unknown and colliding SIDs reject the entire transaction") {
     using namespace chudware::doc;
     const auto id = make_box_doc();

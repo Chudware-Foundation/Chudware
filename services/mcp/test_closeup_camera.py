@@ -58,12 +58,13 @@ def test_fit_distance_frames_every_corner_inside_the_margin(view_dir):
 
 @pytest.mark.parametrize("direction", [(1, 1, .8), (0, -1, 0), (0, 0, 1), (1e-9, 0, -1)])
 @pytest.mark.parametrize("scale", [.001, 1., 1000.])
-def test_mesh_fit_matches_scalar_camera_with_all_vertices(direction, scale, monkeypatch):
+@pytest.mark.parametrize("scene", [_BOX, {"min": [-3e5] * 3, "max": [3e5] * 3}])
+def test_mesh_fit_matches_scalar_camera_with_all_vertices(direction, scale, scene, monkeypatch):
     # A thin, off-centre arc with one outlier exercises both recentering passes.
     pts = [(scale * (100 + 4 * math.cos(t)), scale * math.sin(t), scale * .01 * t)
            for t in np.linspace(0, 1.9, 513)]
     pts.append((109 * scale, 1.5 * scale, 0))
-    args = dict(points=pts, clip_near=True, scene_bbox=_BOX, margin=.16)
+    args = dict(points=pts, scene_bbox=scene, margin=.16)
     accelerated = vp.perspective_camera(_BOX, direction, 512, 400, **args)
     with monkeypatch.context() as m:
         m.setattr(vp, "np", None)
@@ -93,13 +94,35 @@ def test_explicit_distance_is_honoured_but_never_inside_the_target():
     assert inside["distance"] > 10.0                             # clamped past the box front face
 
 
-def test_cutaway_near_plane_sits_just_in_front_of_the_target():
-    cam = vp.perspective_camera(_BOX, (0, 0, 1), 512, 384, clip_near=True)
-    front_depth = cam["distance"] - 4.0                           # box top is 4 mm above centre
-    assert cam["near"] < front_depth
-    assert cam["near"] > front_depth - 0.05 * 2 * math.dist(_BOX["min"], _BOX["max"])
-    behind = vp.perspective_project([(0.0, 0.0, 30.0)], _perspective_frame(cam))[0]
-    assert math.isnan(behind[0]) and behind[2] == -1e30          # cut away: never wins a z-test
+def _inside(p, bb):
+    return all(lo <= v <= hi for v, lo, hi in zip(p, bb["min"], bb["max"]))
+
+
+@pytest.mark.parametrize("view_dir", [(1, 0, 0), (0, 0, -1), (-.51, .56, .66), (1, 1, .8)])
+@pytest.mark.parametrize("points", [None, _corners(_BOX)])
+def test_a_small_target_in_a_big_part_is_seen_from_outside_it(view_dir, points):
+    """Fitted to a small feature the camera stood a few mm from it, inside a hollow part."""
+    part = {"min": [-300.0, -80.0, -90.0], "max": [300.0, 80.0, 90.0]}
+    alone = vp.perspective_camera(_BOX, view_dir, 512, 384, points=points)
+    assert _inside(alone["position"], part)
+    cam = vp.perspective_camera(_BOX, view_dir, 512, 384, points=points, scene_bbox=part)
+    assert not _inside(cam["position"], part)
+    d = np.asarray(cam["position"]) - cam["target"]
+    assert np.allclose(d / np.linalg.norm(d), np.asarray(view_dir) / np.linalg.norm(view_dir))
+    # The narrower lens still frames the target the way the close camera did.
+    fill = 1 / (1 + 2 * .35)
+    px = vp.perspective_project(_corners(_BOX), _perspective_frame(cam))
+    spans = np.ptp(px[:, 0]) / 512, np.ptp(px[:, 1]) / 384
+    assert max(spans) == pytest.approx(fill, rel=.02)
+    assert px[:, 0].min() >= 0 and px[:, 0].max() <= 512
+
+
+def test_an_explicit_distance_inside_the_part_keeps_its_framing_from_outside():
+    part = {"min": [-300.0] * 3, "max": [300.0] * 3}
+    cam = vp.perspective_camera(_BOX, (1, 0, 0), 512, 384, distance=60.0, scene_bbox=part)
+    assert not _inside(cam["position"], part)
+    width = cam["distance"] * math.tan(math.radians(cam["vertical_fov_deg"]) / 2)
+    assert width == pytest.approx(60.0 * math.tan(math.radians(vp.PERSPECTIVE_FOV_DEG) / 2))
 
 
 def test_echo_frame_matches_the_locally_built_frame():

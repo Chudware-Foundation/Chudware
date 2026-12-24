@@ -3935,8 +3935,16 @@ family. No worker protocol major change.
 `design_calc` and `design_calc_list` route to the native mechanical dispatcher. They take no
 document handle, are read-only at workspace scope and return the
 [design calculator v1](design_calc.md) envelopes. `sim_run_static` accepts `study.bolts` and
-`study.bolt_friction` and then adds `bolts` to its result (same contract). No worker protocol
-major change.
+`study.bolt_friction` and then adds `bolts` to its result, and `study.welds`, which adds `welds`
+(same contract). `doc_joint_at` finds the entry for either from a picked face or edge:
+
+`{doc_id, kind: "bolt"|"weld", max_gap_mm?: 0.5, selector: face Selector | body_id, topo: "face"|"edge", topo_id}`
+→ `{ok, kind, bolts: [{head, nut, tapped, size, engagement_mm?}], hole_diameter_mm,
+tapped_diameter_mm, thread_depth_mm, parts}` or `{ok, kind, welds: [{path, type, leg_mm|depth_mm,
+thickness_mm}]}`. For a bolt the pick is a hole's wall or round edge; `bolts[0]` is that hole's and
+the rest are the matching holes of the same part. For a weld it is an edge or a face where two
+parts meet. A pick with no joint is `{ok: false, error}` in words for the user. `parts` are STEP
+solid ordinals. Read-only. No worker protocol major change.
 
 ## Composite solid analysis (append-only)
 

@@ -168,7 +168,14 @@ struct SheetBase {
 // Closure alone cannot detect a blend whose trimmed faces overlap or collapse.
 // Match eval_solid_health's non-destructive, per-solid self-intersection policy, but run
 // it only for an actual dress result, before consuming the preceding body.
-inline constexpr std::chrono::seconds kDressValidityBudget{20};
+//
+// A check that runs out of time fails the feature, so the limit is only a stop for a check
+// that never ends: one 52-feature part rebuilds in 9 s on an idle machine and in 48 s on a
+// busy one, and a 20 s limit failed its fillet by how busy the machine was.
+inline constexpr std::chrono::seconds kDressValidityBudget{180};
+
+// The same check of a swept solid only adds a warning, so there it may give up early.
+inline constexpr std::chrono::seconds kSweepValidityBudget{20};
 
 // Exact signed volumes measured during one compile. The same body is measured as one
 // feature's result and again as the next one's target, by the material guards, the

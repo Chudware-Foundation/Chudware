@@ -154,48 +154,6 @@ json run_column(const CalcInputs& in) {
     return r.finish("column", in, outcome(r, "It buckles at about " + fmt(Pcr / 1000, 3) + " kN."));
 }
 
-// ---- weld ------------------------------------------------------------------------------------
-
-json run_weld(const CalcInputs& in) {
-    const double h = positive(in, "leg_mm"), b = positive(in, "width_mm"), d = positive(in, "depth_mm");
-    const double shear = at_least_zero(in, "shear_n"), pull = at_least_zero(in, "tension_n");
-    const double M = std::abs(in.num("bending_nm")) * 1000, T = std::abs(in.num("twist_nm")) * 1000;
-    if (shear + pull + M + T <= 0.0) throw MechError("give at least one load on the weld");
-    // The weld treated as a line: length A, section modulus S, polar J, reach r (Blodgett; Shigley Tables 9-1, 9-2).
-    double A = 0, S = 0, J = 0, reach = std::hypot(b, d) / 2;
-    const std::string p = in.text("pattern");
-    if (p == "one_side") { A = d; S = d * d / 6; J = d * d * d / 12; reach = d / 2; }
-    else if (p == "two_sides") { A = 2 * d; S = d * d / 3; J = d * (3 * b * b + d * d) / 6; }
-    else if (p == "top_bottom") { A = 2 * b; S = b * d; J = b * (3 * d * d + b * b) / 6; }
-    else if (p == "all_around") { A = 2 * (b + d); S = b * d + d * d / 3; J = std::pow(b + d, 3) / 6; }
-    else { A = kPi * d; S = kPi * d * d / 4; J = kPi * d * d * d / 4; reach = d / 2; }
-    const double sliding = shear / A + T * reach / J, normal = pull / A + M / S, line = std::hypot(sliding, normal);
-    const double electrode = in.num("electrode_mpa");
-    if (!(electrode > 0.0)) throw MechError("electrode_mpa must be above zero");
-    const CalcMaterial m = in.material("material");
-    const double throat = line / (0.707 * h), t = positive(in, "thickness_mm");
-    CalcReport r;
-    const double allow = 0.30 * electrode, base = 0.40 * m.yield;  // AWS D1.1; Shigley Table 9-4
-    const double need = std::max(line / (0.707 * allow), line / base);
-    const double least = t <= 6.4 ? 3 : t <= 12.7 ? 5 : t <= 19.1 ? 6 : 8;
-    r.result("leg_needed_mm", "Weld leg needed", std::max(need, least), "mm", "length", need < least ? "Set by the smallest weld for this thickness" : "Set by the load");
-    r.result("throat_stress_mpa", "Stress in the weld", throat, "MPa", "stress");
-    r.result("weld_length_mm", "Total weld length", A, "mm", "length");
-    r.step("Weld treated as a line", "A, S, J of the pattern", "length " + fmt(A) + " mm, S = " + fmt(S) + " mm²", A, "mm", "Shigley Tables 9-1, 9-2");
-    r.step("Sliding force per length", "fs = V/A + T r/J", fmt(shear) + " / " + fmt(A) + (T > 0 ? " + twist" : ""), sliding, "N/mm", "Shigley 9-3");
-    r.step("Pull force per length", "fn = N/A + M/S", fmt(pull) + " / " + fmt(A) + (M > 0 ? " + bending" : ""), normal, "N/mm", "Shigley 9-4");
-    r.step("Stress on the weld throat", "τ = √(fs² + fn²) / (0.707 h)", fmt(line) + " / (0.707 x " + fmt(h) + ")", throat, "MPa", "Shigley Eq. 9-3");
-    r.check("weld", "Weld metal", throat, allow, "MPa", 1.0, "Allowed stress is 30 % of the filler's strength, which already includes a safety factor of about 2.", "Use a longer or larger weld.");
-    r.check("base", "Metal beside the weld", line / h, base, "MPa", 1.0, "Allowed shear is 40 % of the part's yield strength.", "Use a longer or larger weld, or stronger parts.");
-    r.check("minimum", "Smallest sensible weld", least, h, "mm", 1.0, "A small weld on thick metal cools too fast and cracks.", "Use at least a " + fmt(least) + " mm leg, or preheat.", true);
-    if (h > t) r.warn("The weld leg is larger than the part is thick; it cannot be made that size.");
-    if (m.key.find("alumin") != std::string::npos) r.warn("Aluminum loses much of its strength beside a weld (6061-T6 drops to about 40 %). Use the as-welded strength.");
-    else if (m.E < 150000 || m.E > 230000) r.warn("These allowances are for welded steel. This material needs its own.");
-    r.assume("Steady load. A load that repeats many times needs a fatigue check; the toe of a fillet weld is a crack starter.");
-    r.assume("Shear, twist and pull peak at the same spot, which is on the safe side.");
-    return r.finish("fillet_weld", in, outcome(r, "Use a fillet weld with a " + fmt(std::ceil(std::max(need, least) * 2) / 2) + " mm leg, " + fmt(A, 3) + " mm long in total."));
-}
-
 // ---- shaft, key --------------------------------------------------------------------------------
 
 // Fully corrected endurance limit of a steel part in bending (Shigley Eq. 6-8, 6-18, 6-19, 6-20, Table 6-5).
@@ -701,20 +659,6 @@ std::vector<CalcDef> machine_element_calcs() {
          "A bar, arm, shelf or bracket carries a load sideways.", beam, run_beam},
         {"column", "Column buckling", "Structure", "The push at which a strut suddenly bows out.",
          "A long part is pushed end to end: legs, struts, push rods, lead screws.", column, run_column},
-        {"fillet_weld", "Fillet weld size", "Joints", "Weld leg size and length for a load.",
-         "Two steel parts are joined with a corner weld.",
-         {choice_field("pattern", "Welded where", "two_sides", {{"one_side", "One straight weld"}, {"two_sides", "Both sides (depth runs)"}, {"top_bottom", "Top and bottom (width runs)"}, {"all_around", "All around a rectangle"}, {"circle", "Around a round part"}}, "Which edges are welded."),
-          number_field("depth_mm", "Depth or diameter", "length", 50.0, "Weld run in the direction of the sideways load; the diameter for a round part."),
-          number_field("width_mm", "Width", "length", 50.0, "Across the load."),
-          number_field("leg_mm", "Weld leg", "length", 5.0, "Side of the weld triangle."),
-          number_field("thickness_mm", "Thicker part's thickness", "length", 6.0, "Sets the smallest weld that will not crack."),
-          number_field("shear_n", "Sideways load", "force", 0.0, "Along the plane of the welds."),
-          number_field("tension_n", "Pull", "force", 0.0, "Away from the plate."),
-          number_field("bending_nm", "Bending moment", "torque", 0.0, "Prying the part off, load times arm."),
-          number_field("twist_nm", "Twisting moment", "torque", 0.0, "Spinning the part on the plate."),
-          material_field("material", "Weaker part", "steel_a36", "Material beside the weld."),
-          number_field("electrode_mpa", "Filler strength", "stress", 482.0, "E70 rod or ER70S wire is 482 MPa (70 ksi).", false, true)},
-         run_weld},
         {"press_fit", "Press fit", "Joints", "Grip, pressing force and hub stress of an interference fit.",
          "A bushing, bearing, gear or hub is pressed onto a shaft.",
          {number_field("shaft_diameter_mm", "Fit diameter", "length", 20.0, "Where the parts touch."),

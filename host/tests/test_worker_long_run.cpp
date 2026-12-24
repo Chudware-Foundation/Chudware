@@ -974,6 +974,11 @@ static void backgroundQueriesDoNotBlockPrimary(FakeHostd& hostd) {
             c.usesBackgroundConnection("omp_session_stats", json::object()) &&
             // The browser OAuth flow is one minutes-long call: it must not hold the primary socket.
             c.usesBackgroundConnection("omp_login", json{{"providerId", "anthropic"}}) &&
+            // The sub-agent registry is on disk, per project folder.
+            c.usesBackgroundConnection("subagent_list", json{{"project_dir", "p"}}) &&
+            c.usesBackgroundConnection("subagent_steer", json{{"subagent_id", "s"}}) &&
+            // WorkerClient opens a connection of its own for a message to a run.
+            !c.usesBackgroundConnection("agent_steer", json{{"run_id", "r"}}) &&
             !c.usesBackgroundConnection("omp_stt_status", json::object()) &&
             !c.usesBackgroundConnection("omp_provider_list", json{{"doc_id", "doc"}}) &&
             !c.usesBackgroundConnection("omp_set_key", json::object()) &&

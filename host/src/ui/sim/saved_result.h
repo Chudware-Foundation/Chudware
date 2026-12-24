@@ -20,7 +20,7 @@ namespace ui::savedresult {
 inline constexpr const char *kKeys[] = {
     "results",      "result",    "result_summary", "summary", "warnings", "warning", "solver_notes",
     "mesh_quality", "reactions",  "provenance",     "advisor", "n_nodes",  "n_elems", "n_dof",
-    "freqs_hz",     "result_version"};
+    "freqs_hz",     "result_version", "joint_results"};
 
 // Saved with every result; a result without it is from 0.3.11 or older.
 using chudware::sim::kResultVersion;
@@ -113,6 +113,26 @@ inline std::vector<std::string> warnings(const nlohmann::json &record) {
   if (one && one->is_string() && !one->get_ref<const std::string &>().empty())
     out.push_back(one->get<std::string>());
   return out;
+}
+
+// Adds what the reports on bolts and welds say when they are not a plain pass: the verdict, then
+// the reasons. A reopened study has no joint tables, so its safety factor alone would read as a pass.
+inline void addJoints(std::vector<std::string> &list, const nlohmann::json &reports) {
+  const auto add = [&](const nlohmann::json &text) {
+    if (text.is_string() && std::find(list.begin(), list.end(), text) == list.end())
+      list.push_back(text.get<std::string>());
+  };
+  for (const char *kind : {"bolts", "welds"}) {
+    const auto report = reports.is_object() ? reports.find(kind) : reports.end();
+    if (report == reports.end() || !report->is_object())
+      continue;
+    if (report->value("verdict", nlohmann::json()) != "pass")
+      add(report->value("headline", nlohmann::json()));
+    const auto reasons = report->find("warnings");
+    if (reasons != report->end() && reasons->is_array())
+      for (const auto &reason : *reasons)
+        add(reason);
+  }
 }
 
 // The solver's notes saved in a record, without the ones that are among its warnings.

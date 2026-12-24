@@ -399,6 +399,9 @@ Drains refuse independent newcomers by name: `stale_binary` (soft, above),
   kernel. The edit was refused and the part left as it was. The daemon, the other parts and the
   agent runs carried on. `doc_stop_edit {doc_id}` (for agents: `sim_cancel(job_id)`) ends such
   an edit before the limit.
+- **"the geometry kernel crashed on this step" in worker-stderr.log** — the same, on one of the
+  helper threads that share the work of a step or a call. Only that step or call failed. The line
+  names the library and offset.
 - **Daemon exits "too soon" during tests** — you inherited a small
   `CHUDWARE_HOSTD_LINGER_SECS`; unset it (default 120 s).
 - **Engine load FAILED in hostd.log** — inspect the resolved engine path and build

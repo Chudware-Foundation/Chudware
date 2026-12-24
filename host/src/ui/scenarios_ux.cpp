@@ -728,8 +728,6 @@ bool uxContext(AppState& st, const char* name,
         {"schematic_open", context.hasOpenSchematic}, {"board_open", context.hasOpenBoard},
         {"cam_job", context.camHasJob}, {"cam_setup", context.camHasSetup},
         {"capabilities", {
-            {"contact_known", context.contactCapabilityKnown},
-            {"contact_available", context.contactCapabilityAvailable},
             {"vibration_known", context.vibrationCapabilityKnown},
             {"vibration_available", context.vibrationCapabilityAvailable},
             {"em_known", context.emCapabilityKnown}, {"em_available", context.emCapabilityAvailable},

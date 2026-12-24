@@ -90,8 +90,8 @@ const char *studyAbout(StudyType t) {
     return "Linear buckling load factors on the part mesh; a factor below 1 means instability "
            "below the applied load.";
   case StudyType::Contact:
-    return "Nonlinear contact via CalculiX on a two-block proxy sized to the part; the reaction "
-           "should equal the applied load.";
+    return "Stress in parts that press on each other, held together by tightened bolts and welds. "
+           "Checks the bolts, the clamp between the parts, the welds and the metal beside them.";
   case StudyType::FreqResponse:
     return "Harmonic base-excitation response by modal superposition (each mode an SDOF "
            "oscillator, combined by SRSS).";
@@ -374,9 +374,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     break;
   }
   case StudyType::Contact: {
-    const bool ok = finiteF(s.contactPressureMpa) && s.contactPressureMpa > 0.0f;
-    add("Load", "Applied load", SimNode::Study, ok ? kStepReady : kStepAttention,
-        ok ? std::string() : std::string("Set a contact pressure above zero."));
+    const bool none = s.bolts.empty() && s.welds.empty();
+    add("Joints", "Bolts and welds", SimNode::Study, none ? kStepOptional : kStepReady,
+        none ? "Optional: without bolts or welds the parts only press on each other."
+             : std::string());
     break;
   }
   default:
@@ -390,8 +391,6 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     add("Material", "Material", SimNode::Material, issue.empty() ? kStepReady : kStepAttention,
         issue);
   }
-  if (s.type == StudyType::Contact)
-    return out; // the contact proxy has no fixture/load/mesh setup
 
   // ---- fixtures ----
   {
@@ -421,9 +420,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   }
 
   // ---- loads ----
-  if (s.type == StudyType::Static || s.type == StudyType::Fatigue ||
+  if (isStaticFamily(s.type) || s.type == StudyType::Fatigue ||
       s.type == StudyType::Buckling || s.type == StudyType::ThermalFea) {
     const bool thermal = s.type == StudyType::ThermalFea;
+    const bool bolted = s.type == StudyType::Contact && !s.bolts.empty();
     std::string issue;
     int status = kStepReady;
     if (s.loads.empty()) {
@@ -431,12 +431,15 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         status = s.fixtures.empty() ? kStepAttention : kStepOptional;
         issue = s.fixtures.empty() ? "Add a fixed-temp face or heat load."
                                    : "Optional: heat-flux or convection faces.";
+      } else if (bolted) {
+        status = kStepOptional;
+        issue = "Optional: without a load the run shows the bolts tightened.";
       } else {
         status = kStepAttention;
         issue = "Add a force or pressure load.";
       }
     }
-    bool driving = false;
+    bool driving = bolted;
     for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i) {
       const SimLoad &ld = s.loads[i];
       const std::string n = std::to_string(i + 1);
@@ -1004,11 +1007,13 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
     kit::chipFlowBegin("tools");
     for (const SetupTool &tool : tools) {
       const bool pressed = active == tool.token;
+      const bool bolt = std::strcmp(tool.token, "bolt") == 0;
+      const bool joint = bolt || std::strcmp(tool.token, "weld") == 0;
       kit::chipFlowItem(ImGui::CalcTextSize(tool.label).x + ImGui::GetStyle().FramePadding.x * 2.0f);
       const std::string label = std::string(tool.label) + "###" + tool.token;
       if (pressed ? kit::primaryButton(label.c_str()) : kit::secondaryButton(label.c_str()))
         clicked = &tool;
-      if (!locked && !topologyStudy && ImGui::BeginDragDropSource()) {
+      if (!locked && !topologyStudy && !joint && ImGui::BeginDragDropSource()) {
         sim::scopeSetupToolDrag(st.docMirror.docId());
         ImGui::SetDragDropPayload(sim::kSetupToolDragPayload, tool.token,
                                   std::strlen(tool.token) + 1);
@@ -1018,6 +1023,8 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
       const std::string tip =
           std::string(tool.help) +
           (pressed         ? " Click to stop applying it."
+           : bolt          ? " Click it, then click a hole."
+           : joint         ? " Click it, then click the line where two parts meet."
            : topologyStudy ? " Click it, then click model faces."
                            : " Click it, then click model faces, or drag it onto one.");
       kit::itemTooltip(tip.c_str());
@@ -1031,6 +1038,12 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
     } else if (active.empty()) {
       kit::dimText("Click a tool, then the faces it applies to. Faces already selected are used "
                    "right away.");
+    } else if (armedWell_ == kArmBolt) {
+      kit::dimText("Click a hole that goes through the parts. Click it again to remove the bolt. "
+                   "Esc to finish.");
+    } else if (armedWell_ == kArmWeld) {
+      kit::dimText("Click the line where two parts meet. Click it again to remove the weld. "
+                   "Esc to finish.");
     } else if (topologyStudy) {
       kit::dimText("Click faces in the viewport to add or remove them. The values are in the "
                    "entry below. Esc to finish.");
@@ -1215,7 +1228,7 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
         persist(st, s);
         clearMeshPreview();
       }
-      if (s.type == StudyType::Static && s.meshOrder == 1)
+      if (isStaticFamily(s.type) && s.meshOrder == 1)
         kit::inlineStatus("Linear elements are for trying out the setup: stress reads far too "
                           "low, and there is no safety factor.",
                           kit::Tone::Warn);
@@ -1939,28 +1952,9 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
     }
     kit::cardEnd();
     return;
-  case StudyType::Contact: {
-    // A missing CalculiX is the footer's blocker: not repeated here.
-    (void)takeFocus("contact");
-    if (kit::cardBegin("contact", "Applied load", studyTypeIcon(s.type))) {
-      kit::FieldGroup g("ct", "Pressure");
-      if (kit::fieldNumber("p", "Pressure", &s.contactPressureMpa,
-                           kit::FieldOpts()
-                               .withRequired()
-                               .withUnit(kit::unitText(u.press))
-                               .withScale(u.pressFromMpa)
-                               .withMin(0.0)
-                               .withIssue(s.contactPressureMpa > 0.0f
-                                              ? nullptr
-                                              : "Must be greater than zero.")
-                               .withTip("Downward pressure on the upper block's top face.")))
-        persist(st, s);
-      kit::inlineStatus("Runs on a two-block proxy sized to the part, not on your faces.",
-                        kit::Tone::Info);
-    }
-    kit::cardEnd();
+  case StudyType::Contact:
+    drawJointsForm(st, s);
     return;
-  }
   case StudyType::FreqResponse:
     (void)takeFocus("excitation");
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
@@ -2271,7 +2265,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
         break;
       }
       drawMaterialCombo(st, s);
-      if (s.type == StudyType::Static && kit::cardBegin("criterion", "Failure criterion", nullptr)) {
+      if (isStaticFamily(s.type) && kit::cardBegin("criterion", "Failure criterion", nullptr)) {
         static const char *const kCrit[3] = {"von Mises", "Tresca", "Rankine"};
         static const char *const kCritTips[3] = {
             "Maximum distortion energy: ductile metals.",
@@ -2288,12 +2282,12 @@ void SimManager::drawForm(AppState &st, Study &s) {
           persist(st, s);
         }
       }
-      if (s.type == StudyType::Static)
+      if (isStaticFamily(s.type))
         kit::cardEnd();
       break;
     case SimNode::Fixtures:
       drawFixturesForm(st, s);
-      if (s.type == StudyType::Static || s.type == StudyType::Buckling ||
+      if (isStaticFamily(s.type) || s.type == StudyType::Buckling ||
           s.type == StudyType::Fatigue || s.type == StudyType::ThermalFea)
         drawLoadsForm(st, s);
       break;

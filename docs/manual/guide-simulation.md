@@ -197,7 +197,12 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
-  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
+  Model the holes, not the bolts, and size them first with bolt_select. {"face": the hole's
+  wall} in place of head/nut finds the points, the size and the matching holes. WELDS:
+  welds=[{"path":[[x,y,z],[x,y,z]],"leg_mm":5}] ties the parts along that line only and
+  gives the metal beside it the lower strength of welded metal; read welds.verdict and
+  welds.welds[].used / leg_needed_mm / beside_safety_factor. run_fea_static takes welds too,
+  for a weldment modelled as one solid. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,

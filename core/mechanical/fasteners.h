@@ -46,6 +46,9 @@ const std::vector<ThreadSize>& thread_sizes();       // coarse series
 ThreadSize find_thread(const std::string& text);     // "M10", "M10x1.25", "1/4-28", "#10-24"
 // Strength depends on size for 8.8 and SAE 2, so the diameter is part of the question.
 BoltGrade find_grade(const std::string& id, double d_mm);
+// The common metric bolt for a clearance hole, or for a tapped hole when that is not zero.
+// Empty when the hole is smaller than M3 or larger than any in the table.
+std::string bolt_for_hole(double clearance_mm, double tapped_mm);
 double standard_bolt_length(double at_least, bool inch);
 
 struct JointLayer {

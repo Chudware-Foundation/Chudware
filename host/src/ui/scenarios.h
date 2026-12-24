@@ -195,6 +195,8 @@
 // CHUDWARE_SHOT=design_calc opens the Design Calculators from the ribbon and works a bolt joint and
 // a weld; report.json and the captures are in scratch/design_calc_shots, same private paths.
 // CHUDWARE_CALC_CASE='{"name":"gear","find":"gear pair","set":[["module_mm","3"]]}' works that one instead.
+// CHUDWARE_SHOT=contact_joints clicks bolts and welds onto two parts in a Contact study and solves
+// both; report.json and the captures are in scratch/contact_joints_shots, same private paths.
 // CHUDWARE_SHOT=model_settings requires APPDATA=$PWD/scratch/model_settings_private,
 // CHUDWARE_SESSIONS_DIR=$APPDATA/sessions and CHUDWARE_ENGINE_DAEMON=0. It exercises model
 // assignments, simulated provider sign-out with explicit synthetic catalog rows, private-config

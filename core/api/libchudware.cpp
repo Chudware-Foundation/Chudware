@@ -21,6 +21,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
+#include "util/hardware_fault.h"
 #include "util/portable_ref.h"
 #include "util/resource_governor.h"
 
@@ -60,7 +61,6 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 // leaving the session mutex held => "resource deadlock would occur" on the next call.
 #define NOMINMAX          // <windows.h>'s min/max macros clobber std::min/std::max (used below); no-op on Linux
 #include <windows.h>
-#include "util/hardware_fault.h"
 #include <excpt.h>
 #else
 #include <fcntl.h>
@@ -122,6 +122,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "firmware/firmware_rpc.h"
 #include "hydraulic/hydraulic.h"
 #include "materials/materials.h"
+#include "mechanical/fasteners.h"
 #include "mechanical/mechanical.h"
 #include "parts/place.h"
 #include "piping/piping.h"
@@ -3271,6 +3272,20 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json, 0);
             if (m == "eval_compare")
                 return emit(chudware::doc::doc_eval_compare(params), out_json, 0);
+            if (m == "doc_joint_at") {
+                json found = chudware::doc::doc_joint_at(params.value("doc_id", std::string()), params);
+                if (found.contains("bolts")) {
+                    const std::string size = chudware::mechanical::bolt_for_hole(
+                        found["hole_diameter_mm"].get<double>(), found["tapped_diameter_mm"].get<double>());
+                    for (json& bolt : found["bolts"]) {
+                        if (!size.empty()) bolt["size"] = size;
+                        const double depth = found["thread_depth_mm"].get<double>();
+                        if (!size.empty() && depth > 0.0)
+                            bolt["engagement_mm"] = std::min(depth, 1.5 * chudware::mechanical::find_thread(size).d);
+                    }
+                }
+                return emit(std::move(found), out_json, 0);
+            }
             if (m == "doc_face_wires")
                 return emit(chudware::doc::doc_face_wires(
                                 params.value("doc_id", std::string()), params),
@@ -4545,8 +4560,9 @@ static char* dup_seh_error(const char* msg) {
 // objects with destructors so MSVC permits __try/__except (C2712) even under /EHsc.
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
     __try {
+        geom::install_kernel_signal_handlers();
         return chudware_call_inner(method, params_json, out_json);
-    } __except (chudware::util::hardware_fault_filter(GetExceptionCode())) {
+    } __except (chudware::util::crash_filter(GetExceptionInformation())) {
         // The structured-exception unwind skipped chudware_call_inner's C++ destructors,
         // so any registry lock (doc / drawing / ecad) taken on this thread is still held
         // by it. Drop all three now (each call is a no-op if that registry's lock is not

@@ -1,35 +1,36 @@
+// hardware_fault.h — keeps a crash in the geometry kernel from ending the process.
+//
+// On Windows a hardware fault (an access violation, a stack overflow, ...) nobody handles ends
+// the process. The threads that run engine calls and document builds handle their own. The kernel
+// and the engine also spread work over helper threads: there a fault becomes an exception that
+// the helper hands to whoever waits for the work, as it does for one the work throws. On other
+// systems the kernel's signal handler already does that (geom::install_kernel_signal_handlers).
 #pragma once
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <functional>
+#include <string>
+
+struct _EXCEPTION_POINTERS;
 
 namespace chudware::util {
 
-// SEH filter for the engine's fault boundaries: only catch HARDWARE faults. Access violation,
-// stack/array overrun, misalignment, page faults, illegal instruction. C++ exceptions are NOT
-// routed here (a throw surfaces to MSVC as code 0xE06D7363): they unwind normally.
-inline int hardware_fault_filter(unsigned int code) {
-    switch (code) {
-        case EXCEPTION_ACCESS_VIOLATION:
-        case EXCEPTION_DATATYPE_MISALIGNMENT:
-        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
-        case EXCEPTION_STACK_OVERFLOW:
-        case EXCEPTION_IN_PAGE_ERROR:
-        case EXCEPTION_ILLEGAL_INSTRUCTION:
-        case EXCEPTION_PRIV_INSTRUCTION:
-        case EXCEPTION_INT_DIVIDE_BY_ZERO:
-        case EXCEPTION_FLT_DIVIDE_BY_ZERO:
-            return EXCEPTION_EXECUTE_HANDLER;
-        default:
-            return EXCEPTION_CONTINUE_SEARCH;
-    }
-}
+// Runs `work`; a hardware fault in it is thrown as a std::runtime_error. Where the kernel
+// faulted, the caller's own objects are destroyed as for any exception. Where the engine did,
+// those `work` had alive are left as they are.
+void guarded(const std::function<void()>& work);
+
+#ifdef _WIN32
+// For the __except of a thread that handles its own faults: takes hardware faults, and nothing
+// else (a C++ exception unwinds normally). A fault inside work shared with the kernel's helper
+// threads continues as an exception there: they still use this thread's stack.
+int crash_filter(_EXCEPTION_POINTERS* info);
+
+// Looks after the threads without a handler of their own, such as the kernel's helpers. Call it
+// before the kernel is used: a later filter of the process would replace this one.
+void install_crash_rescue();
+
+// "fault 0xc0000005 in TKBO.dll+0x1234"
+std::string describe_fault(unsigned code, const void* address);
+#endif
 
 }  // namespace chudware::util
-#endif
