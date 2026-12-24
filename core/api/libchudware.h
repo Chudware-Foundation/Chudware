@@ -60,6 +60,8 @@ CHUDWARE_API void chudware_free(char* s);
 
 // Optional thread-local request cancellation probe, set and cleared on the calling
 // thread. Cancellation is honored only until the first document lock is acquired.
+// `check` returns 0 to go on, 2 to stop waiting for a document another operation holds
+// (the call fails with code doc_busy), or any other value when the client is gone.
 CHUDWARE_API void chudware_set_request_cancel(int (*check)(void*), void* user);
 
 // Live simulation progress streaming (transparency). Register a THREAD-LOCAL callback the core

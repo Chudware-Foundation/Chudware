@@ -317,7 +317,8 @@ session on the engine; unsaved work returns from autosave, then call list_parts(
 CAD calls failing with hostd_unavailable or daemon_draining mean the shared engine is
 wedged or draining: call restart_engine() yourself rather than asking the user.
 add_features can also hand off automatically with status="running", auto_backgrounded:true
-and job_id. That reply is acceptance, not completed geometry. The edit-part checked
+and job_id. That reply is acceptance, not completed geometry: its ok is null, neither
+true nor false, and the edit must not be sent again. The edit-part checked
 helper returns it too: call wait_job as its own tool call and inspect the completed
 result before reading features, changes or id_map.
 Load _truncated.full_result before counting all features/frames

@@ -10048,7 +10048,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # {"ok":false,"error":…}, so the outer `except` never sees a rejected batch. Echo
             # the rewrites here too: a validation rejection is exactly when the model needs to
             # know how its arguments were read before it re-sends the same spelling.
-            if isinstance(raw, dict) and not raw.get("ok"):
+            if isinstance(raw, dict) and raw.get("ok") is False:
                 _attach_notes(raw, interpreted, assumptions)
             # A ref that never RESOLVED (no such edge/face, a query matching zero/many, a
             # prose phrase the normalizer declined to guess at) is exactly when the model

@@ -1621,6 +1621,51 @@ def test_agent_discard_is_not_blocked_by_its_own_sibling_connection(scratch_daem
     assert agent.call("doc_discard", {"doc_id": shared}).get("detached") is True
 
 
+def test_an_agents_broken_part_can_be_discarded(scratch_daemon):
+    """No recovery copy can be made of a part that does not build. That kept it open for
+    good: every close_part(discard=True) answered closed:false."""
+    agent = DaemonClient(writer_group="turn")
+    agent.connect()
+    scratch_daemon.append(_pid(agent))
+    doc = agent.call("doc_new", {"name": "broken"})["doc_id"]
+    agent.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    reply = agent.call("doc_apply_ops", {"doc_id": doc, "ops": [{"op": "add_feature", "feature": {
+        "type": "fillet", "params": {"radius": 50}, "refs": {"edges": ["edge.99"]}}}]})
+    assert any(not f["ok"] for f in reply["rebuild"]["feature_status"]), reply
+    assert agent.call("doc_discard", {"doc_id": doc}).get("discarded") is True
+    assert doc not in [d["doc_id"] for d in agent.call("doc_list", {})["docs"]]
+
+
+def test_an_agents_discard_is_not_undone_by_its_own_running_reads(scratch_daemon):
+    """A tool call of the same turn that reads the part while it is being discarded took it
+    back, and the part stayed open."""
+    agent, sibling = DaemonClient(writer_group="turn"), DaemonClient(writer_group="turn")
+    for client in (agent, sibling):
+        client.connect()
+    scratch_daemon.append(_pid(agent))
+    done = threading.Event()
+    doc = [""]
+
+    def read():
+        while not done.is_set():
+            sibling.call("eval_mass", {"doc_id": doc[0]})
+
+    reader = threading.Thread(target=read)
+    try:
+        for index in range(5):
+            doc[0] = agent.call("doc_new", {"name": f"read-{index}"})["doc_id"]
+            agent.call("doc_apply_ops", {"doc_id": doc[0], "ops": BOX_OPS})
+            if not reader.is_alive():
+                reader.start()
+            time.sleep(0.05)
+            reply = agent.call("doc_discard", {"doc_id": doc[0]})
+            assert reply.get("discarded") is True, reply
+    finally:
+        done.set()
+        if reader.ident:
+            reader.join(30)
+
+
 def test_discard_never_closes_a_user_document_under_a_viewer(scratch_daemon):
     """The read-only release is for AI documents only: a user's part stays open."""
     gui = _gui_client(scratch_daemon)

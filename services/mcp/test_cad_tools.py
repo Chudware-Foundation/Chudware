@@ -1161,6 +1161,7 @@ def test_a_still_running_edit_says_it_is_not_applied_yet():
             "add_features", lambda: release.wait(30) and {"ok": True}, budget_s=1, doc_id="slow-doc")
         assert reply["status"] == "running" and reply["job_id"]
         assert reply["note"].startswith("NOT APPLIED YET"), reply
+        assert reply["ok"] is None, "a script that checks ok must not take this for a built part"
     finally:
         release.set()
 

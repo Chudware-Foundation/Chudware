@@ -3,6 +3,7 @@
 #include "doc/assembly.h"
 #include "doc/document.h"
 #include "doc/picks.h"
+#include "doc/request_cancel.h"
 #include "doc/selectors.h"
 #include "doc/validate.h"
 #include "doc/session.h"
@@ -996,6 +997,38 @@ TEST_CASE("open and close of one file never wait on another file's open or save"
     const std::string opened_id = opened.at("doc_id");
     CHECK(doc_close(opened_id));
     CHECK(Clock::now() - opened_at < std::chrono::seconds(5));  // the holder keeps it 10 s
+}
+
+// A render behind an edit that never ended waited half an hour, until the engine restarted.
+TEST_CASE("a caller can stop waiting for a document that another operation holds") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "Busy Part").at("doc_id");
+    struct Close {
+        const std::string& id;
+        ~Close() { request_cancel = {}; try { doc_close(id); } catch (...) {} }
+    } close{id};
+    std::atomic<bool> held{false}, release{false};
+    std::pair<std::atomic<bool>*, std::atomic<bool>*> flags{&held, &release};
+    std::thread holder([&] {
+        with_doc_lock_for_testing(id, [](void* context) {
+            auto& f = *static_cast<std::pair<std::atomic<bool>*, std::atomic<bool>*>*>(context);
+            f.first->store(true);
+            for (int i = 0; i < 10000 && !f.second->load(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }, &flags);
+    });
+    while (!held.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    request_cancel = {[](void* user) {
+        return std::chrono::steady_clock::now() >= *static_cast<decltype(until)*>(user) ? kRequestWaitedEnough : 0;
+    }, &until, false};
+    std::string code;
+    try { doc_tree(id); } catch (const OpError& error) { code = error.code; }
+    release.store(true);
+    holder.join();
+    CHECK(code == "doc_busy");
+    // The time is up, but nothing holds the document now: the read goes through.
+    CHECK_NOTHROW(doc_tree(id));
 }
 
 TEST_CASE("native path reuse, guarded save and in-place cached reload") {

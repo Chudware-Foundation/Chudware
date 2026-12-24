@@ -869,7 +869,18 @@ def call(method: str, params: Optional[dict] = None) -> dict:
         # _doc() just listed the documents, so its row costs nothing here.
         _check_doc_identity(method, str(doc_id), _take_resolution_row(doc_id))
     before = _document_version(before_row)
-    result = _dispatch_call(method, params)
+    try:
+        result = _dispatch_call(method, params)
+    except CoreError as exc:
+        # hostd can take write access back from a connection that had it, and refuses before
+        # the engine sees the call, so asking for it again and resending cannot apply twice.
+        if (exc.code != "read_only" or not doc_id or not (mutating or needs_write)
+                or not active_daemon_mode()):
+            raise
+        reply = _dispatch_call("attach_doc", {"doc_id": doc_id, "mode": "rw"})
+        if reply.get("ok") is False or reply.get("mode") == "ro":
+            raise
+        result = _dispatch_call(method, params)
     if result.get("ok") is False or "rejected_tree" in result:
         return result
     if method in ("doc_new", "doc_open") and result.get("doc_id") and result.get("name"):

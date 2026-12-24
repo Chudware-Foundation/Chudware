@@ -226,6 +226,7 @@ void DocRegistry::updateOrphanDeadlineLocked(DocState& d) {
 
 void DocRegistry::rememberAgentRunLocked(DocState& d, int clientId) {
     if (d.internal) return;
+    if (d.discard && sameWriterLocked(clientId, d.discard->requester)) return;
     const auto client = clientAgentRuns_.find(clientId);
     if (client == clientAgentRuns_.end()) return;
     bool added = false;
@@ -456,7 +457,7 @@ template <class AttachMap>
 static bool heldByAttachment(const AttachMap& attach, bool ignoreReadOnly) {
     for (const auto& [client, attachment] : attach) {
         (void)client;
-        if (!ignoreReadOnly || attachment.mode != "ro") return true;
+        if (!ignoreReadOnly || attachment.mode == "rw") return true;
     }
     return false;
 }
@@ -1321,15 +1322,36 @@ bool DocRegistry::releaseForDiscard(const std::string& docId, int requester) {
     // Read-only views stay attached so they hear doc.closed (cell events are
     // attachment-scoped); the close ignores them. The requester's own turn lets go now:
     // its sibling sockets stay on only as viewers, so the close does not count them.
-    for (auto& [client, attachment] : d.attach)
-        if (client != requester) attachment.mode = "ro";
+    DocState::Discard taken;
+    taken.requester = requester;
+    for (auto& [client, attachment] : d.attach) {
+        if (client == requester) continue;
+        if (attachment.mode == "rw") taken.writers.push_back(client);
+        attachment.mode = "ro";
+    }
     d.hold = Hold{};
     if (!d.agentRuns.empty()) {
-        d.agentRuns.clear();
+        taken.runs.swap(d.agentRuns);
         ++d.attachmentGeneration;
         updateOrphanDeadlineLocked(d);
     }
+    d.discard = std::move(taken);
     return true;
+}
+
+void DocRegistry::restoreAfterDiscard(const std::string& docId) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    const auto it = docs_.find(docId);
+    if (it == docs_.end() || !it->second.discard) return;
+    DocState& d = it->second;
+    DocState::Discard taken = std::move(*d.discard);
+    d.discard.reset();
+    for (int client : taken.writers)
+        if (const auto at = d.attach.find(client); at != d.attach.end()) at->second.mode = "rw";
+    for (const auto& scope : taken.runs)
+        if (agentRuns_.count(scope)) d.agentRuns.insert(scope);
+    ++d.attachmentGeneration;
+    updateOrphanDeadlineLocked(d);
 }
 
 void DocRegistry::restoreRecoveryState(const std::string& docId, const std::string& originKind,

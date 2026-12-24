@@ -1190,7 +1190,7 @@ def _bounded_payload(obj: Any, text: str) -> str:
     # Many individually small fields can themselves exceed the cap. Preserve the
     # success/failure signal and the handle, rather than returning another oversized reply.
     compact = {"truncated": True, "result_chars": len(text), "result_path": path}
-    if isinstance(obj, dict) and isinstance(obj.get("ok"), bool):
+    if isinstance(obj, dict) and "ok" in obj and isinstance(obj["ok"], (bool, type(None))):
         compact["ok"] = obj["ok"]
     return json.dumps(compact)
 
@@ -3706,8 +3706,12 @@ def _solve_sync_or_handoff(kind: str, fn, progress: Optional[dict] = None,
         time.sleep(interval)
         if interval < 0.1:
             interval = min(0.1, interval * 1.5)
-    out = {"ok": True, "job_id": jid, "status": "running", "auto_backgrounded": True,
-           "note": (("NOT APPLIED YET: the document is unchanged until this job is done. "
+    # An edit that has not been applied is neither a success nor a failure. With ok:true a
+    # script printed "ok True", took the part for built and rendered it behind the stuck edit.
+    out = {"ok": None if doc_id else True, "job_id": jid, "status": "running",
+           "auto_backgrounded": True,
+           "note": (("NOT APPLIED YET: the document is unchanged until this job is done, so do "
+                     "not send the edit again or read its result from the document. "
                      if doc_id else "") +
                     f"solve still running after {budget_s:.0f}s — continued in the BACKGROUND "
                     f"to keep the tool reply responsive. Ending the turn drops the reply, but "

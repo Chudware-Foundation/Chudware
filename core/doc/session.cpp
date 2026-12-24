@@ -752,25 +752,25 @@ void DocLock::lock_one(const std::shared_ptr<Session>& pin) {
                              mw, q, std::memory_order_relaxed)) {
         }
     }
-    bool cancelled = false;
+    int stop = 0;
     auto& cancel = request_cancel;
     if (!cancel.check || cancel.committed) {
         pin->mtx.lock();
     } else {
         for (;;) {
-            if (cancel.check(cancel.user)) {
-                cancelled = true;
-                break;
-            }
+            stop = cancel.check(cancel.user);
+            if (stop && stop != kRequestWaitedEnough) break;
             if (pin->mtx.try_lock()) {
-                if (cancel.check(cancel.user)) {
+                stop = cancel.check(cancel.user);
+                if (stop && stop != kRequestWaitedEnough) {
                     pin->mtx.unlock();
-                    cancelled = true;
                 } else {
+                    stop = 0;
                     cancel.committed = true;
                 }
                 break;
             }
+            if (stop) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
     }
@@ -779,7 +779,12 @@ void DocLock::lock_one(const std::shared_ptr<Session>& pin) {
     wait_ns_ += (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(
                     w1 - w0)
                     .count();
-    if (cancelled)
+    if (stop == kRequestWaitedEnough)
+        throw OpError("doc_busy", "another operation has been running on this document for " +
+                      std::to_string(std::chrono::duration_cast<std::chrono::seconds>(w1 - w0).count()) +
+                      " s and it cannot be read until that ends. Nothing is wrong with the "
+                      "document; try again later or work on another one.");
+    if (stop)
         throw OpError("abandoned", "client disconnected while waiting for document");
 }
 

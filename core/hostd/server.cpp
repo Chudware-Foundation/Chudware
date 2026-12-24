@@ -1385,7 +1385,11 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
                         const std::string& clientKind, const char* method,
                         bool explicitDiscard) {
     if (status_.engineState.load() != 1) return false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    // A discard gets two seconds for calls of its own turn that are still running, such as a
+    // render of the part; they do not hold it, but the engine will not close it under them.
+    const int attempts = explicitDiscard ? 10 : 3;
+    std::pair<long, long> retiredAt{-1, -1};
+    for (int attempt = 0; attempt < attempts; ++attempt) {
         std::uint64_t token = 0;
         if (!registry_.reapToken(docId, token, explicitDiscard)) return false;
         json docs;
@@ -1417,9 +1421,13 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
         const bool undelivered = path.empty() && (revision > 0 || metadataRevision > 0);
         const bool needRetire = !internal && (dirty || undelivered ||
                                 (autosave_ && autosave_->isAutosavePath(path)));
-        if (needRetire && (!autosave_ || !autosave_->retireDoc(
-                              docId, row.value("name", docId), revision, metadataRevision)))
-            return false;
+        if (needRetire && retiredAt != std::pair{revision, metadataRevision} && autosave_ &&
+            autosave_->retireDoc(docId, row.value("name", docId), revision, metadataRevision))
+            retiredAt = {revision, metadataRevision};
+        const bool retired = needRetire && retiredAt == std::pair{revision, metadataRevision};
+        // An agent discarding its own part means it, and a part whose build is broken cannot
+        // be copied to recovery at all: without this it could never be closed.
+        if (needRetire && !retired && !explicitDiscard) return false;
         bool changed = false;
         const bool closed = registry_.closeAbandoned(docId, token, reason, [&] {
             json current;
@@ -1447,10 +1455,13 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=%s preservation=%s",
                        docId.c_str(), clientId, clientKind.c_str(), method, reason,
                        dirty ? "true" : "false",
-                       needRetire ? "recovery" : internal ? "internal" : "clean");
+                       retired ? "recovery" : needRetire ? "discarded"
+                       : internal ? "internal" : "clean");
             return true;
         }
-        if (!changed) return false;  // a new attachment or a failed close
+        if (changed) continue;
+        if (!explicitDiscard) return false;  // a new attachment or a failed close
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     return false;
 }
@@ -1485,12 +1496,19 @@ struct DocumentArenaTrim {
 };
 
 namespace {
+// An agent's read of a document waits this long for an edit running on it. A render behind an
+// edit that never ended kept a turn waiting for half an hour, until the engine restarted.
+constexpr auto kAgentReadWait = std::chrono::seconds(120);
+
 struct RequestCancellation {
     ClientConn& client;
+    std::optional<std::chrono::steady_clock::time_point> waitUntil;
     bool abandoned = false;
     static int check(void* opaque) {
         auto& self = *static_cast<RequestCancellation*>(opaque);
-        return self.abandoned = self.abandoned || self.client.conn.peerDisconnected();
+        self.abandoned = self.abandoned || self.client.conn.peerDisconnected();
+        if (self.abandoned) return 1;
+        return self.waitUntil && std::chrono::steady_clock::now() >= *self.waitUntil ? 2 : 0;
     }
 };
 }
@@ -2014,6 +2032,12 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
         bool blocked = registry_.closeBlockedBy(docId, c.id);
+        // An agent discarding its own scratch or AI part is not kept open by the app's
+        // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
+        // A writer, an edit hold, another turn or a user's document still keeps it open.
+        const bool released =
+            method == "doc_discard" && registry_.releaseForDiscard(docId, c.id);
+        if (released) blocked = false;
         // Discarding means the unsaved changes go, even when another client (an agent's
         // MCP connection) keeps the document open: detaching alone left them live, and the
         // next open of that file showed them again. A file-backed document reverts to its
@@ -2039,18 +2063,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
                            : reload.is_object() ? reload.value("message", reload.dump()).c_str()
                                                 : "no result");
         }
-        // An agent discarding its own scratch or AI part is not kept open by the app's
-        // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
-        // A writer, an edit hold, another turn or a user's document still keeps it open.
-        bool released = false;
-        if (method == "doc_discard" && blocked && !reverted)
-            blocked = !(released = registry_.releaseForDiscard(docId, c.id));
         json det;
         bool de = false;
         registry_.handleMethod(c.id, c.kind, "detach_doc", params, det, de);
         const bool closed = !blocked && gcCloseDoc(docId,
                             method == "doc_discard" ? "discarded" : "closed",
                             c.id, c.kind, method.c_str(), released);
+        if (released && !closed) registry_.restoreAfterDiscard(docId);
         json out{{"ok", true}, {"detached", !closed}};
         if (method == "doc_discard") {
             out["discarded"] = closed || reverted;
@@ -2315,6 +2334,9 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
     } sinkGuard{topologyStream};
     if (topologyStream) core::cpp_core().setEventSink(&Server::streamThunk, &sctx);
     RequestCancellation cancellation{c};
+    if ((c.kind == "mcp" || c.kind == "agent") &&
+        !DocRegistry::requiresMutationLock(method))
+        cancellation.waitUntil = std::chrono::steady_clock::now() + kAgentReadWait;
     struct CancelGuard {
         ~CancelGuard() { core::cpp_core().setRequestCancel(nullptr, nullptr); }
     } cancelGuard;

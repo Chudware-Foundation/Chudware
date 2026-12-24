@@ -1017,6 +1017,42 @@ def test_read_lease_upgrades_for_later_mutation(monkeypatch):
         ("attach_doc", "ro"), ("attach_doc", "rw")]
 
 
+@pytest.mark.parametrize("granted", [True, False])
+def test_an_edit_whose_write_access_was_taken_back_asks_again_once(monkeypatch, granted):
+    """The daemon made this connection read-only behind its back and refused the edit before
+    the engine saw it."""
+    from services.mcp import core_bridge, daemon_bridge
+
+    class Connection:
+        _mcp_writer_docs = {"d1"}
+        _mcp_reader_docs: set = set()
+
+    calls = []
+    writable = False
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    monkeypatch.setattr(core_bridge, "active_daemon_mode", lambda: True)
+    monkeypatch.setattr(daemon_bridge, "client", lambda: Connection())
+
+    def dispatch(method, params=None):
+        nonlocal writable
+        calls.append(method)
+        if method == "attach_doc":
+            writable = granted
+            return {"ok": True, "mode": "rw" if granted else "ro"}
+        if method == "doc_apply_ops" and not writable:
+            raise core_bridge.CoreError("read-only", code="read_only")
+        return {"ok": True}
+
+    monkeypatch.setattr(core_bridge, "_dispatch_call", dispatch)
+    if granted:
+        assert core_bridge.call("doc_apply_ops", {"doc_id": "d1", "ops": []})["ok"] is True
+    else:
+        with pytest.raises(core_bridge.CoreError):
+            core_bridge.call("doc_apply_ops", {"doc_id": "d1", "ops": []})
+    assert calls.count("attach_doc") == 1
+    assert calls.count("doc_apply_ops") == (2 if granted else 1)
+
+
 @pytest.mark.parametrize("cell", [True, False])
 def test_cell_save_of_a_read_leased_part_upgrades_to_write(monkeypatch, cell):
     """A hosted cell grants doc_save to writers only. A part this turn only read is attached

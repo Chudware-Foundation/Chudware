@@ -4625,3 +4625,11 @@ The `explode` object of its reply adds:
   its own, or `""` when it left a part that stays put.
 
 `doc_set_render_explode` adds `stages`, `stuck` and `tight`, and `path` per component.
+
+## Discarding an agent's own part always closes it (2026-12-23)
+
+- Hostd `doc_discard` of a document that is not `gui`-origin and has no human edits closes it even
+  when it has a saved file (no revert first) and when no recovery copy can be made, as for a part
+  whose build is broken. The removal is then logged with `preservation=discarded`.
+- Calls of the same agent turn that are still running do not hold the document. If it stays open
+  after all, the turn's other connections get back the write access they had.

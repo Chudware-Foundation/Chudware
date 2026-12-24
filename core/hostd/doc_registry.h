@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -110,7 +111,10 @@ public:
     // read-only views of other clients (an app mirror tab) and the requester's own agent
     // turn do not keep it alive. Drops those holders and returns true when nothing else
     // (a writer, an edit hold, another agent's turn) still holds the document.
+    // Until the document closes, calls the requester's turn still has running (a render of
+    // the same part) cannot take it back; restoreAfterDiscard undoes the release otherwise.
     bool releaseForDiscard(const std::string& docId, int requester);
+    void restoreAfterDiscard(const std::string& docId);
     void restoreRecoveryState(const std::string& docId, const std::string& originKind,
                               bool humanDirty, long revision, long savedRevision);
 
@@ -160,7 +164,8 @@ public:
 
     // Reap only an unchanged abandonment generation. closeFn executes under
     // the attachment lock and must not call back into the registry.
-    // ignoreReadOnly: read-only views (app mirror tabs) do not hold the document; only an
+    // ignoreReadOnly: only a read-write attachment holds the document, not a read-only view
+    // (an app mirror tab) or a client that has just read it; only an
     // explicit discard released by releaseForDiscard passes it.
     bool reapToken(const std::string& docId, std::uint64_t& token,
                    bool ignoreReadOnly = false) const;
@@ -193,6 +198,13 @@ private:
     struct DocState {
         std::map<int, Attach> attach;  // client_id -> mode/last-seen
         std::set<std::string> agentRuns;  // live turn scopes, independent of sockets
+        // What releaseForDiscard took from the discarding turn, while the close is under way.
+        struct Discard {
+            int requester = 0;
+            std::vector<int> writers;
+            std::set<std::string> runs;
+        };
+        std::optional<Discard> discard;
         // A tool socket can leave while its turn is still editing this document.
         std::string deferredLastWriterKind;
         Hold hold;
