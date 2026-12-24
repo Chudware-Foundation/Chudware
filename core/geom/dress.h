@@ -248,12 +248,14 @@ TopoDS_Shape chamfer_vertices(const TopoDS_Shape& shape, double d,
 // OUTWARD, the result is only the wall around the body, without the body itself. When a chamfer or
 // fillet leans out over a flat opening, the whole body is grown by `t`, trimmed at the openings and
 // cut by the body first: OCCT cannot leave out an offset that lies beyond the opening.
-// Every strategy's result is ACCEPTED only when it is a BRepCheck-valid, watertight solid that
-// is smaller than the body (inward) or lies outside it and `t` away from the faces kept
-// (outward, open); otherwise the next join/tolerance strategy is tried. When none validates, a
-// valid inward result whose volume did NOT move (the OCCT "thickness too large" no-op, Bug
-// A2/A3) is returned so the caller's volume guard names it; anything else returns an empty
-// shape. `diag` (optional) receives the precise kernel reason per strategy — the
+// Every strategy's result is ACCEPTED only when it is a BRepCheck-valid, watertight solid whose
+// offset faces lie on their side of the body and `t` away from the faces kept, and, inward, whose
+// cavity reaches all of those; otherwise the next join/tolerance strategy is tried. So a recess no
+// deeper than the wall gets the full wall under it. Inside corners are rounded or sharp, whichever
+// the strategy makes. When none validates, a valid open inward result whose volume did NOT move
+// (the OCCT "thickness too large" no-op, Bug A2/A3) is returned so the caller's volume guard names
+// it, unless another strategy made a wrong wall; anything else returns an empty shape.
+// `diag` (optional) receives the precise kernel reason per strategy — the
 // BRepOffset_Error name (e.g. MixedConnectivity, with the offending crease-to-tangent edges
 // located) or the validation that rejected the result.
 TopoDS_Shape shell_solid(const TopoDS_Shape& body, double t, bool outward,

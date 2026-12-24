@@ -2216,6 +2216,38 @@ TEST_CASE("an outward shell is the wall around the body, thinner or thicker than
     }
 }
 
+// A recess no deeper than the wall used to leave the wall thinner by its depth, down to nothing.
+TEST_CASE("a shell keeps the full wall under a shallow recess") {
+    for (const bool open : {true, false}) {
+        for (const double deep : {1.0, 2.0}) {
+            CAPTURE(open);
+            CAPTURE(deep);
+            json doc;
+            doc["features"] = json::array({
+                json{{"id", "block"}, {"type", "box"}, {"length", 100.0}, {"width", 70.0},
+                     {"height", 30.0}},
+                // Boxes are centred on `at`, so half of this one stands in the top of the block.
+                json{{"id", "tool"}, {"type", "box"}, {"length", 20.0}, {"width", 20.0},
+                     {"height", 2 * deep}, {"at", json::array({0, 0, 15})}, {"merge", false}},
+                json{{"id", "pocket"}, {"type", "boolean"}, {"op", "cut"}, {"a", "block"},
+                     {"b", "tool"}},
+                json{{"id", "sh"}, {"type", "shell"}, {"body", "pocket"}, {"thickness", 2.0}},
+            });
+            if (open) doc["features"][3]["remove"] = json{{"of", "face"}, {"side", "bottom"}};
+            CompileResult r = compile_document(doc, json::object());
+            const chudware::doc::FeatureStatus* sh = status_of(r, "sh");
+            REQUIRE(sh != nullptr);
+            REQUIRE_MESSAGE(sh->ok, "shell failed: " << sh->error);
+            REQUIRE(r.ok);
+            REQUIRE(r.shapes.size() == 1);
+            GProp_GProps wall;
+            BRepGProp::VolumeProperties(r.shapes.front(), wall);
+            CHECK(wall.Mass() == doctest::Approx(210000 - 400 * deep - 96 * 66 * (open ? 28 : 26) +
+                                                 24 * 24 * deep).epsilon(1e-9));
+        }
+    }
+}
+
 // S1. SHELL ON A FREEFORM BODY must NEVER silently skip. A vase built by REVOLVING a
 //     spline meridian has SurfaceOfRevolution (freeform) faces, on which the OCCT
 //     thick-solid offset can fail or hand back an open shell. Before the fix the shell
