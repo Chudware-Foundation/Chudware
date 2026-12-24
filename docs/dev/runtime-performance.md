@@ -350,9 +350,12 @@ work:
 | 196 | 1600 | 589 |
 | 400 | 4450 | 1248 |
 
-526 random plates gave the same volumes, faces, edges and owners, in the same order, unless the
-edges were picked in random order: then 7 of 240 list the loops of a face in another order. 860
-bodies, a part of them with real collisions, got the same self-intersection verdicts.
+Where only some of the edges around a hole or boss are picked, the whole body is chamfered as
+before: OCCT then orders the loops of the flat face, and with them all faces and edges of the
+body, by more than the picks. The first version did not do this and numbered them differently.
+294 random plates with round, rectangular, L- and T-shaped pockets and sharp or rounded outlines,
+their edges picked in any order, gave the same volumes, faces, edges and owners, in the same
+order. 860 bodies, a part of them with real collisions, got the same self-intersection verdicts.
 
 ### Showing bores, cones and rounded rims
 

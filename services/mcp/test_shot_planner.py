@@ -7,6 +7,7 @@ Run: python3 -m pytest services/mcp/test_shot_planner.py -q
 """
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -721,7 +722,72 @@ def test_an_explicit_view_is_still_one_single_shot(monkeypatch):
     render_part(doc_id="doc-box", view="front")
     render_part(doc_id="doc-box", view="front", target={"of": "face", "side": "top"})
     assert sum(1 for m, _p in calls if m == "doc_render_view") == 2
-    assert not any(m == "doc_view_metrics" for m, _p in calls)
+    # Only the named camera is measured (with the cuts it could open), not the planner's set.
+    measured = [p for m, p in calls if m == "doc_view_metrics"]
+    assert len(measured) == 1 and len(measured[0]["cameras"]) < 12
+
+
+def test_a_concave_target_in_plain_sight_is_not_cut_open(monkeypatch):
+    groove = _face("Fgroove", "front", (0, -15, 0), (0, -1, 0), 60, concavity="concave")
+    calls = _install(monkeypatch, _box(groove), _BOX_BB)
+    _img, caption = _tool("render_part")(
+        doc_id="doc-box", view="front", target={"of": "face", "side": "front"})
+    view = next(p for m, p in calls if m == "doc_render_view")["view"]
+    assert not view.get("section") and not (view.get("focus") or {}).get("clip_near")
+    assert "SECTION" not in caption and "opened" not in caption
+
+
+@pytest.mark.parametrize("direction", [(1, 0, 0), (0, 0, 1), (-.51, .56, .66)])
+def test_planner_cameras_stand_outside_the_part(direction):
+    part = {"min": [-300, -40, -30], "max": [300, 40, 30]}
+    points = [(x, y, z) for x in (-2, 2) for y in (18, 20) for z in (0, 6)]
+    cam = sp._fit_camera(points, direction, sp.TILE_W, sp.TILE_H, .62, part)
+    assert any(not lo <= p <= hi
+               for p, lo, hi in zip(cam["position"], part["min"], part["max"]))
+    assert cam["vertical_fov_deg"] < 30
+
+
+@pytest.mark.skipif(not ct.cb.available(), reason="libchudware not staged")
+class TestNamedViewsOnTheEngine:
+    """A hollow 100 x 40 x 40 box: a groove outside at the back, a bore through the front wall."""
+    BACK = {"dir": [-.51, .56, .66]}
+
+    @pytest.fixture(scope="class")
+    def doc(self):
+        d = ct.cb.call("doc_new", {"units": "mm", "name": "hollow"})["doc_id"]
+        made = _tool("add_features")(doc_id=d, ops=[
+            {"type": "box", "name": "Body", "params": {"length": 100, "width": 40, "height": 40}},
+            {"type": "box", "name": "Cavity", "params": {
+                "length": 90, "width": 30, "height": 30, "mode": "cut"}},
+            {"type": "cylinder", "name": "Groove", "params": {
+                "radius": 1.6, "height": 14, "at": [-42, 20, 15], "mode": "cut"}},
+            {"type": "cylinder", "name": "Bore", "params": {
+                "radius": 2, "height": 8, "axis": "y", "at": [20, -18, 0], "mode": "cut"}}])
+        assert json.loads(made)["ok"], made
+        yield d
+        ct.cb.call("doc_close", {"doc_id": d})
+
+    def test_an_outside_groove_is_drawn_whole(self, doc):
+        _img, caption = _tool("render_part")(doc_id=doc, target="Groove", view=self.BACK)
+        assert "SECTION" not in caption and "2 of 2 target subshapes visible" in caption
+
+    @pytest.mark.parametrize("target", ["Bore", "Cavity"])
+    def test_a_buried_target_is_opened_by_a_named_section(self, doc, target):
+        _img, caption = _tool("render_part")(doc_id=doc, target=target, view=self.BACK)
+        assert "hidden from this camera so the part is opened, SECTION" in caption
+        assert "Section numbers" in caption and "visible from this camera" in caption
+
+    def test_a_groove_on_the_far_side_is_reported_hidden(self, doc):
+        _img, caption = _tool("inspect_part")(
+            doc_id=doc, target="Groove", view={"dir": [.5, -.6, .6]})
+        assert "SECTION" not in caption
+        assert "NOT visible from this camera" in caption and 'view="auto"' in caption
+
+    def test_cutaway_true_opens_a_visible_target_and_false_never_does(self, doc):
+        inspect = _tool("inspect_part")
+        assert "SECTION" in inspect(doc_id=doc, target="Bore", view="front", cutaway=True)[1]
+        assert "SECTION" not in inspect(doc_id=doc, target="Bore", view=self.BACK,
+                                        cutaway=False)[1]
 
 
 @pytest.mark.parametrize("xray", [False, True])

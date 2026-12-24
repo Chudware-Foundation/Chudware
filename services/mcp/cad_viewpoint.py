@@ -56,10 +56,31 @@ def _box_corners(bbox: dict):
     return [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
 
 
+def outside_distance(point, direction, bbox: dict | None) -> float:
+    """How far from `point` along the unit `direction` a camera must stand to be clear of
+    `bbox` (0 when that line never enters it).
+
+    A camera fitted to a small target stands a few millimetres from it, which in a hollow part
+    is inside the hollow: the walls between it and the outside are then behind the camera, and
+    a buried bore looks like an exposed one."""
+    if not bbox:
+        return 0.0
+    enter, leave = -math.inf, math.inf
+    for p, d, lo, hi in zip(point, direction, bbox["min"], bbox["max"]):
+        if abs(d) < 1e-12:
+            if not lo <= p <= hi:
+                return 0.0
+            continue
+        a, b = sorted(((lo - p) / d, (hi - p) / d))
+        enter, leave = max(enter, a), min(leave, b)
+    if not math.isfinite(leave) or leave < max(enter, 0.0):
+        return 0.0
+    return leave + 0.02 * math.dist(bbox["min"][:3], bbox["max"][:3])
+
+
 def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
                        fov_deg: float = PERSPECTIVE_FOV_DEG, margin: float = 0.35,
-                       distance=None, scene_bbox=None, clip_near: bool = False,
-                       points=None) -> dict:
+                       distance=None, scene_bbox=None, points=None) -> dict:
     """An exact perspective pose that frames `target_bbox` from direction `view_dir`.
 
     `view_dir` is scene->camera (the same convention as every ortho view). The camera looks
@@ -68,9 +89,9 @@ def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
     (x, y, z) in the camera basis, depth is D - z, so the fit distance is
     ``max(z + |x| / (tan_x * fill), z + |y| / (tan_y * fill))`` with ``fill = 1 / (1 + 2m)``.
     `distance` (mm, camera to box centre) overrides the fit; it is clamped so the camera never
-    sits inside the target box. `clip_near` puts the near plane just in front of the box
-    (the perspective cutaway: everything between the eye and the target is removed).
-    `scene_bbox` (the whole part) sizes the far plane so context behind the target renders.
+    sits inside the target box. `scene_bbox` (the whole part) sizes the far plane so context
+    behind the target renders, and keeps the camera outside the part: one that would stand
+    inside moves out along `view_dir` and narrows its lens to frame the same thing.
     `points` (the target's actual surface points, e.g. its tessellation vertices) replace the
     8 box corners in the fit: an arc rib's AABB projects far wider than the rib itself, so a
     corner fit leaves the feature filling half the frame it was meant to fill.
@@ -149,11 +170,28 @@ def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
         if not math.isfinite(dist):
             dist = fit
         dist = max(dist, z_front + 0.02 * span)
+    clear = outside_distance(center, d, scene_bbox)
+    if dist < clear:
+        if distance is not None:
+            tan_y *= dist / clear
+        else:
+            for _ in range(3):
+                if cloud is not None:
+                    depth, u, v = rel
+                    sx, sy = u / (clear - depth), v / (clear - depth)
+                else:
+                    sx = [_dot(r, right) / (clear - _dot(r, d)) for r in rel]
+                    sy = [_dot(r, up) / (clear - _dot(r, d)) for r in rel]
+                x0, x1, y0, y1 = (float(e) for e in (min(sx), max(sx), min(sy), max(sy)))
+                center = tuple(center[k] + right[k] * (x0 + x1) * 0.5 * clear
+                               + up[k] * (y0 + y1) * 0.5 * clear for k in range(3))
+                rel, span, z_front, _ = _fit(center)
+            tan_y = max((x1 - x0) * float(max(H, 1)) / float(W), y1 - y0) * 0.5 / fill
+            fit = clear
+        fov = math.degrees(2.0 * math.atan(tan_y))
+        dist = clear
     position = tuple(center[k] + d[k] * dist for k in range(3))
-    if clip_near:
-        near = max(dist - z_front - 0.01 * span, 1e-4 * dist, 1e-4)
-    else:
-        near = max(1e-3 * dist, 1e-4)
+    near = max(1e-3 * dist, 1e-4)
     far_depth = dist + span
     if scene_bbox is not None:
         far_depth = max(far_depth, max(
