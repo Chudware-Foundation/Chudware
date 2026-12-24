@@ -23,6 +23,8 @@ BODY RULES (mode / merge):
   mode "boss" (default; alias "add") fuses the primitive into EVERY live body it touches.
           If it touches none it becomes a new body. A boss that adds no volume is refused
           ("boss added no material": it is buried inside the body).
+          params.body "f3" (or "$N") joins that one body only; the others it touches stay
+          separate and are named in the warning. The primitive must touch the named body.
   mode "cut" subtracts from the CURRENT body only = the most recently built body that is
           still live. It never reaches other bodies. A cut that removes no volume is
           refused and the error prints both bounding boxes.

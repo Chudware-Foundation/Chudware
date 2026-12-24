@@ -148,12 +148,12 @@ std::string DocumentCompiler::solid_mode(const json& feat, const char* fallback)
     return feat.value("merge", true) ? mode : std::string("new");
 }
 
-// The body a mode:"cut" solid feature subtracts from: the explicit `body` param (an
-// owning feature id or body selector, contracts/feature_params.md) or else the current
-// body. Without `body` a cut never reaches any other body, which is how holes meant for
-// a frame landed in the last-built hinge barrel. An in-place transform's source id
-// resolves to its moved descendant, as for `transform` itself.
-std::string DocumentCompiler::cut_target(const json& feat) {
+// The one body a solid feature works on: the explicit `body` param (an owning feature id
+// or body selector, contracts/feature_params.md) or else the current body. Without `body`
+// a cut never reaches any other body, which is how holes meant for a frame landed in the
+// last-built hinge barrel. An in-place transform's source id resolves to its moved
+// descendant, as for `transform` itself.
+std::string DocumentCompiler::named_body(const json& feat) {
     if (!feat.contains("body")) return current_solid_id();
     const std::string type = feat.value("type", std::string("feature"));
     std::string id = selector_owner_id(feat["body"]);
@@ -163,8 +163,9 @@ std::string DocumentCompiler::cut_target(const json& feat) {
     if (id.empty() || !results.count(id) || consumed.count(id) ||
         !std::holds_alternative<SolidResult>(*results.at(id)))
         throw std::runtime_error(type + ": body " + feat["body"].dump() + " is not a "
-            "live body. `body` names the owning feature id of the body to cut (e.g. "
-            "\"f3\"); omit it to cut the current body '" + current_solid_id() + "'");
+            "live body. `body` names the owning feature id of the body to cut or join (e.g. "
+            "\"f3\"); omit it to cut the current body '" + current_solid_id() + "' or to join "
+            "every body the new solid touches");
     return id;
 }
 
@@ -198,19 +199,21 @@ bool DocumentCompiler::outward_solids(const TopoDS_Shape& a, const TopoDS_Shape&
 DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape& tool,
         const std::string& mode, const json& feat) {
     BodyTargets targets;
-    if (mode != "cut" && feat.contains("body"))
+    if (mode == "new" && feat.contains("body"))
         throw std::runtime_error(feat.value("type", std::string("feature")) +
-            ": `body` selects the target of mode:\"cut\" only; an add/boss merges into "
-            "every body it touches (merge:false keeps it a separate body)");
+            ": `body` names the body to join or cut, but mode:\"new\" (or merge:false) makes a "
+            "separate body. Use mode:\"add\" to join it, or drop `body`");
     if (mode == "new") return targets;  // Never even test existing geometry.
     if (mode == "cut") {
-        const std::string id = cut_target(feat);
+        const std::string id = named_body(feat);
         if (!id.empty()) {
             targets.ids.push_back(id);
             targets.shape = require_solid(results, id, "target");
         }
         return targets;
     }
+    // `body` on an add/boss joins that body alone; the others it touches stay separate.
+    const std::string only = feat.contains("body") ? named_body(feat) : std::string();
     // Only certain bounds may rule a body out: a sampled box can end inside a
     // revolved or offset surface and leave a touching boss as a separate body.
     Bnd_Box tool_box;
@@ -241,6 +244,10 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         if (!touching && !point_inside_solids(body, tool) &&
             !point_inside_solids(tool, body))
             continue;
+        if (!only.empty() && id != only) {
+            left_apart.push_back(id);
+            continue;
+        }
         targets.ids.push_back(id);
         if (targets.shape.IsNull()) {
             targets.shape = body;
@@ -265,6 +272,12 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
                                          "' with the other bodies it touches");
         }
     }
+    if (!only.empty() && targets.ids.empty())
+        throw std::runtime_error(feat.value("type", std::string("feature")) +
+            ": the new solid does not touch body '" + only + "', so it cannot join it" +
+            (left_apart.empty() ? std::string(". Move it until they touch")
+                                : " (it touches '" + left_apart.front() + "')") +
+            ", or use mode:\"new\" without `body` for a separate body");
     return targets;
 }
 
@@ -1297,7 +1310,7 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
     // For a cut / through_all we size against the current body, or the body whose
     // face was picked.
     const std::string tgt_id = !is_cut ? std::string()
-        : model_faces && !feat.contains("body") ? model_faces->body : cut_target(feat);
+        : model_faces && !feat.contains("body") ? model_faces->body : named_body(feat);
 
     // --- thin feature: replace each filled profile face with its thin-wall
     // ring (port of extrude.py::_thin_profile_face). thin_side: one (inside,

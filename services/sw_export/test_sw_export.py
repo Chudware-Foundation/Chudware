@@ -107,6 +107,14 @@ def test_cut_target_and_new_bodies_follow_the_engine_body_policy():
     assert plan.steps[2]["body"] == {"mode": "cut", "target": "f2"}
 
 
+def test_a_boss_that_joins_one_named_body_is_exported_with_a_note():
+    plan = build_plan([_rect("f1", "plane.top", 0, 0, 1, 1), _extrude("f2", "f1", 5),
+                       _extrude("f3", "f1", 9, mode="boss", body="f2")], name="p")
+    assert plan.unsupported == []
+    assert plan.steps[2]["body"] == {"mode": "merge", "target": None}
+    assert any("joins one named body" in str(row) for row in plan.degraded)
+
+
 def test_a_revolve_about_a_named_line_uses_that_line_as_its_centerline():
     def plan(axis, construction=True):
         sketch = _rect("f1", "plane.front", 2, 0, 5, 9)

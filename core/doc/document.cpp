@@ -1851,6 +1851,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // the body this feature consumed — restoring `consumed` keeps the prior body alive
         // in the surviving-bodies tessellation (the feature simply fails, geometry intact).
         const std::set<std::string> consumed_snapshot = consumed;
+        left_apart.clear();
         const bool fillet_had_result = type == "fillet" && results.count(id) != 0;
         // Record the op histories of THIS feature's geom ops (owner attribution below).
         const ::geom::OpHistoryScope op_histories(attribute_owners);
@@ -2065,6 +2066,16 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             }
             st.data = nullptr;
             st.warning.clear();
+        }
+
+        if (st.ok && !left_apart.empty()) {
+            std::string names;
+            for (const std::string& other : left_apart)
+                names += (names.empty() ? "'" : ", '") + other + "'";
+            const std::string note = "joined body '" + (source_of.count(id) ? source_of[id] : "") +
+                "' only, as params.body asks; it also touches " + names + ", which stays a "
+                "separate body (drop `body` to join every body it touches)";
+            st.warning = st.warning.empty() ? note : st.warning + "; " + note;
         }
 
         // Cut outcome warnings (contracts/feature_params.md "Cut targets and cut warnings").

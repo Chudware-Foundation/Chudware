@@ -279,6 +279,7 @@ private:
         std::vector<std::string> ids;
         TopoDS_Shape shape;
     };
+    std::vector<std::string> left_apart;  // bodies this feature touches but `body` left out
     // Coplanar flat faces of one body, picked as an extrude profile.
     struct PlanarProfile {
         std::string body;
@@ -292,7 +293,7 @@ private:
             std::set<std::string>* history = nullptr);
     std::string current_solid_id();
     static std::string solid_mode(const json& feat, const char* fallback);
-    std::string cut_target(const json& feat);
+    std::string named_body(const json& feat);
     BodyTargets solid_targets(const TopoDS_Shape& tool, const std::string& mode, const json& feat);
     // Single solids of positive volume, as the `outward` of geom::fuse_unify asks for.
     bool outward_solids(const TopoDS_Shape& a, const TopoDS_Shape& b);
@@ -307,10 +308,10 @@ private:
     Eigen::Vector3d src_face_normal(const TopoDS_Face& f);
     Eigen::Vector3d resolve_point(const json& ref, const char* slot);
     std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> resolve_axis_ref(const json& ref);
-    std::optional<chudware::geom::SketchPlane> resolve_plane_ref(const json& ref);
     std::pair<Eigen::Vector3d, Eigen::Vector3d> sketch_line(const json& ref, const SketchResult& sk,
                                                             const char* what);
     std::pair<Eigen::Vector3d, Eigen::Vector3d> turning_axis(const json& feat, const char* what);
+    std::optional<chudware::geom::SketchPlane> resolve_plane_ref(const json& ref);
     static bool is_datum_ref(const json& ref);
     const TopoDS_Shape& last_body_shape(const char* what);
     TopoDS_Face resolve_face_sel(const json& sel, const char* slot);

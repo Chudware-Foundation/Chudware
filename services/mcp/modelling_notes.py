@@ -11,7 +11,7 @@ GEOMETRY_PITFALLS = (
     'GEOMETRY PITFALLS: box/cylinder primitives are CENTRED on `at` (a cylinder spans '
     "+-height/2 along `axis`); centered:false puts the base at `at`. mode:'cut' "
     'subtracts from the CURRENT (last-built) body unless params.body names the target '
-    "feature; read each cut's warning (cut_warnings: removed nothing / split a body / "
+    "feature (on a boss, params.body names the one body to join); read each cut's warning (cut_warnings: removed nothing / split a body / "
     'bore open along its side). Sketch offsets run along the plane normal: plane.front '
     "is -Y, plane.top +Z, plane.right +X (cad_guide('planes')). transform targets "
     "params.body = the owning feature id (f3) or '$N', never b<N>. asm_add_component "

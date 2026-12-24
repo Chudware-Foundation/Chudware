@@ -1629,6 +1629,39 @@ TEST_CASE("validation: a sketch line is an axis only where a feature turns about
     CHECK(bad.front().find(R"("entity":"e5")") != std::string::npos);
 }
 
+TEST_CASE("body on a boss joins that body alone and names the others it touches") {
+    // Two 20 mm cubes with a 10 mm gap; the rod reaches both.
+    auto build = [](json rod_extra) {
+        json rod = {{"id", "f3"}, {"type", "cylinder"}, {"radius", 2}, {"height", 40},
+                    {"axis", {1, 0, 0}}, {"at", {15, 0, 0}}, {"mode", "boss"}};
+        rod.update(rod_extra);
+        return compile_document(json{{"features", json::array({
+            json{{"id", "f1"}, {"type", "box"}, {"length", 20}, {"width", 20}, {"height", 20}},
+            json{{"id", "f2"}, {"type", "box"}, {"length", 20}, {"width", 20}, {"height", 20},
+                 {"at", {30, 0, 0}}, {"mode", "new"}}, rod})}}, json::object());
+    };
+    CHECK(build(json::object()).body_count == 1);
+    for (const char* body : {"f1", "f2"}) {
+        const CompileResult r = build({{"body", body}});
+        const auto& st = r.statuses.back();
+        REQUIRE_MESSAGE(st.ok, st.error);
+        CHECK(r.body_count == 2);
+        const std::string other = std::string(body) == "f1" ? "f2" : "f1";
+        CHECK(st.warning.find("joined body '" + std::string(body) + "' only") != std::string::npos);
+        CHECK(st.warning.find("also touches '" + other + "'") != std::string::npos);
+    }
+    // Touching only the named body: nothing to warn about.
+    CompileResult r = build({{"body", "f1"}, {"height", 10}, {"at", {10, 0, 0}}});
+    CHECK(r.statuses.back().ok);
+    CHECK(r.statuses.back().warning.empty());
+    r = build({{"body", "f1"}, {"height", 4}, {"at", {60, 0, 0}}});
+    CHECK(r.statuses.back().error.find("does not touch body 'f1'") != std::string::npos);
+    r = build({{"body", "f7"}});
+    CHECK(r.statuses.back().error.find("is not a live body") != std::string::npos);
+    r = build({{"body", "f1"}, {"mode", "new"}});
+    CHECK(r.statuses.back().error.find("Use mode:\"add\"") != std::string::npos);
+}
+
 TEST_CASE("surface through-all needs no depth while depth-driven ends remain required") {
     using namespace chudware::doc;
     bool switch_from_blind = false;

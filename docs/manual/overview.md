@@ -25,8 +25,8 @@ FEATURE TOPICS (cad_guide(<name>)):
 PITFALLS (details in the topics above):
   - Primitives are CENTRED on `at`; centered:false puts a box corner / cylinder base at `at`.
     A boss fuses into every body it touches; mode:"cut" subtracts from the CURRENT (last
-    built) body only; merge:false keeps a separate body. A boss that adds no material or a
-    cut that removes none is refused.
+    built) body only. params.body:"f3" picks the one body to cut or to join; merge:false
+    keeps a separate body. A boss that adds no material or a cut that removes none is refused.
   - plane.top/front/right pass through the origin; normals +Z / -Y / +X. A sketch `offset`
     and a blind extrude run along that normal (plane.front goes toward -Y).
   - An extrude can also take flat faces of the body as its profile, holes included:

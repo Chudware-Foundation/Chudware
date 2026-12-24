@@ -1318,3 +1318,10 @@ with sketch regions.
   line; otherwise the feature fails and lists the sketch's lines;
 - one straight edge of the current body, as an `edge` selector or a geometry query
   (`{"of":"edge",...}`). A curved edge is refused.
+
+## `body` on an add or boss (append-only, 2026-12-23)
+
+Amends "Cut targets and cut warnings". On `mode:"add"`/`"boss"`, `body` names the one body the new
+solid joins, with the same spellings and the same refusal of an unknown or consumed id. Other
+bodies it touches stay separate, and the feature carries a `warning` naming them. A new solid that
+does not touch the named body is refused. `body` with `mode:"new"` or `merge:false` is refused.

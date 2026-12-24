@@ -272,6 +272,9 @@ class _Builder:
                 if target is None:
                     return None
             return {"mode": "cut", "target": target}
+        if p.get("body") is not None:
+            self.degrade(f, "joins one named body in Chudware; the export joins every body it "
+                            "touches (checked by the volume and body count comparison)")
         return {"mode": "new" if mode == "new" else "merge", "target": None}
 
     # -- planes ------------------------------------------------------------------------------
