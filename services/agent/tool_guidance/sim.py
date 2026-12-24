@@ -542,13 +542,16 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_fea_contact": {
         "prompt_note": (
-            "REAL frictionless unilateral contact on the document's own meshed bodies: "
+            "REAL unilateral contact on the document's own meshed bodies: "
             "surface pairs facing across <=max_gap_mm carry compression only, solved by an "
             "active-set loop. Same fixtures/load dialect as run_fea_static, plus max_gap_mm "
             "just above the measured clearance. Read contact.active_pairs (0 = nothing "
             "touched), contact.converged, contact.pairs[].contact_force_n / "
-            "max_contact_pressure_mpa, and reactions.equilibrium_error_pct. No friction, no "
-            "large sliding. Quadratic elements are the default and a solve takes minutes: keep "
+            "max_contact_pressure_mpa, and reactions.equilibrium_error_pct. Faces slide freely "
+            "unless you pass friction (one coefficient for every touching pair) or "
+            'friction_pairs=[["pin","bore",0.1]]; then read contact.pairs[].friction.state and '
+            "slip_safety_factor, and name the coefficient you assumed. A part that slides away "
+            "is refused and named. No large sliding. Quadratic elements are the default and a solve takes minutes: keep "
             "waiting. mesh_order=1 gives summary.draft and no safety factor. "
             "For bolted joints pass bolts=[{head, nut, size, grade}] with "
             "points on the bolt axis; the preload is applied first and bolts.verdict says "

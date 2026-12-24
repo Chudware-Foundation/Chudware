@@ -181,7 +181,8 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=8, vtu_path=None,
   for convergence; VTU carries mode shapes.
 
 run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_mm,
-  mesh_order) — FRICTIONLESS UNILATERAL CONTACT FEA on the document's own meshed bodies.
+  mesh_order, friction, friction_pairs) — UNILATERAL CONTACT FEA on the document's own meshed
+  bodies, with Coulomb friction when you give a coefficient.
   Surface pairs facing across <=max_gap_mm carry compression only; an active-set loop opens
   and closes them until the set settles. For slip-fit pins, bolted/shimmed stacks, seated
   parts. Returns the run_fea_static envelope plus "contact"
@@ -196,8 +197,17 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   trying out the setup: stress reads far too low, so it gives summary.draft and no safety
   factor. Fatigue and buckling refuse it. Quadratic contact takes minutes (10 to 20 on a slow
   computer): say so and keep waiting, never retry it with linear elements.
-  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
-  as a mechanism, and so is a part that can slide or turn: contact.load_path.
+  FRICTION: faces slide freely unless you pass friction=0.15 (every touching pair) or
+  friction_pairs=[["pin","bore",0.1]] (one pair, by name or solid ordinal). The solve finds
+  which points stick and which slide. contact.pairs[].friction gives state (sticks / partly
+  slides: points creep but the faces hold / slides / open), slip_safety_factor (how many times
+  this side load the faces hold),
+  force_n of limit_n and max_slip_mm. A part that slides away is refused and named. The whole
+  load goes on once, all of it growing together: when a clamp comes first and the side load
+  later, model the clamp with bolts. State the coefficient you assumed; real ones vary by 30 %
+  and more. No plasticity with friction.
+  No large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism, and so, without friction, is a part that can slide or turn: contact.load_path.
   unsupported_fraction is the share of the load the contact pushes leave unbalanced on a part
   they alone hold and unsupported_along_load the part of it along the load (warned above
   0.05 or 0.005, refused above 0.10 or 0.01). Support ends at the edge of the seat: a load past

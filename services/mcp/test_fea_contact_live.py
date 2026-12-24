@@ -208,6 +208,35 @@ def test_pull_apart_is_refused_as_a_mechanism(tools):
     assert out["mesh_quality"]["n_elems"] == 0, out
 
 
+def test_friction_holds_a_side_load_and_names_the_part_that_slides(tools):
+    """Pressed with 4000 N and pushed sideways: 0.3 holds 1200 N of it, 0.1 only 400 N."""
+    doc = _stacked_boxes(tools, "contact_live_friction")
+
+    def run(**friction):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            mesh_order=1, fixtures=["bottom"], material="steel", max_gap_mm=0.2,
+            load={"face": "top", "force": [600.0, 0.0, -FORCE_N]},
+            mesh_size_mm=6.0, doc_id=doc, **friction)))
+
+    held = run(friction=0.3)
+    assert held.get("ok"), held.get("error")
+    grip = held["contact"]["pairs"][0]["friction"]
+    assert grip["bodies"] == [1, 2] and grip["coefficient"] == 0.3, grip
+    # A side load on top of the box also tips it, so some points may slide before the box does.
+    assert grip["state"] in ("sticks", "partly slides"), grip
+    assert abs(grip["force_n"] - 600.0) < 6.0 and abs(grip["limit_n"] - 1200.0) < 12.0, grip
+    assert abs(grip["slip_safety_factor"] - 2.0) < 0.02, grip
+    solved = held["contact"]["friction"]
+    assert solved["unbalanced_n"] <= solved["unbalanced_allowed_n"], solved
+
+    # The same part with a coefficient for this pair alone, which is too low.
+    slid = run(friction=0.3, friction_pairs=[[1, 2, 0.1]])
+    assert slid.get("ok") is False, slid
+    why = slid.get("solver_error", slid["error"])
+    assert "slides away" in why and "Not held: body 2" in why, slid
+    assert "summary" not in slid, slid
+
+
 def test_steel_pin_in_bronze_bore_uses_each_bodys_yield(tools, tmp_path):
     made = json.loads(tools["new_part"](name="contact_live_steel_pin_bronze_bore"))
     assert made.get("ok"), made

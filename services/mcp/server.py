@@ -578,6 +578,8 @@ _FULL_INSTRUCTIONS = (
         "fatigue), see cad_guide('mechanical'). Do not quote a torque or bolt size from memory. "
         "run_fea_contact(bolts=[...], welds=[...]) checks a preloaded or welded joint on the real "
         "parts. Welding weakens aluminum and hardened steel beside the weld: machine_calc('weld_haz').\n"
+        "run_fea_contact(friction=...) shows whether parts held only by friction slide: read "
+        "contact.pairs[].friction and say which coefficient you assumed.\n"
         "Use run_fea_composite with cad_guide('composite_fea') for 3D solids, curved ply "
         "stacks, delamination and progressive damage. "
         "For flat composite parts use composite_layup (cad_guide('composites')) for "

@@ -1759,15 +1759,8 @@ def _norm_plasticity(plasticity, mat: dict) -> Optional[dict]:
     return out
 
 
-def _resolve_study_interfaces(interfaces: dict, bodies: list) -> dict:
-    """Resolve validated body names using the exporter-authoritative solid ordinals."""
-    if not any(
-        isinstance(body, str)
-        for kind in ("bonded", "contact")
-        for pair in interfaces.get(kind, [])
-        for body in pair
-    ):
-        return interfaces
+def _solid_ordinals(bodies: list, what: str):
+    """A function from a body name (or an ordinal, kept as it is) to its STEP solid ordinal."""
     by_name: dict = {}
     for body in bodies:
         name = body.get("name")
@@ -1779,10 +1772,10 @@ def _resolve_study_interfaces(interfaces: dict, bodies: list) -> dict:
             return ref
         matches = by_name.get(ref, [])
         if not matches:
-            raise ValueError(f"interfaces references unknown body name {ref!r}")
+            raise ValueError(f"{what} references unknown body name {ref!r}")
         if len(matches) != 1:
             raise ValueError(
-                f"interfaces body name {ref!r} is ambiguous; use 1-based STEP solid ordinals"
+                f"{what} body name {ref!r} is ambiguous; use 1-based STEP solid ordinals"
             )
         values = matches[0].get("source_ordinals")
         if not isinstance(values, list) or not values or any(
@@ -1790,16 +1783,29 @@ def _resolve_study_interfaces(interfaces: dict, bodies: list) -> dict:
             for value in values
         ):
             raise ValueError(
-                f"interfaces body name {ref!r} has no authoritative STEP solid ordinals; "
+                f"{what} body name {ref!r} has no authoritative STEP solid ordinals; "
                 "use 1-based STEP solid ordinals or rebuild the engine"
             )
         if len(values) != 1:
             raise ValueError(
-                f"interfaces body name {ref!r} spans multiple STEP solids {values!r}; "
+                f"{what} body name {ref!r} spans multiple STEP solids {values!r}; "
                 "use explicit 1-based STEP solid ordinals to select the intended pair"
             )
         return values[0]
 
+    return ordinal
+
+
+def _resolve_study_interfaces(interfaces: dict, bodies: list) -> dict:
+    """Resolve validated body names using the exporter-authoritative solid ordinals."""
+    if not any(
+        isinstance(body, str)
+        for kind in ("bonded", "contact")
+        for pair in interfaces.get(kind, [])
+        for body in pair
+    ):
+        return interfaces
+    ordinal = _solid_ordinals(bodies, "interfaces")
     resolved = dict(interfaces)
     for kind in ("bonded", "contact"):
         if kind not in interfaces:
@@ -2012,6 +2018,35 @@ def _build_adaptive_study(
     return ctx
 
 
+def _friction_coefficient(value, name: str) -> float:
+    value = _finite_float(value, name)
+    if not 0.0 <= value <= 2.0:
+        raise ValueError(f"{name} must be a friction coefficient from 0 to 2, got {value}")
+    return value
+
+
+def _friction_pairs(pairs, doc: str) -> list:
+    """run_fea_contact's friction_pairs as the engine's [[ordinal, ordinal, coefficient], ...]."""
+    out: list = []
+    lookup = None
+    for row in require_list(pairs, "friction_pairs", 'e.g. [["pin", "bore", 0.2]]'):
+        if not isinstance(row, (list, tuple)) or len(row) != 3 or any(
+            isinstance(body, bool) or not isinstance(body, (int, str)) for body in row[:2]
+        ):
+            raise ValueError(
+                "friction_pairs rows are [body, body, coefficient]: body names or 1-based STEP "
+                f'solid ordinals, e.g. [["pin", "bore", 0.2]]; got {row!r}'
+            )
+        lookup = lookup or _solid_ordinals(_require_sim_geometry(doc), "friction_pairs")
+        a, b = lookup(row[0]), lookup(row[1])
+        if a == b or a <= 0 or b <= 0:
+            raise ValueError(f"friction_pairs needs two different bodies, got {row!r}")
+        if any({a, b} == {x, y} for x, y, _ in out):
+            raise ValueError(f"friction_pairs lists bodies {row[0]!r} and {row[1]!r} twice")
+        out.append([a, b, _friction_coefficient(row[2], "friction_pairs coefficient")])
+    return out
+
+
 def _build_contact_study(
     fixtures,
     load,
@@ -2033,6 +2068,8 @@ def _build_contact_study(
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
+    friction: Optional[float] = None,
+    friction_pairs: Optional[list] = None,
     welds: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_contact.
@@ -2088,6 +2125,18 @@ def _build_contact_study(
     if bolts is not None:
         bolts = require_list(
             bolts, "bolts", 'e.g. [{"head":[0,0,20],"nut":[0,0,0],"size":"M8","grade":"8.8"}]')
+    if friction is not None:
+        friction = _friction_coefficient(friction, "friction")
+    if friction_pairs is not None:
+        friction_pairs = _friction_pairs(friction_pairs, _doc(doc_id))
+    if friction or any(row[2] for row in friction_pairs or []):
+        if plasticity is not None:
+            raise ValueError("friction cannot be combined with plasticity yet: leave one of them out")
+        if bolt_friction is not None:
+            raise ValueError(
+                "give the friction of a bolted joint once: friction (solved, faces may slide) or "
+                "bolt_friction (faces grip, checked afterwards)"
+            )
     ctx = _build_static_study(
         fixtures,
         [] if load is None and bolts else require_list(
@@ -2125,6 +2174,10 @@ def _build_contact_study(
         "penalty_scale": penalty_scale,
         "closed_fit": closed_fit,
     }
+    if friction is not None:
+        ctx["study"]["contact"]["friction"] = friction
+    if friction_pairs:
+        ctx["study"]["contact"]["friction_pairs"] = friction_pairs
     if closed_fit_gap_mm is not None:
         ctx["study"]["contact"]["closed_fit_gap_mm"] = closed_fit_gap_mm
     if interface_size_mm is not None:
@@ -7361,9 +7414,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         closed_fit_gap_mm: Optional[float] = None,
         bolts: Optional[list] = None,
         bolt_friction: Optional[float] = None,
+        friction: Optional[float] = None,
+        friction_pairs: Optional[list] = None,
         welds: Optional[list] = None,
     ) -> str:
-        """Unilateral CONTACT FEA on the real meshed bodies, with preloaded bolts and welds.
+        """Unilateral CONTACT FEA on the real meshed bodies, with friction, preloaded bolts and welds.
 
         What it solves: a small-deflection static problem whose contact-classified
         interfaces carry compression only; bonded interfaces also carry tension.
@@ -7382,11 +7437,26 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         clearance pairs remain unilateral contact. For an entirely bonded study use
         run_fea_static with interfaces instead.
 
-        What it does NOT do: friction (the interface is frictionless; a small tangential
-        stabilizer removes the sliding nullspace and its share of the resultant is reported
-        as contact.tangential_force_fraction — if that is more than a few percent the model
-        needs a real tangential restraint), large sliding or large deflection (small-strain
-        only: the pairing is computed on the UNDEFORMED mesh).
+        FRICTION: touching faces slide freely unless you pass friction. friction is one
+        coefficient for every pair of touching bodies (0 to 2, e.g. 0.15 for dry machined
+        steel, 0.1 oiled); friction_pairs sets another one for a pair, by body name or 1-based
+        STEP solid ordinal: [["pin","bore",0.1]]. The solve finds which points stick and which
+        slide. Read contact.pairs[].friction: state (sticks / partly slides: points creep but the
+        faces hold / slides: all friction is used up / open),
+        slip_safety_factor (how many times this side load the faces hold; null when nothing
+        pushes them sideways or their shape stops them), force_n of limit_n, max_slip_mm. Ask
+        the user for the coefficient, or say which one you assumed: real values vary by 30 %
+        and more, so call a slip_safety_factor under 1.5 tight. A part that slides away, tips
+        over or lifts off is REFUSED and named ("Not held: body 2"). So is a solve that does
+        not settle. The whole load goes on once, every part of it growing together. Where the
+        order matters (a part is clamped first and loaded sideways later) model the clamp with
+        bolts, which are always tightened first. friction cannot be combined with plasticity.
+
+        What it does NOT do: large sliding or large deflection (small-strain only: the pairing
+        is computed on the UNDEFORMED mesh). Without friction a small tangential stabilizer
+        removes the sliding nullspace; its share of the resultant is
+        contact.tangential_force_fraction, and more than a few percent means the model needs
+        friction or a real tangential restraint.
 
         BOLTED JOINTS: model the parts with their holes but no bolt bodies, and pass
           bolts=[{"head":[x,y,z], "nut":[x,y,z], "size":"M8", "grade":"8.8"}, ...]
@@ -7401,7 +7471,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         The run tightens the bolts, then applies the load with each bolt acting as a spring
         of its real stiffness, so it finds how the load is shared, how much clamp is left
         and whether the joint opens or slides. Clamped faces grip; the friction that needs
-        is compared with bolt_friction (default 0.15) times the clamp. Read bolts.verdict,
+        is compared with bolt_friction (default 0.15) times the clamp. Pass friction instead of
+        bolt_friction to let them really slide and see what the bolts carry then. Read bolts.verdict,
         bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
         bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
         tightening alone. bolts cannot be combined with plasticity. With linear elements a
@@ -7599,7 +7670,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
-              max_contact_pressure_mpa, max_penetration_mm}]}
+              max_contact_pressure_mpa, max_penetration_mm,
+              friction:{bodies:[i,j] (solid ordinals), coefficient, state, force_n,
+                 force_vector_n, limit_n, used, slip_safety_factor, sticking_pairs,
+                 sliding_pairs, max_slip_mm}}],
+           friction:{coefficient, pairs, unbalanced_n, unbalanced_allowed_n, load_history}}
+        The two friction blocks are there only when a friction coefficient above 0 was given.
         contact.free_motion_mm is how far a part can still slide or turn without straining
         anything (a pin spinning in its bore, a plate swinging on its pin). It is left out of
         the movement shown, and a free_motion warning gives its size when it matters: fix or
@@ -7634,8 +7710,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         selection rule above). If a body IS held only by contact and the interface
         still takes less than half of what is applied to it, the study is REFUSED:
         a converged solve that routes the load elsewhere answers a different
-        question. It is REFUSED too when the body is free to slide: contact here is frictionless
-        and pushes along its normals only, and what those pushes leave unbalanced has
+        question. It is REFUSED too when the body is free to slide: contact without friction
+        pushes along its normals only, and what those pushes leave unbalanced has
         nothing holding it. unsupported_fraction is that share of the load (refused above
         0.10, warned above 0.05) and unsupported_along_load the part along the load itself
         (0.01 and 0.005). The warning starts with contact_unheld and sets
@@ -7675,6 +7751,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 closed_fit_gap_mm=closed_fit_gap_mm,
                 bolts=bolts,
                 bolt_friction=bolt_friction,
+                friction=friction,
+                friction_pairs=friction_pairs,
                 welds=welds,
             )
             _autosave_all_open()

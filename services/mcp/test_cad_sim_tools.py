@@ -2659,3 +2659,28 @@ def test_a_coarse_mesh_solve_scores_zero_in_a_mission():
     solved["summary"]["draft"] = "Coarse mesh: not for a safety factor."
     score, findings = _extract_score("run_fea_static", "scalar", json.dumps(solved))
     assert score == 0.0 and findings[0]["detail"].startswith("Coarse mesh:")
+
+
+# ── friction between touching bodies ────────────────────────────────────────────
+def test_friction_pairs_take_names_or_ordinals_and_refuse_the_rest(monkeypatch):
+    bodies = [
+        {"name": "pin", "source_ordinals": [2]},
+        {"name": "bore", "source_ordinals": [1]},
+        {"name": "bolt", "source_ordinals": [3]},
+        {"name": "bolt", "source_ordinals": [4]},
+    ]
+    monkeypatch.setattr(sim_tools, "_require_sim_geometry", lambda doc: bodies)
+    assert sim_tools._friction_pairs([["pin", "bore", 0.2], [1, 3, 0]], "doc") == [
+        [2, 1, 0.2], [1, 3, 0.0]]
+    for rows, needle in (
+        ([["pin", "bore"]], "[body, body, coefficient]"),
+        ([["pin", "wall", 0.2]], "unknown body name 'wall'"),
+        ([["pin", "bolt", 0.2]], "ambiguous"),
+        ([["pin", 2, 0.2]], "two different bodies"),
+        ([["pin", "bore", 0.2], [1, 2, 0.3]], "twice"),
+        ([["pin", "bore", 2.5]], "from 0 to 2"),
+        ([["pin", "bore", -0.1]], "from 0 to 2"),
+    ):
+        with pytest.raises(ValueError) as refused:
+            sim_tools._friction_pairs(rows, "doc")
+        assert needle in str(refused.value), (rows, str(refused.value))

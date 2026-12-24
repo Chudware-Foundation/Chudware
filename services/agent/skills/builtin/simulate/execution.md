@@ -104,8 +104,10 @@ closes a requirement:
   **Buckling:** `run_fea_buckling` uses the real CAD mesh and static force/pressure
   dialect. It reports positive load factors under `max_load_factor`; a refusal for
   no mode below that ceiling is not proof against buckling or nonlinear collapse.
-- **Contact:** `run_fea_contact` meshes the document's real bodies with frictionless
-  unilateral contact and optional bonded pairs. Measure the clearance before setting
+- **Contact:** `run_fea_contact` meshes the document's real bodies with
+  unilateral contact and optional bonded pairs. Faces slide freely unless you pass `friction`
+  (or `friction_pairs` for one pair); then report `contact.pairs[].friction.state`, its
+  `slip_safety_factor` and the coefficient you assumed. Measure the clearance before setting
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
   `contact.tangential_force_fraction` and `resolution.mode`; clearances
   stay open unless `closed_fit=True`, which leaves out the clearance and any tilt within it. No large sliding/deflection;
