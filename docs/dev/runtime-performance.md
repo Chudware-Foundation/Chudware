@@ -410,6 +410,40 @@ alternating runs of eight edits on a 22-thread Windows laptop that was also runn
 
 The first fillet after a minute without one still waits for its helper to start.
 
+### Clash checks in large assemblies
+
+Without a clearance threshold, as in the app's own dialog, a clash check reports the exact gap of
+every pair of parts: 4,950 gaps for 100 parts. Three things made that slow:
+
+* The gap came from a search over pairs of edges and faces, and one measurement between two
+  curved ones takes 5 to 100 ms. Most parts simply lie side by side. Then the gap is that of
+  their convex hulls (`core/geom/hull_gap.h`), found in about 10 µs, provided the nearest points
+  of the hulls are points of the parts. Where they are not, the hulls of single edges and faces
+  rule out most measurements.
+* The exact box of an overlap ran OCCT's particle-swarm search on every rounded edge and corner.
+  A sphere or torus reaches furthest at an edge or at one of six known points, so
+  `core/geom/optimal_box.cpp` tries just those.
+* The features behind each overlap were looked up face by face, and each lookup measured the
+  whole part again. All faces of a part are now looked up together.
+
+Medians of three alternating runs on a 22-thread Windows laptop that was also running other work,
+in seconds:
+
+| Assembly | Clearance | Before | After |
+|---|---|---:|---:|
+| 100 filleted brackets, 90 clashes | every gap | 16.1 | 1.6 |
+| | threshold | 14.2 | 1.5 |
+| 2 drilled plates, 36 bolts, 36 nuts | every gap | 41.7 | 1.9 |
+| | threshold | 1.8 | 1.3 |
+| 60 different brackets | every gap | 16.2 | 3.0 |
+| | threshold | 3.0 | 1.8 |
+
+Both builds gave the same reports for these assemblies. Among 5,800 random pairs of shapes, 39
+gaps differed by more than 1e-7 mm. In 24 the old search had missed the closest points of a cone
+and gave up to 0.8 mm too much. It also called six pairs touching that are up to 4 mm apart, and
+the other nine differ by about 1e-6 mm. Dense samples of the surfaces agree with the new values.
+Gaps between spline edges and faces that no hull rules out are still slow.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

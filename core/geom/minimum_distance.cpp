@@ -7,12 +7,14 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistanceSS.hxx>
 #include <BRep_Tool.hxx>
 #include <BndLib_Add3dCurve.hxx>
 #include <Precision.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
 namespace geom {
@@ -20,6 +22,10 @@ namespace {
 
 using Elements = DistanceOperand::Elements;
 using Between = std::function<void()>;
+
+// Two distances no further apart than this are the same: far more than the arithmetic loses,
+// far less than Precision::Confusion().
+constexpr double kSame = 1e-9;
 
 void collect(const TopoDS_Shape& shape, TopAbs_ShapeEnum type, Elements& out) {
     TopExp::MapShapes(shape, type, out.shapes);
@@ -32,10 +38,12 @@ void collect(const TopoDS_Shape& shape, TopAbs_ShapeEnum type, Elements& out) {
     }
 }
 
-// Lower `best` to the distance between the elements of a and b, nearest boxes first.
+// Lower `best` to the distance between the elements of a and b, nearest boxes first, unless it
+// is down to `least` already.
 template <class RuledOut>
-void improve(const Elements& a, const Elements& b, double& best, const Between& between,
-             RuledOut ruled_out) {
+void improve(const Elements& a, const Elements& b, double least, double& best,
+             const Between& between, RuledOut ruled_out) {
+    if (best <= least) return;
     struct Pair {
         int i, j;
         double gap;
@@ -53,7 +61,7 @@ void improve(const Elements& a, const Elements& b, double& best, const Between& 
         return x.gap != y.gap ? x.gap < y.gap : x.i != y.i ? x.i < y.i : x.j < y.j;
     });
     for (const Pair& p : pairs) {
-        if (p.gap >= best || best <= Precision::Confusion()) return;
+        if (p.gap >= best || best <= least) return;
         if (ruled_out(p.i, p.j)) continue;
         if (between) between();
         const BRepExtrema_DistanceSS found(a.shapes(p.i), b.shapes(p.j), a.boxes(p.i),
@@ -62,22 +70,51 @@ void improve(const Elements& a, const Elements& b, double& best, const Between& 
     }
 }
 
-void improve(const Elements& a, const Elements& b, double& best, const Between& between) {
-    improve(a, b, best, between, [](int, int) { return false; });
+void improve(const Elements& a, const Elements& b, double least, double& best,
+             const Between& between) {
+    improve(a, b, least, best, between, [](int, int) { return false; });
 }
 
-// Measuring two curves is slow, and the box around a long one says little about where it runs.
-void improve_edges(const DistanceOperand& a, const DistanceOperand& b, double& best,
-                   const Between& between) {
-    improve(a.edges, b.edges, best, between, [&](int i, int j) {
-        const auto& p = a.edge_pieces[i - 1];
-        const auto& q = b.edge_pieces[j - 1];
-        if (p.empty() || q.empty()) return false;
-        for (const Bnd_Box& x : p)
-            for (const Bnd_Box& y : q)
-                if (x.Distance(y) < best) return false;
-        return true;
-    });
+// Measuring anything curved is slow, and a box around it says little about where it runs.
+bool hulls_apart(const Hull& a, const Hull& b, double best) {
+    return a.known() && b.known() && hull_gap(a, b, best - kSame).at_least >= best - kSame;
+}
+
+bool pieces_apart(const std::vector<Bnd_Box>& a, const std::vector<Bnd_Box>& b, double best) {
+    if (a.empty() || b.empty()) return false;
+    for (const Bnd_Box& x : a)
+        for (const Bnd_Box& y : b)
+            if (x.Distance(y) < best) return false;
+    return true;
+}
+
+// The point of the shape nearest to `point`, which is on the shape or very close to it.
+// False when nothing of the shape is that close.
+bool nearest_on(const DistanceOperand& s, const gp_Pnt& point, gp_Pnt& found) {
+    double best = Precision::Confusion();
+    bool any = false;
+    for (int i = 1; i <= s.vertices.shapes.Extent(); ++i) {
+        const gp_Pnt corner = BRep_Tool::Pnt(TopoDS::Vertex(s.vertices.shapes(i)));
+        if (corner.Distance(point) >= best) continue;
+        best = corner.Distance(point);
+        found = corner;
+        any = true;
+    }
+    const TopoDS_Shape probe = BRepBuilderAPI_MakeVertex(point).Vertex();
+    Bnd_Box at;
+    at.Add(point);
+    for (const Elements* elements : {&s.edges, &s.faces})
+        for (int i = 1; i <= elements->shapes.Extent() && best > 0.1 * kSame; ++i) {
+            if (elements->boxes(i).IsVoid() || elements->boxes(i).IsOut(point)) continue;
+            // Given a limit of Precision::Confusion(), this finds nothing at a distance of 0.
+            const BRepExtrema_DistanceSS to(probe, elements->shapes(i), at, elements->boxes(i),
+                                            best + 2.0 * Precision::Confusion());
+            if (!to.IsDone() || to.DistValue() >= best || to.Seq2Value().IsEmpty()) continue;
+            best = to.DistValue();
+            found = to.Seq2Value().First().Point();
+            any = true;
+        }
+    return any;
 }
 
 std::vector<Bnd_Box> pieces_of(const TopoDS_Edge& edge) {
@@ -123,31 +160,106 @@ DistanceOperand::DistanceOperand(const TopoDS_Shape& s) : shape(s) {
     collect(s, TopAbs_VERTEX, vertices);
     collect(s, TopAbs_EDGE, edges);
     collect(s, TopAbs_FACE, faces);
-    for (int i = 1; i <= edges.shapes.Extent(); ++i)
-        edge_pieces.push_back(pieces_of(TopoDS::Edge(edges.shapes(i))));
+    // The surface of a face may lie off its edges by their tolerance. Up to `kExact` that is no
+    // matter: two parts that close together already count as touching.
+    constexpr double kExact = 1e-6;
+    std::vector<double> pads;
+    for (int i = 1; i <= edges.shapes.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges.shapes(i));
+        edge_pieces.push_back(pieces_of(edge));
+        edge_hulls.emplace_back().add_edge(edge, edge_pieces.back());
+        double tolerance = BRep_Tool::Tolerance(edge);
+        for (TopExp_Explorer end(edge, TopAbs_VERTEX); end.More(); end.Next())
+            tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Vertex(end.Current())));
+        pads.push_back(tolerance > kExact ? tolerance : 0.0);
+    }
+    // The whole hull is made of the faces' own. One that is only loosely known is left out when
+    // others hold its edges: the wall of a hole drilled across a shaft ends on the shaft.
+    std::vector<std::vector<int>> edges_of;
+    std::vector<char> by_edges, held(edges.shapes.Extent(), 0);
+    for (int i = 1; i <= faces.shapes.Extent(); ++i) {
+        const TopoDS_Face& face = TopoDS::Face(faces.shapes(i));
+        std::vector<int>& own = edges_of.emplace_back();
+        Hull around;
+        double pad = 0.0;
+        for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+            own.push_back(edges.shapes.FindIndex(it.Current()) - 1);
+            around.add(edge_hulls[own.back()], pads[own.back()]);
+            pad = std::max(pad, pads[own.back()]);
+        }
+        Hull& found = face_hulls.emplace_back();
+        by_edges.push_back(found.add_face(face, around, pad, faces.boxes(i)));
+        found.remove_repeated();
+        if (found.loose()) continue;
+        hull.add(found);
+        for (const int edge : own) held[edge] = 1;
+    }
+    for (std::size_t i = 0; i < face_hulls.size(); ++i) {
+        if (!face_hulls[i].loose()) continue;
+        const bool in_others = by_edges[i] &&
+            std::all_of(edges_of[i].begin(), edges_of[i].end(), [&](int edge) {
+                return held[edge] || !edge_hulls[edge].loose();
+            });
+        if (!in_others) {
+            hull.add(face_hulls[i]);
+            continue;
+        }
+        for (const int edge : edges_of[i])
+            if (!held[edge]) hull.add(edge_hulls[edge], pads[edge]);
+    }
+    for (TopExp_Explorer it(s, TopAbs_EDGE, TopAbs_FACE); it.More(); it.Next())
+        hull.add(edge_hulls[edges.shapes.FindIndex(it.Current()) - 1]);
+    for (int i = 1; i <= vertices.shapes.Extent(); ++i)
+        hull.add(BRep_Tool::Pnt(TopoDS::Vertex(vertices.shapes(i))).XYZ());
+    hull.remove_repeated();
 }
 
 double minimum_distance(const DistanceOperand& a, const DistanceOperand& b, bool boundaries_only,
                         const Between& between) {
     constexpr double kNone = std::numeric_limits<double>::max();
     double best = kNone;
-    for (int i = 1; i <= a.vertices.shapes.Extent(); ++i) {
+    // Two shapes side by side are as far apart as their convex hulls, if the nearest points of
+    // the hulls are points of the shapes. That needs no search.
+    double least = Precision::Confusion();
+    bool apart = false;
+    if (a.hull.known() && b.hull.known()) {
+        if (between) between();
+        const HullGap gap = hull_gap(a.hull, b.hull);
+        apart = gap.at_least > Precision::Confusion();
+        gp_Pnt on_a, on_b;
+        if (apart) {
+            least = gap.at_least + kSame;
+            if (nearest_on(a, gp_Pnt(gap.on_a), on_a) && nearest_on(b, gp_Pnt(gap.on_b), on_b))
+                best = on_a.Distance(on_b);
+        }
+    }
+    for (int i = 1; i <= a.vertices.shapes.Extent() && best > least; ++i) {
         const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(a.vertices.shapes(i)));
         for (int j = 1; j <= b.vertices.shapes.Extent(); ++j)
             best = std::min(best, p.Distance(BRep_Tool::Pnt(TopoDS::Vertex(b.vertices.shapes(j)))));
     }
     // Cheap measurements first: each lowers the bound that rules out the expensive ones.
-    improve(a.vertices, b.edges, best, between);
-    improve(a.edges, b.vertices, best, between);
-    improve(a.vertices, b.faces, best, between);
-    improve(a.faces, b.vertices, best, between);
-    improve(a.edges, b.faces, best, between);
-    improve(a.faces, b.edges, best, between);
-    improve_edges(a, b, best, between);
-    improve(a.faces, b.faces, best, between);
+    improve(a.vertices, b.edges, least, best, between);
+    improve(a.edges, b.vertices, least, best, between);
+    improve(a.vertices, b.faces, least, best, between);
+    improve(a.faces, b.vertices, least, best, between);
+    improve(a.edges, b.faces, least, best, between, [&](int i, int j) {
+        return hulls_apart(a.edge_hulls[i - 1], b.face_hulls[j - 1], best);
+    });
+    improve(a.faces, b.edges, least, best, between, [&](int i, int j) {
+        return hulls_apart(a.face_hulls[i - 1], b.edge_hulls[j - 1], best);
+    });
+    improve(a.edges, b.edges, least, best, between, [&](int i, int j) {
+        return pieces_apart(a.edge_pieces[i - 1], b.edge_pieces[j - 1], best) ||
+               hulls_apart(a.edge_hulls[i - 1], b.edge_hulls[j - 1], best);
+    });
+    improve(a.faces, b.faces, least, best, between, [&](int i, int j) {
+        return hulls_apart(a.face_hulls[i - 1], b.face_hulls[j - 1], best);
+    });
     // The search ended at contact, so a smaller value may be nothing but the first one found.
     if (best <= Precision::Confusion()) return 0.0;
-    if (!boundaries_only && (holds_corner_of(a, b, between) || holds_corner_of(b, a, between))) return 0.0;
+    if (!boundaries_only && !apart &&
+        (holds_corner_of(a, b, between) || holds_corner_of(b, a, between))) return 0.0;
     if (best == kNone) throw std::runtime_error("no distance found");
     return best;
 }

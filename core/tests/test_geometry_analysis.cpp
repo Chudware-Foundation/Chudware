@@ -1,8 +1,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -17,7 +19,9 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Mat.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_XYZ.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -176,10 +180,68 @@ TEST_CASE("optimal box equals OCCT's for curved, nested, turned and loose geomet
                 double e[6], g[6];
                 expected.Get(e[0], e[1], e[2], e[3], e[4], e[5]);
                 ::geom::optimal_box(placed, tolerance).Get(g[0], g[1], g[2], g[3], g[4], g[5]);
+                // OCCT finds how far a sphere or torus reaches by a search that stops within
+                // about 5e-7 mm.
+                const bool round = !shape.IsSame(swept) && !shape.IsSame(sloppy);
                 for (int k = 0; k < 6; ++k) {
-                    if (tolerance) CHECK(g[k] == e[k]);
+                    if (round) CHECK(std::abs(g[k] - e[k]) <= 1e-6);
+                    else if (tolerance) CHECK(g[k] == e[k]);
                     else CHECK(std::abs(g[k] - e[k]) <= 2e-7);
                 }
             }
     CHECK(::geom::optimal_box(TopoDS_Shape(), true).IsVoid());
+}
+
+TEST_CASE("optimal box of rounded parts is their true size") {
+    const auto check = [](const TopoDS_Shape& shape, const std::array<double, 6>& size) {
+        double g[6];
+        ::geom::optimal_box(shape, false).Get(g[0], g[1], g[2], g[3], g[4], g[5]);
+        for (int k = 0; k < 6; ++k) {
+            CAPTURE(k);
+            CHECK(std::abs(g[k] - size[k]) < 1e-9);
+        }
+    };
+    // A block with every edge rounded is a smaller block grown by the radius.
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-10, -6, -4), 20, 12, 8).Shape();
+    BRepFilletAPI_MakeFillet fillet(block);
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(block, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) fillet.Add(2.0, TopoDS::Edge(edges(i)));
+    const TopoDS_Shape rounded = fillet.Shape();
+    const TopoDS_Shape ring = BRepPrimAPI_MakeTorus(9, 3).Shape();
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(5).Shape();
+    // Its far side is an edge; the other sides are the ball's own.
+    const TopoDS_Shape cap =
+        BRepAlgoAPI_Common(ball, BRepPrimAPI_MakeBox(gp_Pnt(-9, -9, -9), 12, 18, 18).Shape()).Shape();
+    for (int turn = 0; turn < 8; ++turn)
+        for (const bool mirrored : {false, true}) {
+            CAPTURE(turn);
+            CAPTURE(mirrored);
+            gp_Trsf t, mirror;
+            t.SetRotation(gp_Ax1(gp_Pnt(3, 1, 2), gp_Dir(1, 0.3 * turn, 2)), 0.7 * turn);
+            if (mirrored) mirror.SetMirror(gp_Ax2(gp_Pnt(1, 2, 3), gp_Dir(1, 1, 2)));
+            const gp_Trsf at = mirror * t;
+            const auto placed = [&](const TopoDS_Shape& s) { return s.Moved(TopLoc_Location(at)); };
+            const gp_XYZ middle = at.TranslationPart();
+            const gp_Mat axes = at.VectorialPart();
+            std::array<double, 6> block_size, ring_size, ball_size, cap_size;
+            for (int k = 0; k < 3; ++k) {
+                const double x = std::abs(axes(k + 1, 1)), y = std::abs(axes(k + 1, 2)),
+                             z = std::abs(axes(k + 1, 3)), across = std::hypot(x, y);
+                for (const int side : {-1, 1}) {
+                    const std::size_t i = side < 0 ? k : k + 3;
+                    block_size[i] = middle.Coord(k + 1) + side * (8 * x + 4 * y + 2 * z + 2);
+                    ring_size[i] = middle.Coord(k + 1) + side * (9 * across + 3);
+                    ball_size[i] = middle.Coord(k + 1) + side * 5;
+                    const double towards = side * axes(k + 1, 1);  // the cut side is at x = 3
+                    cap_size[i] = middle.Coord(k + 1) +
+                                  side * (5 * towards <= 3 ? 5.0
+                                                           : 3 * towards + 4 * std::hypot(y, z));
+                }
+            }
+            check(placed(rounded), block_size);
+            check(placed(ring), ring_size);
+            check(placed(ball), ball_size);
+            check(placed(cap), cap_size);
+        }
 }

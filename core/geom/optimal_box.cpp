@@ -4,6 +4,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Tool.hxx>
 #include <BndLib_Add3dCurve.hxx>
 #include <BndLib_AddSurface.hxx>
@@ -15,12 +16,18 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <gp_XYZ.hxx>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -93,6 +100,46 @@ Bnd_Box enclosing_box(const BRepAdaptor_Surface& surface) {
     return box;
 }
 
+// The exact box of part of a sphere or torus, which AddOptimal finds by a particle-swarm
+// search. The face reaches furthest at an edge, or where the whole surface does if that point
+// is on the face: nowhere else does the surface turn back in every direction.
+bool add_round_face(const TopoDS_Face& face, bool with_tolerance, Bnd_Box& box) {
+    const BRepAdaptor_Surface surface(face, Standard_True);
+    gp_Ax3 at;
+    if (surface.GetType() == GeomAbs_Sphere) {
+        at = surface.Sphere().Position();
+    } else if (surface.GetType() == GeomAbs_Torus) {
+        const gp_Torus torus = surface.Torus();
+        if (torus.MajorRadius() <= torus.MinorRadius()) return false;  // it runs through itself
+        at = torus.Position();
+    } else {
+        return false;
+    }
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next())
+        // The point edge at a sphere's pole ends its neighbours too, and OCCT would pad it.
+        if (!BRep_Tool::Degenerated(TopoDS::Edge(it.Current())))
+            BRepBndLib::AddOptimal(it.Current(), box, Standard_False, with_tolerance);
+    const BRepTopAdaptor_FClass2d trimmed(face, Precision::PConfusion());
+    const double tolerance = with_tolerance ? BRep_Tool::Tolerance(face) : 0.0;
+    for (int side = 0; side < 6; ++side) {
+        gp_XYZ out(0.0, 0.0, 0.0);
+        out.SetCoord(side % 3 + 1, side < 3 ? 1.0 : -1.0);
+        const double x = out.Dot(at.XDirection().XYZ()), y = out.Dot(at.YDirection().XYZ()),
+                     z = out.Dot(at.Direction().XYZ()), across = std::hypot(x, y);
+        // Straight along the axis of a torus a whole circle reaches equally far.
+        const double u = across > 1e-10
+                             ? std::atan2(y, x)
+                             : 0.5 * (surface.FirstUParameter() + surface.LastUParameter());
+        const double v = std::atan2(z, across);
+        if (trimmed.Perform(gp_Pnt2d(u, v)) == TopAbs_OUT) continue;
+        Bnd_Box point;
+        point.Set(surface.Value(u, v));
+        point.SetGap(tolerance);
+        box.Add(point);
+    }
+    return true;
+}
+
 }  // namespace
 
 Bnd_Box optimal_box(const TopoDS_Shape& shape, bool with_tolerance) {
@@ -100,7 +147,9 @@ Bnd_Box optimal_box(const TopoDS_Shape& shape, bool with_tolerance) {
     if (shape.IsNull()) return result;
     const auto add = [&](const TopoDS_Shape& part) {
         Bnd_Box box;
-        BRepBndLib::AddOptimal(part, box, Standard_False, with_tolerance);
+        if (part.ShapeType() != TopAbs_FACE ||
+            !add_round_face(TopoDS::Face(part), with_tolerance, box))
+            BRepBndLib::AddOptimal(part, box, Standard_False, with_tolerance);
         if (box.IsVoid()) return;
         const Extent e = extent_of(box);
         result.Update(-e[0], -e[1], -e[2], e[3], e[4], e[5]);

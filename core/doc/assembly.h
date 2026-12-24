@@ -276,18 +276,13 @@ TopoDS_Shape placed_world_shape(const AsmBodyOut& body,
 gp_Trsf placed_world_trsf(const AsmBodyOut& body,
                           const std::optional<Eigen::Vector3d>& explode_offset = std::nullopt);
 
-// The feature — an id in the picked component's OWN part document — that owns face/edge
-// `topo_id` of `body.shape_local` (the TopExp numbering doc_resolve_pick uses). The part is
-// compiled once with owner attribution (cached by live/disk source identity); the pick
-// is matched to the compiled body by index AND verified by area/length + centroid, falling
-// back to a unique geometric match. A pattern instance ("<cid>#k") resolves through its seed component.
-// "" when the component is not a native part (neutral import, nested assembly), `kind` is not
-// face|edge, or no confident match exists.
-std::string component_pick_owner(const nlohmann::json& asm_doc, const std::string& base_dir,
-                                 const AsmBodyOut& body, const std::string& kind, int topo_id);
-
-// Resolve a query's picks together, reusing local and compiled topology maps. Results
-// correspond to topo_ids in order, including missing owners and repeated selections.
+// The features — ids in the picked component's OWN part document — that own the faces/edges
+// `topo_ids` of `body.shape_local` (the TopExp numbering doc_resolve_pick uses), in that
+// order. The part is compiled once with owner attribution (cached by live/disk source
+// identity); a pick is matched to the compiled body by index AND verified by area/length +
+// centroid, falling back to a unique geometric match. A pattern instance ("<cid>#k") resolves
+// through its seed component. "" when the component is not a native part (neutral import,
+// nested assembly), `kind` is not face|edge, or no confident match exists.
 std::vector<std::string> component_pick_owners(const nlohmann::json& asm_doc,
     const std::string& base_dir, const AsmBodyOut& body, const std::string& kind,
     std::vector<int> topo_ids);
